@@ -6,6 +6,11 @@ enum ZoomMode: Equatable, Sendable {
     case fit
     /// View points per device point: 1 is Actual Size.
     case scale(CGFloat)
+
+    /// Scale where one device framebuffer pixel lands on exactly one host display backing pixel.
+    static func pixelExact(deviceScale: CGFloat, backingScale: CGFloat) -> ZoomMode {
+        .scale(ZoomLevels.pixelExactScale(deviceScale: deviceScale, backingScale: backingScale))
+    }
 }
 
 /// Each click changes the current magnification by the same factor.
@@ -13,6 +18,20 @@ enum ZoomLevels {
     private static let step: CGFloat = 1.25
     private static let minimum: CGFloat = 0.1
     private static let maximum: CGFloat = 3
+
+    /// View points per device point at which one device pixel equals one host display backing pixel.
+    /// For example: 1.5 on a 2× Retina Mac for a 3× iPhone, 1.0 for a 2× iPad, 3.0 on a 1× display.
+    static func pixelExactScale(deviceScale: CGFloat, backingScale: CGFloat) -> CGFloat {
+        guard deviceScale.isFinite, deviceScale > 0, backingScale.isFinite, backingScale > 0 else { return 1 }
+        return min(max(deviceScale / backingScale, minimum), maximum)
+    }
+
+    /// True when `scale` puts device pixels 1:1 on host display backing pixels.
+    static func isPixelExact(scale: CGFloat, deviceScale: CGFloat, backingScale: CGFloat) -> Bool {
+        guard scale.isFinite, scale > 0, deviceScale > 0, backingScale > 0 else { return false }
+        let ratio = (scale * backingScale) / deviceScale
+        return abs(ratio - 1) <= 0.002
+    }
 
     static func zoomIn(from scale: CGFloat) -> CGFloat? {
         guard scale > 0, scale < maximum else { return nil }

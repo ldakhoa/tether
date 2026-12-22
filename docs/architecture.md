@@ -256,10 +256,27 @@ Inside [`App/`](../App/Sources):
   - `PresentationThread`, one real-time thread for all mirrors, sets each frame's `IOSurface` as the contents of the presenter's `PictureLayer`s when it is due. Of several due at once only the newest is shown, and at most six wait.
   - WindowServer composites the surface without a copy. `SurfaceCopier` makes one only for a source that draws its next frame into the same surface (simulators) and for surfaces Core Animation would show wrong: rows that are not a multiple of 64 bytes, or no colour tag.
   - [`Tools/MirrorBench`](../Tools/MirrorBench/README.md) measures all of this against showing frames on arrival and against Metal.
-- **Frames and 3D Duo**: `DeviceFrameLayers` draws standard bezels and buttons. `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
+- **Frames and 3D Duo**: `DeviceFrameLayers` draws the body, bezels and buttons, and keeps the screen's rounded opening that the picture shows through (see [The drawn device](#the-drawn-device) below). `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
 - **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
 - **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)** sends one event at a time per device. While a delivery is in progress, a new move replaces the last queued move of the same fingers. Presses, releases and keys keep their order. Consecutive Digital Crown turns add up.
 - **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick.
+
+### The drawn device
+
+Every iPhone and iPad is drawn as its own model. [`DeviceCatalog.generated.swift`](../App/Sources/DeviceFrame/DeviceCatalog.generated.swift) holds, for each model, its screen in pixels and its scale, the screen's and the body's corner radii, the bezel on each side, the metal band, the Dynamic Island or notch, the Home button and where each side button sits, all in points, and the sRGB colour of the band in each of the model's finishes. [`generate-device-catalog.swift`](../App/Scripts/generate-device-catalog.swift) writes it, and the page's [`deviceCatalog.generated.ts`](../Packages/TetherRemote/Web/src/lib/deviceCatalog.generated.ts), from what Xcode and macOS install on the Mac that runs it (the simulator device types, their chrome descriptions and the colour codes macOS knows per model) and from each model's published body size in millimetres. Only numbers are written; no artwork is copied. Run it from the repository root after a new Xcode adds models: `swift App/Scripts/generate-device-catalog.swift`.
+
+`DeviceShapeCatalog` finds a device's entry by model identifier, then by model name. A model newer than the table is read from the Xcode installed on the Mac at run time (`XcodeDeviceProfileFallback`), and anything else keeps its family's drawing (island, notch, Home button, tablet). A device's colour code picks the band's colour; a simulator, and a device whose colour is not known, gets the model's default finish. Corners use the continuous curve, so the body, the band and the screen run parallel.
+
+The picture is a layer inside `screenLayer`, which clips it to the rounded opening over black. The body and the screen are placed on whole display pixels, and when the picture is drawn within half a pixel of its own size it is drawn at exactly its size, so the opening has no gap or seam at any zoom. `DeviceFrameLayers.scalingFilter` says how Core Animation should resample the picture for its current size, and `applyScalingFilter(to:)` sets that on the picture layer:
+
+| Display pixels per device pixel | Filter |
+| --- | --- |
+| Exactly 1 | `nearest`: every pixel copied unchanged |
+| Above 1 | `linear` |
+| From ½ to 1 | `trilinear`, mipmap bias −0.25 |
+| Below ½ | `trilinear`, mipmap bias −0.5 |
+
+The choice was measured, not guessed: small text, one-pixel lines and gradients from iPhone, iPad and Android framebuffers were rendered offscreen through `CARenderer` at the sizes people use, on 1x and 2x displays, and compared with a Lanczos reference (PSNR and SSIM). Plain `linear` breaks thin strokes apart and unbiased `trilinear` is soft; a bias of −0.5 comes closest below half size and −0.25 from half size up, and a stronger bias brings aliasing back. At exactly 1:1 every filter is bit-exact, so only the snapping matters there. A dedicated Lanczos pass on the GPU would be sharper still on 1x displays, at about half a millisecond per frame.
 
 ---
 

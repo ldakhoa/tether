@@ -1,16 +1,21 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 import TetherCore
 
 /// Draws a `DeviceShape` with Core Animation layers. Everything lives in `container`, laid out
 /// in native (portrait) canvas points times the scale; the mirror view turns the container
-/// upright and puts the framebuffer in `screenLayer`.
+/// upright. `screenLayer` is the screen's opening: rounded, clipping and black. The picture goes
+/// in a sublayer that fills it, given the filter of `applyScalingFilter(to:)`.
 @MainActor
 final class DeviceFrameLayers {
     let container = CALayer()
     let screenLayer = CALayer()
     /// Sized to the screen; touch indicators go here, in display points times the scale.
     let touchesLayer = CALayer()
+
+    /// How the picture should be resampled at the current layout (`applyScalingFilter(to:)`).
+    private(set) var scalingFilter = MirrorScalingFilter.minifyingStrongly
 
     private let buttonsLayer = CALayer()
     private let baseLayer = CAShapeLayer()
@@ -25,8 +30,14 @@ final class DeviceFrameLayers {
     private var buttonLayers: [CAShapeLayer] = []
 
     private var geometry: MirrorGeometry?
+    private var snapped: SnappedFrameLayout?
     private var pressed: FrameControl?
     private var isDark = false
+    private var backingScale: CGFloat = 1
+    private var framebufferPixelSize: CGSize?
+
+    /// False for the copies `HingeBendLayers` turns in 3D, where whole display pixels mean nothing.
+    var snapsToBackingPixels = true
 
     /// Hides the drawing (the container stays, with any layers added to it). The mirror hides
     /// it while `HingeBendLayers` draws the device bent.
@@ -54,9 +65,7 @@ final class DeviceFrameLayers {
         screenLayer.masksToBounds = true
         screenLayer.backgroundColor = NSColor.black.cgColor
         screenLayer.contentsGravity = .resize
-        // The window is usually much smaller than the framebuffer; trilinear avoids shimmer.
-        screenLayer.minificationFilter = .trilinear
-        screenLayer.magnificationFilter = .linear
+        scalingFilter.apply(to: screenLayer)
 
         detailLayer.fillColor = NSColor.black.cgColor
         homeButtonLayer.fillColor = NSColor(white: 0.05, alpha: 1).cgColor
@@ -72,6 +81,38 @@ final class DeviceFrameLayers {
         applyColors()
     }
 
+    /// The display's pixels per point (1 or 2). Edges are snapped to whole display pixels and
+    /// the shapes are drawn at this resolution; call it when the window changes display.
+    func setBackingScale(_ scale: CGFloat) {
+        guard scale.isFinite, scale > 0, scale != backingScale else { return }
+        backingScale = scale
+        relayout()
+    }
+
+    /// The size of the framebuffer in pixels, so that 1:1 is recognised and drawn exactly. Without
+    /// it, the device's scale from its catalogue entry stands in.
+    func setFramebufferPixelSize(_ size: CGSize?) {
+        let size = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+        guard size != framebufferPixelSize else { return }
+        framebufferPixelSize = size
+        relayout()
+    }
+
+    /// Sets the resampling filter and bias for the current layout on `layer`, the picture's layer.
+    /// `layout(_:)` already does this for the sublayers of `screenLayer` (and makes them fill it);
+    /// call it for a picture layer kept anywhere else. It only touches what changed.
+    func applyScalingFilter(to layer: CALayer) {
+        scalingFilter.apply(to: layer)
+    }
+
+    private func relayout() {
+        guard let geometry else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layout(geometry)
+        CATransaction.commit()
+    }
+
     func setPressed(_ control: FrameControl?) {
         guard control != pressed else { return }
         pressed = control
@@ -82,37 +123,61 @@ final class DeviceFrameLayers {
         CATransaction.commit()
     }
 
+    private func propagateContentsScale(_ scale: CGFloat) {
+        for layer: CALayer in [
+            container, buttonsLayer, baseLayer, bandLayer, bandMask, hingeLayer,
+            screenLayer, screenMask, detailLayer, homeButtonLayer, touchesLayer,
+        ] where layer.contentsScale != scale {
+            layer.contentsScale = scale
+        }
+        for layer in buttonLayers where layer.contentsScale != scale {
+            layer.contentsScale = scale
+        }
+    }
+
+    /// The framebuffer's pixel size: as set, else the display's points times the device's scale.
+    private func sourcePixels(for geometry: MirrorGeometry) -> CGSize? {
+        if let framebufferPixelSize { return framebufferPixelSize }
+        guard let deviceScale = geometry.shape.displayScale, deviceScale > 0 else { return nil }
+        return CGSize(width: geometry.displaySize.width * deviceScale, height: geometry.displaySize.height * deviceScale)
+    }
+
     /// Lays everything out for `geometry`. Call inside a transaction.
     func layout(_ geometry: MirrorGeometry) {
         self.geometry = geometry
         let s = geometry.scale
         let shape = geometry.shape
+        let backing = backingScale
+        propagateContentsScale(backing)
+
         container.bounds = CGRect(x: 0, y: 0, width: geometry.canvasSize.width * s, height: geometry.canvasSize.height * s)
 
-        let body = geometry.bodyInCanvas.scaled(by: s)
-        let bodyPath = shape.bodyCorners.map { $0.scaled(by: s).path(in: body, continuous: false) }
-            ?? CGPath(roundedRect: body, cornerWidth: shape.bodyCornerRadius * s, cornerHeight: shape.bodyCornerRadius * s, transform: nil)
+        let sourcePixels = sourcePixels(for: geometry)
+        let snapped = snapsToBackingPixels
+            ? geometry.snappedLayout(backingScale: backing, sourcePixels: sourcePixels)
+            : geometry.unsnappedLayout
+        self.snapped = snapped
+
+        let body = snapped.bodyInContainer
+        let screen = snapped.screenInContainer
+        let bodyPath = Self.roundedPath(in: body, radius: shape.bodyCornerRadius * s, corners: shape.bodyCorners?.scaled(by: s))
         baseLayer.frame = container.bounds
         baseLayer.path = bodyPath
         baseLayer.shadowPath = bodyPath
 
         bandLayer.frame = container.bounds
         bandMask.frame = bandLayer.bounds
-        let band = shape.bandWidth * s
+        let band = max(1 / backing, (shape.bandWidth * s * backing).rounded() / backing)
         let inner = body.insetBy(dx: band, dy: band)
         let innerRadius = max(0, shape.bodyCornerRadius * s - band)
         let ring = CGMutablePath()
         ring.addPath(bodyPath)
-        if let corners = shape.bodyCorners {
-            ring.addPath(corners.scaled(by: s).inset(by: band).path(in: inner, continuous: false))
-        } else {
-            ring.addRoundedRect(in: inner, cornerWidth: innerRadius, cornerHeight: innerRadius)
-        }
+        ring.addPath(Self.roundedPath(in: inner, radius: innerRadius, corners: shape.bodyCorners?.scaled(by: s).inset(by: band)))
         bandMask.path = ring
         bandLayer.startPoint = CGPoint(x: 0.5, y: 0)
         bandLayer.endPoint = CGPoint(x: 0.5, y: 1)
 
-        screenLayer.frame = geometry.screenInCanvas.scaled(by: s)
+        screenLayer.frame = screen
         if let corners = shape.screenCorners {
             screenLayer.cornerRadius = 0
             screenMask.frame = screenLayer.bounds
@@ -120,19 +185,38 @@ final class DeviceFrameLayers {
             screenLayer.mask = screenMask
         } else {
             screenLayer.mask = nil
-            screenLayer.cornerRadius = shape.screenCornerRadius * s
+            screenLayer.cornerCurve = .continuous
+            screenLayer.cornerRadius = min(shape.screenCornerRadius * s, screen.width / 2, screen.height / 2)
         }
         touchesLayer.frame = screenLayer.frame
 
+        if let sourcePixels {
+            scalingFilter = snapped.screenBackingPixels == sourcePixels
+                ? .pixelExact
+                : MirrorScalingFilter.choose(pixelRatio: snapped.screenBackingPixels.width / sourcePixels.width)
+        } else {
+            // Unknown framebuffer: assume the common case of a picture larger than the window.
+            scalingFilter = s * backing >= 3 ? .magnifying : .minifyingStrongly
+        }
+        scalingFilter.apply(to: screenLayer)
+        // The live picture is a sublayer of the opening: keep it filling the opening, with the
+        // filter for this size, even when a new backing scale or framebuffer size lays out again.
+        for picture in screenLayer.sublayers ?? [] {
+            if picture.frame != screenLayer.bounds { picture.frame = screenLayer.bounds }
+            scalingFilter.apply(to: picture)
+        }
+
         hingeLayer.frame = container.bounds
-        hingeLayer.path = shape.hasFrame ? Self.hingePath(geometry) : nil
+        hingeLayer.path = shape.hasFrame ? Self.hingePath(geometry, bodyRect: body, screenRect: screen) : nil
 
         detailLayer.frame = container.bounds
-        detailLayer.path = shape.hasFrame ? Self.detailPath(geometry) : nil
+        detailLayer.path = shape.hasFrame ? Self.detailPath(geometry, bodyRect: body, screenRect: screen) : nil
 
         homeButtonLayer.frame = container.bounds
-        if let center = geometry.homeButtonCenter, let diameter = shape.homeButtonDiameter {
-            let rect = CGRect(x: (center.x - diameter / 2) * s, y: (center.y - diameter / 2) * s, width: diameter * s, height: diameter * s)
+        if shape.homeButtonDiameter != nil, let diameter = shape.homeButtonDiameter {
+            let center = CGPoint(x: screen.midX, y: (screen.maxY + body.maxY) / 2)
+            let d = diameter * s
+            let rect = CGRect(x: center.x - d / 2, y: center.y - d / 2, width: d, height: d)
             homeButtonLayer.path = CGPath(ellipseIn: rect, transform: nil)
             homeButtonLayer.lineWidth = max(1, 2.5 * s)
         }
@@ -154,8 +238,10 @@ final class DeviceFrameLayers {
     private func layoutButtons() {
         guard let geometry else { return }
         let buttons = geometry.shape.buttons
+        let backing = backingScale
         while buttonLayers.count < buttons.count {
             let layer = CAShapeLayer()
+            layer.contentsScale = backing
             buttonsLayer.addSublayer(layer)
             buttonLayers.append(layer)
         }
@@ -164,6 +250,8 @@ final class DeviceFrameLayers {
         }
         buttonsLayer.frame = container.bounds
         let s = geometry.scale
+        let body = snapped?.bodyInContainer ?? geometry.bodyInCanvas.scaled(by: s)
+        let offset = snapped?.localOffset ?? .zero
         for (button, layer) in zip(buttons, buttonLayers) {
             var rect = geometry.buttonRect(button)
             // A pressed button sinks into the body.
@@ -175,28 +263,69 @@ final class DeviceFrameLayers {
                 case .top: rect.origin.y += travel
                 }
             }
-            let scaled = rect.scaled(by: s)
+            var scaled = rect.scaled(by: s).offsetBy(dx: offset.x, dy: offset.y)
+            // Keep each button seamlessly attached to the snapped body edge.
+            let overlap = max(1, s)
+            switch button.edge {
+            case .left:
+                let depth = max(1, button.depth * s)
+                let travel = pressed == button.control ? DeviceShape.buttonDepth * 0.45 * s : 0
+                scaled.origin.x = body.minX - depth + travel
+                scaled.size.width = depth + overlap
+            case .right:
+                let depth = max(1, button.depth * s)
+                let travel = pressed == button.control ? DeviceShape.buttonDepth * 0.45 * s : 0
+                scaled.origin.x = body.maxX - overlap - travel
+                scaled.size.width = depth + overlap
+            case .top:
+                let depth = max(1, button.depth * s)
+                let travel = pressed == button.control ? DeviceShape.buttonDepth * 0.45 * s : 0
+                scaled.origin.y = body.minY - depth + travel
+                scaled.size.height = depth + overlap
+            }
             let radius = min(scaled.width, scaled.height) / 2
             layer.frame = buttonsLayer.bounds
             layer.path = CGPath(roundedRect: scaled, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
     }
 
+    /// Continuous rounded-rectangle outline matching Apple's `.continuous` corner curve so the outer
+    /// body, metal band and screen corners run parallel.
+    nonisolated static func roundedPath(in rect: CGRect, radius: CGFloat, corners: DeviceShape.Corners?) -> CGPath {
+        guard rect.width > 0, rect.height > 0 else { return CGPath(rect: .zero, transform: nil) }
+        if let corners {
+            return corners.path(in: rect, continuous: true)
+        }
+        let clamped = min(max(0, radius), rect.width / 2, rect.height / 2)
+        if clamped <= 0 {
+            return CGPath(rect: rect, transform: nil)
+        }
+        return RoundedRectangle(cornerRadius: clamped, style: .continuous).path(in: rect).cgPath
+    }
+
     /// The Dynamic Island or notch, or the speaker and camera of a Home-button device, in canvas
     /// points times the scale. `DeviceFrameRenderer` draws the same path for framed captures.
-    nonisolated static func detailPath(_ geometry: MirrorGeometry) -> CGPath {
+    nonisolated static func detailPath(
+        _ geometry: MirrorGeometry,
+        bodyRect: CGRect? = nil,
+        screenRect: CGRect? = nil
+    ) -> CGPath {
         let s = geometry.scale
-        let screen = geometry.screenInCanvas
+        let screen = screenRect ?? geometry.screenInCanvas.scaled(by: s)
+        let body = bodyRect ?? geometry.bodyInCanvas.scaled(by: s)
         let path = CGMutablePath()
         switch geometry.shape.cutout {
         case .island(let size, let top):
-            let rect = CGRect(x: screen.midX - size.width / 2, y: screen.minY + top, width: size.width, height: size.height).scaled(by: s)
+            let w = size.width * s
+            let h = size.height * s
+            let rect = CGRect(x: screen.midX - w / 2, y: screen.minY + top * s, width: w, height: h)
             path.addRoundedRect(in: rect, cornerWidth: rect.height / 2, cornerHeight: rect.height / 2)
         case .notch(let size):
-            let x0 = (screen.midX - size.width / 2) * s
-            let x1 = (screen.midX + size.width / 2) * s
-            let top = screen.minY * s - 1
-            let bottom = (screen.minY + size.height) * s
+            let halfW = size.width * s / 2
+            let x0 = screen.midX - halfW
+            let x1 = screen.midX + halfW
+            let top = screen.minY - 1
+            let bottom = screen.minY + size.height * s
             let outer = 6 * s
             let inner = min(20 * s, (bottom - top) * 0.6)
             path.move(to: CGPoint(x: x0 - outer, y: top))
@@ -209,18 +338,26 @@ final class DeviceFrameLayers {
             path.addQuadCurve(to: CGPoint(x: x1 + outer, y: top), control: CGPoint(x: x1, y: top))
             path.closeSubpath()
         case .punchHole(let diameter, let top):
-            let rect = CGRect(x: screen.midX - diameter / 2, y: screen.minY + top, width: diameter, height: diameter).scaled(by: s)
+            let d = diameter * s
+            let rect = CGRect(x: screen.midX - d / 2, y: screen.minY + top * s, width: d, height: d)
             path.addEllipse(in: rect)
         case .none:
             break
         }
         if geometry.shape.hasHomeButton {
             // Earpiece and front camera in the top bezel (`applyColors` greys them).
-            let body = geometry.bodyInCanvas
             let centerY = (body.minY + screen.minY) / 2
-            let speaker = CGRect(x: screen.midX - screen.width * 0.07, y: centerY - 3, width: screen.width * 0.14, height: 6).scaled(by: s)
+            let speakerW = screen.width * 0.14
+            let speakerH = 6 * s
+            let speaker = CGRect(x: screen.midX - speakerW / 2, y: centerY - speakerH / 2, width: speakerW, height: speakerH)
             path.addRoundedRect(in: speaker, cornerWidth: speaker.height / 2, cornerHeight: speaker.height / 2)
-            let camera = CGRect(x: screen.midX - 5, y: centerY - 5 - (screen.minY - body.minY) * 0.22, width: 10, height: 10).scaled(by: s)
+            let camD = 10 * s
+            let camera = CGRect(
+                x: screen.midX - camD / 2,
+                y: centerY - camD / 2 - (screen.minY - body.minY) * 0.22,
+                width: camD,
+                height: camD
+            )
             path.addEllipse(in: camera)
         }
         return path
@@ -228,34 +365,37 @@ final class DeviceFrameLayers {
 
     /// The spine of a closed foldable along the body's left edge, or the short lines in the
     /// bezel where an open one folds, in canvas points times the scale. Nil for other devices.
-    nonisolated static func hingePath(_ geometry: MirrorGeometry) -> CGPath? {
+    nonisolated static func hingePath(
+        _ geometry: MirrorGeometry,
+        bodyRect: CGRect? = nil,
+        screenRect: CGRect? = nil
+    ) -> CGPath? {
         guard let hinge = geometry.shape.hinge else { return nil }
         let s = geometry.scale
-        let body = geometry.bodyInCanvas
+        let body = bodyRect ?? geometry.bodyInCanvas.scaled(by: s)
+        let screen = screenRect ?? geometry.screenInCanvas.scaled(by: s)
         let path = CGMutablePath()
         switch hinge {
         case .spine(let width):
-            let inset = geometry.shape.bandWidth
-            let spine = CGRect(x: body.minX, y: body.minY + inset, width: width, height: body.height - 2 * inset).scaled(by: s)
+            let inset = geometry.shape.bandWidth * s
+            let spine = CGRect(x: body.minX, y: body.minY + inset, width: width * s, height: max(0, body.height - 2 * inset))
             path.addRoundedRect(in: spine, cornerWidth: spine.width / 2, cornerHeight: spine.width / 2)
         case .topSpine(let height):
-            let inset = geometry.shape.bandWidth
-            let spine = CGRect(x: body.minX + inset, y: body.minY, width: body.width - 2 * inset, height: height).scaled(by: s)
+            let inset = geometry.shape.bandWidth * s
+            let spine = CGRect(x: body.minX + inset, y: body.minY, width: max(0, body.width - 2 * inset), height: height * s)
             path.addRoundedRect(in: spine, cornerWidth: spine.height / 2, cornerHeight: spine.height / 2)
         case .crease:
-            let screen = geometry.screenInCanvas
-            let thickness: CGFloat = 1
-            let left = CGRect(x: body.minX, y: screen.midY - thickness / 2, width: screen.minX - body.minX, height: thickness)
-            let right = CGRect(x: screen.maxX, y: screen.midY - thickness / 2, width: body.maxX - screen.maxX, height: thickness)
-            path.addRect(left.scaled(by: s))
-            path.addRect(right.scaled(by: s))
+            let thickness = max(1, s)
+            let left = CGRect(x: body.minX, y: screen.midY - thickness / 2, width: max(0, screen.minX - body.minX), height: thickness)
+            let right = CGRect(x: screen.maxX, y: screen.midY - thickness / 2, width: max(0, body.maxX - screen.maxX), height: thickness)
+            path.addRect(left)
+            path.addRect(right)
         case .verticalCrease:
-            let screen = geometry.screenInCanvas
-            let thickness: CGFloat = 1
-            let top = CGRect(x: screen.midX - thickness / 2, y: body.minY, width: thickness, height: screen.minY - body.minY)
-            let bottom = CGRect(x: screen.midX - thickness / 2, y: screen.maxY, width: thickness, height: body.maxY - screen.maxY)
-            path.addRect(top.scaled(by: s))
-            path.addRect(bottom.scaled(by: s))
+            let thickness = max(1, s)
+            let top = CGRect(x: screen.midX - thickness / 2, y: body.minY, width: thickness, height: max(0, screen.minY - body.minY))
+            let bottom = CGRect(x: screen.midX - thickness / 2, y: screen.maxY, width: thickness, height: max(0, body.maxY - screen.maxY))
+            path.addRect(top)
+            path.addRect(bottom)
         }
         return path
     }
@@ -263,7 +403,7 @@ final class DeviceFrameLayers {
     private func applyColors() {
         CATransaction.begin()
         CATransaction.setDisableActions(pressed == nil)
-        let palette = DeviceFramePalette(dark: isDark)
+        let palette = DeviceFramePalette(dark: isDark, metalRGB: geometry?.shape.metalRGB)
         bandLayer.colors = palette.metal.map(\.cgColor)
         baseLayer.fillColor = palette.body.cgColor
         baseLayer.shadowOpacity = isDark ? 0.5 : 0.3
@@ -282,12 +422,62 @@ final class DeviceFrameLayers {
 }
 
 /// The drawn device's colours, shared by the mirror and by framed captures.
-struct DeviceFramePalette {
+struct DeviceFramePalette: Equatable, Sendable {
     let dark: Bool
+    /// Optional sRGB metal midtone (`0xRRGGBB`) for the device's enclosure finish.
+    let metalRGB: UInt32?
+
+    init(dark: Bool, metalRGB: UInt32? = nil) {
+        self.dark = dark
+        self.metalRGB = metalRGB
+    }
+
+    private var adjustedBase: (r: CGFloat, g: CGFloat, b: CGFloat)? {
+        guard let metalRGB else { return nil }
+        var r = CGFloat((metalRGB >> 16) & 0xFF) / 255
+        var g = CGFloat((metalRGB >> 8) & 0xFF) / 255
+        var b = CGFloat(metalRGB & 0xFF) / 255
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        if dark {
+            // Keep dark anodized finishes legible against the dark canvas without washing out hue.
+            if lum < 0.28 {
+                let lift = 0.28 - lum
+                r = min(1, r + lift * 0.75)
+                g = min(1, g + lift * 0.75)
+                b = min(1, b + lift * 0.75)
+            }
+        } else {
+            // Keep very light silver/starlight finishes clearly bounded on a white canvas.
+            if lum > 0.78 {
+                let scale = 0.78 / lum
+                r *= scale
+                g *= scale
+                b *= scale
+            }
+        }
+        return (r, g, b)
+    }
+
+    private static func mix(
+        _ base: (r: CGFloat, g: CGFloat, b: CGFloat),
+        toward target: CGFloat,
+        amount: CGFloat
+    ) -> NSColor {
+        let r = base.r + (target - base.r) * amount
+        let g = base.g + (target - base.g) * amount
+        let b = base.b + (target - base.b) * amount
+        return NSColor(srgbRed: min(max(r, 0), 1), green: min(max(g, 0), 1), blue: min(max(b, 0), 1), alpha: 1)
+    }
 
     /// The metal band's gradient, top to bottom.
     var metal: [NSColor] {
-        dark ? [NSColor(white: 0.44, alpha: 1), NSColor(white: 0.26, alpha: 1)]
+        if let base = adjustedBase {
+            let top = Self.mix(base, toward: 1, amount: dark ? 0.14 : 0.18)
+            let bottom = Self.mix(base, toward: 0, amount: dark ? 0.30 : 0.26)
+            return [top, bottom]
+        }
+        return dark
+            ? [NSColor(white: 0.44, alpha: 1), NSColor(white: 0.26, alpha: 1)]
             : [NSColor(white: 0.52, alpha: 1), NSColor(white: 0.30, alpha: 1)]
     }
 
@@ -300,11 +490,28 @@ struct DeviceFramePalette {
     }
 
     /// A foldable's spine and fold lines.
-    var hinge: NSColor { NSColor(white: dark ? 0.36 : 0.40, alpha: 1) }
+    var hinge: NSColor {
+        if let base = adjustedBase {
+            return Self.mix(base, toward: 0, amount: dark ? 0.18 : 0.14)
+        }
+        return NSColor(white: dark ? 0.36 : 0.40, alpha: 1)
+    }
 
     func homeButtonFill(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.2 : 0.05, alpha: 1) }
-    func homeButtonRing(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.55 : 0.32, alpha: 1) }
-    func button(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.2 : (dark ? 0.4 : 0.42), alpha: 1) }
+
+    func homeButtonRing(pressed: Bool) -> NSColor {
+        if let base = adjustedBase, !pressed {
+            return Self.mix(base, toward: 0, amount: dark ? 0.22 : 0.18)
+        }
+        return NSColor(white: pressed ? 0.55 : 0.32, alpha: 1)
+    }
+
+    func button(pressed: Bool) -> NSColor {
+        if let base = adjustedBase {
+            return Self.mix(base, toward: 0, amount: pressed ? 0.48 : (dark ? 0.12 : 0.14))
+        }
+        return NSColor(white: pressed ? 0.2 : (dark ? 0.4 : 0.42), alpha: 1)
+    }
 }
 
 extension CGRect {

@@ -35,6 +35,7 @@ final class HingeBendLayers {
     init() {
         layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         for (half, drawing) in [(upperHalf, upperDrawing), (lowerHalf, lowerDrawing)] {
+            drawing.snapsToBackingPixels = false
             half.masksToBounds = true
             half.addSublayer(drawing.container)
             layer.addSublayer(half)
@@ -107,7 +108,11 @@ final class HingeBendLayers {
         }
 
         shadowMask.frame = shadow.bounds
-        shadowMask.path = CGPath(roundedRect: body, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        shadowMask.path = DeviceFrameLayers.roundedPath(
+            in: body,
+            radius: radius,
+            corners: geometry.shape.bodyCorners?.scaled(by: s)
+        )
     }
 
     /// Room around the canvas for the body's shadow, in view points.
@@ -178,6 +183,13 @@ final class HingeBendLayers {
     func setAppearance(dark: Bool) {
         for drawing in [upperDrawing, lowerDrawing] {
             drawing.setAppearance(dark: dark)
+        }
+    }
+
+    /// The display's pixels per point, so the copies' shapes are drawn at its resolution.
+    func setBackingScale(_ scale: CGFloat) {
+        for drawing in [upperDrawing, lowerDrawing] {
+            drawing.setBackingScale(scale)
         }
     }
 
