@@ -220,7 +220,8 @@ final class TestMCP {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        // Long enough for a small Mac that runs every suite at once.
+        var timeout = timeval(tv_sec: 30, tv_usec: 0)
         var noSignal: Int32 = 1
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0

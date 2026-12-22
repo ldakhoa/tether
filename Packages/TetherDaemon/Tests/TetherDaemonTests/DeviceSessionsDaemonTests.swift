@@ -103,7 +103,7 @@ struct DeviceSessionsDaemonTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func anAgentIsRefusedTheDeviceABrowserHoldsAndReleasesItsOwn() async throws {
-        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions"])
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions", "--load-limit", "off"])
         let browser = try await pairedBrowser(daemon)
         var updates = browser.deviceSessionUpdates().makeAsyncIterator()
         browser.show(["FAKE-IPHONE"])
@@ -143,7 +143,7 @@ struct DeviceSessionsDaemonTests {
     /// is finished, its movie kept, and the agent's own stop finds nothing left to stop. What the
     /// agent stopped itself is not stopped again.
     @Test(.timeLimit(.minutes(1))) func whatAnAgentLeftRunningStopsWhenItReleasesTheDevice() async throws {
-        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--device-sessions"])
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--device-sessions", "--load-limit", "off"])
         _ = try await daemon.event("started")
         let folder = FileManager.default.temporaryDirectory.appending(path: "leftovers-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

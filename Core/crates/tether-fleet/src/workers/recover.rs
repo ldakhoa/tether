@@ -1441,10 +1441,11 @@ mod tests {
         use std::os::unix::process::CommandExt;
         let avd = format!("Fleet-CI-test-{}", std::process::id());
         let run = |program: &str| {
-            Command::new("/usr/bin/yes")
+            // A shell that waits for input: it leaves its arguments as they were, for `ps`.
+            Command::new("/bin/bash")
                 .arg0(program)
-                .args(["-avd", &avd])
-                .stdout(Stdio::null())
+                .args(["-c", "read -r line", "-avd", &avd])
+                .stdin(Stdio::piped())
                 .spawn()
                 .unwrap()
         };

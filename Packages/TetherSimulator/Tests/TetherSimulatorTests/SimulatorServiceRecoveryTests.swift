@@ -188,7 +188,7 @@ struct SimulatorServiceRecoveryTests {
         let recovery = mac.recovery()
         let failed = Mutex(false)
         let value = try await recovery.run { () async throws -> String in
-            if failed.withLock({ defer { $0 = true }; return $0 }) { return "listed" }
+            if failed.withLock({ value in defer { value = true }; return value }) { return "listed" }
             _ = try await recovery.run { try mac.read() }
             throw Self.broken
         }

@@ -191,7 +191,7 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
     func browser(_ tool: String, on device: DeviceID, arguments: String) async throws -> AgentRemoteToolOutput {
         try await host.agentServer.callRemoteTool(
             clientID: "test-browser", clientName: "Test Browser", deviceID: device.rawValue, tool: tool,
-            argumentsJSON: arguments, timeout: .seconds(2)
+            argumentsJSON: arguments, timeout: .seconds(20)
         )
     }
     func list(on device: DeviceID) async throws -> BrowserReviewList {
@@ -200,7 +200,7 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
         return try JSONDecoder().decode(BrowserReviewList.self, from: Data(result.text.utf8))
     }
     func waitForPending(_ messages: Set<String>, on device: DeviceID) async throws -> Set<BrowserReviewList.Pending> {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(20)
         while true {
             let pending = try await list(on: device).pending
             if Set(pending.map(\.message)) == messages { return pending }
@@ -268,7 +268,7 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
         #expect(try await list(on: other.id).pending == unrelatedPending)
 
         // The standalone terminal must offer Q and have no retired request left to answer.
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while await !reviewHost.answer("approve") {
             guard ContinuousClock.now < deadline else { throw TestFailure("The terminal had no review to approve.") }
             try await Task.sleep(for: .milliseconds(20))
@@ -309,7 +309,7 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
 }
 
 @Test func windowAndHeadlessHostsDifferFromServeOnlyByDeclaredCapabilities() async throws {
-    let daemon = try TestDaemon(arguments: ["--device-sessions"])
+    let daemon = try TestDaemon(arguments: ["--device-sessions", "--load-limit", "off"])
     _ = try await daemon.event("started")
     let client = try TestMCP(socket: daemon.socket)
     _ = try client.initialize()

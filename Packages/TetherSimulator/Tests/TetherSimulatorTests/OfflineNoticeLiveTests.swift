@@ -46,7 +46,7 @@ private final class EchoServer: @unchecked Sendable {
             guard let end = request.firstRange(of: Data("\r\n\r\n".utf8)) else { return answer(connection, buffered: request) }
             request.removeSubrange(..<end.upperBound)
             let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok"
-            connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in answer(connection, buffered: request) })
+            connection.send(content: Data(reply.utf8), completion: .contentProcessed { [request] _ in answer(connection, buffered: request) })
         }
     }
 
