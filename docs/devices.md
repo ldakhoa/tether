@@ -171,8 +171,9 @@ slower.
 
 If the USB screen stream includes sound, Tether plays it through the Mac's audio output while the device
 is open in a mirror window or on the canvas. Adjust the volume on the Mac. Screenshots carry no
-audio, and neither does the display stream; the preview doesn't add sound to recordings or remote
-streams.
+audio, and neither does the display stream: a device mirrored that way plays its own sound. When sound
+on the Mac is preferred, a device on USB is mirrored from the macOS screen stream instead, as long as
+Tether has camera access. The preview doesn't add sound to recordings or remote streams.
 
 When the screen turns off, the Mac window and device canvas hide the last frame. **Wake** presses
 Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries

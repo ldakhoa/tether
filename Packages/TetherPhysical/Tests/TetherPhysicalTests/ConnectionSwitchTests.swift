@@ -78,7 +78,9 @@ struct ConnectionSwitchTests {
                           ]}}
                         """.utf8)
                 } else if command.starts(with: ["device", "capture", "screenshot"]) {
-                    let panel = command[try #require(command.firstIndex(of: "--display-unique-id")) + 1]
+                    // Only a device with several panels is asked for one of them.
+                    let hasPanels = activePanel.withLock { $0 } != nil
+                    let panel = hasPanels ? command[try #require(command.firstIndex(of: "--display-unique-id")) + 1] : "main"
                     captures.withLock { $0.append(panel) }
                     let path = command[try #require(command.firstIndex(of: "--destination")) + 1]
                     let output = try #require(CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil))
@@ -138,7 +140,7 @@ struct ConnectionSwitchTests {
         private let audio = Mutex(false)
         var previewsAudio: Bool { audio.withLock { $0 } }
 
-        func setAudioPreviewEnabled(_ enabled: Bool) {
+        func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
             audio.withLock { $0 = enabled }
         }
 
@@ -165,6 +167,32 @@ struct ConnectionSwitchTests {
                 attempts.withLock { $0 += 1 }
                 guard record.descriptor.connection == .usb, available.withLock({ $0 }) else { return nil }
                 return FakeCapture()
+            }
+        }
+    }
+
+    /// Starts a synthetic device's stream over the loopback interface, once it has refused the
+    /// given number of times, and keeps count.
+    final class FakeStreamSource: Sendable {
+        private let refusals: Mutex<Int>
+        private let attempts = Mutex(0)
+
+        init(refusals: Int = 0) { self.refusals = Mutex(refusals) }
+
+        var startCount: Int { attempts.withLock { $0 } }
+
+        private struct Refusing: DeviceStreamStarter {
+            func start(host: String, port: UInt16, active: () -> Bool) -> (answer: DeviceStreamAnswer, sender: any DeviceStreamSender)? { nil }
+        }
+
+        var starter: PhysicalDeviceSession.StreamStarter {
+            { [self] profile in
+                attempts.withLock { $0 += 1 }
+                let refuses = refusals.withLock { left in
+                    defer { left = max(0, left - 1) }
+                    return left > 0
+                }
+                return refuses ? Refusing() : SyntheticStreamStarter(profile: profile, width: 752, height: 1334, megabits: 4)
             }
         }
     }
@@ -616,6 +644,185 @@ struct ConnectionSwitchTests {
         await session.invalidate()
         session.setAudioPreviewEnabled(true)
         #expect(!second.previewsAudio)
+    }
+
+    /// A phone that offers the display stream, and a session on it that someone watches.
+    private struct StreamingPhone {
+        let deviceCtl: FakeDeviceCtl
+        let backend: PhysicalDeviceBackend
+        let session: PhysicalDeviceSession
+        private let viewer: Task<Void, Never>
+
+        init(transport: String = "wired", capture: FakeCaptureSource, stream: FakeStreamSource = FakeStreamSource(),
+             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic) async throws {
+            let deviceCtl = FakeDeviceCtl(transport: transport, features: [
+                "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.feature.startmediastream"
+            ], tunnelAddress: "::1")
+            var timing = ConnectionSwitchTests.fastTiming
+            timing.captureRetry = .seconds(3600)
+            timing.streamRetry = .seconds(2)
+            backend = PhysicalDeviceBackend(
+                options: PhysicalBackendOptions(pollInterval: .seconds(3600), mirror: mirror),
+                deviceCtl: DeviceCtl(panelPreview: URL(fileURLWithPath: "/test/panel-preview"), runner: deviceCtl.runner),
+                timing: timing, captureOpener: capture.opener, streamStarter: stream.starter)
+            self.deviceCtl = deviceCtl
+            _ = try await backend.devices()
+            let session = try #require(try await backend.openSession(for: ConnectionSwitchTests.phone) as? PhysicalDeviceSession)
+            self.session = session
+            // As the app does it: whoever shows the picture takes up each new display.
+            viewer = Task {
+                var frames: Task<Void, Never>?
+                for await _ in session.activeDisplayUpdates() {
+                    frames?.cancel()
+                    guard let display = session.display else { continue }
+                    frames = Task { for await _ in display.frames() {} }
+                }
+                frames?.cancel()
+            }
+        }
+
+        func move(to transport: String) async throws {
+            deviceCtl.setTransport(transport)
+            _ = try await backend.devices()
+            await session.followingFinished()
+        }
+
+        var streams: Bool { (session.display as? PollingDisplay)?.receivingVideo == true }
+        var capture: FakeCapture? { session.display as? FakeCapture }
+
+        /// Whether `condition` came true within ten seconds.
+        func reaches(_ condition: () -> Bool) async throws -> Bool {
+            let start = ContinuousClock.now
+            while ContinuousClock.now - start < .seconds(10) {
+                if condition() { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return condition()
+        }
+
+        func close() async {
+            await session.invalidate()
+            viewer.cancel()
+        }
+    }
+
+    @Test func preferredSoundFromTheStartUsesTheScreenCapture() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource())
+        #expect(phone.session.display is PollingDisplay)
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        #expect(phone.capture?.previewsAudio == true)
+        #expect(phone.session.mirrorDescription == "Screen capture · USB")
+        await phone.close()
+    }
+
+    @Test func preferringSoundMovesARunningMirrorBothWays() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await StreamingPhone(capture: captures)
+        phone.session.setAudioPreviewEnabled(true)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(captures.openCount == 0)
+
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let capture = try #require(phone.capture)
+        #expect(capture.previewsAudio)
+
+        phone.session.setAudioPreviewEnabled(true, preferred: false)
+        await phone.session.followingFinished()
+        #expect(phone.capture == nil)
+        #expect(!capture.previewsAudio)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    @Test func soundThatIsOffPrefersNothing() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await StreamingPhone(capture: captures)
+        phone.session.setAudioPreviewEnabled(false, preferred: true)
+        await phone.session.followingFinished()
+        #expect(phone.session.display is PollingDisplay)
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
+    @Test func preferredSoundWithoutCameraAccessKeepsTheDisplayStream() async throws {
+        let captures = FakeCaptureSource(available: false)
+        let stream = FakeStreamSource()
+        let phone = try await StreamingPhone(capture: captures, stream: stream)
+        #expect(try await phone.reaches { phone.streams })
+        let display = try #require(phone.session.display)
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        #expect(captures.openCount == 1)
+        #expect(phone.session.display === display)
+        #expect(phone.streams)
+        #expect(stream.startCount == 1)
+        await phone.close()
+    }
+
+    @Test func preferredSoundFollowsTheCable() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource())
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let first = try #require(phone.capture)
+
+        try await phone.move(to: "localNetwork")
+        #expect(!first.previewsAudio)
+        #expect(try await phone.reaches { phone.streams })
+
+        // Over Wi-Fi the preference changes nothing.
+        phone.session.setAudioPreviewEnabled(true, preferred: false)
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        #expect(phone.streams)
+
+        try await phone.move(to: "wired")
+        let second = try #require(phone.capture)
+        #expect(second !== first)
+        #expect(second.previewsAudio)
+
+        await phone.session.invalidate()
+        #expect(!second.previewsAudio)
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        #expect(!second.previewsAudio)
+        await phone.close()
+    }
+
+    /// The device refuses the first two starts, and macOS's screen capture cannot be opened.
+    @Test func aRefusedStreamIsTriedAgainWhenNothingElseCanBeOpened() async throws {
+        let captures = FakeCaptureSource(available: false)
+        let stream = FakeStreamSource(refusals: 2)
+        let phone = try await StreamingPhone(capture: captures, stream: stream)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.startCount == 3)
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    @Test func aRefusedStreamGivesWayToTheScreenCapture() async throws {
+        let stream = FakeStreamSource(refusals: .max)
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream)
+        #expect(try await phone.reaches { phone.capture != nil })
+        let starts = stream.startCount
+        try await Task.sleep(for: .seconds(1))
+        #expect(stream.startCount == starts)
+        await phone.close()
+    }
+
+    @Test func theCapturePolicyNeverStartsTheDisplayStream() async throws {
+        let stream = FakeStreamSource()
+        let captured = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream, mirror: .capture)
+        #expect(captured.capture != nil)
+        await captured.close()
+        let shots = try await StreamingPhone(capture: FakeCaptureSource(available: false), stream: stream, mirror: .capture)
+        #expect(shots.session.display is PollingDisplay)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!shots.streams)
+        #expect(stream.startCount == 0)
+        await shots.close()
     }
 
     @Test func aSessionOpenedOnWiFiMovesToTheLiveStreamWhenPluggedIn() async throws {

@@ -252,7 +252,7 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
     public var info: DisplayInfo { state.withLock { $0.info } }
     public var latestFrame: DisplayFrame? { broadcaster.latest }
 
-    public func setAudioPreviewEnabled(_ enabled: Bool) {
+    public func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
         sessionQueue.async { [self] in
             if enabled, audioPreview == nil {
                 let preview = AVCaptureAudioPreviewOutput()

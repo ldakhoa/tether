@@ -46,12 +46,19 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// How long a mirror left on screenshots over USB waits before trying the live stream again.
     let captureRetry: Duration
     let mayCapture: Bool
+    /// Whether the mirror may come from the device's display stream.
+    let mayStream: Bool
+    /// Starts the display stream in tests; nil starts it with the helper.
+    let streamStarter: StreamStarter?
     /// The display shown now, announced again whenever the mirror changes source.
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
 
     /// Opens the live stream of a device on USB; nil when there is none to open (no camera
     /// access, or the device's screen is not offered).
     typealias CaptureOpener = @Sendable (_ record: PhysicalMapping.DeviceRecord, _ fallbackInfo: DisplayInfo) async -> (any DeviceDisplay)?
+
+    /// What starts the device's display stream with a profile.
+    typealias StreamStarter = @Sendable (DeviceStreamProfile) -> any DeviceStreamStarter
 
     /// Which way the gesture in progress goes: a gesture stays on the route it started on.
     enum TouchRoute: Sendable {
@@ -109,6 +116,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 (capture as? any DeviceAudioPreview)?.setAudioPreviewEnabled(previewsAudio)
             }
         }
+        /// The sound matters more than a sharper picture: over USB the mirror uses macOS's screen
+        /// capture, which carries sound, even where the device offers the display stream.
+        var prefersSound = false
         /// Screenshots, when there is no live stream and the device has a display.
         var polling: PollingDisplay?
         /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
@@ -119,7 +129,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// When the live stream was last tried on USB and could not be opened.
         var captureMissedAt: ContinuousClock.Instant?
         /// The CoreDevice display stream of a device without panels (`streamDisplay`).
-        var displayStream = DisplayStreamState()
+        var displayStream: DisplayStreamState
         var invalidated = false
     }
 
@@ -148,8 +158,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         orientation: DeviceOrientation,
         captureDisplay: (any DeviceDisplay)?,
         mayCapture: Bool,
+        mayStream: Bool,
         openCapture: @escaping CaptureOpener,
-        captureRetry: Duration,
+        streamStarter: StreamStarter?,
+        timing: PhysicalDeviceBackend.WatchTiming,
         capabilities: DeviceCapabilities
     ) {
         self.record = record
@@ -164,14 +176,17 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         self.orientations = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: orientation)
         self.openCapture = openCapture
         self.mayCapture = mayCapture
-        self.captureRetry = captureRetry
+        self.mayStream = mayStream
+        self.streamStarter = streamStarter
+        self.captureRetry = timing.captureRetry
         self.capabilities = capabilities
         let missed = panel == nil && captureDisplay == nil && record.descriptor.connection == .usb
-            && !(mayCapture && deviceCtl.panelPreview != nil && PhysicalMapping.offersDisplayStream(features: record.features))
+            && !(mayStream && deviceCtl.panelPreview != nil && PhysicalMapping.offersDisplayStream(features: record.features))
         self.mirror = Mutex(
             Mirror(
                 device: record.descriptor, panel: panel, capture: captureDisplay, wanted: record.descriptor.connection,
-                captureMissedAt: missed ? .now : nil
+                captureMissedAt: missed ? .now : nil,
+                displayStream: DisplayStreamState(firstRetry: timing.streamRetry)
             )
         )
     }
@@ -232,9 +247,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
 
         // The live stream needs USB and camera access; anything else falls back to screenshots.
-        let mayCapture = backend.options.mirror == .automatic && !record.isSimulator && record.udid != nil
+        let mayCapture = backend.options.mirror != .screenshots && !record.isSimulator && record.udid != nil
+        let mayStream = mayCapture && backend.options.mirror == .automatic
         let openCapture: CaptureOpener = mayCapture ? backend.captureOpener : { @Sendable _, _ in nil }
-        let streamsDisplay = mayCapture && panel == nil && deviceCtl.panelPreview != nil
+        let streamsDisplay = mayStream && panel == nil && deviceCtl.panelPreview != nil
             && PhysicalMapping.offersDisplayStream(features: record.features)
         let capture = panel == nil && !streamsDisplay && record.descriptor.connection == .usb ? await openCapture(record, info) : nil
 
@@ -255,8 +271,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             orientation: orientation,
             captureDisplay: capture,
             mayCapture: mayCapture,
+            mayStream: mayStream,
             openCapture: openCapture,
-            captureRetry: backend.timing.captureRetry,
+            streamStarter: backend.streamStarter,
+            timing: backend.timing,
             capabilities: capabilities
         )
         if capture == nil, capabilities.contains(.display) {
@@ -407,7 +425,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 try? await Task.sleep(for: .milliseconds(250))
                 continue
             }
-            if let helper = deviceCtl.panelPreview, listed.descriptor.modelIdentifier == "iPhone19,4",
+            if mayStream, let helper = deviceCtl.panelPreview, listed.descriptor.modelIdentifier == "iPhone19,4",
                 let panel = mirror.withLock({ $0.panel }), await streamCoreDevice(panel, helper: helper) {
                 continue
             }
@@ -447,9 +465,18 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         mirror.withLock { $0.directCapture ?? $0.polling }
     }
 
-    public func setAudioPreviewEnabled(_ enabled: Bool) {
+    /// With `preferred`, a mirror over USB moves to macOS's screen capture, and back to the display
+    /// stream once the sound is no longer preferred. The picture there now stays until the next
+    /// source has one, or for good when the screen capture cannot be opened. Over Wi-Fi no source
+    /// carries sound, so nothing moves.
+    public func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
         mirror.withLock { mirror in
-            mirror.previewsAudio = enabled && !mirror.invalidated
+            let enabled = enabled && !mirror.invalidated
+            mirror.previewsAudio = enabled
+            guard mirror.prefersSound != (enabled && preferred) else { return }
+            mirror.prefersSound = enabled && preferred
+            guard !mirror.invalidated, mirror.panel == nil, offersDisplayStream, mirror.following == nil else { return }
+            mirror.following = Task { [weak self] in await self?.followConnection() }
         }
     }
 
@@ -509,7 +536,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             if mirror.wanted == connection {
                 // Still on USB with screenshots: camera access may have been granted since, or
                 // macOS may list the device's screen now.
-                guard connection == .usb, mirror.capture == nil, !usesDisplayStream(mirror), let missed = mirror.captureMissedAt,
+                guard connection == .usb, mirror.capture == nil, wantsCapture(mirror), let missed = mirror.captureMissedAt,
                     ContinuousClock.now - missed >= captureRetry
                 else { return }
                 mirror.captureMissedAt = nil
@@ -521,18 +548,18 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
-    /// Moves the mirror to the wanted connection's source, again if it changed meanwhile.
+    /// Moves the mirror to the wanted connection's source, again if what is wanted changed meanwhile.
     func followConnection() async {
         while !Task.isCancelled {
-            let (wanted, hasCapture, streams) = mirror.withLock { ($0.wanted, $0.capture != nil, usesDisplayStream($0)) }
-            if wanted == .usb, !hasCapture, !streams {
+            let (wanted, hasCapture, captures) = mirror.withLock { ($0.wanted, $0.capture != nil, wantsCapture($0)) }
+            if wanted == .usb, !hasCapture, captures {
                 var listed = record
                 listed.descriptor = device
                 // Waits for macOS to offer the device's screen, which follows the cable by a moment.
-                // Without it (no camera access) the mirror stays on screenshots.
+                // Without it (no camera access) the mirror stays on the display stream or screenshots.
                 if let opened = await openCapture(listed, displayInfo), !Task.isCancelled {
                     let swapped = mirror.withLock { mirror -> Bool in
-                        guard mirror.wanted == .usb, !mirror.invalidated else { return false }
+                        guard mirror.wanted == .usb, wantsCapture(mirror), !mirror.invalidated else { return false }
                         mirror.capture = opened
                         mirror.polling = nil
                         mirror.revision += 1
@@ -540,9 +567,13 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     }
                     if swapped { announceDisplay() }
                 } else {
-                    mirror.withLock { $0.captureMissedAt = .now }
+                    mirror.withLock { mirror in
+                        mirror.captureMissedAt = .now
+                        // The display stream, if there is one, is tried again after its pause.
+                        mirror.displayStream.capturesInstead = false
+                    }
                 }
-            } else if wanted != .usb, hasCapture {
+            } else if hasCapture, wanted != .usb || !captures {
                 mirror.withLock { mirror in
                     mirror.capture = nil
                     if capabilities.contains(.display) { mirror.polling = makePollingDisplay() }
@@ -551,7 +582,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 announceDisplay()
             }
             let settled = mirror.withLock { mirror -> Bool in
-                guard mirror.wanted == wanted || mirror.invalidated else { return false }
+                guard (mirror.wanted == wanted && wantsCapture(mirror) == captures) || mirror.invalidated else { return false }
                 mirror.following = nil
                 return true
             }
@@ -1692,6 +1723,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mirror.invalidated = true
             mirror.pendingPanelFrame = nil
             mirror.previewsAudio = false
+            mirror.prefersSound = false
             mirror.panelVideo?.cancel()
             mirror.panelRelease?.cancel()
             mirror.panelRelease = nil

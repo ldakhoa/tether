@@ -13,8 +13,12 @@ struct DisplayStreamState {
     /// Set to end the running stream (the link cannot carry its profile).
     var stopRequested = false
     /// Neither profile could be started over USB: the mirror uses macOS's screen capture until
-    /// the connection changes.
+    /// the connection changes, or tries the stream again when that cannot be opened.
     var capturesInstead = false
+
+    init(firstRetry: Duration) {
+        policy.firstRetry = firstRetry / .seconds(1)
+    }
 }
 
 extension PhysicalDeviceSession {
@@ -22,12 +26,17 @@ extension PhysicalDeviceSession {
     /// it, Tether's stream helper is installed, and the device has no panels (a foldable's panels
     /// stream through `PanelStream`).
     var offersDisplayStream: Bool {
-        mayCapture && deviceCtl.panelPreview != nil && !capabilities.contains(.foldable)
+        mayStream && deviceCtl.panelPreview != nil && !capabilities.contains(.foldable)
             && PhysicalMapping.offersDisplayStream(features: record.features)
     }
 
     func usesDisplayStream(_ mirror: Mirror) -> Bool {
         offersDisplayStream && !mirror.displayStream.capturesInstead
+    }
+
+    /// Whether the mirror belongs on macOS's screen capture while the device is on USB.
+    func wantsCapture(_ mirror: Mirror) -> Bool {
+        mirror.prefersSound || !usesDisplayStream(mirror)
     }
 
     /// Where the identifiers of streams the helper started are kept until they are stopped, so a
@@ -49,11 +58,19 @@ extension PhysicalDeviceSession {
             let availability = MirrorSourcePolicy.Availability(links: [link], deviceStream: true, decodes444: decodes444)
             let now = HostClock.now
             let action = mirror.withLock { mirror -> MirrorSourcePolicy.Action? in
+                // A display shown before this one is still stopping its stream, or the mirror is
+                // moving to macOS's screen capture.
+                let moving = mirror.displayStream.capturesInstead && mirror.following != nil
+                guard mirror.displayStream.running == nil, !moving else { return nil }
                 let action = mirror.displayStream.policy.decide(availability, at: now)
                 // Screenshots are always there underneath: they count as started at once.
                 if case .start(let candidate) = action, candidate.kind == .screenshots {
                     _ = mirror.displayStream.policy.started(candidate, at: now)
                     return nil
+                }
+                switch action {
+                case .start(let next), .replace(_, let next): mirror.displayStream.running = next
+                case .stop, nil: break
                 }
                 return action
             }
@@ -61,37 +78,40 @@ extension PhysicalDeviceSession {
             switch action {
             case .start(let next), .replace(_, let next): candidate = next
             case .stop, nil:
-                if link == .usb, giveUpOnUSB(decodes444: decodes444, at: now) { return }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                if link == .usb { giveUpOnUSB(decodes444: decodes444, at: now) }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 continue
             }
-            guard let profile = candidate.kind.profile else { continue }
+            guard let profile = candidate.kind.profile else {
+                mirror.withLock { $0.displayStream.running = nil }
+                continue
+            }
             await runDisplayStream(candidate, profile: profile, connection: connection, display: display, helper: helper)
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
     }
 
     /// Over USB, when both profiles are waiting out failures, macOS's screen capture is the better
-    /// fallback than screenshots: hand the mirror to it until the connection changes.
-    private func giveUpOnUSB(decodes444: Bool, at time: Double) -> Bool {
-        let handOver = mirror.withLock { mirror -> Bool in
+    /// fallback than screenshots: hand the mirror to it until the connection changes. Without camera
+    /// access it cannot be opened; it is then left alone for `captureRetry`, and the stream is tried
+    /// again when its pause is over.
+    private func giveUpOnUSB(decodes444: Bool, at time: Double) {
+        mirror.withLock { mirror in
             let policy = mirror.displayStream.policy
             let streams: [MirrorSourceKind] = decodes444 ? [.remoteDesktop, .standard] : [.standard]
             let waiting = streams.allSatisfy { (policy.failures[MirrorCandidate(.usb, $0)]?.retryAt ?? -.infinity) > time }
-            guard waiting, !mirror.invalidated, mirror.following == nil else { return false }
+            guard waiting, mirror.displayStream.running == nil, !mirror.invalidated, mirror.following == nil else { return }
+            if let missed = mirror.captureMissedAt, ContinuousClock.now - missed < captureRetry { return }
             mirror.displayStream.capturesInstead = true
             mirror.wanted = .usb
             mirror.following = Task { [weak self] in await self?.followConnection() }
-            return true
         }
-        return handOver
     }
 
     private func runDisplayStream(_ candidate: MirrorCandidate, profile: DeviceStreamProfile, connection: DeviceConnection,
                                   display: PollingDisplay, helper: URL) async {
         let monitor = DeviceStreamMonitor()
         mirror.withLock { mirror in
-            mirror.displayStream.running = candidate
             mirror.displayStream.link = candidate.link
             mirror.displayStream.monitor = monitor
             mirror.displayStream.stopRequested = false
@@ -108,7 +128,7 @@ extension PhysicalDeviceSession {
             fail(candidate, reason: "The device's display service could not be reached")
             return
         }
-        let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", device.id.rawValue, "display=\(displayID)"],
+        let starter: any DeviceStreamStarter = streamStarter?(profile) ?? HelperStreamStarter(helper: helper, arguments: ["--stream", device.id.rawValue, "display=\(displayID)"],
                                           options: ["--profile", profile.rawValue, "--ledger", displayStreamLedger.path])
         let (size, colorSpaceName) = (displayInfo.pixelSize, displayInfo.colorSpaceName)
         let stream = DeviceStreamConnection(address: address, starter: starter,

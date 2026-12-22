@@ -16,7 +16,8 @@ let usage = """
       list [--include-simulators] [--json]      Devices devicectl knows.
       info <device>                             Model, OS, display, lock state, settings.
       screenshot <device> [-o file.png]         Native-resolution screenshot.
-      mirror-stats <device> [--seconds N] [--count N] [--request-access]
+      mirror-stats <device> [--source automatic|capture|screenshots]
+             [--seconds N] [--count N] [--request-access]
                                                 Live screen-capture sources and frame rate,
                                                 or the screenshot rate when there is no stream.
       apps <device> [--all]                     Installed apps (developer apps unless --all).
@@ -229,8 +230,14 @@ func screenshot(_ arguments: Arguments) async throws {
 func mirrorStats(_ arguments: Arguments) async throws {
     let backend = backend()
     let device = try await resolve(try arguments.positional(0, "device"), in: backend)
-    if device.kind == .physical, device.modelIdentifier == "iPhone19,4" {
-        let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never,
+    let source = arguments.value("--source")
+    let policies: [String: PhysicalBackendOptions.MirrorPolicy] = ["automatic": .automatic, "capture": .capture, "screenshots": .screenshots]
+    guard let policy = policies[source ?? "automatic"] else {
+        throw UsageError(description: "--source is automatic, capture or screenshots, not \(source ?? "").")
+    }
+    // With a source named, measures the mirror a session shows, as the app opens it.
+    if device.kind == .physical, source != nil || device.modelIdentifier == "iPhone19,4" {
+        let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never, mirror: policy,
             asksForCameraAccess: arguments.flags.contains("--request-access")))
         let duration = Double(arguments.value("--seconds") ?? "15") ?? 15
         guard duration.isFinite, duration >= 1, duration <= 3600 else { throw DeviceError.operationFailed("Use 1–3600 seconds.") }
@@ -249,11 +256,18 @@ func mirrorStats(_ arguments: Arguments) async throws {
         let start = ContinuousClock.now
         while ContinuousClock.now - start < .seconds(duration) {
             do { try await Task.sleep(for: .seconds(1)) } catch { break }
-            guard let display = session.display as? PollingDisplay else { continue }
+            guard let display = session.display else { continue }
             let diagnostics = await session.diagnostics()
             let size = display.latestFrame?.pixelSize ?? .zero
-            print(String(format: "%.1f s: %@, %d×%d, %.2f fps", seconds(ContinuousClock.now - start), diagnostics.mirror ?? "—",
-                Int(size.width), Int(size.height), display.framesPerSecond))
+            var line = String(format: "%.1f s: %@, %d×%d", seconds(ContinuousClock.now - start), diagnostics.mirror ?? "—",
+                Int(size.width), Int(size.height))
+            if let polling = display as? PollingDisplay {
+                line += String(format: ", %.2f fps", polling.framesPerSecond)
+            } else if let capture = display as? ScreenCaptureDisplay {
+                let statistics = capture.statistics
+                line += String(format: ", %.2f fps, %llu dropped by macOS", statistics.framesPerSecond, statistics.dropped)
+            }
+            print(line)
         }
         await session.invalidate()
         return

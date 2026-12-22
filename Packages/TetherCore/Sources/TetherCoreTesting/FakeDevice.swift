@@ -608,6 +608,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     private struct State {
         var events: [Event] = []
         var previewsAudio = false
+        var prefersAudio = false
         /// The app actions on offer (see `setAppActions`).
         var appActions: AppActionKinds = []
         var statusBar: StatusBarOverride?
@@ -992,8 +993,14 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
 
     public var previewsAudio: Bool { state.withLock { $0.previewsAudio } }
 
-    public func setAudioPreviewEnabled(_ enabled: Bool) {
-        state.withLock { $0.previewsAudio = enabled }
+    /// Whether the sound was last asked for as `preferred`.
+    public var prefersAudio: Bool { state.withLock { $0.prefersAudio } }
+
+    public func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
+        state.withLock { state in
+            state.previewsAudio = enabled
+            state.prefersAudio = enabled && preferred
+        }
     }
 
     public func diagnostics() async -> SessionDiagnostics {

@@ -71,8 +71,11 @@ public struct PhysicalBackendOptions: Sendable {
     }
 
     public enum MirrorPolicy: Sendable, Hashable {
-        /// The USB screen-capture stream when it can be opened, else screenshots.
+        /// The device's display stream where it offers one, else macOS's screen capture over USB,
+        /// else screenshots.
         case automatic
+        /// macOS's screen capture over USB, else screenshots; never the display stream.
+        case capture
         /// Only screenshots, from the driver when it is running, else devicectl.
         case screenshots
     }
@@ -181,11 +184,15 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         /// How long a session left on screenshots over USB waits before a listing makes it try
         /// the live stream again.
         var captureRetry: Duration = .seconds(20)
+        /// How long a display stream that failed for the first time waits before it is tried again.
+        var streamRetry: Duration = .seconds(15)
     }
 
     let timing: WatchTiming
     /// Opens a device's live USB stream for a session; tests replace it.
     let captureOpener: PhysicalDeviceSession.CaptureOpener
+    /// Starts a device's display stream for a session in tests; nil starts it with the helper.
+    let streamStarter: PhysicalDeviceSession.StreamStarter?
     /// Opens a device's HID service for live input in tests; nil opens the real one.
     let remoteHIDOpener: RemoteHIDOpener?
     /// HID and accessibility share the device's service directory.
@@ -216,6 +223,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             panelPreview: Self.panelPreview(bundle: Bundle.main.bundleURL, executable: Bundle.main.executableURL))
         self.timing = WatchTiming()
         self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.streamStarter = nil
         self.remoteHIDOpener = nil
         self.hidLocator = RemoteHIDLocator()
         self.connectAX = RemoteAXReader.connect
@@ -227,6 +235,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         deviceCtl: DeviceCtl,
         timing: WatchTiming = WatchTiming(),
         captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
+        streamStarter: PhysicalDeviceSession.StreamStarter? = nil,
         remoteHIDOpener: RemoteHIDOpener? = nil,
         hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
         connectAX: @escaping @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel = { _ in
@@ -237,6 +246,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.deviceCtl = deviceCtl
         self.timing = timing
         self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.streamStarter = streamStarter
         self.remoteHIDOpener = remoteHIDOpener
         self.hidLocator = hidLocator
         self.connectAX = connectAX
