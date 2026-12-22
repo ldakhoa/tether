@@ -445,6 +445,17 @@ the fake iPhone, for checking all of this.
 The page asks for a picture as large as the device is drawn in device pixels, up to 3,200 on the
 longer side, which every current phone and tablet screen fits, and the host never enlarges one.
 
+While much of a screen moves, the bitrate holds each picture to less detail than it has, and a
+screen that then stays still would keep the last one, blurred. So the host encodes a picture that
+stays for 150 ms again, up to eight times a tenth of a second apart, until something changes; each
+time the encoder adds detail to what the viewer has. A picture that is sharp already costs next to
+nothing this way. The host leaves it out while the encoder is dropping pictures or the link is
+behind (`sharpenWhenStill` in `StreamPipeline.swift`).
+
+Colour has half the picture's resolution in each direction (4:2:0), as in most video. Coloured
+text on a coloured ground is therefore softer than on the device, at any bitrate; black, white and
+grey text is not.
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The
@@ -1421,6 +1432,10 @@ with a simulated stream and display:
   delivery does not make frames uneven on screen. A frame far off the line is placed on it without
   moving it; several among the last few (a pause, a new rate) start a new line, and so does a line
   whose frames are mostly two steps apart, which has taken half the cadence for the cadence.
+- A gap of more than five frames of the cadence, or 250 ms, is a pause, and the frame after it
+  starts a new line. The pictures the host sends again to sharpen a still screen are that far
+  apart, so they say nothing about how late the frames of the next movement are. Ten such gaps in
+  a row are a slower stream, which then sets its own cadence.
 - A frame published late keeps its place on the cadence. When a frame jumps a step and the next
   one comes nearer that step, the first was late, not early for the step after: it moves back one
   interval before the next frame, so a refresh shows it where it belongs instead of passing it

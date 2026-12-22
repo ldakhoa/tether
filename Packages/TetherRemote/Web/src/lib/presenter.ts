@@ -30,6 +30,9 @@
 //   shown on the source's cadence rather than where its late stamp put it. Until a line has a dozen
 //   frames, frames are placed at their capture times, and their steps are counted from the median
 //   gap between them: one step, unless a gap is within a quarter of two median gaps or longer.
+//   A gap of more than five frames of the cadence is a pause and starts a new line at once: a host
+//   that sends a still picture again to sharpen it does so a tenth of a second apart, and those
+//   pictures must not count as late frames of the movement that follows.
 // - **The delay.** A frame is due at its place on the timeline plus one delay, the same for all
 //   frames. With the smallest delay it is due as soon as it is decoded. For every frame decoded
 //   while the loop runs, the presenter notes the refresh that came just before the frame was ready:
@@ -140,6 +143,14 @@ const MISFIT_WINDOW = 8;
 const STEP_GAPS = 9;
 /** A gap between frames longer than this, in ms, is a pause: the timeline starts again. */
 const PAUSE_MS = 250;
+/**
+ * So is a shorter one that spans more than this many frames of the stream's cadence. The host sends
+ * a still screen's picture again several times, a tenth of a second apart, to sharpen it: those
+ * are not steps of a movement, and must not say anything about how late its frames are.
+ */
+const PAUSE_FRAMES = 5;
+/** This many such pauses in a row are a slower stream, whose own cadence then counts. */
+const SLOWER_AFTER_PAUSES = 10;
 /** Frames a line needs before it is checked for a fraction of the cadence. */
 const ALIAS_CHECK_FRAMES = 24;
 /** The least fall of the delay, in refresh intervals. */
@@ -251,6 +262,8 @@ export class Presenter<T> {
   #stepGaps: number[] = [];
   /** The interval of the last trusted line, a first guess for the next. */
   #lastPeriod: number | null = null;
+  /** Pauses in a row that were only long for the stream's cadence. */
+  #shortPauses = 0;
   /** For the last few frames, whether each was on the line's cadence. */
   #fits: boolean[] = [];
   #line: { intercept: number; period: number } | null = null;
@@ -584,6 +597,14 @@ export class Presenter<T> {
     const gap = capture - lastCapture;
     if (gap <= 0 || gap > PAUSE_MS) return { timeline: this.#restart(capture), previous: null };
     const line = this.#line;
+    const cadence = this.#established && line ? line.period : this.#lastPeriod;
+    if (cadence !== null && gap > PAUSE_FRAMES * cadence) {
+      const timeline = this.#restart(capture);
+      this.#shortPauses += 1;
+      if (this.#shortPauses >= SLOWER_AFTER_PAUSES) this.#lastPeriod = null;
+      return { timeline, previous: null };
+    }
+    this.#shortPauses = 0;
     if (!this.#established || !line) {
       // Steps on the cadence between frames: the gap in typical gaps, the median of the recent
       // ones (which resists uneven delivery), or the last line's interval, or for the second frame

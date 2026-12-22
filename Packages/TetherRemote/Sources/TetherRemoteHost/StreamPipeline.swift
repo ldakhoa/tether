@@ -19,7 +19,8 @@ extension DeviceSession {
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
 /// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
 /// gives no frame for is encoded again from the display's latest picture unless a newer one
-/// follows it (see `encoderLost`). The capture time says when the device drew the picture, put on
+/// follows it (see `encoderLost`), and one that stays is encoded again a few times to sharpen it
+/// (see `sharpenWhenStill`). The capture time says when the device drew the picture, put on
 /// this Mac's clock (`FrameClock`), or when it was delivered if the source does not say. If the
 /// display rewrites a held surface before it is encoded, the capture time records when the new
 /// pixels are sampled.
@@ -80,6 +81,13 @@ actor StreamPipeline {
     private var trailing: Task<Void, Never>?
     /// Encodes the latest picture again after the encoder gave no frame for the last one.
     private var resend: Task<Void, Never>?
+    /// Encodes a picture that stays again, to sharpen it (see `sharpenWhenStill`).
+    private var sharpening: Task<Void, Never>?
+    /// When the picture on the screen is next encoded again, and how many times it still may be.
+    private var sharpenAt = ContinuousClock.now
+    private var sharpeningsLeft = 0
+    /// The `pictureTag` of the last picture encoded only to sharpen it.
+    private var sharpeningTag: UInt64?
     /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
     private var pictureTag: UInt64 = 0
     /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
@@ -317,6 +325,7 @@ actor StreamPipeline {
             trailing = nil
             resend?.cancel()
             resend = nil
+            stopSharpening()
             pending = nil
             frameClock.reset()
             pacer.reset()
@@ -509,6 +518,7 @@ actor StreamPipeline {
         trailing = nil
         resend?.cancel()
         resend = nil
+        stopSharpening()
         pending = nil
         encoder?.invalidate()
         encoder = nil
@@ -654,7 +664,8 @@ actor StreamPipeline {
         } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
             replaceSilentEncoder()
             return
-        } else if !loss.needsKeyframe, loss.tag != pictureTag {
+        } else if !loss.needsKeyframe, loss.tag != pictureTag || loss.tag == sharpeningTag {
+            // A newer picture follows, or the viewer already has this one, less sharp.
             return
         }
         guard pending == nil, resend == nil else { return }
@@ -763,6 +774,65 @@ actor StreamPipeline {
         submit(latest, times: .now)
     }
 
+    /// How long a picture must stay before it is encoded again to sharpen it, how far apart the
+    /// further times are, and how many there are.
+    ///
+    /// A keyframe instead would be several times the size of the pictures around it, all at once,
+    /// and less sharp than a picture of text already is. At 60 a second the encoder's rate control
+    /// has nothing to spend on most of them; at ten a second each one gains, and together they stay
+    /// within the target bitrate.
+    static let sharpenAfter: Duration = .milliseconds(150)
+    static let sharpenEvery: Duration = .milliseconds(100)
+    static let sharpenTimes = 8
+
+    /// For tests that count the pictures given to an encoder: false leaves still pictures as they are.
+    static let sharpensStillPictures = Mutex(true)
+
+    /// Encodes the picture the screen shows again a few times if it stays. While much of a screen
+    /// moves, the bitrate holds each picture to less detail than it has, and a screen that then
+    /// stays still would keep the last of them, blurred, until something changes: each time, the
+    /// encoder adds detail to what the viewer has. A picture that is sharp already costs next to
+    /// nothing.
+    private func sharpenWhenStill() {
+        guard encoder != nil, sharpeningsLeft > 0 else { return }
+        sharpenAt = .now + Self.sharpenAfter
+        guard sharpening == nil else { return }
+        sharpening = Task { [weak self] in
+            while let next = await self?.sharpenIfStill() {
+                try? await Task.sleep(until: next, tolerance: .milliseconds(5), clock: .continuous)
+            }
+        }
+    }
+
+    /// Encodes the picture again if it has stayed long enough. Returns when to look again, or nil
+    /// when there is no more to do.
+    private func sharpenIfStill() -> ContinuousClock.Instant? {
+        // A task that was cancelled may have another in its place already.
+        guard !Task.isCancelled else { return nil }
+        guard let encoder, !stopped, sharpeningsLeft > 0 else {
+            sharpening = nil
+            return nil
+        }
+        let now = ContinuousClock.now
+        guard now >= sharpenAt else { return sharpenAt }
+        sharpeningsLeft -= 1
+        sharpenAt = now + Self.sharpenEvery
+        // An encoder that is dropping pictures has no bits to spare, and `encoderLost` sees to the
+        // last picture; a link that is behind needs none added.
+        let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
+        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.channel.queuedBytes <= congestionLimit,
+              !foldable || session.display === display,
+              let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
+        encode(latest, times: .now, heldSeed: nil, sharpening: true)
+        return sharpenAt
+    }
+
+    private func stopSharpening() {
+        sharpening?.cancel()
+        sharpening = nil
+        sharpeningsLeft = 0
+    }
+
     private nonisolated func send(_ frame: EncodedFrame) {
         framesOut.add(1, ordering: .relaxed)
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
@@ -813,6 +883,7 @@ actor StreamPipeline {
             pacer.simulatorUpdate(at: .now)
         }
         lastArrivalMicros = arrivedMicros
+        sharpeningsLeft = Self.sharpensStillPictures.withLock { $0 } ? Self.sharpenTimes : 0
         statistics.update { counts in
             counts.source += 1
             if let gap { counts.arrivalGaps.append(gap) }
@@ -877,7 +948,7 @@ actor StreamPipeline {
         submit(pending.frame, times: pending.times, heldSeed: pending.seed)
     }
 
-    private func encode(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32?) {
+    private func encode(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32?, sharpening: Bool = false) {
         trailing?.cancel()
         trailing = nil
         resend?.cancel()
@@ -891,7 +962,8 @@ actor StreamPipeline {
             }
             force = forceKeyframe
             forceKeyframe = false
-            pacer.encoded(at: .now)
+            // The next change of the screen does not wait for a picture that shows nothing new.
+            if !sharpening { pacer.encoded(at: .now) }
             statistics.update { $0.encoded += 1 }
             let pixelsChanged = heldSeed.map { $0 != frame.surface.seed } ?? false
             let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : times.drawnMicros
@@ -904,6 +976,7 @@ actor StreamPipeline {
                 ))
             } else {
                 pictureTag &+= 1
+                if sharpening { sharpeningTag = pictureTag } else { sharpenWhenStill() }
                 try encoder?.encode(
                     frame.surface, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros, forceKeyframe: force, tag: pictureTag
                 )

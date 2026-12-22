@@ -1210,6 +1210,77 @@ check('the simulator input limit smooths repeated late updates without holding i
   assert.deepEqual(limited.presentedAt.slice(510), normal.presentedAt.slice(510));
 });
 
+/**
+ * A second of motion at 60 fps, `still` ms without any, twenty times over: the moving frames'
+ * median capture-to-refresh time, averaged over twenty such runs, as it depends on where the
+ * refreshes fall. With `sharpened`, the host sends the still picture again 150 ms
+ * after the motion and every 100 ms from then on, each arriving `lateMs` later than a moving frame.
+ */
+function stopAndGo(still: number, sharpened: boolean, lateMs = 0): { median: number; shown: number } {
+  const runs = Array.from({ length: 20 }, (_, seed) => stopAndGoRun(still, sharpened, lateMs, seed + 1));
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  return { median: mean(runs.map((run) => run.median)), shown: mean(runs.map((run) => run.shown)) };
+}
+
+function stopAndGoRun(still: number, sharpened: boolean, lateMs: number, seed: number): { median: number; shown: number } {
+  const next = random(seed);
+  const presenter = new Presenter<number>();
+  const interval = 1000 / 60;
+  const frames: Array<{ capture: number; ready: number; moving: boolean }> = [];
+  let start = 0;
+  for (let cycle = 0; cycle < 20; cycle += 1) {
+    for (let index = 0; index < 60; index += 1) {
+      const capture = start + index * interval;
+      frames.push({ capture, ready: capture + 9 + next() * 3, moving: true });
+    }
+    const stop = start + 59 * interval;
+    for (let after = 150; sharpened && after < Math.min(still - 5, 900); after += 100) {
+      frames.push({ capture: stop + after, ready: stop + after + 9 + next() * 3 + lateMs, moving: false });
+    }
+    start = stop + still + next() * interval;
+  }
+  frames.sort((a, b) => a.ready - b.ready);
+  const latencies: number[] = [];
+  let arrived = 0;
+  for (let t = 3; t < start; t += interval) {
+    for (; arrived < frames.length && frames[arrived].ready <= t; arrived += 1) {
+      presenter.add(frames[arrived].capture * 1000, arrived, frames[arrived].ready);
+    }
+    const shown = presenter.refresh(t).show;
+    if (shown && frames[shown.value].moving) latencies.push(t - frames[shown.value].capture);
+  }
+  latencies.sort((a, b) => a - b);
+  return { median: latencies[latencies.length >> 1], shown: latencies.length };
+}
+
+check('a still picture sent again to sharpen it does not delay the motion after it', () => {
+  for (const still of [300, 500, 700, 1500]) {
+    const plain = stopAndGo(still, false);
+    for (const lateMs of [0, 10, 40]) {
+      const sharpened = stopAndGo(still, true, lateMs);
+      assert.ok(sharpened.median <= plain.median + 1, `still ${still} ms, late ${lateMs} ms: ${sharpened.median} ms against ${plain.median}`);
+      assert.ok(sharpened.shown >= 1190, `${sharpened.shown} of 1200 moving frames shown`);
+    }
+  }
+});
+
+check('a stream that slows to ten frames a second is soon taken at its own cadence', () => {
+  const presenter = new Presenter<number>();
+  const next = random(3);
+  let capture = 0;
+  const shownAt: number[] = [];
+  let refresh = 3;
+  const deliver = (ready: number, record: boolean) => {
+    for (; refresh < ready; refresh += 1000 / 60) if (presenter.refresh(refresh).show && record) shownAt.push(refresh);
+    presenter.add(capture * 1000, 0, ready);
+  };
+  for (let index = 0; index < 120; index += 1, capture += 1000 / 60) deliver(capture + 9, false);
+  // Delivered up to 12 ms unevenly: only a delay learned on this cadence evens it out.
+  for (let index = 0; index < 100; index += 1, capture += 100) deliver(capture + 9 + next() * 12, index >= 60);
+  const gaps = shownAt.slice(1).map((at, index) => at - shownAt[index]);
+  assert.ok(gaps.filter((gap) => Math.abs(gap - 100) > 1).length <= 1, `gaps ${gaps.map(Math.round).join(' ')}`);
+});
+
 check('a finger on the device changes nothing for a steady stream', () => {
   for (const phase of [0, 4, 8, 12]) {
     const touching = { from: 2000, to: 6000 };

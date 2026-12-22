@@ -78,9 +78,12 @@ extension EncoderHookTests {
             VideoEncoder.simulatedStartFailure.withLock { $0 = nil }
             VideoEncoder.simulatedLowLatencyLoss.withLock { $0 = nil }
             VideoEncoder.forgetLowLatencySizes()
+            StreamPipeline.sharpensStillPictures.withLock { $0 = true }
         }
 
+        /// Starts a stream that gives its encoder each picture once, as these tests count them.
         static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+            StreamPipeline.sharpensStillPictures.withLock { $0 = false }
             let client = try await loop.pairCore()
             let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: maxLongSide, codecs: codecs)
             let reply = try await client.request { .startStream(requestId: $0, request: request) }
