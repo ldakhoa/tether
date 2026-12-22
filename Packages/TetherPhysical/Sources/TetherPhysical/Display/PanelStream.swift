@@ -53,10 +53,13 @@ struct PanelStream: Sendable {
     let identifier: String
     let address: String
     let panel: Int
+    /// Where the helper records the stream, so that the next one can stop it when this one was slow to.
+    let ledger: StreamLedger
     var monitor: DeviceStreamMonitor?
 
     func run(attached: @escaping @Sendable () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool) async -> Bool {
-        let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", identifier, String(panel)])
+        let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", identifier, String(panel)],
+                                          options: ["--ledger", ledger.folder.path])
         let connection = DeviceStreamConnection(address: address, starter: starter, monitor: monitor)
         return await connection.run(attached: attached, receive: receive)
     }

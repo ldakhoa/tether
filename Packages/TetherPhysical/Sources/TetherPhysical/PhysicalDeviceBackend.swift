@@ -154,6 +154,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             lockReads[id] = nil
         }
 
+        /// When streams left behind on a device were last stopped.
+        var streamSweeps: [DeviceID: ContinuousClock.Instant] = [:]
         /// Sessions this backend opened, so they can follow their device between Wi-Fi and USB.
         var sessions: [DeviceID: WeakSession] = [:]
         /// Devices just unpaired, so a list that still shows them as paired for a moment (or no
@@ -193,6 +195,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     let captureOpener: PhysicalDeviceSession.CaptureOpener
     /// Starts a device's display stream for a session in tests; nil starts it with the helper.
     let streamStarter: PhysicalDeviceSession.StreamStarter?
+    /// The folder with one `StreamLedger` for each device.
+    private let streamLedgers: URL
     /// Opens a device's HID service for live input in tests; nil opens the real one.
     let remoteHIDOpener: RemoteHIDOpener?
     /// HID and accessibility share the device's service directory.
@@ -224,6 +228,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.timing = WatchTiming()
         self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.streamStarter = nil
+        self.streamLedgers = Self.streamLedgers
         self.remoteHIDOpener = nil
         self.hidLocator = RemoteHIDLocator()
         self.connectAX = RemoteAXReader.connect
@@ -236,6 +241,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         timing: WatchTiming = WatchTiming(),
         captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
         streamStarter: PhysicalDeviceSession.StreamStarter? = nil,
+        streamLedgers: URL? = nil,
         remoteHIDOpener: RemoteHIDOpener? = nil,
         hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
         connectAX: @escaping @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel = { _ in
@@ -247,9 +253,18 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.timing = timing
         self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.streamStarter = streamStarter
+        self.streamLedgers = streamLedgers ?? Self.streamLedgers
         self.remoteHIDOpener = remoteHIDOpener
         self.hidLocator = hidLocator
         self.connectAX = connectAX
+    }
+
+    private static var streamLedgers: URL { Tether.identity.cachesDirectory().appending(path: "DisplayStreams") }
+
+    /// Where the identifiers of the display streams the helper started on a device are kept until
+    /// they are stopped, so that one left behind is stopped before the next one starts.
+    func streamLedger(of id: DeviceID) -> StreamLedger {
+        StreamLedger(folder: streamLedgers.appending(path: id.rawValue))
     }
 
     static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
@@ -362,8 +377,30 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         // An open session moves its mirror when its device changes between Wi-Fi and USB.
         for record in sorted where record.descriptor.state == .booted {
             sessions[record.descriptor.id]?.follow(record.descriptor)
+            if record.descriptor.connection != nil, !record.isSimulator, sessions[record.descriptor.id]?.isStreaming != true {
+                stopStreamsLeftBehind(on: record.descriptor.id)
+            }
         }
         return sorted
+    }
+
+    private static let streamSweepInterval = Duration.seconds(60)
+
+    /// Stops display streams whose helper gave up because it could not reach the device, now that the
+    /// device is listed as connected: until then it takes itself for observed, and keeps its camera
+    /// and microphone from its own apps. Runs behind the listing, at most once a minute.
+    private func stopStreamsLeftBehind(on id: DeviceID) {
+        let ledger = streamLedger(of: id)
+        guard let helper = deviceCtl.panelPreview, ledger.hasStale else { return }
+        let due = state.withLock { state in
+            if let last = state.streamSweeps[id], ContinuousClock.now - last < Self.streamSweepInterval { return false }
+            state.streamSweeps[id] = .now
+            return true
+        }
+        guard due else { return }
+        Task { [deviceCtl] in
+            _ = try? await deviceCtl.runner(helper, ["--stop", id.rawValue, "--ledger", ledger.folder.path], deviceCtl.environment, .seconds(20))
+        }
     }
 
     /// Lists a device unpaired within the last minute as not paired, whatever devicectl still says,

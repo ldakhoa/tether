@@ -39,11 +39,8 @@ extension PhysicalDeviceSession {
         mirror.prefersSound || !usesDisplayStream(mirror)
     }
 
-    /// Where the identifiers of streams the helper started are kept until they are stopped, so a
-    /// stream left behind by a helper that was killed is stopped before the next one starts.
-    var displayStreamLedger: URL {
-        Tether.identity.cachesDirectory().appending(path: "DisplayStreams/\(device.id.rawValue)")
-    }
+    /// Whether the device streams its display to this session, or is starting or stopping to.
+    var isStreaming: Bool { mirror.withLock { $0.displayStream.running != nil || $0.streamingPanel != nil } }
 
     /// Streams the display into `display` (a screenshot display, which shows screenshots whenever
     /// no stream picture comes) for as long as someone watches it and it is the session's display.
@@ -129,7 +126,7 @@ extension PhysicalDeviceSession {
             return
         }
         let starter: any DeviceStreamStarter = streamStarter?(profile) ?? HelperStreamStarter(helper: helper, arguments: ["--stream", device.id.rawValue, "display=\(displayID)"],
-                                          options: ["--profile", profile.rawValue, "--ledger", displayStreamLedger.path])
+                                          options: ["--profile", profile.rawValue, "--ledger", streamLedger.folder.path])
         let (size, colorSpaceName) = (displayInfo.pixelSize, displayInfo.colorSpaceName)
         let stream = DeviceStreamConnection(address: address, starter: starter,
                                             screen: PanelResolution(width: Int(size.width), height: Int(size.height)), monitor: monitor)
@@ -150,6 +147,9 @@ extension PhysicalDeviceSession {
                 }
             }
             return true
+        }, ended: {
+            // Screenshots take over now, while the device is told to stop.
+            display.setLiveStream(false)
         })
         let (stopRequested, sameLink) = mirror.withLock { ($0.displayStream.stopRequested, $0.device.connection == connection) }
         if stopRequested { return }

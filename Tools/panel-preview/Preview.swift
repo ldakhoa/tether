@@ -70,7 +70,7 @@ import zlib
         return .init(running: status.running, streams: streams.flatMap { $0.contains(nil) ? nil : $0.compactMap { $0 } })
     }
 
-    /// Stops what killed helpers left running, and says what the server is doing then.
+    /// Stops what earlier helpers left running, and says what the server is doing then.
     static func reclaim(_ device: RemoteDevice, ledger: StreamLedger?) async throws -> (state: StreamLedger.ServerState, stopped: [UInt32]) {
         guard let ledger else { return (try await state(device), []) }
         return try await ledger.reclaim(status: { try await state(device) }, stop: { identifiers in
@@ -115,12 +115,14 @@ import zlib
     }
 
     /// Starts a stream of display `display` to `address`:`port`, prints the answer as one JSON
-    /// line, and stops the stream when standard input closes (Tether quit or died), on SIGTERM,
-    /// SIGINT or SIGHUP, or when the stream server stops it itself. Exit status 2: the device's
-    /// stream server is busy with someone else's stream; 3: the device refused the stream (the
-    /// reason is printed as {"error": …}).
+    /// line, and stops the stream when `stop` was asked for or the stream server ended it itself.
+    /// Asked to stop while the stream is starting, it lets the start finish first: only then does
+    /// the stream have an identifier to stop it by. Exit status 2: the device's stream server is
+    /// busy with someone else's stream; 3: the device refused the stream (the reason is printed as
+    /// {"error": …}).
     static func stream(_ device: RemoteDevice, display: Int, address: String, port: UInt16, mode: Int, accessNetwork: Int,
-                       ledger: StreamLedger?) async throws -> Int32 {
+                       ledger: StreamLedger?, until stop: StopRequest) async throws -> Int32 {
+        guard !stop.isMade else { return 0 }
         guard try await !reclaim(device, ledger: ledger).state.running else {
             printLine(["error": "The device is already streaming its screen to another viewer.", "busy": true])
             return 2
@@ -134,6 +136,7 @@ import zlib
         let started: DeviceMediaStream.StartResponse
         do {
             let offer = try Self.offer(mode: mode, features: features, options: options)
+            guard !stop.isMade else { return 0 }
             started = try await device.startMediaStream(with: .init(
                 timeout: 6, type: .video, direction: .output, negotiatorOffer: offer, clientSupportedFeatures: features,
                 receiverIP: address, receiverPort: port, options: options.compactMapValues { CodableValue($0) }
@@ -145,56 +148,77 @@ import zlib
         let config = started.connection.streamConfig
         let identifier = config.RemoteSSRC
         let entry = ledger?.claim(identifier)
-        signal(SIGPIPE, SIG_IGN)
         printLine(answer(config))
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let once = OneShot(continuation)
-            // Whoever started the helper holds its standard input open for as long as it wants the
-            // stream; when that process ends for any reason, the pipe closes.
+        // The stream server ends streams on its own too (an RTCP timeout, the screen locking).
+        let watcher = Task {
+            while !stop.isMade {
+                try? await Task.sleep(for: .seconds(2))
+                guard let state = try? await state(device) else { continue }
+                if !state.mayRun(identifier) { stop.make() }
+            }
+        }
+        await stop.wait()
+        watcher.cancel()
+        await StreamLedger.end(identifier, entry: entry, status: { try await state(device) }, stop: { identifiers in
+            try await device.stopMediaStream(with: .init(stopAll: false, identifiers: identifiers)).stoppedStreams ?? []
+        })
+        return 0
+    }
+
+    /// The request to stop a stream. It is made when standard input closes, which whoever started
+    /// the helper holds open for as long as it wants the stream (the pipe closes however that
+    /// process ends), or by SIGTERM, SIGINT or SIGHUP. From then on the process has `patience`
+    /// seconds: a dead connection to the device can hold up every call to it, and the stream's
+    /// entry in the ledger lets the next helper stop it.
+    final class StopRequest: @unchecked Sendable {
+        static let patience = 15.0
+        private let lock = NSLock()
+        private var made = false
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var sources: [any DispatchSourceSignal] = []
+
+        /// Listens from now on.
+        init() {
             Thread {
                 while readLine() != nil {}
-                once.fire()
+                self.make()
             }.start()
             for number in [SIGTERM, SIGINT, SIGHUP] {
                 signal(number, SIG_IGN)
                 let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-                source.setEventHandler { once.fire() }
+                source.setEventHandler { self.make() }
                 source.resume()
-                once.keep(source)
-            }
-            // The stream server ends streams on its own too (an RTCP timeout, the screen locking).
-            Task {
-                while !once.fired {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard let state = try? await state(device) else { continue }
-                    if !state.mayRun(identifier) { once.fire() }
-                }
+                sources.append(source)
             }
         }
-        let stopped = try? await device.stopMediaStream(with: .init(stopAll: false, identifiers: [identifier]))
-        // After a failed request the entry stays, for the next helper to stop the stream.
-        if stopped != nil { entry?.remove() }
-        withExtendedLifetime(entry) {}
-        return 0
-    }
 
-    final class OneShot: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Void, Never>?
-        private var sources: [any DispatchSourceSignal] = []
+        var isMade: Bool { lock.withLock { made } }
 
-        init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
-
-        var fired: Bool { lock.withLock { continuation == nil } }
-
-        func keep(_ source: any DispatchSourceSignal) { lock.withLock { sources.append(source) } }
-
-        func fire() {
-            let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-                defer { continuation = nil }
-                return continuation
+        func make() {
+            let (first, waiter) = lock.withLock { () -> (Bool, CheckedContinuation<Void, Never>?) in
+                defer {
+                    made = true
+                    waiting = nil
+                }
+                return (!made, waiting)
             }
-            waiting?.resume()
+            guard first else { return }
+            // A thread of its own: the ones that run tasks may all be stuck.
+            Thread {
+                Thread.sleep(forTimeInterval: Self.patience)
+                _exit(4)
+            }.start()
+            waiter?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let already = lock.withLock { () -> Bool in
+                    if !made { waiting = continuation }
+                    return made
+                }
+                if already { continuation.resume() }
+            }
         }
     }
 
@@ -216,7 +240,7 @@ import zlib
     ///   tether-panel-preview --stream <device> <display-id> <host> <port>
     ///       [--profile standard|remote-desktop] [--access-network N] [--ledger <folder>]
     ///   tether-panel-preview --support <device>                what the device's stream server offers
-    ///   tether-panel-preview --stop <device> --ledger <folder> stop streams left by a killed helper
+    ///   tether-panel-preview --stop <device> --ledger <folder> stop streams that earlier helpers left
     static func main() async {
         var arguments = Array(CommandLine.arguments.dropFirst())
         func option(_ name: String) -> String? {
@@ -230,6 +254,10 @@ import zlib
         guard let mode = modes[profile], let command = arguments.first else { exit(1) }
         let identified = command.hasPrefix("--") ? 1 : 0
         guard arguments.count > identified, let identifier = UUID(uuidString: arguments[identified]) else { exit(1) }
+        // Whoever started the helper may be gone when it prints its answer.
+        signal(SIGPIPE, SIG_IGN)
+        // Finding the device and starting a stream take seconds, in which it can be asked to stop.
+        let stopRequest = command == "--stream" ? StopRequest() : nil
         let manager = DeviceManager.shared
         await manager.awaitFullInitialization()
         guard let device = manager.devices[identifier] else { exit(1) }
@@ -237,9 +265,9 @@ import zlib
             switch command {
             case "--stream":
                 let target = arguments.count == 5 ? arguments[2].replacingOccurrences(of: "display=", with: "") : ""
-                guard let display = Int(target), let port = UInt16(arguments[4]) else { exit(1) }
+                guard let stopRequest, let display = Int(target), let port = UInt16(arguments[4]) else { exit(1) }
                 exit(try await stream(device, display: display, address: arguments[3], port: port, mode: mode,
-                                      accessNetwork: accessNetwork, ledger: ledger))
+                                      accessNetwork: accessNetwork, ledger: ledger, until: stopRequest))
             case "--support":
                 try await support(device)
             case "--stop":

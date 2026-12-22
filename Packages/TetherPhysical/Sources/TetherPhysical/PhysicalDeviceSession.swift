@@ -50,6 +50,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     let mayStream: Bool
     /// Starts the display stream in tests; nil starts it with the helper.
     let streamStarter: StreamStarter?
+    /// Where the display streams the helper started are kept until they have stopped.
+    let streamLedger: StreamLedger
     /// The display shown now, announced again whenever the mirror changes source.
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
 
@@ -161,6 +163,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         mayStream: Bool,
         openCapture: @escaping CaptureOpener,
         streamStarter: StreamStarter?,
+        streamLedger: StreamLedger,
         timing: PhysicalDeviceBackend.WatchTiming,
         capabilities: DeviceCapabilities
     ) {
@@ -178,6 +181,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         self.mayCapture = mayCapture
         self.mayStream = mayStream
         self.streamStarter = streamStarter
+        self.streamLedger = streamLedger
         self.captureRetry = timing.captureRetry
         self.capabilities = capabilities
         let missed = panel == nil && captureDisplay == nil && record.descriptor.connection == .usb
@@ -274,6 +278,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mayStream: mayStream,
             openCapture: openCapture,
             streamStarter: backend.streamStarter,
+            streamLedger: backend.streamLedger(of: record.descriptor.id),
             timing: backend.timing,
             capabilities: capabilities
         )
@@ -400,7 +405,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             PhysicalMapping.record(for: listed)?.descriptor.connection == .usb,
             listed.featureIdentifiers.contains("com.apple.coredevice.feature.startmediastream"),
             let address = PhysicalMapping.tunnelAddress(of: listed) else { return false }
-        let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id)
+        let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id,
+                                 ledger: streamLedger)
         guard let target = mirror.withLock({ $0.panel == panel ? $0.polling : nil }) else { return true }
         mirror.withLock { $0.streamingPanel = panel.id }
         defer {

@@ -6,26 +6,46 @@ import Foundation
 /// Each stream has a file named after its identifier, which the helper that started it keeps locked
 /// for as long as it runs. The Mac app and `tether serve` share the folder, and the lock tells a
 /// stream someone is watching from one that was left behind: the kernel lets go of it however the
-/// helper ends, so only an entry whose lock can be taken is stale.
+/// helper ends, so only an entry whose lock can be taken is stale. A helper that was asked to stop
+/// lets go of its entry before it stops the stream, so that the next one can stop it too when the
+/// first one's connection to the device is dead.
+///
+/// This file is part of the helper as well (`Tools/panel-preview/build.sh`).
 struct StreamLedger {
     let folder: URL
 
-    /// One stream's file, locked for as long as this lives.
+    /// One stream's file, locked until this is let go of or goes away.
     final class Entry {
         let identifier: UInt32
         private let url: URL
-        private let descriptor: Int32
+        private var descriptor: Int32
+        private let file: ino_t
 
         fileprivate init(identifier: UInt32, url: URL, descriptor: Int32) {
             self.identifier = identifier
             self.url = url
             self.descriptor = descriptor
+            var opened = stat()
+            fstat(descriptor, &opened)
+            file = opened.st_ino
         }
 
-        deinit { close(descriptor) }
+        deinit { letGo() }
 
-        /// Forgets the stream: it no longer runs.
-        func remove() { unlink(url.path) }
+        /// Unlocks the entry and leaves its file: from now on any helper may stop the stream.
+        func letGo() {
+            guard descriptor >= 0 else { return }
+            close(descriptor)
+            descriptor = -1
+        }
+
+        /// Forgets the stream: it no longer runs. Another helper may have done so since this one let
+        /// go, and even recorded a new stream under the same name, which stays.
+        func remove() {
+            var current = stat()
+            guard stat(url.path, &current) == 0, current.st_ino == file else { return }
+            unlink(url.path)
+        }
     }
 
     /// What a device's stream server says about itself.
@@ -97,4 +117,28 @@ struct StreamLedger {
         forget { !state.mayRun($0) }
         return (state, stopped)
     }
+
+    /// Stops a stream this process started, once it is no longer wanted. Lets go of its entry
+    /// first, so that the next helper need not wait for this one, then asks up to `tries` times.
+    /// The entry goes when the stream no longer runs; otherwise it stays for the next helper.
+    ///
+    /// - Returns: Whether the stream is known to have stopped.
+    @discardableResult
+    static func end(_ identifier: UInt32, entry: Entry?, tries: Int = 5, pause: Duration = .seconds(1),
+                    status: () async throws -> ServerState, stop: ([UInt32]) async throws -> [UInt32]) async -> Bool {
+        entry?.letGo()
+        for attempt in 0..<tries {
+            if attempt > 0 { try? await Task.sleep(for: pause) }
+            // Another helper may have stopped it: then the server does not name it, and says it is gone.
+            var gone = (try? await stop([identifier]))?.contains(identifier) ?? false
+            if !gone, let state = try? await status() { gone = !state.mayRun(identifier) }
+            guard gone else { continue }
+            entry?.remove()
+            return true
+        }
+        return false
+    }
+
+    /// Whether a stream was left behind: its entry is there and nobody holds it.
+    var hasStale: Bool { !stale().isEmpty }
 }

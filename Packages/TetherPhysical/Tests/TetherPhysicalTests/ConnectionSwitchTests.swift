@@ -26,6 +26,8 @@ struct ConnectionSwitchTests {
         let awake = Mutex(false)
         let passcodeRequired = Mutex(true)
         let captures = Mutex<[String]>([])
+        /// The arguments of each run of something other than `devicectl`.
+        let otherCommands = Mutex<[[String]]>([])
         /// The features the phone is listed with.
         let features: [String]
         /// The phone's address on its CoreDevice tunnel, when it has one.
@@ -45,6 +47,7 @@ struct ConnectionSwitchTests {
         var runner: DeviceCtl.Runner {
             { [self] _, arguments, _, _ in
                 guard arguments.first == "devicectl", let flag = arguments.firstIndex(of: "--json-output") else {
+                    otherCommands.withLock { $0.append(arguments) }
                     return ProcessOutput(status: 0, standardOutput: Data(), standardError: Data())
                 }
                 let command = Array(arguments[1..<flag])
@@ -810,6 +813,28 @@ struct ConnectionSwitchTests {
         try await Task.sleep(for: .seconds(1))
         #expect(stream.startCount == starts)
         await phone.close()
+    }
+
+    /// The helper gave up on a stream because the device was out of reach, and now it is back.
+    @Test func aListingStopsStreamsLeftBehindOnAConnectedDevice() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tether-ledgers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fake = FakeDeviceCtl(transport: "wired")
+        let backend = PhysicalDeviceBackend(
+            deviceCtl: DeviceCtl(panelPreview: URL(fileURLWithPath: "/test/panel-preview"), runner: fake.runner),
+            timing: Self.fastTiming, streamLedgers: folder)
+        let ledger = backend.streamLedger(of: Self.phone)
+        let entry = try #require(ledger.claim(11))
+        let stops = { fake.otherCommands.withLock { $0.filter { $0.first == "--stop" } } }
+
+        // Someone watches that stream.
+        _ = try await backend.devices()
+        #expect(stops().isEmpty)
+        entry.letGo()
+        for _ in 0..<3 { _ = try await backend.devices() }
+        let start = ContinuousClock.now
+        while stops().isEmpty, ContinuousClock.now - start < .seconds(60) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(stops() == [["--stop", Fixture.phoneID, "--ledger", ledger.folder.path]])
     }
 
     @Test func theCapturePolicyNeverStartsTheDisplayStream() async throws {

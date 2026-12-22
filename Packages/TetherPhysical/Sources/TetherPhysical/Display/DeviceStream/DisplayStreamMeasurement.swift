@@ -28,9 +28,8 @@ extension PhysicalDeviceBackend {
                                                operation: "read the display", timeout: .seconds(30))
         guard let display = displays.primary?.displayId else { throw DeviceError.operationFailed("The device listed no display.") }
         let info = PhysicalMapping.displayInfo(displays)
-        let ledger = Tether.identity.cachesDirectory().appending(path: "DisplayStreams/\(id.rawValue)")
         let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", id.rawValue, "display=\(display)"],
-                                          options: ["--profile", profile.rawValue, "--ledger", ledger.path])
+                                          options: ["--profile", profile.rawValue, "--ledger", streamLedger(of: id).folder.path])
         let monitor = DeviceStreamMonitor(timings: timings, record: record)
         let connection = DeviceStreamConnection(
             address: address, starter: starter,

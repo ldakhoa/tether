@@ -82,7 +82,7 @@ protocol DeviceStreamStarter: Sendable {
 }
 
 /// Starts the stream with the CoreDevice helper (`tether-panel-preview --stream`), which prints the
-/// answer on its first line and stops the stream when its standard input closes or it is signalled.
+/// answer on its first line and stops the stream when its standard input closes.
 struct HelperStreamStarter: DeviceStreamStarter {
     let helper: URL
     /// Arguments before the host and port, e.g. `["--stream", identifier, "display=1"]`.
@@ -91,6 +91,8 @@ struct HelperStreamStarter: DeviceStreamStarter {
     var options: [String] = []
 
     final class Running: DeviceStreamSender, @unchecked Sendable {
+        /// How long `stop` waits for the helper to exit, which it usually does sooner.
+        static let patience = 1.0
         let process: Process
         let input: Pipe
         let finished = DispatchSemaphore(value: 0)
@@ -103,20 +105,30 @@ struct HelperStreamStarter: DeviceStreamStarter {
 
         var isRunning: Bool { process.isRunning }
 
+        /// Asks the helper to stop the stream by closing its standard input, and does not wait for
+        /// a slow one: the helper has let go of the stream by then, so that the next helper can
+        /// stop it as well, and exits by itself. Killing it could leave the stream running.
         func stop() {
             guard !stopped.withLock({ old in defer { old = true }; return old }) else { return }
-            // Closing standard input asks the helper to stop the stream; it has two seconds.
             try? input.fileHandleForWriting.close()
-            if finished.wait(timeout: .now() + 2) == .timedOut, process.isRunning { process.terminate() }
+            _ = finished.wait(timeout: .now() + Self.patience)
         }
 
         deinit { stop() }
     }
 
+    /// A pipe that no other process this one starts inherits: the helper stops when the last copy of
+    /// the writing end of its standard input is closed.
+    private static func pipe() -> Pipe {
+        let pipe = Pipe()
+        for end in [pipe.fileHandleForReading, pipe.fileHandleForWriting] { _ = fcntl(end.fileDescriptor, F_SETFD, FD_CLOEXEC) }
+        return pipe
+    }
+
     func start(host: String, port: UInt16, active: () -> Bool) -> (answer: DeviceStreamAnswer, sender: any DeviceStreamSender)? {
         let process = Process()
-        let input = Pipe()
-        let output = Pipe()
+        let input = Self.pipe()
+        let output = Self.pipe()
         process.executableURL = helper
         process.arguments = arguments + [host, String(port)] + options
         process.standardInput = input
@@ -226,12 +238,21 @@ struct DeviceStreamConnection: Sendable {
     /// a sender report, has come for this long. A still screen alone does not end it.
     var silence: Duration = .seconds(5)
 
-    func run(attached: @escaping @Sendable () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool) async -> Bool {
+    /// How long to wait for the decoder once the stream is over. One that hangs is left behind.
+    var decoderPatience = 2.0
+
+    /// - Parameters:
+    ///   - receive: Takes each picture, on the decoding thread, and says whether it showed it.
+    ///   - ended: Called when the last picture was received, before the sender is stopped, which can
+    ///     take a moment.
+    /// - Returns: Whether the stream showed a picture.
+    func run(attached: @escaping @Sendable () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool,
+             ended: @escaping @Sendable () -> Void = {}) async -> Bool {
         let cancelled = CancellationFlag()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let thread = Thread {
-                    let result = stream(active: { !cancelled.isSet && attached() }, receive: receive)
+                    let result = stream(active: { !cancelled.isSet && attached() }, receive: receive, ended: ended)
                     continuation.resume(returning: result)
                 }
                 thread.name = "Device stream receive"
@@ -242,7 +263,7 @@ struct DeviceStreamConnection: Sendable {
     }
 
     /// Runs the stream on the calling thread. Returns whether it showed a picture.
-    func stream(active: () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool) -> Bool {
+    func stream(active: () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool, ended: () -> Void = {}) -> Bool {
         guard active(), let socket = UDPEndpoint(towards: address) else { return false }
         defer { close(socket.descriptor) }
         guard let (answer, sender) = starter.start(host: socket.host, port: socket.port, active: active) else { return false }
@@ -258,6 +279,8 @@ struct DeviceStreamConnection: Sendable {
         defer { close(wake[0]) }
         _ = fcntl(wake[0], F_SETFL, O_NONBLOCK)
         _ = fcntl(wake[1], F_SETFL, O_NONBLOCK)
+        // The decoder may write after this end has stopped reading.
+        _ = fcntl(wake[1], F_SETNOSIGPIPE, 1)
 
         let decoding = DecodeWorker(tiles: tiles, screen: screen, wake: wake[1], monitor: monitor, receive: receive)
         let available = decoding.available
@@ -266,10 +289,11 @@ struct DeviceStreamConnection: Sendable {
         decodeThread.qualityOfService = .userInteractive
         decodeThread.start()
         defer {
-            decoding.shared.withLock { $0.finished = true }
-            available.signal()
-            decoding.done.wait()
-            close(wake[1])
+            decoding.finish()
+            ended()
+            // Before waiting for the decoder: one that hangs must not keep the device streaming.
+            sender.stop()
+            _ = decoding.done.wait(timeout: .now() + decoderPatience)
         }
 
         var packet = [UInt8](repeating: 0, count: 65536)
@@ -421,7 +445,8 @@ private struct DecodeShared {
     }
 }
 
-/// The decoding thread's side of a connection.
+/// The decoding thread's side of a connection. It owns the writing end of the pipe that wakes the
+/// receiving thread, and closes it when it is done, however late that is.
 private final class DecodeWorker: @unchecked Sendable {
     let tiles: Int
     let screen: PanelResolution?
@@ -432,6 +457,10 @@ private final class DecodeWorker: @unchecked Sendable {
     /// Signalled once for every frame handed to the backlog, and once to finish.
     let available = DispatchSemaphore(value: 0)
     let done = DispatchSemaphore(value: 0)
+    /// Whether pictures are still wanted.
+    private let open = Mutex(true)
+    /// Held while a picture is handed over.
+    private let delivering = NSLock()
 
     init(tiles: Int, screen: PanelResolution?, wake: Int32, monitor: DeviceStreamMonitor?,
          receive: @escaping @Sendable (DisplayFrame) -> Bool) {
@@ -442,8 +471,20 @@ private final class DecodeWorker: @unchecked Sendable {
         self.receive = receive
     }
 
+    /// Ends the thread after the picture it is working on. No picture is received once this returns,
+    /// unless one is being received already and that takes longer than half a second.
+    func finish() {
+        open.withLock { $0 = false }
+        if delivering.lock(before: Date(timeIntervalSinceNow: 0.5)) { delivering.unlock() }
+        shared.withLock { $0.finished = true }
+        available.signal()
+    }
+
     func run() {
-        defer { done.signal() }
+        defer {
+            close(wake)
+            done.signal()
+        }
         let decoder = StreamDecoder(tiles: tiles, screen: screen)
         var mediaTime = PanelMediaTime()
         var sequence: UInt64 = 0
@@ -464,7 +505,8 @@ private final class DecodeWorker: @unchecked Sendable {
             var shown = false
             if decoded, let output {
                 sequence += 1
-                shown = receive(DisplayFrame(surface: output, sequence: sequence, sourceTime: sourceTime))
+                let picture = DisplayFrame(surface: output, sequence: sequence, sourceTime: sourceTime)
+                shown = delivering.withLock { open.withLock { $0 } && receive(picture) }
             }
             let ready = HostClock.now
             monitor?.timing(frame, decoded: decoded, milliseconds: milliseconds, cpu: cpu, shown: shown, ready: ready)
