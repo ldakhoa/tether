@@ -106,6 +106,24 @@ final class StreamLedgerTests {
         #expect(names.isEmpty)
     }
 
+    /// A process that is started just then has a copy of every open descriptor until it runs its own program.
+    @Test func anEntryIsLetGoOfAlthoughAnotherProcessStillHasItsDescriptor() throws {
+        let entry = try #require(other.claim(11))
+        let file = try #require(realpath(folder.appending(path: "11").path, nil).map { path in
+            defer { free(path) }
+            return String(cString: path)
+        })
+        let copies = (0..<getdtablesize()).filter { descriptor in
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            return fcntl(descriptor, F_GETPATH, &path) == 0 && strcmp(path, file) == 0
+        }.map { dup($0) }
+        defer { copies.forEach { close($0) } }
+        #expect(copies.count == 1)
+        #expect(!ledger.hasStale)
+        entry.letGo()
+        #expect(ledger.hasStale)
+    }
+
     @Test func removingAnEntryLeavesANewStreamOfTheSameNameAlone() throws {
         let first = try #require(other.claim(11))
         first.letGo()

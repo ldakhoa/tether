@@ -35,6 +35,9 @@ struct StreamLedger {
         /// Unlocks the entry and leaves its file: from now on any helper may stop the stream.
         func letGo() {
             guard descriptor >= 0 else { return }
+            // Closing it is not enough while another process is being started: until that one runs its own
+            // program it has a copy of the descriptor, and the lock with it.
+            flock(descriptor, LOCK_UN)
             close(descriptor)
             descriptor = -1
         }
