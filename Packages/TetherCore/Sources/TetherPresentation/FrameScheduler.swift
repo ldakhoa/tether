@@ -20,8 +20,8 @@ import Foundation
 /// This type only does the arithmetic. It holds no frames, looks at no clock and is told all times.
 public struct FrameScheduler: Sendable {
     public struct Tuning: Sendable {
-        /// The share of recent frames that should have arrived by their time. A straggler costs a
-        /// refresh; waiting for the last few in a hundred would delay all the others for them.
+        /// The share of recent frames, those of a stall aside, that should have arrived by their time. A straggler
+        /// costs a refresh; waiting for the last few in a hundred would delay all the others for them.
         public var punctuality = 0.975
         /// How many recent frames the delay is learned from. Which of them happen to be the slowest
         /// changes all the time, and with fewer frames the delay would follow that.
@@ -43,6 +43,9 @@ public struct FrameScheduler: Sendable {
     /// and at least this much. More would be the unevenness this is here to remove.
     private static let approach = 0.1
     private static let smallestStep = 0.000_02
+    /// When every frame has taken this share of the longest hold longer than the quickest of those before, for so
+    /// many seconds and so many frames, the way here has become longer for good.
+    private static let longer = (share: 0.75, seconds: 0.5, frames: 8)
     /// How long after a refresh the deadline for the next one is, in seconds, and by how much that varies, as
     /// a standard deviation.
     private static let deadline = (after: 0.000_45, deviation: 0.000_09)
@@ -82,6 +85,9 @@ public struct FrameScheduler: Sendable {
     private var delays: [TimeInterval] = []
     /// The same, shortest first.
     private var sortedDelays: [TimeInterval] = []
+    /// Since when every frame has taken so much longer than the quickest of them that the way here may have
+    /// become longer, and how many that are.
+    private var slower: (since: TimeInterval, count: Int)?
     /// What a frame's source time and the time it is shown differ by.
     private var offset: TimeInterval?
     /// How much of `offset` was there for uneven arrivals before the source was last forgotten.
@@ -130,7 +136,7 @@ public struct FrameScheduler: Sendable {
                 isFirst = gap > tuning.pause
             }
         }
-        learn(delay)
+        learn(delay, arrival: arrival)
 
         if let display {
             drawn.add(display.phase(of: sourceTime), interval: display.interval)
@@ -155,6 +161,7 @@ public struct FrameScheduler: Sendable {
     public mutating func reset() {
         delays.removeAll(keepingCapacity: true)
         sortedDelays.removeAll(keepingCapacity: true)
+        slower = nil
         offset = nil
         rememberedSpread = 0
         last = nil
@@ -172,15 +179,38 @@ public struct FrameScheduler: Sendable {
         rememberedSpread = hold
         delays.removeAll(keepingCapacity: true)
         sortedDelays.removeAll(keepingCapacity: true)
+        slower = nil
         offset = nil
     }
 
-    private mutating func learn(_ delay: TimeInterval) {
+    /// Once the way here has become longer for good (a slower connection, a device's clock that was put back a
+    /// little), the delays from before say nothing any more. As no frame is held longer than the longest hold
+    /// after the quickest of them, all would be shown as they arrive until those are forgotten.
+    private mutating func forgetQuickerDelays(than delay: TimeInterval, arrival: TimeInterval) {
+        guard delay > sortedDelays[0] + Self.longer.share * tuning.longestHold else {
+            slower = nil
+            return
+        }
+        let since = slower?.since ?? arrival
+        let count = (slower?.count ?? 0) + 1
+        slower = (since, count)
+        guard arrival - since >= Self.longer.seconds, count >= Self.longer.frames, count < delays.count else { return }
+        delays.removeFirst(delays.count - count)
+        sortedDelays.removeAll(keepingCapacity: true)
+        sortedDelays.append(contentsOf: delays)
+        sortedDelays.sort()
+        slower = nil
+        rememberedSpread = 0
+        offset = nil
+    }
+
+    private mutating func learn(_ delay: TimeInterval, arrival: TimeInterval) {
         while delays.count >= max(tuning.memory, 1) {
             sortedDelays.remove(at: place(of: delays.removeFirst()))
         }
         delays.append(delay)
         sortedDelays.insert(delay, at: place(of: delay))
+        forgetQuickerDelays(than: delay, arrival: arrival)
         let quickest = sortedDelays[0]
         var spread = longestDelay(of: tuning.punctuality) - quickest
         // Too few frames yet to have seen a straggler: the last time tells more.
@@ -198,10 +228,12 @@ public struct FrameScheduler: Sendable {
         self.offset = min(offset + min(max(missing, -step), step), latest)
     }
 
-    /// The longest delay of this share of recent frames, the quickest ones.
+    /// The longest delay of this share of recent frames, the quickest ones. Those that came so late that no hold
+    /// would have made up for it were in a stall, and say nothing about how long to hold the others.
     private func longestDelay(of share: Double) -> TimeInterval {
-        let count = Int((Double(sortedDelays.count) * share).rounded(.up))
-        return sortedDelays[min(max(count, 1), sortedDelays.count) - 1]
+        let withinReach = max(place(of: sortedDelays[0] + tuning.longestHold), 1)
+        let count = Int((Double(withinReach) * share).rounded(.up))
+        return sortedDelays[min(max(count, 1), withinReach) - 1]
     }
 
     /// How long after their time the slowest of recent frames came.

@@ -149,7 +149,9 @@ struct FrameSchedulerTests {
         for number in 0..<900 {
             _ = scheduler.time(sourceTime: Double(number) / 30, arrival: 50 + Double(number) / 30 + 0.030 * random.unit())
         }
-        #expect(abs(scheduler.hold - scheduler.tuning.longestHold) < 0.000_5)
+        // Nearly as long as the slowest take that this can still make up for.
+        #expect(scheduler.hold <= scheduler.tuning.longestHold)
+        #expect(scheduler.hold > 0.95 * scheduler.tuning.longestHold)
     }
 
     @Test("While someone touches the device its frames are not held for an even rhythm, and after that they are at once")
@@ -178,6 +180,90 @@ struct FrameSchedulerTests {
             #expect(held < 0.001_2)
         }
         #expect(scheduler.hold > 0.000_8)
+    }
+
+    /// How far from even the times of these frames are: the steps from one to the next that nine in ten stay under.
+    private static func unevenness(_ times: [TimeInterval], of stream: Stream, seconds: Range<Double>) -> TimeInterval {
+        let start = stream.frames[0].arrival
+        let steps = (1..<times.count).filter { seconds.contains(stream.frames[$0].arrival - start) }.map {
+            abs((times[$0] - times[$0 - 1]) - (stream.frames[$0].source - stream.frames[$0 - 1].source))
+        }
+        return percentile(steps, 0.9)
+    }
+
+    @Test("When frames take longer from some time on, they are even again within a second", arguments: [0.013, 0.018, 0.05, 0.4], [30.0, 60, 120])
+    func longerWay(_ later: TimeInterval, _ framesPerSecond: Double) {
+        for seed in 1...5 as ClosedRange<UInt64> {
+            var number = 0.0
+            let stream = Stream(seconds: 40, framesPerSecond: framesPerSecond, seed: seed) {
+                number += 1
+                return max(-0.004, 0.000_59 * $0.normal()) + (number > 20 * framesPerSecond ? later : 0)
+            }
+            var scheduler = FrameScheduler()
+            let times = stream.times(&scheduler)
+            #expect(Self.unevenness(stream.frames.map(\.arrival), of: stream, seconds: 21..<24) > 0.000_9)
+            #expect(Self.unevenness(times, of: stream, seconds: 21..<24) < 0.000_3)
+            #expect(scheduler.hold < 0.004)
+        }
+    }
+
+    @Test("One frame that says it was drawn later than it was costs the others their rhythm for a second at most", arguments: [0.014, 0.02, 0.03])
+    func stampAhead(_ ahead: TimeInterval) {
+        for seed in 1...5 as ClosedRange<UInt64> {
+            var stream = Stream(seconds: 40, framesPerSecond: 30, seed: seed) { max(-0.004, 0.000_59 * $0.normal()) }
+            stream.frames[600].source += ahead
+            var scheduler = FrameScheduler()
+            let times = stream.times(&scheduler)
+            #expect(Self.unevenness(times, of: stream, seconds: 21..<24) < 0.000_3)
+        }
+    }
+
+    @Test("A few frames that take longer do not change how long the others are held", arguments: [0.013, 0.015], [30.0, 60, 120])
+    func aFewLater(_ later: TimeInterval, _ framesPerSecond: Double) {
+        let first = Int(20 * framesPerSecond)
+        let slow = first..<first + 5
+        var number = 0
+        let stream = Stream(seconds: 30, framesPerSecond: framesPerSecond, seed: 3) {
+            defer { number += 1 }
+            return max(-0.004, 0.000_1 * $0.normal()) + (slow.contains(number) ? later : 0)
+        }
+        var scheduler = FrameScheduler()
+        let held = zip(stream.times(&scheduler), stream.frames).map { $0 - $1.arrival }
+        #expect(held[slow.upperBound...].allSatisfy { $0 < 0.001 })
+    }
+
+    @Test("When a connection stands still again and again, that does not change how long the other frames are held",
+          arguments: [0.1, 0.4, 0.9], [60.0, 120])
+    func stalls(_ seconds: TimeInterval, _ framesPerSecond: Double) {
+        var stream = Stream(seconds: 60, framesPerSecond: framesPerSecond, seed: 2) { max(-0.004, 0.000_1 * $0.normal()) }
+        for start in stride(from: 110.0, to: 155, by: 9) {
+            for number in stream.frames.indices where (start..<start + seconds).contains(stream.frames[number].arrival) {
+                // All of them at once, as far as there is such a thing.
+                stream.frames[number].arrival = start + seconds + Double(number) * 1e-8
+            }
+        }
+        var scheduler = FrameScheduler()
+        for (time, frame) in zip(stream.times(&scheduler), stream.frames) {
+            let sinceStall = (frame.arrival - 110).truncatingRemainder(dividingBy: 9)
+            if frame.arrival > 110 + seconds, sinceStall > seconds, sinceStall < seconds + 0.05 { #expect(time - frame.arrival < 0.002) }
+        }
+    }
+
+    @Test("How unevenly frames came long ago does not count once they take longer")
+    func longerWayAfterAll() {
+        var random = Random(seed: 8)
+        var scheduler = FrameScheduler()
+        func hold(at seconds: Range<Double>, later: TimeInterval, unevenness: TimeInterval) -> TimeInterval {
+            for number in Int(seconds.lowerBound * 60)..<Int(seconds.upperBound * 60) {
+                let drawn = Double(number) / 60
+                _ = scheduler.time(sourceTime: drawn, arrival: 50 + drawn + later + unevenness * random.unit())
+            }
+            return scheduler.hold
+        }
+        #expect(hold(at: 0..<20, later: 0, unevenness: 0.010) > 0.009)
+        // Nothing for ten seconds, and evenly after that.
+        #expect(hold(at: 30..<60, later: 0, unevenness: 0.000_5) < 0.000_6)
+        #expect(hold(at: 60..<60.6, later: 0.02, unevenness: 0.000_5) < 0.000_6)
     }
 
     /// When a display of 60 Hz refreshes.
