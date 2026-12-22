@@ -46,7 +46,8 @@ const groups = [
 ]
 const guides = [['team-simulators.md', 'Get started'], ...groups.flatMap(([, items]) => items)]
 const pages = new Set(guides.map(([file]) => file))
-const source = 'https://github.com/ldakhoa/tether/blob/main/'
+const repository = 'https://github.com/ldakhoa/tether'
+const source = repository + '/blob/main/'
 const docs = source + 'docs/'
 
 export default defineConfig({
@@ -92,7 +93,8 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    nav: [{ text: 'Tether', link: 'https://tethercli.space/' }],
+    nav: [{ text: 'Fleet', link: 'https://tethercli.space/fleet/' }],
+    socialLinks: [{ icon: 'github', link: repository, ariaLabel: 'Tether Fleet on GitHub' }],
     search: { provider: 'local' },
     outline: [2, 3],
     sidebar: [
