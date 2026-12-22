@@ -15,7 +15,9 @@ import {
 } from '../../Web/scripts/bench.ts';
 import type { SwitchingSample } from '../../Web/scripts/bench.ts';
 import { holdWindows, seeded, startLink } from '../../Web/scripts/link.ts';
+import type { Link, LinkShape } from '../../Web/scripts/link.ts';
 import { createConnection as connect, createServer as listen } from 'node:net';
+import type { Socket } from 'node:net';
 
 const { Bench, buildReport, quantile, stddev } = benchModule;
 
@@ -702,23 +704,57 @@ check('the shaped link holds once in every stretch, at a repeatable place inside
   assert.deepEqual(holdWindows(0, 500, 5000, seeded(7)), []);
 });
 
-check('the shaped link passes bytes both ways, late by its delay and held back during a stall', async () => {
+/** Runs `body` with the port of a server that sends back what it gets, then ends the server. */
+async function withEcho(body: (port: number) => Promise<void>): Promise<void> {
+  const open = new Set<Socket>();
   const server = listen((socket) => {
+    open.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => open.delete(socket));
     socket.on('data', (chunk) => socket.write(chunk));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const port = (server.address() as { port: number }).port;
-  const roundTrip = async (shape: Parameters<typeof startLink>[1]) => {
-    const link = await startLink(port, shape);
-    const socket = connect({ port: link.port, host: '127.0.0.1' });
-    await new Promise<void>((done) => socket.once('connect', done));
-    const started = performance.now();
-    const echoed = new Promise<number>((done) => socket.once('data', () => done(performance.now() - started)));
-    socket.write('ping');
-    const ms = await echoed;
-    socket.destroy();
+  try {
+    await body((server.address() as { port: number }).port);
+  } finally {
+    for (const socket of open) socket.destroy();
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+}
+
+/** Runs `body` with a shaped link and a way to connect to it, then ends both, whatever happened. */
+async function withLink(
+  port: number, shape: LinkShape, body: (link: Link, open: () => Promise<Socket>) => Promise<void>,
+): Promise<void> {
+  const link = await startLink(port, shape);
+  const sockets: Socket[] = [];
+  try {
+    await body(link, async () => {
+      const socket = connect({ port: link.port, host: '127.0.0.1' });
+      sockets.push(socket);
+      socket.on('error', () => {});
+      await new Promise<void>((done) => socket.once('connect', done));
+      return socket;
+    });
+  } finally {
+    for (const socket of sockets) socket.destroy();
     await link.close();
-    return { ms, link };
+  }
+}
+
+check('the shaped link passes bytes both ways, late by its delay and held back during a stall', () => withEcho(async (port) => {
+  const roundTrip = async (shape: LinkShape) => {
+    let ms = 0;
+    let holds = 0;
+    await withLink(port, shape, async (link, open) => {
+      const socket = await open();
+      const started = performance.now();
+      const echoed = new Promise<number>((done) => socket.once('data', () => done(performance.now() - started)));
+      socket.write('ping');
+      ms = await echoed;
+      holds = link.holds;
+    });
+    return { ms, holds };
   };
   const plain = await roundTrip({});
   assert.ok(plain.ms < 40, `straight through: ${plain.ms} ms`);
@@ -727,36 +763,48 @@ check('the shaped link passes bytes both ways, late by its delay and held back d
   // A stall that covers the whole first stretch: the reply waits for its end.
   const stalled = await roundTrip({ stallMs: 150, stallEveryMs: 151, seed: 1 });
   assert.ok(stalled.ms >= 100, `stalled: ${stalled.ms} ms`);
-  assert.equal(stalled.link.holds, 1);
-  await new Promise<void>((done) => server.close(() => done()));
-});
+  assert.equal(stalled.holds, 1);
+}));
 
-check('the shaped link keeps the order of what it holds back and what follows', async () => {
-  const server = listen((socket) => {
-    socket.on('data', (chunk) => socket.write(chunk));
+check('the shaped link keeps the order of what it holds back and what follows', () => withEcho((port) => withLink(
+  port, { holdMs: 7, everyMs: 10, delayMs: 1, megabitsPerSecond: 50, seed: 3 }, async (link, open) => {
+    const socket = await open();
+    const sent = Array.from({ length: 150 }, (_, index) => `${index};`).join('');
+    let received = '';
+    const finished = new Promise<void>((done) => socket.on('data', (chunk) => {
+      received += chunk.toString();
+      if (received.length >= sent.length) done();
+    }));
+    for (let index = 0; index < 150; index += 1) {
+      socket.write(`${index};`);
+      await new Promise((done) => setTimeout(done, 1));
+    }
+    await finished;
+    assert.equal(received, sent);
+    assert.ok(link.holds > 0);
+  },
+)));
+
+check('closing the shaped link ends connections that wait, hold bytes or were only just made', () => withEcho(async (port) => {
+  await withLink(port, { delayMs: 60_000 }, async (link, open) => {
+    const holding = await open();
+    const connecting = open();
+    holding.write('held for a minute');
+    // Long enough for the bytes to come back to the link and wait there.
+    await new Promise((done) => setTimeout(done, 30));
+    const ended = new Promise<void>((done) => holding.once('close', () => done()));
+    await link.close();
+    await ended;
+    await connecting;
   });
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const port = (server.address() as { port: number }).port;
-  const link = await startLink(port, { holdMs: 7, everyMs: 10, delayMs: 1, megabitsPerSecond: 50, seed: 3 });
-  const socket = connect({ port: link.port, host: '127.0.0.1' });
-  await new Promise<void>((done) => socket.once('connect', done));
-  const sent = Array.from({ length: 150 }, (_, index) => `${index};`).join('');
-  let received = '';
-  const finished = new Promise<void>((done) => socket.on('data', (chunk) => {
-    received += chunk.toString();
-    if (received.length >= sent.length) done();
-  }));
-  for (let index = 0; index < 150; index += 1) {
-    socket.write(`${index};`);
-    await new Promise((done) => setTimeout(done, 1));
+  // Closed at once, while its first connection may still be waiting to be accepted.
+  for (let round = 0; round < 20; round += 1) {
+    await withLink(port, {}, async (link, open) => {
+      await open();
+      await link.close();
+    });
   }
-  await finished;
-  assert.equal(received, sent);
-  assert.ok(link.holds > 0);
-  socket.destroy();
-  await link.close();
-  await new Promise<void>((done) => server.close(() => done()));
-});
+}));
 
 check('outside a browser with ?bench the recorder is off: no object, no global', () => {
   assert.equal(benchModule.bench, null);

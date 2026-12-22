@@ -15,7 +15,7 @@
 // is small and its delays are a separate question.
 
 import { createConnection, createServer } from 'node:net';
-import type { Server, Socket } from 'node:net';
+import type { Server } from 'node:net';
 
 export interface LinkShape {
   holdMs?: number;
@@ -75,7 +75,9 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
   ].sort((a, b) => a[0] - b[0]);
   const bytesPerMs = shape.megabitsPerSecond ? (shape.megabitsPerSecond * 1e6) / 8 / 1000 : Infinity;
   const delayMs = shape.delayMs ?? 0;
-  const sockets = new Set<Socket>();
+  /** Ends each open connection: both of its sockets, its timer and what it still holds. */
+  const connections = new Set<() => void>();
+  let closed = false;
   const link: Link = { port: 0, holds: 0, heldMs: 0, drops: 0, close: async () => {} };
 
   /** The end of the hold that covers `t`, or `t` itself. */
@@ -88,9 +90,12 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
   };
 
   const server: Server = createServer((client) => {
+    // Accepted while the link was closing: nothing would end it later.
+    if (closed) {
+      client.destroy();
+      return;
+    }
     const upstream = createConnection({ port: targetPort, host: 'localhost' });
-    sockets.add(client);
-    sockets.add(upstream);
     client.on('data', (chunk) => upstream.write(chunk));
     // Each chunk from the host leaves at the latest of: its arrival plus the delay, the end of a
     // hold that covers that time, and the moment the bytes before it have gone at the link's rate.
@@ -130,13 +135,14 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
       if (!timer) drain();
     });
     const end = () => {
+      connections.delete(end);
       if (timer) clearTimeout(timer);
+      timer = undefined;
       queue.length = 0;
-      sockets.delete(client);
-      sockets.delete(upstream);
       client.destroy();
       upstream.destroy();
     };
+    connections.add(end);
     client.on('error', end);
     upstream.on('error', end);
     client.on('close', end);
@@ -149,12 +155,13 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
   if (shape.dropAfterMs !== undefined) {
     dropTimer = setTimeout(() => {
       link.drops += 1;
-      for (const socket of sockets) socket.destroy();
+      for (const end of [...connections]) end();
     }, shape.dropAfterMs);
   }
   link.close = async () => {
+    closed = true;
     if (dropTimer) clearTimeout(dropTimer);
-    for (const socket of sockets) socket.destroy();
+    for (const end of [...connections]) end();
     await new Promise<void>((done) => server.close(() => done()));
   };
   return link;
