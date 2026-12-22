@@ -3,6 +3,7 @@
 // the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
 // them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
 
+import { displayFps, measureDisplayRate } from './displayRate.ts';
 import {
   foldableDisplayKind,
   foldableDisplayLabel,
@@ -177,6 +178,8 @@ export interface MirrorOptions {
   modelOverlay?: SVGSVGElement | null;
   frame?: MirrorFrameParts;
   preview?: { maxLongSide: number; maxFps: number };
+  /** Asks for as many frames a second as the display shows, up to 120, instead of at most 60. */
+  followsDisplayRate?: boolean;
   /**
    * How much larger than its layout the stage is drawn: the canvas's zoom, which is a transform the
    * stage's own size does not show. The stream is asked for at the size the screen is drawn.
@@ -283,7 +286,8 @@ export class Mirror {
   #currentScale = 0;
   #fitScale = 0;
   #zoomAnimTimer: ReturnType<typeof setTimeout> | undefined = undefined;
-  readonly #maxFps: number;
+  #maxFps: number;
+  readonly #followsDisplayRate: boolean;
   #displayScale: number;
   /** The frame rate the running stream was asked for. */
   #streamFps = 0;
@@ -357,13 +361,14 @@ export class Mirror {
   #onEnded: ((deviceId: string, reason: string | null) => void) | undefined;
 
   constructor({
-    protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview,
+    protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview, followsDisplayRate = false,
     displayScale = 1, codecPreference = 'auto', keepsEnded, canRestartLegacy, onEnded, onChange,
   }: MirrorOptions) {
     this.#onEnded = onEnded;
     this.#keepsEnded = keepsEnded;
     this.#canRestartLegacy = canRestartLegacy;
     this.#maxFps = preview?.maxFps ?? 60;
+    this.#followsDisplayRate = followsDisplayRate && !preview;
     this.#displayScale = displayScale > 0 ? displayScale : 1;
     this.#protocol = protocol;
     this.#parts = frame;
@@ -852,6 +857,11 @@ export class Mirror {
     const maxLongSide = this.#recording?.longSide ?? streamLongSide(this.#connection.config, device?.platform, wanted);
     const start = this.#pendingStart = new AbortController();
     this.#requestedLongSide = maxLongSide;
+    if (this.#followsDisplayRate) {
+      this.#maxFps = displayFps();
+      // The window may have moved to another display since: the next stream asks for that one's rate.
+      measureDisplayRate();
+    }
     this.#streamFps = this.#maxFps;
     try {
       await this.#connection.startStream(
@@ -1557,7 +1567,7 @@ export class Mirror {
     // A simulator or emulator can deliver a full 60 fps in bursts around the browser refresh.
     // Cover recurring late frames during gestures too, without slowing the input path.
     const kind = this.#device?.kind;
-    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#streamFps === 60;
+    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#streamFps >= 60;
     this.#presenter.interacted(performance.now(), paced ? 5 : undefined);
   }
 
@@ -1613,7 +1623,7 @@ export class Mirror {
   }
 
   #paintEarly(now: number, afterRefresh = false): void {
-    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#streamFps !== 60
+    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#streamFps < 60
       || this.info?.codec !== 'h264' || this.posture || this.isModel3D
       || (this.#device?.kind !== 'simulator' && this.#device?.kind !== 'emulator')) return;
     const wait = this.#presenter.earlyDelayMs(now);

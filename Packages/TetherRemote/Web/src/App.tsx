@@ -992,6 +992,7 @@ function RemoteApp() {
       setAgentStore(agents);
 
       const mirror = new Mirror({
+        followsDisplayRate: true,
         protocol,
         connection,
         stage,

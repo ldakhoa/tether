@@ -456,6 +456,22 @@ Colour has half the picture's resolution in each direction (4:2:0), as in most v
 text on a coloured ground is therefore softer than on the device, at any bitrate; black, white and
 grey text is not.
 
+### Frame rate
+
+The page counts its animation frames for a moment as it opens and asks for as many pictures a
+second as the display shows, from 60 to 120 (`displayRate.ts`); a grid's small pictures ask for
+fewer. The host starts every stream at 60 or less. It goes above only when the device says when it
+drew each picture and those times show a steady faster rate, so the stream of a device that draws
+60 keeps its detail for a viewer who could see 120. A simulator or emulator, whose pictures carry
+no such times, stays at 60, and so does a picture that at the faster rate would need more than
+H.264 level 5.2, which a browser may refuse to decode (`SourceRate` and
+`VideoEncoder.rateWithinLevel`).
+
+Headless Chrome refreshes 60 times a second. To measure a faster stream, run the benchmark with
+`--animate 120 --scenarios jitter-stamped` and, as `--chrome`, a script that starts Chrome with
+`--disable-frame-rate-limit`. The page then refreshes many hundreds of times a second, so only the
+received, decoded and drawn rates, the presentation interval and the latency mean anything.
+
 ### Slow and stalling links
 
 The host lowers its target bitrate by a quarter when more than a tenth of a second of the stream

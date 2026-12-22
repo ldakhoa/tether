@@ -470,7 +470,7 @@ impl From<ClientMessage> for remote::ClientMessage {
             } => {
                 let request = remote::StreamRequest {
                     device_id,
-                    max_fps: max_fps.clamp(1, 60),
+                    max_fps: max_fps.clamp(1, 120),
                     max_long_side,
                     codecs: codecs.into_iter().map(Into::into).collect(),
                 };
@@ -1842,7 +1842,7 @@ mod tests {
         );
 
         let message: ClientMessage = serde_json::from_value(json!({
-            "type": "startStream", "requestId": 3, "deviceId": "A", "maxFps": 90
+            "type": "startStream", "requestId": 3, "deviceId": "A", "maxFps": 200
         }))
         .unwrap();
         assert_eq!(
@@ -1851,7 +1851,7 @@ mod tests {
                 request_id: 3,
                 request: remote::StreamRequest {
                     device_id: "A".into(),
-                    max_fps: 60,
+                    max_fps: 120,
                     max_long_side: 0,
                     codecs: vec![remote::VideoCodec::H264],
                 }

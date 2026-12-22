@@ -14,10 +14,11 @@ import Foundation
 /// A simulator that repeatedly publishes two updates per tick also gets a short window in
 /// which the second update can replace the first. A single update still has a deadline.
 struct FramePacer {
-    let interval: Duration
-    let minimumGap: Duration
+    private(set) var fps: Int
+    private(set) var interval: Duration
+    private(set) var minimumGap: Duration
     /// The most encodes the credit holds.
-    let burst: Double
+    private(set) var burst: Double
     /// The last encode, or nil when the next picture may go at once.
     private var lastEncode: ContinuousClock.Instant?
     /// The credit as of `creditTime`.
@@ -30,10 +31,21 @@ struct FramePacer {
 
     init(fps: Int) {
         let fps = max(fps, 1)
+        self.fps = fps
         interval = .seconds(1) / fps
         minimumGap = interval / 2
         burst = max(Double(fps) / 4, 2)
         credit = burst
+    }
+
+    /// Goes on at another rate, with the credit that is left.
+    mutating func setRate(_ fps: Int) {
+        let next = FramePacer(fps: fps)
+        self.fps = next.fps
+        interval = next.interval
+        minimumGap = next.minimumGap
+        burst = next.burst
+        credit = min(credit, burst)
     }
 
     /// CoreSimulator can publish an animation tick and the app's update a few milliseconds

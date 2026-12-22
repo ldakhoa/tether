@@ -89,6 +89,9 @@ final class VideoEncoder: @unchecked Sendable {
         var errorDescription: String? { "The video encoder gives no frames." }
     }
 
+    /// The pictures a second the bitrate is shared out over. An encoder keeps the rate it began with.
+    let fps: Int
+
     init(
         width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true, wideGamut: Bool = false,
         liveCounts: HostLiveCounts = .unowned,
@@ -100,6 +103,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
         self.liveCounts = liveCounts
         self.width = width
+        self.fps = fps
         self.height = height
         self.lowLatency = lowLatency
         self.wideGamut = wideGamut
@@ -369,6 +373,14 @@ final class VideoEncoder: @unchecked Sendable {
         }
         guard copied == kCMBlockBufferNoErr else { return nil }
         return EncodedFrame(keyframe: keyframe, parameterSets: parameterSets, data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros)
+    }
+
+    /// `fps`, or 60 when pictures of this size at that rate are more than H.264 level 5.2 allows:
+    /// browsers and devices may refuse to decode a higher level. A rate in between would leave out
+    /// some of the device's pictures and make its movement uneven.
+    static func rateWithinLevel(_ fps: Int, width: Int32, height: Int32) -> Int {
+        let macroblocks = Int((width + 15) / 16) * Int((height + 15) / 16)
+        return macroblocks * fps <= 2_073_600 ? fps : min(fps, 60)
     }
 
     /// The encoded size for a source of `pixelSize` whose longer side may not exceed `maxLongSide`

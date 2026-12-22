@@ -15,7 +15,7 @@ extension DeviceSession {
 
 /// Turns one device display into a video stream for one client.
 ///
-/// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
+/// Pacing: `FramePacer` limits the sustained rate to the stream's (`SourceRate`) and allows for callback jitter.
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
 /// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
 /// gives no frame for is encoded again from the display's latest picture unless a newer one
@@ -49,7 +49,9 @@ actor StreamPipeline {
     private var foldable3DUnavailable = false
     private var frameTask: Task<Void, Never>?
     private let link: HostLink
-    private let maxFPS: Int
+    /// The rate the stream runs at: at most what the viewer asked for, and above 60 only for a device
+    /// that draws faster.
+    private var sourceRate: SourceRate
     private let maxLongSide: Int
     private let jpegQuality: Double?
     private let bitrate: RemoteBitrateController
@@ -151,16 +153,17 @@ actor StreamPipeline {
         self.reportsFoldableModel = reportsFoldableModel && isApple
         self.link = link
         let platform = session.device.platform
-        let clampedFPS = min(max(videoSettings?.fps(maxFPS, on: platform) ?? maxFPS, 1), 60)
-        self.maxFPS = clampedFPS
-        self.pacer = FramePacer(fps: clampedFPS)
+        let clampedFPS = min(max(videoSettings?.fps(maxFPS, on: platform) ?? maxFPS, 1), Self.mostFPS)
+        let sourceRate = SourceRate(limit: clampedFPS)
+        self.sourceRate = sourceRate
+        self.pacer = FramePacer(fps: sourceRate.fps)
         self.maxLongSide = videoSettings?.longSide(maxLongSide, on: platform) ?? maxLongSide
         self.jpegQuality = videoSettings?.jpegQuality
         self.codec = videoSettings?.codec(preferredCodec, allowsMjpeg: allowsMjpeg, on: platform) ?? preferredCodec
         self.allowsMjpeg = allowsMjpeg
         let size = display.latestFrame?.pixelSize ?? display.info.pixelSize
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: self.maxLongSide)
-        self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(self.maxFPS))
+        self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(sourceRate.fps))
         if let ceiling = videoSettings?.bitrate(on: platform) { bitrate.setCeiling(bitrateBps: ceiling) }
         if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
         liveCounts.add(.pipelines)
@@ -170,6 +173,18 @@ actor StreamPipeline {
     deinit {
         liveCounts.remove(.pipelines)
         if !stopped { liveCounts.remove(.runningPipelines) }
+    }
+
+    /// The most pictures a second any viewer gets.
+    static let mostFPS = 120
+
+    /// The rate the stream runs at now.
+    var currentFPS: Int { pacer.fps }
+
+    /// The rate for pictures of `size` from the device: what it draws, as far as a decoder follows.
+    private func fps(for size: CGSize) -> Int {
+        let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
+        return VideoEncoder.rateWithinLevel(sourceRate.fps, width: encoded.width, height: encoded.height)
     }
 
     /// The encoder's target bitrate now.
@@ -570,7 +585,7 @@ actor StreamPipeline {
         encoder = nil
         if codec == .h264 {
             do {
-                if let rested, rested.sourceSize == size, rested.encoder.wideGamut == VideoEncoder.isWideGamut(display.info),
+                if let rested, rested.sourceSize == size, rested.encoder.fps == fps(for: size), rested.encoder.wideGamut == VideoEncoder.isWideGamut(display.info),
                    !rested.encoder.lowLatency || VideoEncoder.lowLatencyWorks(width: rested.encoder.width, height: rested.encoder.height) {
                     rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
                     encoder = rested.encoder
@@ -601,7 +616,7 @@ actor StreamPipeline {
         let statistics = self.statistics
         let videoLog = reportsFoldableModel ? statisticsLog : nil
         return try VideoEncoder(
-            width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
+            width: encoded.width, height: encoded.height, fps: fps(for: size), bitrate: Int(bitrate.bitrateBps()),
             lowLatency: lowLatency ?? VideoEncoder.lowLatencyWorks(width: encoded.width, height: encoded.height),
             wideGamut: VideoEncoder.isWideGamut(display.info),
             liveCounts: liveCounts,
@@ -882,7 +897,10 @@ actor StreamPipeline {
         }
         let queued = link.channel.queuedBytes
         let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
-        if maxFPS == 60, codec == .h264, session.device.kind == .simulator {
+        _ = sourceRate.drawn(at: frame.sourceTime)
+        let fps = self.fps(for: frame.pixelSize)
+        if fps != pacer.fps { pacer.setRate(fps) }
+        if fps == 60, codec == .h264, session.device.kind == .simulator {
             pacer.simulatorUpdate(at: .now)
         }
         lastArrivalMicros = arrivedMicros
@@ -959,7 +977,10 @@ actor StreamPipeline {
         pending = nil
         var force = false
         do {
-            if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
+            // An encoder keeps the rate it began with, and one told the wrong rate gives its pictures
+            // a fraction of their bits.
+            let otherRate = encoder.map { $0.fps != fps(for: frame.pixelSize) } ?? false
+            if frame.pixelSize != sourceSize || otherRate || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 link.send(.streamFormat(info()))
             }
