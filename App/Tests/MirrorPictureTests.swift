@@ -117,6 +117,41 @@ struct MirrorPictureTests {
         try await waitUntil { picture(of: view) === next }
     }
 
+    @Test func thePictureIsResampledForTheSizeItIsDrawnAt() async throws {
+        let display = TestDisplay(width: 120, height: 240)
+        let view = mirror()
+        defer { view.stop() }
+        func filters() -> [CALayerContentsFilter] {
+            var found: [CALayerContentsFilter] = []
+            func visit(_ layer: CALayer) {
+                if let picture = layer as? PictureLayer { found.append(picture.picture.minificationFilter) }
+                layer.sublayers?.forEach(visit)
+            }
+            view.layer.map(visit)
+            return found
+        }
+        // Without a window there are two pixels to a point, so half size is one to one.
+        view.configure(.init(zoom: .scale(0.5)))
+        view.show(display)
+        try display.send()
+        try await waitUntil { picture(of: view) != nil }
+        view.layout()
+        #expect(filters() == [.nearest])
+        // Another picture in the same place, without a layout.
+        view.configure(.init(zoom: .scale(0.5), hidesScreen: true))
+        view.configure(.init(zoom: .scale(0.5)))
+        #expect(filters() == [.nearest])
+        // The display's size changes with a frame of its own.
+        display.turn()
+        let turned = try display.send()
+        try await waitUntil { picture(of: view) === turned }
+        view.layout()
+        #expect(filters() == [.nearest])
+        view.configure(.init(zoom: .scale(0.2)))
+        view.layout()
+        #expect(filters() == [.trilinear])
+    }
+
     /// A tool that shows the screen's pixels, and counts how often it was drawn.
     private final class PixelTool: CanvasPointerTool {
         let redrawsWithEachFrame: Bool

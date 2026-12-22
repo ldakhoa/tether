@@ -414,14 +414,14 @@ final class MirrorNSView: NSView {
     private func placePicture() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        PictureLayer.set(screenPicture?.makeLayer(), in: frameLayers.screenLayer)
+        frameLayers.setPicture(screenPicture?.makeLayer())
         placePictureOnBend()
         placePictureOnModel()
         CATransaction.commit()
     }
 
     private func placePictureOnBend() {
-        for host in bendLayers?.screenLayers ?? [] { PictureLayer.set(screenPicture?.makeLayer(), in: host) }
+        bendLayers?.setPicture { screenPicture?.makeLayer() }
     }
 
     private func placePictureOnModel() {
@@ -456,6 +456,9 @@ final class MirrorNSView: NSView {
     private var displaySize: CGSize? {
         openingPreview?.screenSize ?? display?.info.pointSize ?? configuration.placeholderDisplaySize
     }
+
+    /// The size of the display's pictures, unless the screen drawn is another one.
+    private var screenPixelSize: CGSize? { openingPreview == nil ? display?.info.pixelSize : nil }
 
     /// The orientation the device is drawn in: the session's, except while a foldable opens.
     private var drawnOrientation: DeviceOrientation {
@@ -582,6 +585,8 @@ final class MirrorNSView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        frameLayers.setBackingScale(window?.backingScaleFactor ?? 2)
+        frameLayers.setFramebufferPixelSize(screenPixelSize)
         frameLayers.layout(geometry)
         frameLayers.container.position = CGPoint(x: geometry.canvasRect.midX, y: geometry.canvasRect.midY)
         let target = CGFloat(drawnOrientation.quarterTurnsToUpright) * .pi / 2
@@ -787,6 +792,8 @@ final class MirrorNSView: NSView {
             : nil
         guard target != nil || drawsBent || start != nil else { return }
         let rig = bendLayers ?? makeBendLayers()
+        rig.setBackingScale(window?.backingScaleFactor ?? 2)
+        rig.setFramebufferPixelSize(screenPixelSize)
         rig.layout(geometry)
 
         if let target {
@@ -1246,7 +1253,7 @@ final class MirrorNSView: NSView {
         super.viewDidChangeBackingProperties()
         designOverlay.setBackingScale(window?.backingScaleFactor ?? 2)
         drawPointerTool()
-        // The model is rendered at the screen's pixel density.
+        // The device's edges are on whole pixels, and the model is rendered at their density.
         needsLayout = true
     }
 

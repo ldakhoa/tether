@@ -2,11 +2,12 @@ import AppKit
 import QuartzCore
 import SwiftUI
 import TetherCore
+import TetherPresentation
 
 /// Draws a `DeviceShape` with Core Animation layers. Everything lives in `container`, laid out
 /// in native (portrait) canvas points times the scale; the mirror view turns the container
-/// upright. `screenLayer` is the screen's opening: rounded, clipping and black. The picture goes
-/// in a sublayer that fills it, given the filter of `applyScalingFilter(to:)`.
+/// upright. `screenLayer` is the screen's opening: rounded, clipping and black. The picture
+/// (`setPicture(_:)`) fills it and is resampled as `scalingFilter` says.
 @MainActor
 final class DeviceFrameLayers {
     let container = CALayer()
@@ -64,8 +65,6 @@ final class DeviceFrameLayers {
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
         screenLayer.backgroundColor = NSColor.black.cgColor
-        screenLayer.contentsGravity = .resize
-        scalingFilter.apply(to: screenLayer)
 
         detailLayer.fillColor = NSColor.black.cgColor
         homeButtonLayer.fillColor = NSColor(white: 0.05, alpha: 1).cgColor
@@ -98,9 +97,15 @@ final class DeviceFrameLayers {
         relayout()
     }
 
-    /// Sets the resampling filter and bias for the current layout on `layer`, the picture's layer.
-    /// `layout(_:)` already does this for the sublayers of `screenLayer` (and makes them fill it);
-    /// call it for a picture layer kept anywhere else. It only touches what changed.
+    /// Shows `picture` in the screen's opening, in place of the one that is there. It keeps filling
+    /// the opening and gets the filter of each layout.
+    func setPicture(_ picture: PictureLayer?) {
+        PictureLayer.set(picture, in: screenLayer)
+        if let picture { applyScalingFilter(to: picture.picture) }
+    }
+
+    /// Sets the resampling filter and bias for the current layout on `layer`, which has the
+    /// picture's pixels. It only touches what changed.
     func applyScalingFilter(to layer: CALayer) {
         scalingFilter.apply(to: layer)
     }
@@ -198,12 +203,10 @@ final class DeviceFrameLayers {
             // Unknown framebuffer: assume the common case of a picture larger than the window.
             scalingFilter = s * backing >= 3 ? .magnifying : .minifyingStrongly
         }
-        scalingFilter.apply(to: screenLayer)
-        // The live picture is a sublayer of the opening: keep it filling the opening, with the
-        // filter for this size, even when a new backing scale or framebuffer size lays out again.
-        for picture in screenLayer.sublayers ?? [] {
+        // Only the layer with the pixels is resampled; `PictureLayer` has another one under it.
+        for case let picture as PictureLayer in screenLayer.sublayers ?? [] {
             if picture.frame != screenLayer.bounds { picture.frame = screenLayer.bounds }
-            scalingFilter.apply(to: picture)
+            applyScalingFilter(to: picture.picture)
         }
 
         hingeLayer.frame = container.bounds

@@ -4,6 +4,7 @@ import Metal
 import QuartzCore
 import Testing
 import TetherCore
+import TetherPresentation
 @testable import Tether
 
 struct DeviceFidelityTests {
@@ -195,9 +196,14 @@ struct DeviceFidelityTests {
         // A picture inside the opening fills it and follows a new framebuffer size by itself.
         let inOpening = Self.addPicture(NSColor.red.cgColor, to: layers)
         layers.setFramebufferPixelSize(CGSize(width: 660, height: 1434))
+        layers.screenLayer.layoutIfNeeded()
         #expect(inOpening.frame == layers.screenLayer.bounds)
         #expect(inOpening.minificationFilter == layers.scalingFilter.minification)
         #expect(inOpening.minificationFilterBias == layers.scalingFilter.minificationBias)
+        // Nothing else under the picture is resampled differently.
+        let others = inOpening.superlayer?.sublayers?.filter { $0 !== inOpening } ?? []
+        #expect(!others.isEmpty)
+        #expect(others.allSatisfy { $0.minificationFilter == .linear && $0.minificationFilterBias == 0 })
     }
 
     // MARK: - Backing-pixel snapping across orientations and zoom levels
@@ -259,14 +265,13 @@ struct DeviceFidelityTests {
 
     // MARK: - Offscreen Metal CARenderer pixel tests (zero windows)
 
-    /// The live picture as the mirror shows it: a plain layer filling the screen's opening.
+    /// Shows `contents` as the mirror shows a device's picture, and returns the layer that has it.
     @MainActor
     static func addPicture(_ contents: Any, to layers: DeviceFrameLayers) -> CALayer {
-        let picture = CALayer()
-        picture.contents = contents
-        picture.contentsGravity = .resize
-        layers.screenLayer.addSublayer(picture)
-        return picture
+        let layer = FramePresenter().makeLayer()
+        layer.picture.contents = contents
+        layers.setPicture(layer)
+        return layer.picture
     }
 
     @MainActor
@@ -301,10 +306,6 @@ struct DeviceFidelityTests {
         CATransaction.setDisableActions(true)
         layers.setBackingScale(backingScale)
         layers.layout(geometry)
-        for picture in layers.screenLayer.sublayers ?? [] {
-            picture.frame = layers.screenLayer.bounds
-            layers.applyScalingFilter(to: picture)
-        }
         layers.container.position = CGPoint(x: geometry.canvasRect.midX, y: geometry.canvasRect.midY)
         let angle = CGFloat(geometry.orientation.quarterTurnsToUpright) * .pi / 2
         layers.container.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
@@ -553,7 +554,6 @@ struct DeviceFidelityTests {
         layers.layout(geometry)
 
         let picture = Self.addPicture(NSColor.red.cgColor, to: layers)
-        picture.frame = layers.screenLayer.bounds
         let sublayersBefore = layers.container.sublayers?.map { ObjectIdentifier($0) }
         let screenFrameBefore = layers.screenLayer.frame
         let filterBefore = layers.scalingFilter

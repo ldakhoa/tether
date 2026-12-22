@@ -267,7 +267,7 @@ Every iPhone and iPad is drawn as its own model. [`DeviceCatalog.generated.swift
 
 `DeviceShapeCatalog` finds a device's entry by model identifier, then by model name. A model newer than the table is read from the Xcode installed on the Mac at run time (`XcodeDeviceProfileFallback`), and anything else keeps its family's drawing (island, notch, Home button, tablet). A device's colour code picks the band's colour; a simulator, and a device whose colour is not known, gets the model's default finish. Corners use the continuous curve, so the body, the band and the screen run parallel.
 
-The picture is a layer inside `screenLayer`, which clips it to the rounded opening over black. The body and the screen are placed on whole display pixels, and when the picture is drawn within half a pixel of its own size it is drawn at exactly its size, so the opening has no gap or seam at any zoom. `DeviceFrameLayers.scalingFilter` says how Core Animation should resample the picture for its current size, and `applyScalingFilter(to:)` sets that on the picture layer:
+The picture is a `PictureLayer` inside `screenLayer`, which clips it to the rounded opening over black. The body and the screen are placed on whole display pixels, and when the picture is drawn within half a pixel of its own size it is drawn at exactly its size, so the opening has no gap or seam at any zoom. `DeviceFrameLayers.scalingFilter` says how Core Animation should resample the picture for its current size, and each layout sets that on the layer with the picture's pixels:
 
 | Display pixels per device pixel | Filter |
 | --- | --- |

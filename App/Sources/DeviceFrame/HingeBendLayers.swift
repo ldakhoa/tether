@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import TetherCore
+import TetherPresentation
 
 /// Draws an open foldable bent at its hinge (see `HingeBend`) with public Core Animation only.
 ///
@@ -177,8 +178,12 @@ final class HingeBendLayers {
         }
     }
 
-    /// Both copies' screens, for the picture.
-    var screenLayers: [CALayer] { [upperDrawing.screenLayer, lowerDrawing.screenLayer] }
+    /// Shows a picture on both copies' screens, each in a layer of its own that `makeLayer` makes.
+    func setPicture(_ makeLayer: () -> PictureLayer?) {
+        for drawing in [upperDrawing, lowerDrawing] {
+            drawing.setPicture(makeLayer())
+        }
+    }
 
     func setAppearance(dark: Bool) {
         for drawing in [upperDrawing, lowerDrawing] {
@@ -190,6 +195,13 @@ final class HingeBendLayers {
     func setBackingScale(_ scale: CGFloat) {
         for drawing in [upperDrawing, lowerDrawing] {
             drawing.setBackingScale(scale)
+        }
+    }
+
+    /// The size of the framebuffer in pixels, to choose how the picture is resampled.
+    func setFramebufferPixelSize(_ size: CGSize?) {
+        for drawing in [upperDrawing, lowerDrawing] {
+            drawing.setFramebufferPixelSize(size)
         }
     }
 
