@@ -217,3 +217,27 @@ test('a still Display P3 picture comes again when the display begins to show Dis
     assert.deepEqual(page.sent, []);
   }
 });
+
+test('the stream follows the pixel ratio when it changes without a resize, each time', async (t) => {
+  const page = new Page(t);
+  const mirror = await page.live();
+  try {
+    t.mock.timers.tick(SETTLED_MS);
+    const sizes = [page.requests.at(-1)!.maxLongSide];
+    for (const ratio of [2, 3]) {
+      const old = page.pixelRatio;
+      page.pixelRatio = ratio;
+      page.mediaChanged(`(resolution: ${old}dppx)`);
+      t.mock.timers.tick(SETTLED_MS);
+      await new Promise((resolve) => setImmediate(resolve));
+      page.keyframe();
+      page.decoder!.show();
+      page.refresh(3);
+      sizes.push(page.requests.at(-1)!.maxLongSide);
+    }
+    assert.ok(sizes[1] > sizes[0] * 1.5 && sizes[2] > sizes[1], `asked for ${sizes}`);
+  } finally {
+    mirror.destroy();
+  }
+  assert.ok(page.queries.every(({ listeners }) => listeners.size === 0), 'a mirror that is gone listens to nothing');
+});

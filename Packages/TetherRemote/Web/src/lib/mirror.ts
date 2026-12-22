@@ -3,7 +3,7 @@
 // the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
 // them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
 
-import { onGamutChange } from './displayChanges.ts';
+import { onGamutChange, onPixelRatioChange } from './displayChanges.ts';
 import { displayFps, onDisplayFps } from './displayRate.ts';
 import {
   catalogEntry,
@@ -472,7 +472,7 @@ export class Mirror {
       }));
     }
     window.addEventListener('resize', onResize);
-    this.#cleanups.push(() => window.removeEventListener('resize', onResize));
+    this.#cleanups.push(() => window.removeEventListener('resize', onResize), onPixelRatioChange(onResize));
     this.#cleanups.push(onGamutChange(() => {
       // Which canvas shows a Display P3 picture depends on the display, and the picture itself is
       // gone once drawn: a still one has to come again.
