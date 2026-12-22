@@ -186,7 +186,9 @@ actor StreamPipeline {
     var currentFPS: Int { pacer.fps }
 
     /// The rate for pictures of `size` from the device: what it draws, as far as a decoder follows.
+    /// Every JPEG picture is whole, so twice as many would be twice the bytes.
     private func fps(for size: CGSize) -> Int {
+        if codec == .mjpeg { return min(sourceRate.fps, 60) }
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
         return VideoEncoder.rateWithinLevel(sourceRate.fps, width: encoded.width, height: encoded.height)
     }

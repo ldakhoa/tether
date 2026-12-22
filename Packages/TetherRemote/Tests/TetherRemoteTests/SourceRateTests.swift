@@ -73,12 +73,12 @@ import Testing
 
     /// Pictures a second a viewer that asked for `maxFps` gets of a device that draws 120, and the
     /// formats it is told of after the first.
-    private func received(maxFps: UInt8, stamped: Bool) async throws -> (rate: Double, formats: [StreamInfo]) {
+    private func received(maxFps: UInt8, stamped: Bool, codec: VideoCodec = .h264) async throws -> (rate: Double, formats: [StreamInfo]) {
         let loop = try await Loopback()
         defer { loop.server.stop() }
         let client = try await loop.pairCore()
         defer { client.close(.closedByClient) }
-        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: maxFps, maxLongSide: 640, codecs: [.h264])
+        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: maxFps, maxLongSide: 640, codecs: [codec])
         let reply = try await client.request { .startStream(requestId: $0, request: request) }
         guard case .streamStarted(let info) = reply else { throw TestFailure("the stream did not start: \(reply)") }
         let stream = try #require(client.stream(info.streamId))
@@ -103,6 +103,10 @@ import Testing
         #expect(received.rate > 95)
         // The rate alone changed: a browser would take a format for a foldable's switch of screens.
         #expect(received.formats.isEmpty)
+    }
+
+    @Test func jpegPicturesStayAt60() async throws {
+        #expect(try await received(maxFps: 120, stamped: true, codec: .mjpeg).rate < 66)
     }
 
     @Test(arguments: [(60, true), (120, false)])

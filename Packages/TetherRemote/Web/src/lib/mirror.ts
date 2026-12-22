@@ -605,7 +605,7 @@ export class Mirror {
           this.#checkSize({ restore: true });
         }
       }, { once: true });
-      if (this.#requestedLongSide === longSide && this.#streamFps === this.#maxFps && !this.#switchingToMjpeg) {
+      if (this.#requestedLongSide === longSide && this.#streamFps === this.#targetFps() && !this.#switchingToMjpeg) {
         this.#cancelResize();
         if (this.#drawnStreamId === this.#streamId) ready();
         return;
@@ -907,10 +907,10 @@ export class Mirror {
       // The window may have moved to another display since: the next stream asks for that one's rate.
       measureDisplayRate();
     }
-    this.#streamFps = this.#maxFps;
+    this.#streamFps = this.#targetFps();
     try {
       await this.#connection.startStream(
-        { deviceId, maxFps: this.#maxFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
+        { deviceId, maxFps: this.#streamFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
         start.signal, (info) => this.#started(info), foreground,
       );
     } catch (error) {
@@ -1149,7 +1149,10 @@ export class Mirror {
   }
 
   #targetFps() {
-    return this.#quality && !this.#recording ? this.#quality.fps(this.#maxFps) : this.#maxFps;
+    // The software decoder has no time for more than 60. A page that falls back to it while it
+    // shows a faster stream asks again at the next layout.
+    const most = this.#useSoftware ? Math.min(this.#maxFps, 60) : this.#maxFps;
+    return this.#quality && !this.#recording ? this.#quality.fps(most) : most;
   }
 
   async #replaceStream(

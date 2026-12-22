@@ -470,10 +470,11 @@ grey text is not.
 ### Frame rate
 
 The page counts its animation frames for a moment as it opens and asks for as many pictures a
-second as the display shows, from 60 to 120 (`displayRate.ts`); a grid's small pictures ask for
-fewer. The host starts every stream at 60 or less. It goes above only when the device says when it
-drew each picture and those times show a steady faster rate, so the stream of a device that draws
-60 keeps its detail for a viewer who could see 120. A simulator or emulator, whose pictures carry
+second as the display shows, from 60 to 120 (`displayRate.ts`). A grid's small pictures ask for
+fewer, and a page that decodes in software for no more than 60. JPEG pictures stay at 60 too. The
+host starts every stream at 60 or less. It goes above only when the device says when it drew each
+picture and those times show a steady faster rate, so the stream of a device that draws 60 keeps
+its detail for a viewer who could see 120. A simulator or emulator, whose pictures carry
 no such times, stays at 60, and so does a picture that at the faster rate would need more than
 H.264 level 5.2, which a browser may refuse to decode (`SourceRate` and
 `VideoEncoder.rateWithinLevel`).
