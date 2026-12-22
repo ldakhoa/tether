@@ -33,6 +33,7 @@ public final class SurfaceRecorder: RecordingService {
 
     private let options: @Sendable () -> RecordingOptions
     private let deviceFrame: DeviceFrameSource?
+    private let gracePeriod: Duration
     private let now: @Sendable () -> Date
     private let state = Mutex(State())
     private let updates = Broadcaster<[Recording]>(delivery: .latestOnly, replaysLatest: true, initial: [])
@@ -48,14 +49,17 @@ public final class SurfaceRecorder: RecordingService {
         self.init(options: options, deviceFrame: deviceFrame, now: { Date() })
     }
 
-    /// Tests pass a fixed clock to get predictable file names.
+    /// Tests pass a fixed clock to get predictable file names, and how long a recording waits for another
+    /// display after its own has ended.
     init(
         options: @escaping @Sendable () -> RecordingOptions,
         deviceFrame: DeviceFrameSource? = nil,
+        gracePeriod: Duration = RecordingEngine.Following.defaultGracePeriod,
         now: @escaping @Sendable () -> Date
     ) {
         self.options = options
         self.deviceFrame = deviceFrame
+        self.gracePeriod = gracePeriod
         self.now = now
     }
 
@@ -78,6 +82,8 @@ public final class SurfaceRecorder: RecordingService {
             display: display,
             orientation: session.orientation,
             frame: frame,
+            // Only a real device's picture comes from one source and then from another.
+            following: session.device.kind == .physical ? session : nil,
             to: url
         )
     }
@@ -173,6 +179,7 @@ public final class SurfaceRecorder: RecordingService {
         display: any DeviceDisplay,
         orientation: DeviceOrientation,
         frame: RecordingFrame? = nil,
+        following session: (any DeviceSession)? = nil,
         to url: URL?
     ) async throws -> Recording {
         let options = options()
@@ -196,7 +203,7 @@ public final class SurfaceRecorder: RecordingService {
             return target
         }
 
-        let pixelSize = display.latestFrame?.pixelSize ?? display.info.pixelSize
+        let pixelSize = display.pictureSize
         var size = RecordingEngine.encodedSize(forPixelWidth: Int(pixelSize.width), height: Int(pixelSize.height))
         var compositor: FrameCompositor?
         if let frame, options.includesDeviceFrame {
@@ -222,7 +229,10 @@ public final class SurfaceRecorder: RecordingService {
 
         let engine: RecordingEngine
         do {
-            engine = try RecordingEngine(display: display, configuration: configuration) { [weak self] result in
+            let following = session.map {
+                RecordingEngine.Following(session: $0, pixelSize: pixelSize, gracePeriod: gracePeriod)
+            }
+            engine = try RecordingEngine(display: display, configuration: configuration, following: following) { [weak self] result in
                 self?.recordingEnded(deviceID: deviceID, token: token, result: result)
             }
         } catch {

@@ -156,8 +156,9 @@ input service. Tether asks for the sharper of two profiles the Mac and device ca
 full-colour 4:4:4 at 20–60 Mbit/s when the Mac decodes HEVC 4:4:4 in hardware, otherwise the
 standard 4:2:0 profile at up to 6 Mbit/s. It prefers USB, moves to Wi-Fi when the cable goes and
 back when it returns, keeping the window, the selected device and control throughout; screenshots
-fill the moment between the two streams. A lost packet costs a short blemish: Tether asks the device
-for a fresh picture and never shows one built on a missing frame. When the 4:4:4 profile keeps
+fill the moment between the two streams, and a recording goes on in the same movie. A lost packet
+costs a short blemish: Tether asks the device for a fresh picture and never shows one built on a
+missing frame. When the 4:4:4 profile keeps
 losing packets or freezing, Tether drops to the standard profile and says why, and goes back to
 4:4:4 later, at a moment when the screen is still. The inspector shows what was negotiated and
 measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The stream stops when Tether quits,

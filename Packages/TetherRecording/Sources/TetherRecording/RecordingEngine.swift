@@ -6,7 +6,7 @@ import IOSurface
 import TetherCore
 import VideoToolbox
 
-/// Writes one device's display to one movie file.
+/// Writes what one device shows to one movie file.
 ///
 /// Everything that touches the `AVAssetWriter` happens on this actor, one step at a time, so a
 /// picture arriving while the recording is being stopped is either written before the stop or
@@ -14,6 +14,11 @@ import VideoToolbox
 ///
 /// A picture's time in the movie is the time the display drew it, not the time it got here, so it
 /// moves as evenly in the movie as it did on the device whatever the way and this Mac were doing.
+///
+/// The display of a real device is another object each time its picture comes from another source (the
+/// cable goes in or out). With `Following` the movie goes on with the display the session shows now, as
+/// long as that has the size the movie was started with. The last picture stands until the new display
+/// has one.
 actor RecordingEngine {
     struct Configuration: Sendable {
         var outputURL: URL
@@ -36,6 +41,44 @@ actor RecordingEngine {
         }
     }
 
+    /// The session whose displays the movie follows.
+    struct Following: Sendable {
+        /// How long a recording waits for another display after its own has ended, unless told otherwise.
+        ///
+        /// A session announces the next display when it has opened it. After a cable goes in or out the
+        /// device list is read after a second and again a second and a half later, and macOS offers a
+        /// device's screen a moment after that. A device that is gone keeps its recording in the list
+        /// for this long, so it is no longer than it has to be. The wait is never part of the movie.
+        static let defaultGracePeriod = Duration.seconds(3)
+
+        var session: any DeviceSession
+        /// The size of the pictures the movie was started with, before it was made even.
+        var pixelSize: CGSize
+        var gracePeriod = defaultGracePeriod
+    }
+
+    /// A display the movie takes pictures from. Each has its own clock and its own sequence numbers.
+    private struct Source {
+        let id: Int
+        let display: any DeviceDisplay
+        /// When the session showed it. A picture older than the movie's newest one is shown from then on.
+        var since: ContinuousClock.Instant
+        /// Its pictures turned out to have another size than the movie.
+        var hasOtherSize = false
+        /// Takes its pictures; nil while nobody does.
+        var consumer: Task<Void, Never>?
+        /// Knows when the display drew its pictures.
+        var clock = FrameClock()
+        var lastSequence: UInt64?
+    }
+
+    /// A display the movie took pictures from before, and the last one it took. When the session shows it
+    /// again it gives that picture again, which is out of date by then.
+    private struct Left {
+        weak var display: (any DeviceDisplay)?
+        var lastSequence: UInt64?
+    }
+
     private struct Waiting {
         /// Nobody draws over a frame's picture while someone has the frame.
         var frame: DisplayFrame
@@ -51,7 +94,6 @@ actor RecordingEngine {
         case finished
     }
 
-    private let display: any DeviceDisplay
     private let configuration: Configuration
     private let onFinish: @Sendable (Result<URL, DeviceError>) -> Void
     private let clock = ContinuousClock()
@@ -73,12 +115,23 @@ actor RecordingEngine {
     private var origin: ContinuousClock.Instant
     /// True until the first picture arrives when the display had none at the start.
     private var isWaitingForFirstPicture = false
-    private var lastSequence: UInt64?
-    /// Knows when the display drew its pictures.
-    private var frameClock = FrameClock()
+    /// The display the movie's pictures come from.
+    private var source: Source
+    /// When the frames of `source` ended, if they did.
+    private var sourceEndedAt: ContinuousClock.Instant?
+    /// The display the session shows now, until it has a picture the movie can use.
+    private var next: Source?
+    private var lastSourceID = 0
+    private var left: [Left] = []
+    /// Nil for a device that keeps one display, and once the recording ends.
+    private var following: Following?
+    /// Listens to the session's changes of display.
+    private var follower: Task<Void, Never>?
+    /// Ends the recording when no other display has come in time.
+    private var graceTask: Task<Void, Never>?
     /// The time of the last picture written, measured from `origin`.
     private var lastWritten: Duration?
-    private var framesWritten = 0
+    private(set) var framesWritten = 0
     /// The newest picture when it is not written yet: another one was expected before the last one had
     /// lasted its interval, or the encoder was busy.
     private var waiting: Waiting?
@@ -86,7 +139,6 @@ actor RecordingEngine {
     private var newest: Duration?
     private var usualSpacing: Duration
     private var flushTask: Task<Void, Never>?
-    private var consumer: Task<Void, Never>?
     private var finishTask: Task<Result<URL, DeviceError>, Never>?
     private var finalResult: Result<URL, DeviceError>?
     private var failure: DeviceError?
@@ -102,9 +154,11 @@ actor RecordingEngine {
     init(
         display: any DeviceDisplay,
         configuration: Configuration,
+        following: Following? = nil,
         onFinish: @escaping @Sendable (Result<URL, DeviceError>) -> Void
     ) throws {
-        self.display = display
+        self.source = Source(id: 0, display: display, since: clock.now)
+        self.following = following
         self.configuration = configuration
         self.onFinish = onFinish
         self.interval = .seconds(1) / Double(max(1, configuration.maximumFramesPerSecond))
@@ -227,22 +281,44 @@ actor RecordingEngine {
     /// Starts taking pictures from the display. The first one is the display's latest picture,
     /// written at time zero, so a still screen still gives a movie.
     func run() {
-        guard consumer == nil, phase == .recording else { return }
+        guard source.consumer == nil, phase == .recording else { return }
         // Subscribe before reading the latest picture: whatever arrives in between is delivered
-        // on the stream. Two pictures can come at once, so more than the newest is kept.
-        let stream = display.frames(keeping: 4)
-        if let latest = display.latestFrame {
+        // on the stream.
+        let stream = source.display.frames(keeping: Self.framesKept)
+        if let latest = source.display.latestFrame {
             begin(with: latest)
         } else {
             isWaitingForFirstPicture = true
         }
-        consumer = Task.detached(priority: .userInitiated) { [self] in
-            for await frame in stream {
+        source.consumer = consume(stream, of: source.id)
+        guard let following else { return }
+        let changes = following.session.activeDisplayUpdates()
+        follower = Task.detached(priority: .userInitiated) { [self] in
+            for await _ in changes {
                 if Task.isCancelled { break }
-                await ingest(frame)
+                await follow()
             }
             if !Task.isCancelled {
-                await displayEnded()
+                await changesEnded()
+            }
+        }
+    }
+
+    /// Two pictures can come at once, so more than the newest is kept.
+    private static let framesKept = 4
+
+    /// Hands the pictures of the display `id` over, once those of the displays `before` it are all taken.
+    /// When it is cancelled it still hands over the few that had come by then.
+    private func consume(
+        _ stream: AsyncStream<DisplayFrame>, of id: Int, after before: [Task<Void, Never>] = []
+    ) -> Task<Void, Never> {
+        Task.detached(priority: .userInitiated) { [self] in
+            for consumer in before { await consumer.value }
+            for await frame in stream {
+                await ingest(frame, from: id)
+            }
+            if !Task.isCancelled {
+                await displayEnded(id)
             }
         }
     }
@@ -250,30 +326,36 @@ actor RecordingEngine {
     /// Starts the movie with `frame`, now, or when it was drawn if that was just before.
     private func begin(with frame: DisplayFrame) {
         isWaitingForFirstPicture = false
-        lastSequence = frame.sequence
+        source.lastSequence = frame.sequence
         origin = clock.now
         let time = time(of: frame)
         if time < .zero, time > .zero - interval { origin += time }
+        source.since = origin
         beginIndex()
         newest = .zero
         write(frame, at: .zero)
     }
 
-    /// Takes one picture from the display.
-    func ingest(_ frame: DisplayFrame) {
-        guard phase == .recording, frame.sequence != lastSequence else { return }
+    /// Takes one picture from the display `id`.
+    func ingest(_ frame: DisplayFrame, from id: Int = 0) {
+        guard phase == .recording else { return }
+        if let next, id == next.id {
+            guard frame.sequence != next.lastSequence, changeSource(for: frame) else { return }
+        }
+        guard id == source.id, frame.sequence != source.lastSequence else { return }
         if isWaitingForFirstPicture {
             begin(with: frame)
             return
         }
-        lastSequence = frame.sequence
-        submit(frame, at: max(.zero, time(of: frame)))
+        source.lastSequence = frame.sequence
+        let drawn = time(of: frame)
+        submit(frame, at: newest.map { drawn > $0 } == true ? drawn : max(source.since - origin, drawn))
     }
 
     /// When the display drew `frame`, measured from `origin`. Only the frame's age is taken from its own
     /// times: their clock stands still while the Mac sleeps, and the movie's does not.
     private func time(of frame: DisplayFrame) -> Duration {
-        let drawn = frameClock.hostTime(of: frame)
+        let drawn = source.clock.hostTime(of: frame)
         return clock.now - origin - .seconds(HostClock.now - drawn)
     }
 
@@ -307,9 +389,123 @@ actor RecordingEngine {
         index = nil
     }
 
-    private func displayEnded() async {
-        _ = await finish(at: clock.now)
+    // MARK: Following the session's display
+
+    /// Goes over to the display the session shows now, if it is another one with the movie's size. One of
+    /// another size (a foldable opens or closes) leaves the recording with the display it has, and ends it
+    /// when that one has ended.
+    private func follow() {
+        guard phase == .recording, let following, let shown = following.session.display, shown !== next?.display else { return }
+        guard shown !== source.display else {
+            returnToSource()
+            return
+        }
+        guard shown.pictureSize == following.pixelSize else {
+            returnToSource()
+            if sourceEndedAt != nil { endWithSource() }
+            return
+        }
+        graceTask?.cancel()
+        graceTask = nil
+        let before = [source.consumer, next?.consumer].compactMap { $0 }
+        for consumer in before { consumer.cancel() }
+        source.consumer = nil
+        lastSourceID += 1
+        var next = Source(id: lastSourceID, display: shown, since: clock.now)
+        next.lastSequence = left.first { $0.display === shown }?.lastSequence
+        next.consumer = consume(shown.frames(keeping: Self.framesKept), of: next.id, after: before)
+        self.next = next
     }
+
+    /// Makes the next display the movie's source if its picture `frame` has the movie's size. A screen
+    /// capture knows its size only by then: with another one, the display before it is used again.
+    private func changeSource(for frame: DisplayFrame) -> Bool {
+        guard let next, let following else { return false }
+        guard frame.pixelSize == following.pixelSize else {
+            self.next?.hasOtherSize = true
+            if sourceEndedAt != nil { giveUpNextAndEnd() } else { resumeSource() }
+            return false
+        }
+        source.consumer?.cancel()
+        left.removeAll { $0.display == nil || $0.display === source.display }
+        left.append(Left(display: source.display, lastSequence: source.lastSequence))
+        source = next
+        sourceEndedAt = nil
+        self.next = nil
+        return true
+    }
+
+    /// Gives up the next display before it had a picture.
+    private func returnToSource() {
+        let given = next?.consumer
+        given?.cancel()
+        next = nil
+        if sourceEndedAt != nil { waitForAnotherDisplay() } else { resumeSource(after: given) }
+    }
+
+    private func resumeSource(after consumer: Task<Void, Never>? = nil) {
+        guard source.consumer == nil else { return }
+        source.consumer = consume(
+            source.display.frames(keeping: Self.framesKept), of: source.id, after: consumer.map { [$0] } ?? []
+        )
+    }
+
+    private func giveUpNextAndEnd() {
+        next?.consumer?.cancel()
+        next = nil
+        endWithSource()
+    }
+
+    private func displayEnded(_ id: Int) async {
+        guard phase == .recording else { return }
+        guard following != nil else {
+            _ = await finish(at: clock.now)
+            return
+        }
+        if id == next?.id {
+            returnToSource()
+        } else if id == source.id, sourceEndedAt == nil {
+            source.consumer = nil
+            sourceEndedAt = clock.now
+            if let next {
+                if next.hasOtherSize { giveUpNextAndEnd() }
+                return
+            }
+            follow()
+            if next == nil { waitForAnotherDisplay() }
+        }
+    }
+
+    /// The session has closed, or never changes its display.
+    private func changesEnded() {
+        follower = nil
+        if sourceEndedAt != nil, next == nil { endWithSource() }
+    }
+
+    /// True while the display has ended and no other one has come yet.
+    var isWaitingForAnotherDisplay: Bool { graceTask != nil }
+
+    private func waitForAnotherDisplay() {
+        guard phase == .recording, let following else { return }
+        guard follower != nil else {
+            endWithSource()
+            return
+        }
+        guard graceTask == nil else { return }
+        let deadline = clock.now + following.gracePeriod
+        graceTask = Task { [weak self, clock] in
+            do { try await clock.sleep(until: deadline) } catch { return }
+            await self?.endWithSource()
+        }
+    }
+
+    /// Ends the recording where its display ended. Runs as its own step so the caller's step ends first.
+    private func endWithSource() {
+        guard phase == .recording, next == nil, let sourceEndedAt else { return }
+        Task { _ = await self.finish(at: sourceEndedAt) }
+    }
+
+    // MARK: Writing
 
     /// Writes a picture drawn at `time`, or lets it wait because a newer one may take its place.
     ///
@@ -457,10 +653,15 @@ actor RecordingEngine {
         if let finishTask { return await finishTask.value }
         // From here on `ingest` ignores pictures; this part has no suspension point.
         phase = .finishing
-        flushTask?.cancel()
+        // While no other display has come, the movie ends with the last one, whoever ends it.
+        let end = next == nil ? min(stoppedAt, sourceEndedAt ?? stoppedAt) : stoppedAt
+        for task in [flushTask, graceTask, follower, source.consumer, next?.consumer] { task?.cancel() }
         flushTask = nil
-        consumer?.cancel()
-        let task = Task { await self.complete(at: stoppedAt) }
+        graceTask = nil
+        follower = nil
+        next = nil
+        following = nil
+        let task = Task { await self.complete(at: end) }
         finishTask = task
         let result = await task.value
         return result
@@ -569,4 +770,9 @@ actor RecordingEngine {
         let microseconds = parts.seconds * 1_000_000 + parts.attoseconds / 1_000_000_000_000
         return CMTime(value: max(0, microseconds), timescale: 1_000_000)
     }
+}
+
+extension DeviceDisplay {
+    /// The size of the pictures it shows, or is about to show.
+    var pictureSize: CGSize { latestFrame?.pixelSize ?? info.pixelSize }
 }

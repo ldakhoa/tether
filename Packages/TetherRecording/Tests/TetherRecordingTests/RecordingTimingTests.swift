@@ -15,9 +15,9 @@ struct RecordingTimingTests {
     func everyPicture() async throws {
         // Each one comes a different time after it was drawn, and once nothing comes for a tenth of a second.
         let late = [0, 3, 9, 1, 6, 0, 12, 2].map { $0 / 1000.0 }
-        let pictures = (0..<60).map { number -> Picture in
+        let pictures = (0..<60).map { number -> NumberedPicture in
             let drawn = Double(number) / 60
-            return Picture(number, drawn: drawn, arrived: (30..<36).contains(number) ? 36.0 / 60 : drawn + late[number % late.count])
+            return NumberedPicture(number, drawn: drawn, arrived: (30..<36).contains(number) ? 36.0 / 60 : drawn + late[number % late.count])
         }
         let movie = try await record(pictures)
         #expect(movie.map(\.number) == Array(0..<60))
@@ -27,7 +27,7 @@ struct RecordingTimingTests {
     @Test("a display that does not say when it drew its pictures loses none, however unevenly they come")
     func withoutTimes() async throws {
         let late = [0, 3, 9, 1, 6, 0, 12, 2].map { $0 / 1000.0 }
-        let pictures = (0..<60).map { Picture($0, drawn: nil, arrived: Double($0) / 60 + late[$0 % late.count]) }
+        let pictures = (0..<60).map { NumberedPicture($0, drawn: nil, arrived: Double($0) / 60 + late[$0 % late.count]) }
         let movie = try await record(pictures)
         #expect(movie.map(\.number) == Array(0..<60))
         // None before it was there, and none much later.
@@ -38,13 +38,13 @@ struct RecordingTimingTests {
 
     @Test("a display that runs a little faster than its nominal rate loses no picture")
     func hairFaster() async throws {
-        let movie = try await record((0..<60).map { Picture($0, drawn: Double($0) / 60.1, arrived: Double($0) / 60.1) })
+        let movie = try await record((0..<60).map { NumberedPicture($0, drawn: Double($0) / 60.1, arrived: Double($0) / 60.1) })
         #expect(movie.map(\.number) == Array(0..<60))
     }
 
     @Test("of a faster display every second picture is shown, at its own time")
     func fasterDisplay() async throws {
-        let movie = try await record((0...60).map { Picture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) })
+        let movie = try await record((0...60).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) })
         let gaps = zip(movie, movie.dropFirst()).map { $1.time - $0.time }
         #expect(gaps.allSatisfy { $0 > 0.0165 }, "\(gaps)")
         // How fast it is shows after a few pictures.
@@ -58,7 +58,7 @@ struct RecordingTimingTests {
         try await withTemporaryDirectory { directory in
             let (engine, url) = try makeEngine(in: directory)
             // Every second one is recorded, so the 40th waits for the 41st, which never comes.
-            let pictures = (0..<40).map { Picture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }
+            let pictures = (0..<40).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }
             let surfaces = try await play(pictures, to: engine)
             #expect(surfaces.map(\.isInUse) == Array(repeating: false, count: 39) + [true])
             _ = try await engine.stop(at: .now).get()
@@ -72,7 +72,7 @@ struct RecordingTimingTests {
         try await withTemporaryDirectory { directory in
             let (engine, url) = try makeEngine(in: directory)
             let surface = try #require(IOSurface.picture(width: 64, height: 96))
-            let pictures = (0..<60).map { Picture($0, drawn: nil, arrived: Double($0) / 60 + Double($0 * 7 % 5) / 1000) }
+            let pictures = (0..<60).map { NumberedPicture($0, drawn: nil, arrived: Double($0) / 60 + Double($0 * 7 % 5) / 1000) }
             try await play(pictures, to: engine, in: surface)
             _ = try await engine.stop(at: .now).get()
             #expect(try await shownPictures(in: url).map(\.number) == Array(0..<60))
@@ -87,9 +87,9 @@ struct RecordingTimingTests {
             let (engine, url) = try makeEngine(in: directory, display: display) { continuation.yield($0) }
             await engine.run()
             let start = HostClock.now
-            display.sendExtra(Picture(0, drawn: 0, arrived: 0).frame(start: start))
+            display.sendExtra(NumberedPicture(0, drawn: 0, arrived: 0).frame(start: start))
             for number in 1..<4 {
-                display.sendExtra(Picture(number, drawn: Double(number) / 60, arrived: 3.0 / 60).frame(start: start))
+                display.sendExtra(NumberedPicture(number, drawn: Double(number) / 60, arrived: 3.0 / 60).frame(start: start))
             }
             // The recording ends once it has taken what the display had sent.
             display.endStream()
@@ -108,10 +108,12 @@ struct RecordingTimingTests {
                 // At 10 pictures a second one that is 5 ms old was only just drawn.
                 let (engine, url) = try makeEngine(in: directory, display: display, framesPerSecond: 10)
                 let start = HostClock.now
-                display.sendExtra(Picture(0, drawn: -age, arrived: -age).frame(start: start))
+                display.sendExtra(NumberedPicture(0, drawn: -age, arrived: -age).frame(start: start))
                 await engine.run()
                 let running = HostClock.now - start
-                await engine.ingest(Picture(1, drawn: 0.5, arrived: 0.5).frame(start: start))
+                // Through the display, which gives its first picture again to whoever starts to listen.
+                display.sendExtra(NumberedPicture(1, drawn: 0.5, arrived: 0.5).frame(start: start))
+                try #require(await waitUntil(timeout: .seconds(60)) { await engine.framesWritten == 2 })
                 _ = try await engine.stop(at: .now).get()
                 let movie = try await shownPictures(in: url)
                 try #require(movie.map(\.number) == [0, 1])
@@ -126,39 +128,6 @@ struct RecordingTimingTests {
     }
 
     // MARK: Recording made-up pictures
-
-    /// A picture that shows its number in its colour, with the times it says it was drawn and arrived at.
-    private struct Picture {
-        let number: Int
-        let drawn: Double?
-        let arrived: Double
-
-        init(_ number: Int, drawn: Double?, arrived: Double) {
-            self.number = number
-            self.drawn = drawn
-            self.arrived = arrived
-        }
-
-        func frame(start: TimeInterval, in surface: IOSurface? = nil) -> DisplayFrame {
-            let surface = surface ?? IOSurface.picture(width: 64, height: 96)!
-            fill(surface)
-            // The display's own clock started at some other time.
-            return DisplayFrame(
-                surface: surface, sequence: UInt64(number + 1), sourceTime: drawn.map { $0 + 1000 }, arrivalTime: start + arrived
-            )
-        }
-
-        private func fill(_ surface: IOSurface) {
-            surface.lock(options: [], seed: nil)
-            defer { surface.unlock(options: [], seed: nil) }
-            var colour = 0xFF00_0080 | UInt32(24 + number % 8 * 28) << 16 | UInt32(24 + number / 8 * 28) << 8
-            memset_pattern4(surface.baseAddress, &colour, surface.allocationSize)
-        }
-
-        static func number(shownBy pixel: Pixel) -> Int {
-            (pixel.red - 10) / 28 + (pixel.green - 10) / 28 * 8
-        }
-    }
 
     private func makeEngine(
         in directory: URL, display: any DeviceDisplay = ScriptedDisplay(width: 64, height: 96, showsPictureAtStart: false),
@@ -179,7 +148,7 @@ struct RecordingTimingTests {
     /// Hands the pictures over a few times faster than they say they came, as only the times they carry may
     /// count. (All at once would be too many for the encoder.) Gives back the surfaces they were drawn in.
     @discardableResult
-    private func play(_ pictures: [Picture], to engine: RecordingEngine, in surface: IOSurface? = nil) async throws -> [IOSurface] {
+    private func play(_ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil) async throws -> [IOSurface] {
         await engine.run()
         let start = HostClock.now
         var surfaces: [IOSurface] = []
@@ -193,30 +162,12 @@ struct RecordingTimingTests {
     }
 
     /// Records the pictures and gives back what the movie shows.
-    private func record(_ pictures: [Picture]) async throws -> [(number: Int, time: Double)] {
+    private func record(_ pictures: [NumberedPicture]) async throws -> [(number: Int, time: Double)] {
         try await withTemporaryDirectory { directory in
             let (engine, url) = try makeEngine(in: directory)
             try await play(pictures, to: engine)
             _ = try await engine.stop(at: .now).get()
             return try await shownPictures(in: url)
         }
-    }
-
-    private func shownPictures(in url: URL) async throws -> [(number: Int, time: Double)] {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(
-            track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-        )
-        reader.add(output)
-        #expect(reader.startReading())
-        var pictures: [(number: Int, time: Double)] = []
-        while let sample = output.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let number = Picture.number(shownBy: DecodedFrame(buffer: buffer).pixel(x: 32, y: 48))
-            pictures.append((number, CMSampleBufferGetPresentationTimeStamp(sample).seconds))
-        }
-        return pictures
     }
 }
