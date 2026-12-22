@@ -475,10 +475,10 @@ to another display, and asks for as many pictures a second as the display shows,
 (`displayRate.ts`). A grid's small pictures ask for fewer, and a page that decodes in software for
 no more than 60. JPEG pictures stay at 60 too. The host starts every stream at 60 or less. It goes
 above only when the device says when it drew each picture and those times show a steady faster rate,
-so the stream of a device that draws 60 keeps its detail for a viewer who could see 120. A simulator
-or emulator, whose pictures carry no such times, stays at 60, and so does a picture that at the
-faster rate would need more than H.264 level 5.2, which a browser may refuse to decode (`SourceRate`
-and `VideoEncoder.rateWithinLevel`).
+so the stream of a device that draws 60 keeps its detail for a viewer who could see 120. An emulator
+stamps its pictures as a device does. A simulator, whose pictures carry no such times, stays at 60,
+and so does a picture that at the faster rate would need more than H.264 level 5.2, which a browser
+may refuse to decode (`SourceRate` and `VideoEncoder.rateWithinLevel`).
 
 Headless Chrome refreshes 60 times a second. To measure a faster stream, run the benchmark with
 `--animate 120 --scenarios jitter-stamped` and, as `--chrome`, a script that starts Chrome with
