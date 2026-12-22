@@ -6,7 +6,7 @@ sections below it say how simulators, emulators and foldables are managed.
 
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
-| Mirror, screenshots | Yes | Yes (the Mac app also plays audio when the USB stream carries it) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
+| Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
@@ -172,11 +172,13 @@ connected iPhones and iPads, about 60 frames a second, which macOS puts behind c
 asks about once. Over Wi-Fi, or without that access, the mirror is a series of screenshots and much
 slower.
 
-If the USB screen stream includes sound, Tether plays it through the Mac's audio output while the device
-is open in a mirror window or on the canvas. Adjust the volume on the Mac. Screenshots carry no
-audio, and neither does the display stream: a device mirrored that way plays its own sound. When sound
-on the Mac is preferred, a device on USB is mirrored from the macOS screen stream instead, as long as
-Tether has camera access. The preview doesn't add sound to recordings or remote streams.
+The macOS screen stream carries the device's sound, and Tether plays it through the Mac's audio
+output while the device is open in a mirror window or on the canvas. Adjust the volume on the Mac.
+Screenshots carry no sound, and neither does the display stream: a device mirrored that way plays
+its own. To hear a device on USB from the Mac, choose **With Sound** under **Settings ▸ General ▸
+Mirror over USB**: Tether then mirrors it from the macOS screen stream instead, as long as it has
+camera access. The setting takes effect at once, and the sound is not added to recordings or remote
+streams.
 
 When the screen turns off, the Mac window and device canvas hide the last frame. **Wake** presses
 Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries

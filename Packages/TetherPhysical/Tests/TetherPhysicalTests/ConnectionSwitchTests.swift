@@ -32,13 +32,17 @@ struct ConnectionSwitchTests {
         let features: [String]
         /// The phone's address on its CoreDevice tunnel, when it has one.
         let tunnelAddress: Mutex<String?>
+        /// The phone's model, or nil for the fixture's.
+        let model: String?
 
         init(
-            transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil
+            transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil,
+            model: String? = nil
         ) {
             self.transport = Mutex(transport)
             self.features = features
             self.tunnelAddress = Mutex(tunnelAddress)
+            self.model = model
         }
 
         var listCount: Int { listings.withLock { $0 } }
@@ -55,7 +59,8 @@ struct ConnectionSwitchTests {
                 if command.starts(with: ["list", "devices"]) {
                     listings.withLock { $0 += 1 }
                     try await Task.sleep(for: listingDelay.withLock { $0 })
-                    body = try Self.listing(transport: transport.withLock { $0 }, features: features, tunnelAddress: tunnelAddress.withLock { $0 })
+                    body = try Self.listing(transport: transport.withLock { $0 }, features: features,
+                                            tunnelAddress: tunnelAddress.withLock { $0 }, model: model)
                 } else if command.starts(with: ["device", "info", "lockState"]) {
                     lockQueries.withLock { $0 += 1 }
                     try await Task.sleep(for: lockDelay.withLock { $0 })
@@ -110,7 +115,8 @@ struct ConnectionSwitchTests {
         /// The fixture's phone alone, connected over `transport` ("wired" or "localNetwork"),
         /// with `features` (by default those of a connected phone that takes screenshots).
         static func listing(
-            transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil
+            transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil,
+            model: String? = nil
         ) throws -> Data {
             let data = try Fixture.data("list-devices")
             var root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -126,6 +132,11 @@ struct ConnectionSwitchTests {
                 inner["transportType"] = transport
                 inner["state"] = "connected"
                 properties["connection"] = inner
+                phone["properties"] = properties
+            }
+            if let model, var properties = phone["properties"] as? [String: Any], var hardware = properties["hardware"] as? [String: Any] {
+                hardware["productType"] = model
+                properties["hardware"] = hardware
                 phone["properties"] = properties
             }
             phone["capabilities"] = features.map { ["featureIdentifier": $0, "name": $0] }
@@ -158,10 +169,18 @@ struct ConnectionSwitchTests {
     final class FakeCaptureSource: Sendable {
         private let available: Mutex<Bool>
         private let attempts = Mutex(0)
+        /// What each capture shows from the start.
+        private let frame: DisplayFrame?
+        private let latest = Mutex<FakeCapture?>(nil)
 
-        init(available: Bool = true) { self.available = Mutex(available) }
+        init(available: Bool = true, frame: DisplayFrame? = nil) {
+            self.available = Mutex(available)
+            self.frame = frame
+        }
 
         var openCount: Int { attempts.withLock { $0 } }
+        /// The capture opened last.
+        var last: FakeCapture? { latest.withLock { $0 } }
 
         func setAvailable(_ value: Bool) { available.withLock { $0 = value } }
 
@@ -169,7 +188,9 @@ struct ConnectionSwitchTests {
             { [self] record, _ in
                 attempts.withLock { $0 += 1 }
                 guard record.descriptor.connection == .usb, available.withLock({ $0 }) else { return nil }
-                return FakeCapture()
+                let capture = FakeCapture(frame: frame)
+                latest.withLock { $0 = capture }
+                return capture
             }
         }
     }
@@ -200,14 +221,17 @@ struct ConnectionSwitchTests {
         }
 
         private let state: Mutex<State>
+        /// The stream's picture, in pixels.
+        private let size: (width: Int, height: Int)
         /// Signalled by the test to let the sender of a stream that died finish stopping.
         let stopsMayEnd = DispatchSemaphore(value: 0)
 
         /// - Parameters:
         ///   - answers: To the first starts, in order.
         ///   - usual: To every later one.
-        init(_ answers: [Answer] = [], then usual: Answer = .streams) {
+        init(_ answers: [Answer] = [], then usual: Answer = .streams, size: (width: Int, height: Int) = (752, 1334)) {
             state = Mutex(State(answers: answers, usual: usual))
+            self.size = size
         }
 
         /// The profile of each start so far.
@@ -274,7 +298,7 @@ struct ConnectionSwitchTests {
                     state.profiles.append(profile)
                     return state.answers.isEmpty ? state.usual : state.answers.removeFirst()
                 }
-                var synthetic = SyntheticStreamStarter(profile: profile, width: 752, height: 1334, megabits: 4)
+                var synthetic = SyntheticStreamStarter(profile: profile, width: size.width, height: size.height, megabits: 4)
                 synthetic.isStill = { [self] in state.withLock { $0.isStill } }
                 if case .loses(let part) = answer { synthetic.conditions.loss = part }
                 return Starter(answer: answer, synthetic: synthetic, stopsMayEnd: stopsMayEnd)
@@ -738,12 +762,14 @@ struct ConnectionSwitchTests {
         let session: PhysicalDeviceSession
         private let viewer = Mutex<Task<Void, Never>?>(nil)
 
+        /// - Parameter panel: Makes it a foldable, with this panel lit ("cover" or "inner").
         init(transport: String = "wired", capture: FakeCaptureSource, stream: FakeStreamSource = FakeStreamSource(),
-             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic, locked: Bool = false,
+             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic, locked: Bool = false, panel: String? = nil,
              timing change: (inout PhysicalDeviceBackend.WatchTiming) -> Void = { _ in }) async throws {
             let deviceCtl = FakeDeviceCtl(transport: transport, features: [
                 "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.feature.startmediastream"
-            ], tunnelAddress: "::1")
+            ], tunnelAddress: "::1", model: panel == nil ? nil : "iPhone19,4")
+            deviceCtl.activePanel.withLock { $0 = panel }
             deviceCtl.awake.withLock { $0 = true }
             deviceCtl.passcodeRequired.withLock { $0 = locked }
             var timing = ConnectionSwitchTests.fastTiming
@@ -837,6 +863,52 @@ struct ConnectionSwitchTests {
         #expect(!capture.previewsAudio)
         #expect(try await phone.reaches { phone.streams })
         #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    /// A foldable's panels come over a display stream of their own, which has no sound either.
+    @Test func preferringSoundMovesAFoldablesMirrorBothWays() async throws {
+        let captures = FakeCaptureSource(frame: DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1))
+        let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), panel: "inner")
+        let display = try #require(phone.session.display)
+        phone.session.setAudioPreviewEnabled(true)
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
+        #expect(captures.openCount == 0)
+
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "Screen capture · USB" })
+        let capture = try #require(captures.last)
+        #expect(capture.previewsAudio)
+        #expect(!phone.session.isStreaming)
+
+        phone.session.setAudioPreviewEnabled(true, preferred: false)
+        #expect(!capture.previewsAudio)
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
+        #expect(captures.openCount == 1)
+        #expect(phone.session.display === display)
+        await phone.close()
+    }
+
+    @Test func aFoldableWithoutCameraAccessKeepsItsDisplayStream() async throws {
+        let captures = FakeCaptureSource(available: false)
+        let stream = FakeStreamSource(size: (704, 1000))
+        let phone = try await StreamingPhone(capture: captures, stream: stream, panel: "inner")
+        #expect(try await phone.reaches { phone.streams })
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { captures.openCount == 1 && phone.streams })
+        #expect(stream.startCount == 2)
+        // It is not left again for a capture that cannot be opened.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(captures.openCount == 1)
+        #expect(stream.startCount == 2)
+        #expect(phone.session.mirrorDescription == "HEVC · USB")
+
+        // The person has allowed the camera and chooses the sound again.
+        captures.setAvailable(true)
+        phone.session.setAudioPreviewEnabled(true, preferred: false)
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { captures.last?.previewsAudio == true })
+        #expect(captures.openCount == 2)
         await phone.close()
     }
 

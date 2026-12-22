@@ -11,6 +11,9 @@ enum Preferences {
     static let showDeviceFrame = "ShowDeviceFrame"
     /// Bool, default true: show a dot where the person's touches land.
     static let showTouches = "ShowTouches"
+    /// String, `USBMirrorPreference.rawValue`: what the mirror of an iPhone or iPad on USB is for,
+    /// its sharpest picture or its sound (Settings ▸ General). Default `sharpestPicture`.
+    static let usbMirror = "USBMirror"
     /// Bool, default false: the pan hint over a zoomed mirror was dismissed.
     static let hideMirrorPanHint = "HideMirrorPanHint"
     /// Bool, default true: start simulators without their optional background services.
@@ -130,6 +133,7 @@ enum Preferences {
             lookinToolsEnabled: true,
             jevBundleID: jevDefault ?? "",
             keyboardCapturePolicy: KeyboardCapturePolicy.default.rawValue,
+            usbMirror: USBMirrorPreference.default.rawValue,
             stopSimulatorsOnQuit: false,
             askBeforeRiskyActions: true,
             playSoundForRequests: true,
@@ -183,6 +187,10 @@ enum Preferences {
         defaults.string(forKey: keyboardCapturePolicy).flatMap(KeyboardCapturePolicy.init(rawValue:)) ?? .default
     }
 
+    static func usbMirror(in defaults: UserDefaults = .standard) -> USBMirrorPreference {
+        defaults.string(forKey: usbMirror).flatMap(USBMirrorPreference.init(rawValue:)) ?? .default
+    }
+
     /// Whether a request needing the person plays a sound; true unless they turned it off.
     static func playsSoundForRequests(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: playSoundForRequests) as? Bool ?? true
@@ -203,6 +211,24 @@ enum Preferences {
 }
 
 typealias MovieFormat = RecordingOptions.Container
+
+/// What the mirror of an iPhone or iPad on USB is for. iOS 27 and later send their sharpest
+/// picture without sound, so where the device offers it, only one of the two can be had.
+enum USBMirrorPreference: String, CaseIterable, Identifiable, Sendable {
+    case sharpestPicture
+    case withSound
+
+    static let `default` = USBMirrorPreference.sharpestPicture
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sharpestPicture: "Sharpest Picture"
+        case .withSound: "With Sound"
+        }
+    }
+}
 
 extension MovieFormat {
     var title: String {

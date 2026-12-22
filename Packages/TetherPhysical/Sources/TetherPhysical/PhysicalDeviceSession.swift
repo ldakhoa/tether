@@ -122,6 +122,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// The sound matters more than a sharper picture: over USB the mirror uses macOS's screen
         /// capture, which carries sound, even where the device offers the display stream.
         var prefersSound = false
+        /// Whether a foldable's panels are to come from that capture instead of their display
+        /// stream. When it could not be opened (no camera access), the stream goes on until the
+        /// cable or the preference changes.
+        var prefersPanelCapture: Bool { prefersSound && captureMissedAt == nil }
         /// Screenshots, when there is no live stream and the device has a display.
         var polling: PollingDisplay?
         /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
@@ -399,6 +403,11 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         return true
     }
 
+    /// Whether a foldable's panels can come from the CoreDevice display stream.
+    private var offersPanelStream: Bool {
+        mayStream && deviceCtl.panelPreview != nil && record.descriptor.modelIdentifier == "iPhone19,4"
+    }
+
     private func streamCoreDevice(_ panel: ActiveDisplay, helper: URL) async -> Bool {
         guard let devices = try? await deviceCtl.run(["list", "devices"], as: DeviceListResult.self,
             operation: "locate the video tunnel", timeout: .seconds(5)),
@@ -407,7 +416,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             listed.featureIdentifiers.contains("com.apple.coredevice.feature.startmediastream"),
             let address = PhysicalMapping.tunnelAddress(of: listed) else { return false }
         let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id,
-                                 ledger: streamLedger)
+                                 ledger: streamLedger, starter: streamStarter?(.standard))
         guard let target = mirror.withLock({ $0.panel == panel ? $0.polling : nil }) else { return true }
         mirror.withLock { $0.streamingPanel = panel.id }
         defer {
@@ -415,7 +424,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mirror.withLock { $0.streamingPanel = nil }
         }
         let delivered = await stream.run(attached: {
-            self.mirror.withLock { !$0.invalidated && $0.device.connection == .usb && $0.polling === target }
+            self.mirror.withLock {
+                !$0.invalidated && $0.device.connection == .usb && $0.polling === target && !$0.prefersPanelCapture
+            }
         }, receive: { frame in
             guard self.routePanelFrame(frame, selectedPanel: target) else { return false }
             target.setLiveStream(true)
@@ -432,14 +443,17 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 try? await Task.sleep(for: .milliseconds(250))
                 continue
             }
-            if mayStream, let helper = deviceCtl.panelPreview, listed.descriptor.modelIdentifier == "iPhone19,4",
-                let panel = mirror.withLock({ $0.panel }), await streamCoreDevice(panel, helper: helper) {
+            let (panel, prefersCapture) = mirror.withLock { ($0.panel, $0.prefersPanelCapture) }
+            if offersPanelStream, !prefersCapture, let helper = deviceCtl.panelPreview, let panel,
+                await streamCoreDevice(panel, helper: helper) {
                 continue
             }
             guard !Task.isCancelled else { return }
             if let capture = await openCapture(listed, displayInfo) {
                 let attached = mirror.withLock { mirror in
                     guard !Task.isCancelled, !mirror.invalidated, mirror.device.connection == .usb else { return false }
+                    // It was opened for a sound that is not preferred any more.
+                    if offersPanelStream, prefersCapture, !mirror.prefersSound { return false }
                     mirror.capture = capture
                     mirror.captureMissedAt = nil
                     return true
@@ -459,6 +473,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 mirror.withLock { mirror in
                     if !Task.isCancelled, mirror.device.connection == .usb { mirror.captureMissedAt = .now }
                 }
+                // The display stream was only left for the sound: it takes over again at once.
+                if offersPanelStream, prefersCapture { continue }
                 try? await Task.sleep(for: min(.seconds(3), max(.seconds(1), captureRetry)))
             }
         }
@@ -482,7 +498,15 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mirror.previewsAudio = enabled
             guard mirror.prefersSound != (enabled && preferred) else { return }
             mirror.prefersSound = enabled && preferred
-            guard !mirror.invalidated, mirror.panel == nil, offersDisplayStream, mirror.following == nil else { return }
+            guard !mirror.invalidated else { return }
+            if mirror.panel != nil {
+                // `streamPanels` moves on by itself once the source it runs is not wanted any more.
+                guard offersPanelStream else { return }
+                mirror.captureMissedAt = nil
+                if !mirror.prefersSound { mirror.capture = nil }
+                return
+            }
+            guard offersDisplayStream, mirror.following == nil else { return }
             mirror.following = Task { [weak self] in await self?.followConnection() }
         }
     }
