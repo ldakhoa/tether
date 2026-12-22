@@ -186,7 +186,6 @@ final class MirrorNSView: NSView {
     private var feed: DisplayFeed?
     /// What is on the device's screen: the display's frames, or a still. Nil while it is black.
     private var picture: FramePresenter?
-    private var refreshUpdates: Task<Void, Never>?
     private var toolRedraws: Task<Void, Never>?
     private(set) var configuration = Configuration()
     private var shape: DeviceShape?
@@ -240,7 +239,12 @@ final class MirrorNSView: NSView {
         registerForDraggedTypes([.fileURL])
         updateColors()
         NotificationCenter.default.addObserver(self, selector: #selector(foldableModelDidLoad), name: FoldableModelStore.didLoad, object: nil)
+        for change in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(followScreen), name: change, object: nil)
+        }
     }
+
+    deinit { toolRedraws?.cancel() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -398,7 +402,7 @@ final class MirrorNSView: NSView {
         picture?.stop()
         picture = new
         placePicture()
-        updateRefreshes()
+        followScreen()
         redrawPointerToolWithPicture()
     }
 
@@ -426,18 +430,9 @@ final class MirrorNSView: NSView {
         if openingPreview != nil { modelLayers.outgoingPicture = picture?.makeLayer() }
     }
 
-    /// Keeps the picture told when the screen the window is on refreshes: the window may move to
-    /// another one, and no two clocks run at the same rate.
-    private func updateRefreshes() {
-        refreshUpdates?.cancel()
-        refreshUpdates = nil
-        guard picture != nil, window != nil else { return }
-        refreshUpdates = Task { [weak self] in
-            while !Task.isCancelled, self != nil {
-                self?.picture?.setDisplay(self?.window?.screen.flatMap(DisplayTiming.init))
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
+    /// Keeps the picture in step with the screen that the window is on now.
+    @objc private func followScreen() {
+        picture?.follow { [weak self] in self?.window?.screen.flatMap(DisplayTiming.init) }
     }
 
     /// Draws a tool that shows part of the picture again with each frame.
@@ -1597,7 +1592,7 @@ final class MirrorNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateRefreshes()
+        followScreen()
         // SwiftUI can lay the view out before it is in a window; a device window sizes itself
         // to the device on the first layout that has one.
         guard window != nil else { return }

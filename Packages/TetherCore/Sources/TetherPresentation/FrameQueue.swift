@@ -24,9 +24,10 @@ struct FrameQueue<Frame> {
     var count: Int { waiting.count }
     var nextTime: TimeInterval? { waiting.first?.time }
 
-    /// Adds a frame to show at `time`, which is not before that of the frame added before it. When
-    /// there is no room, the oldest goes.
+    /// Adds a frame to show at `time`. It is newer than the ones here, so those that would come after it
+    /// go: a source that starts again may be quicker. When there is no room, the oldest goes.
     mutating func add(_ frame: Frame, at time: TimeInterval) {
+        while let last = waiting.last, last.time > time { waiting.removeLast() }
         waiting.append((frame, time))
         if waiting.count > Self.capacity { waiting.removeFirst() }
     }

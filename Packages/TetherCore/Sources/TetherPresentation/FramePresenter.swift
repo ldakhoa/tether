@@ -59,6 +59,9 @@ public final class FramePresenter: Sendable {
         var shown: Picture?
         var server = ServerWatch()
         var inputActiveUntil: TimeInterval = 0
+        /// Says when the display refreshes, and when to ask it again.
+        var timing: (@MainActor @Sendable () -> DisplayTiming?)?
+        var asksForTimingAt = TimeInterval.infinity
         var isStopped = false
         /// Whether the source draws over pictures that are in use.
         var isRedrawnInPlace = false
@@ -81,6 +84,8 @@ public final class FramePresenter: Sendable {
 
     /// How long after the last input the answer to it may still be on its way or moving.
     private static let inputLasts: TimeInterval = 1
+    /// How long to go by one of the display's refreshes. No two clocks run at quite the same rate.
+    private static let timingLasts: TimeInterval = 2
 
     private let state = Mutex(State())
     private let copier = SurfaceCopier()
@@ -125,8 +130,8 @@ public final class FramePresenter: Sendable {
     }
 
     func present(_ hold: SurfaceHold, of frame: DisplayFrame, arrival: TimeInterval) {
-        let isNext = state.withLock { state -> Bool in
-            guard !state.isStopped else { return false }
+        let (isNext, asksForTiming) = state.withLock { state -> (Bool, Bool) in
+            guard !state.isStopped else { return (false, false) }
             var picture = Picture(hold: hold, sequence: frame.sequence, arrival: arrival)
             switch pacing {
             case .none:
@@ -135,22 +140,46 @@ public final class FramePresenter: Sendable {
                 state.scheduler.isInputActive = arrival < state.inputActiveUntil
                 picture.time = state.scheduler.time(sourceTime: frame.sourceTime, arrival: arrival)
             }
-            let isNext = state.queue.isEmpty
             state.queue.add(picture, at: picture.time)
-            return isNext
+            let asksForTiming = arrival >= state.asksForTimingAt
+            if asksForTiming { state.asksForTimingAt = .infinity }
+            return (state.queue.count == 1, asksForTiming)
         }
         if isNext { thread?.wake() }
+        if asksForTiming { Task { @MainActor [weak self] in self?.askForTiming() } }
     }
 
     /// Someone touched the device: for a moment a quick answer counts for more than an even one.
-    public func inputOccurred() {
-        let until = HostClock.now + Self.inputLasts
-        state.withLock { $0.inputActiveUntil = until }
+    public func inputOccurred() { inputOccurred(at: HostClock.now) }
+
+    func inputOccurred(at time: TimeInterval) {
+        state.withLock { $0.inputActiveUntil = time + Self.inputLasts }
     }
 
-    /// The display the frames are shown on, when it refreshes at a steady rate, and nil otherwise.
-    /// Tell it again every few seconds: clocks drift.
-    public func setDisplay(_ timing: DisplayTiming?) {
+    /// Keeps frames in step with the display they are shown on. Call it again when that is another one, or
+    /// refreshes at another rate.
+    ///
+    /// - Parameter timing: Says when the display refreshes; nil when it does not do so at a steady rate.
+    ///   Asked at once, and again every few seconds for as long as frames come.
+    @MainActor
+    public func follow(_ timing: @escaping @MainActor @Sendable () -> DisplayTiming?) {
+        state.withLock { $0.timing = timing }
+        askForTiming()
+    }
+
+    @MainActor
+    private func askForTiming() {
+        guard let timing = state.withLock({ $0.timing }) else { return }
+        let display = timing()
+        let next = HostClock.now + Self.timingLasts
+        state.withLock { state in
+            state.scheduler.display = display
+            state.asksForTimingAt = next
+        }
+    }
+
+    /// The display the frames are shown on, for a test that knows it.
+    func setDisplay(_ timing: DisplayTiming?) {
         state.withLock { $0.scheduler.display = timing }
     }
 
@@ -202,18 +231,18 @@ public final class FramePresenter: Sendable {
 
     /// The frame to show now, if one is due.
     ///
-    /// - Parameter zones: What is known about each display's window server, by the display's id. What
-    ///   the frames before this one turn out to say about it is added.
-    func takeDueFrame(at now: TimeInterval, zones: inout [CGDirectDisplayID: CompositeZone]) -> Picture? {
+    /// - Parameter zones: What is known about the window server's work for each display. What the frames
+    ///   before this one turn out to say about it is added.
+    func takeDueFrame(at now: TimeInterval, zones: inout [DisplayTiming.Mode: CompositeZone]) -> Picture? {
         let step = state.withLock { state -> FrameQueue<Picture>.Step in
             if let display = state.scheduler.display {
                 if let next = state.nextTime, next <= now {
                     for finding in state.server.findings(at: now, interval: display.interval) {
-                        zones[display.id, default: CompositeZone()]
+                        zones[display.mode, default: CompositeZone()]
                             .learn(from: display.phase(of: finding.time), metServer: finding.metServer, interval: display.interval)
                     }
                 }
-                state.scheduler.composite = zones[display.id] ?? CompositeZone()
+                state.scheduler.composite = zones[display.mode] ?? CompositeZone()
             }
             return state.queue.next(at: now)
         }

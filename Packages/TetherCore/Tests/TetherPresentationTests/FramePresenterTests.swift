@@ -81,7 +81,9 @@ final class WindowServer {
 final class Mirror {
     let presenter = FramePresenter(pacing: .source, thread: nil)
     let server: WindowServer
-    var zones: [UInt32: CompositeZone] = [:]
+    /// What is known about the window server's work, and what about its work for this display.
+    var zones: [DisplayTiming.Mode: CompositeZone] = [:]
+    var zone: CompositeZone? { zones[server.display.mode] }
     private(set) var arrivals: [TimeInterval] = []
     /// The number of each frame handed over, and when.
     private(set) var handedOver: [(frame: Int, time: TimeInterval)] = []
@@ -94,6 +96,8 @@ final class Mirror {
 
     /// From this frame on the window server has this much to do.
     var workAfter: (frame: Int, work: WindowServer.Work)?
+    /// Someone touches the device just before this frame comes.
+    var touchedBefore: Int?
 
     init(server: WindowServer, knowsDisplay: Bool) {
         self.server = server
@@ -106,6 +110,7 @@ final class Mirror {
         for frame in stream.frames {
             while let due = presenter.nextTime, due <= frame.arrival { handOver(at: due) }
             if let workAfter, workAfter.frame == arrivals.count { server.work = workAfter.work }
+            if touchedBefore == arrivals.count { presenter.inputOccurred(at: frame.arrival) }
             let picture = DisplayFrame(
                 surface: surfaces[arrivals.count % surfaces.count], sequence: UInt64(arrivals.count), sourceTime: saysWhenDrawn ? frame.source : nil
             )
@@ -221,7 +226,7 @@ struct FramePresenterTests {
     @Test("Frames that come very unevenly keep clear of the window server once its time is known",
           arguments: [WindowServer.Work.light, .heavy])
     func keepsVeryUnevenFramesClear(_ work: WindowServer.Work) {
-        var zones: [UInt32: CompositeZone] = [:]
+        var zones: [DisplayTiming.Mode: CompositeZone] = [:]
         for phase in 0..<8 {
             let mirror = Self.mirror(phase: Double(phase) / 8, work: work)
             mirror.zones = zones
@@ -236,7 +241,9 @@ struct FramePresenterTests {
 
     /// How many of 1,200 frames that say nothing about when they were drawn were lost, or were shown
     /// twice, for different times of the refresh: without and with a display to keep clear of.
-    private static func missedOnArrival(unevenness: Double, work: WindowServer.Work, zones: [UInt32: CompositeZone] = [:]) -> (without: [Double], with: [Double]) {
+    private static func missedOnArrival(
+        unevenness: Double, work: WindowServer.Work, zones: [DisplayTiming.Mode: CompositeZone] = [:]
+    ) -> (without: [Double], with: [Double]) {
         var result: (without: [Double], with: [Double]) = ([], [])
         for phase in 0..<32 {
             let stream = Stream(seconds: 23, seed: UInt64(phase + 1)) { max(-0.004, unevenness * $0.normal()) }
@@ -327,7 +334,7 @@ struct FramePresenterTests {
         let shown = mirror.shown(from: Self.settled)
         // One refresh in 500 is late, which no schedule can help.
         #expect(Double(shown.dropped) * 1_200 / 72_000 < 4)
-        #expect(try #require(mirror.zones[7]).length < 0.006)
+        #expect(try #require(mirror.zone).length < 0.006)
     }
 
     @Test("When the window server gets more to do, frames keep clear of that too after a moment")
@@ -346,7 +353,7 @@ struct FramePresenterTests {
         let mirror = Self.mirror(phase: 0.2)
         mirror.server.drawsWindow = false
         mirror.play(.uneven(seconds: 10, seed: 5))
-        #expect(mirror.zones[7] == nil)
+        #expect(mirror.zone == nil)
         #expect(mirror.handedOver.count > 590)
     }
 
@@ -354,11 +361,64 @@ struct FramePresenterTests {
     func shared() {
         let first = Self.mirror(phase: 0.2)
         first.play(.uneven(seconds: 23, seed: 5))
-        #expect(first.zones[7] != nil)
+        #expect(first.zone != nil)
         let second = Self.mirror(phase: 0.2)
         second.zones = first.zones
         second.play(.uneven(seconds: 23, seed: 5))
         #expect(second.shown().dropped <= 2)
+    }
+
+    @Test("It does not hold for the same display at another refresh rate")
+    func anotherRate() {
+        let first = Self.mirror(phase: 0.2, work: .heavy)
+        first.play(.uneven(seconds: 23, seed: 5))
+        #expect(first.zone != nil)
+        // At this rate the window server would seem to be at work all the time.
+        let second = Self.mirror(phase: 0.2, rate: 119.98)
+        second.zones = first.zones
+        #expect(second.zone == nil)
+        second.play(Stream(seconds: 23, seed: 5) { _ in 0 })
+        #expect(second.handedOver.count == second.arrivals.count)
+        #expect(second.handedOver.allSatisfy { $0.time - second.arrivals[$0.frame] < 0.006 })
+    }
+
+    @Test("The display is asked when it refreshes at once, and again after a while if frames come")
+    @MainActor
+    func follows() async throws {
+        let presenter = FramePresenter(pacing: .source, thread: nil)
+        var asked = 0
+        presenter.follow {
+            asked += 1
+            return Self.display()
+        }
+        #expect(asked == 1)
+        let start = HostClock.now
+        let surface = try Self.surface()
+        /// Whether a frame that comes so long after the start makes the presenter ask.
+        func asks(after seconds: TimeInterval) async throws -> Bool {
+            let before = asked
+            let frame = DisplayFrame(surface: surface, sequence: UInt64(seconds * 1_000), sourceTime: seconds)
+            for _ in 0..<3 { presenter.present(frame.hold, of: frame, arrival: start + seconds) }
+            for _ in 0..<20 where asked == before { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(asked <= before + 1)
+            return asked > before
+        }
+        #expect(try await !asks(after: 0.1))
+        #expect(try await !asks(after: 1.9))
+        #expect(try await asks(after: 60))
+    }
+
+    @Test("From a touch on, for as long as the answer to it may be moving, frames are held for a shorter time")
+    func touched() {
+        let mirror = Self.mirror(knowsDisplay: false)
+        mirror.touchedBefore = 600
+        mirror.play(Stream(seconds: 20, seed: 9) { 0.012 * $0.unit() })
+        func longestHold(_ frames: Range<Int>) -> TimeInterval {
+            mirror.handedOver.filter { frames.contains($0.frame) }.map { $0.time - mirror.arrivals[$0.frame] }.max() ?? 0
+        }
+        #expect(longestHold(300..<600) > 0.010)
+        #expect(longestHold(600..<660) < 0.004_001)
+        #expect(longestHold(720..<1_200) > 0.010)
     }
 
     // MARK: Pictures
@@ -374,7 +434,7 @@ struct FramePresenterTests {
 
     /// Hands over the newest frame `presenter` has.
     private static func show(_ presenter: FramePresenter) {
-        var zones: [CGDirectDisplayID: CompositeZone] = [:]
+        var zones: [DisplayTiming.Mode: CompositeZone] = [:]
         guard let picture = presenter.takeDueFrame(at: .infinity, zones: &zones) else { return }
         presenter.show(picture, at: HostClock.now)
     }

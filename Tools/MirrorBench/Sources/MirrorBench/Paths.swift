@@ -138,7 +138,6 @@ private final class PresenterPath: Path {
     let deliver: @Sendable (DisplayFrame) -> Void
     private let presenter: FramePresenter
     private let feed: DisplayFeed?
-    private var displayUpdates: Task<Void, Never>?
 
     /// - Parameters:
     ///   - screen: The one the window is on, for the presenter to keep clear of its composite.
@@ -157,13 +156,7 @@ private final class PresenterPath: Path {
             deliver = { presenter.present($0) }
             feed = nil
         }
-        guard let screen else { return }
-        displayUpdates = Task { @MainActor in
-            while !Task.isCancelled {
-                presenter.setDisplay(DisplayTiming(screen))
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
+        if let screen { presenter.follow { DisplayTiming(screen) } }
     }
 
     var note: String? {
@@ -173,7 +166,6 @@ private final class PresenterPath: Path {
     func touched() { presenter.inputOccurred() }
 
     func stop() {
-        displayUpdates?.cancel()
         feed?.show(in: nil, after: nil)
         presenter.stop()
     }

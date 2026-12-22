@@ -1,4 +1,3 @@
-import CoreGraphics
 import Darwin
 import QuartzCore
 import Synchronization
@@ -45,13 +44,13 @@ final class PresentationThread: Sendable {
 
     private func run() {
         Self.becomeRealTime()
-        /// What the frames have told about each display's window server.
-        var zones: [CGDirectDisplayID: CompositeZone] = [:]
+        /// What the frames have told about the window server's work for each display.
+        var zones: [DisplayTiming.Mode: CompositeZone] = [:]
         while true { sleep(until: handOver(zones: &zones)) }
     }
 
     /// Hands over every frame that is due, all in one commit, and returns when to look again.
-    private func handOver(zones: inout [CGDirectDisplayID: CompositeZone]) -> TimeInterval {
+    private func handOver(zones: inout [DisplayTiming.Mode: CompositeZone]) -> TimeInterval {
         // Only for as long as this takes: a mirror may close while the thread sleeps.
         let presenters = self.presenters.withLock { $0.values.compactMap(\.presenter) }
         let start = HostClock.now

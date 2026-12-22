@@ -156,8 +156,34 @@ struct FrameSchedulerTests {
         run(900)
         #expect(abs(scheduler.hold - scheduler.tuning.longestHold) < 0.000_5)
         scheduler.isInputActive = true
-        run(60)
+        // From the first frame on, which may be the answer.
+        for _ in 0..<60 {
+            run(1)
+            #expect(scheduler.hold < scheduler.tuning.longestHoldDuringInput + 0.000_001)
+        }
         #expect(abs(scheduler.hold - scheduler.tuning.longestHoldDuringInput) < 0.000_5)
+    }
+
+    @Test("When frames are held for less all at once, as with a touch, none of them meets the window server")
+    func shorterHoldKeepsClear() {
+        let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
+        var composite = CompositeZone()
+        for _ in 0..<3 { composite.learn(from: 0.004, metServer: true, interval: display.interval) }
+        for step in 0..<64 {
+            var scheduler = FrameScheduler()
+            scheduler.display = display
+            scheduler.composite = composite
+            for number in 0..<700 {
+                // Every tenth frame takes 12 ms longer than the others, which wait for it at first.
+                let isLate = number.isMultiple(of: 10)
+                let drawn = Double(number) / 60
+                if number == 600 { scheduler.isInputActive = true }
+                let time = scheduler.time(sourceTime: drawn, arrival: 100 + Double(step) / 64 / 60 + drawn + (isLate ? 0.012 : 0))
+                guard number > 300, !isLate else { continue }
+                let intoWork = (display.phase(of: time) - composite.start).wrapped(to: display.interval)
+                #expect(intoWork > composite.length - 0.000_001)
+            }
+        }
     }
 
     @Test("A source whose clock starts again, or runs backwards, is a new one")

@@ -21,6 +21,16 @@ struct FrameQueueTests {
         guard case .wait(until: 4) = queue.next(at: 3.5) else { Issue.record("lost the frame that was not due"); return }
     }
 
+    @Test("Frames that would come after a newer one go")
+    func ordered() {
+        var queue = FrameQueue<Int>()
+        for (number, time) in [(1, 1.0), (2, 2), (3, 3), (4, 2)] { queue.add(number, at: time) }
+        #expect(Array(queue.frames) == [1, 2, 4])
+        guard case .show(1, time: 1, skipped: 0) = queue.next(at: 1.5) else { Issue.record("wrong frame"); return }
+        guard case .show(4, time: 2, skipped: 1) = queue.next(at: 2) else { Issue.record("wrong frame"); return }
+        #expect(queue.isEmpty)
+    }
+
     @Test("It never holds more than its capacity: the oldest frame goes")
     func bounded() {
         var queue = FrameQueue<Int>()

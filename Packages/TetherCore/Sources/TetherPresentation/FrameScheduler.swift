@@ -47,7 +47,7 @@ public struct FrameScheduler: Sendable {
     public var isInputActive = false
     /// The display the frames go to. Nil when its refreshes follow the frames, or are not known.
     public var display: DisplayTiming? {
-        didSet { if display?.id != oldValue?.id { phases = RefreshPhases() } }
+        didSet { if display?.mode != oldValue?.mode { phases = RefreshPhases() } }
     }
     /// When in each of its refreshes frames had better not be handed over.
     var composite = CompositeZone()
@@ -61,7 +61,8 @@ public struct FrameScheduler: Sendable {
     /// How much of `offset` was there for uneven arrivals before the source was last forgotten.
     private var rememberedSpread: TimeInterval = 0
     private var last: (source: TimeInterval, arrival: TimeInterval, time: TimeInterval)?
-    /// When in the display's refreshes recent frames were to be shown.
+    /// When in the display's refreshes the source drew recent frames. When they are shown is `offset`
+    /// later, which may change at once: only the source's rhythm has to be found out.
     private var phases = RefreshPhases()
     private var waitsOutComposite = false
 
@@ -97,7 +98,7 @@ public struct FrameScheduler: Sendable {
         learn(delay)
 
         var time = arrival
-        if !isFirst { time = max(time, clearOfComposite(sourceTime + (offset ?? delay))) }
+        if !isFirst { time = max(time, clearOfComposite(sourceTime, plus: offset ?? delay)) }
         if let last { time = max(time, last.time) }
         last = (sourceTime, arrival, time)
         return time
@@ -139,16 +140,18 @@ public struct FrameScheduler: Sendable {
         var spread = sortedDelays[min(max(punctual, 1), sortedDelays.count) - 1] - quickest
         // Too few frames yet to have seen a straggler: the last time tells more.
         if delays.count < tuning.memory / 4 { spread = max(spread, rememberedSpread) }
-        let target = quickest + min(spread, isInputActive ? tuning.longestHoldDuringInput : tuning.longestHold)
+        let latest = quickest + (isInputActive ? tuning.longestHoldDuringInput : tuning.longestHold)
+        let target = min(quickest + spread, latest)
         guard let offset else {
             self.offset = target
             return
         }
         let missing = target - offset
         let step = max(Self.smallestStep, abs(missing) * Self.approach)
-        // The first frame of a stream may take far longer than any other, and after a stall one comes
-        // that is seconds old. This one does not wait for them.
-        self.offset = min(offset + min(max(missing, -step), step), delay + tuning.longestHold)
+        // Never beyond the longest hold, not even for the few frames that a small step at a time would
+        // take: someone may just have touched the device, or the first frame of the stream may have taken
+        // far longer than any other.
+        self.offset = min(offset + min(max(missing, -step), step), latest)
     }
 
     /// Where `delay` is, or belongs, among the sorted delays.
@@ -162,12 +165,13 @@ public struct FrameScheduler: Sendable {
         return low
     }
 
-    /// Moves a time out of the part of the refresh in which the window server collects what to show
-    /// (see `CompositeZone`), to the end of that part: such a frame always makes the refresh after.
-    private mutating func clearOfComposite(_ time: TimeInterval) -> TimeInterval {
+    /// When to show a frame that was drawn at `sourceTime` and is due `offset` later. If that is in the
+    /// part of a refresh in which the window server collects what to show (see `CompositeZone`), it is
+    /// the end of that part: such a frame always makes the refresh after.
+    private mutating func clearOfComposite(_ sourceTime: TimeInterval, plus offset: TimeInterval) -> TimeInterval {
+        let time = sourceTime + offset
         guard let display else { return time }
-        let phase = display.phase(of: time)
-        let off = phases.add(phase, interval: display.interval)
+        let off = phases.add(display.phase(of: sourceTime), interval: display.interval)
         let margin = waitsOutComposite ? Self.compositeMargin : 0
         let wait: TimeInterval?
         if phases.scatter < display.interval / 5 {
@@ -175,16 +179,17 @@ public struct FrameScheduler: Sendable {
             // when the source does not say when it drew them. If each went by its own time, some would
             // make this refresh and some the next. So as soon as a few have to wait all of them do,
             // until the moment the middle one waits for.
-            wait = composite.wait(at: phases.middle, interval: display.interval, margin: margin + 2 * phases.scatter).map { $0 - off }
+            wait = composite.wait(at: phases.middle + offset, interval: display.interval, margin: margin + 2 * phases.scatter)
+                .map { $0 - off }
         } else {
-            wait = composite.wait(at: phase, interval: display.interval, margin: margin)
+            wait = composite.wait(at: display.phase(of: time), interval: display.interval, margin: margin)
         }
         waitsOutComposite = wait != nil
         return time + max(0, wait ?? 0)
     }
 }
 
-/// When in a display's refreshes the frames of the last second or so were to be shown.
+/// When in a display's refreshes the frames of the last second or so were drawn.
 struct RefreshPhases {
     private static let memory = 60.0
     /// How many frames it takes to tell a drift from frames that merely come unevenly.

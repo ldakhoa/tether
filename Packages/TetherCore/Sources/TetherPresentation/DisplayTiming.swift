@@ -2,7 +2,7 @@ import AppKit
 
 /// When a display that refreshes at a steady rate refreshes.
 public struct DisplayTiming: Sendable, Equatable {
-    /// Which display it is: what one mirror learns about a display, the others on it use too.
+    /// Which display it is.
     public var id: CGDirectDisplayID
     /// The time of any refresh, on `HostClock`.
     public var refresh: TimeInterval
@@ -23,6 +23,15 @@ public struct DisplayTiming: Sendable, Equatable {
         else { return nil }
         self.init(id: id, refresh: screen.lastDisplayUpdateTimestamp, interval: screen.minimumRefreshInterval)
     }
+
+    /// A display at one of its refresh rates.
+    struct Mode: Hashable {
+        var id: CGDirectDisplayID
+        var refreshesPerSecond: Int
+    }
+
+    /// What one mirror learns about when the window server works, the others with the same mode use too.
+    var mode: Mode { Mode(id: id, refreshesPerSecond: Int((1 / interval).rounded())) }
 
     /// How long after a refresh `time` is.
     func phase(of time: TimeInterval) -> TimeInterval {
