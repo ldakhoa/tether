@@ -1073,7 +1073,6 @@ main #entry button { width: 100%; margin-top: 4px; }
 .fleet-rows .device-row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
 .fleet-rows .device-row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
 .fleet-rows .device-row + .device-row { border-top: 1px solid var(--border); }
-.fleet-rows .device-open { border-radius: 8px; }
 .search-result {
   min-height: 46px;
   border-block-end: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
@@ -1097,6 +1096,7 @@ main #entry button { width: 100%; margin-top: 4px; }
     padding: 0 9px;
     color: var(--secondary);
     border: none;
+    border-radius: 8px;
     background: transparent;
     box-shadow: none;
     -webkit-tap-highlight-color: transparent;
