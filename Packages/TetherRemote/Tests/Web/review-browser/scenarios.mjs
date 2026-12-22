@@ -191,6 +191,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
   const row = (id) => [...(panel()?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.includes(`Subject ${id}`)) ?? null;
   const rowAction = (id, title) => row(id)?.closest('.group')?.querySelector(`button[title="${title}"]`) ?? null;
   const byTitle = (title, scope = document) => scope?.querySelector(`button[title="${title}"]`) ?? null;
+  const byLabel = (label, scope = document) => scope?.querySelector(`button[aria-label="${label}"]`) ?? null;
   const otherDevice = () => [...document.querySelectorAll('[data-device-id]')].find(
     (b) => b.dataset.deviceId !== firstDevice && b.dataset.state === 'booted',
   ) ?? null;
@@ -264,6 +265,18 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
     await waitFor(() => calls.slice(before).some((c) => c.deviceId === targetId && c.tool === 'list_reviews'), `list for ${targetId}`);
     await waitFor(() => row('r1') && !byTitle('Refresh Reviews', panel())?.disabled, `reviews for ${targetId}`);
   }
+  // Review now lives in More Actions. Check that the actual command becomes
+  // enabled after each connection and exercise the same menu to leave an edit.
+  async function reviewCommand(label, select = false) {
+    const trigger = document.querySelector('#button-more-actions');
+    await click(trigger, 'More Actions');
+    const item = await waitFor(() => [...document.querySelectorAll('[role="menuitem"]')].find(
+      (el) => el.textContent.trim() === label && el.getClientRects().length &&
+        !el.matches(':disabled, [data-disabled], [aria-disabled="true"]'),
+    ), `enabled ${label}`);
+    await click(select ? item : trigger, select ? label : 'Close More Actions');
+    await waitFor(() => !item.isConnected, 'More Actions closed');
+  }
   async function disconnect() {
     const prev = socket;
     check(prev?.readyState === 1 && typeof prev.onclose === 'function', 'Expected connected demo socket');
@@ -272,10 +285,11 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
     prev.onclose(new CloseEvent('close', { code: 1006 }));
     await waitFor(() => Boolean(
       socket !== prev && socket?.readyState === 1 && connection?.isConnected &&
-      document.querySelector('#button-review:not(:disabled)') && row('r1') &&
+      row('r1') &&
       !byTitle('Refresh Reviews', panel())?.disabled &&
       calls.filter((c) => c.tool === 'list_reviews').length > lists,
     ), 'reconnected list');
+    await reviewCommand('Review Screen');
     await settle();
   }
   async function hold(kind, sinceMs = 12000, options = {}) {
@@ -369,7 +383,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await click(byTitle('Refresh Reviews', panel()), 'Refresh Reviews');
       await waitFor(() => calls.slice(before).some((c) => c.tool === 'list_reviews') && find('Approve'), 'pending banner');
       await openEdit('r1');
-      check(!byTitle('Decline Review') && !find('Approve', document), 'Pending controls appeared in saved edit');
+      check(!byLabel('Decline Review') && !find('Approve', document), 'Pending controls appeared in saved edit');
       await click(find('Save Changes'), 'Save Changes');
       await waitFor(() => writes().length === 1 && !find('Save Changes') && panel()?.textContent.includes('Note on r1'), 'saved edit');
       const { args } = writes()[0];
@@ -448,7 +462,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       const save = deferNext('save_review');
       await click(find('Save Changes'), 'Save Changes');
       await waitFor(() => save.used, 'in-flight save');
-      await click(document.querySelector('#button-review'), 'Exit Review');
+      await reviewCommand('Exit Review', true);
       await waitFor(() => row('r1') && !find('Save Changes'), 'list after exit');
       await openEdit('r1');
       save.resolve(reply({ ...records.get(firstDevice)[0], editToken: 'r1-2' }));
@@ -505,7 +519,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
     async mirrorSave() {
       await changeDraft('Saved from mirror overlay');
       const before = calls.length;
-      await click(byTitle('Save Changes to r1'), 'Mirror overlay Save');
+      await click(byLabel('Save Changes to r1', overlay()), 'Mirror overlay Save');
       await waitFor(() => !find('Save Changes') && panel()?.textContent.includes('Saved from mirror overlay') &&
         calls.slice(before).some((c) => c.tool === 'list_reviews'), 'mirror save accepted');
       await settle();
@@ -811,7 +825,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Guest A pending prompt'), 'pA banner on guest A');
       await click(find('Annotate'), 'Annotate pA');
-      await waitFor(() => Boolean(overlay()) && byTitle('Decline Review', overlay()), 'pA overlay on guest A');
+      await waitFor(() => Boolean(overlay()) && byLabel('Decline Review', overlay()), 'pA overlay on guest A');
       await drawRectNote('Bound note on guest A');
 
       const stalePendingRead = deferNext('list_reviews', (a) => a.limit === 1);
@@ -906,7 +920,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(!find('Approve') && !find('Annotate'), 'Unexpected initial pending banner');
       await click(find('New'), 'New standalone review');
       await waitFor(() => Boolean(overlay()) && Boolean(find('Save Note')), 'standalone overlay');
-      check(!byTitle('Decline Review', overlay()) && !find('Approve', overlay()), 'Pending banner appeared on standalone draft');
+      check(!byLabel('Decline Review', overlay()) && !find('Approve', overlay()), 'Pending banner appeared on standalone draft');
       await drawRectNote('Standalone note without pending');
       check(Boolean(document.querySelector('#review-overlay svg rect')), 'Missing drawn rect on standalone draft');
 
@@ -923,7 +937,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Check header layout'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => overlay()?.textContent.includes('Check header layout') && byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => overlay()?.textContent.includes('Check header layout') && byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Tighten header spacing');
 
       // A second pending request arrives ahead of p1 while p1 is still pending: retain p1 binding.
@@ -960,8 +974,8 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a2', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Decline this screen'), 'p2 banner');
       await click(find('Annotate'), 'Annotate p2');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p2 overlay banner');
-      await click(byTitle('Decline Review', overlay()), 'Decline p2');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p2 overlay banner');
+      await click(byLabel('Decline Review', overlay()), 'Decline p2');
       await waitFor(() => writes().length === 2 && !overlay() && !find('Approve'), 'declined p2');
       check(writes()[1].args.request_id === 'p2' && writes()[1].args.outcome === 'declined' &&
         !writes()[1].args.notes && !writes()[1].args.review_id, 'Wrong decline payload');
@@ -972,13 +986,13 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Check pricing card'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Preserve this note after end');
       check(Boolean(document.querySelector('#review-overlay svg rect')), 'Missing drawn rect before end');
 
       pendingList = [];
       await pushAgents([agentCall('a1', 'failed')]);
-      await waitFor(() => Boolean(overlay()) && !byTitle('Decline Review', overlay()) && Boolean(find('Save Note')), 'detached standalone draft');
+      await waitFor(() => Boolean(overlay()) && !byLabel('Decline Review', overlay()) && Boolean(find('Save Note')), 'detached standalone draft');
       check(!overlay()?.textContent.includes('Check pricing card') && !find('Approve', overlay()), 'Dead banner remained visible');
       check(Boolean(document.querySelector('#review-overlay svg rect')) && panel()?.textContent.includes('Preserve this note after end'),
         'Draft notes or shape were lost when request ended');
@@ -996,14 +1010,14 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Original agent request'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Keep draft separate from p2');
 
       const before = calls.length;
       pendingList = [makePending('p2', 'Replacement agent request')];
       await pushAgents([agentCall('a1', 'succeeded'), agentCall('a2', 'running')]);
       await waitFor(
-        () => calls.slice(before).some((c) => c.tool === 'list_reviews') && !byTitle('Decline Review', overlay()) && Boolean(find('Save Note')),
+        () => calls.slice(before).some((c) => c.tool === 'list_reviews') && !byLabel('Decline Review', overlay()) && Boolean(find('Save Note')),
         'detached draft after replacement',
       );
       check(!overlay()?.textContent.includes('Original agent request') && !overlay()?.textContent.includes('Replacement agent request'),
@@ -1028,7 +1042,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Uncertain request'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Keep draft on uncertain reply');
 
       const uncertainSave = deferNext('save_review');
@@ -1039,7 +1053,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'succeeded'), agentCall('a2', 'running')]);
       await waitFor(() => calls.slice(beforeReplace).some((c) => c.tool === 'list_reviews'), 'replacement list during in-flight save');
       uncertainSave.resolve(reply({}));
-      await waitFor(() => Boolean(panel()?.textContent.includes('could not be confirmed')) && !byTitle('Decline Review', overlay()) && Boolean(find('Save Note')), 'reconciled after uncertain reply');
+      await waitFor(() => Boolean(panel()?.textContent.includes('could not be confirmed')) && !byLabel('Decline Review', overlay()) && Boolean(find('Save Note')), 'reconciled after uncertain reply');
       await settle();
       check(writes().length === 1 && writes()[0].args.request_id === 'p1', 'Auto-retried unconfirmed write');
       check(!overlay()?.textContent.includes('Replacement after uncertain'), 'Attached replacement p2 after unconfirmed reply');
@@ -1052,11 +1066,11 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
 
       // Part B: Definite host refusal before agentStore notifies detaches p2 without reissuing or attaching p3.
       await click(find('Annotate'), 'Annotate p2');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p2 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p2 overlay banner');
       await drawRectNote('Survives late refusal');
       pendingList = [makePending('p3', 'Later queued request')];
       await click(await waitFor(() => find('Send 1 Note', overlay()), 'Send 1 Note'), 'Send 1 Note for p2');
-      await waitFor(() => writes().length === 2 && !byTitle('Decline Review', overlay()) && Boolean(find('Save Note')), 'reconciled after host refusal');
+      await waitFor(() => writes().length === 2 && !byLabel('Decline Review', overlay()) && Boolean(find('Save Note')), 'reconciled after host refusal');
       await settle();
       check(writes().length === 2 && writes()[1].args.request_id === 'p2', 'Reissued failed write automatically');
       check(Boolean(document.querySelector('#review-overlay svg rect')) && panel()?.textContent.includes('Survives late refusal'),
@@ -1090,7 +1104,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a2', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Pre-disconnect request'), 'p2 banner');
       await click(find('Annotate'), 'Annotate p2');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p2 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p2 overlay banner');
       await drawRectNote('Bound note before disconnect');
       const lostSave = deferNext('save_review');
       await click(await waitFor(() => find('Send 1 Note', overlay()), 'Send 1 Note'), 'Send 1 Note before disconnect');
@@ -1109,7 +1123,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a3', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Pre-handover request'), 'p3 banner');
       await click(find('Annotate'), 'Annotate p3');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p3 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p3 overlay banner');
       await drawRectNote('Old holder private note');
       const writesBeforeHold = writes().length;
       await hold('person', 12100);
@@ -1131,7 +1145,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       );
       await click(find('Annotate'), 'Annotate p1');
       await waitFor(
-        () => overlay()?.textContent.includes('Design Assistant is waiting for your review') && byTitle('Decline Review', overlay()),
+        () => overlay()?.textContent.includes('Design Assistant is waiting for your review') && byLabel('Decline Review', overlay()),
         'p1 overlay banner with clientName',
       );
       await drawRectNote('Keep bound after 100 calls');
@@ -1432,11 +1446,11 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Inspect busy flow'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Keep draft on busy');
 
       const busyDecline = deferNext('save_review');
-      await click(byTitle('Decline Review', overlay()), 'Decline p1 while busy');
+      await click(byLabel('Decline Review', overlay()), 'Decline p1 while busy');
       await waitFor(() => busyDecline.used, 'in-flight busy decline');
       busyDecline.resolve({ ...reply('This review request is already being answered.'), isError: true });
       await waitFor(
@@ -1448,7 +1462,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(writes().length === 1 && writes()[0].args.request_id === 'p1' && writes()[0].args.outcome === 'declined',
         'Busy response auto-retried or sent wrong payload');
       check(
-        Boolean(overlay()) && Boolean(byTitle('Decline Review', overlay())) &&
+        Boolean(overlay()) && Boolean(byLabel('Decline Review', overlay())) &&
         overlay()?.textContent.includes('Client Alpha is waiting for your review') &&
         Boolean(document.querySelector('#review-overlay svg rect')) &&
         panel()?.textContent.includes('Keep draft on busy') &&
@@ -1510,7 +1524,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a1', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Check timeout recovery'), 'p1 banner');
       await click(find('Annotate'), 'Annotate p1');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p1 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p1 overlay banner');
       await drawRectNote('Uncertain timeout note');
 
       const timedOutSave = deferNext('save_review');
@@ -1561,7 +1575,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await pushAgents([agentCall('a2', 'running')]);
       await waitFor(() => find('Annotate') && panel()?.textContent.includes('Check landed save'), 'p2 banner');
       await click(find('Annotate'), 'Annotate p2');
-      await waitFor(() => byTitle('Decline Review', overlay()), 'p2 overlay banner');
+      await waitFor(() => byLabel('Decline Review', overlay()), 'p2 overlay banner');
       await drawRectNote('Actually landed note');
 
       const malformedSave = deferNext('save_review');
@@ -1590,7 +1604,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       );
       await click(find('Back to Draft'), 'Back to Draft after seeing landed review');
       await waitFor(
-        () => !byTitle('Decline Review', overlay()) && Boolean(find('Save Note')) &&
+        () => !byLabel('Decline Review', overlay()) && Boolean(find('Save Note')) &&
           panel()?.textContent.includes('Actually landed note'),
         'draft preserved and detached after history confirmed p2 answered',
       );
@@ -1608,10 +1622,10 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(Object.hasOwn(scenarios, name), `Unknown test case: ${name}`);
       await waitFor(() => Boolean(
         socket?.readyState === 1 && connection?.isConnected && firstDevice &&
-        document.querySelector('#button-review:not(:disabled)') &&
         panel()?.getClientRects().length && row('r1') && row('r2') &&
         !byTitle('Refresh Reviews', panel())?.disabled && otherDevice(),
       ), 'initial review list and connected demo');
+      await reviewCommand('Review Screen');
       await settle();
       await scenarios[name]();
       await settle();
