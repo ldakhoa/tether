@@ -19,8 +19,8 @@ runs:
     - uses: ./.github/actions/mac-build/rust
       id: setup
       with:
-        toolchain: ${{ inputs.toolchain }}-fleet-debug
-        target-dir: ${{ runner.temp }}/fleet/Core/target
+        toolchain: ${{ inputs.toolchain }}
+        fleet: 'true'
         web: ${{ inputs.checks != 'rust' }}
 
     - name: Check stuck process reports with macOS sample
