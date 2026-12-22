@@ -3,7 +3,7 @@ name = "tether-h264-wasm"
 description = "On-demand software decoding for Tether's browser mirror."
 version.workspace = true
 edition.workspace = true
-rust-version = "1.89"
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

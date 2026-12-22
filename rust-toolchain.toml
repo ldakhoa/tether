@@ -1,0 +1,5 @@
+[toolchain]
+# Update the pin together with any new Clippy lints that would fail CI.
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

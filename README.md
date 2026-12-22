@@ -526,13 +526,15 @@ See [docs/README.md](docs/README.md) for the full index of all guides.
 
 ## Building from source
 
-For the Mac app on Apple silicon, you need Xcode, [Tuist](https://tuist.dev), and Rust from [rustup](https://rustup.rs) with
-the `aarch64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, and
-`wasm32-unknown-unknown` targets. The browser build also needs Node.js 22.18 or later, npm,
-and the matching `wasm-bindgen-cli`. The build script prints the exact
-`wasm-bindgen-cli` install command if you need it.
+For the Mac app on Apple silicon, you need Xcode, [Tuist](https://tuist.dev), and [rustup](https://rustup.rs).
+The browser build also needs Node.js 22.18 or later, npm, and the matching `wasm-bindgen-cli`.
+The build script prints the exact `wasm-bindgen-cli` install command if you need it.
+
+Run these commands from the repository root so rustup uses [Rust 1.100.0](rust-toolchain.toml).
 
 ```sh
+rustup toolchain install --no-self-update
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown
 make setup    # builds the Rust libraries, Swift bindings and browser client, then writes the workspace
 make run      # builds the app and opens it
 make standalone  # builds tether, tether-mcp, tether-daemon and helpers without Tether.app

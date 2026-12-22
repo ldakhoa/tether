@@ -16,10 +16,11 @@ cd "$CI_PRIMARY_REPOSITORY_PATH"
 
 # The library is built for the iPhone, for the Simulator and for the Mac: the XCFramework has a
 # slice for each, and the bindings generator runs on the machine that builds.
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
-    --target aarch64-apple-darwin --target aarch64-apple-ios --target aarch64-apple-ios-sim
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 curl https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+rustup toolchain install --no-self-update
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 mise install
 
 Scripts/build-remote-core.sh --native-only

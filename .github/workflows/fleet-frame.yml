@@ -28,7 +28,6 @@ jobs:
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
-      RUST_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,8 +77,8 @@ jobs:
           df -h .
       - name: Install Rust with iOS targets
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
       - name: Build the daemon, bindings and both CLIs
         id: build
         run: make standalone-cli fleet-cli

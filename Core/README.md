@@ -79,14 +79,17 @@ screen before retrying.
 
 ## Building
 
+Use Xcode and rustup in `~/.cargo/bin`. Run these commands from the repository root
+so rustup uses [Rust 1.100.0](../rust-toolchain.toml) with the native Mac target,
+`aarch64-apple-darwin` on Apple silicon or `x86_64-apple-darwin` on Intel.
+
 ```sh
+rustup toolchain install --no-self-update
 Scripts/build-core.sh          # release: what the app ships
 Scripts/build-core.sh --debug  # faster to compile
 ```
 
-It needs Xcode and rustup's toolchain in `~/.cargo/bin` with the native Mac target:
-`aarch64-apple-darwin` on Apple silicon or `x86_64-apple-darwin` on Intel.
-It writes, and only rewrites when inputs changed:
+The script rewrites these files only when its inputs change.
 
 | Output | What |
 | --- | --- |
@@ -101,7 +104,7 @@ Xcode pre-build step.
 (`aarch64-apple-ios-sim` on Apple silicon, `x86_64-apple-ios` on Intel). It produces `TetherRemoteRust.xcframework`
 and `TetherRemoteFFI.swift` for `Packages/TetherRemote`, and the browser client. For the client it
 builds `tether-remote-wasm` and `tether-h264-wasm` with the `wasm-release` profile (optimized for
-size for the protocol and speed for video, Rust 1.89 or newer), runs `wasm-bindgen --target web`
+size for the protocol and speed for video), runs `wasm-bindgen --target web`
 on each into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
 `Packages/TetherRemote/Web` with Vite into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`,
 which the package bundles (all gitignored; see `Packages/TetherRemote/Web/README.md`). So it also

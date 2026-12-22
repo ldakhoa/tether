@@ -9,7 +9,7 @@
 #
 # docs/fleet-hub.md says how to run it behind a proxy that serves HTTPS.
 
-ARG RUST_VERSION=1.100
+ARG RUST_VERSION=1.100.0
 ARG NODE_VERSION=24
 
 # Rust, with what the browser client's WebAssembly needs besides: ring compiles C for wasm32

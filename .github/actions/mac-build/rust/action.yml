@@ -18,12 +18,12 @@ runs:
       env:
         WEB: ${{ inputs.web }}
       run: |
-        targets=aarch64-apple-darwin
+        targets=(aarch64-apple-darwin)
         if [[ "$WEB" == true ]]; then
-          targets+=,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+          targets+=(aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown)
         fi
-        rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$targets"
-        rustup default "$RUST_TOOLCHAIN"
+        rustup toolchain install --no-self-update
+        rustup target add "${targets[@]}"
 
     - uses: actions/cache@v6
       if: inputs.web == 'true'

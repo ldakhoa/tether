@@ -18,7 +18,6 @@ env:
   JOBS: "4"
   CARGO_BUILD_JOBS: "4"
   CARGO_INCREMENTAL: "0"
-  RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
   plan:
