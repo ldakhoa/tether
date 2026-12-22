@@ -116,20 +116,50 @@ def mac_jobs(event, files, checks):
                  packages="test-packages" in targets, fleet=fleet)]
 
 
+def manifest(directory):
+    """Ask SwiftPM on the Mac for targets and paths, including those computed in Swift."""
+    return json.loads(subprocess.check_output(
+        ["Scripts/heavy.sh", "swift", "package", "--package-path", str(directory), "dump-package"],
+        timeout=60,
+    ))
+
+
+def local_dependencies(package):
+    root = Path("Packages").resolve()
+    for item in package["dependencies"]:
+        (dependency,) = item["fileSystem"]
+        path = Path(dependency["path"]).resolve()
+        if path.parent != root:
+            raise ValueError("Unexpected Swift package path")
+        yield path.name
+
+
 def dependencies():
-    """Ask SwiftPM on the Mac for local paths, including ones constructed in Swift code."""
-    graph = {}
-    for manifest in sorted(Path("Packages").glob("*/Package.swift")):
-        directory = manifest.parent
-        data = subprocess.check_output(
-            ["Scripts/heavy.sh", "swift", "package", "--package-path", str(directory), "dump-package"],
-            timeout=60,
-        )
-        graph[directory.name] = {
-            Path(item["fileSystem"][0]["path"]).name
-            for item in json.loads(data)["dependencies"] if "fileSystem" in item
-        }
-    return graph
+    return {path.parent.name: set(local_dependencies(manifest(path.parent)))
+            for path in sorted(Path("Packages").glob("*/Package.swift"))}
+
+
+def tests_need_bindings(tests):
+    """For test-only PRs, follow dependencies from the selected suites to binary targets."""
+    if not tests:
+        return True
+    pending = set(tests)
+    visited = set()
+    try:
+        while pending:
+            name = pending.pop()
+            if not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
+                return True
+            package = manifest(Path("Packages", name))
+            targets = package["targets"]
+            if not targets or any(t["type"] not in ("regular", "executable", "test") for t in targets):
+                return True
+            visited.add(name)
+            pending.update(set(local_dependencies(package)) - visited)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("::warning::Cannot verify Swift package dependencies. Preparing Release bindings.")
+        return True
+    return False
 
 
 def affected(sources, tests):
@@ -171,6 +201,10 @@ def run_packages(packages):
 if __name__ == "__main__":
     if sys.argv[1:] == ["test-packages"]:
         run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
+    elif sys.argv[1:] == ["check-bindings"]:
+        required = tests_need_bindings(os.environ["TESTS"].split())
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"required={str(required).lower()}", file=output)
     else:
         event = os.environ["GITHUB_EVENT_NAME"]
         files = changed_files() if event == "pull_request" else []

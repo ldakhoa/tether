@@ -174,16 +174,22 @@ and no step started, a workflow on the default branch retries just that job. It 
 minute before the first retry and two before the second, then stops. It skips closed or
 superseded PRs, manual cancellations and build or test failures.
 
-An app-only change runs app tests. A package test change runs that package. A change to Swift
-sources also tests packages that depend on them and the app. Changes to Rust sources follow
-both bindings into their Swift consumers. Shared build inputs select the full Swift suite.
-Each package runs its own tests serially with the other packages, sharing a temporary SwiftPM
-build directory for the duration of the job.
+An app-only change runs app tests. A package test change runs that package. When only
+package tests need the Mac, SwiftPM checks their manifests and dependencies. If every
+package uses only regular, executable and test targets, the job skips Release bindings.
+If the dependency graph is incomplete, the job prepares the bindings.
 
-The standalone Release build, first start, package tests and app tests reuse the same verified
-Release bindings. Fleet builds its Debug host in a separate checkout on that Mac. It checks
-locks, process reports and XML reports, and runs the demo integration tests. Changes limited
-to the Fleet CLI's Rust integration tests skip the demo. Native Rust checks keep Clippy on
+A change to Swift sources also tests dependent packages and the app. Changes to Rust sources
+follow both bindings into their Swift consumers. Shared build inputs select the full Swift
+suite. Packages run one at a time and share a temporary SwiftPM build directory.
+
+On a full PR run, packages run before the standalone Release build, first start and app tests.
+They share the verified Release bindings. A package failure still lets the other checks run.
+The Cargo cache key includes the toolchain, profile, build settings and dependency manifests.
+
+Fleet builds its Debug host in a separate checkout on the same Mac. It checks locks, process
+reports and XML reports, and runs the demo integration tests. Changes limited to the Fleet
+CLI's Rust integration tests skip the demo. Native Rust checks keep Clippy on
 all targets, exercise Apple-specific crates and test changed crates and their dependents.
 Only unchanged suites listed in `Scripts/ci/native_rust.py` can rely on Linux alone. An unknown
 diff or a change to the workspace manifests selects all native checks.

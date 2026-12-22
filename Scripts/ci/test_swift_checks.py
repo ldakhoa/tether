@@ -111,6 +111,53 @@ class MacScheduling(unittest.TestCase):
         self.assertEqual([check["target"] for check in full], ["test-app", "test-packages", "standalone"])
 
 
+class PackageBindings(unittest.TestCase):
+    @staticmethod
+    def package(*dependencies, kinds=("regular", "test")):
+        return {
+            "dependencies": [{"fileSystem": [{"path": str(Path("Packages", dep).resolve())}]}
+                             for dep in dependencies],
+            "targets": [{"type": kind} for kind in kinds],
+        }
+
+    def test_inspect_only_reachable_packages_once(self):
+        graph = {
+            "TetherInspector": self.package("TetherCore", kinds=("executable", "regular", "test")),
+            "TetherAndroid": self.package("TetherCore"),
+            "TetherCore": self.package(),
+        }
+        with patch.object(ci, "manifest", side_effect=lambda folder: graph[folder.name]) as read:
+            self.assertFalse(ci.tests_need_bindings(["TetherInspector", "TetherAndroid"]))
+        self.assertCountEqual([call.args[0].name for call in read.call_args_list], graph.keys())
+
+    def test_one_direct_or_transitive_binary_requires_bindings_for_the_run(self):
+        graph = {
+            "TetherCore": self.package(),
+            "TetherDaemon": self.package("TetherHost"),
+            "TetherHost": self.package("TetherRemote"),
+            "TetherRemote": self.package(kinds=("binary", "regular", "test")),
+        }
+        with patch.object(ci, "manifest", side_effect=lambda folder: graph[folder.name]):
+            self.assertTrue(ci.tests_need_bindings(["TetherRemote"]))
+            self.assertTrue(ci.tests_need_bindings(["TetherCore", "TetherDaemon"]))
+
+    @patch("sys.stdout", new_callable=io.StringIO)
+    def test_uncertain_dependencies_keep_the_release_build(self, output):
+        with patch.object(ci, "manifest") as read:
+            for names in ([], ["*"], ["../outside"]):
+                self.assertTrue(ci.tests_need_bindings(names))
+            read.assert_not_called()
+            for data in ({}, self.package(kinds=()), self.package(kinds=("plugin",)),
+                         self.package("../elsewhere/TetherCore"),
+                         dict(self.package(), dependencies=[{"sourceControl": [{}]}])):
+                read.return_value = data
+                self.assertTrue(ci.tests_need_bindings(["TetherInspector"]), data)
+            for failure in (OSError(), ValueError(), subprocess.TimeoutExpired("swift", 60)):
+                read.side_effect = failure
+                self.assertTrue(ci.tests_need_bindings(["TetherInspector"]))
+        self.assertIn("Preparing Release bindings", output.getvalue())
+
+
 class Selection(unittest.TestCase):
     def targets(self, *paths):
         return [job["target"] for job in ci.matrix(*ci.select(paths))]

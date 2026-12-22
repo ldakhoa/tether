@@ -41,8 +41,22 @@ runs:
           Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
         fi
 
-    # Cargo validates changes to the workspace itself. Never mix Fleet's debug
-    # libraries with the release libraries used by the app and standalone build.
+    # An exact hit cannot be refreshed. Invalidate it when compiler flags or
+    # dependency settings change, but let Cargo recheck ordinary source edits.
+    - name: Identify Cargo build inputs
+      id: cargo
+      shell: bash
+      run: |
+        set -euo pipefail
+        digest=$({
+          git ls-tree -r -z HEAD -- .cargo Core/.cargo Core/Cargo.lock Core/Cargo.toml \
+            Core/crates/*/Cargo.toml Scripts/build-core.sh Scripts/build-remote-core.sh \
+            Scripts/lib/cargo-target.sh Scripts/lib/rust-bindings.sh Scripts/lib/workspace-rustc.sh
+          printf '%s\0' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+            "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+        } | shasum -a 256 | cut -d ' ' -f 1)
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
     - uses: actions/cache@v6
       with:
         path: |
@@ -50,4 +64,4 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           ${{ inputs.target-dir }}
-        key: cargo-${{ inputs.toolchain }}-${{ hashFiles('Core/Cargo.lock') }}
+        key: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
