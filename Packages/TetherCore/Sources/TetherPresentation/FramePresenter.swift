@@ -60,8 +60,11 @@ public final class FramePresenter: Sendable {
         var outputs: [WeakOutput] = []
         var shown: Picture?
         var server = ServerWatch()
+        /// When to see again whether the window server has taken the last frame, as the next one waits for that.
+        var nextLook: TimeInterval?
+        /// Until when the window server was last asked to stay awake.
+        var awakeUntil = -TimeInterval.infinity
         var inputActiveUntil: TimeInterval = 0
-        var compositeStart: ClosedRange<TimeInterval>?
         /// Says when the display refreshes, and when to ask it again.
         var timing: (@MainActor @Sendable () -> DisplayTiming?)?
         var asksForTimingAt = TimeInterval.infinity
@@ -69,15 +72,6 @@ public final class FramePresenter: Sendable {
         /// Whether the source draws over pictures that are in use.
         var isRedrawnInPlace = false
         var onHandOver: (@Sendable (HandOver) -> Void)?
-
-        /// Until when the frame that is due waits for the window server to take the one before it.
-        var waitsUntil: TimeInterval?
-
-        /// When a frame is to be handed over, or when to see what the window server did if that is earlier.
-        var nextTime: TimeInterval? {
-            guard let frame = waitsUntil ?? queue.nextTime else { return server.nextLook }
-            return min(frame, server.nextLook ?? frame)
-        }
 
         /// Whether an earlier frame is still here in the surface that this one comes in.
         func has(anotherIn frame: DisplayFrame) -> Bool {
@@ -189,12 +183,6 @@ public final class FramePresenter: Sendable {
         state.withLock { $0.scheduler.display = timing }
     }
 
-    /// Between which times after a refresh, in seconds, the window server is expected to start on the next
-    /// picture. Nil until that is known. For measuring.
-    public var compositeStart: ClosedRange<TimeInterval>? {
-        state.withLock { $0.compositeStart }
-    }
-
     /// The picture that is showing.
     public var shownSurface: IOSurface? {
         state.withLock { $0.shown?.hold.surface }
@@ -234,26 +222,13 @@ public final class FramePresenter: Sendable {
 
     /// The frame to show now, if one is due and the window server has taken the one before it. When it is
     /// late to do so, the frame waits for as long as that costs it nothing.
-    ///
-    /// - Parameter starts: What is known about the window server's start for each display. What it does about
-    ///   the last frame is added.
-    func takeDueFrame(at now: TimeInterval, starts: inout [DisplayTiming.Mode: CompositeStart]) -> Picture? {
+    func takeDueFrame(at now: TimeInterval) -> Picture? {
         let step = state.withLock { state -> FrameQueue<Picture>.Step in
-            state.waitsUntil = nil
-            if let display = state.scheduler.display {
-                switch state.server.look(at: now) {
-                case .start(let time): starts[display.mode]?.add(time, on: display)
-                case .missed: starts[display.mode]?.missed()
-                case nil: break
-                }
-                let known = starts[display.mode]
-                state.scheduler.zone = known?.zone
-                state.compositeStart = known?.expected
-                if let next = state.queue.next, next.time <= now, now < next.frame.latest, !state.server.hasTakenLast {
-                    state.server.lookAgain(after: now, waitingSince: next.time)
-                    state.waitsUntil = next.frame.latest
-                    return .wait(until: next.frame.latest)
-                }
+            state.nextLook = nil
+            if let next = state.queue.next, next.time <= now, now < next.frame.latest,
+               let look = state.server.nextLook(at: now, waitingSince: next.time) {
+                state.nextLook = min(look, next.frame.latest)
+                return .wait(until: next.frame.latest)
             }
             return state.queue.next(at: now)
         }
@@ -265,24 +240,23 @@ public final class FramePresenter: Sendable {
 
     /// When to call `takeDueFrame` next.
     var nextTime: TimeInterval? {
-        state.withLock { $0.nextTime }
+        state.withLock { $0.nextLook ?? $0.queue.nextTime }
     }
 
     /// Puts a frame on the layers, within a transaction that began at `now`.
-    ///
-    /// - Parameter starts: As for `takeDueFrame`: says whether to see when the window server takes this frame.
-    func show(_ picture: Picture, at now: TimeInterval, starts: inout [DisplayTiming.Mode: CompositeStart]) {
-        let (outputs, marker) = state.withLock { state -> ([Output], IOSurface?) in
+    func show(_ picture: Picture, at now: TimeInterval) {
+        let (outputs, marker, staysAwake) = state.withLock { state -> ([Output], IOSurface?, Bool) in
             // A layer made from here on starts with this picture.
             state.shown = picture
-            let marker = state.scheduler.display.flatMap { display in
-                state.server.nextMarker(at: now, watching: starts[display.mode, default: CompositeStart()].watch(at: now, on: display))
-            }
-            return (state.outputs.compactMap { $0.layer.map(Output.init) }, marker)
+            let marker = state.scheduler.display == nil ? nil : state.server.nextMarker(at: now)
+            let staysAwake = state.scheduler.isNearDeadline && state.awakeUntil - now < PictureLayer.staysAwake / 2
+            if staysAwake { state.awakeUntil = now + PictureLayer.staysAwake }
+            return (state.outputs.compactMap { $0.layer.map(Output.init) }, marker, staysAwake)
         }
         for output in outputs {
             output.layer.picture.contents = picture.hold.surface
             if let marker { output.layer.marker.contents = marker }
+            if staysAwake { output.layer.keepServerAwake() }
         }
     }
 
@@ -305,6 +279,8 @@ public final class PictureLayer: CALayer {
     public let picture: CALayer = StillLayer()
     /// Transparent, and a point wide (see `ServerWatch`).
     let marker: CALayer = StillLayer()
+    /// For how long `keepServerAwake` does so, in seconds.
+    static let staysAwake: TimeInterval = 0.5
 
     override init() {
         super.init()
@@ -330,6 +306,23 @@ public final class PictureLayer: CALayer {
         picture.picture.minificationFilter = host.minificationFilter
         picture.picture.magnificationFilter = host.magnificationFilter
         host.insertSublayer(picture, at: 0)
+    }
+
+    /// Has the window server make a picture for every refresh for a moment.
+    ///
+    /// With nothing new to show it sleeps, and a frame that comes at the last moment before the deadline for a
+    /// refresh then misses it about every second time. So something that nobody sees moves while frames come
+    /// then, and only then: on a display with ProMotion it makes twice as many pictures for that as for a
+    /// device's 60 frames.
+    func keepServerAwake() {
+        let motion = CABasicAnimation(keyPath: "position.x")
+        motion.isAdditive = true
+        motion.fromValue = 0
+        motion.toValue = 1
+        motion.duration = Self.staysAwake
+        // It ends without this process: nobody has to take it away.
+        motion.isRemovedOnCompletion = false
+        marker.add(motion, forKey: "keepServerAwake")
     }
 
     public override func layoutSublayers() {

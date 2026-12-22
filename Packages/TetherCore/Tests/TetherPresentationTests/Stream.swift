@@ -11,15 +11,18 @@ struct Stream {
 
     var frames: [Frame] = []
 
-    /// `delay` gives each frame's way here, in seconds, on top of a steady 10 ms.
+    /// `delay` gives each frame's way here, in seconds, on top of a steady 10 ms, and `pause` how much later
+    /// than it would the device draws the next one.
     init(seconds: Double, framesPerSecond: Double = 60, seed: UInt64, clockDrift: Double = 30e-6,
-         delay: (inout Random) -> TimeInterval) {
+         pause: (inout Random) -> TimeInterval = { _ in 0 }, delay: (inout Random) -> TimeInterval) {
         var random = Random(seed: seed)
         var latest = 0.0
+        var paused = 0.0
         for number in 0..<Int(seconds * framesPerSecond) {
-            let drawn = 100 + Double(number) / framesPerSecond
-            latest = max(drawn + 0.01 + delay(&random), latest + 0.000_01)
-            frames.append(Frame(source: 7_000 + Double(number) / framesPerSecond * (1 + clockDrift), arrival: latest))
+            let drawn = Double(number) / framesPerSecond + paused
+            latest = max(100 + drawn + 0.01 + delay(&random), latest + 0.000_01)
+            frames.append(Frame(source: 7_000 + drawn * (1 + clockDrift), arrival: latest))
+            paused += pause(&random)
         }
     }
 

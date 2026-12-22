@@ -26,16 +26,30 @@ public struct DisplayTiming: Sendable, Equatable {
     }
 
     /// A display at one of its refresh rates.
-    struct Mode: Hashable {
+    struct Mode: Equatable {
         var id: CGDirectDisplayID
         var refreshesPerSecond: Int
     }
 
-    /// What one mirror learns about when the window server starts, the others with the same mode use too.
+    /// What was learned about when in the refresh frames come holds for this one only.
     var mode: Mode { Mode(id: id, refreshesPerSecond: Int((1 / interval).rounded())) }
 
     /// How long after a refresh `time` is.
     func phase(of time: TimeInterval) -> TimeInterval {
         (time - refresh).wrapped(to: interval)
+    }
+}
+
+extension TimeInterval {
+    /// This time in 0..<interval, a whole number of intervals away.
+    func wrapped(to interval: TimeInterval) -> TimeInterval {
+        let rest = truncatingRemainder(dividingBy: interval)
+        return rest < 0 ? rest + interval : rest
+    }
+
+    /// The same, but in -interval / 2..<interval / 2: the short way round, as a refresh ends where the next
+    /// one starts.
+    func closestToZero(modulo interval: TimeInterval) -> TimeInterval {
+        (self + interval / 2).wrapped(to: interval) - interval / 2
     }
 }

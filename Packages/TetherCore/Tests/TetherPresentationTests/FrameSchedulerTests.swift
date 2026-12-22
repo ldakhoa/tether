@@ -142,87 +142,128 @@ struct FrameSchedulerTests {
         #expect(longest < scheduler.tuning.longestHold + 0.000_001)
     }
 
-    @Test("A connection more uneven than the longest hold is not waited for, and less so while someone touches the device")
+    @Test("A connection more uneven than the longest hold is not waited for")
     func longestHold() {
         var random = Random(seed: 5)
         var scheduler = FrameScheduler()
-        var number = 0
-        func run(_ frames: Int) {
-            for _ in 0..<frames {
-                number += 1
-                _ = scheduler.time(sourceTime: Double(number) / 30, arrival: 50 + Double(number) / 30 + 0.030 * random.unit())
-            }
+        for number in 0..<900 {
+            _ = scheduler.time(sourceTime: Double(number) / 30, arrival: 50 + Double(number) / 30 + 0.030 * random.unit())
         }
-        run(900)
         #expect(abs(scheduler.hold - scheduler.tuning.longestHold) < 0.000_5)
-        scheduler.isInputActive = true
-        // From the first frame on, which may be the answer.
-        for _ in 0..<60 {
-            run(1)
-            #expect(scheduler.hold < scheduler.tuning.longestHoldDuringInput + 0.000_001)
-        }
-        #expect(abs(scheduler.hold - scheduler.tuning.longestHoldDuringInput) < 0.000_5)
     }
 
-    @Test("Frames due while the window server starts wait until that is over, and no others, also when all are held for less at once, as with a touch")
-    func clearOfStart() {
-        let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
-        let zone = CompositeStart.Zone(start: 0.003, length: 0.001)
+    @Test("While someone touches the device its frames are not held for an even rhythm, and after that they are at once")
+    func input() {
+        let stream = Stream(seconds: 20, seed: 9) { 0.008 * $0.unit() }
+        var scheduler = FrameScheduler()
+        var held: [Double] = []
+        for (number, frame) in stream.frames.enumerated() {
+            scheduler.isInputActive = (600..<660).contains(number)
+            held.append(scheduler.time(sourceTime: frame.source, arrival: frame.arrival) - frame.arrival)
+        }
+        #expect(held[600..<660].allSatisfy { $0 == 0 })
+        for frames in [540..<600, 660..<720] {
+            #expect(abs(held[frames].reduce(0, +) / 60 - 0.004) < 0.001)
+        }
+    }
+
+    @Test("When the device's clock is put forward, or a connection comes free again, frames are not held for that", arguments: [0.02, 0.3, 0.9])
+    func quickerAtOnce(_ seconds: TimeInterval) {
+        var random = Random(seed: 7)
+        var scheduler = FrameScheduler()
+        for number in 0..<900 {
+            let drawn = Double(number) / 60
+            let arrival = 50 + drawn + 0.001 * random.unit()
+            let held = scheduler.time(sourceTime: drawn + (number < 600 ? 0 : seconds), arrival: arrival) - arrival
+            #expect(held < 0.001_2)
+        }
+        #expect(scheduler.hold > 0.000_8)
+    }
+
+    /// When a display of 60 Hz refreshes.
+    private static let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
+
+    @Test("Frames due close to the window server's deadline wait until that is over, and no others", arguments: [false, true])
+    func clearOfDeadline(isTouched: Bool) {
+        let deadline = 0.000_45
+        /// How long before the deadline a frame may be too late for it, and how long after it is over.
+        let (atRisk, isOver) = (isTouched ? 0.000_202_5 : 0.000_27, 0.000_27)
         var waited = 0
-        for step in 0..<64 {
+        var mayWait = 0
+        for step in 0..<256 {
             var scheduler = FrameScheduler()
-            scheduler.display = display
-            scheduler.zone = zone
+            scheduler.display = Self.display
+            scheduler.isInputActive = isTouched
             var free = FrameScheduler()
+            free.isInputActive = isTouched
             for number in 0..<700 {
-                // Every tenth frame takes 12 ms longer than the others, which wait for it at first.
-                let isLate = number.isMultiple(of: 10)
+                // Every tenth frame takes 12 ms longer than the others, which wait for it if nobody is waiting for them.
+                let isLate = number > 100 && number.isMultiple(of: 10)
                 let drawn = Double(number) / 60
-                if number == 600 {
-                    scheduler.isInputActive = true
-                    free.isInputActive = true
-                }
-                let arrival = 100 + Double(step) / 64 / 60 + drawn + (isLate ? 0.012 : 0)
+                let arrival = 100 + Double(step) / 256 / 60 + drawn + (isLate ? 0.012 : 0)
                 let time = scheduler.time(sourceTime: drawn, arrival: arrival)
                 let due = free.time(sourceTime: drawn, arrival: arrival)
+                // One that was held up goes by its own time, not by that of the others.
+                if number > 300, isLate, isTouched { #expect(time == arrival) }
                 guard number > 300, !isLate else { continue }
-                let place = (display.phase(of: time) - zone.start + 0.000_001).wrapped(to: display.interval)
-                #expect(place > zone.length)
+                #expect(isTouched ? due == arrival : due > arrival + 0.011)
+                /// How long after a deadline, or before the next.
+                let place = (Self.display.phase(of: time) - deadline + atRisk).wrapped(to: Self.display.interval) - atRisk
+                #expect(place > isOver - 0.000_001)
                 if time > due + 0.000_001 {
                     waited += 1
-                    #expect(place < zone.length + 0.000_002)
-                    #expect(time - due < 1.5 * zone.length + 0.000_1)
+                    #expect(place < isOver + 0.000_001)
+                    #expect(time - due < atRisk + isOver + 0.000_301)
                 }
-                // It may wait for the frame before it until the next start.
-                guard number % 10 > 1 else { continue }
-                #expect(scheduler.latest > time && scheduler.latest <= time - place + 0.000_002 + display.interval)
+                // It may wait for the frame before it, but not until close to the next deadline, and not if both
+                // come after the same one, as after a late frame.
+                let next = time - place + Self.display.interval
+                #expect(scheduler.latest < max(time, next - Self.display.interval / 4) + 0.000_001)
+                if scheduler.latest > time { mayWait += 1 }
             }
         }
-        #expect(waited > 64 * 390 / 20)
+        // As many as are due in that half of a millisecond.
+        let share = Double(waited) / Double(256 * 360) / 60
+        #expect((atRisk + isOver - 0.000_07..<atRisk + isOver + 0.000_37).contains(share))
+        #expect(abs(Double(mayWait) / Double(256 * 360) - 0.75) < 0.05)
     }
 
-    @Test("A frame may wait for the one before it only when the window server might still take that")
+    @Test("A frame may wait for the one before it only while the window server might still take that")
     func latest() {
-        let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
         var scheduler = FrameScheduler()
         #expect(scheduler.time(sourceTime: nil, arrival: 100) == 100)
         #expect(scheduler.latest == 100)
         // The next one, on a display that says nothing about its refreshes.
         #expect(scheduler.time(sourceTime: nil, arrival: 100.1) == 100.1)
         #expect(scheduler.latest == 100.1)
-        // On one whose window server starts at an unknown time.
-        scheduler.display = display
-        #expect(scheduler.time(sourceTime: nil, arrival: 100.2) == 100.2)
-        #expect(abs(scheduler.latest - 100.2 - 0.5 / 60) < 0.000_001)
-        // Two frames after the same start, 4 ms after the refresh.
-        scheduler.zone = CompositeStart.Zone(start: 0.003, length: 0.001)
-        #expect(scheduler.time(sourceTime: nil, arrival: 100.306) == 100.306)
-        #expect(abs(scheduler.latest - 100.303 - 1.0 / 60) < 0.001)
-        #expect(scheduler.time(sourceTime: nil, arrival: 100.312) == 100.312)
-        #expect(scheduler.latest == 100.312)
+        // On one that does, for three quarters of the time from one deadline to the next.
+        scheduler.display = Self.display
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.206) == 100.206)
+        #expect(abs(scheduler.latest - 100.200_45 - 0.75 / 60) < 0.000_001)
+        // Two frames after the same deadline.
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.212) == 100.212)
+        #expect(scheduler.latest == 100.212)
         // The first one after a pause.
         #expect(scheduler.time(sourceTime: nil, arrival: 101) == 101)
         #expect(scheduler.latest == 101)
+    }
+
+    @Test("Frames never come out of order, nor before they arrive, whatever the display", arguments: [30.0, 59.992, 90, 119.98, 240])
+    func inOrder(_ rate: Double) {
+        for (seed, scatter) in [0.000_1, 0.000_6, 0.002, 0.006].enumerated() {
+            for isTouched in [false, true] {
+                var scheduler = FrameScheduler()
+                scheduler.display = DisplayTiming(id: 1, refresh: 100, interval: 1 / rate)
+                scheduler.isInputActive = isTouched
+                let stream = Stream(seconds: 60, seed: UInt64(seed + 1)) { max(-0.009, scatter * $0.normal()) }
+                let times = stream.times(&scheduler)
+                #expect(zip(times, times.dropFirst()).allSatisfy { $0 <= $1 })
+                #expect(zip(times, stream.frames).allSatisfy { $0 >= $1.arrival })
+                // What evens out how they come, and what keeps them clear of a deadline: that is never a whole refresh.
+                let longest = scheduler.tuning.longestHold + 1 / rate
+                #expect(zip(times, stream.frames).allSatisfy { $0 - $1.arrival < longest })
+            }
+        }
     }
 
     @Test("A source whose clock starts again, or runs backwards, is a new one")
@@ -258,13 +299,13 @@ struct RefreshPhasesTests {
         var phases = RefreshPhases()
         for number in 0..<frames {
             let time = start + Double(number) * drift
-            _ = phases.add((time + unevenness * random.normal()).wrapped(to: interval), interval: interval)
+            phases.add((time + unevenness * random.normal()).wrapped(to: interval), interval: interval)
         }
         return distance(phases.middle, start + Double(frames - 1) * drift)
     }
 
     private static func distance(_ one: TimeInterval, _ other: TimeInterval) -> TimeInterval {
-        abs((one - other + interval / 2).wrapped(to: interval) - interval / 2)
+        abs((one - other).closestToZero(modulo: interval))
     }
 
     @Test("The middle keeps up with a source and a display that run at different rates",
@@ -281,20 +322,65 @@ struct RefreshPhasesTests {
         for frames in [2, 5, 20, 40, 300] {
             for seed in 1...50 as ClosedRange<UInt64> {
                 let error = Self.error(frames: frames, from: 0, unevenness: 0.001, seed: seed)
-                #expect(error < (frames < 20 ? 0.003 : 0.001))
+                #expect(error < (frames < 40 ? 0.003 : 0.001))
             }
         }
     }
 
-    @Test("A straggler hardly moves the middle, and the frames count as no more scattered")
+    @Test("A frame that was held up changes nothing for the others")
     func straggler() {
+        var random = Random(seed: 3)
         var phases = RefreshPhases()
-        for _ in 0..<100 { _ = phases.add(0.005, interval: Self.interval) }
-        let off = phases.add(0.013, interval: Self.interval)
-        #expect(abs(off - 0.008) < 0.000_6)
-        #expect(abs(phases.middle - 0.005) < 0.000_6)
-        #expect(phases.scatter < 0.000_2)
-        for _ in 0..<60 { _ = phases.add(0.005, interval: Self.interval) }
-        #expect(abs(phases.middle - 0.005) < 0.000_1)
+        for number in 0..<300 {
+            let isLate = number > 20 && number.isMultiple(of: 15)
+            phases.add(0.005 + 0.000_1 * random.normal() + (isLate ? 0.008 : 0), interval: Self.interval)
+            guard number > 20 else { continue }
+            #expect(phases.isStray == isLate)
+            #expect(abs(phases.middle - 0.005) < 0.000_1)
+            #expect(phases.scatter < 0.000_2)
+        }
+    }
+
+    @Test("From the third frame at another time on, that is the rhythm", arguments: [0.002, 0.008, 0.012, 0.5 / 60 + 0.005])
+    func anotherTime(_ later: TimeInterval) {
+        for seed in 1...50 as ClosedRange<UInt64> {
+            var random = Random(seed: seed)
+            var phases = RefreshPhases()
+            for number in 0..<200 {
+                let start = number < 100 ? 0.005 : later
+                phases.add((start + 0.000_1 * random.normal()).wrapped(to: Self.interval), interval: Self.interval)
+                guard number >= 20 else { continue }
+                #expect(phases.isStray == (100..<102).contains(number))
+                #expect(Self.distance(phases.middle, number < 102 ? 0.005 : later) < 0.000_4)
+            }
+        }
+    }
+
+    @Test("A source with another rate than the display is followed as well, from the beginning or from some time on",
+          arguments: [55.0, 58, 62, 65], [0, 100])
+    func anotherRate(_ rate: Double, _ from: Int) {
+        for seed in 1...20 as ClosedRange<UInt64> {
+            var random = Random(seed: seed)
+            var phases = RefreshPhases()
+            var time = 0.005
+            for number in 0..<500 {
+                phases.add((time + 0.000_6 * random.normal()).wrapped(to: Self.interval), interval: Self.interval)
+                if number > from + 180 {
+                    #expect(Self.distance(phases.middle, time) < 0.000_6)
+                    #expect(phases.scatter < 0.001)
+                }
+                time += number < from ? Self.interval : 1 / rate
+            }
+        }
+    }
+
+    @Test("Frames that come at any time of the refresh have no rhythm there")
+    func noRhythm() {
+        var random = Random(seed: 1)
+        var phases = RefreshPhases()
+        for number in 0..<1_000 {
+            phases.add(random.unit() * Self.interval, interval: Self.interval)
+            if number > 20 { #expect(phases.scatter > Self.interval / 5) }
+        }
     }
 }

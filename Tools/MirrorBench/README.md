@@ -91,5 +91,5 @@ frames coming from a display's stream, which is what the app does. The Metal and
 are there to compare with.
 
 `--main-load` keeps the main thread as busy as an app's. `--touched` tells the presenter that someone
-is touching the device, for the shorter wait that frames then get. `--unstamped` keeps from it when the
-frames were drawn, which a simulator does not say.
+is touching the device: frames are then shown as they come, and not held for an even rhythm.
+`--unstamped` keeps from it when the frames were drawn, which a simulator does not say.
