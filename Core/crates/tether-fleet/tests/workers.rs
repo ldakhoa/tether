@@ -525,7 +525,7 @@ type W = World;
 fn a_drain_lets_a_held_device_finish_first_and_a_second_signal_skips_nothing() {
     let mut world = World::new(
         2,
-        json!({"drain_grace": "3s"}),
+        json!({"drain_grace": "15s"}),
         json!([{"baseline": "phone@1", "ready": 2, "started": 2}]),
     );
     world.behave(1, "claim");
@@ -537,18 +537,11 @@ fn a_drain_lets_a_held_device_finish_first_and_a_second_signal_skips_nothing() {
     world.signal(0, "-TERM");
     std::thread::sleep(Duration::from_millis(1500));
     world.signal(0, "-TERM");
-    let status = world.status();
-    assert_eq!(
-        W::states(&status)[0],
-        "held",
-        "the holder keeps its device during the grace time"
-    );
-    assert_eq!(
-        W::states(&status)[1],
-        "free",
-        "the unused device was given back"
-    );
-    assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
+    // The unused device is given back while the holder keeps its own for the grace time.
+    world.wait("the unused device given back", |s| {
+        W::states(s) == ["held", "free"]
+    });
+    assert_eq!(world.wait_exit(0, Duration::from_secs(60)), Some(0));
     assert!(W::states(&world.status()).iter().all(|s| s == "free"));
     assert_eq!(world.markers(), 0);
     let log = fs::read_to_string(world.root.join("supervisor-0.log")).unwrap();
@@ -1647,8 +1640,10 @@ fn a_stale_baseline_is_reported_and_only_a_missing_runtime_is_a_problem() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Problem: phone@1 is stale."), "{text}");
     world.start();
+    // Until the supervisor has written its first status, the command looks for itself: the
+    // process number says that this answer is the supervisor's own.
     let status = world.wait("the stale target", |s| {
-        s["running"] == true && s["targets"][0]["stale"] == "runtime_missing"
+        s["pid"].is_u64() && s["targets"][0]["stale"] == "runtime_missing"
     });
     assert_eq!(status["targets"][0]["baseline"], "phone@1");
     let out = world.cli(&["status"]).output().unwrap();

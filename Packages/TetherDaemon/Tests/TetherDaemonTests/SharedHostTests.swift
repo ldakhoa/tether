@@ -26,9 +26,44 @@ private final class AppControls: AgentWindowControl, AgentAppControl, AgentBrows
     }
 }
 
-private func listed(_ client: TestMCP) throws -> Set<String> {
-    let result = try client.request("tools/list")
-    return Set(try #require(result["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String })
+/// A client of a host that runs in this process. Such a host answers on Swift's concurrency threads,
+/// so a read that blocks one of them can keep it from answering: on a Mac with three cores, the three
+/// cases of one test held every suite up until their reads timed out. These wait on a queue instead.
+private final class HostClient: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "HostClient")
+    /// Used on `queue` only.
+    private let client: TestMCP
+
+    init(_ host: TetherHost) throws {
+        client = try TestMCP(socket: host.agentServer.socketURL)
+    }
+
+    func initialize() async throws -> [String: Any] {
+        try await answer { try $0.initialize() }
+    }
+
+    func listed() async throws -> Set<String> {
+        try names(await answer { try $0.request("tools/list") })
+    }
+
+    func call(_ name: String, arguments: [String: any Sendable] = [:]) async throws -> [String: Any] {
+        try await answer { try $0.call(name, arguments: arguments) }
+    }
+
+    private func answer(
+        _ request: @escaping @Sendable (TestMCP) throws -> [String: Any]
+    ) async throws -> [String: Any] {
+        let data = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
+            queue.async {
+                continuation.resume(with: Result { try JSONSerialization.data(withJSONObject: request(self.client)) })
+            }
+        }
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+}
+
+private func names(_ list: [String: Any]) throws -> Set<String> {
+    Set(try #require(list["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String })
 }
 
 private func appHost(
@@ -80,27 +115,27 @@ func anExternalReplacementStartsWithItsOwnScreen(kind: DeviceKind) async throws 
     }
     let host = try await appHost(in: directory, headless: true, backend: backend)
     do {
-        let client = try TestMCP(socket: host.agentServer.socketURL)
-        _ = try client.initialize()
-        func diff(on id: DeviceID) throws -> [String: [[String: Any]]] {
-            let result = try client.call("settle", arguments: ["device": id.rawValue, "format": "json"])
+        let client = try HostClient(host)
+        _ = try await client.initialize()
+        func diff(on id: DeviceID) async throws -> [String: [[String: Any]]] {
+            let result = try await client.call("settle", arguments: ["device": id.rawValue, "format": "json"])
             try #require(result["isError"] as? Bool != true, "\(result)")
             let content = try #require(result["content"] as? [[String: Any]])
             let text = try #require(content.first?["text"] as? String)
             let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
             return try #require(json["diff"] as? [String: [[String: Any]]])
         }
-        func newScreen(_ id: DeviceID) throws -> Bool {
-            let changes = try diff(on: id)
+        func newScreen(_ id: DeviceID) async throws -> Bool {
+            let changes = try await diff(on: id)
             #expect(changes["removed"]?.isEmpty == true)
             #expect(changes["changed"]?.isEmpty == true)
             return try !#require(changes["added"]).isEmpty
         }
-        try #require(try newScreen(phone.id))
-        try #require(try newScreen(other.id))
+        try #require(try await newScreen(phone.id))
+        try #require(try await newScreen(other.id))
         backend.failListings(true)
         await host.registry.refresh()
-        #expect(try !newScreen(phone.id))
+        #expect(try await !newScreen(phone.id))
         backend.failListings(false)
         if kind == .emulator {
             // A new AVD under the same ID can appear without an intervening gap.
@@ -111,10 +146,10 @@ func anExternalReplacementStartsWithItsOwnScreen(kind: DeviceKind) async throws 
         }
         backend.setDevices([phone, other])
         await host.registry.refresh()
-        let fresh = try newScreen(phone.id)
+        let fresh = try await newScreen(phone.id)
         #expect(fresh == (kind != .physical))
-        #expect(try !newScreen(other.id))
-        #expect(try !newScreen(phone.id))
+        #expect(try await !newScreen(other.id))
+        #expect(try await !newScreen(phone.id))
     } catch {
         await host.agentServer.stop()
         await host.stopCaptures()
@@ -313,7 +348,7 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
     _ = try await daemon.event("started")
     let client = try TestMCP(socket: daemon.socket)
     _ = try client.initialize()
-    let standalone = try listed(client)
+    let standalone = try names(client.request("tools/list"))
     #expect(standalone.contains("release_device"))
     try await daemon.stop()
 
@@ -321,12 +356,12 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
         let directory = URL(filePath: "/tmp/host-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let host = try await appHost(in: directory, headless: headless)
-        let client = try TestMCP(socket: host.agentServer.socketURL)
-        let info = try client.initialize()
+        let client = try HostClient(host)
+        let info = try await client.initialize()
         #expect((info["instructions"] as? String)?.contains("Tether is running headless") == headless)
         let appOnly = TetherAgentServer.toolsNeedingApp.filter { !$0.isListed }.map(\.name)
         let expected = standalone.union(headless ? ["export_diagnostics"] : appOnly)
-        #expect(try listed(client) == expected)
+        #expect(try await client.listed() == expected)
         await host.agentServer.stop()
         await host.stopCaptures()
     }
@@ -336,21 +371,21 @@ private func requestReview(socket: URL, device: DeviceID, message: String) -> Ta
     let directory = URL(filePath: "/tmp/host-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: directory) }
     let host = try await appHost(in: directory, headless: false)
-    let client = try TestMCP(socket: host.agentServer.socketURL)
-    _ = try client.initialize()
+    let client = try HostClient(host)
+    _ = try await client.initialize()
     let session = try await host.registry.session(for: "FAKE-IPHONE")
     let recording = try await host.recording.startRecording(of: session, to: nil, writeIndex: true)
     #expect(await host.agentServer.runningRecording(on: "FAKE-IPHONE") == recording.url)
-    let start = try client.call("buffer_start", arguments: ["device": "FAKE-IPHONE"])
+    let start = try await client.call("buffer_start", arguments: ["device": "FAKE-IPHONE"])
     try #require(start["isError"] as? Bool != true, "\(start)")
-    let tap = try client.call("tap", arguments: ["device": "FAKE-IPHONE", "x": 80, "y": 320])
+    let tap = try await client.call("tap", arguments: ["device": "FAKE-IPHONE", "x": 80, "y": 320])
     try #require(tap["isError"] as? Bool != true, "\(tap)")
     let result = try await host.recording.finishRecording(deviceID: "FAKE-IPHONE")
     let index = try RecordingIndexReader.read(from: #require(result.indexURL))
     #expect(index.events.map(\.kind) == [.tap])
     #expect(index.events.first?.x == 0.25)
     #expect(index.events.first?.y == 0.5)
-    let timeline = try client.call("buffer_list", arguments: ["device": "FAKE-IPHONE"])
+    let timeline = try await client.call("buffer_list", arguments: ["device": "FAKE-IPHONE"])
     let content = try #require(timeline["content"] as? [[String: Any]])
     let text = try #require(content.first?["text"] as? String)
     let buffer = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
