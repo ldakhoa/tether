@@ -1,0 +1,65 @@
+import Darwin
+import Foundation
+import Synchronization
+import TetherCore
+
+/// Plays a trace: delivers each frame, from a thread of its own, at the time it arrived.
+final class Feed: Sendable {
+    private let trace: Trace
+    private let pictures: NumberedPictures
+    let start: TimeInterval
+    private let arrivals: Mutex<[TimeInterval]>
+
+    init(trace: Trace, pictures: NumberedPictures, start: TimeInterval) {
+        self.trace = trace
+        self.pictures = pictures
+        self.start = start
+        arrivals = Mutex(Array(repeating: .nan, count: trace.frames.count))
+    }
+
+    /// When each frame was delivered.
+    var delivered: [TimeInterval] { arrivals.withLock { $0 } }
+
+    func play(to deliver: @escaping @Sendable (DisplayFrame) -> Void) async {
+        await withCheckedContinuation { done in
+            let thread = Thread { [self] in
+                becomeRealTime()
+                for (number, frame) in trace.frames.enumerated() {
+                    guard let picture = pictures.picture(number) else { continue }
+                    sleep(until: start + frame.arrival)
+                    let now = HostClock.now
+                    arrivals.withLock { $0[number] = now }
+                    deliver(DisplayFrame(surface: picture, sequence: UInt64(number), sourceTime: frame.source, arrivalTime: now))
+                }
+                done.resume()
+            }
+            thread.qualityOfService = .userInteractive
+            thread.start()
+        }
+    }
+}
+
+let ticksPerSecond: Double = {
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    return 1_000_000_000 * Double(timebase.denom) / Double(timebase.numer)
+}()
+
+func sleep(until time: TimeInterval) {
+    guard time > HostClock.now else { return }
+    mach_wait_until(UInt64(time * ticksPerSecond))
+}
+
+/// Ordinary threads are woken milliseconds late, to save power.
+func becomeRealTime() {
+    var policy = thread_time_constraint_policy_data_t(
+        period: UInt32(ticksPerSecond / 120), computation: UInt32(ticksPerSecond * 0.000_5),
+        constraint: UInt32(ticksPerSecond * 0.002), preemptible: 1
+    )
+    let count = mach_msg_type_number_t(MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size)
+    withUnsafeMutablePointer(to: &policy) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { integers in
+            _ = thread_policy_set(pthread_mach_thread_np(pthread_self()), thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY), integers, count)
+        }
+    }
+}
