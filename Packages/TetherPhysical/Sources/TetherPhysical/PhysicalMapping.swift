@@ -154,6 +154,11 @@ public enum PhysicalMapping {
         return result
     }
 
+    /// Whether the device's CoreDevice display service can stream its screen (iOS 27 onward).
+    static func offersDisplayStream(features: Set<String>) -> Bool {
+        features.contains("com.apple.coredevice.feature.startmediastream")
+    }
+
     /// Whether the device offers the HID service live input goes to (dtuhidd's digitizer).
     static func offersLiveInput(features: Set<String>) -> Bool {
         features.contains(RemoteHIDInput.digitizerFeature)

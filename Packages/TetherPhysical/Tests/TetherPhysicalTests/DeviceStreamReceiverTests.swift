@@ -286,6 +286,25 @@ struct StreamFrameAssemblerTests {
         #expect(!assembler.needsRefresh)
     }
 
+    /// The packet lost before a fresh picture may have been its first one, with the parameter sets:
+    /// what is left looks whole, but could be decoded with the wrong ones.
+    @Test func aFreshPictureRightAfterALossNeedsItsParameterSets() {
+        let sets = [Data([64, 1, 9]), Data([66, 1, 8]), Data([68, 1, 7])]
+        for complete in [false, true] {
+            var assembler = StreamFrameAssembler(tiles: 1, features: features)
+            let key = complete ? sets + [StreamSamples.slice(19)] : [StreamSamples.slice(19)]
+            let first = run(&assembler, StreamSamples.packets(frames: [[sets + [StreamSamples.slice(19)]]]))
+            #expect(first.count == 1)
+            _ = assembler.consume(.lost(count: 1))
+            let second = run(&assembler, StreamSamples.packets(frames: [[key]], firstSequence: 9, firstTime: 5000))
+            #expect(second.count == (complete ? 1 : 0))
+            #expect(assembler.needsRefresh == !complete)
+            // Without a loss in front of it, a picture that leaves its sets out is whole.
+            let third = run(&assembler, StreamSamples.packets(frames: [[[StreamSamples.slice(19)]]], firstSequence: 20, firstTime: 9000))
+            #expect(third.count == 1)
+        }
+    }
+
     @Test func aDecoderFailureAlsoWaitsForAFreshPicture() {
         var assembler = StreamFrameAssembler(tiles: 1, features: features)
         let frames: [[[Data]]] = [[[StreamSamples.slice(19)]], [[StreamSamples.slice(1)]], [[StreamSamples.slice(1)]], [[StreamSamples.slice(19)]]]

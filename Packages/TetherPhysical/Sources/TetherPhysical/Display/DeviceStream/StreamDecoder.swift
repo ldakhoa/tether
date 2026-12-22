@@ -37,7 +37,17 @@ final class StreamDecoder {
             let output = Output()
             let ok = hevc.decode(picture.units, resolution: picture.trailer?.resolution, display: display) { output.surface = $0 }
             guard ok else { return .failed }
-            if display, let surface = output.surface { receive(surface) }
+            guard display, let surface = output.surface else { return .decoded }
+            let coded = PanelResolution(width: surface.width, height: surface.height)
+            let shown = visible(in: coded)
+            if shown != coded {
+                guard let canvas = makeCanvas(shown, pixelFormat: surface.pixelFormat),
+                      let cropped = CVPixelBufferGetIOSurface(canvas)?.takeUnretainedValue() else { return .failed }
+                copy(surface, into: canvas, top: 0)
+                receive(unsafeBitCast(cropped, to: IOSurface.self))
+            } else {
+                receive(surface)
+            }
             return .decoded
         }
         var canvas: CVPixelBuffer?
@@ -49,8 +59,7 @@ final class StreamDecoder {
             if canvas == nil {
                 stripHeight = strip.height
                 let total = PanelResolution(width: strip.width, height: strip.height * tiles)
-                let size = screen.flatMap { $0.width == strip.width && $0.height <= total.height ? $0 : nil } ?? total
-                canvas = makeCanvas(size, pixelFormat: strip.pixelFormat)
+                canvas = makeCanvas(visible(in: total), pixelFormat: strip.pixelFormat)
             }
             guard let canvas, strip.height == stripHeight else { return .failed }
             copy(strip, into: canvas, top: picture.tile * stripHeight)
@@ -61,6 +70,16 @@ final class StreamDecoder {
         }
         return .decoded
     }
+
+    /// The part of a picture coded at this size that the screen fills. Pictures are coded in whole
+    /// blocks, so they can be padded on the right and at the bottom.
+    private func visible(in coded: PanelResolution) -> PanelResolution {
+        guard let screen, (0..<Self.blockSize).contains(coded.width - screen.width),
+              (0..<Self.blockSize * tiles).contains(coded.height - screen.height) else { return coded }
+        return screen
+    }
+
+    private static let blockSize = 16
 
     private func makeCanvas(_ size: PanelResolution, pixelFormat: OSType) -> CVPixelBuffer? {
         if poolSize != size {
@@ -142,6 +161,11 @@ struct DecodeBacklog: Sendable {
             return (frame, newest)
         }
         return nil
+    }
+
+    /// Counts a frame the caller took and threw away undecoded.
+    mutating func discarded() {
+        dropped += 1
     }
 
     /// Sub-layer non-reference pictures (TRAIL_N, TSA_N, STSA_N, RADL_N, RASL_N and the

@@ -164,9 +164,18 @@ final class PanelHEVC {
     /// Whether the sender may code pictures smaller than the stream's size (the standard
     /// profile's resolution adaptation). Strips of the Remote Desktop profile are always whole.
     private let adaptiveResolution: Bool
+    /// Whether to fail rather than fall back to decoding in software.
+    private let requiresHardware: Bool
 
-    init(adaptiveResolution: Bool = true) {
+    init(adaptiveResolution: Bool = true, requiresHardware: Bool = false) {
         self.adaptiveResolution = adaptiveResolution
+        self.requiresHardware = requiresHardware
+    }
+
+    /// Whether this Mac's hardware decodes `units`, a random access picture with its parameter
+    /// sets (VPS, SPS and PPS first).
+    static func decodesInHardware(_ units: [Data]) -> Bool {
+        PanelHEVC(adaptiveResolution: false, requiresHardware: true).decode(units, display: false) { _ in }
     }
 
     deinit {
@@ -192,7 +201,10 @@ final class PanelHEVC {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         lastResolution = nil
-        let specification = ["DecoderUsage": 1]
+        var specification: [String: Any] = ["DecoderUsage": 1]
+        if requiresHardware {
+            specification[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String] = true
+        }
         guard VTDecompressionSessionCreate(allocator: nil, formatDescription: description, decoderSpecification: specification as CFDictionary,
             imageBufferAttributes: attributes as CFDictionary, outputCallback: nil, decompressionSessionOut: &session) == noErr,
             let session else { return false }
@@ -219,7 +231,8 @@ final class PanelHEVC {
                 if parameters[kind] != unit { parameters[kind] = unit; format = nil }
             } else if kind < 32 {
                 if (16...21).contains(kind) { lastResolution = nil }
-                let trailer = index == lastSlice && resolution == nil ? PanelResolution.trailer(in: unit) : nil
+                // Only a stream that adapts its resolution carries the coded size in its slices.
+                let trailer = index == lastSlice && resolution == nil && adaptiveResolution ? PanelResolution.trailer(in: unit) : nil
                 if trailer != nil { active = trailer?.resolution }
                 let size = unit.count - (trailer?.length ?? 0)
                 withUnsafeBytes(of: UInt32(size).bigEndian) { bytes.append(contentsOf: $0) }

@@ -1,0 +1,633 @@
+import Foundation
+import Testing
+@testable import TetherPhysical
+
+/// End-to-end runs of the synthetic device against the receiver over a simulated network. The
+/// numbers here come from a synthetic sender on this Mac, not from a device.
+@Suite(.serialized)
+struct StreamSimulationTests {
+    /// A smaller screen for the runs that only care about loss, so they stay quick.
+    static let small = PanelResolution(width: 752, height: 1334)
+    static let full = PanelResolution(width: 1320, height: 2868)
+
+    /// The picture every stream starts with, and the one the receiver asks for when it opens: on a
+    /// still screen the first may have been sent before anyone listened.
+    static let openingKeyFrames = 2
+
+    static func encoder(_ screen: PanelResolution, _ profile: DeviceStreamProfile, megabits: Double) throws -> SyntheticEncoder {
+        try #require(SyntheticEncoder(width: screen.width, height: screen.height, tiles: profile.defaultTiles,
+                                      chroma444: profile == .remoteDesktop, bitsPerSecond: Int(megabits * 1_000_000)))
+    }
+
+    static func run(_ profile: DeviceStreamProfile, screen: PanelResolution = small, megabits: Double = 2, seconds: Double = 3,
+                    _ conditions: NetworkConditions = NetworkConditions()) throws -> StreamSimulation.Result {
+        var source = try encoder(screen, profile, megabits: megabits)
+        let simulation = StreamSimulation(profile: profile, screen: screen, conditions: conditions, seconds: seconds)
+        return simulation.run(&source, tiles: profile.defaultTiles)
+    }
+
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func cleanStreamShowsEveryFrameAtFullSize(_ profile: DeviceStreamProfile) throws {
+        let result = try Self.run(profile, screen: Self.full, megabits: profile == .remoteDesktop ? 28 : 6, seconds: 2)
+        #expect(result.framesSent == 120)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.keyFramesSent == Self.openingKeyFrames)
+        #expect(result.wrongPictures == 0)
+        #expect(result.decodeFailures == 0)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.refreshRequests == 1)
+        #expect(result.acknowledgements == result.framesShown)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.packetsLost == 0)
+        #expect(statistics.framesDamaged == 0)
+        #expect(statistics.framesShort == 0)
+        #expect(abs(statistics.framesPerSecond - 60) < 3)
+        // The sender codes whole 16-pixel blocks (1328x2880); the receiver shows the screen.
+        #expect(result.shownSize == Self.full)
+        if profile == .standard {
+            #expect(statistics.codedWidth == 1328 && statistics.codedHeight == 2880)
+        }
+    }
+
+    @Test(arguments: [0.01, 0.05], DeviceStreamProfile.allCases)
+    func randomLossNeverShowsABrokenPicture(_ loss: Double, _ profile: DeviceStreamProfile) throws {
+        var conditions = NetworkConditions()
+        conditions.loss = loss
+        conditions.seed = 42
+        let result = try Self.run(profile, conditions)
+        #expect(result.packetsDropped > 0)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.wrongPictures == 0)
+        #expect(result.decodeFailures == 0)
+        #expect(result.framesShown > 0)
+        #expect(result.refreshRequests > 1)
+        #expect(result.keyFramesSent > 1)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.packetsLost > 0)
+        #expect(statistics.framesWithheld > 0)
+    }
+
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func burstOf200MillisecondsRecoversSoonAfter(_ profile: DeviceStreamProfile) throws {
+        var conditions = NetworkConditions()
+        conditions.bursts = [1.0...1.2]
+        let result = try Self.run(profile, conditions)
+        #expect(result.packetsDropped > 0)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.wrongPictures == 0)
+        // The picture stops for the burst and comes back within about one retry after it.
+        #expect(result.longestFreeze > 0.2)
+        #expect(result.longestFreeze < 0.45)
+        #expect(try #require(result.recoveries.max()) < 0.45)
+        #expect(result.framesShown > result.framesSent - 30)
+    }
+
+    /// The device sends no pictures while its screen does not change. That is not a freeze: the
+    /// stream goes on, nothing is asked for, and the next change is shown at once.
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func aStillScreenIsNotAFrozenOne(_ profile: DeviceStreamProfile) throws {
+        let clean = try Self.run(profile, seconds: 2)
+        var source = try Self.encoder(Self.small, profile, megabits: 2)
+        var simulation = StreamSimulation(profile: profile, screen: Self.small, seconds: 14)
+        simulation.still = [1.0...13.0]
+        let result = simulation.run(&source, tiles: profile.defaultTiles)
+        #expect(!result.ended)
+        #expect(result.downgrades == 0)
+        #expect(result.keyFramesSent == Self.openingKeyFrames)
+        #expect(result.refreshRequests == clean.refreshRequests)
+        #expect(result.framesSent > 100 && result.framesSent < 130)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.longestFreeze > 11.9)
+        #expect(result.longestDelay < 0.05)
+        #expect(result.wrongPictures == 0)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.packetsLost == 0)
+        #expect(statistics.longestGapMilliseconds < 50)
+    }
+
+    /// A mirror opened on a still screen shows the picture the receiver asks for, and stays.
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func aStreamThatStartsOnAStillScreenShowsIt(_ profile: DeviceStreamProfile) throws {
+        var source = try Self.encoder(Self.small, profile, megabits: 2)
+        var simulation = StreamSimulation(profile: profile, screen: Self.small, seconds: 12)
+        simulation.still = [0...12]
+        let result = simulation.run(&source, tiles: profile.defaultTiles)
+        #expect(result.framesShown >= 1)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.longestDelay < 0.05)
+        #expect(!result.ended)
+        #expect(result.downgrades == 0)
+    }
+
+    /// The screen stops moving while the end of its last picture is lost: no later packet shows the
+    /// gap, so the receiver has to notice the unfinished frame by itself.
+    @Test
+    func aPictureCutOffBeforeAStillScreenIsAskedForAgain() throws {
+        var source = SyntheticNoise(tiles: 1, keyBytes: 40_000, frameBytes: 40_000, generator: SeededGenerator(seed: 5))
+        var conditions = NetworkConditions()
+        // The frame sent at 1 s leaves in packets 20 µs apart: the burst takes its second half.
+        conditions.bursts = [1.000_3...1.01]
+        var simulation = StreamSimulation(profile: .standard, screen: Self.small, conditions: conditions, seconds: 8, decode: false)
+        simulation.still = [1.01...8]
+        let result = simulation.run(&source, tiles: 1)
+        #expect(result.packetsDropped > 0)
+        #expect(result.keyFramesSent == Self.openingKeyFrames + 1)
+        #expect(!result.ended)
+        #expect(result.downgrades == 0)
+        #expect(try #require(result.recoveries.max()) < 0.5)
+        #expect(result.shownFromBrokenChain == 0)
+    }
+
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func reorderingByThreePacketsLosesNothing(_ profile: DeviceStreamProfile) throws {
+        var conditions = NetworkConditions()
+        conditions.reorderEvery = 7
+        conditions.reorderDistance = 3
+        let result = try Self.run(profile, conditions)
+        #expect(result.packetsReordered > 0)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.keyFramesSent == Self.openingKeyFrames)
+        #expect(result.wrongPictures == 0)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.packetsLost == 0)
+        #expect(statistics.framesDamaged == 0)
+    }
+
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func duplicatesAndJitterAreAbsorbed(_ profile: DeviceStreamProfile) throws {
+        var conditions = NetworkConditions()
+        conditions.duplicate = 0.05
+        conditions.jitter = 0.008
+        conditions.seed = 7
+        let result = try Self.run(profile, conditions)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.keyFramesSent == Self.openingKeyFrames)
+        #expect(result.wrongPictures == 0)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.duplicates > 0)
+        #expect(statistics.packetsLost == 0)
+        #expect(statistics.jitterMilliseconds > 0)
+    }
+
+    @Test
+    func linkTooNarrowForTheProfileLosesPacketsButNeverShowsBrokenPictures() throws {
+        var conditions = NetworkConditions()
+        conditions.bandwidth = 4_000_000
+        conditions.queueLimit = 0.05
+        let result = try Self.run(.remoteDesktop, megabits: 20, conditions)
+        #expect(result.packetsDropped > 0)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.wrongPictures == 0)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.lossFraction > 0.02)
+    }
+
+    /// Ten minutes of simulated time with loss: nothing held by the receiver grows.
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func tenMinutesWithLossStayBounded(_ profile: DeviceStreamProfile) throws {
+        var conditions = NetworkConditions()
+        conditions.loss = 0.005
+        conditions.reorderEvery = 50
+        conditions.jitter = 0.004
+        var source = SyntheticNoise(tiles: profile.defaultTiles, keyBytes: 4000, frameBytes: 700, generator: SeededGenerator(seed: 3))
+        let simulation = StreamSimulation(profile: profile, screen: Self.small, conditions: conditions, seconds: 600, decode: false)
+        let result = simulation.run(&source, tiles: profile.defaultTiles)
+        #expect(result.framesSent == 36000)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(Double(result.framesShown) > Double(result.framesSent) * 0.7)
+        #expect(result.receiverPeakWaiting < 64)
+        let statistics = try #require(result.statistics)
+        #expect(statistics.packetsLost > 0)
+        #expect(statistics.packets + statistics.packetsLost <= result.packetsSent + statistics.duplicates)
+    }
+
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func packetizedTrailerParsesBack(_ profile: DeviceStreamProfile) throws {
+        // A slice that ends in two zero bytes, so the trailer needs emulation prevention.
+        let slice = StreamSamples.slice(1, body: [137, 82, 0, 0])
+        var packetizer = SyntheticPacketizer(sequence: 1, source: StreamSamples.sender, profile: profile, screen: Self.full)
+        let tiles = profile.defaultTiles
+        let datagrams = packetizer.packets(Array(repeating: [slice], count: tiles), timestamp: 500)
+        #expect(datagrams.count == tiles)
+        for (index, datagram) in datagrams.enumerated() {
+            let packet = try #require(datagram.withUnsafeBytes { RTPPacket($0) })
+            #expect(packet.marker == (index == tiles - 1))
+            let trailer = try #require(ControlTrailer.parse(packet.payload, features: profile.defaultFeatures))
+            #expect(packet.payload.count - trailer.length == slice.count)
+            #expect(trailer.payloads["SW"]?.count == 8)
+            switch profile {
+            case .standard:
+                // The size the picture is coded at: whole 16-pixel blocks.
+                #expect(trailer.resolution == PanelResolution(width: 1328, height: 2880))
+            case .remoteDesktop:
+                #expect(trailer.payloads["POS"] == Data([0, 0, UInt8(index)]))
+                #expect(trailer.endsFrame(in: profile.defaultFeatures) == (index == tiles - 1))
+            }
+        }
+    }
+}
+
+struct MirrorSourcePolicyTests {
+    typealias Policy = MirrorSourcePolicy
+
+    static var everything: Policy.Availability {
+        Policy.Availability(links: [.usb, .wifi], deviceStream: true, decodes444: true, capture: true)
+    }
+
+    @Test
+    func startsWithTheBestSourceOverUSB() {
+        var policy = Policy()
+        let step1 = policy.decide(Self.everything, at: 0)
+        #expect(step1 == .start(MirrorCandidate(.usb, .remoteDesktop)))
+        let step2 = policy.decide(Self.everything, at: 1)
+        #expect(step2 == nil)
+        let step3 = policy.started(MirrorCandidate(.usb, .remoteDesktop), at: 1)
+        #expect(step3 == nil)
+        #expect(policy.current == MirrorCandidate(.usb, .remoteDesktop))
+        let step4 = policy.decide(Self.everything, at: 2)
+        #expect(step4 == nil)
+    }
+
+    @Test
+    func withoutHardware444DecodeUsesTheStandardProfile() {
+        var policy = Policy()
+        var availability = Self.everything
+        availability.decodes444 = false
+        let step5 = policy.decide(availability, at: 0)
+        #expect(step5 == .start(MirrorCandidate(.usb, .standard)))
+    }
+
+    @Test
+    func fallsBackToWiFiWhenTheCableGoesAndReturnsToUSB() {
+        var policy = Policy()
+        let usb = MirrorCandidate(.usb, .remoteDesktop)
+        let wifi = MirrorCandidate(.wifi, .remoteDesktop)
+        _ = policy.decide(Self.everything, at: 0)
+        _ = policy.started(usb, at: 0.5)
+        var unplugged = Self.everything
+        unplugged.links = [.wifi]
+        unplugged.capture = false
+        let step6 = policy.decide(unplugged, at: 10)
+        #expect(step6 == .start(wifi))
+        let step7 = policy.started(wifi, at: 10.4)
+        #expect(step7 == nil)
+        // Back on the cable: the stream server runs one stream, so the Wi-Fi one is replaced.
+        let step8 = policy.decide(Self.everything, at: 20)
+        #expect(step8 == .replace(stop: wifi, start: usb))
+        #expect(policy.current == wifi)
+        let step9 = policy.started(usb, at: 20.3)
+        #expect(step9 == wifi)
+        #expect(policy.current == usb)
+    }
+
+    @Test
+    func screenCaptureStartsBeforeScreenshotsStop() {
+        var policy = Policy()
+        let availability = Policy.Availability(links: [.usb], capture: true)
+        let capture = MirrorCandidate(.usb, .capture)
+        let step10 = policy.decide(availability, at: 0)
+        #expect(step10 == .start(capture))
+        let step11 = policy.started(capture, at: 1)
+        #expect(step11 == nil)
+        // Capture fails: screenshots start, and capture is not tried again until the pause ends.
+        policy.failed(capture, reason: "Camera access denied", at: 5)
+        let screenshots = MirrorCandidate(.usb, .screenshots)
+        let step12 = policy.decide(availability, at: 5)
+        #expect(step12 == .start(screenshots))
+        let step13 = policy.started(screenshots, at: 5.2)
+        #expect(step13 == nil)
+        let step14 = policy.decide(availability, at: 19)
+        #expect(step14 == nil)
+        let step15 = policy.decide(availability, at: 20)
+        #expect(step15 == .start(capture))
+        let step16 = policy.started(capture, at: 20.5)
+        #expect(step16 == screenshots)
+    }
+
+    @Test
+    func failuresWaitLongerEachTimeAndExplainTheLesserSource() throws {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        let standard = MirrorCandidate(.usb, .standard)
+        let reason = "The device refused the Remote Desktop profile"
+        var time = 0.0
+        var pauses: [Double] = []
+        for round in 0..<7 {
+            let attempt = policy.decide(Self.everything, at: time)
+            #expect(attempt == (round == 0 ? .start(best) : .replace(stop: standard, start: best)))
+            policy.failed(best, reason: reason, at: time)
+            let failure = try #require(policy.failures[best])
+            pauses.append(failure.retryAt - time)
+            let fallback = policy.decide(Self.everything, at: time)
+            #expect(fallback == (round == 0 ? .start(standard) : nil))
+            if round == 0 { _ = policy.started(standard, at: time) }
+            #expect(policy.current == standard)
+            #expect(policy.reason(Self.everything, at: time) == reason)
+            time = failure.retryAt
+        }
+        #expect(pauses == [15, 30, 60, 120, 240, 480, 600])
+        policy.healthy(best)
+        #expect(policy.failures[best] == nil)
+        #expect(policy.reason(Self.everything, at: time) == nil)
+    }
+
+    @Test
+    func aSourceThatEndsWithoutFailingIsTriedAgainAtOnce() {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        _ = policy.decide(Self.everything, at: 0)
+        _ = policy.started(best, at: 0.2)
+        policy.ended(best)
+        #expect(policy.current == nil)
+        #expect(policy.failures.isEmpty)
+        let again = policy.decide(Self.everything, at: 0.3)
+        #expect(again == .start(best))
+    }
+
+    @Test
+    func aSourceThatShowsNothingIsGivenUp() {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        let step17 = policy.decide(Self.everything, at: 0)
+        #expect(step17 == .start(best))
+        let step18 = policy.decide(Self.everything, at: 5)
+        #expect(step18 == nil)
+        let step19 = policy.decide(Self.everything, at: 9)
+        #expect(step19 == .stop(best))
+        let step20 = policy.decide(Self.everything, at: 9)
+        #expect(step20 == .start(MirrorCandidate(.usb, .standard)))
+    }
+
+    @Test
+    func aLinkThatGoesAwayWhileStartingIsForgotten() {
+        var policy = Policy()
+        _ = policy.decide(Self.everything, at: 0)
+        let wifiOnly = Policy.Availability(links: [.wifi], deviceStream: true, decodes444: true)
+        let step21 = policy.decide(wifiOnly, at: 1)
+        #expect(step21 == .start(MirrorCandidate(.wifi, .remoteDesktop)))
+        let step22 = policy.started(MirrorCandidate(.usb, .remoteDesktop), at: 1.1)
+        #expect(step22 == nil)
+        #expect(policy.current == nil)
+    }
+}
+
+struct ProfileAdaptationTests {
+    static func second(loss: Double = 0, gap: Double = 17) -> DeviceStreamStatistics {
+        var statistics = DeviceStreamStatistics(profile: .remoteDesktop, tiles: 4)
+        statistics.lossFraction = loss
+        statistics.longestGapMilliseconds = gap
+        return statistics
+    }
+
+    @Test
+    func oneBadSecondIsForgiven() {
+        var adaptation = ProfileAdaptation()
+        let step23 = adaptation.second(Self.second(loss: 0.1), at: 1)
+        #expect(step23 == .keep)
+        let step24 = adaptation.second(Self.second(loss: 0.1), at: 2)
+        #expect(step24 == .keep)
+        let step25 = adaptation.second(Self.second(), at: 3)
+        #expect(step25 == .keep)
+        let step26 = adaptation.second(Self.second(loss: 0.1), at: 4)
+        #expect(step26 == .keep)
+        #expect(adaptation.badSeconds == 1)
+    }
+
+    @Test
+    func steadyLossOrFreezingDowngrades() {
+        var adaptation = ProfileAdaptation()
+        _ = adaptation.second(Self.second(loss: 0.05), at: 1)
+        _ = adaptation.second(Self.second(loss: 0.05), at: 2)
+        let step27 = adaptation.second(Self.second(loss: 0.05), at: 3)
+        #expect(step27 == .downgrade(reason: "5 % of packets lost"))
+        _ = adaptation.second(Self.second(gap: 900), at: 4)
+        _ = adaptation.second(Self.second(gap: 900), at: 5)
+        let step28 = adaptation.second(Self.second(gap: 1200), at: 6)
+        #expect(step28 == .downgrade(reason: "picture froze for 1.2 s"))
+    }
+
+    @Test
+    func aMinuteOfGoodStreamSettles() {
+        var adaptation = ProfileAdaptation()
+        var verdicts: [ProfileAdaptation.Verdict] = []
+        for second in 0...60 { verdicts.append(adaptation.second(Self.second(), at: Double(second))) }
+        #expect(verdicts.last == .settled)
+        #expect(verdicts.dropLast().allSatisfy { $0 == .keep })
+    }
+}
+
+struct StillScreenTests {
+    static func datagram(_ sequence: UInt16, time: UInt32, _ payload: Data, marker: Bool = true) -> Data {
+        var data = Data([0x80, (marker ? 128 : 0) | 100])
+        withUnsafeBytes(of: sequence.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: time.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: StreamSamples.sender.bigEndian) { data.append(contentsOf: $0) }
+        return data + payload
+    }
+
+    static func senderReport() -> Data {
+        let words: [UInt32] = [0x80c8_0006, StreamSamples.sender, 1, 0, 0, 0, 0]
+        return words.reduce(into: Data()) { data, word in withUnsafeBytes(of: word.bigEndian) { data.append(contentsOf: $0) } }
+    }
+
+    /// A receiver and the adaptation that watches it, in steps of a hundredth of a second.
+    struct Stream {
+        var receiver = DeviceStreamReceiver(sender: StreamSamples.sender, receiver: 9, profile: .remoteDesktop,
+                                            tiles: 1, features: StreamFeatureList(""))
+        var adaptation = ProfileAdaptation()
+        var step = 0
+        var sequence: UInt16 = 0
+        var verdicts: [ProfileAdaptation.Verdict] = []
+        var gaps: [Double] = []
+        var time: Double { Double(step) / 100 }
+
+        /// Runs for `seconds`; `send` gives the datagrams that arrive at each step.
+        mutating func run(seconds: Int, _ send: (Int, inout UInt16) -> [Data]) {
+            for _ in 0..<(seconds * 100) {
+                for data in send(step, &sequence) {
+                    for frame in data.withUnsafeBytes({ receiver.receive($0, at: time) }) {
+                        _ = receiver.decoded(frame, success: true, shown: true, milliseconds: 2, at: time + 0.002)
+                    }
+                }
+                _ = receiver.tick(at: time)
+                step += 1
+                if step % 100 == 0 {
+                    verdicts.append(adaptation.second(receiver.statistics, at: time))
+                    gaps.append(receiver.statistics.longestGapMilliseconds)
+                }
+            }
+        }
+
+        static func picture(_ step: Int, _ sequence: inout UInt16) -> [Data] {
+            guard step % 2 == 0 else { return [] }
+            defer { sequence &+= 1 }
+            return [StillScreenTests.datagram(sequence, time: UInt32(step) * 240 + 1000, StreamSamples.slice(step == 0 ? 19 : 1))]
+        }
+    }
+
+    @Test
+    func tenStillSecondsKeepTheProfile() {
+        var stream = Stream()
+        stream.run(seconds: 3, Stream.picture)
+        stream.run(seconds: 10) { step, _ in step % 100 == 0 ? [Self.senderReport()] : [] }
+        let requests = stream.receiver.refresh.sent
+        stream.run(seconds: 3, Stream.picture)
+        #expect(stream.verdicts.count == 16)
+        #expect(stream.verdicts.allSatisfy { $0 == .keep })
+        #expect(stream.gaps.allSatisfy { $0 < 50 })
+        #expect(stream.receiver.refresh.sent == requests)
+        #expect(stream.receiver.statistics.framesShown == 300)
+    }
+
+    @Test
+    func packetsWithoutAPictureToShowStillDowngrade() {
+        var stream = Stream()
+        stream.run(seconds: 2, Stream.picture)
+        // One packet is lost; the pictures after it go on arriving, but the fresh one never comes.
+        stream.sequence &+= 1
+        stream.run(seconds: 5, Stream.picture)
+        #expect(stream.receiver.needsRefresh)
+        #expect(stream.receiver.refresh.sent > 3)
+        let downgraded = stream.verdicts.contains { if case .downgrade = $0 { true } else { false } }
+        #expect(downgraded)
+        #expect(stream.gaps.max() ?? 0 > 2000)
+    }
+
+    /// Repeats and stragglers of the picture on screen are nothing new to wait for.
+    @Test
+    func aRepeatOfTheLastPictureStartsNoWait() {
+        var stream = Stream()
+        stream.run(seconds: 1, Stream.picture)
+        #expect(stream.receiver.waitingSince == nil)
+        let repeated = Self.datagram(stream.sequence &- 1, time: 98 * 240 + 1000, StreamSamples.slice(1))
+        stream.run(seconds: 1) { step, _ in step == 110 ? [repeated] : [] }
+        #expect(stream.receiver.statistics.duplicates + stream.receiver.statistics.packetsLate == 1)
+        #expect(stream.receiver.waitingSince == nil)
+    }
+
+    @Test
+    func aWaitCountsFromTheOldestPictureNotYetShown() {
+        var overdue = OverduePictures()
+        overdue.packet(of: 100, at: 1)
+        overdue.packet(of: 100, at: 1.1)
+        overdue.packet(of: 500, at: 1.2)
+        #expect(overdue.since == 1)
+        // The next picture had begun to arrive before this one was shown.
+        overdue.shown(100)
+        #expect(overdue.since == 1.2)
+        overdue.packet(of: 100, at: 1.3)
+        overdue.shown(500)
+        #expect(overdue.since == nil)
+        // Across the wrap of the clock, and never more than its capacity.
+        overdue.shown(.max - 10)
+        for index in 0..<1000 { overdue.packet(of: UInt32(index) * 400, at: 2 + Double(index)) }
+        #expect(overdue.since == 2)
+        overdue.shown(999 * 400)
+        #expect(overdue.since == nil)
+    }
+
+    @Test
+    func aStillScreenIsDescribedWithoutNumbers() {
+        var statistics = DeviceStreamStatistics(profile: .remoteDesktop, tiles: 4)
+        #expect(statistics.description(over: .usb) == "HEVC 4:4:4 · USB")
+        statistics.shownPerSecond = 59.9
+        statistics.megabitsPerSecond = 28.3
+        #expect(statistics.description(over: .wifi) == "HEVC 4:4:4 · 60 fps · 28 Mbit/s · Wi-Fi")
+        // Pictures are on their way and none can be shown: that is a freeze, and it says so.
+        statistics.shownPerSecond = 0
+        statistics.megabitsPerSecond = 1.25
+        statistics.longestGapMilliseconds = 900
+        #expect(statistics.description(over: .usb).hasPrefix("HEVC 4:4:4 · 0 fps · 1."))
+    }
+}
+
+struct DeviceStreamAnswerTests {
+    @Test
+    func readsTheHelpersJSONAnswer() throws {
+        let line = #"{"features":"VRAE:0;SW:1;FLS","maximumBitrate":6000000,"mode":5,"pixelFormat":"420f","port":50001,"receiver":7,"sender":9,"tiles":1}"#
+        let answer = try #require(DeviceStreamAnswer.parse(line))
+        #expect(answer.port == 50001 && answer.sender == 9 && answer.receiver == 7)
+        #expect(answer.profile == .standard)
+        #expect(answer.featureList.hasTrailer)
+        #expect(answer.pixelFormat == "420f")
+        #expect(answer.error == nil)
+    }
+
+    @Test
+    func readsTheOlderThreeNumbersAsTheStandardProfile() throws {
+        let answer = try #require(DeviceStreamAnswer.parse("50001 9 7\n"))
+        #expect(answer.port == 50001 && answer.sender == 9 && answer.receiver == 7)
+        #expect(answer.profile == .standard && answer.tiles == nil)
+    }
+
+    @Test
+    func readsARefusalWithItsReason() throws {
+        let answer = try #require(DeviceStreamAnswer.parse(#"{"busy":true,"error":"The device is already streaming its screen to another viewer."}"#))
+        #expect(answer.busy == true)
+        #expect(answer.error == "The device is already streaming its screen to another viewer.")
+        #expect(DeviceStreamAnswer.parse("not an answer") == nil)
+        #expect(DeviceStreamAnswer.parse(#"{"mode":7}"#) == nil)
+    }
+
+    @Test
+    func remoteDesktopModeSelectsTheProfile() throws {
+        let answer = try #require(DeviceStreamAnswer.parse(#"{"mode":7,"port":1,"receiver":2,"sender":3,"tiles":4}"#))
+        #expect(answer.profile == .remoteDesktop)
+        #expect(answer.featureList.bit(of: "EOD") == 1)
+    }
+}
+
+/// The receiver's real socket and threads against the synthetic device over loopback UDP, in real
+/// time. Loose bounds: the machine may be busy.
+@Suite(.serialized)
+struct LiveLoopbackStreamTests {
+    @Test(arguments: DeviceStreamProfile.allCases)
+    func picturesArriveDecodedAndAcknowledged(_ profile: DeviceStreamProfile) async throws {
+        let simulation = LiveStreamSimulation(profile: profile, width: 752, height: 1334, megabits: 4, seconds: 2)
+        let report = await simulation.run()
+        #expect(report.answer?.profile == profile)
+        #expect(report.framesSent > 60)
+        #expect(report.framesShown > 30)
+        #expect(report.wrongPictures == 0)
+        #expect(report.acknowledgements > 30)
+        let statistics = try #require(report.statistics)
+        #expect(statistics.packetsLost == 0)
+        #expect(statistics.decodeFailures == 0)
+    }
+
+    @Test
+    func aBurstOfLossRecoversWithAFreshPicture() async throws {
+        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 3)
+        simulation.conditions.bursts = [1.0...1.2]
+        let report = await simulation.run()
+        #expect(report.packetsDropped > 0)
+        #expect(report.wrongPictures == 0)
+        #expect(report.refreshRequests > 0)
+        #expect(report.keyFramesSent > 1)
+        let recovery = try #require(report.burstRecoveries.first)
+        #expect(recovery < 1)
+    }
+}
+
+struct DeviceStreamReceiverTimingTests {
+    /// A loop that sleeps until `nextDeadline` and then ticks must find the deadline moved on,
+    /// whatever rounding the times carry; otherwise it would spin at the same time forever.
+    @Test func tickingAtTheDeadlineAlwaysMovesItOn() {
+        var receiver = DeviceStreamReceiver(sender: StreamSamples.sender, receiver: 9, profile: .standard)
+        var header = Data([0x80, 0x80 | 100, 0, 1])
+        withUnsafeBytes(of: UInt32(90_000).bigEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: StreamSamples.sender.bigEndian) { header.append(contentsOf: $0) }
+        let datagram = header + StreamSamples.slice(19)
+        var now = 0.1
+        _ = datagram.withUnsafeBytes { receiver.receive($0, at: now) }
+        var stuck = 0
+        for _ in 0..<20_000 {
+            _ = receiver.tick(at: now)
+            let next = receiver.nextDeadline(after: now)
+            if next <= now { stuck += 1 }
+            now = max(now, next)
+        }
+        #expect(stuck == 0)
+        #expect(now > 100)
+    }
+}

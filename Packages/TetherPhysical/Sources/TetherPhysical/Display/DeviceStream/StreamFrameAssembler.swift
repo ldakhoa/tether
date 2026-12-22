@@ -29,7 +29,9 @@ struct StreamFrame: Equatable, Sendable {
 /// `first_slice_segment_in_pic_flag` is set), or when its last picture's control trailer says it
 /// ends the frame. Any lost packet, any malformed one and any picture that starts mid-way break the
 /// chain of reference pictures; after that no frame is handed on until one arrives whose every
-/// picture is a random access picture, and `needsRefresh` asks the session to request one.
+/// picture is a random access picture, and `needsRefresh` asks the session to request one. When
+/// packets were lost just before that frame, it must also begin with its parameter sets: otherwise
+/// they may be what was lost.
 struct StreamFrameAssembler {
     struct Counters: Equatable, Sendable {
         var frames = 0
@@ -52,6 +54,9 @@ struct StreamFrameAssembler {
     private var pictures: [StreamPicture] = []
     private var units: [Data] = []
     private var fragment = Data()
+    /// Whether packets were lost just before the next one, and just before this frame's first one.
+    private var lossBefore = false
+    private var startsAfterLoss = false
     private var damaged = false
     private var finished = false
     private var marker = false
@@ -70,6 +75,7 @@ struct StreamFrameAssembler {
             // Whether the missing packets belonged to this frame or the next, the chain of
             // reference pictures is broken.
             damage()
+            lossBefore = true
             return nil
         case let .packet(packet, arrival):
             return consume(packet, at: arrival)
@@ -81,7 +87,16 @@ struct StreamFrameAssembler {
         needsRefresh = true
     }
 
+    /// Whether a frame has begun and nothing says yet that it is lost or complete.
+    var isFrameOpen: Bool { timestamp != nil && !finished && !damaged }
+
+    /// The rest of the open frame is not coming: give it up and wait for a random access picture.
+    mutating func abandonFrame() {
+        if isFrameOpen { damage() }
+    }
+
     private mutating func consume(_ packet: RTPPacket, at arrival: Double) -> StreamFrame? {
+        defer { lossBefore = false }
         if packet.timestamp != timestamp {
             if timestamp != nil, !finished {
                 // The frame never completed. Without a lost packet that means strips were left
@@ -93,6 +108,7 @@ struct StreamFrameAssembler {
             pictures = []
             units = []
             fragment = Data()
+            startsAfterLoss = lossBefore
             damaged = false
             finished = false
             marker = false
@@ -214,13 +230,19 @@ struct StreamFrameAssembler {
             return nil
         }
         if needsRefresh {
-            guard pictures.allSatisfy(\.isRandomAccess) else {
+            guard pictures.allSatisfy(\.isRandomAccess), !startsAfterLoss || beginsWithParameterSets else {
                 counters.withheld += 1
                 return nil
             }
             needsRefresh = false
         }
         return StreamFrame(timestamp: timestamp ?? 0, pictures: pictures, arrival: arrival, packets: packets, bytes: bytes)
+    }
+
+    private var beginsWithParameterSets: Bool {
+        guard let units = pictures.first?.units else { return false }
+        let kinds = units.map { ($0[$0.startIndex] >> 1) & 63 }
+        return [32, 33, 34].allSatisfy(kinds.contains)
     }
 
     private mutating func damage() {

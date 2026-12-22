@@ -1,0 +1,275 @@
+import Foundation
+
+/// What the receiver measured about a running stream, over the last second and in total.
+public struct DeviceStreamStatistics: Equatable, Sendable, Codable {
+    public var profile: DeviceStreamProfile
+    public var tiles: Int
+    /// Complete frames that arrived in the last second.
+    public var framesPerSecond: Double = 0
+    /// Frames decoded and shown in the last second.
+    public var shownPerSecond: Double = 0
+    /// Video payload received in the last second.
+    public var megabitsPerSecond: Double = 0
+    /// Packets lost in the last second, as a fraction of those expected.
+    public var lossFraction: Double = 0
+    /// Interarrival jitter in milliseconds (RFC 3550).
+    public var jitterMilliseconds: Double = 0
+    /// The longest time in the last second that a picture newer than the one on screen was on its
+    /// way without being shown, in milliseconds. A still screen sends nothing, so it adds nothing.
+    public var longestGapMilliseconds: Double = 0
+    public var packets = 0
+    public var packetsLost = 0
+    public var packetsLate = 0
+    public var duplicates = 0
+    public var frames = 0
+    public var framesShown = 0
+    public var framesDamaged = 0
+    public var framesWithheld = 0
+    /// Frames that ended with fewer strips than negotiated, without a lost packet.
+    public var framesShort = 0
+    public var decodeFailures = 0
+    public var refreshRequests = 0
+    /// Mean and worst decode time of the frames shown in the last second, in milliseconds.
+    public var decodeMilliseconds: Double = 0
+    public var decodeMillisecondsMax: Double = 0
+    /// The coded size of the last frame, when the sender said.
+    public var codedWidth: Int?
+    public var codedHeight: Int?
+    /// Frames decoded without being shown because newer ones were waiting.
+    public var framesSkipped = 0
+    /// Frames dropped undecoded because the decoder fell behind.
+    public var framesDropped = 0
+    /// Processor time per frame shown over the last second, on the receiving thread and on the
+    /// decoding thread, in milliseconds. Hardware decoding itself runs elsewhere and is not in it.
+    public var receiveCPUMilliseconds: Double = 0
+    public var decodeCPUMilliseconds: Double = 0
+
+    /// Whether the screen was still in the last second: nothing was shown and nothing was overdue.
+    public var isStill: Bool {
+        shownPerSecond == 0 && longestGapMilliseconds <= ProfileAdaptation().freezeLimit * 1000
+    }
+
+    public init(profile: DeviceStreamProfile, tiles: Int) {
+        self.profile = profile
+        self.tiles = tiles
+    }
+}
+
+/// The receiving end of one device display stream, without any I/O: it is fed packets and the
+/// time, and returns frames to decode and RTCP packets to send. The socket loop and the
+/// simulated network in the tests both drive it.
+struct DeviceStreamReceiver {
+    let sender: UInt32
+    let receiver: UInt32
+    let profile: DeviceStreamProfile
+    private(set) var buffer = RTPReorderBuffer()
+    private(set) var assembler: StreamFrameAssembler
+    private(set) var reception = ReceptionStatistics()
+    private(set) var refresh = RefreshRequests()
+    private var lastReport: Double?
+    private var lastControl: Double?
+    private var latestTimestamp: UInt32?
+    private var latestFramePackets = 0
+    private var lastArrival = 0.0
+    private var overdue = OverduePictures()
+    private var window = Window()
+    private(set) var statistics: DeviceStreamStatistics
+    /// Called with each RTP packet as it arrives, before reordering (for `--record`).
+    var record: ((UnsafeRawBufferPointer, Double) -> Void)?
+
+    /// How often to send a receiver report.
+    var reportInterval = 1.0
+    /// How often to send the receiver-control packet.
+    var controlInterval = 0.05
+    /// How long the stream may pause in the middle of a frame before the frame is given up. When
+    /// the end of the last frame before a still screen is lost, no later packet reveals the gap.
+    var frameTimeout = 0.3
+
+    init(sender: UInt32, receiver: UInt32, profile: DeviceStreamProfile, tiles: Int? = nil, features: StreamFeatureList? = nil) {
+        self.sender = sender
+        self.receiver = receiver
+        self.profile = profile
+        let tiles = tiles ?? profile.defaultTiles
+        assembler = StreamFrameAssembler(tiles: tiles, features: features ?? profile.defaultFeatures)
+        statistics = DeviceStreamStatistics(profile: profile, tiles: tiles)
+    }
+
+    /// Whether the receiver waits for a picture that needs no earlier one.
+    var needsRefresh: Bool { assembler.needsRefresh }
+
+    /// Since when a picture newer than the last one shown has been on its way: the arrival of its
+    /// first packet. Nil while there is nothing new to show, however long that lasts.
+    var waitingSince: Double? { overdue.since }
+
+    /// The next time `tick` has work to do.
+    func nextDeadline(after time: Double) -> Double {
+        var deadline = min((lastReport ?? time) + reportInterval, time + 0.1)
+        if let lost = buffer.deadline { deadline = min(deadline, lost) }
+        if latestTimestamp != nil { deadline = min(deadline, (lastControl ?? time) + controlInterval) }
+        return deadline
+    }
+
+    /// Takes one datagram from the stream's port. Returns the frames it completed.
+    mutating func receive(_ bytes: UnsafeRawBufferPointer, at time: Double) -> [StreamFrame] {
+        if RTCPFeedback.isSenderReport(bytes, sender: sender) {
+            reception.senderReport(bytes, at: time)
+            return []
+        }
+        guard let packet = RTPPacket(bytes), packet.source == sender else { return [] }
+        record?(bytes, time)
+        let ignored = buffer.counters.duplicates + buffer.counters.late
+        let events = buffer.insert(packet, at: time)
+        // Repeats and packets that came too late to use do not count as received in the report.
+        if buffer.counters.duplicates + buffer.counters.late == ignored, let highest = buffer.highest {
+            let number = highest + Int64(Int16(bitPattern: packet.sequence &- UInt16(truncatingIfNeeded: highest)))
+            reception.packet(extendedSequence: number, timestamp: packet.timestamp, arrival: time)
+            overdue.packet(of: packet.timestamp, at: time)
+            lastArrival = time
+        }
+        window.bytes += packet.payload.count
+        return assemble(events)
+    }
+
+    /// Advances time: declares overdue packets lost and returns the RTCP packets due now.
+    mutating func tick(at time: Double) -> (frames: [StreamFrame], feedback: [[UInt32]]) {
+        let frames = assemble(buffer.poll(at: time))
+        if assembler.isFrameOpen, time >= lastArrival + frameTimeout { assembler.abandonFrame() }
+        var feedback: [[UInt32]] = []
+        switch refresh.update(needed: assembler.needsRefresh, at: time) {
+        case .pictureLoss: feedback.append(RTCPFeedback.pictureLoss(receiver: receiver, sender: sender))
+        case let .fullIntra(sequence): feedback.append(RTCPFeedback.fullIntraRequest(receiver: receiver, sender: sender, sequence: sequence))
+        case nil: break
+        }
+        // Compared exactly as `nextDeadline` computes the times, so a tick at a deadline is never
+        // a rounding error short of it (which would leave the deadline in the past forever).
+        if lastReport.map({ time >= $0 + reportInterval }) ?? true {
+            lastReport = time
+            feedback.append(RTCPFeedback.receiverReport(receiver: receiver, block: reception.reportBlock(source: sender, at: time)))
+        }
+        if let latestTimestamp, lastControl.map({ time >= $0 + controlInterval }) ?? true {
+            lastControl = time
+            feedback.append(RTCPFeedback.receiverControl(receiver: receiver, timestamp: latestTimestamp,
+                                                         framePackets: UInt32(latestFramePackets),
+                                                         packets: UInt32(truncatingIfNeeded: buffer.counters.delivered)))
+        }
+        roll(at: time)
+        return (frames, feedback)
+    }
+
+    /// Reports how decoding `frame` went. Returns the acknowledgement to send: only frames that
+    /// decoded are acknowledged, since the sender may predict from them after a loss.
+    mutating func decoded(_ frame: StreamFrame, success: Bool, shown: Bool, milliseconds: Double, at time: Double) -> [UInt32]? {
+        guard success else {
+            assembler.decoderFailed()
+            statistics.decodeFailures += 1
+            return nil
+        }
+        if shown {
+            statistics.framesShown += 1
+            window.shown += 1
+            window.decode += milliseconds
+            window.decodeMax = max(window.decodeMax, milliseconds)
+            if let since = overdue.since { window.longestGap = max(window.longestGap, time - since) }
+            overdue.shown(frame.timestamp)
+        }
+        if let resolution = frame.pictures.first?.trailer?.resolution {
+            statistics.codedWidth = resolution.width
+            statistics.codedHeight = resolution.height
+        }
+        return RTCPFeedback.acknowledgement(receiver: receiver, timestamp: frame.timestamp)
+    }
+
+    /// The decoder could not keep up and frames were dropped unseen: the chain of references is
+    /// broken, so wait for a picture that needs no earlier one.
+    mutating func framesDropped() {
+        assembler.decoderFailed()
+    }
+
+    private mutating func assemble(_ events: [RTPReorderBuffer.Event]) -> [StreamFrame] {
+        var frames: [StreamFrame] = []
+        for event in events {
+            if case let .packet(packet, _) = event {
+                if packet.timestamp != latestTimestamp { latestFramePackets = 0 }
+                latestTimestamp = packet.timestamp
+                latestFramePackets += 1
+            }
+            if let frame = assembler.consume(event) {
+                window.frames += 1
+                frames.append(frame)
+            }
+        }
+        return frames
+    }
+
+    /// Closes the one-second window of the statistics when it is over.
+    private mutating func roll(at time: Double) {
+        let counters = buffer.counters
+        statistics.packets = counters.received
+        statistics.packetsLost = counters.lost
+        statistics.packetsLate = counters.late
+        statistics.duplicates = counters.duplicates
+        statistics.frames = assembler.counters.frames
+        statistics.framesDamaged = assembler.counters.damaged
+        statistics.framesWithheld = assembler.counters.withheld
+        statistics.framesShort = assembler.counters.short
+        statistics.refreshRequests = refresh.sent
+        statistics.jitterMilliseconds = reception.jitter / ReceptionStatistics.clockRate * 1000
+        guard let start = window.start else {
+            window.start = time
+            return
+        }
+        let elapsed = time - start
+        guard elapsed >= 1 else { return }
+        let expected = Double(reception.expected - window.expected)
+        let lost = Double(counters.lost - window.lost)
+        statistics.framesPerSecond = Double(window.frames) / elapsed
+        statistics.shownPerSecond = Double(window.shown) / elapsed
+        statistics.megabitsPerSecond = Double(window.bytes) * 8 / elapsed / 1_000_000
+        statistics.lossFraction = expected > 0 ? max(0, lost / expected) : 0
+        if let since = overdue.since { window.longestGap = max(window.longestGap, time - since) }
+        statistics.longestGapMilliseconds = window.longestGap * 1000
+        statistics.decodeMilliseconds = window.shown > 0 ? window.decode / Double(window.shown) : 0
+        statistics.decodeMillisecondsMax = window.decodeMax
+        window = Window(start: time, expected: reception.expected, lost: counters.lost)
+    }
+
+    private struct Window {
+        var start: Double?
+        var expected: Int64 = 0
+        var lost = 0
+        var frames = 0
+        var shown = 0
+        var bytes = 0
+        var decode = 0.0
+        var decodeMax = 0.0
+        var longestGap = 0.0
+    }
+}
+
+/// The pictures that began to arrive after the one on screen, and since when.
+///
+/// The time a picture is overdue counts from here rather than from the last picture shown: a
+/// device sends nothing while its screen does not change, and a still picture is not a frozen one.
+struct OverduePictures {
+    private var pictures: [(timestamp: UInt32, since: Double)] = []
+    private var lastShown: UInt32?
+    static let capacity = 64
+
+    /// When the oldest of them began to arrive.
+    var since: Double? { pictures.first?.since }
+
+    /// A packet of the picture with this timestamp arrived.
+    mutating func packet(of timestamp: UInt32, at time: Double) {
+        if let lastShown, Int32(bitPattern: timestamp &- lastShown) <= 0 { return }
+        guard !pictures.contains(where: { $0.timestamp == timestamp }) else { return }
+        // The oldest is kept: it says how long nothing has been shown.
+        if pictures.count == Self.capacity { pictures.remove(at: 1) }
+        pictures.append((timestamp, time))
+    }
+
+    /// The picture with this timestamp is on screen: it and the ones before it are no longer due.
+    mutating func shown(_ timestamp: UInt32) {
+        lastShown = timestamp
+        pictures.removeAll { Int32(bitPattern: $0.timestamp &- timestamp) <= 0 }
+    }
+}
