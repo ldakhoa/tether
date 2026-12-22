@@ -21,14 +21,13 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether-one-take-1080p.mp4">
+  <a href="https://tethercli.space/?play=1#film">
     <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="Watch the Tether demo (1:20)"><br>
     <b>▶ Watch the Tether demo (1:20)</b>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/#film">Watch with captions</a> ·
   The tour uses simulated devices and the Lakeside sample app.
 </p>
 

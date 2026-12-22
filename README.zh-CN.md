@@ -21,14 +21,13 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether-one-take-1080p.mp4">
+  <a href="https://tethercli.space/?play=1#film">
     <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="观看 Tether 演示（1 分 20 秒）"><br>
     <b>▶ 观看 Tether 演示（1 分 20 秒）</b>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/#film">观看带字幕的视频</a> ·
   交互演示使用模拟设备和示例应用 Lakeside。
 </p>
 

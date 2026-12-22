@@ -21,14 +21,13 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether-one-take-1080p.mp4">
+  <a href="https://tethercli.space/?play=1#film">
     <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="Tether のデモを見る（1分20秒）"><br>
     <b>▶ Tether のデモを見る（1分20秒）</b>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/#film">字幕付きで見る</a> ·
   ツアーではデモ用のデバイスとサンプルアプリ Lakeside を使います。
 </p>
 
