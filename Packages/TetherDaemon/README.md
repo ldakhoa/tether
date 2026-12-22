@@ -27,7 +27,7 @@ make standalone DEBUG=1   # faster debug build
 | `tether-fleet` | Remote client for a [Tether fleet hub](../../docs/fleet-cli.md) |
 | `tether-daemon` | Standalone host daemon (Unix MCP socket + device controllers) |
 | `tether-recording-inspect` | Offline recording frame/diff/change analyzer (`tether record frame\|diff\|changes`) |
-| `tether-panel-preview` | Optional CoreDevice live panel preview helper for physical foldables when supported |
+| `tether-panel-preview` | Optional helper that starts CoreDevice display streams for real iPhones and iPads (live video over USB or Wi-Fi) and Duo panels |
 | `TetherSimCamera.dylib` | Simulator camera injection helper |
 | `TetherViewProbe.dylib` | [Direct Unicode typing](../../docs/remote.md#direct-unicode-typing) for explicitly enabled simulator apps |
 | `TetherDuoAngleWatcher` | iPhone Duo hinge-angle watcher helper |

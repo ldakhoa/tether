@@ -152,7 +152,8 @@ Each check cleans up only the simulator or emulator it creates.
   `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
   `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
-  `panel-preview` builds the optional CoreDevice live panel preview helper;
+  `panel-preview` builds the optional helper that starts and stops CoreDevice display streams
+  (whole screens and Duo panels);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
   `tether-middleware` mounts the browser page on a development server.
