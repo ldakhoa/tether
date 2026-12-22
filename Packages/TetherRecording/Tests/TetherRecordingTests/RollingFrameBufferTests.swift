@@ -173,6 +173,47 @@ struct RollingFrameBufferTests {
             #expect(display.subscriptions == 0)
         }
     }
+
+    @Test("goes on with the display a real device shows now, and with the old one while the size differs")
+    func displayChanges() async throws {
+        let (cable, folded, air) = (
+            ScriptedDisplay(width: 80, height: 120), ScriptedDisplay(width: 120, height: 120),
+            ScriptedDisplay(width: 80, height: 120, showsPictureAtStart: false)
+        )
+        let session = SwitchingSession(display: cable)
+        let buffer = RollingFrameBuffer()
+        try await buffer.start(display: cable, options: try RollingBufferOptions(fps: 10), following: session)
+        session.show(folded)
+        cable.show(blue: 0xDD)
+        #expect(await waitUntil(timeout: .seconds(60)) { await buffer.status().frames == 2 })
+        #expect(folded.subscribedAt == nil && cable.subscribers == 1)
+
+        session.show(air)
+        #expect(await waitUntil(timeout: .seconds(60)) { air.subscribers == 1 && cable.subscribers == 0 })
+        air.show(blue: 0x10)
+        #expect(await waitUntil(timeout: .seconds(60)) { await buffer.status().frames == 3 })
+        // The display that was left may end without a consequence, the one that is sampled may not.
+        cable.endStream()
+        air.show(blue: 0xF0)
+        #expect(await waitUntil(timeout: .seconds(60)) { await buffer.status().frames == 4 })
+        air.endStream()
+        #expect(await waitUntil(timeout: .seconds(60)) { await !buffer.status().isRunning })
+        #expect(await waitUntil(timeout: .seconds(60)) { session.listeners == 0 && air.subscribers == 0 })
+    }
+
+    @Test("lets go of the session and its displays when it is stopped")
+    func stopsFollowing() async throws {
+        let (cable, air) = (ScriptedDisplay(width: 80, height: 120), ScriptedDisplay(width: 80, height: 120))
+        let session = SwitchingSession(display: cable)
+        let buffer = RollingFrameBuffer()
+        try await buffer.start(display: cable, following: session)
+        session.show(air)
+        #expect(await waitUntil(timeout: .seconds(60)) { air.subscribers == 1 })
+        await buffer.stop()
+        #expect(await waitUntil(timeout: .seconds(60)) {
+            session.listeners == 0 && cable.subscribers == 0 && air.subscribers == 0
+        })
+    }
 }
 
 private final class ObservedDisplay: DeviceDisplay {
