@@ -2,7 +2,7 @@
 // Tether's Mac app saves one. The page draws it itself, at the screenshot's own pixel scale, with
 // a transparent background and no shadow, so the file is made in the browser and never on the Mac.
 
-import { frameLayout } from './frame.ts';
+import { frameLayout, metalGradient } from './frame.ts';
 import type { FrameLayout, FrameShape } from './frame.ts';
 import type { Rect } from '../types.ts';
 
@@ -21,6 +21,8 @@ export interface FramedPicture {
   width: number;
   height: number;
   layout: FrameLayout;
+  /** The model's metal colour (`#rrggbb`), drawn in place of the page's neutral metal. */
+  metal?: string;
 }
 
 /** The colours the mirror draws the device in (the page's `--frame-*` custom properties). */
@@ -31,6 +33,8 @@ export interface FrameColors {
   glass: string;
   homeButton: string;
   homeRing: string;
+  /** The page shows its dark appearance, which picks the lighter gradient for a model's colour. */
+  dark?: boolean;
 }
 
 export const DEFAULT_FRAME_COLORS: FrameColors = {
@@ -61,7 +65,8 @@ export function framedPicture(frame: ScreenshotFrame, imageWidth: number, imageH
   const width = Math.round(turned ? bodyHeight : bodyWidth);
   const height = Math.round(turned ? bodyWidth : bodyHeight);
   const layout = frameLayout(shape, pointWidth, pointHeight, frame.turns, width, height, 0, scale);
-  return layout ? { width, height, layout } : null;
+  if (!layout) return null;
+  return shape.metal ? { width, height, layout, metal: shape.metal } : { width, height, layout };
 }
 
 /** The part of a 2D canvas context the drawing uses, so tests can record it. */
@@ -114,8 +119,9 @@ export function drawFramedScreenshot(
     centreX - Math.sin(angle) * half, centreY + Math.cos(angle) * half,
     centreX + Math.sin(angle) * half, centreY - Math.cos(angle) * half,
   );
-  gradient.addColorStop(0, colors.metalTop);
-  gradient.addColorStop(1, colors.metalBottom);
+  const metal = picture.metal ? metalGradient(picture.metal, colors.dark ?? false) : null;
+  gradient.addColorStop(0, metal?.top ?? colors.metalTop);
+  gradient.addColorStop(1, metal?.bottom ?? colors.metalBottom);
   context.beginPath();
   context.roundRect(body.x, body.y, body.width, body.height, radii(body, layout.bodyCorners, layout.bodyRadius));
   context.fillStyle = gradient;
@@ -195,6 +201,14 @@ export function drawFramedScreenshot(
   }
 }
 
+/** Whether the page shows its dark appearance, from the root's `color-scheme`. */
+function pageIsDark(colorScheme: string | undefined): boolean {
+  const schemes = (colorScheme ?? '').split(/\s+/);
+  if (schemes.includes('dark') && !schemes.includes('light')) return true;
+  if (schemes.includes('light') && !schemes.includes('dark')) return false;
+  return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
 /** The mirror's device colours as the page's style sheet sets them now (light or dark). */
 export function currentFrameColors(): FrameColors {
   const style = getComputedStyle(document.documentElement);
@@ -206,6 +220,7 @@ export function currentFrameColors(): FrameColors {
     glass: read('--frame-glass', DEFAULT_FRAME_COLORS.glass),
     homeButton: read('--frame-home-button', DEFAULT_FRAME_COLORS.homeButton),
     homeRing: read('--frame-home-ring', DEFAULT_FRAME_COLORS.homeRing),
+    dark: pageIsDark(style.colorScheme),
   };
 }
 

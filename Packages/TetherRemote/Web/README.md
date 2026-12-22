@@ -747,10 +747,26 @@ playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of
 - A test can set `globalThis.__tetherSoundProbe` before the page loads to receive each decoded
   packet's samples, its age and the buffer's length; nothing else reads it.
 
+## The drawn device
+
+An iPhone or iPad is drawn as its own model, as the Mac window draws it: `deviceCatalog.generated.ts`
+is written with the app's table by `App/Scripts/generate-device-catalog.swift` (see "The drawn
+device" in `docs/architecture.md`), and `shapeForDevice` in `src/lib/frame.ts` finds a device's
+entry by `modelIdentifier` when the host sends one, else by its model name or its name, and scales
+the model's bezels, corners, cutout and buttons to the screen shown. A model the table does not
+know, an Android device and a foldable keep their family's drawing.
+
+The band takes the model's colour: the device's `enclosureColor` when the host sends it, else the
+model's default finish. `metalProperties` turns it into the `--frame-metal-top` and
+`--frame-metal-bottom` properties, with `light-dark()` choosing a gradient for the page's
+appearance (a black finish lifted on a dark page, a white one held down on a light page), and
+Screenshot with Frame draws the same gradient. The page's corners are circular where the Mac's
+use the continuous curve.
+
 ## Side buttons and the session indicators
 
 The buttons on the drawn device's sides are where the Mac window draws them
-(`src/lib/frameButtons.ts` follows `DeviceShape`). They turn with the device, and are not drawn
+(`src/lib/frameButtons.ts` follows `DeviceShape`, and a model in the catalogue has its own). They turn with the device, and are not drawn
 folded, on the 3D foldable (which has its own), with the frame off or on the canvas.
 
 - A device is offered the buttons Tether can press: no lock on a real iPhone or iPad, no volume on

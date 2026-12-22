@@ -18,7 +18,7 @@ import {
   panBy, resizeFromCorner, revealBox, sameViewport, stageMargin, toCanvas, wheelZoomFactor, zoomAbout, zoomTo,
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
-import { foldableDisplayKind } from '../lib/frame.ts';
+import { deviceMetalProperties, foldableDisplayKind } from '../lib/frame.ts';
 import type { Connection } from '../lib/connection.ts';
 import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
 import { InputController } from '../lib/input.ts';
@@ -935,6 +935,8 @@ const CanvasDevice = memo(function CanvasDevice({
     '--outline-x': `${outlineX}px`,
     '--outline-y': `${outlineY}px`,
     '--margin': `${margin}px`,
+    // The body and its buttons in the model's own metal.
+    ...deviceMetalProperties(device),
   } as CSSProperties;
 
   return (

@@ -3,6 +3,8 @@
 // given size, and where the body, the screen and the screen's cutout land in a view.
 
 import type { Device, Point, Rect, Size } from '../types.ts';
+import { DEVICE_CATALOG, type DeviceCatalogEntry } from './deviceCatalog.generated.ts';
+import type { SideButtonSpec } from './frameButtons.ts';
 
 /** Space between the drawn body and the edges of the view, in CSS pixels. */
 export const VIEW_MARGIN = 16;
@@ -55,6 +57,10 @@ export interface FrameShape {
   spine?: number;
   topSpine?: number;
   crease?: FoldAxis;
+  /** The model's own buttons, in points, when the catalogue knows the model. */
+  buttons?: SideButtonSpec[];
+  /** The metal band's colour (`#rrggbb`), when the catalogue knows the model. */
+  metal?: string;
 }
 
 export interface FrameLayout {
@@ -92,7 +98,16 @@ export interface HingePanelStyle {
   clipPath: string;
 }
 
-type DeviceHint = Pick<Device, 'platform' | 'modelName'> & { name?: string };
+/**
+ * What the page knows about a device to draw it. `modelIdentifier` (such as `iPhone18,1`) and
+ * `enclosureColor` (the device's colour code) pick the exact model and finish when the host
+ * reports them; without them the model is found by its name and drawn in its default colour.
+ */
+export type DeviceHint = Pick<Device, 'platform' | 'modelName'> & {
+  name?: string;
+  modelIdentifier?: string;
+  enclosureColor?: string;
+};
 
 function androidModel(device: DeviceHint | null | undefined): string | undefined {
   if (device?.platform !== 'android') return undefined;
@@ -357,6 +372,131 @@ export function frameShape(family: FrameFamily, width: number, height: number): 
   }
 }
 
+/** A model name folded for lookup: lower case, single spaces, small capitals as letters. */
+export function normalizeModelName(name: string): string {
+  return name.replaceAll('ʀ', 'r').replaceAll('ꜱ', 's').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+}
+
+const catalogById = new Map<string, DeviceCatalogEntry>();
+const catalogByName = new Map<string, DeviceCatalogEntry>();
+for (const entry of DEVICE_CATALOG) {
+  for (const id of entry.ids) if (!catalogById.has(id)) catalogById.set(id, entry);
+  const key = normalizeModelName(entry.name);
+  if (!catalogByName.has(key)) catalogByName.set(key, entry);
+}
+
+/**
+ * The catalogue's entry for an iPhone or iPad (not the foldable), as the Mac's
+ * `DeviceShapeCatalog.catalogEntry`: by model identifier, then by model name, then by the
+ * device's name when that is a model's name.
+ */
+export function catalogEntry(device: DeviceHint | null | undefined): DeviceCatalogEntry | null {
+  if (!device || (device.platform !== 'ios' && device.platform !== 'ipadOs') || isAppleFoldable(device)) return null;
+  const byId = device.modelIdentifier ? catalogById.get(device.modelIdentifier) : undefined;
+  if (byId) return byId;
+  for (const name of [device.modelName, device.name]) {
+    const entry = name ? catalogByName.get(normalizeModelName(name)) : undefined;
+    if (entry) return entry;
+  }
+  return null;
+}
+
+/** The metal colour for `entry` in the finish `code` (a colour code or `#rrggbb`), else its default. */
+export function catalogMetal(entry: DeviceCatalogEntry, code?: string | null): string {
+  const raw = code?.trim().toLowerCase().replace(/^#/, '');
+  if (raw) {
+    const known = entry.colors[raw];
+    if (known) return known;
+    if (/^[0-9a-f]{6}$/.test(raw)) return `#${raw}`;
+  }
+  return entry.defaultMetal;
+}
+
+/**
+ * The model's body around a screen of `width` × `height` points, scaled from the model's own
+ * screen by width, as `DeviceShape.fromCatalog` on the Mac.
+ */
+export function catalogShape(entry: DeviceCatalogEntry, width: number, height: number, metal = entry.defaultMetal): FrameShape {
+  const nativeW = Math.min(entry.pixelWidth, entry.pixelHeight) / entry.scale;
+  const nativeH = Math.max(entry.pixelWidth, entry.pixelHeight) / entry.scale;
+  const actualW = Math.min(width, height);
+  const actualH = Math.max(width, height);
+  const u = nativeW > 0 && actualW > 0 ? actualW / nativeW : 1;
+  const [top, right, bottom, left] = entry.insets;
+  const insets = { top: top * u, right: right * u, bottom: bottom * u, left: left * u };
+  const nativeBodyW = nativeW + left + right;
+  const nativeBodyH = nativeH + top + bottom;
+  const scaleX = nativeBodyW > 0 ? (actualW + insets.left + insets.right) / nativeBodyW : u;
+  const scaleY = nativeBodyH > 0 ? (actualH + insets.top + insets.bottom) / nativeBodyH : u;
+  const cutout: CutoutSpec | null = !entry.cutout ? null : entry.cutout.kind === 'island'
+    ? { kind: 'island', width: entry.cutout.width * u, height: entry.cutout.height * u, top: entry.cutout.top * u }
+    : { kind: 'notch', width: entry.cutout.width * u, height: entry.cutout.height * u, top: 0 };
+  return {
+    family: entry.family,
+    insets,
+    screenRadius: entry.screenRadius * u,
+    bodyRadius: entry.bodyRadius * u,
+    band: entry.band * u,
+    cutout,
+    homeButton: entry.homeButton === null ? null : entry.homeButton * u,
+    buttons: entry.buttons.map((button) => ({
+      edge: button.edge,
+      center: button.center * (button.edge === 'top' ? scaleX : scaleY),
+      length: button.length * u,
+      control: button.control,
+      holds: button.holds,
+    })),
+    metal,
+  };
+}
+
+const channel = (hex: string, at: number): number => parseInt(hex.slice(at, at + 2), 16) / 255;
+const toHex = (value: number): string =>
+  Math.round(Math.min(1, Math.max(0, value)) * 255).toString(16).padStart(2, '0');
+
+/**
+ * The metal band's gradient for a colour, top and bottom, as the Mac's `DeviceFramePalette`:
+ * dark finishes are lifted on a dark page and light ones held down on a light page, so the
+ * body's outline always shows.
+ */
+export function metalGradient(metal: string, dark: boolean): { top: string; bottom: string } {
+  let r = channel(metal, 1);
+  let g = channel(metal, 3);
+  let b = channel(metal, 5);
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (dark && luminance < 0.28) {
+    const lift = (0.28 - luminance) * 0.75;
+    [r, g, b] = [r + lift, g + lift, b + lift];
+  } else if (!dark && luminance > 0.78) {
+    const scale = 0.78 / luminance;
+    [r, g, b] = [r * scale, g * scale, b * scale];
+  }
+  const mix = (target: number, amount: number) =>
+    `#${[r, g, b].map((value) => toHex(value + (target - value) * amount)).join('')}`;
+  return { top: mix(1, dark ? 0.14 : 0.18), bottom: mix(0, dark ? 0.30 : 0.26) };
+}
+
+/**
+ * The page's `--frame-metal-*` properties for a shape in its model's colour, for an element
+ * that holds the body and its buttons; empty for a shape without one, which keeps the page's
+ * neutral metal. Each takes the light or the dark gradient with the page's appearance.
+ */
+export function metalProperties(shape: Pick<FrameShape, 'metal'> | null | undefined): Record<string, string> {
+  if (!shape?.metal) return {};
+  const light = metalGradient(shape.metal, false);
+  const dark = metalGradient(shape.metal, true);
+  return {
+    '--frame-metal-top': `light-dark(${light.top}, ${dark.top})`,
+    '--frame-metal-bottom': `light-dark(${light.bottom}, ${dark.bottom})`,
+  };
+}
+
+/** The `--frame-metal-*` properties for a device drawn in its model's colour (see `metalProperties`). */
+export function deviceMetalProperties(device: DeviceHint | null | undefined): Record<string, string> {
+  const entry = catalogEntry(device);
+  return entry ? metalProperties({ metal: catalogMetal(entry, device?.enclosureColor) }) : {};
+}
+
 /** The shape to draw around a device's screen of `width` × `height` points. */
 export function shapeForDevice(
   device: DeviceHint | null | undefined,
@@ -364,6 +504,8 @@ export function shapeForDevice(
   height: number,
   foldable = false,
 ): FrameShape {
+  const entry = foldable ? null : catalogEntry(device);
+  if (entry) return catalogShape(entry, width, height, catalogMetal(entry, device?.enclosureColor));
   const shape = frameShape(frameFamily(device, width, height, foldable), width, height);
   const model = androidModel(device);
   if (model === 'pixel 9 pro fold' && shape.family === 'androidFoldableInner') {

@@ -5,8 +5,9 @@
 
 import { AlertTriangle, Loader2, Power, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PointerEvent, ReactNode, Ref } from 'react';
+import type { CSSProperties, PointerEvent, ReactNode, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
+import { deviceMetalProperties, type DeviceHint } from '../lib/frame.ts';
 import type { TouchStore } from '../lib/liveStore.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MagnifierLayer } from './Magnifier.tsx';
@@ -72,6 +73,8 @@ interface StageProps {
   showsFrame: boolean;
   /** Frozen-screen SVG annotation overlay rendered when `mode === 'review'`. */
   reviewOverlay?: ReactNode;
+  /** The device drawn, so its body and buttons take its model's metal colour. */
+  frameDevice?: DeviceHint | null;
 }
 
 function GridOverlay({
@@ -264,6 +267,7 @@ export function Stage({
   showsFrame,
   installApps,
   reviewOverlay,
+  frameDevice,
 }: StageProps) {
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
   const draggingMeasureRef = useRef(false);
@@ -362,6 +366,7 @@ export function Stage({
       onDrop={media.onDrop}
       data-live={String(mirrorStatus === 'live')}
       data-inspecting={String(mode !== null)}
+      style={deviceMetalProperties(frameDevice) as CSSProperties}
     >
       {/* Opened by More Actions ▸ Import Media…; the canvas has its own while it shows. */}
       {!hidden && <MediaInput inputRef={mediaInputRef} media={media} />}

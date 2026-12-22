@@ -4,7 +4,7 @@
 
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { placeholderLayout } from '../lib/frame.ts';
+import { deviceMetalProperties, placeholderLayout } from '../lib/frame.ts';
 import type { Device, Rect, Size } from '../types.ts';
 
 const box = (rect: Rect): CSSProperties => ({
@@ -48,7 +48,11 @@ export function DevicePlaceholder({
   const layout = view ? placeholderLayout(device, showsFrame, view.width, view.height, standalone) : null;
   const bodyCorners = layout ? layout.bodyCorners ?? [layout.bodyRadius] : [];
   return (
-    <div ref={ref} className="device-placeholder">
+    <div
+      ref={ref}
+      className="device-placeholder"
+      style={showsFrame ? deviceMetalProperties(device) as CSSProperties : undefined}
+    >
       {layout && showsFrame && (
         <div
           className="device-body"
