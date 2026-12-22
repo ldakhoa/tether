@@ -1,0 +1,133 @@
+import Foundation
+
+/// What this Mac offers of the devices it has. A device that is not offered does not exist for
+/// anyone who asks the registry: it is in no list, and a request for it by ID or by name gets the
+/// answer an unknown device gets.
+public struct DeviceOffer: Sendable, Equatable {
+    /// Which simulators and emulators are offered. Real devices are chosen elsewhere.
+    public enum VirtualDevices: String, Sendable, CaseIterable {
+        case all, ios, android, none
+
+        public func includes(_ kind: DeviceKind) -> Bool {
+            switch kind {
+            case .simulator: self == .all || self == .ios
+            case .emulator: self == .all || self == .android
+            case .physical: true
+            }
+        }
+    }
+
+    public static let everything = DeviceOffer()
+
+    /// Names or IDs, compared without case. Nil offers every device; a name several devices share
+    /// offers all of them.
+    public var devices: [String]?
+    public var virtualDevices: VirtualDevices
+
+    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all) {
+        self.devices = devices
+        self.virtualDevices = virtualDevices
+    }
+
+    public func includes(_ device: DeviceDescriptor) -> Bool {
+        guard virtualDevices.includes(device.kind) else { return false }
+        return devices?.contains { Self.entry($0, names: device) } ?? true
+    }
+
+    /// Whether any device this Mac may create for `platform` could be offered.
+    public func includes(newDevicesFor platform: DevicePlatform) -> Bool {
+        virtualDevices.includes(platform == .android ? .emulator : .simulator)
+    }
+
+    /// Whether a device that is about to get this name would be offered. Its ID is not known yet,
+    /// so only the names decide.
+    public func includes(newDevice name: String, kind: DeviceKind) -> Bool {
+        virtualDevices.includes(kind) && devices?.contains { Self.same($0, name) } ?? true
+    }
+
+    /// The entries no device of `listed` answers to, as they were written.
+    public func missing(from listed: [DeviceDescriptor]) -> [String] {
+        (devices ?? []).filter { entry in !listed.contains { Self.entry(entry, names: $0) } }
+    }
+
+    private static func entry(_ entry: String, names device: DeviceDescriptor) -> Bool {
+        same(entry, device.id.rawValue) || same(entry, device.name)
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
+    }
+}
+
+/// How this Mac starts its simulators: which service tiers it accepts, and what it adds to them.
+public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
+    public static let standard = SimulatorServicePolicy()
+
+    public var accepted: Set<SimulatorServiceTier.Name>
+    /// The tier of a start that names none. Nil leaves it to the start and the backend.
+    public var defaultTier: SimulatorServiceTier.Name?
+    /// Stays running in every lean or slim start.
+    public var keep: Set<SimulatorServiceTier.Feature>
+    /// Also turned off in slim starts. A feature that is kept wins.
+    public var disable: Set<String>
+
+    public init(
+        accepted: Set<SimulatorServiceTier.Name> = Set(SimulatorServiceTier.Name.allCases),
+        defaultTier: SimulatorServiceTier.Name? = nil,
+        keep: Set<SimulatorServiceTier.Feature> = [], disable: Set<String> = []
+    ) {
+        self.accepted = accepted
+        self.defaultTier = defaultTier
+        self.keep = keep
+        self.disable = disable
+    }
+
+    public static let refusal = "This Mac does not accept the requested service tier."
+
+    /// The tier as this Mac runs it: with the features it always keeps.
+    public func applied(to tier: SimulatorServiceTier) -> SimulatorServiceTier {
+        tier.name == .stock || keep.isEmpty ? tier : SimulatorServiceTier(tier.name, keep: tier.keep.union(keep))
+    }
+
+    /// Refuses a tier the Mac does not accept, before anything starts.
+    public func check(_ name: SimulatorServiceTier.Name) throws {
+        guard accepted.contains(name) else { throw DeviceError.operationFailed(Self.refusal) }
+    }
+
+    /// Refuses a start that asks for something the Mac does not accept.
+    public func check(_ options: BootOptions) throws {
+        if let tier = options.serviceTier {
+            try check(tier.name)
+        } else if let slim = options.slimChoice {
+            try check(slim ? .slim : .stock)
+        } else if options.slim {
+            try check(.slim)
+        }
+    }
+
+    /// How a simulator starts.
+    public struct Start: Equatable, Sendable {
+        /// The tier to start with; nil is a start without one, slim or full as `slim` says.
+        public var tier: SimulatorServiceTier?
+        public var slim: Bool
+        /// Whether the start asked for the tier itself. A device that already runs otherwise is
+        /// then an error, where the Mac's own default leaves it as it is.
+        public var isExplicit: Bool
+    }
+
+    /// What a start gets, in order: the tier it asks for, the choice someone made for it, the
+    /// choice saved for the simulator (when the Mac accepts it), `slim`, the Mac's own tier, and
+    /// the Slim Simulators setting.
+    public func start(_ options: BootOptions, savedChoice: Bool?, slimByDefault: Bool) -> Start {
+        if let tier = options.serviceTier { return Start(tier: applied(to: tier), slim: false, isExplicit: true) }
+        if let slim = options.slimChoice { return Start(tier: nil, slim: slim, isExplicit: false) }
+        if let slim = savedChoice, accepted.contains(slim ? .slim : .stock) {
+            return Start(tier: nil, slim: slim, isExplicit: false)
+        }
+        if options.slim { return Start(tier: nil, slim: true, isExplicit: false) }
+        if let name = defaultTier {
+            return Start(tier: applied(to: SimulatorServiceTier(name)), slim: false, isExplicit: false)
+        }
+        return Start(tier: nil, slim: slimByDefault && accepted.contains(.slim), isExplicit: false)
+    }
+}

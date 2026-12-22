@@ -76,6 +76,7 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     func device() -> FfiDevice { FfiDevice(session.device) }
+    func emulatorGeneration() -> String? { session.device.emulatorGeneration }
 
     func capabilities() -> UInt32 { session.capabilities.rawValue }
 
@@ -241,6 +242,15 @@ final class SessionAdapter: FfiSessionHost {
         try await prepareScreen()
         let start = Date()
         try await bridging { try await session.typeText(text) }
+        await observe(.key, action: "Type text", at: start, end: Date())
+    }
+
+    func typeTextRouted(text: String, route: FfiTypingRoute) async throws {
+        try await prepareScreen()
+        let start = Date()
+        try await bridging {
+            try await session.typeText(text, route: route == .direct ? .direct : .keys)
+        }
         await observe(.key, action: "Type text", at: start, end: Date())
     }
 
@@ -433,9 +443,9 @@ final class SessionAdapter: FfiSessionHost {
 
 /// Turns screenshots upright. The core decides how far (from the device's orientation); this
 /// only moves pixels.
-enum ScreenshotRotation {
+package enum ScreenshotRotation {
     /// `screenshot` turned `quarterTurns` quarter turns clockwise.
-    static func turn(_ screenshot: Screenshot, quarterTurns: Int) throws -> Screenshot {
+    package static func turn(_ screenshot: Screenshot, quarterTurns: Int) throws -> Screenshot {
         let turns = ((quarterTurns % 4) + 4) % 4
         guard turns != 0 else { return screenshot }
         let image = screenshot.image

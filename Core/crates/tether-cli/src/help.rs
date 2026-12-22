@@ -57,7 +57,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push_str(EXIT_CODES);
     text.push_str("\n\nEnvironment:\n");
     text.push_str(
-        "  TETHER_URL            Remote MCP URL, after --url and before the saved connection.\n",
+        "  TETHER_URL            Remote MCP URL, after --url and --socket and before the saved connection.\n",
     );
     text.push_str("  TETHER_AUTH_TOKEN     Bearer token for remote MCP and tunnel (overridden by --auth-token).\n");
     text.push_str("  TETHER_MCP_SOCKET     The socket to connect to (--socket replaces it). Default:\n                        Tether's own, in ~/Library/Application Support/Tether.\n");

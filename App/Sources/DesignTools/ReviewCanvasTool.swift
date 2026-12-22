@@ -61,7 +61,14 @@ final class ReviewCanvasTool: CanvasPointerTool {
 
     var wantsKeyEvents: Bool { true }
 
+    func cancelDrawing() {
+        drag = .none
+        session.setHoveredElement(nil)
+        session.bumpRevision()
+    }
+
     func pointerMoved(_ pointer: CanvasPointer, canvas: CanvasToolContext) {
+        guard !session.isSubmitting else { return }
         guard pointer.isOnScreen, session.snapToElements, session.tool != .select else {
             session.setHoveredElement(nil)
             return
@@ -74,7 +81,7 @@ final class ReviewCanvasTool: CanvasPointerTool {
     }
 
     func pointerDown(_ pointer: CanvasPointer, canvas: CanvasToolContext) {
-        guard pointer.isOnScreen else { return }
+        guard !session.isSubmitting, pointer.isOnScreen else { return }
         let pt = pointer.clampedLocation
         switch session.tool {
         case .select:
@@ -101,6 +108,7 @@ final class ReviewCanvasTool: CanvasPointerTool {
     }
 
     func pointerDragged(_ pointer: CanvasPointer, canvas: CanvasToolContext) {
+        guard !session.isSubmitting else { return }
         let pt = pointer.clampedLocation
         switch drag {
         case .none:
@@ -118,6 +126,7 @@ final class ReviewCanvasTool: CanvasPointerTool {
     }
 
     func pointerUp(_ pointer: CanvasPointer, canvas: CanvasToolContext) {
+        guard !session.isSubmitting else { return }
         let pt = pointer.clampedLocation
         let currentDrag = drag
         drag = .none

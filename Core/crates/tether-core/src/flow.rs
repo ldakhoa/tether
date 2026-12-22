@@ -1,6 +1,8 @@
+pub mod alias;
 pub mod browser;
 mod condition;
 pub mod format;
+pub mod schema;
 mod search;
 pub mod selector;
 
@@ -17,6 +19,8 @@ const PASTE_UNCHANGED: &str =
     "The focused field did not change after Paste. Check the field before trying again.";
 const TYPING_UNCHANGED: &str =
     "The focused field did not change after typing. Check the field before trying again.";
+const TYPING_UNFOCUSED: &str =
+    "No field in the page took the typed text. Tap the field before typing into it.";
 const DIRECT_FOCUS: &str = "Focus a field in an app enabled for direct typing on this Mac.";
 const DIRECT_UNSUPPORTED: &str = "Direct typing requires a native text field or text view.";
 const DIRECT_UNAVAILABLE: &str =
@@ -24,14 +28,24 @@ const DIRECT_UNAVAILABLE: &str =
 const DIRECT_UNKNOWN: &str =
     "Direct typing was not confirmed. Check the field before trying again.";
 
+const DIRECT_NOT_LISTED: &str = "Direct typing needs the app under test in front, listed by this Mac's operator in TETHER_SIMULATOR_TEXT_APPS. Nothing was typed.";
+const DIRECT_ELSEWHERE: &str =
+    "This device does not support direct typing outside an iOS or iPadOS simulator.";
+const KEYS_US_ONLY: &str =
+    "Typing with keys enters US keyboard characters only. Use auto typing for this text.";
+
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
     match (tool, message) {
         ("type_text", PASTE_UNCHANGED) => Some(PASTE_UNCHANGED),
         ("type_text", TYPING_UNCHANGED) => Some(TYPING_UNCHANGED),
+        ("type_text", TYPING_UNFOCUSED) => Some(TYPING_UNFOCUSED),
         ("type_text", DIRECT_FOCUS) => Some(DIRECT_FOCUS),
         ("type_text", DIRECT_UNSUPPORTED) => Some(DIRECT_UNSUPPORTED),
         ("type_text", DIRECT_UNAVAILABLE) => Some(DIRECT_UNAVAILABLE),
         ("type_text", DIRECT_UNKNOWN) => Some(DIRECT_UNKNOWN),
+        ("type_text", DIRECT_NOT_LISTED) => Some(DIRECT_NOT_LISTED),
+        ("type_text", DIRECT_ELSEWHERE) => Some(DIRECT_ELSEWHERE),
+        ("type_text", KEYS_US_ONLY) => Some(KEYS_US_ONLY),
         _ => None,
     }
 }
@@ -83,6 +97,10 @@ pub struct Evidence {
     pub effect: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<&'static str>,
+    /// Line ranges of the flow file (first and last, from 1) to delete so that the failed checks
+    /// no longer apply. Filled by the caller that knows the file, never by the runner.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remove_lines: Vec<[usize; 2]>,
 }
 
 pub trait Driver {
@@ -184,9 +202,14 @@ impl<Control: Driver> Runner<'_, Control> {
                         ));
                     }
                 } else if *tool == Tool::TypeText {
-                    self.call(*tool, args).inspect_err(|problem| {
+                    let reply = self.call(*tool, args).inspect_err(|problem| {
                         evidence.message = paste_warning(tool.name(), &problem.message);
                     })?;
+                    // The tool only warns about this, since an agent can look. A flow cannot.
+                    if reply.contains(crate::tools::exec::UNFOCUSED_PAGE) {
+                        evidence.message = Some(TYPING_UNFOCUSED);
+                        return Err(Problem::environment(TYPING_UNFOCUSED));
+                    }
                 } else {
                     self.call(*tool, args)?;
                 }
@@ -290,7 +313,17 @@ impl<Control: Driver> Runner<'_, Control> {
     fn wait(&mut self, condition: &Condition) -> Result<(), Problem> {
         let deadline = Instant::now() + condition.timeout(self.within);
         loop {
-            match condition.check(&self.snapshot()?) {
+            let snapshot = self.snapshot()?;
+            if matches!(condition, Condition::FieldValue(_))
+                && snapshot.elements.iter().any(|item| {
+                    item.focused
+                        && (item.secure == Some(true)
+                            || crate::ui::role_key(&item.role) == "securetextfield")
+                })
+            {
+                return Err(Problem::environment("Cannot inspect a secure field."));
+            }
+            match condition.check(&snapshot) {
                 Err(_) if retry(deadline) => continue,
                 result => return result,
             }
@@ -320,7 +353,14 @@ impl<Control: Driver> Runner<'_, Control> {
                 [] | [_] if retry(deadline) => continue,
                 [] => "no visible element matched".to_owned(),
                 [_] => return Err(Problem::product("the matching element is disabled")),
-                many => format!("{} elements matched; narrow the selector", many.len()),
+                many if self.private => {
+                    format!("{} elements matched; narrow the selector", many.len())
+                }
+                many => format!(
+                    "{} elements matched; narrow the selector. They are: {}",
+                    many.len(),
+                    Selector::candidates(many)
+                ),
             };
             let mut problem = Problem::product(reason);
             if !self.private {

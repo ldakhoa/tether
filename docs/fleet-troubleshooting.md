@@ -10,9 +10,13 @@ hub's own refusals; this page gathers them with the rest.
 - [A Mac does not appear, is not connected, is full or is on a different version](#a-mac-does-not-appear-is-not-connected-is-full-or-is-on-a-different-version)
 - [A person cannot sign in or use an invitation](#a-person-cannot-sign-in-or-use-an-invitation)
 - [A device does not open, shows no picture, is busy or the session ended](#a-device-does-not-open-shows-no-picture-is-busy-or-the-session-ended)
+- [Video hitches or an emulator has no picture](#video-hitches-or-an-emulator-has-no-picture)
+- [Doctor checks](#doctor-checks)
+- [Simulators on a Mac](#simulators-on-a-mac)
 - [Builds and uploads](#builds-and-uploads)
 - [Agents](#agents)
 - [CI and flow runs](#ci-and-flow-runs)
+- [A service does not run](#a-service-does-not-run)
 - [Collect diagnostics](#collect-diagnostics)
 
 ## The hub does not start or refuses requests
@@ -24,13 +28,14 @@ The hub writes to its standard error, one line per event, each starting with a U
 | "Cannot use the state folder …: …. The hub needs a folder it can write to, on a disk with free space; choose one with --state-dir." | The folder cannot be created or written. | Run the hub as the folder's owner, free space, or choose another folder. See [When the hub cannot write its state folder](fleet-hub.md#when-the-hub-cannot-write-its-state-folder). |
 | "Another hub is running with the state folder …" | A hub already uses the folder. | Stop that hub, or give this one its own `--state-dir`. |
 | "Cannot listen on …: …." | The address is in use or does not belong to this computer. The message names the remedy. | Choose another `--listen` address. See [Settings](fleet-hub.md#settings). |
-| "The hub would listen on …, which other computers can reach, but it does not serve HTTPS itself." | `--listen` is open to the network and no public origin is set. | Put a proxy that serves HTTPS in front, listen on loopback, and give `--public-origin`. See [Over HTTPS](fleet-hub.md#over-https). |
+| "The hub would listen on …, which other computers can reach over HTTP." | `--listen` is open to the network and no public origin is set. | Keep HTTP on loopback. Use a proxy or [an imported certificate](fleet-access.md) with an HTTPS public origin. |
 | "The public origin must use https://: …" | `--public-origin` starts with `http://`. | Use the `https://` address people open. |
 | "“…” is not an origin. Give the address people open, such as https://fleet.example.com, without a path." | `--public-origin` has a path or is not an address. | Give scheme and host only. |
 | "Set both TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD, or neither." | Only one of the two is set. | Set both or neither. |
 | "… started without the browser page, so members cannot open a Mac: build it with `make standalone-web` …" in the log | The hub found no `index.html` in its web root. | Point `--web-root` at a folder with the page. See [In a container](fleet-hub.md#in-a-container). |
 | "The page folder … has no built index.html. Build the page with `make standalone-web` and give its folder, build/standalone/web." | The hub does not start: the folder given with `--web-root` or `TETHER_HUB_WEB_ROOT` holds no built page. | Build the page and give its folder. See [In a container](fleet-hub.md#in-a-container). |
-| "Invalid device-pools.json. Check Mac IDs, modes, device token IDs and optional positive lease limits." | The pool file is not valid, so device control is refused. | Fix the file. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
+| "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags." | The pool file is not valid, so device control is refused. | Fix the file. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
+| A device's `files` or `ports` is missing from its `capabilities` | Its Mac runs without `--fleet-agent-files` or `--fleet-agent-ports`, or the pool's `allow` list leaves it out. | See [Files and ports of a held device](fleet-files-and-ports.md#when-something-is-refused). |
 | "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub used this folder. | Run that version or a later one, or use another folder. |
 
 A request the hub refuses gets an answer that says what it received and what it expected.
@@ -61,8 +66,10 @@ Start with `tether-fleet doctor` on the Mac; see [Collect diagnostics](#collect-
 | A certificate explanation: untrusted issuer, expired, not yet valid, wrong name, revoked | The hub's certificate does not pass the Mac's check. | Fix the certificate or, for a private authority, see [A private certificate authority](fleet-operations.md#a-private-certificate-authority). |
 | "The hub no longer accepts this token." | The Mac was removed or its token replaced or expired. The hub also tells the Mac which: "This Mac was removed from the fleet. …" or "This Mac's token expired. …". | Add the Mac again with `tether-hub host add` and use the new token. See [Remove a Mac or the hub](fleet-operations.md#remove-a-mac-or-the-hub). |
 | "Another connection with this Mac's token took its place on the hub." | Two Macs, or two processes on one Mac, use one token. | Give each Mac its own token and start one process. |
-| "The hub runs a version of Tether this Mac cannot talk to." | The Mac and the hub differ too much. | Update the older one. See [Macs and hubs of different versions](fleet-macs.md#macs-and-hubs-of-different-versions). |
-| "The hub stopped answering." / "The link to the hub failed: …" / "The hub closed the link: …" | The network or the proxy dropped the link. The Mac reconnects by itself. | If it does not, check the proxy passes WebSocket upgrades. |
+| "This hub speaks version … of the link and the Mac version …; update the older one." / "The hub runs a version of Tether this Mac cannot talk to." | The Mac and the hub speak different versions of the link. The first sentence is the hub's; the second is the Mac's own, when the hub gave no reason. The Mac waits between two and a half and five minutes before it asks again. | Update the older one. See [Macs and hubs of different versions](fleet-macs.md#macs-and-hubs-of-different-versions). |
+| "Expected hello." / "Unreadable message." | The hub could not read what arrived on the Mac's link: the first message was not the Mac's greeting, or a later one was not a message of the link. Something other than Tether, or a proxy that rewrites traffic, is on the link. The hub closes only that link; every other Mac stays connected. | Connect the Mac to the hub directly, or check that the proxy passes WebSocket traffic unchanged. The Mac tries again within thirty seconds. |
+| "The hub is shutting down." | The hub was stopped or restarted. A booking made before it answers `interrupted`, and asking again with the same ID does not take a device again. | Nothing for the Mac: it joins again within thirty seconds of the hub coming back. Make a new booking for the work that was cut off. |
+| "The hub stopped answering." / "The link to the hub failed: …" / "The hub closed the link: …" / "The hub is restarting." | The network or the proxy dropped the link. The Mac reconnects by itself. | If it does not, check the proxy passes WebSocket upgrades. |
 | "This Mac is not connected to the hub right now." (HTTP 503) | A person or agent asked for a Mac whose link is down. | Wait for it to reconnect, or find why it cannot (above). |
 | "This Mac has too many requests waiting; try again." (HTTP 503) | The Mac's link is saturated. | Try again. |
 | "Tether on this Mac is newer than the fleet hub’s copy of this page. Ask whoever runs the hub to update the page it serves." / "Tether on this Mac is too old for the fleet hub’s copy of this page. Update Tether on this Mac." | The Mac and the hub's page are from different versions. | Update the hub's page or the Mac. See [Keeping the page and the Macs in step](fleet-macs.md#keeping-the-page-and-the-macs-in-step). |
@@ -80,6 +87,31 @@ says so at the start:
 
 Each is followed by "Run tether-fleet doctor android to see everything Android needs on this Mac."
 
+### iOS runtimes and Android images
+
+What `tether-fleet component`, `tether-hub component` and [the API](fleet-api.md#components) say when an
+installation or removal does not go through. The word is `code` in `--json`.
+
+| Code | Why | What to do |
+| --- | --- | --- |
+| `installs_off` | The hub or the Mac does not allow it, or the hub's list leaves this version out. The answer says which side. | On the hub, set `component-installs` and check `component-ios` and `component-android`. On the Mac, run `tether serve config set component-installs administrators` and start `tether serve` again. See [From the hub](fleet-macs.md#from-the-hub). |
+| `component_busy` | Another installation or removal for this platform still runs, or the hub has too many requests open. | Wait for it, then ask again. |
+| `component_in_use` | A simulator or emulator uses it. | Delete the device, or keep the component. |
+| `component_not_owned` | Tether did not install it, or it was changed or replaced since. | Remove it in Xcode's Settings or the Android SDK Manager. |
+| `component_unknown` | Apple or Google offers no such version for this Mac, or it is not written as a version. | Check the number: `26.0` for iOS, `35` for Android. |
+| `insufficient_disk` | Too little free space, before or during the download. The answer says how much is missing when it is known. | Free that much and ask again. |
+| `licence_not_accepted` | The Android image asks for a license nobody accepted on this Mac. The answer names it. | Read it on the Mac with `sdkmanager --licenses` and accept it there, or allow Tether to with `accept-android-licenses` on the Mac. |
+| `install_failed`, `remove_failed` | The vendor's tool reported a failure. | Read `~/.local/state/tether/components` on the Mac: the tool's output is in the log there. Often the network; ask again. |
+| `install_timeout` | It took longer than the time limit and was stopped. | Ask again with a longer `--timeout`, up to 6 hours. |
+| `tools_missing` | Xcode, the SDK command-line tools or a JDK is missing or does not answer. | Run `tether-fleet setup` at the Mac. |
+| `component_stopped` | `tether serve` or the command ended, or someone pressed Control-C. | Ask again. |
+| `state_unusable` | Tether cannot write `~/.local/state/tether/components`, or other users can. | Make the folder yours alone with `chmod 700`. |
+| `host_offline`, `mac_too_old` | Nothing was sent to the Mac. | Connect it, or update its Tether. |
+| `outcome_unknown` | The Mac may still finish the work. | Wait until it is back, then look with `tether-hub component list`. Do not count it as failed. |
+
+`tether-fleet component list` calls an Android image `incomplete` when an installation was
+interrupted. Install it again to complete it.
+
 ## A person cannot sign in or use an invitation
 
 | What you see | Why | What to do |
@@ -94,6 +126,35 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | Signed out after a hub restart | The hub could not save the members' sessions. The log says "could not save the members' sessions". | Free space. The hub logs "saved the members' sessions again" when it can; wait for that line before you restart it. |
 | A device link opens "Sign In to See This Fleet" | Your sign-in in this browser has ended, or you have not signed in there yet. | Choose Sign In, sign in on the fleet page, then open the device again from Devices. On a hub without accounts the page says "Join This Fleet" instead: open the invite link you were given. |
 
+### Signing in through a sign-in proxy
+
+With [a sign-in proxy](fleet-proxy.md#sign-in-through-your-companys-sign-in-proxy), a person
+the hub does not sign in gets a `reason` in `GET /api/account`, and the hub logs it at most once
+a minute for each reason. `tether-hub sign-in-proxy test < token.txt` gives the same answer for
+one token.
+
+| `reason` | Why | What to do |
+| --- | --- | --- |
+| `expired` | The token's `exp` is more than 60 seconds ago. | Open the hub again through the proxy, which signs a new token. |
+| `not_yet_valid` | The token's `nbf` or `iat` is more than 60 seconds ahead. | Check the clocks of the hub and the proxy. |
+| `wrong_issuer` | The token's `iss` is not `issuer`. | Copy the issuer from the token exactly, with or without its last `/`. |
+| `wrong_audience` | The token's `aud` does not hold `audience`. | Set `audience` to the proxy application's audience. |
+| `algorithm` | The token is not RS256 or ES256, or names another algorithm than its key. | Use RS256 (2048 to 8192 bits) or ES256 keys at the proxy. |
+| `unknown_key` | No key at `keys_url` has the token's key ID, even after fetching again. The hub asks again at most once a minute. | Check `keys_url`; after a key rotation, wait a minute. |
+| `bad_signature` | The signature does not match the key. | Check that `keys_url` belongs to the proxy that signs the tokens. |
+| `keys_unavailable` | The hub has had no keys for an hour or more. `sign-in-proxy check` says why: no answer in 10 seconds, a redirect, more than 256 KiB, or no key list. | Let the hub reach `keys_url` directly, with no redirect. |
+| `malformed` | The header holds no signed token the hub reads, the token lacks `sub` or a valid `email`, `email_verified` is not `true`, or the header came twice. | Check `header`, and what the proxy puts in it. |
+| `not_invited` | No account, invitation or `new_people` rule matches the person. | Invite them, or add a rule. |
+| `needs_link` | The email belongs to an administrator, or to an account linked to another sign-in from this issuer, or the member became an administrator after their sign-in was linked by email, invitation or rule, or the administrator has a new password. | The owner signs in with their password and links the sign-in (a person without a password gets a password reset link first), or run `tether-hub sign-in-proxy link <email> <subject>`. |
+| `removed` | The person was removed from the team. | Invite their email again. |
+| `email_not_verified` | An `admin` rule names the person, but the token does not say `email_verified: true`. | Have the provider send the claim. If it lets nobody use an address it has not verified, set `provider_verifies_email` to `true` in `sign-in-proxy.json`. |
+| `not_set_up` | The hub has no administrator yet, so the proxy signs nobody in. | Run `tether-hub admin init` on the hub's machine, or add an `admin` rule for one exact email to `new_people`. |
+| The hub does not start: "… sign-in-proxy.json …" | The file is not private, too large, not JSON, has an unknown key or a value the hub refuses. The message names it. | Fix the file and run `tether-hub sign-in-proxy check`. |
+| The hub logs "opened no session through the proxy over plain HTTP: …" | The proxy is in `--trusted-proxies`, and the hub has no HTTPS public origin. | Start the hub with `--public-origin https://…`. |
+| A person signs in again right after signing out | The browser lost the sign-out mark (another browser, or cookies cleared), and the proxy still lets them through. | Sign out at the proxy too: set `sign_out_url`. |
+| A device page loses its live connection after some minutes | The proxy's tokens are short, and the page asked the hub nothing before the session's end. | See [Short token lives](fleet-proxy.md#short-token-lives). |
+| "An access proxy in front of the hub asks for a sign-in. …" from a Mac, `tether-fleet` or the Node client | The proxy answered with a sign-in page or a redirect to another host. | Give the program [service headers](fleet-proxy.md#service-headers-for-macs-and-programs), or let its routes through. |
+
 ## A device does not open, shows no picture, is busy or the session ended
 
 | What you see | Why | What to do |
@@ -102,20 +163,107 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "The connection to Tether was lost." (repeating) | A browser that has paired with this Mac before could not keep its connection, and keeps trying. Behind a new proxy the cause is the same: it does not pass WebSocket upgrades. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)). |
 | "The fleet’s hub cannot be reached. This page reconnects by itself when it is back." | A device page that was open lost the hub: it stopped or restarted, or the network or proxy between the browser and it dropped. The page tries again with growing waits and opens the device again once the hub answers. | Wait, or choose Try Now. If it stays, check `tether-hub health` on the hub's computer and the proxy. |
 | "This Mac is too busy to take another device now: …. Try again later, or pick another Mac." | The Mac's processor or memory use is above the load limit (80 percent unless changed); the reason names which, as "its processor is over 80% in use" or "over 80% of its memory is in use". | Try later, choose another Mac, or change `--load-limit`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
+| "service_tier_unavailable: …" | The Mac's owner [does not accept](fleet-sessions.md#service-tiers-of-a-mac) the service tier the start asks for, or no matching Mac does. Nothing was started. | Leave `--service-tier` out, choose another tier, or change `service-tiers` on the Mac. |
+| "Live views are turned off on this Mac." | The Mac runs with `watching` off. | Use tools and screenshots, choose another Mac, or run `tether serve config set watching on` on the Mac and restart it. |
 | "Another device is starting on this Mac; yours is next." | Only one device starts at a time. | Wait. |
 | "This Mac is short of memory; your device starts as soon as some is free, within a minute." | The Mac is short of memory. | Wait. |
 | "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds." | The Mac gave up waiting for the other device. | Try again. |
-| "Agents already keep … devices started on this Mac, and it allows them …" | The limit for agents on this Mac is reached. | Wait for an agent to finish, or raise `--agent-devices`. |
-| "… is in use by …. Try again later, or use another device." | One person holds a device at a time. | Choose another. See [One person per device](fleet-sessions.md#one-person-per-device). |
+| "agent_limit: Agents already keep … devices started on this Mac, and it allows them …" | The limit for agents on this Mac is reached. | Wait for an agent to finish, or raise `--agent-devices`. |
+| "ios_limit: …", "android_limit: …", "running_limit: …", "memory_budget: …" | The Mac's owner limits how much runs there, and there was no place within the wait. Nothing was started. | Stop a device you no longer need, wait, choose another Mac, or change the limit: `tether status` on the Mac shows which one is reached. See [Limits of a Mac](fleet-sessions.md#limits-of-a-mac). |
+| "This Mac has … simulators, and Tether creates none when there are …" | The Mac's owner limits how many devices exist there (`existing-simulators`, `existing-emulators`). | Delete one, or raise the limit. |
+| "… is in use by …. Try again later, or use another device" | One person holds a device at a time. | Choose another. See [One person per device](fleet-sessions.md#one-person-per-device). |
 | "… is shutting down after the previous session. Try again shortly." / "… is being cleaned up after the previous session. Try again shortly." | The Mac is shutting the device down, or stopping what the last session started on it. | Wait a moment. |
 | "The Mac could not shut down …" / "The Mac could not finish cleaning up …" | The Mac could not stop what the last session started, or could not shut the device down. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). |
 | "An agent is driving …" | An agent holds the device. | Wait, or choose another device. |
 | "This session ended while the page was disconnected, for example because the Mac restarted. Open the device to start a new one." | An open device page lost its connection, and when it was back the Mac no longer held that session: the Mac restarted, the session ran past its limit while the page was away, or an administrator ended it. The page cannot tell which. | Choose Open Device, or open the device again from Devices. |
 | "You have no session on …" | The session ended or belongs to another person. | Open the device again. |
+| "This Mac is installing other builds right now. Nothing was sent to the device. Try again later." | Eight builds for the devices of this Mac are being installed at once. | Call `install_app` again; the session still holds the device. |
 | "The fleet is busy. Try again." / "The Mac is busy." (HTTP 503) | The hub or the Mac has too many requests at once. | Try again in a moment. |
 | "The hub is busy. Try again in a moment." (HTTP 503, with `Retry-After: 2`) | The hub has too many uploads or downloads at once. | Try again. |
 | A session ended without you ending it | The hub or the Mac ended it, or the connection stayed lost past the grace period (5 minutes unless changed). | See [Ending a session from the hub](fleet-sessions.md#ending-a-session-from-the-hub) and [One person per device](fleet-sessions.md#one-person-per-device). |
 | A device opens but shows no picture, behind a proxy | Not known from the hub's side. | See [Browser video transport](fleet-proxy.md#browser-video-transport) and the proxy entries [above](#the-hub-does-not-start-or-refuses-requests). |
+
+## Video hitches or an emulator has no picture
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| The picture of a device hitches about twice a second while the Mac or the browser is on Wi-Fi. | Wi-Fi is shared. On a Mac, Apple Wireless Direct Link (AirDrop, Handoff, AirPlay) also uses the radio from time to time. | Connect the Mac to the network with a cable, the Mac to the hub over a wired link if you can. Turn AirDrop, Handoff and AirPlay Receiver off on the Mac and see whether it stops. |
+| The picture is slow or behind on one Mac only. | The Mac is busy encoding and running devices. | Check the Mac's card and **Resources** page, keep fewer devices started, lower `--load-limit`, or close other work on the Mac. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
+| An Android emulator shows no picture, or the picture freezes. | The screen stream from the emulator's control service ended or never started. Tether asks for it again, with growing waits. | Wait a few seconds. If it stays, end the session and open the device again. On the Mac, set `TETHER_ANDROID_BACKEND=agent` and restart the host to use Tether's video agent instead ([Android emulator streaming](devices.md#android-emulator-streaming)). |
+| A Mac drops out of the fleet and returns when someone touches it. | It went to sleep: closing a laptop's lid sleeps it even while it is joined. | Leave the lid open, or use an external display and power adapter; see [Staying awake](fleet-macs.md#staying-awake). |
+| Sessions end or stall when a laptop runs on battery. | macOS saves power on battery. | Keep a Mac that serves a fleet on its power adapter. |
+
+## Doctor checks
+
+`tether-fleet doctor ios|android|worker|hub` print these checks; `--json` gives each an `id` and a
+`status`. A failed check makes the command exit 1, a warning does not.
+
+| Check | Command | Meaning when it is not `ok` | Fix |
+| --- | --- | --- | --- |
+| `node` | `ios`, `android` | Node.js 22.18+ is not in a standard location | Only needed to build the browser page from source |
+| `hub_port` | `ios`, `android`, `hub` | The hub's address is taken by something else, or cannot be checked | Stop the other program or give the hub another `--listen` |
+| `xcode` | `ios` | Full Xcode is not selected | Install Xcode and run `xcode-select` |
+| `first_launch` | `ios` | Xcode's first launch is not finished | Open Xcode, accept the license, install the components |
+| `simctl` | `ios` | `simctl` does not list simulators | Run `xcrun simctl list --json` and fix what it says |
+| `runtime` | `ios` | No iOS runtime is available | Download one in Xcode Settings → Components |
+| `simulator` | `ios` | No iOS simulator is configured | Create one in Xcode → Window → Devices and Simulators |
+| `service_tiers` | `ios` | No runtime is 18.5 or newer | Lean and slim boots need one; install a newer runtime |
+| `shared_cache` | `ios` | A runtime has no shared cache | Run the command the check prints |
+| `net_filter` | `ios`, `net-filter` | The network filter is missing or off | Needed only for offline tests; see [Offline tests](simulator-network.md) |
+| `macos` | `ios` | This machine is not a Mac | Run the check on the Mac that hosts simulators |
+| `jdk` | `android` | No JDK was found | Install one or set `JAVA_HOME` |
+| `sdk` | `android` | No Android SDK was found | Install it or set `ANDROID_HOME` |
+| `cmdline_tools` | `android` | `sdkmanager` or `avdmanager` is missing | Install the command-line tools (latest) |
+| `adb` | `android` | `adb` is missing | Install Platform-Tools |
+| `emulator` | `android` | The emulator is missing | Install the Android Emulator in SDK Manager |
+| `aapt` | `android` | `aapt` is missing | Install Build-Tools |
+| `image` | `android` | No phone image for this processor | Install a system image that matches the processor |
+| `avd` | `android` | No virtual device is configured | Create one in Device Manager or with `avdmanager` |
+| `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
+| `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
+| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up | Check for a running worker and confirm the guest exited before recovery |
+| `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
+| `shared_cleanup` | `worker` | A shared device's shutdown is unfinished | [Recover a shared device](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) |
+| `pool_slot_cleanup` | `worker` | The pool slot is marked occupied | Verify the worker ended and its guest is gone before reuse |
+| `hub_health` | `hub --hub` | The hub did not answer as a healthy hub | The message says why: address, certificate or proxy |
+| `service_headers` | `hub --hub` | The file of extra headers is unusable | Fix the file named by `TETHER_FLEET_HEADERS_FILE` |
+
+`tether-fleet doctor service` has its own list: see [A service does not run](#a-service-does-not-run).
+
+## Simulators on a Mac
+
+Xcode's simulator service (CoreSimulator) is shared by every simulator, Xcode build and Simulator
+window of the Mac's user. When it breaks, the Mac names the problem in one sentence: as the reason
+on the device in the fleet page and the device list, and as a `simulator_service_problem` event in
+`tether serve --json`. A `simulator_service_recovered` event follows once the device or the
+service works again.
+
+The Mac never restarts the service on its own. With `tether serve --recover-simulators` it ends a
+broken service, and launchd starts a fresh one, but only when ending it can help, no simulator of
+any device set is booted, no `xcodebuild`, Simulator or Xcode's Device Hub runs, and it did not do
+so in the last ten minutes (event `simulator_service_restarted`). When it cannot tell whether a
+simulator is in use, it leaves the service alone. After a restart it waits at most 30 seconds for
+`simctl` to answer. A failed device list is then read again, once; a failed boot, create or clone is
+not repeated, and its answer asks you to try again.
+
+The service counts as working again (`simulator_service_recovered`) only once `simctl` answered
+after a restart or a simulator booted: the device list alone can come from what the framework kept
+from before.
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| "The simulator service on the Mac is older than the selected Xcode expects, as after an Xcode update; when no simulator is in use, run `killall -9 com.apple.CoreSimulator.CoreSimulatorService` on the Mac." | CoreSimulator said "Service version (A) does not match expected service version (B)" with A older than B: Xcode was updated while the old service kept running. | Stop the simulators, quit Xcode and Simulator, run the command, then try again. Or start the Mac with `--recover-simulators`. |
+| "The simulator service on the Mac is newer than the one this Tether process loaded, as after an Xcode update; quit and reopen Tether, or restart tether serve. Ending the service does not help." | The same message with A newer than B: Tether started before Xcode was updated. | Quit and reopen Tether, or restart `tether serve`. The Mac never ends the service for this. |
+| "The simulator service on the Mac and this Tether process expect different versions of Xcode; …" | The versions in the message could not be compared. | Quit and reopen Tether. If that does not help, end the service with the command above when no simulator is in use. |
+| "The simulator framework on the Mac is not fully installed for the selected Xcode; run `xcodebuild -runFirstLaunch` on the Mac, then quit and reopen Tether." | CoreSimulator said "CoreSimulator is out of date", or could not read the version of the service on disk. | Run the command, then quit and reopen Tether. |
+| "The simulator service on the Mac stopped answering; when no simulator is in use, run `killall -9 com.apple.CoreSimulator.CoreSimulatorService` on the Mac." | The connection to the service became invalid or was interrupted, the service could not be reached, or a call failed with a Mach error that means the service died. | As for an older service. If it comes back, restart the Mac. |
+| "The Mac's service that mounts simulator runtimes stopped answering, so no runtime can be used; restart the Mac." | `simdiskimaged`, which mounts the runtimes' disk images, is unavailable. Ending the simulator service does not restart it. | Restart the Mac. |
+| "… Tether did not restart it because a simulator is running." (or "Xcode is building, or Simulator or Xcode's Device Hub is open", or "it could not tell whether a simulator is in use") | `--recover-simulators` is on, but ending the service now would stop someone's work. | Wait until the simulators are shut down and the build ends, or end the service yourself when it is safe. |
+| "… Tether restarted it less than ten minutes ago and will not do so again yet." | The service broke again soon after a restart. | Look at the Mac: a repeated failure usually means a broken Xcode install. Run `xcrun simctl list` there to see the error. |
+| "Tether restarted the simulator service, but it did not answer within 30 seconds. …" | The new service did not start. | Run `xcrun simctl list` on the Mac. Run `xcodebuild -runFirstLaunch` to finish installing Xcode's components. |
+| "The simulator's data folder is gone from the Mac; erase it with `xcrun simctl erase <id>` or delete it." | The device's folder under CoreSimulator was removed while the device stayed listed. The device shows as unavailable for five minutes after each failed start. | Erase or delete that simulator on the Mac, then start it again. A disposable worker erases the simulator it created, once, before anyone can hold it; it never erases another device. |
+| "The simulator's runtime is not installed on the Mac; install it in Xcode > Settings > Components, or with `xcodebuild -downloadPlatform iOS`." | The runtime was removed, or a device or a create asked for one that is not there. | Install the runtime, or use a device whose runtime is installed. A device whose start failed for this shows as unavailable for five minutes, then can be started again. |
+| Typed text arrives in pieces, or with characters changed, on a simulator with an older iOS. | On older iOS versions the simulator's keyboard and its input method (auto-correction, smart punctuation, predictive text, or a language's input method) can split a long string into several edits or change characters before the app sees them. | On that simulator turn off Auto-Correction, Smart Punctuation and Predictive in Settings, General, Keyboard, and keep the keyboard language English (US). For a test app, use [direct typing](remote.md#direct-unicode-typing). Check the field after typing. |
 
 ## Builds and uploads
 
@@ -155,6 +303,37 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "Device ownership check timed out." (the run is reported as interrupted) | While a run holds a device, the CLI asks the Mac about once a second, and again before and after the command, to prove the run still holds it, and waits up to five seconds for each answer. When the Mac, the hub or the computer running the CLI is too busy to answer in time, the CLI stops the command, or does not start it, rather than go on with a device the run may no longer hold. | Run it again. If it happens again, run fewer suites or devices on that Mac at once, or give the Mac and the hub more CPU and memory. See [Run an external test suite on a Fleet device](fleet-cli.md#run-an-external-test-suite-on-a-fleet-device). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
 
+## A service does not run
+
+Start with `tether service status` and `tether-fleet doctor service`; `tether service logs <kind>`
+shows what the service printed. See [Start at login](fleet-operations.md#start-at-login).
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| "… did not start: …" then "Nothing was installed." | The service did not answer within 20 seconds. The message shows the lines this attempt wrote. | Fix what the lines say and run `install` again. Run the same command in a terminal (`tether hub serve …`) to watch it start. |
+| "… did not start: …" then "The service as it was before is in place and started again." | An update did not come up, so the previous unit was put back. | As above; the old service keeps running meanwhile. |
+| "Nobody is logged in to this Mac's desktop, so there is no session to run the service in …" | An SSH login has no desktop session to run a LaunchAgent in. | Log in at the Mac or with Screen Sharing, then run `install` again. |
+| "There is no systemd user manager for this login …" | Linux has no user manager for this login. | Log in on the machine, or have an administrator run `loginctl enable-linger <user>`. |
+| "Run tether service as the user the service is for, without sudo …" | A service runs as the logged-in user, never as root. | Run it without `sudo`. |
+| "… did not start: it was refused. It said: “The fleet hub at … refused this Mac: …”" then "Nothing was installed." | The Mac answered, but the hub refused it: the token is wrong or the Mac was removed. Waiting does not fix that. | Fix what the hub's sentence says (a new token from `tether hub host add`, saved with `chmod 600`) and run `install` again. |
+| "… cannot start: something answers on … already" or "another hub is running with the state folder …", then "Nothing was installed." | A hub or `tether serve` started in a terminal already answers where the service would, so its answer would not be the service's. | Stop that program (Control-C in its terminal), or give the service another `--listen`, `--state-dir` or `--socket`. On an update the message ends "The service as it was before is in place and started again." |
+| "This Mac cannot start: something serves … already (the Tether app, or tether serve in a terminal)." | The Mac service would use the socket the Tether app serves. | Quit the app, or give the service its own `--socket`. A Mac for agents only (`--fleet-agents-only`) opens no socket and runs beside the app. |
+| "A service cannot run with --fleet-simulator: it makes a disposable worker …" (or another `--fleet-worker-…`, `--fleet-emulator`, `--fleet-baseline` option) | A disposable worker ends after its leases, and a service that ends cleanly is not started again. | `tether service install workers <workers.json>`. |
+| "The hub service on this Mac runs with --join …" or "A mac service is installed on this Mac …" | A hub with `--join` and a Mac service would both offer this Mac's devices. | Remove one of them first, as the message says. |
+| `install mac` ends with "Link: not joined to … yet" | The Mac runs, but the hub has not taken it within 30 seconds, usually because the hub cannot be reached yet. The Mac keeps trying. | `tether service logs mac --follow` shows when it joins, or why not. |
+| "A service cannot run with --http-port: …" (or `--auth-token`, `--url`, `--save-script`, `--log-file`) | The option would put a secret or a one-off file in the unit. | Leave it out; the message says what to use instead. |
+| "Give the Mac's token in a file with --hub-token-file <path> (mode 600) …" or "The token file … is open to others" | A Mac service reads its token from a private file only. | Save the token in a file and `chmod 600` it. |
+| "… was not written by Tether, so Tether does not replace it." | A unit of the same name is someone else's. | Move it away yourself, or keep using it. |
+| "… was edited since Tether wrote it. Run the command again with --force …" | Someone changed the unit. | `--force` replaces it and keeps the edited file beside it. |
+| `status` says `broken: … is gone` | The program moved, usually with an upgrade that installs each version in its own folder. | `tether-fleet doctor --fix program`, or run `install` again from the program's path on `PATH`. |
+| `status` says `not_loaded` | Nobody is logged in, so the service manager cannot run it. | Log in; on a Mac turn on automatic login, on Linux enable linger. |
+| `status` says `stopped` | Someone stopped it, or it exited cleanly. A clean exit is not restarted until `start` or the next login. | `tether service start <kind>`. |
+| `status` says it keeps crashing | It exits with an error, and starts again every 10 seconds. | `tether service logs <kind>` shows why. |
+| `status` says a restart is due | The program was upgraded and the service still runs the older one. | `tether service restart <kind>`. |
+| `doctor service` says the Tether app serves the socket | The app and the Mac service use the same socket, and the second to start stops. | Quit the app on that account, or give the service its own `--socket`. |
+| `doctor service` says a file is open to others | A unit, state folder, token file or log has a loose mode. | `tether-fleet doctor --fix permissions`. |
+| The service is gone after a restart of the Mac | macOS asked about the new login item, and it was turned off. | Allow it in System Settings ▸ General ▸ Login Items & Extensions. |
+
 ## Collect diagnostics
 
 On the Mac:
@@ -163,6 +342,8 @@ On the Mac:
 tether-fleet doctor ios
 tether-fleet doctor android
 tether-fleet doctor worker --json
+tether-fleet doctor service
+tether service status
 ```
 
 On the hub's computer:
@@ -170,13 +351,18 @@ On the hub's computer:
 ```sh
 tether-hub health
 tether-hub status
+tether-hub logs --lines 30
 tether-fleet doctor hub --hub https://fleet.example.com
 ```
 
-`doctor hub --hub` asks `/healthz` over HTTPS with no credentials. A warning does not change the
-exit status; a failure makes it 1. See [Check a host locally](fleet-cli.md#check-a-host-locally).
+`doctor hub --hub` asks `/healthz` over HTTPS with no token, only the service headers in
+`TETHER_FLEET_HEADERS_FILE`, if any. A warning does not change the exit status; a failure makes
+it 1. See [Check a host locally](fleet-cli.md#check-a-host-locally).
 `status` says what the hub is doing and works on a copy of the state folder. The fleet page shows
 each Mac's load and history ([The fleet page](fleet-macs.md#the-fleet-page)).
+Use [recent hub events](fleet-hub.md#recent-hub-events) to check whether a worker
+reconnected or a configuration change took effect. This needs the running hub.
+For earlier events or a failed start, read the service log.
 
 When you ask for help, include the hub's version and the Macs', the output above, and the hub's
 log lines around the problem. Leave out every token, invitation link, host token and password, and

@@ -15,4 +15,7 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
 
 # A shared target alone can make Cargo treat a different checkout's older
 # sources as fresh. Give workspace crates a checkout-specific compiler wrapper.
-export RUSTC_WORKSPACE_WRAPPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/workspace-rustc.sh"
+tether_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export RUSTC_WORKSPACE_WRAPPER="$tether_lib/workspace-rustc.sh"
+# Clippy replaces that wrapper with its own, so `cargo clippy` starts through cargo/cargo-clippy.
+[[ "$PATH" == "$tether_lib/cargo:"* ]] || export PATH="$tether_lib/cargo:$PATH"

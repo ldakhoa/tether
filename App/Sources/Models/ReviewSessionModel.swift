@@ -153,13 +153,26 @@ final class ReviewSessionModel {
     let deviceID: DeviceID
     var deviceName: String
     var deviceKind: String
+    let deviceGeneration: String?
+    /// An unidentified emulator can contribute to a new draft only through
+    /// the same open session. Saved history has no such proof.
+    @ObservationIgnored private weak var originalSession: (any DeviceSession)?
+    let savedRevision: String?
     /// Non-nil when this session is answering a live `request_review` call from an agent.
     var request: ReviewRequest?
+    /// Capture both when drawing a button, before the action can be deferred to a Task.
+    struct Submission {
+        let session: ReviewSessionModel
+        let requestID: String?
+    }
+
+    var submission: Submission { Submission(session: self, requestID: request?.id) }
+
     /// Non-nil when editing an existing saved review in-place (e.g. `"r1"`).
     var editingReviewID: String?
-    var screens: [CapturedReviewScreen] = []
+    private(set) var screens: [CapturedReviewScreen] = []
     var activeScreenIndex: Int = 1
-    var notes: [DraftReviewNote] = []
+    private(set) var notes: [DraftReviewNote] = []
 
     var tool: ReviewDrawingTool = .rect
     var strokeColor: String = ReviewAnnotationShape.defaultColor
@@ -173,8 +186,14 @@ final class ReviewSessionModel {
     /// When set, the next shape drawn appends to that existing note instead of creating a new one.
     var addingShapeToNoteID: UUID?
     var hoveredElement: ReviewElementAnchor?
-    var context: ReviewContextOptions = .init()
-    var isSubmitting = false
+    private var sharing = ReviewContextOptions()
+    var context: ReviewContextOptions {
+        get { sharing }
+        set { if !isSubmitting { sharing = newValue } }
+    }
+    var isSubmitting = false {
+        didSet { if isSubmitting { canvasTool.cancelDrawing() } }
+    }
     var errorMessage: String?
 
     /// Anchor rectangle of the currently editing note in upright device points (for popover placement).
@@ -197,14 +216,33 @@ final class ReviewSessionModel {
         deviceID: DeviceID,
         deviceName: String,
         deviceKind: String,
+        deviceGeneration: String? = nil,
+        originalSession: (any DeviceSession)? = nil,
+        savedRevision: String? = nil,
         request: ReviewRequest? = nil,
         editingReviewID: String? = nil
     ) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceKind = deviceKind
+        self.deviceGeneration = deviceGeneration
+        self.originalSession = originalSession
+        self.savedRevision = savedRevision
         self.request = request
         self.editingReviewID = editingReviewID
+    }
+
+    func liveSession(on mirror: MirrorModel) -> (any DeviceSession)? {
+        guard let live = mirror.reviewSession,
+              deviceID.rawValue.utf8.elementsEqual(live.device.id.rawValue.utf8),
+              deviceKind == live.device.kind.rawValue else { return nil }
+        if live.device.kind == .emulator {
+            guard let deviceGeneration, !deviceGeneration.isEmpty else {
+                return live === originalSession ? live : nil
+            }
+            guard deviceGeneration == live.device.emulatorGeneration else { return nil }
+        }
+        return live
     }
 
     /// Reopens a saved `ReviewRecord` onto the mirror canvas for in-place editing, restoring its
@@ -238,6 +276,8 @@ final class ReviewSessionModel {
             deviceID: DeviceID(review.deviceId),
             deviceName: review.deviceName,
             deviceKind: review.deviceKind,
+            deviceGeneration: review.deviceGeneration,
+            savedRevision: review.revision,
             request: nil,
             editingReviewID: review.id
         )
@@ -312,6 +352,7 @@ final class ReviewSessionModel {
     }
 
     func appendScreen(_ screen: CapturedReviewScreen) {
+        guard !isSubmitting else { return }
         var next = screen
         next.index = (screens.map(\.index).max() ?? 0) + 1
         screens.append(next)
@@ -322,7 +363,7 @@ final class ReviewSessionModel {
     }
 
     func selectScreen(_ index: Int) {
-        guard screens.contains(where: { $0.index == index }) else { return }
+        guard !isSubmitting, screens.contains(where: { $0.index == index }) else { return }
         activeScreenIndex = index
         isNavigatingLive = false
         hoveredElement = nil
@@ -339,7 +380,8 @@ final class ReviewSessionModel {
         _ shape: ReviewAnnotationShape,
         explicitElements: [ReviewElementAnchor]? = nil,
         openEditor: Bool = true
-    ) -> DraftReviewNote {
+    ) -> DraftReviewNote? {
+        guard !isSubmitting else { return nil }
         recordUndo()
         let matched = explicitElements ?? matchedElements(for: shape)
 
@@ -381,7 +423,7 @@ final class ReviewSessionModel {
     }
 
     func updateNote(_ id: UUID, mutate: (inout DraftReviewNote) -> Void) {
-        guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSubmitting, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
         mutate(&notes[idx])
         // Keep any Text Callout shape's inline text synced with the note's text so the label on
         // the canvas and in the exported PNG always reflects what the person typed.
@@ -395,7 +437,7 @@ final class ReviewSessionModel {
     }
 
     func deleteNote(_ id: UUID) {
-        guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSubmitting, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
         recordUndo()
         let removedNumber = notes[idx].number
         notes.remove(at: idx)
@@ -407,7 +449,7 @@ final class ReviewSessionModel {
     }
 
     func toggleLink(from noteID: UUID, to targetNumber: Int) {
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }),
+        guard !isSubmitting, let idx = notes.firstIndex(where: { $0.id == noteID }),
               notes[idx].number != targetNumber else { return }
         if let existing = notes[idx].linkedNotes.firstIndex(of: targetNumber) {
             notes[idx].linkedNotes.remove(at: existing)
@@ -419,13 +461,13 @@ final class ReviewSessionModel {
     }
 
     func removeElement(_ elementID: String, from noteID: UUID) {
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
+        guard !isSubmitting, let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
         notes[idx].elements.removeAll { $0.id == elementID }
         bumpRevision()
     }
 
     func undo() {
-        guard let previous = undoStack.popLast() else { return }
+        guard !isSubmitting, let previous = undoStack.popLast() else { return }
         notes = previous
         if let selectedNoteID, !notes.contains(where: { $0.id == selectedNoteID }) {
             self.selectedNoteID = nil
@@ -438,6 +480,7 @@ final class ReviewSessionModel {
     }
 
     func selectNote(_ id: UUID?, openEditor: Bool = false) {
+        guard !isSubmitting else { return }
         selectedNoteID = id
         if let id, let note = notes.first(where: { $0.id == id }) {
             if note.screenIndex != activeScreenIndex {
@@ -467,6 +510,7 @@ final class ReviewSessionModel {
         isEditingTextField: Bool = false,
         onExit: () -> Void = {}
     ) -> Bool {
+        guard !isSubmitting else { return false }
         let flags = modifiers.intersection([.command, .option, .control, .shift])
 
         // While editing a note's text field, only intercept Escape (close) and ⌘Return (save & close).
@@ -672,6 +716,8 @@ final class ReviewSessionModel {
             deviceId: deviceID.rawValue,
             deviceName: deviceName,
             deviceKind: deviceKind,
+            expectedRevision: savedRevision,
+            deviceGeneration: deviceGeneration,
             requestedBy: request?.client?.name,
             prompt: request?.message,
             outcome: outcome,

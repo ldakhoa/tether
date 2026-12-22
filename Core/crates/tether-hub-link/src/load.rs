@@ -176,6 +176,14 @@ impl LoadSource for SystemLoad {
     }
 }
 
+/// All the memory this Mac has, in bytes; `None` on another system.
+pub fn physical_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return macos::total_memory();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::sync::OnceLock;
@@ -256,7 +264,7 @@ mod macos {
         Some((used, total_memory()?))
     }
 
-    fn total_memory() -> Option<u64> {
+    pub fn total_memory() -> Option<u64> {
         let mut total: u64 = 0;
         let mut size = std::mem::size_of::<u64>();
         // SAFETY: `hw.memsize` is a 64-bit integer; `total` has room for one and `size` says so.

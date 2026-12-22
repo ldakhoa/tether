@@ -22,6 +22,8 @@ secret inputs. Validate draft YAML with tether flow check and replay with tether
 known starting state before describing a saved flow as verified. Fleet starts and replays turn
 off airplane mode on Android emulators. If a test must remain offline, don't start or replay it.
 
+For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` checks the focused field after formatting. Use `contains` for a substring. Never include secrets.
+
 Only when explicitly asked to record video, use start_recording on a booted test device.
 The entire screen is visible. Never record private input. Call stop_recording before
 disconnect_device and give the local MP4 path and any size warning to the user. Do not
@@ -34,7 +36,14 @@ its setup, helpers and assertions. Check each suggested ID against the device tr
 weaken assertions or claim equivalence for unresolved gaps, even after successful replay.
 
 When asked to save a test and authorized to clear its app data, use connect_device with
-capture: true before launching a library build by buildId. Tap fields before type_text. Use
+capture: true. With permission, call install_app and launch_app with the same buildId.
+For a clean start, first connect without capture on a disposable guest. Use boot_device
+if shut down. Install with permission. With explicit approval to clear app data,
+call connect_device again with this sessionId, capture: true, reset: true and the
+installed buildId. Wait for Mac approval, then launch_app with that buildId. Never
+retry an uncertain reset or discard an existing capture without permission.
+Verification needs the app installed through Fleet on the current hold. Ask again before
+installing on a new hold. Tap fields before type_text. Use
 only synthetic inputs. Pick a new result from list_captured_steps, not a before candidate.
 Pass its step and candidate numbers in capture_flow's expect array. Never send YAML or secret
 values to capture_flow. Each verification first turns off Android emulator airplane mode or

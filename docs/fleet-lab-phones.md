@@ -1,0 +1,279 @@
+# Lab phones for agents and CI
+
+A Mac in a fleet can lend real iPhones, iPads and Android phones to the hub's agents and CI, as it
+lends simulators and emulators. Only phones the Mac's operator enrolled by hand are ever offered.
+A phone nobody enrolled is never listed to an agent, never held and never changed, whatever tool,
+alias or booking an agent tries.
+
+This page covers enrollment on the Mac, offering the phones to a hub, the hub's pool rules, what a
+holder may do, and the cleanup after each hold. [Device control for agents and
+CI](fleet-device-control.md) covers virtual devices.
+
+## Before you start
+
+- Use a Mac that does nothing else. Every tool on that Mac can see a phone plugged into it, which is
+  why a Mac that lends phones takes agents and nobody else (`--fleet-agents-only`).
+- Use phones that are only for testing. Cleanup removes every app that was not on the phone when you
+  enrolled it, with its data. It undoes nothing else ([What cleanup does not
+  undo](#what-cleanup-does-not-undo)), so give a phone only to tokens that trust each other.
+- An iPhone or iPad must trust the Mac and have Developer Mode on; an Android phone must allow USB
+  debugging from the Mac.
+- A locked phone is not lent. On an iPhone or iPad, remove the passcode, or set Auto-Lock to
+  Never (Settings > Display & Brightness). On an Android phone, set the screen lock to None
+  (Settings > Security) and turn on Stay awake (Developer options): Tether counts any lock
+  screen as locked, a swipe-only one included.
+- Never enroll a phone over the network unless the network holds test phones only: anyone's own phone
+  that answers at that address would lose its apps. That is why a network phone needs
+  `--allow-network` and is never enrolled automatically.
+
+## Set up in this order
+
+An iPhone or iPad answers taps and keys only once control of it is set up, with the same state
+folder the Mac serves from. Without it an agent gets the phone's picture only. Android phones need
+nothing set up.
+
+1. Start `tether serve` without `--hub` on the state folder the Mac will serve from (the same
+   `--state-dir`, or none for the default).
+2. Run `tether control on <device>` for each iPhone or iPad (see [the CLI guide](cli.md)).
+3. Stop `tether serve`.
+4. Enroll the phones with `tether lab enroll` (below). It says whether control is set up.
+5. Start `tether serve --hub … --lab-devices` on the same state folder.
+
+## Enroll a phone
+
+Enrollment happens on the Mac the phone is plugged into, with `tether lab`. No tool, hub or browser
+can enroll a phone.
+
+```sh
+tether lab attached                   # phones connected now that are not enrolled
+tether lab enroll <id> --tags ci,ios  # asks for the last four characters of the ID
+tether lab list --json
+tether lab tag <alias> ci,smoke
+tether lab unenroll <alias>
+```
+
+- `attached` lists each connected real phone's platform and exact ID: the CoreDevice identifier of
+  an iPhone or iPad, the `adb` serial of an Android phone. Simulators and emulators are never
+  listed.
+- `enroll` takes the exact ID, never a name. It checks the phone first and refuses with a code:
+  `not_found`, `not_trusted`, `locked`, `developer_mode_off`, `usb_debugging_not_allowed`,
+  `virtual_device`, `same_phone_other_id`, `unsupported_os`, `enrolled_elsewhere`,
+  `network_needs_allow_network`, `no_hardware_id`, `shared_serial`, `not_confirmed`,
+  `state_unknown`, `too_many_phones`, `too_many_apps`, `apps_unreadable`, `other_users`, `busy`,
+  `new_apps`, `cannot_list_phones` or `storage`; `tag` and `unenroll` refuse a phone that is not
+  enrolled with `not_enrolled`. Then it says what Tether does after each hold, including after the
+  phone was unplugged, locked or away, and asks you to type the last four characters of the ID;
+  `--yes` skips the question in a script.
+- Enrolling records the apps installed now, at most 2000. They are the apps the phone keeps:
+  cleanup never removes them. For an Android phone it also records when each was first installed,
+  to notice one that was replaced.
+- On an iPhone or iPad, Tether's own test runner is always kept, and no holder may install an app
+  under its ID: `<prefix>.TetherDriverUITests.xctrunner`, with the prefix that `tether control on`
+  uses with this state folder. Another app whose ID ends like that is an app like any other.
+- `apps_unreadable` means that Tether cannot read the phone's apps, or that one has an ID it could
+  not remove the app by. Such a phone could not be cleaned.
+- An Android phone with a second user or a work profile is refused (`other_users`), because Tether
+  does not clean their apps. So is one whose serial number is a placeholder that other phones share,
+  such as `0123456789ABCDEF` (`shared_serial`).
+- Turn off wireless debugging on an Android phone before you enroll it. Tether takes a phone
+  enrolled with it on as meant that way.
+- Enrolling an emulator is refused, whatever name it reports.
+- Each phone gets an alias such as `lab-ios-0123abcd` or `lab-android-89abcdef`. The alias is
+  random and says nothing about the phone. The hub and agents only ever see the alias.
+- Enrolling again keeps the alias and the tags unless you give `--tags`. It is refused while the
+  phone is held or cleaned. Apps installed since the last enrollment, on Android also those
+  uninstalled and installed again, are listed, and Tether asks whether to keep them between holds or
+  have the next cleanup remove them; with `--yes`, say which with `--keep-new-apps` or
+  `--remove-new-apps`, or the command refuses with `new_apps`.
+- A phone reached over the network, not by cable, needs `--allow-network`.
+- `tag` replaces a phone's tags: up to 16, each 1–32 lowercase letters, digits, `-` or `_`. A
+  held phone keeps its old tags in the hub until the hold ends, so a running job keeps the phone
+  it was given; the command says so.
+- `unenroll` removes the phone. Automatic enrollment never adds it back. It is refused only while
+  a running Mac holds or cleans the phone. If the last cleanup had not finished (the phone was
+  away, or blocked), the command warns that apps the last holder installed may remain.
+
+The enrollment file is `LabPhones.json` in the Mac's state folder
+(`~/Library/Application Support/Tether/standalone` unless `--state-dir` says otherwise). It is
+readable by your user only (mode 0600). Tether refuses a state folder that other users can write
+to; `chmod 700` it. One phone can be enrolled in one state folder at a time.
+
+If Tether says the file is damaged, it no longer knows which phones wait for a cleanup:
+
+1. Stop `tether serve`.
+2. Look through the phones and remove apps that do not belong there. Enrolling keeps whatever is
+   installed.
+3. Move the file out of the folder.
+4. Enroll the phones again. They get new aliases, so update the hub's pool file.
+
+## Offer the phones to a hub
+
+```sh
+tether serve --hub https://fleet.example.com --hub-token-file ~/.tether/hub-token \
+  --fleet-agent-access --fleet-agents-only --lab-devices
+```
+
+- `--lab-devices` needs `--fleet-agent-access` and `--fleet-agents-only`: a Mac that lends real
+  phones takes agents and nobody else. It cannot run a single-use worker. `--real-devices` stays
+  refused with `--fleet-agent-access`: only enrolled phones are offered.
+- The Mac lists only enrolled phones to its own tools. Any other phone plugged in is not listed,
+  not asked for its properties and not opened, so an agent cannot reach it by ID, name or alias.
+- One `tether serve` at a time offers the phones of a state folder. A second one on the same folder
+  names the process that has it and does not start.
+- `--auto-enroll` adds ready phones plugged in by cable, with no tags. It never adds a phone
+  someone unenrolled by hand, nor one reached over the network.
+- The Mac checks its enrolled phones every ten seconds, and asks nothing of any other phone
+  (with `--auto-enroll` it also looks for new ones). The hub sees each phone's alias, model, system
+  version, form (phone or tablet), tags and state, never its serial, UDID, name or address.
+- A hub that does not know lab phones never receives them. A Mac that does not run with
+  `--lab-devices` never sends them.
+
+A phone's state is one of:
+
+| State | Meaning |
+| --- | --- |
+| `ready` | Connected, unlocked, trusted and clean. A holder may take it. |
+| `held` | A holder has it. |
+| `cleaning` | Tether is cleaning it: after a hold, after it was out of sight, or because `tether serve` started. |
+| `absent` | Missed two checks in a row: `unplugged`, `locked`, `untrusted`, `different_phone`, `developer_mode_off` or `state_unknown`. |
+| `blocked` | Cleanup failed. Tether tries again; after the fifth failure it stops, and enrolling the phone again releases it once you have checked it. |
+
+No phone is `ready` until the Mac has checked it once. Only a `ready` phone is given to a holder. A
+`held` or `cleaning` one is listed as busy, and a claim that waits gets it once it is `ready` again.
+
+A phone that was out of Tether's sight is cleaned before it is offered again, whoever used it
+meanwhile: one that was `absent`, every free phone when the Mac slept or did not check for more than
+a minute, and every phone when `tether serve` starts.
+
+A hold on an `absent` phone ends:
+
+- after one minute of absence, for example when the phone is locked or an iPhone is unplugged;
+- as soon as `adb` no longer lists an Android phone, for example when it is unplugged;
+- at the first check that finds another phone under its ID, as at a network address that changed
+  hands. The other phone is not cleaned.
+
+When one tool (`devicectl` or `adb`) fails once, its phones keep their last state; after two
+failures in a row they are `absent` with `state_unknown`, and holds on them end after a minute at
+the latest. When the tool answers again, they are cleaned like any phone that was away. Phones of
+the other platform keep their state, and a tool is not run at all when no phone of its platform is
+enrolled.
+
+## Name the phones in a device pool
+
+The hub gives a real phone only to a token whose [device
+pool](fleet-device-control.md#restrict-device-control-by-pool) names it. Without
+`device-pools.json`, no token gets a real phone. Add `lab_phones` to the Mac's entry, which must use
+mode `agents_only`:
+
+```json
+[
+  {
+    "mac": "0123456789012345678901",
+    "mode": "agents_only",
+    "tokens": ["abcdefghijabcdefghij_-"],
+    "lab_phones": ["lab-ios-0123abcd", "tag:ci"]
+  }
+]
+```
+
+Each entry is an alias or `tag:<tag>`. A grant with `lab_phones` in another mode makes the file
+invalid.
+
+## Hold a phone from an agent
+
+```sh
+tether mcp fleet https://fleet.example.com --allow-devices --physical
+```
+
+With `--physical`, `list_devices`, `explain_devices` and `connect_device` see only the lab phones
+the token's pool names, never simulators or emulators. Without it they see only virtual devices.
+One answer never mixes the two. Bookings and warm routing offer virtual devices only.
+
+From a shell or a CI job, one command per action:
+
+```sh
+tether-fleet device connect lab --physical --platform ios --lease-seconds 900 --allow-screenshots
+tether-fleet device tap "Book a cabin" -n lab
+tether-fleet device disconnect lab
+```
+
+The phone is claimed without a booking, so nothing renews the hold: the command's background process
+counts `--lease-seconds` and releases the phone then. A phone someone holds, or that is being
+cleaned, is busy: `--wait SECONDS` queues for it. The rest is as in
+[Hold a device from the shell](fleet-cli.md#hold-a-device-from-the-shell).
+
+A holder may read the screen and UI tree, tap, swipe, type, press keys and buttons, go back,
+rotate, launch apps, end an app a person installed and, with approval on the Mac, open an address.
+Tether's tools do not boot, restart or shut down a phone, change a foldable's posture, run flows,
+choose a service tier, keep files for the hold or install a build: the hub stages builds for
+simulators and emulators only, and Tether never re-signs one for a real phone. Clearing app data
+works on Android only.
+
+That limits the tools, not the phone. A holder who can tap can do on the screen what a person holding
+the phone can: open Settings or an app store, install an app, restart the phone.
+
+Every call checks, on the Mac, that the phone is enrolled there and held by the caller's own
+hold. Anything else is refused as if the device did not exist.
+
+## Cleanup after a hold
+
+Tether writes the hold to the enrollment file before the holder gets the phone, then holds the
+phone in its device sessions as it holds a simulator. When the hold ends, for whatever reason (the
+holder released it, its connection or the hub link was lost, it expired, the Mac stopped), the
+device sessions let the phone go, Tether waits until the calls under way returned and what they
+started was stopped, and the phone shows `cleaning`. When it is the phone's turn, or the Mac starts
+again after stopping during a hold or a cleanup, Tether:
+
+1. checks that the same phone answers under the enrolled ID, and stops if it does not;
+2. removes every app that is not on the phone's kept list, including those the hold installed,
+   checking the phone again before each removal;
+3. lists the apps again and fails if any of them remains;
+4. on Android, fails if a kept app was uninstalled and installed anew (`kept_app_replaced`), if
+   debugging over the network was turned on (`wireless_debugging_on`), or if the phone has a second
+   user or a work profile (`other_users`);
+5. reports how many kept apps are missing, so the operator can restore them. They are not put
+   back.
+
+On iOS, cleanup sees the apps developer tools can see: apps from the App Store and TestFlight are
+invisible to them and never touched. On Android it sees the user-installed apps. To keep an app
+between holds, install it and enroll the phone again.
+
+Tether never erases, resets, restarts or unpairs a phone, changes its settings, or reads its
+messages, photos, contacts, accounts or notifications, and offers no tool that does.
+
+### What cleanup does not undo
+
+Cleanup removes apps. Everything else a holder changed stays for the next one:
+
+- settings, such as the language, the keyboard, a proxy, a VPN or accessibility services;
+- accounts signed in to, and certificates and profiles added;
+- the data of the apps the phone keeps, and files, photos and browser history;
+- a passcode.
+
+So all tokens that may hold a phone must trust each other. Where they do not, give each its own
+phones, with aliases or tags in the [device pool](#name-the-phones-in-a-device-pool), and reset a
+phone yourself before it changes hands.
+
+On an iPhone or iPad Tether cannot tell that a kept app was replaced by another one with the same ID.
+An ordinary update of a kept app is fine on either platform.
+
+A holder can also put a phone out of service, with a passcode or an app that is a device
+administrator: it stays `absent` or `blocked` until you have looked at it.
+
+### When cleanup fails
+
+A phone whose cleanup failed is `blocked`, and the log says why. Tether tries again after 30
+seconds, then 1, 2 and 4 minutes, and stops after the fifth failure. An unplugged phone counts no
+attempt; it is cleaned when it returns. One phone's slow cleanup does not hold up the others.
+
+When the state folder takes no writes (a full disk, say), a hold still ends at once, and the phone
+stays `cleaning` until Tether can write again and has cleaned it.
+
+The Mac logs `lab_hold_started`, `lab_hold_ended`, `lab_phone_absent`, `lab_phone_returned`,
+`lab_phone_cleaned`, `lab_cleanup_failed` and `lab_phone_enrolled` with aliases and counts only.
+
+## Limits
+
+- Installs are not available on lab phones (see above).
+- A lab phone reports no `capabilities`, so a request that filters by them finds none. Leave the
+  filter out, and choose phones by platform, model or system version.

@@ -29,6 +29,9 @@
 //! }
 //! ```
 //!
+//! The same socket takes the owner's requests about iOS runtimes and Android images
+//! (`/v1/components`, see `crate::components`), the only ones that change anything.
+//!
 //! `sessions` says whether the Mac keeps one person per device. On such a Mac a device without
 //! `session` is free; a session's `state` is `held` or `waiting` (with `until`), and its
 //! `holder` is `member` (with `member`), `local` (someone who paired at that Mac, never named) or
@@ -42,7 +45,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Empty, Full};
+use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
@@ -60,6 +63,8 @@ pub const SOCKET_FILE: &str = "hub.sock";
 const MAX_SOCKET_PATH: usize = 103;
 /// How long `status` waits for the hub.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest request about components, mostly names of Macs.
+const MAX_ASK: usize = 64 * 1024;
 
 /// The socket's path for a state folder.
 pub fn socket_path(state: &Path) -> PathBuf {
@@ -71,6 +76,9 @@ pub fn socket_path(state: &Path) -> PathBuf {
 pub struct HubInfo {
     pub listen: std::net::SocketAddr,
     pub public_origin: Option<String>,
+    pub https: Option<tokio::sync::watch::Receiver<Value>>,
+    /// The SSH tunnel's state (`--tunnel`), when there is one.
+    pub tunnel: Option<tokio::sync::watch::Receiver<Value>>,
     pub started_at: i64,
 }
 
@@ -126,7 +134,7 @@ pub async fn serve(shared: Arc<Shared>, listener: UnixListener, info: HubInfo) {
             let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let shared = shared.clone();
                 let info = info.clone();
-                async move { Ok::<_, std::convert::Infallible>(answer(&shared, &info, &request)) }
+                async move { Ok::<_, std::convert::Infallible>(answer(&shared, &info, request).await) }
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service);
@@ -135,11 +143,38 @@ pub async fn serve(shared: Arc<Shared>, listener: UnixListener, info: HubInfo) {
     }
 }
 
-fn answer<B>(shared: &Shared, info: &HubInfo, request: &Request<B>) -> Response<Full<Bytes>> {
-    let (status, body) = match (request.method(), request.uri().path()) {
+async fn answer(
+    shared: &Shared,
+    info: &HubInfo,
+    request: Request<hyper::body::Incoming>,
+) -> Response<Full<Bytes>> {
+    let path = request.uri().path().to_owned();
+    let (status, mut body) = match (request.method(), path.as_str()) {
         (&Method::GET, "/v1/status") => (StatusCode::OK, live(shared, info)),
+        (&Method::GET, "/v1/logs") if request.uri().query().is_none() => {
+            (StatusCode::OK, shared.notices.events.snapshot())
+        }
+        (&Method::GET, "/v1/components") => {
+            shared.refresh();
+            (StatusCode::OK, crate::components::overview(shared))
+        }
+        (&Method::POST, "/v1/components") => ask_components(shared, request.into_body()).await,
+        (&Method::GET, path) if path.starts_with("/v1/components/") => {
+            match shared.components.view(&path["/v1/components/".len()..]) {
+                Some(view) => (StatusCode::OK, view),
+                None => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+            }
+        }
+        (&Method::GET, "/v1/admission") => (
+            StatusCode::OK,
+            match shared.admission_runs.said() {
+                Some(said) => json!({"at": said.at, "reason": said.reason, "text": said.text}),
+                None => json!({}),
+            },
+        ),
         _ => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
     };
+    crate::http::describe(status, &mut body);
     let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
     *response.status_mut() = status;
     response.headers_mut().insert(
@@ -147,6 +182,27 @@ fn answer<B>(shared: &Shared, info: &HubInfo, request: &Request<B>) -> Response<
         http::HeaderValue::from_static("application/json"),
     );
     response
+}
+
+/// Starts what the owner of the state folder asks of the Macs, who may do at least as much as an
+/// administrator.
+async fn ask_components(
+    shared: &Shared,
+    body: hyper::body::Incoming,
+) -> (StatusCode, serde_json::Value) {
+    let ask = http_body_util::Limited::new(body, MAX_ASK)
+        .collect()
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok());
+    let Some(ask) = ask else {
+        let error = json!({ "error": "The hub cannot read the request." });
+        return (StatusCode::BAD_REQUEST, error);
+    };
+    match crate::components::begin(shared, &ask, None) {
+        Ok(view) => (StatusCode::ACCEPTED, view),
+        Err(refused) => (refused.status, refused.body()),
+    }
 }
 
 /// The running hub's answer.
@@ -158,6 +214,8 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
             "version": env!("CARGO_PKG_VERSION"),
             "listen": info.listen.to_string(),
             "public_origin": info.public_origin,
+            "https": info.https.as_ref().map(|status| status.borrow().clone()),
+            "tunnel": info.tunnel.as_ref().map(|status| status.borrow().clone()),
             "started_at": info.started_at,
             // How long a device session waits for a holder who went away, on every Mac.
             "session_grace_seconds": grace.unwrap_or(shared.session_grace.as_secs()),
@@ -166,12 +224,19 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
             // is no limit. The agents' cap per Mac; null lets each Mac work it out.
             "load_limit_percent": shared.load_limit,
             "agent_devices": shared.agent_devices,
+            // The settings that differ from their default, by key, and none of the paths: the
+            // limits as they are now, the others as the hub started.
+            "settings": shared.settings_shown(),
             "database": {
                 "path": shared.history.path().display().to_string(),
                 "bytes": shared.history.size_bytes(),
             },
         },
-        "hosts": shared.listing(),
+        "hosts": shared.operator_listing(),
+        // Who holds a device and who waits for one (see `operations::bookings::overview`).
+        "bookings": crate::operations::bookings::overview(shared),
+        // Whether the event history cannot be written now: `logs` then shows only what was saved.
+        "eventHistory": {"failing": shared.operations.failing()},
     })
 }
 
@@ -197,6 +262,8 @@ pub fn offline(state: &StateDir) -> Result<Value, String> {
                 "id": record.id,
                 "name": record.name,
                 "connected": false,
+                "agent_draining": record.drain_agents,
+                "agent_slots": null,
                 "tether_version": null,
                 "last_seen": last_seen.get(&record.id),
                 "level": "unknown",
@@ -216,6 +283,8 @@ pub fn offline(state: &StateDir) -> Result<Value, String> {
     Ok(json!({
         "hub": {
             "running": false,
+            // What `settings.json` sets beyond the defaults; null when the file cannot be used.
+            "settings": crate::settings::shown_in_file(state.path()).ok(),
             "database": history.as_ref().map(|history| json!({
                 "path": history.path().display().to_string(),
                 "bytes": history.size_bytes(),
@@ -237,6 +306,24 @@ pub enum AskError {
 
 /// Asks the hub running with state folder `state` for its status.
 pub async fn ask(state: &Path) -> Result<Value, AskError> {
+    query(state, "/v1/status").await
+}
+
+pub(crate) async fn query(state: &Path, route: &str) -> Result<Value, AskError> {
+    match request(state, Method::GET, route, Bytes::new()).await? {
+        (StatusCode::OK, value) => Ok(value),
+        (status, _) => Err(AskError::Failed(format!("the hub answered {status}"))),
+    }
+}
+
+/// Sends one request to the hub running with state folder `state`. An answer that is no JSON is
+/// null, unless it is meant to be a success.
+pub(crate) async fn request(
+    state: &Path,
+    method: Method,
+    route: &str,
+    body: Bytes,
+) -> Result<(StatusCode, Value), AskError> {
     let path = socket_path(state);
     if path.as_os_str().len() > MAX_SOCKET_PATH {
         return Err(AskError::NotRunning(format!(
@@ -253,22 +340,33 @@ pub async fn ask(state: &Path) -> Result<Value, AskError> {
             .await
             .map_err(failed)?;
         tokio::spawn(connection);
-        let request = Request::get("/v1/status")
+        let request = Request::builder()
+            .method(method)
+            .uri(route)
             .header(http::header::HOST, "localhost")
-            .body(Empty::<Bytes>::new())
+            .body(Full::new(body))
             .expect("a valid request");
         let response = sender.send_request(request).await.map_err(failed)?;
         let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(failed)?
-            .to_bytes();
-        if status != StatusCode::OK {
-            return Err(AskError::Failed(format!("the hub answered {status}")));
+        let body = if route == "/v1/logs" {
+            http_body_util::Limited::new(response.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .map_err(|e| AskError::Failed(e.to_string()))?
+                .to_bytes()
+        } else {
+            response
+                .into_body()
+                .collect()
+                .await
+                .map_err(failed)?
+                .to_bytes()
+        };
+        match serde_json::from_slice(&body) {
+            Ok(value) => Ok((status, value)),
+            Err(_) if !status.is_success() => Ok((status, Value::Null)),
+            Err(error) => Err(AskError::Failed(error.to_string())),
         }
-        serde_json::from_slice(&body).map_err(|error| AskError::Failed(error.to_string()))
     };
     match tokio::time::timeout(STATUS_TIMEOUT, exchange).await {
         Ok(result) => result,
@@ -300,6 +398,11 @@ pub async fn run(state: &StateDir, json_output: bool, out: &mut impl Write) -> R
         )
     } else {
         write_table(&status, state.path(), why_offline.as_deref(), now(), out)
+            .and_then(|()| crate::operations::bookings::write_overview(&status, out))
+            .and_then(|()| match crate::operations::history_warning(&status) {
+                Some(warning) => writeln!(out, "\n{warning}"),
+                None => Ok(()),
+            })
     };
     written.map_err(|error| error.to_string())
 }
@@ -335,6 +438,7 @@ pub fn write_table(
             hub["listen"].as_str().unwrap_or("?"),
             ago(hub["started_at"].as_i64(), now),
         )?;
+        write_tunnel(&hub["tunnel"], now, out)?;
     } else {
         writeln!(
             out,
@@ -413,6 +517,16 @@ pub fn write_table(
         ]);
     }
     write_rows(&rows, "", out)?;
+    for host in hosts.iter().filter(|host| host["agent_draining"] == true) {
+        let slots = host["agent_slots"]
+            .as_u64()
+            .map_or_else(|| "unknown".to_owned(), |count| count.to_string());
+        writeln!(
+            out,
+            "{} agents draining, outstanding slots {slots}",
+            plain(host["id"].as_str().unwrap_or_default())
+        )?;
+    }
     if from_history {
         writeln!(
             out,
@@ -593,9 +707,62 @@ fn ago(at: Option<i64>, now: i64) -> String {
     }
 }
 
+/// The SSH tunnel's line, if the hub has one.
+fn write_tunnel(tunnel: &Value, now: i64, out: &mut impl Write) -> io::Result<()> {
+    let Some(state) = tunnel["state"].as_str() else {
+        return Ok(());
+    };
+    let state = match state {
+        "starting" => "starting",
+        "up" => "up",
+        "unchecked" => "running but unchecked",
+        _ => "down",
+    };
+    write!(
+        out,
+        "The tunnel through {} is {state}, since {}.",
+        tunnel["server"].as_str().unwrap_or("?"),
+        ago(tunnel["since"].as_i64(), now),
+    )?;
+    match tunnel["problem"].as_str() {
+        Some(problem) => writeln!(out, " {problem}"),
+        None => writeln!(out),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_how_the_tunnel_is() {
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW - 120,
+                     "database": null,
+                     "tunnel": { "server": "192.0.2.4:22", "remote_port": 39002,
+                                 "state": "down", "since": NOW - 300,
+                                 "problem": "The server refused the hub's SSH key." } },
+            "hosts": [],
+        });
+        assert_eq!(
+            table(&status, None),
+            "\
+The hub is running on 127.0.0.1:48640, started 2 min ago. No load history yet.
+The tunnel through 192.0.2.4:22 is down, since 5 min ago. The server refused the hub's SSH key.
+
+No Macs. Add one with: host add <name>
+"
+        );
+        let mut out = Vec::new();
+        let tunnel = json!({ "server": "192.0.2.4:22", "state": "unchecked", "since": NOW - 60,
+                             "problem": "From this machine the public address leads here." });
+        write_tunnel(&tunnel, NOW, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "The tunnel through 192.0.2.4:22 is running but unchecked, since 1 min ago. \
+             From this machine the public address leads here.\n"
+        );
+    }
 
     const NOW: i64 = 1_797_156_000;
 

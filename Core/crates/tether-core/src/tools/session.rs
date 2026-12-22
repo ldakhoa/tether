@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
 use super::exec::{self, Executor};
+use super::lease_operation::{DeviceEnd, device_end};
 use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
@@ -151,6 +152,16 @@ pub struct ToolSession {
     watching: WatchRuns,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
+    /// Set by [`ToolSession::allow_lease_operation`]: the hold's file, and the one call that may
+    /// still use it.
+    lease_file: OnceLock<super::lease_operation::LeaseFile>,
+    /// Whether a call of this session was approved and went to its device.
+    reached_device: tokio::sync::watch::Sender<bool>,
+    /// Whether the device was done with the last call that reached it.
+    device_done: AtomicBool,
+    /// Set by [`ToolSession::asks_within`].
+    approval_limit: Option<Duration>,
+    lease_call: Mutex<Option<ToolCall>>,
     /// Set by [`ToolSession::keep_to_device_holds`].
     keeps_holds: AtomicBool,
     /// Set by [`ToolSession::leave_out_of_activity`].
@@ -159,7 +170,12 @@ pub struct ToolSession {
     remembers_slim_choice: AtomicBool,
     release_on_close: AtomicBool,
     virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
+    /// With a pinned device that is an enrolled lab phone: the lab's word on whether this
+    /// session's lease holds it. Without it, a pinned device must be virtual.
+    lab: Option<Arc<dyn crate::lab::HeldPhones>>,
     service_start: Option<(String, bool)>,
+    /// Set only on the session [`ToolSession::restart_with_build`] makes for its four steps.
+    build_restart: Option<BuildRestart>,
     /// The software name the agent sent (`clientInfo.name`), which picks a goal's model.
     software: Mutex<Option<String>>,
 }
@@ -253,6 +269,56 @@ pub(super) const NO_LONGER_HELD: &str = "the device is no longer the agents'";
 pub(super) const SCREEN_NOT_SHOWN: &str =
     "The screen is not shown: the device is no longer the agents'.";
 
+/// What [`ToolSession::restart_with_build`] covers with its one question.
+struct BuildRestart {
+    path: String,
+    app: String,
+    /// Set when the Mac refused the restart's start turn, before the device was touched.
+    start_refused: Arc<AtomicBool>,
+}
+
+/// The step of a restart with a build that failed. `Approval` comes before anything changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildRestartStep {
+    Approval,
+    /// The Mac would not give the device a turn to restart, before or after the question.
+    /// Nothing changed.
+    Turn,
+    Restart,
+    Install,
+    Clear,
+    Launch,
+}
+
+impl BuildRestartStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Turn => "turn",
+            Self::Restart => "restart",
+            Self::Install => "install",
+            Self::Clear => "clear",
+            Self::Launch => "launch",
+        }
+    }
+}
+
+/// Why a restart with a build stopped, and at which step.
+#[derive(Debug)]
+pub struct BuildRestartFailure {
+    pub step: BuildRestartStep,
+    pub failure: ToolFailure,
+    /// Whether the device may have changed: false when the action stopped before the restart
+    /// touched it (a refusal, a declined question, a refused start turn), so the installation
+    /// the hold made is still there.
+    pub changed: bool,
+    /// Whether the step may still go on at the device.
+    pub end: DeviceEnd,
+}
+
+/// The longest the install step of [`ToolSession::restart_with_build`] may take.
+pub const BUILD_RESTART_INSTALL_LIMIT: Duration = Duration::from_secs(120);
+
 /// A question to put to the user before a call runs.
 struct Approval {
     title: String,
@@ -283,6 +349,10 @@ impl ToolSession {
             .collect()
     }
 
+    pub(crate) fn host(&self) -> &ToolHost {
+        &self.host
+    }
+
     pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
         let owner = host.temporary.new_owner();
         let watching = WatchRuns::new(host.observer.clone());
@@ -301,12 +371,19 @@ impl ToolSession {
             notice: Mutex::new(None),
             watching,
             sent_file: OnceLock::new(),
+            lease_file: OnceLock::new(),
+            reached_device: tokio::sync::watch::Sender::new(false),
+            device_done: AtomicBool::new(false),
+            approval_limit: None,
+            lease_call: Mutex::new(None),
             keeps_holds: AtomicBool::new(false),
             unlisted: AtomicBool::new(false),
             remembers_slim_choice: AtomicBool::new(false),
             release_on_close: AtomicBool::new(false),
             virtual_device: None,
+            lab: None,
             service_start: None,
+            build_restart: None,
             software: Mutex::new(None),
         }
     }
@@ -322,7 +399,21 @@ impl ToolSession {
     /// hub's agent, say): every call asks the lease first. What the session reads from the device
     /// is the lease's own, under its client's id, until the lease refuses it or the session
     /// closes.
-    pub fn pin_virtual_device(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+    pub fn pin_virtual_device(self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.pin_device(id, lease, None)
+    }
+
+    /// [`ToolSession::pin_virtual_device`] for a device that may also be a real phone: one this
+    /// Mac's operator enrolled and `lab` says the lease holds now (docs/fleet-lab-phones.md).
+    /// Every call checks [`ToolSession::pinned_device`], so a phone nobody enrolled, or one whose
+    /// hold ended, is refused like a missing device.
+    pub fn pin_device(
+        mut self,
+        id: String,
+        lease: Arc<dyn DeviceHolds>,
+        lab: Option<Arc<dyn crate::lab::HeldPhones>>,
+    ) -> Self {
+        self.lab = lab;
         self.refs = RefOwner::Lease(locked(&self.client).id.clone());
         let lease = Arc::new(ForgetsOnRefusal {
             host: self.host.clone(),
@@ -352,6 +443,20 @@ impl ToolSession {
         &self.refs
     }
 
+    /// The one check for a pinned session's device: a simulator or emulator, or a real phone
+    /// enrolled on this Mac and held by this session's lease. Anything else is no device. The
+    /// fleet circuit asks this too, rather than a check of its own.
+    pub async fn pinned_device(&self, id: &str) -> Option<DeviceDescriptor> {
+        let device = self.host.registry.exact_device(id).await?;
+        match device.kind {
+            DeviceKind::Simulator | DeviceKind::Emulator => Some(device),
+            DeviceKind::Physical => match &self.lab {
+                Some(lab) if lab.holds(id).await => Some(device),
+                _ => None,
+            },
+        }
+    }
+
     pub async fn prepare_flow_network(&self) -> Result<(), ToolFailure> {
         self.prepare_flow(false).await
     }
@@ -371,7 +476,9 @@ impl ToolSession {
             unless_cancelled(lease.agent_call(id))
                 .await?
                 .map_err(ToolFailure::Denied)?;
-            let device = unless_cancelled(self.host.registry.exact_virtual_device(id)).await?;
+            let device = unless_cancelled(self.pinned_device(id))
+                .await?
+                .filter(|device| device.kind != DeviceKind::Physical);
             if current_cancellation().is_some_and(|token| token.is_cancelled()) {
                 return Err(ToolFailure::Cancelled);
             }
@@ -461,6 +568,203 @@ impl ToolSession {
                 &Map::from_iter([("device".into(), Value::String(id.clone()))]),
             )
             .await
+    }
+
+    /// Restarts the pinned device with the build its hold installed: one question to the person
+    /// at the Mac for the whole action, then restart the device, install `staged_path` again,
+    /// clear the data of `app` and launch it. A refusal comes before the restart. A step that
+    /// fails stops there, leaves the device running and names the step; nothing is repeated.
+    pub async fn restart_with_build(
+        &self,
+        staged_path: &str,
+        app: &str,
+    ) -> Result<ToolOutput, BuildRestartFailure> {
+        let before = |failure| BuildRestartFailure {
+            step: BuildRestartStep::Approval,
+            failure,
+            changed: false,
+            end: DeviceEnd::Known,
+        };
+        let Some((id, lease)) = &self.virtual_device else {
+            return Err(before(ToolFailure::Denied(
+                "A fleet device hold is required.".into(),
+            )));
+        };
+        if !super::call::exact_app_id(app) {
+            return Err(before(ToolFailure::Invalid(
+                "Name the app with its exact app ID.".into(),
+            )));
+        }
+        for tool in [
+            Tool::RestartDevice,
+            Tool::InstallApp,
+            Tool::ClearAppData,
+            Tool::LaunchApp,
+        ] {
+            if !self.offers(tool) {
+                return Err(before(ToolFailure::Invalid(format!(
+                    "{} is not available in this Tether.",
+                    tool.name()
+                ))));
+            }
+        }
+        let device = self
+            .host
+            .registry
+            .exact_virtual_device(id)
+            .await
+            .ok_or_else(|| {
+                before(ToolFailure::Denied(
+                    "The virtual device is no longer available.".into(),
+                ))
+            })?;
+        super::lifecycle::check_restart(&device).map_err(before)?;
+        let name = last_component(staged_path);
+        check_install_file(&name, &device).map_err(before)?;
+        lease
+            .agent_call(id)
+            .await
+            .map_err(|sentence| before(ToolFailure::Denied(sentence)))?;
+        // A start the Mac would refuse (an agents-only Mac, say) is refused before anyone is
+        // asked. Only a check: no turn is held while a person thinks.
+        if let Some(sentence) = lease.start_refusal(id, true).await {
+            return Err(BuildRestartFailure {
+                step: BuildRestartStep::Turn,
+                failure: ToolFailure::Failed(sentence),
+                changed: false,
+                end: DeviceEnd::Known,
+            });
+        }
+        let client = locked(&self.client).name.clone();
+        let approval = Approval {
+            title: format!("Restart {} with {name} and clear {app}?", device.name),
+            detail: format!(
+                "{client} wants to restart {}, install {name} from the fleet build library again, permanently clear the data of {app} and launch it.",
+                device.name
+            ),
+            what: format!("restart {} with {name}", device.name),
+        };
+        let mut session = Self::new(self.host.clone(), self.client());
+        session.virtual_device = Some((id.clone(), lease.clone()));
+        let start_refused = Arc::new(AtomicBool::new(false));
+        session.build_restart = Some(BuildRestart {
+            path: staged_path.to_owned(),
+            app: app.to_owned(),
+            start_refused: start_refused.clone(),
+        });
+        session.installs_sent_file(staged_path);
+        if let Some(terminal) = locked(&self.terminal).clone() {
+            session.attach_terminal(terminal);
+        }
+        session
+            .ask(
+                Tool::ClearAppData,
+                false,
+                Asking::EveryTime,
+                true,
+                approval,
+                Some(&device),
+                &|_| {},
+            )
+            .await
+            .map_err(before)?;
+        let device_argument = || Map::from_iter([("device".into(), Value::String(id.clone()))]);
+        let steps = [
+            (
+                BuildRestartStep::Restart,
+                Tool::RestartDevice,
+                device_argument(),
+            ),
+            (BuildRestartStep::Install, Tool::InstallApp, {
+                let mut arguments = device_argument();
+                arguments.insert("path".into(), Value::String(staged_path.to_owned()));
+                arguments
+            }),
+            (BuildRestartStep::Clear, Tool::ClearAppData, {
+                let mut arguments = device_argument();
+                arguments.insert("bundle_id".into(), Value::String(app.to_owned()));
+                arguments
+            }),
+            (BuildRestartStep::Launch, Tool::LaunchApp, {
+                let mut arguments = device_argument();
+                arguments.insert("bundle_id".into(), Value::String(app.to_owned()));
+                arguments.insert("terminate_running".into(), Value::Bool(true));
+                arguments
+            }),
+        ];
+        for (step, tool, arguments) in steps {
+            // The hold may have ended while the person thought or the last step ran. Asked here,
+            // so the answer names that and not a failed step.
+            if let Err(sentence) = lease.agent_call(id).await {
+                return Err(BuildRestartFailure {
+                    step,
+                    failure: ToolFailure::Denied(sentence),
+                    changed: step != BuildRestartStep::Restart,
+                    end: DeviceEnd::Known,
+                });
+            }
+            let cancelled = || current_cancellation().is_some_and(|token| token.is_cancelled());
+            // The steps before it ended, and this one never reaches the device.
+            if cancelled() {
+                return Err(BuildRestartFailure {
+                    step,
+                    failure: ToolFailure::Cancelled,
+                    changed: step != BuildRestartStep::Restart,
+                    end: DeviceEnd::Known,
+                });
+            }
+            let call = session.call(tool.name(), &arguments);
+            // The install is bounded as a fleet install is, so the steps after it still fit in
+            // the Mac's limit for the whole action.
+            let ended = if step == BuildRestartStep::Install {
+                tokio::time::timeout(BUILD_RESTART_INSTALL_LIMIT, call)
+                    .await
+                    .ok()
+            } else {
+                Some(call.await)
+            };
+            let (result, end) = match ended {
+                Some(result) => {
+                    let end = device_end(&session, &result, cancelled());
+                    (result, end)
+                }
+                None => (
+                    Err(ToolFailure::Failed(format!(
+                        "The install took longer than {} and was stopped.",
+                        describe_duration(BUILD_RESTART_INSTALL_LIMIT)
+                    ))),
+                    DeviceEnd::Stopped,
+                ),
+            };
+            let failure = match result {
+                Ok(output) if !output.is_error => continue,
+                Ok(output) => ToolFailure::Failed(output.joined_text()),
+                Err(failure) => failure,
+            };
+            // Before the restart touched the device, a refused start turn or a refused hold
+            // changed nothing.
+            if step == BuildRestartStep::Restart && start_refused.load(Ordering::Relaxed) {
+                return Err(BuildRestartFailure {
+                    step: BuildRestartStep::Turn,
+                    failure,
+                    changed: false,
+                    end: DeviceEnd::Known,
+                });
+            }
+            let untouched =
+                step == BuildRestartStep::Restart && matches!(failure, ToolFailure::Denied(_));
+            return Err(BuildRestartFailure {
+                step,
+                failure,
+                changed: !untouched,
+                end,
+            });
+        }
+        Ok(ToolOutput::text(format!(
+            "Restarted {}, installed {name} again, cleared the data of {app} and launched it.",
+            device.name
+        ))
+        .with_summary(format!("Restart {} with {name}", device.name)))
     }
 
     pub(crate) fn release_on_close(&self) {
@@ -557,7 +861,7 @@ impl ToolSession {
         let Some(terminal) = locked(&self.terminal).clone() else {
             return Ok(None);
         };
-        let timeout = self.host.approval_timeout;
+        let timeout = self.approval_timeout();
         match unless_cancelled(tokio::time::timeout(timeout, terminal.ask(question))).await? {
             Ok(reply) => Ok(reply),
             Err(_) => Err(ToolFailure::Failed(format!(
@@ -600,6 +904,69 @@ impl ToolSession {
         let _ = self.sent_file.set(path.to_owned());
     }
 
+    /// Lets this pinned session run the call `tool` with `arguments` once, exactly as given: one
+    /// operation of a hold on its `file` ([`super::lease_operation`]). The call asks the person
+    /// at the Mac as any agent's would, naming the file by its entry name. Only `write_app_file`,
+    /// `read_app_file` and `add_media` qualify, and only on the pinned device; anything else, a
+    /// second call or a session already made for another file is refused.
+    pub fn allow_lease_operation(
+        &self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+        file: super::lease_operation::LeaseFile,
+    ) -> Result<(), ToolFailure> {
+        let refused = || ToolFailure::Denied("Not available on this connection.".into());
+        let Some((id, _)) = &self.virtual_device else {
+            return Err(refused());
+        };
+        let tool = Tool::from_name(tool)
+            .filter(|tool| {
+                matches!(
+                    tool,
+                    Tool::WriteAppFile | Tool::ReadAppFile | Tool::AddMedia
+                )
+            })
+            .ok_or_else(refused)?;
+        let parsed = ParsedCall::parse(tool, arguments, &self.host.paths.home)?;
+        if parsed.device.as_ref() != Some(id) {
+            return Err(refused());
+        }
+        self.lease_file.set(file).map_err(|_| refused())?;
+        *locked(&self.lease_call) = Some(parsed.call);
+        Ok(())
+    }
+
+    /// Whether a call of this session was approved and went to its device. A call that ended
+    /// before, say while the person at the Mac was still asked, changed nothing there.
+    pub(super) fn reached_device(&self) -> bool {
+        *self.reached_device.borrow()
+    }
+
+    /// Whether the device was done with the last call that reached it. The call itself can still
+    /// end as cancelled after that, while it asks whether the device is the caller's.
+    pub(super) fn device_done(&self) -> bool {
+        self.device_done.load(Ordering::Relaxed)
+    }
+
+    /// Waits until [`Self::reached_device`].
+    pub(super) async fn reaches_device(&self) {
+        let mut reached = self.reached_device.subscribe();
+        // The sender lives as long as the session.
+        let _ = reached.wait_for(|reached| *reached).await;
+    }
+
+    /// Withdraws a question of this session after `limit` when the host would wait longer: for a
+    /// caller that has to answer within a time of its own.
+    pub(super) fn asks_within(mut self, limit: Duration) -> Self {
+        self.approval_limit = Some(limit);
+        self
+    }
+
+    fn approval_timeout(&self) -> Duration {
+        let host = self.host.approval_timeout;
+        self.approval_limit.map_or(host, |limit| limit.min(host))
+    }
+
     /// Lets `tool` run in this session without asking, as if the person had allowed it for the
     /// session. For a caller whose permission was given another way: a remote `network_start`
     /// is allowed by the host's network-capture setting.
@@ -630,10 +997,17 @@ impl ToolSession {
         if matches!(self.refs, RefOwner::Lease(_)) {
             self.host.ax_refs.forget_everywhere(&self.refs);
         }
-        self.host
+        // Also drop cached screens when a temporary simulator was already gone.
+        let temporary = self.host.temporary.ids_of(self.owner);
+        let deleted = self
+            .host
             .temporary
             .delete_owned_by(&self.host.registry, self.owner)
-            .await
+            .await;
+        for id in temporary {
+            self.host.ax_refs.retire(&id);
+        }
+        deleted
     }
 
     pub fn client(&self) -> AgentClient {
@@ -682,7 +1056,7 @@ impl ToolSession {
             recorder.finish(ActivityOutcome::Failed("Unknown tool".into()), None);
             return Err(ToolFailure::Invalid(format!("Unknown tool \"{name}\".")));
         };
-        let parsed = match ParsedCall::parse(tool, arguments, &self.host.paths.home) {
+        let mut parsed = match ParsedCall::parse(tool, arguments, &self.host.paths.home) {
             Ok(parsed) => parsed,
             Err(error) => {
                 recorder.begin(format!("{name} (invalid arguments)"), None);
@@ -690,9 +1064,16 @@ impl ToolSession {
                 return Err(error);
             }
         };
+        let review_selection = matches!(parsed.call, ToolCall::Review(ReviewCall::Request { .. }))
+            .then(|| self.host.reviews.begin_selection());
         let device = if let Some((id, _)) = &self.virtual_device {
             let staged_install = matches!(&parsed.call, ToolCall::InstallApp { path }
                 if self.sent_file.get() == Some(path));
+            // The lease's one operation, used up by this call whatever it does.
+            let lease_operation = parsed.device.as_ref() == Some(id) && {
+                let mut slot = locked(&self.lease_call);
+                slot.take_if(|call| *call == parsed.call).is_some()
+            };
             let posture = matches!(
                 &parsed.call,
                 ToolCall::Settings(super::settings::SettingsCall::Fold(
@@ -702,8 +1083,10 @@ impl ToolSession {
             if !parsed.needs_device()
                 || parsed.device.as_ref() != Some(id)
                 || !(staged_install
+                    || lease_operation
                     || posture
-                    || (tool == Tool::RestartDevice && self.service_start.is_some())
+                    || (tool == Tool::RestartDevice
+                        && (self.service_start.is_some() || self.build_restart.is_some()))
                     || matches!(
                         tool,
                         Tool::BootDevice
@@ -727,21 +1110,34 @@ impl ToolSession {
                             | Tool::PressButton
                             | Tool::LaunchApp
                             | Tool::ClearAppData
+                            | Tool::OpenUrl
+                            | Tool::TerminateApp
                     ))
             {
                 return Err(ToolFailure::Denied(
                     "Not available on this connection.".into(),
                 ));
             }
-            Some(
-                self.host
-                    .registry
-                    .exact_virtual_device(id)
-                    .await
-                    .ok_or_else(|| {
-                        ToolFailure::Denied("The virtual device is no longer available.".into())
-                    })?,
-            )
+            if let ToolCall::OpenUrl { url } = &parsed.call
+                && url
+                    .split_once(':')
+                    .is_some_and(|(scheme, _)| scheme.trim().eq_ignore_ascii_case("file"))
+            {
+                // On a simulator a file: address can name a file of this Mac.
+                return Err(ToolFailure::Invalid(
+                    "open_url: a held device does not open a file: address, because it can name a file on the Mac. Use another address.".into(),
+                ));
+            }
+            let device = self
+                .pinned_device(id)
+                .await
+                .ok_or_else(|| ToolFailure::Denied("The device is no longer available.".into()))?;
+            if device.kind == DeviceKind::Physical
+                && let Some(refusal) = lab_refusal(tool, device.platform, staged_install || posture)
+            {
+                return Err(ToolFailure::Denied(refusal.into()));
+            }
+            Some(device)
         } else if tool == Tool::ClearAppData {
             let id = parsed.device.as_deref().ok_or_else(|| {
                 ToolFailure::Invalid("Specify the exact device ID to clear app data.".into())
@@ -757,13 +1153,23 @@ impl ToolSession {
                         )
                     })?,
             )
+        } else if let ToolCall::Review(call @ ReviewCall::ResolveNote { .. }) = &mut parsed.call {
+            match call
+                .prepare_resolution(&self.host, parsed.device.as_deref(), self.ref_owner())
+                .await
+            {
+                Ok(device) => device,
+                Err(error) => {
+                    recorder.begin(parsed.call.summary(), None);
+                    return Err(Self::finish_failure(&mut recorder, error, false));
+                }
+            }
         } else if parsed.needs_device() {
             match self.host.registry.resolve(parsed.device.as_deref()).await {
                 Ok(device) => Some(device),
                 Err(error) => {
                     recorder.begin(parsed.call.summary(), None);
-                    let failure = ToolFailure::from(error);
-                    return Err(Self::finish_failure(&mut recorder, failure, false));
+                    return Err(Self::finish_failure(&mut recorder, error.into(), false));
                 }
             }
         } else {
@@ -781,6 +1187,19 @@ impl ToolSession {
             );
             return Err(Self::finish_failure(&mut recorder, failure, false));
         }
+        if matches!(parsed.call, ToolCall::Review(_)) {
+            let resolved = device.as_ref().map(|d| d.id.as_str());
+            // The browser was admitted for an exact id. A name or a blank target must
+            // never turn a device-scoped read into a different or unrestricted one.
+            let wrong_target = self.refs == RefOwner::Person
+                && (resolved.is_none()
+                    || resolved != arguments.get("device").and_then(Value::as_str));
+            if wrong_target {
+                recorder.begin(parsed.call.summary(), None);
+                let failure = ToolFailure::Failed("Review unavailable for this device.".into());
+                return Err(Self::finish_failure(&mut recorder, failure, false));
+            }
+        }
         if tool == Tool::ClearAppData && !device.as_ref().is_some_and(DeviceDescriptor::is_booted) {
             return Err(ToolFailure::Denied(
                 "Start the device before clearing app data.".into(),
@@ -788,7 +1207,7 @@ impl ToolSession {
         }
         // A Fleet call nests the whole tool pipeline under the ref, cancellation,
         // gesture and start scopes. Keep its large future off the worker stack.
-        let call = Box::pin(self.call_on(&parsed, device.as_ref(), recorder));
+        let call = Box::pin(self.call_on(&parsed, device.as_ref(), recorder, review_selection));
         let Some(device) = &device else {
             return call.await;
         };
@@ -805,6 +1224,7 @@ impl ToolSession {
         parsed: &ParsedCall,
         device: Option<&DeviceDescriptor>,
         mut recorder: ActivityRecorder,
+        review_selection: Option<crate::review::store::ReviewSelection<'_>>,
     ) -> Result<ToolOutput, ToolFailure> {
         let tool = parsed.tool;
         // One person per device: a person's device is not the agents' to read or drive. Releasing
@@ -839,7 +1259,8 @@ impl ToolSession {
                 self.request_user(message, *reason, device).await
             }
             ToolCall::Review(ReviewCall::Request { message, json }) => {
-                self.request_review(message, *json, device).await
+                self.request_review(message, *json, device, review_selection)
+                    .await
             }
             ToolCall::Review(call) => {
                 super::review::run(
@@ -895,6 +1316,10 @@ impl ToolSession {
             Err(failure) => {
                 let failure = match self.sent_file.get() {
                     Some(path) => failure_without_folder(failure, path),
+                    None => failure,
+                };
+                let failure = match self.lease_file.get() {
+                    Some(file) => failure_without_folder(failure, &file.path.to_string_lossy()),
                     None => failure,
                 };
                 Err(Self::finish_failure(
@@ -961,7 +1386,8 @@ impl ToolSession {
             ));
         };
         if *id != device.id
-            || self.host.registry.exact_virtual_device(id).await.as_ref() != Some(device)
+            || self.pinned_device(id).await.as_ref() != Some(device)
+            || device.kind == DeviceKind::Physical
         {
             return Err(ToolFailure::Denied("The virtual device changed.".into()));
         }
@@ -1097,10 +1523,15 @@ impl ToolSession {
         // marks its first contact with the device at installation.
         if tool != Tool::BuildAndRun {
             let _ = context.report.dispatched.set(tokio::time::Instant::now());
+            self.device_done.store(false, Ordering::Relaxed);
+            self.reached_device.send_replace(true);
         }
         let result = self
             .dispatch(parsed, device, holds_turn, progress, context)
             .await;
+        if result.is_ok() {
+            self.device_done.store(true, Ordering::Relaxed);
+        }
         if self.service_start.is_none() && matches!(&result, Ok(output) if !output.is_error) {
             context.report.sent_on_success(tool);
         }
@@ -1120,6 +1551,14 @@ impl ToolSession {
                 kind,
                 sentence,
             )));
+        }
+        // "Nothing was sent" is read off the session's own words, so a call that did send
+        // something before the input went missing says so around them.
+        if let Err(ToolFailure::Failed(message)) = &result
+            && super::reach::missing_input(message).is_some()
+            && let Some(sent) = context.report.action()
+        {
+            return Err(ToolFailure::Failed(format!("{sent} Then: {message}")));
         }
         result.map(Ok)
     }
@@ -1142,7 +1581,14 @@ impl ToolSession {
             (Some(device), Some(holds)) if starts_device(call, device) => {
                 match unless_cancelled(StartTurn::begin(holds, &device.id)).await? {
                     Ok(start) => Some(start),
-                    Err(sentence) => return Err(ToolFailure::Failed(sentence)),
+                    Err(sentence) => {
+                        if let Some(restart) = &self.build_restart {
+                            restart.start_refused.store(true, Ordering::Relaxed);
+                        }
+                        // The Mac may have waited, and it lets go of a device the agents took only
+                        // to start it. The refusal is still the whole answer: nothing was read.
+                        return Err(ToolFailure::Failed(context.report.refuse(sentence)));
+                    }
                 }
             }
             _ => None,
@@ -1243,6 +1689,7 @@ impl ToolSession {
             owner: self.owner,
             refs: &self.refs,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
+            lease_file: self.lease_file.get(),
             session_since: self.session_since.get().copied(),
             remote_work: self.remote_work.as_deref(),
             holder: context,
@@ -1272,17 +1719,16 @@ impl ToolSession {
                     return Err(ToolFailure::Failed(context.report.refuse(sentence)));
                 }
                 if self.virtual_device.is_some() || tool == Tool::ClearAppData {
-                    if self
-                        .host
-                        .registry
-                        .exact_virtual_device(&device.id)
-                        .await
-                        .is_none_or(|current| {
-                            current.kind != device.kind
-                                || current.platform != device.platform
-                                || (tool == Tool::ClearAppData && !current.is_booted())
-                        })
-                    {
+                    let current = if self.virtual_device.is_some() {
+                        self.pinned_device(&device.id).await
+                    } else {
+                        self.host.registry.exact_virtual_device(&device.id).await
+                    };
+                    if current.is_none_or(|current| {
+                        current.kind != device.kind
+                            || current.platform != device.platform
+                            || (tool == Tool::ClearAppData && !current.is_booted())
+                    }) {
                         return Err(ToolFailure::Denied("The virtual device changed.".into()));
                     }
                     if self.virtual_device.is_some()
@@ -1635,8 +2081,24 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<(), ToolFailure> {
-        if !tool.needs_approval() {
+        let scoped_launch = self.virtual_device.is_some()
+            && matches!(call,
+            ToolCall::LaunchApp{environment,..} if !environment.is_empty());
+        if !tool.needs_approval() && !scoped_launch {
             return Ok(());
+        }
+        // The install and the clear of a restart with a build were asked about together, once,
+        // in [`ToolSession::restart_with_build`]; only the staged file and that one app.
+        if let Some(restart) = &self.build_restart {
+            let covered = match call {
+                ToolCall::InstallApp { path } => *path == restart.path,
+                ToolCall::ClearAppData { bundle_id } => *bundle_id == restart.app,
+                _ => false,
+            };
+            if covered {
+                note("allowed with the restart with the build".into());
+                return Ok(());
+            }
         }
         // A temporary simulator this connection made may be deleted early without asking: it was
         // made for this session and holds nothing of the person's.
@@ -1647,6 +2109,18 @@ impl ToolSession {
             return Ok(());
         }
         let approval = match (call, device) {
+            (ToolCall::LaunchApp{bundle_id:Some(app),environment,terminate_running:true,..},Some(device))
+                if scoped_launch && device.kind==DeviceKind::Simulator
+                    && matches!(device.platform,DevicePlatform::Ios|DevicePlatform::IpadOs)
+                    && super::call::exact_app_id(app) => {
+                let client=locked(&self.client).name.clone();
+                Some(Approval{
+                    title:format!("Restart {app} on {}?",device.name),
+                    detail:format!("{client} wants to set {} app test variables for this launch. The values are hidden.",environment.len()),
+                    what:"restart the app with test variables".into(),
+                })
+            }
+            _ if scoped_launch =>return Err(ToolFailure::Invalid("Fleet launch variables require an iOS simulator, an app ID and an explicit restart.".into())),
             // A runtime is looked up first: one that is not installed is refused, and one whose
             // cache is already built needs no question, before anybody is asked.
             (
@@ -1667,9 +2141,14 @@ impl ToolSession {
             (_, Some(device)) => self.approval(call, device)?,
             (_, None) => self.approval_without_device(call).await?,
         };
-        let Some(approval) = approval else {
+        let Some(mut approval) = approval else {
             return Ok(());
         };
+        if let Some(file) = self.lease_file.get() {
+            approval.title = super::lease_operation::naming(&approval.title, file);
+            approval.detail = super::lease_operation::naming(&approval.detail, file);
+            approval.what = super::lease_operation::naming(&approval.what, file);
+        }
         // A device that cannot give its clipboard (an emulator Tether reaches without gRPC) says
         // so before anyone is asked to let an agent read it.
         if let (ToolCall::Clipboard(super::clipboard::Call::Get), Some(device)) = (call, device)
@@ -1678,15 +2157,49 @@ impl ToolSession {
         {
             return Err(ToolFailure::Failed(reason));
         }
-        if tool != Tool::ClearAppData && locked(&self.confirmed).contains(&tool) {
+        if !scoped_launch && tool != Tool::ClearAppData && locked(&self.confirmed).contains(&tool) {
             note("not asked here: confirmed in the paired browser".into());
             return Ok(());
         }
         // An answer for the session covers only a call that is remembered (`Tool::asking`):
         // allowing one deletion must not allow the next, which may name another simulator or
         // app, and allowing one script or Mac file copy must not allow the next.
-        let copies_mac_file = matches!(call, ToolCall::AppFiles(files) if files.copies_mac_file());
-        let asking = tool.asking(copies_mac_file);
+        // A hold's operation copies the hold's own file, never a Mac path the agent chose: it is
+        // asked, and allowed with `--allow write_app_file`, as a plain write.
+        let copies_mac_file = self.lease_file.get().is_none()
+            && matches!(call, ToolCall::AppFiles(files) if files.copies_mac_file());
+        let asking = if scoped_launch {
+            Asking::EveryTime
+        } else {
+            tool.asking(copies_mac_file)
+        };
+        self.ask(
+            tool,
+            copies_mac_file,
+            asking,
+            scoped_launch,
+            approval,
+            device,
+            note,
+        )
+        .await
+    }
+
+    /// Puts `approval` to the person at the Mac (or in the caller's terminal when nobody is
+    /// there), and answers whether the call may run. `once_only` takes only a yes for this one
+    /// call: an answer for the session or for always does not count.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(
+        &self,
+        tool: Tool,
+        copies_mac_file: bool,
+        asking: Asking,
+        once_only: bool,
+        approval: Approval,
+        device: Option<&DeviceDescriptor>,
+        note: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<(), ToolFailure> {
+        let scoped_launch = once_only;
         let remembered = asking == Asking::Remembered;
         if remembered && locked(&self.approved).contains(&tool) {
             return Ok(());
@@ -1715,7 +2228,7 @@ impl ToolSession {
         if let Some(notice) = notice {
             notice.asking().await;
         }
-        let timeout = self.host.approval_timeout;
+        let timeout = self.approval_timeout();
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
         let answer = unless_cancelled(tokio::time::timeout(
             timeout,
@@ -1724,7 +2237,8 @@ impl ToolSession {
         .await?;
         match answer {
             Err(_) => Err(ToolFailure::Failed(format!(
-                "Nobody answered the request to {} within {}, so it did not run.",
+                "{}{} within {}, so it did not run.",
+                super::lease_operation::NOBODY_ANSWERED_PREFIX,
                 approval.what,
                 describe_duration(timeout)
             ))),
@@ -1732,6 +2246,19 @@ impl ToolSession {
                 "The user declined to {}.",
                 approval.what
             ))),
+            Ok(decision)
+                if scoped_launch
+                    && !matches!(
+                        decision,
+                        ApprovalDecision::AllowOnce | ApprovalDecision::NobodyToAsk
+                    ) =>
+            {
+                Err(ToolFailure::Denied(if tool == Tool::LaunchApp {
+                    "App test variables require approval for this launch.".into()
+                } else {
+                    format!("Allow this once to {}.", approval.what)
+                }))
+            }
             Ok(ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlways) => {
                 if remembered {
                     locked(&self.approved).insert(tool);
@@ -1826,6 +2353,7 @@ impl ToolSession {
         message: &str,
         as_json: bool,
         device: Option<&DeviceDescriptor>,
+        selection: Option<crate::review::store::ReviewSelection<'_>>,
     ) -> Result<ToolOutput, ToolFailure> {
         let device = device.ok_or_else(|| {
             ToolFailure::Failed("No device is booted to review. Boot one first.".into())
@@ -1838,7 +2366,13 @@ impl ToolSession {
             message: message.to_owned(),
             created_at: SystemTime::now(),
         };
-        let mut pending_rx = self.host.reviews.register_pending(&request);
+        let mut pending_rx = selection
+            .and_then(|s| s.register(&request))
+            .ok_or_else(|| {
+                ToolFailure::Failed(
+                    "The review request was withdrawn before the user answered.".into(),
+                )
+            })?;
         struct PendingGuard<'a> {
             store: &'a crate::review::ReviewStore,
             id: String,
@@ -1848,57 +2382,67 @@ impl ToolSession {
                 self.store.clear_pending(&self.id);
             }
         }
-        let _guard = PendingGuard {
+        let guard = PendingGuard {
             store: &self.host.reviews,
             id: request.id.clone(),
         };
 
-        // Wait on the Mac app UI (`review_host`) while also letting a paired browser answer the
-        // pending request through `save_review(request_id=...)`.
-        let mut outcome = match self.host.review_host.as_ref() {
-            Some(review_host) => {
-                let host_fut = review_host.request_review(request);
-                let raced = async {
-                    tokio::select! {
-                        out = host_fut => out,
-                        Ok(out) = &mut pending_rx => out,
-                    }
-                };
-                unless_cancelled(raced).await?
+        // A browser answer or device retirement also ends the terminal fallback.
+        let present = async {
+            if let Some(host) = &self.host.review_host {
+                let answer = host.request_review(request).await;
+                if answer != ReviewHostOutcome::NobodyThere {
+                    return answer;
+                }
             }
-            None => ReviewHostOutcome::NobodyThere,
-        };
-
-        let terminal = locked(&self.terminal).clone();
-        if outcome == ReviewHostOutcome::NobodyThere
-            && let Some(terminal) = terminal
-        {
+            let Some(terminal) = locked(&self.terminal).clone() else {
+                return ReviewHostOutcome::NobodyThere;
+            };
             let question = Question::HandOver {
                 client: self.client().name,
                 device: Some(device.name.clone()),
                 message: format!("Review screen: {message}"),
             };
-            outcome = match unless_cancelled(terminal.ask(question)).await? {
+            match terminal.ask(question).await {
                 Some(Reply::Yes) => ReviewHostOutcome::Approved,
                 Some(Reply::No) => ReviewHostOutcome::Declined,
                 None => ReviewHostOutcome::NobodyThere,
-            };
-        }
+            }
+        };
+        let outcome = unless_cancelled(async {
+            tokio::select! {
+                biased;
+                result = &mut pending_rx => result.unwrap_or(ReviewHostOutcome::Cancelled),
+                answer = present => {
+                    // The receiver may have become ready during the final poll of
+                    // the host. Removal under the same lock decides which won.
+                    if guard.store.clear_pending(&guard.id) {
+                        answer
+                    } else {
+                        pending_rx.try_recv().unwrap_or(ReviewHostOutcome::Cancelled)
+                    }
+                }
+            }
+        })
+        .await?;
 
         match outcome {
             ReviewHostOutcome::Approved => Ok(ToolOutput::text(
                 "The user approved the screen with no notes.",
             )
             .with_summary("Approved screen")),
-            ReviewHostOutcome::Submitted { review_id } => {
-                let review = self.host.reviews.get(&review_id, None).ok_or_else(|| {
+            ReviewHostOutcome::Submitted { review_id } => self
+                .host
+                .reviews
+                .read_with(&review_id, Some(&device.id), |review| {
+                    let folder = self.host.reviews.review_dir(&review.id);
+                    build_review_tool_output(&review, &folder, as_json, true)
+                })
+                .ok_or_else(|| {
                     ToolFailure::Failed(format!(
                         "Review \"{review_id}\" was submitted but could not be read from disk."
                     ))
-                })?;
-                let folder = self.host.reviews.review_dir(&review.id);
-                Ok(build_review_tool_output(&review, &folder, as_json, true))
-            }
+                }),
             ReviewHostOutcome::Declined => Err(ToolFailure::Denied(
                 "The user declined to review the screen.".into(),
             )),
@@ -2563,6 +3107,10 @@ impl DeviceHolds for ForgetsOnRefusal {
         self.lease.begin_start(device_id).await
     }
 
+    async fn start_refusal(&self, device_id: &str, restart: bool) -> Option<String> {
+        self.lease.start_refusal(device_id, restart).await
+    }
+
     async fn end_start(&self, device_id: &str) {
         self.lease.end_start(device_id).await
     }
@@ -2744,6 +3292,29 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
             device.state == DeviceState::Booted
         }
         _ => false,
+    }
+}
+
+/// Why a holder may not run `tool` on a lab phone, or None when it may. A lab phone is somebody's
+/// hardware on loan: it is never booted, shut down, folded or restarted, takes no installs over
+/// this route yet (the hub stages builds for simulators and emulators only, and Tether never
+/// re-signs one), and clears app data only on Android.
+fn lab_refusal(
+    tool: Tool,
+    platform: DevicePlatform,
+    install_or_posture: bool,
+) -> Option<&'static str> {
+    if install_or_posture {
+        return Some("Installs and posture changes are not available on a lab phone.");
+    }
+    match tool {
+        Tool::BootDevice | Tool::ShutdownDevice | Tool::RestartDevice => {
+            Some("A lab phone stays on. Tether does not boot, restart or shut it down.")
+        }
+        Tool::ClearAppData if platform != DevicePlatform::Android => {
+            Some("Clearing app data on a lab phone is available on Android only.")
+        }
+        _ => None,
     }
 }
 

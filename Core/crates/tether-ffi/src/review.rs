@@ -6,15 +6,12 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
-use tether_core::identity::AppIdentity;
 use tether_core::review::{
     NoteStatus, ReviewHost, ReviewHostOutcome, ReviewRequest, ReviewStore, format_copy_prompt,
 };
-use tether_core::tools::HostPaths;
 
 use crate::hosts::FfiAgentClient;
 use crate::runtime;
-use crate::types::optional_path;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiReviewError {
@@ -88,6 +85,14 @@ pub trait FfiReviewObserver: Send + Sync {
     fn reviews_changed(&self);
 }
 
+/// The list row or detail the person acted on. Review numbers can be reused.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiReviewVersion {
+    pub id: String,
+    pub device_id: String,
+    pub edit_token: String,
+}
+
 /// The shared visual review store exposed to Swift (`LiveReviewService`).
 #[derive(uniffi::Object)]
 pub struct FfiReviewStore {
@@ -97,13 +102,9 @@ pub struct FfiReviewStore {
 #[uniffi::export]
 impl FfiReviewStore {
     #[uniffi::constructor]
-    pub fn new(root_path: Option<String>) -> Arc<Self> {
-        let root = optional_path(root_path).unwrap_or_else(|| {
-            let home = HostPaths::from_environment().home;
-            AppIdentity::release().reviews_folder(&home)
-        });
+    pub fn new(root_path: String) -> Arc<Self> {
         Arc::new(Self {
-            store: ReviewStore::shared(root),
+            store: ReviewStore::shared(PathBuf::from(root_path)),
         })
     }
 
@@ -120,13 +121,29 @@ impl FfiReviewStore {
 
     pub fn get_json(&self, id: String, device_id: Option<String>) -> Option<String> {
         let review = self.store.get(&id, device_id.as_deref())?;
-        serde_json::to_string(&review).ok()
+        review.editor_json().ok()
     }
 
-    pub fn copy_prompt(&self, id: String) -> Option<String> {
-        let review = self.store.get(&id, None)?;
+    pub fn editor_image(&self, version: FfiReviewVersion, filename: String) -> Option<Vec<u8>> {
+        self.store.editor_image(
+            &version.id,
+            &version.device_id,
+            &version.edit_token,
+            &filename,
+        )
+    }
+
+    pub fn copy_prompt(&self, version: FfiReviewVersion) -> Option<String> {
+        let review = self.store.get(&version.id, Some(&version.device_id))?;
+        if review.edit_token() != version.edit_token {
+            return None;
+        }
         let folder = self.store.review_dir(&review.id);
         Some(format_copy_prompt(&review, &folder))
+    }
+
+    pub fn discard_screen(&self, device_id: String) {
+        self.store.discard_screen(&device_id);
     }
 
     pub fn save_review(
@@ -138,7 +155,7 @@ impl FfiReviewStore {
             .store
             .save_review_json(&draft_json, screen_pngs)
             .map_err(|message| FfiReviewError::Failed { message })?;
-        serde_json::to_string(&saved).map_err(|e| FfiReviewError::Failed {
+        saved.editor_json().map_err(|e| FfiReviewError::Failed {
             message: format!("Could not encode saved review: {e}"),
         })
     }
@@ -153,14 +170,14 @@ impl FfiReviewStore {
             .store
             .update_review_json(&review_id, &draft_json, screen_pngs)
             .map_err(|message| FfiReviewError::Failed { message })?;
-        serde_json::to_string(&updated).map_err(|e| FfiReviewError::Failed {
+        updated.editor_json().map_err(|e| FfiReviewError::Failed {
             message: format!("Could not encode updated review: {e}"),
         })
     }
 
     pub fn set_note_status(
         &self,
-        review_id: String,
+        version: FfiReviewVersion,
         note: u32,
         status: String,
         reopen_comment: Option<String>,
@@ -170,16 +187,27 @@ impl FfiReviewStore {
         })?;
         let updated = self
             .store
-            .set_note_status(&review_id, note, parsed, reopen_comment)
+            .set_note_status_on(
+                &version.id,
+                Some(&version.device_id),
+                Some(&version.edit_token),
+                note,
+                parsed,
+                reopen_comment,
+            )
             .map_err(|message| FfiReviewError::Failed { message })?;
-        serde_json::to_string(&updated).map_err(|e| FfiReviewError::Failed {
+        updated.editor_json().map_err(|e| FfiReviewError::Failed {
             message: format!("Could not encode updated review: {e}"),
         })
     }
 
-    pub fn delete_review(&self, review_id: String) -> Result<(), FfiReviewError> {
+    pub fn delete_review(&self, version: FfiReviewVersion) -> Result<(), FfiReviewError> {
         self.store
-            .delete(&review_id)
+            .delete_on(
+                &version.id,
+                Some(&version.device_id),
+                Some(&version.edit_token),
+            )
             .map_err(|message| FfiReviewError::Failed { message })
     }
 
@@ -200,13 +228,4 @@ impl FfiReviewStore {
             }
         });
     }
-}
-
-pub(crate) fn review_store_for_config(
-    configured: Option<String>,
-    home: &std::path::Path,
-) -> Arc<ReviewStore> {
-    let root: PathBuf =
-        optional_path(configured).unwrap_or_else(|| AppIdentity::release().reviews_folder(home));
-    ReviewStore::shared(root)
 }

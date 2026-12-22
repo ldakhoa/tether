@@ -4,9 +4,15 @@ Upload builds to the hub of a [fleet](fleet.md), test them on devices and review
 
 In **Builds**, choose **Upload Build**. For iOS, put one simulator `.app` at the root of a
 `.app.zip`, `.tar.gz` or `.tgz` archive. A device `.ipa` won't work. For Android choose an `.apk`,
-not an app bundle. The hub checks paths, links, archive sizes and metadata. It packages the
+not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the
 simulator app for transfer to the Mac and preserves the original APK. These checks do not verify
 a publisher's signature or make an untrusted app safe to run.
+
+An APK is accepted whatever native code it holds, and the build's answer lists its ABIs in `abis`.
+An emulator on a Mac with Apple silicon runs `arm64-v8a` only, so installing an APK whose native
+libraries lack it is refused before anything is sent: "This APK has native code for x86_64 only,
+and this device needs arm64-v8a." Include `arm64-v8a` in the build. A Mac running an earlier
+version does not say what its emulators run, and the install is then left to the emulator.
 
 The hub finds an app by its identifier for that platform, or adds it. An app can have different
 identifiers for iOS and Android. Choose **Manage App** to move a platform to another app, separate
@@ -16,8 +22,8 @@ the build. **Deleting an app immediately deletes its builds and their associated
 ## Who appears on a review
 
 When an administrator removes someone, their builds, image comments and recordings
-stay available under the usual access and retention rules. On the next load, the
-build and recording omit the person's name and the comments say **Removed member**.
+stay available under the usual access and retention rules. On the next load, their
+builds, recordings and comments say **Removed member**.
 Renaming an active account updates its bylines. Rejoining with the same email or
 name does not restore the old account's comment permissions. Removing an account
 leaves the content intact, including any names in the files or comment text.
@@ -87,6 +93,8 @@ same `503` with `Retry-After` and `X-Tether-Hub: busy`, and can be asked for aga
 
 With a build-write API token in the job's secret environment, use
 [`tether-fleet builds upload`](fleet-cli.md#upload-a-build) or the HTTP request below.
+To set up an app before its first build, use `tether-fleet apps create` or
+[`POST /api/v1/apps`](fleet-api.md#post-apiv1apps).
 
 Create a write token under **Settings → Tokens**. Protect it as a masked CI secret. The example
 passes the authorization header through standard input rather than a command-line argument.
@@ -104,3 +112,69 @@ The JSON result includes `id` and `app_id`. Optional form fields are `app_id`, `
 `version_name`, `build_number`, `label` and `comment`. API tokens can read `/api/v1/fleet`,
 `/api/v1/apps`, `/api/v1/builds` and `/api/v1/runs`. A write token can also post to `/api/v1/comments`
 with `build_id`, `body` and optionally one `attachment`. Don't mix tokens and browser cookies.
+
+Builds in the library are for simulators and emulators; lab phones take no installs yet ([Lab phones
+for agents and CI](fleet-lab-phones.md)).
+
+### A GitHub Actions job
+
+This job uploads a build that an earlier job made, marks it for review and writes a comment. It
+builds nothing itself. Store a Build write token as the repository secret `TETHER_HUB_API_TOKEN`.
+
+```yaml
+name: Send the build to the fleet
+on: workflow_dispatch
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      TETHER_HUB_URL: https://fleet.example.com
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+      - name: Upload, mark for review and comment
+        env:
+          TETHER_HUB_API_TOKEN: ${{ secrets.TETHER_HUB_API_TOKEN }}
+        run: |
+          build=$(tether-fleet builds upload Notes.app.zip --label "pr-${{ github.run_number }}" \
+            --status "In Progress" --json | jq -er .id)
+          printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
+            curl --fail-with-body --silent --show-error --header @- \
+              --form-string "build_id=$build" \
+              --form-string "body=Built from $GITHUB_SHA" \
+              "$TETHER_HUB_URL/api/v1/comments"
+```
+
+The runner needs `tether-fleet` on its `PATH`. Setting a status at upload sends no
+[review webhook](review-hooks.md); a later change of status does.
+
+If the hub is on a private network, a GitHub-hosted runner cannot reach it. Use a self-hosted
+runner inside the network (`runs-on: self-hosted`). Give that runner only the Build write token,
+never a Mac's token, and do not let it run jobs from pull requests of forks: such a job could read
+the token and reach the hub.
+
+### Start QA from a build
+
+Choose **Test** on a build, pick a Mac and a device, and confirm: see
+[Start QA from a build](fleet-device-control.md#start-qa-from-a-build) for what the hub binds that
+confirmation to. The Mac still asks before it installs.
+
+To let a tester clear the app's data as part of the same start, mark a simulator or emulator as
+disposable. In `device-pools.json`, in the Mac's `profiles` entry for that device, add
+`"disposable_qa": true` beside its `traits`, keep the existing grants and restart the hub:
+
+```json
+{
+  "session_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "model": "Example Phone",
+  "os_version": "16.0",
+  "traits": "form=phone",
+  "disposable_qa": true
+}
+```
+
+Do this only for a guest that holds nothing anyone wants to keep. A clear removes the chosen app's
+data after another approval on the Mac; other apps, permissions and the iOS keychain can keep
+state. A physical device never qualifies.

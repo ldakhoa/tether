@@ -25,10 +25,10 @@ use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
     CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
     FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
-    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
-    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION, RuntimeInventory,
-    control_socket_config,
+    FEATURE_RUNTIMES, FEATURE_SCREEN_PREVIEWS, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION,
+    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL,
+    MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
+    RuntimeInventory, control_socket_config,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -51,11 +51,32 @@ pub trait HostActions: Send + Sync + 'static {
         false
     }
 
+    /// Whether this Mac's device agents restart a held device with the build its hold installed
+    /// ([`crate::agent::RESTART_WITH_BUILD`]). Listed to the hub only with agents allowed.
+    fn restarts_with_build(&self) -> bool {
+        false
+    }
+
+    /// Whether this Mac offers its enrolled lab phones (`--lab-devices`). Declared only on a Mac
+    /// that allows agents and nobody else.
+    fn lab_devices(&self) -> bool {
+        false
+    }
+
     fn agent(
         &self,
         _device: String,
         _size: crate::watch::FrameSize,
     ) -> Option<Arc<dyn DeviceAgent>> {
+        None
+    }
+
+    /// Where the Mac keeps track of the holds agents have here, and what a client that holds a
+    /// device may do through a lease channel ([`crate::lease`]). Every Mac that
+    /// [allows agents](Self::allows_agents) gives a folder, whatever it offers: a build that was
+    /// cut off keeps its device out only where the hold is tracked. None, the default, tracks
+    /// nothing and offers nothing. Read once, when the connector starts.
+    fn lease(&self) -> Option<crate::lease::scope::LeaseConfig> {
         None
     }
 
@@ -76,11 +97,32 @@ pub trait HostActions: Send + Sync + 'static {
     /// [`Connector::devices_changed`] is called.
     async fn devices(&self) -> Vec<DeviceSummary>;
 
+    /// How much runs on the Mac now, sent with the devices when either changed. None, the
+    /// default, reports nothing.
+    async fn capacity(&self) -> Option<crate::capacity::MacCapacity> {
+        None
+    }
+
     fn reports_runtimes(&self) -> bool {
         false
     }
 
     async fn runtimes(&self) -> Option<RuntimeInventory> {
+        None
+    }
+
+    /// Whether this Mac is a disposable worker of a pool with baselines to report.
+    fn reports_baselines(&self) -> bool {
+        false
+    }
+
+    /// The baselines now, and what changed in the pool since any of its workers reported.
+    async fn baselines(
+        &self,
+    ) -> Option<(
+        crate::baseline::report::Report,
+        Vec<crate::protocol::HostEvent>,
+    )> {
         None
     }
 
@@ -154,6 +196,19 @@ pub trait HostActions: Send + Sync + 'static {
     ) -> Result<(), String> {
         Err("This Mac cannot end that session.".into())
     }
+
+    /// Whether this Mac takes stills for the hub (`--screen-previews`). Listed only on a Mac that
+    /// keeps one person per device and does not serve agents alone.
+    fn supports_screen_previews(&self) -> bool {
+        false
+    }
+
+    /// One still of `device` as a JPEG within [`crate::preview`]'s limits, or none when it may
+    /// not be pictured: it is off, starting, held by a person, being cleaned up or a real device.
+    /// The Mac checks that before it takes the still and again afterwards.
+    async fn screen_preview(&self, _device: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// The limits a hub sets for every Mac of its fleet, from its welcome.
@@ -192,6 +247,20 @@ pub struct ConnectorConfig {
     /// sessions is told who holds each device ([`DeviceSummary::session`]); a hub that does not
     /// is told nothing about them.
     pub sessions: bool,
+    /// Headers an access proxy in front of the hub asks for, from `--hub-headers` or
+    /// `TETHER_HUB_HEADERS_FILE`, read again for each connection so that a replaced file takes
+    /// effect without a restart. `Debug` shows only their names.
+    pub service_headers: Arc<crate::service_headers::HeaderFile>,
+    /// Whether this Mac reports events ([`Connector::report_event`]). The hello then lists
+    /// [`crate::protocol::FEATURE_EVENTS`]; without it, reported events wait and are dropped.
+    pub reports_events: bool,
+    /// Lets the hub see, and as far as the Mac's own policy allows change, the iOS runtimes and
+    /// Android images of this Mac. None on a program that does not offer it.
+    pub components: Option<crate::components::ComponentOptions>,
+    /// The service tiers this Mac starts a simulator with; the hello names those it does not.
+    pub tiers: crate::mac::Tiers,
+    /// Whether anyone may open a live view of this Mac's devices. The hello says when not.
+    pub watching: bool,
 }
 
 impl ConnectorConfig {
@@ -201,11 +270,16 @@ impl ConnectorConfig {
             token: token.into(),
             page,
             tether_version: env!("CARGO_PKG_VERSION").into(),
-            device_poll_interval: Some(Duration::from_secs(5)),
+            device_poll_interval: Some(DEVICE_POLL_INTERVAL),
             load_source: Some(SystemLoad::shared()),
             load_interval: LOAD_INTERVAL,
             load_watch: None,
             sessions: false,
+            service_headers: crate::service_headers::HeaderFile::none(),
+            reports_events: false,
+            components: None,
+            tiers: crate::mac::Tiers::default(),
+            watching: true,
         }
     }
 }
@@ -222,6 +296,11 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("load_interval", &self.load_interval)
             .field("shares_readings", &self.load_watch.is_some())
             .field("sessions", &self.sessions)
+            .field("service_headers", &self.service_headers.current())
+            .field("reports_events", &self.reports_events)
+            .field("components", &self.components.as_ref().map(|c| c.policy))
+            .field("tiers", &self.tiers)
+            .field("watching", &self.watching)
             .finish()
     }
 }
@@ -237,6 +316,11 @@ pub enum ConfigError {
     Token,
     #[error("{0}")]
     Tls(String),
+    /// The folder for lease files could not be prepared. The sentence names no path.
+    #[error(
+        "Tether could not prepare its folder for the devices agents hold on this Mac. Check the Mac's free space."
+    )]
+    LeaseFolder,
 }
 
 /// The state of the link, for a status line in the embedding program.
@@ -254,6 +338,8 @@ pub enum LinkStatus {
     Stopped,
 }
 
+/// How often a link looks at its Mac's devices when the program does not say they changed.
+pub const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// The longest wait between two attempts after an ordinary failure.
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The wait after the hub refused the token: it will not change its mind until someone acts.
@@ -261,6 +347,8 @@ pub const REJECTED_RETRY_DELAY: Duration = Duration::from_secs(300);
 /// How long the hub has to welcome this Mac after hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest a stopping link spends sending what is already queued before it closes.
+const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 /// The most circuits open at once; requests beyond it are dropped and time out at the hub.
 const MAX_CIRCUITS: usize = 128;
 /// How long [`HostActions::start_pairing`] and [`HostActions::devices`] may take.
@@ -270,9 +358,11 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 /// waiting.
 pub struct Connector {
     status: watch::Receiver<LinkStatus>,
+    events: Arc<crate::outbox::EventOutbox>,
     devices_changed: Arc<Notify>,
     cancel: CancellationToken,
     task: Option<tokio::task::JoinHandle<()>>,
+    components: Option<Arc<crate::components::Components>>,
 }
 
 impl Connector {
@@ -290,11 +380,34 @@ impl Connector {
         {
             return Err(ConfigError::Token);
         }
-        let dialer = Dialer::new(address).map_err(|error| ConfigError::Tls(error.to_string()))?;
+        let dialer = Dialer::new(address)
+            .map_err(|error| ConfigError::Tls(error.to_string()))?
+            .with_headers(
+                config.service_headers.clone(),
+                crate::service_headers::HUB_VARIABLE,
+            );
         let (status_tx, status) = watch::channel(LinkStatus::Connecting);
         let devices_changed = Arc::new(Notify::new());
+        let lease = match actions.lease() {
+            Some(config) if actions.allows_agents() => {
+                let registry = crate::lease::scope::Registry::open(&config)
+                    .map_err(|_| ConfigError::LeaseFolder)?;
+                registry.notify_on_change(&devices_changed);
+                Some(registry)
+            }
+            _ => None,
+        };
         let cancel = CancellationToken::new();
+        let events = Arc::new(crate::outbox::EventOutbox::default());
+        let components = config
+            .components
+            .map(|options| Arc::new(crate::components::Components::new(options, events.clone())));
         let link = Link {
+            events: events.clone(),
+            components: components.clone(),
+            reports_events: config.reports_events,
+            tiers: config.tiers,
+            watching: config.watching,
             dialer,
             token: config.token.trim().to_owned(),
             page: config.page,
@@ -309,13 +422,16 @@ impl Connector {
             devices_changed: devices_changed.clone(),
             circuits: Arc::new(Semaphore::new(MAX_CIRCUITS)),
             cancel: cancel.clone(),
+            lease,
         };
         let task = tokio::spawn(link.run());
         Ok(Self {
             status,
+            events,
             devices_changed,
             cancel,
             task: Some(task),
+            components,
         })
     }
 
@@ -330,13 +446,30 @@ impl Connector {
         self.status.clone()
     }
 
+    /// Reports `event` to the hub: at once when the link is up and the hub takes events, else
+    /// when it is (see [`crate::outbox`]). Never blocks.
+    pub fn report_event(&self, event: crate::protocol::HostEvent) {
+        self.events.push(event);
+    }
+
+    /// The queue of events for the hub, to wait until it has been sent
+    /// ([`crate::outbox::EventOutbox::drained`]) before the link stops.
+    pub fn event_outbox(&self) -> Arc<crate::outbox::EventOutbox> {
+        self.events.clone()
+    }
+
     /// Asks the connector to read [`HostActions::devices`] now and report any change.
     pub fn devices_changed(&self) {
         self.devices_changed.notify_one();
     }
 
-    /// Closes the control channel and every circuit, and waits until they are closed.
+    /// Closes the control channel and every circuit, and waits until they are closed and an
+    /// installation the hub asked for has been ended.
     pub async fn stop(mut self) {
+        // First, while the link may still carry the result.
+        if let Some(components) = self.components.take() {
+            let _ = tokio::task::spawn_blocking(components.stopper()).await;
+        }
         self.cancel.cancel();
         if let Some(task) = self.task.take() {
             let _ = task.await;
@@ -347,10 +480,19 @@ impl Connector {
 impl Drop for Connector {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(components) = self.components.take() {
+            components.cancel();
+        }
     }
 }
 
 struct Link {
+    /// Events waiting for the hub (see [`Connector::report_event`]).
+    events: Arc<crate::outbox::EventOutbox>,
+    components: Option<Arc<crate::components::Components>>,
+    reports_events: bool,
+    tiers: crate::mac::Tiers,
+    watching: bool,
     dialer: Dialer,
     token: String,
     page: SocketAddr,
@@ -365,6 +507,8 @@ struct Link {
     devices_changed: Arc<Notify>,
     circuits: Arc<Semaphore>,
     cancel: CancellationToken,
+    /// The lease channels' registry, when the Mac's owner turned one on.
+    lease: Option<Arc<crate::lease::scope::Registry>>,
 }
 
 /// How one session on the control channel ended.
@@ -419,6 +563,10 @@ impl Link {
             self.publish(LinkStatus::Connecting);
         }
         circuits.shutdown().await;
+        // The ended circuits' agents still delete their holds' files and release their devices.
+        if let Some(lease) = &self.lease {
+            lease.wait_for_releases(crate::lease::STOP_LIMIT).await;
+        }
         self.publish(LinkStatus::Stopped);
     }
 
@@ -449,7 +597,10 @@ impl Link {
             .await
         {
             Ok(socket) => socket,
-            Err(DialError::Rejected(reason)) => return Ended::Rejected(reason),
+            // A Mac dials without `for_fleet`, so a refusal never carries a code here.
+            Err(DialError::Rejected(reason) | DialError::Refused(reason, _)) => {
+                return Ended::Rejected(reason);
+            }
             Err(error) => {
                 return Ended::Dropped {
                     reason: error.to_string(),
@@ -474,9 +625,24 @@ impl Link {
         if updates_grace {
             capabilities.push(FEATURE_DISCONNECT_GRACE.to_owned());
         }
+        let previews = self.sessions
+            && self.actions.supports_screen_previews()
+            && !self.actions.agents_only()
+            && !self.actions.single_use();
+        if previews {
+            capabilities.push(FEATURE_SCREEN_PREVIEWS.to_owned());
+        }
         let reports_runtimes = self.actions.reports_runtimes();
         if reports_runtimes {
             capabilities.push(FEATURE_RUNTIMES.to_owned());
+        }
+        let reports_baselines = self.actions.reports_baselines();
+        if reports_baselines {
+            capabilities.push(crate::protocol::FEATURE_BASELINES.to_owned());
+        }
+        // Sessions and agents are the only paths that hold a device past one request.
+        if self.sessions && self.actions.allows_agents() {
+            capabilities.push(crate::protocol::FEATURE_LEASE_IDLE.to_owned());
         }
         let supports_rescan = self.actions.supports_rescan();
         if supports_rescan {
@@ -494,13 +660,38 @@ impl Link {
             }
             if self.actions.allows_agents() {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
+                capabilities.push(crate::protocol::FEATURE_APP_CONTROL.to_owned());
+                if let Some(lease) = &self.lease {
+                    capabilities.extend(
+                        lease
+                            .features()
+                            .iter()
+                            .map(|feature| feature.hello().to_owned()),
+                    );
+                }
+                if self.actions.restarts_with_build() {
+                    capabilities.push(crate::protocol::FEATURE_RESTART_WITH_BUILD.to_owned());
+                }
                 if self.actions.agents_only() {
                     capabilities.push(crate::protocol::FEATURE_AGENTS_ONLY.to_owned());
                     if self.actions.single_use() {
                         capabilities.push(crate::protocol::FEATURE_SINGLE_USE.to_owned());
+                    } else if self.actions.lab_devices() {
+                        capabilities.push(crate::lab::FEATURE_LAB_DEVICES.to_owned());
                     }
                 }
             }
+        }
+        if self.reports_events {
+            capabilities.push(crate::protocol::FEATURE_EVENTS.to_owned());
+        }
+        if self.components.is_some() {
+            capabilities.push(crate::protocol::FEATURE_COMPONENTS.to_owned());
+        }
+        // What this Mac refuses, so that a Mac from before, which says nothing, refuses nothing.
+        capabilities.extend(self.tiers.features().map(str::to_owned));
+        if !self.watching {
+            capabilities.push(crate::mac::FEATURE_WATCHING_OFF.to_owned());
         }
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
@@ -542,6 +733,15 @@ impl Link {
         if shares_admission {
             let _ = timeout(ACTION_TIMEOUT, self.actions.admission(admission)).await;
         }
+        // Lab phones go only to a hub that understands them, from a Mac that declared them.
+        let shares_lab = self.sessions
+            && self.actions.allows_agents()
+            && self.actions.agents_only()
+            && !self.actions.single_use()
+            && self.actions.lab_devices()
+            && features
+                .iter()
+                .any(|feature| feature == crate::lab::FEATURE_LAB_DEVICES);
         self.publish(LinkStatus::Connected { host_id, host_name });
 
         let (mut sink, mut stream) = socket.split();
@@ -557,6 +757,8 @@ impl Link {
             Shares {
                 sessions: shares_sessions,
                 admission: shares_admission,
+                lease: self.lease.clone(),
+                lab: shares_lab,
             },
             starting_tx,
             session.clone(),
@@ -577,6 +779,17 @@ impl Link {
                 refresh_runtimes.clone(),
             )))
         });
+        let _baselines = (reports_baselines
+            && features
+                .iter()
+                .any(|feature| feature == crate::protocol::FEATURE_BASELINES))
+        .then(|| {
+            AbortOnDrop(tokio::spawn(report_baselines(
+                self.actions.clone(),
+                outgoing.clone(),
+                self.events.clone(),
+            )))
+        });
         let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
         let _grace = (updates_grace
             && shares_sessions
@@ -594,6 +807,25 @@ impl Link {
                 }
             }))
         });
+        // Events go only to a hub that takes them, for the same reason as load below.
+        let _events = (self.reports_events
+            && features
+                .iter()
+                .any(|feature| feature == crate::protocol::FEATURE_EVENTS))
+        .then(|| {
+            AbortOnDrop(tokio::spawn(crate::outbox::send_events(
+                self.events.clone(),
+                outgoing.clone(),
+                session.clone(),
+            )))
+        });
+        let components = self.components.as_ref().filter(|_| {
+            features
+                .iter()
+                .any(|feature| feature == crate::protocol::FEATURE_COMPONENTS)
+        });
+        let _components = components
+            .map(|components| AbortOnDrop(tokio::spawn(components.reporter(outgoing.clone()))));
         // A hub from before load reports closes the link on a message it does not know, so load
         // goes only to a hub that says it takes it.
         let takes_load = features.iter().any(|feature| feature == FEATURE_LOAD);
@@ -618,19 +850,39 @@ impl Link {
         // control connection. On any exit even an unpolled callback is dropped
         // before the next handshake. Never replay a request or its reply.
         let mut changes = FuturesUnordered::new();
+        // Stills end with this connection too, and never delay a change of a session.
+        let mut stills = FuturesUnordered::new();
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.reset();
         let mut heard = Instant::now();
         loop {
             tokio::select! {
                 () = session.cancelled() => {
+                    // What is already queued, such as a retiring worker's last events, goes
+                    // before the link closes, within a short limit.
+                    let events = &self.events;
+                    let flush = async {
+                        while let Ok(message) = queue.try_recv() {
+                            if send_control(&mut sink, control_text(&message)).await.is_err() {
+                                return;
+                            }
+                            if matches!(message, HostMessage::Events { .. }) {
+                                events.written();
+                            }
+                        }
+                    };
+                    let _ = timeout(CLOSE_FLUSH, flush).await;
                     let _ = send_control(&mut sink, Message::Close(None)).await;
                     return Ended::Stopped;
                 }
                 Some(()) = changes.next() => {}
+                Some(()) = stills.next() => {}
                 Some(message) = queue.recv() => {
                     if let Err(error) = send_control(&mut sink, control_text(&message)).await {
                         return dropped(format!("The link to the hub failed: {error}"), true);
+                    }
+                    if matches!(message, HostMessage::Events { .. }) {
+                        self.events.written();
                     }
                 }
                 _ = heartbeat.tick() => {
@@ -669,14 +921,39 @@ impl Link {
                                     });
                                 }
                             }
+                            Ok(HubMessage::Component(request)) => {
+                                if let Some(components) = components {
+                                    components.take(request, &outgoing);
+                                }
+                            }
                             Ok(HubMessage::OpenCircuit { circuit }) => {
                                 self.open_circuit(circuit, None, opened_here.clone(), circuits);
                             }
-                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
+                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge, idle_seconds }) => {
                                 if self.sessions && self.actions.allows_agents()
                                     && crate::protocol::agent_device_id(&device)
-                                    && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
-                                    self.open_circuit(circuit, Some((agent, library_transfers)), opened_here.clone(), circuits);
+                                    && let Some(agent) = self.actions.agent(device.clone(), crate::watch::FrameSize::negotiated(watch_edge)) {
+                                    let idle = idle_seconds
+                                        .filter(|seconds| (crate::agent::MIN_IDLE..=crate::agent::MAX_IDLE).contains(&Duration::from_secs(*seconds)))
+                                        .map_or(crate::agent::IDLE, Duration::from_secs);
+                                    // The Mac waits for what a hold still does on the device,
+                                    // ends its channel and deletes its files before the device is
+                                    // released. A lab phone's hold takes no builds and no channel.
+                                    let agent = match &self.lease {
+                                        Some(lease) if !crate::lab::valid_alias(&device) => {
+                                            lease.wrap(circuit.clone(), device, agent)
+                                        }
+                                        _ => Some(agent),
+                                    };
+                                    if let Some(agent) = agent {
+                                        self.open_circuit(circuit, Some((agent, library_transfers, idle)), opened_here.clone(), circuits);
+                                    }
+                                }
+                            }
+                            Ok(HubMessage::OpenLeaseChannel { circuit, agent_circuit, allow }) => {
+                                if let Some(lease) = &self.lease
+                                    && !lease.features().is_empty() {
+                                    self.open_lease_channel(circuit, lease.clone(), agent_circuit, lease.narrow(&allow), opened_here.clone(), circuits);
                                 }
                             }
                             Ok(HubMessage::StartPairing { request, requester, member }) => {
@@ -721,6 +998,14 @@ impl Link {
                                     self.actions.as_ref(), self.sessions, change, &outgoing, &session,
                                 ));
                             }
+                            Ok(HubMessage::ScreenPreview { request, device }) => {
+                                if previews {
+                                    // A hub asks for no more than this at once; one that does is
+                                    // told that there is no still.
+                                    let device = (stills.len() < crate::preview::AT_ONCE).then_some(device);
+                                    stills.push(answer_preview(self.actions.as_ref(), request, device, &outgoing));
+                                }
+                            }
                             Ok(HubMessage::ConfirmedSessions { sessions }) => {
                                 if confirm {
                                     if sessions.len() > MAX_DEVICES {
@@ -758,7 +1043,7 @@ impl Link {
     fn open_circuit(
         &self,
         id: String,
-        agent: Option<(Arc<dyn DeviceAgent>, bool)>,
+        agent: Option<(Arc<dyn DeviceAgent>, bool, Duration)>,
         ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
@@ -778,13 +1063,12 @@ impl Link {
         let page = self.page;
         circuits.spawn(async move {
             let _permit = permit;
-            if let Some((agent, library_transfers)) = agent {
+            if let Some((agent, library_transfers, idle)) = agent {
                 tokio::select! {
                     () = ended.cancelled() => {}
                     () = async {
-                        let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
-                        if let Ok(socket) = dialer.open(&path, &token).await {
-                            crate::agent::serve(WsByteStream::new(socket), agent, library_transfers).await;
+                        if let Some(socket) = dial_circuit(&dialer, &token, &id).await {
+                            crate::agent::serve_idle(WsByteStream::new(socket), agent, library_transfers, idle).await;
                         }
                     } => {}
                 }
@@ -793,6 +1077,58 @@ impl Link {
             tokio::select! {
                 () = ended.cancelled() => {}
                 () = splice(dialer, token, page, id) => {}
+            }
+        });
+    }
+
+    /// Dials lease channel circuit `id` and hands it to its hold, which serves it until the hold
+    /// ends. The channel counts against the connector's circuits while it lives.
+    fn open_lease_channel(
+        &self,
+        id: String,
+        lease: Arc<crate::lease::scope::Registry>,
+        agent_circuit: String,
+        allow: Vec<crate::lease::Feature>,
+        ended: CancellationToken,
+        circuits: &mut JoinSet<()>,
+    ) {
+        let valid = !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        if !valid {
+            return;
+        }
+        let permit = || self.circuits.clone().try_acquire_owned().ok();
+        let Some(request) = lease.request_channel(&agent_circuit, permit) else {
+            return;
+        };
+        let dialer = self.dialer.clone();
+        let token = self.token.clone();
+        circuits.spawn(async move {
+            // The hold's last channel may still be ending; wait for it here, off the control
+            // loop, no longer than the hold and no longer than the hub waits for the circuit.
+            let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
+            let limit = crate::protocol::CIRCUIT_CLAIM_TIMEOUT;
+            let dialed = tokio::select! {
+                () = ended.cancelled() => return,
+                () = request.replaced() => return,
+                dialed = lease.slot_and_dial(&agent_circuit, limit, dialer.open(&path, &token)) => dialed,
+            };
+            // Without the permit, a newer request took this one's place at the last moment.
+            if let Some((deliver, socket)) = dialed
+                && let Some(permit) = request.take_permit()
+            {
+                // The hub keeps the hold too, and cannot tell what the bytes it forwards are.
+                let Some(activity) = lease.activity(&agent_circuit) else {
+                    return;
+                };
+                let _ = deliver.send(crate::lease::scope::Delivery {
+                    socket: Box::new(WsByteStream::new(socket).reporting(activity)),
+                    allow,
+                    permit: Some(permit),
+                });
             }
         });
     }
@@ -853,10 +1189,45 @@ async fn answer_session_change(
         .await;
 }
 
-async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
+async fn answer_preview(
+    actions: &dyn HostActions,
+    request: u64,
+    device: Option<String>,
+    outgoing: &mpsc::Sender<HostMessage>,
+) {
+    let jpeg = match device {
+        Some(device) => timeout(ACTION_TIMEOUT, actions.screen_preview(&device))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|still| crate::preview::encode(&still)),
+        None => None,
+    };
+    let _ = outgoing
+        .send(HostMessage::ScreenPreviewAnswer { request, jpeg })
+        .await;
+}
+
+/// Dials circuit `id`, no longer than the hub keeps it claimable: a hub that takes the connection
+/// and never answers must not hold one of the connector's circuits.
+async fn dial_circuit(
+    dialer: &Dialer,
+    token: &str,
+    id: &str,
+) -> Option<WebSocketStream<crate::dial::HubStream>> {
     let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
-    let (socket, tcp) = tokio::join!(dialer.open(&path, &token), TcpStream::connect(page));
-    let Ok(socket) = socket else { return };
+    timeout(
+        crate::protocol::CIRCUIT_CLAIM_TIMEOUT,
+        dialer.open(&path, token),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
+async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
+    let (socket, tcp) = tokio::join!(dial_circuit(&dialer, &token, &id), TcpStream::connect(page));
+    let Some(socket) = socket else { return };
     let mut circuit = WsByteStream::new(socket);
     let Ok(mut tcp) = tcp else {
         circuit.close().await;
@@ -874,12 +1245,17 @@ async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
 }
 
 /// What a device report tells the hub beyond the base protocol.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Shares {
     /// Who holds each device: only to a hub that shows sessions.
     sessions: bool,
-    /// Which device waits to start: only to a hub that takes the fleet's admission.
+    /// Which device waits to start and how much runs: only to a hub that takes the fleet's
+    /// admission.
     admission: bool,
+    /// Reports a device whose lease files could not be deleted as unavailable.
+    lease: Option<Arc<crate::lease::scope::Registry>>,
+    /// Enrolled lab phones: only to a hub that lists the lab feature.
+    lab: bool,
 }
 
 async fn report_runtimes(
@@ -908,6 +1284,44 @@ async fn report_runtimes(
     }
 }
 
+/// Sends a worker's baselines after the welcome and when they change. What changed goes to the
+/// events, which wait until the hub took them.
+async fn report_baselines(
+    actions: Arc<dyn HostActions>,
+    outgoing: mpsc::Sender<HostMessage>,
+    events: Arc<crate::outbox::EventOutbox>,
+) {
+    let mut last = None;
+    loop {
+        // A task of its own, which goes on when the connection ends: a reading notes what it told,
+        // so the changes it found must reach the events.
+        let reading = tokio::spawn({
+            let (actions, events) = (actions.clone(), events.clone());
+            async move {
+                let (report, changes) = actions.baselines().await?;
+                for event in changes {
+                    events.push(event);
+                }
+                Some(report)
+            }
+        });
+        if let Ok(Some(report)) = reading.await {
+            let report = report.bounded();
+            if last.as_ref() != Some(&report) {
+                last = Some(report.clone());
+                if outgoing
+                    .send(HostMessage::Baselines { report })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 /// Sends the devices after the welcome and whenever they change, and says in `starting` whether
 /// one of them is starting up.
 async fn report_devices(
@@ -919,10 +1333,16 @@ async fn report_devices(
     starting: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
-    let mut last: Option<Vec<DeviceSummary>> = None;
+    let mut last = None;
     loop {
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
             devices = crate::protocol::bounded_inventory(devices, actions.single_use());
+            devices.retain(|device| {
+                device
+                    .lab
+                    .as_ref()
+                    .is_none_or(|lab| shares.lab && crate::lab::valid_row(device, lab))
+            });
             for device in &mut devices {
                 if !shares.sessions {
                     device.session = None;
@@ -930,15 +1350,28 @@ async fn report_devices(
                 if !shares.admission {
                     device.start = None;
                 }
+                if let Some(lease) = &shares.lease {
+                    lease.mark(device);
+                }
             }
             starting.send_if_modified(|current| {
                 let now = devices.iter().any(|device| device.state == "booting");
                 std::mem::replace(current, now) != now
             });
-            if last.as_ref() != Some(&devices) {
-                last = Some(devices.clone());
+            let capacity = if shares.admission {
+                timeout(ACTION_TIMEOUT, actions.capacity())
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let report = (devices, capacity);
+            if last.as_ref() != Some(&report) {
+                last = Some(report.clone());
+                let (devices, capacity) = report;
                 if outgoing
-                    .send(HostMessage::Devices { devices })
+                    .send(HostMessage::Devices { devices, capacity })
                     .await
                     .is_err()
                 {
@@ -1193,6 +1626,7 @@ mod tests {
         .await;
         let message = control_text(&HostMessage::Devices {
             devices: Vec::new(),
+            capacity: None,
         });
         let mut body = message.into_text().unwrap().to_string();
         body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));
@@ -1303,6 +1737,78 @@ mod tests {
         });
     }
 
+    /// A reverse proxy's own error page while the hub restarts is a short outage, retried within a
+    /// second; only an answer that asks for a sign-in waits the long rejected delay.
+    #[test]
+    fn a_proxy_error_page_retries_soon_and_a_sign_in_waits() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for (answer, signs_in) in [
+                (
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: 20\r\n\
+                     Connection: close\r\n\r\n<h1>Bad Gateway</h1>",
+                    false,
+                ),
+                (
+                    "HTTP/1.1 302 Found\r\nLocation: /oauth2/sign_in?rd=%2F\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    true,
+                ),
+            ] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let server = tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut request = [0u8; 4096];
+                        let _ = stream.read(&mut request).await;
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                    }
+                });
+                let config = ConnectorConfig::new(
+                    format!("http://127.0.0.1:{port}"),
+                    "token",
+                    "127.0.0.1:48632".parse().unwrap(),
+                );
+                let connector = Connector::start(config, Arc::new(Nothing)).unwrap();
+                let mut updates = connector.subscribe();
+                updates.changed().await.unwrap();
+                let next = updates.borrow_and_update().clone();
+                match next {
+                    LinkStatus::Disconnected { retry_in, .. } if !signs_in => {
+                        assert!(retry_in <= Duration::from_secs(1), "{retry_in:?}");
+                    }
+                    LinkStatus::Rejected {
+                        retry_in,
+                        ref reason,
+                    } if signs_in => {
+                        assert!(retry_in >= REJECTED_RETRY_DELAY / 2, "{retry_in:?}");
+                        assert!(reason.contains("sign-in"), "{reason}");
+                    }
+                    other => panic!("{other:?} for {answer}"),
+                }
+                connector.stop().await;
+                server.abort();
+            }
+        });
+    }
+
+    /// A hub that takes a circuit's connection and never answers it holds none of the connector's
+    /// circuits for longer than it keeps the circuit claimable.
+    #[tokio::test(start_paused = true)]
+    async fn a_circuit_the_hub_never_answers_is_given_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let dialer = Dialer::new(HubAddress::parse(&origin).unwrap()).unwrap();
+        let limit = crate::protocol::CIRCUIT_CLAIM_TIMEOUT;
+        let dialed = timeout(limit * 2, dial_circuit(&dialer, "token", "circuit")).await;
+        assert!(dialed.expect("the dial ends at its limit").is_none());
+    }
+
     #[test]
     fn refuses_a_page_address_off_this_mac() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1376,6 +1882,7 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: None,
+                worker_image: None,
                 service_tier: None,
                 capabilities: Default::default(),
                 state: "booting".into(),
@@ -1383,6 +1890,8 @@ mod tests {
                 start: None,
                 model: None,
                 unavailable_reason: None,
+                lab: None,
+                tags: Vec::new(),
             }]
         }
     }
@@ -1391,6 +1900,14 @@ mod tests {
     /// it sends. With `features` empty it behaves as hubs from before load reports did: it
     /// lists no features, and closes the link on a message it does not know.
     async fn hub(features: &'static [&'static str]) -> (String, mpsc::UnboundedReceiver<String>) {
+        slow_hub(features, Duration::ZERO).await
+    }
+
+    /// A hub that waits `pause` before reading each message after the hello.
+    async fn slow_hub(
+        features: &'static [&'static str],
+        pause: Duration,
+    ) -> (String, mpsc::UnboundedReceiver<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (seen, types) = mpsc::unbounded_channel();
@@ -1406,13 +1923,21 @@ mod tests {
             if !features.is_empty() {
                 welcome["features"] = serde_json::json!(features);
             }
-            while let Some(Ok(message)) = socket.next().await {
+            let mut welcomed = false;
+            loop {
+                if welcomed && !pause.is_zero() {
+                    tokio::time::sleep(pause).await;
+                }
+                let Some(Ok(message)) = socket.next().await else {
+                    break;
+                };
                 let Message::Text(text) = message else {
                     continue;
                 };
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap();
                 let kind = value["type"].as_str().unwrap_or_default().to_owned();
                 if kind == "hello" {
+                    welcomed = true;
                     socket
                         .send(Message::text(welcome.to_string()))
                         .await
@@ -1501,6 +2026,128 @@ mod tests {
         });
     }
 
+    fn reporting_events(hub: String) -> ConnectorConfig {
+        let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+        config.reports_events = true;
+        config
+    }
+
+    fn warmed() -> crate::protocol::HostEvent {
+        crate::protocol::HostEvent {
+            event: crate::protocol::HostEventKind::Warmed,
+            at: 1_700_000_000,
+            device: Some("00000000-0000-0000-0000-00000000A001".into()),
+            reason: None,
+            count: None,
+        }
+    }
+
+    #[test]
+    fn sends_no_events_to_a_hub_from_before_event_reports() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[]).await;
+            let connector = Connector::start(reporting_events(hub), Arc::new(Booting)).unwrap();
+            connector.report_event(warmed());
+            connected(&connector).await;
+            connector.report_event(warmed());
+            sleep(Duration::from_millis(400)).await;
+            assert!(
+                matches!(connector.status(), LinkStatus::Connected { .. }),
+                "{:?}",
+                connector.status()
+            );
+            let mut sent = Vec::new();
+            while let Ok(kind) = types.try_recv() {
+                sent.push(kind);
+            }
+            assert_eq!(sent, ["hello", "devices"]);
+            connector.stop().await;
+        });
+    }
+
+    #[test]
+    fn reports_events_kept_while_offline_to_a_hub_that_takes_them() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[crate::protocol::FEATURE_EVENTS]).await;
+            let connector = Connector::start(reporting_events(hub), Arc::new(Booting)).unwrap();
+            // Reported before the link is up: kept and sent once it is.
+            connector.report_event(warmed());
+            connected(&connector).await;
+            loop {
+                let kind = timeout(Duration::from_secs(5), types.recv())
+                    .await
+                    .expect("events in time")
+                    .unwrap();
+                if kind == "events" {
+                    break;
+                }
+            }
+            connector.stop().await;
+        });
+    }
+
+    /// A link that stops sends what it already queued, such as a retiring worker's last
+    /// events, before it closes.
+    #[test]
+    fn a_stopping_link_sends_its_queued_events_before_it_closes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[crate::protocol::FEATURE_EVENTS]).await;
+            let connector = Connector::start(reporting_events(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            let outbox = connector.event_outbox();
+            connector.report_event(warmed());
+            // Taken for the link, then stopped at once.
+            while !outbox.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            connector.stop().await;
+            let mut sent = Vec::new();
+            while let Ok(Some(kind)) = timeout(Duration::from_secs(2), types.recv()).await {
+                sent.push(kind);
+            }
+            assert!(sent.iter().any(|kind| kind == "events"), "{sent:?}");
+        });
+    }
+
+    #[test]
+    fn events_flushed_before_a_stop_reach_a_hub_that_reads_slowly() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = slow_hub(
+                &[crate::protocol::FEATURE_EVENTS],
+                Duration::from_millis(200),
+            )
+            .await;
+            let connector = Connector::start(reporting_events(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            // What a worker does at its end: report, wait until the report was written, stop.
+            let outbox = connector.event_outbox();
+            connector.report_event(warmed());
+            assert!(outbox.drained(Duration::from_secs(5)).await);
+            connector.stop().await;
+            let mut sent = Vec::new();
+            while let Ok(Some(kind)) = timeout(Duration::from_secs(3), types.recv()).await {
+                sent.push(kind);
+            }
+            assert!(sent.iter().any(|kind| kind == "events"), "{sent:?}");
+        });
+    }
+
     #[test]
     fn a_load_report_says_a_device_was_starting() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1582,11 +2229,13 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: None,
+                worker_image: None,
                 service_tier: None,
                 capabilities: Default::default(),
                 state: "booted".into(),
                 session: Some(crate::protocol::SessionSummary {
                     installation: None,
+                    installation_event: None,
                     id: None,
                     state: crate::protocol::SESSION_HELD.into(),
                     holder: crate::protocol::HOLDER_MEMBER.into(),
@@ -1603,6 +2252,8 @@ mod tests {
                 }),
                 model: None,
                 unavailable_reason: None,
+                lab: None,
+                tags: Vec::new(),
             }]
         }
         async fn session_grace(&self, grace: Duration) {
@@ -1728,6 +2379,38 @@ mod tests {
             request["member"] = serde_json::json!({ "id": "member-1", "name": "Test team" });
         }
         request
+    }
+
+    #[tokio::test]
+    async fn the_hello_names_only_what_a_mac_refuses() {
+        for (tiers, watching, named) in [
+            ("all", true, vec![]),
+            (
+                "stock",
+                false,
+                vec!["no_lean_tier", "no_slim_tier", "watching_off"],
+            ),
+        ] {
+            let (hub, mut messages) = scripted_hub(serde_json::json!({}), vec![]).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            config.tiers = crate::mac::Tiers::parse(tiers, "--service-tiers").unwrap();
+            config.watching = watching;
+            let connector = Connector::start(config, Arc::new(Holding::default())).unwrap();
+            let hello = timeout(Duration::from_secs(10), messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let said: Vec<&str> = hello["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str())
+                .filter(|name| name.starts_with("no_") || *name == "watching_off")
+                .collect();
+            assert_eq!(said, named);
+            connector.stop().await;
+        }
     }
 
     #[tokio::test]
@@ -1889,6 +2572,116 @@ mod tests {
     }
 
     // MARK: Admission and ending sessions, with Macs and hubs from before and after them
+
+    /// Which devices a Mac was asked to picture, and what it answers.
+    struct Picturing {
+        offered: bool,
+        agents_only: bool,
+        still: Option<Vec<u8>>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl HostActions for Picturing {
+        fn agents_only(&self) -> bool {
+            self.agents_only
+        }
+        fn supports_screen_previews(&self) -> bool {
+            self.offered
+        }
+        async fn screen_preview(&self, device: &str) -> Option<Vec<u8>> {
+            self.asked.lock().unwrap().push(device.to_owned());
+            if device == "slow" {
+                std::future::pending::<()>().await;
+            }
+            self.still.clone()
+        }
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            Ok("123456".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn stills_are_taken_only_when_offered_bounded_and_no_reason_is_given() {
+        let small = crate::preview::sample(147, 320, 0);
+        let run = async |offered, agents_only, still: Vec<u8>, devices: &[&str]| {
+            let requests = devices
+                .iter()
+                .enumerate()
+                .map(|(number, device)| {
+                    serde_json::json!({"type":"screen_preview","request":number,"device":device})
+                })
+                .chain([pairing_request(false)])
+                .collect();
+            let (hub, mut messages) =
+                scripted_hub(serde_json::json!({"features":["sessions"]}), requests).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            config.sessions = true;
+            let actions = Arc::new(Picturing {
+                offered,
+                agents_only,
+                still: Some(still),
+                asked: Default::default(),
+            });
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            let mut hello = Default::default();
+            let mut answers = Vec::new();
+            let mut paired = false;
+            let expected = if offered && !agents_only {
+                devices.iter().filter(|device| **device != "slow").count()
+            } else {
+                0
+            };
+            while !paired || answers.len() < expected {
+                let message = timeout(Duration::from_secs(5), messages.recv())
+                    .await
+                    .expect("the Mac answers in time")
+                    .unwrap();
+                match message["type"].as_str().unwrap() {
+                    "hello" => hello = message["features"].clone(),
+                    "screen_preview_answer" => answers.push(message),
+                    "pairing_code" => paired = true,
+                    _ => {}
+                }
+            }
+            connector.stop().await;
+            let asked = actions.asked.lock().unwrap().clone();
+            (hello.to_string(), answers, asked)
+        };
+
+        let (hello, answers, asked) = run(true, false, small.clone(), &["phone"]).await;
+        assert!(hello.contains(FEATURE_SCREEN_PREVIEWS));
+        assert_eq!(asked, ["phone"]);
+        let jpeg = answers[0]["jpeg"].as_str().unwrap();
+        assert_eq!(crate::preview::decode(jpeg), Some(small.clone()));
+
+        // What is no small JPEG is not sent, and the hub hears only that there is no still.
+        let (_, answers, _) = run(true, false, b"a path or an error".to_vec(), &["phone"]).await;
+        assert!(answers[0].get("jpeg").is_none(), "{}", answers[0]);
+
+        for (offered, agents_only) in [(false, false), (true, true)] {
+            let (hello, answers, asked) =
+                run(offered, agents_only, small.clone(), &["phone"]).await;
+            assert!(!hello.contains(FEATURE_SCREEN_PREVIEWS));
+            assert!(answers.is_empty() && asked.is_empty());
+        }
+
+        // Four at once: the fifth hears at once that there is none.
+        let (_, answers, asked) = run(
+            true,
+            false,
+            small,
+            &["slow", "slow", "slow", "slow", "phone"],
+        )
+        .await;
+        assert_eq!(asked, ["slow"; crate::preview::AT_ONCE]);
+        assert_eq!(answers[0]["request"], 4);
+        assert!(answers[0].get("jpeg").is_none());
+    }
 
     fn end_session(request: u64, member: &str) -> serde_json::Value {
         serde_json::json!({

@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 import TetherNetworkFilter
 @testable import FilterEngine
+@testable import SimulatorOwner
 
 struct FilterPolicyTests {
     private let owner = FilterClient(user: 501)

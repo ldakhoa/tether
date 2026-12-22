@@ -55,12 +55,14 @@ tether release "iPhone 17"                    # the agents are done with a devic
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
                                               # join a team's fleet hub (docs/fleet-macs.md)
+tether lab enroll <id> --tags ci              # lend a real phone to the fleet's agents (docs/fleet-lab-phones.md)
 tether hub serve --join                       # run a fleet hub with this Mac joined
 tether hub admin init                         # set up individual accounts on the hub machine
 tether hub invite add "Design team"           # shared access on a hub without accounts
 tether hub status                             # the hub's Macs, their load and devices
 tether flow import --from maestro tests/mobile/  # convert local suites; check reports for gaps
 tether flow import --from xcuitest LoginTests.swift  # offline review only; also espresso or appium
+tether flow run .tether/import/home.report.json --promote-import home.py --reviewed-import "$REVIEWED_CHECKSUM" --hub "$TETHER_HUB_URL" --build 7 --parallel 1 --capabilities single_use
 tether flow check smoke.yaml                  # validate a flow without connecting
 tether flow run smoke.yaml --device "Test iPhone" --junit results.xml
 tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 3 --admission-timeout 90
@@ -96,7 +98,12 @@ with `--allow-devices` and a separate device control token. This includes [fleet
 from inline YAML; `--allow-flow-files` also permits reading local flow files. To let a trusted
 agent [request library installs](fleet-device-control.md#installing-from-an-agent), add `--allow-installs`.
 For [in-memory flow capture](flows.md#capture-a-fleet-agents-steps), use `capture: true` when
-connecting. Verification requires `--allow-clear-state` and Mac approval for each reset.
+connecting. For verification, enable `--allow-installs` and `--allow-clear-state`. Get Mac
+approval for the installation on this hold and for each reset.
+Fleet MCP can also list explicitly shared sessions in [Live Grid](fleet-device-control.md#share-with-everyone-on-the-team).
+Add `--live-grid` to `--allow-devices --share-live` only with permission to
+show the entire screen and redacted steps to every signed-in teammate.
+
 To [watch the held device](fleet-device-control.md#watch-a-fleet-agent), add `--share-live` only with permission
 to show the unredacted screen to signed-in teammates with the link. Watch shows capture and
 verification progress. Adding `--share-verified-flows` with `--allow-clear-state` and
@@ -432,6 +439,10 @@ For native fields with an identifier, `nonSecure` means Tether could also verify
 text or confirm the field was empty. A missing trait is not permission to read the field.
 Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
 unless you request `clear: false`.
+
+The host keeps refs and diff baselines for up to 64 recently used devices. After a device
+is deleted, reset or dropped from that cache, run `tether elements --refs` again. The first
+diff without a baseline lists the current elements as additions.
 
 A ref still names its element after the element moves, as when the on-screen keyboard comes up
 and pushes a form up. `tap`, `double_tap`, `long_press`, `pinch` and `fill` (whose fields take
@@ -824,11 +835,27 @@ and resolve saved reviews from a shell:
 
 ```sh
 tether review request "Check the booking screen layout"
-tether review list --open-only
+tether review list --open
 tether review show latest
 tether review resolve r1 1 "Moved price onto the Reserve button"
 tether review resolve r1 2 "Sign in with Face ID to verify checkout" --needs-user
 ```
+
+A device filter applies to a review ID as well as to `latest`, and `TETHER_DEVICE` counts as one
+(`tether simulator run` sets it, so inside it `show` finds only that simulator's reviews). Without a
+filter, `list` and `show` read local history across devices. For a marked region with crops enabled,
+`resolve` checks who holds the original device. It checks again if opening the device and
+reading the screen take a second or more. A quicker read can still finish during handover.
+A refusal or a failed capture leaves the note open. If an Android emulator was replaced or
+Tether cannot identify the original one, even an emulator with the same name cannot supply
+the crop. Use `--no-after` to save just the summary. `--needs-user` also skips capture.
+If the device is gone, either option still works locally. Omit the filter or use the
+exact device ID saved in the review, including when you set `TETHER_DEVICE`. When
+resolving a note, a saved device ID takes precedence over another device's name.
+
+When using the tools directly, read the review as JSON and send its `editToken` as
+`edit_token` alongside `review_id` in `save_review`. This checks that you are changing
+the version you read. If the review changed, read it again before deciding what to save.
 
 When the person submits a review with elements, use the refs on the saved notes. The latest
 screen they shared becomes the local agents' next diff baseline. A discarded draft or a review
@@ -903,7 +930,10 @@ device stays unavailable until all calls have returned and cleanup has succeeded
 A busy Mac can refuse a free device. It starts one device at a time and limits how many the
 agents can keep running. A queued `tether boot` waits up to 30 seconds and reports the delay.
 See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full) for `tether serve --load-limit
-<percent|off>` and `--agent-devices <count|auto>`.
+<percent|off>` and `--agent-devices <count|auto>`. Where the owner set
+[limits](fleet-sessions.md#limits-of-a-mac), a refusal begins with `ios_limit`, `android_limit`,
+`running_limit`, `memory_budget` or `agent_limit`. `tether status` shows how much runs and what stops the
+next start.
 [One person per device](fleet-sessions.md#one-person-per-device) explains how sessions work.
 
 ## Device sound

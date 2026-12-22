@@ -2353,6 +2353,7 @@ async fn fleet_builds_require_a_virtual_device_lease_and_install_approval() {
                 CancellationToken::new(),
             )
             .await
+            .0
     };
     let path = uploaded("build-21.ipa");
     let device = "FAKE-IPHONE";
@@ -2376,6 +2377,112 @@ async fn fleet_builds_require_a_virtual_device_lease_and_install_approval() {
         Some("Fleet agent wants to install build-21.ipa from the fleet build library.")
     );
     assert_eq!(host.phone().events(), vec![FakeEvent::Install(path.into())]);
+}
+
+use tether_core::tools::lease_operation::DeviceEnd;
+
+/// A person who allows everything, but takes this long to answer.
+struct AnswersAfter(Duration);
+
+#[async_trait::async_trait]
+impl tether_core::host::ApprovalProvider for AnswersAfter {
+    async fn decide(&self, _: tether_core::host::ApprovalRequest) -> ApprovalDecision {
+        tokio::time::sleep(self.0).await;
+        ApprovalDecision::AllowOnce
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fleet_install_has_its_own_time_after_the_question() {
+    use tether_core::tools::remote::FLEET_INSTALL_LIMIT;
+    let seconds = Duration::from_secs;
+    let day = seconds(24 * 60 * 60);
+    // The answer comes after, the device takes, how it ends, and the most it may take.
+    let cases = [
+        // The time the person thinks is not taken from the device.
+        (
+            seconds(100),
+            seconds(60),
+            Ok(DeviceEnd::Known),
+            seconds(160),
+        ),
+        // An install that meets its limit is stopped, and may still go on.
+        (seconds(0), day, Err(DeviceEnd::Stopped), seconds(125)),
+        (
+            seconds(100),
+            day,
+            Err(DeviceEnd::Stopped),
+            FLEET_INSTALL_LIMIT,
+        ),
+        // Nobody answered, so nothing reached the device.
+        (day, seconds(1), Err(DeviceEnd::Known), seconds(110)),
+    ];
+    for (answers, takes, expected, most) in cases {
+        let host = Harness::with(vec![], move |tools| {
+            tools.approvals = std::sync::Arc::new(AnswersAfter(answers));
+        });
+        host.phone().set_install_time(takes);
+        let lease =
+            std::sync::Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+        let started = tokio::time::Instant::now();
+        let (result, end) = RemoteTools::new(host.host.clone())
+            .install_fleet_build(
+                AgentClient::new("Fleet agent"),
+                "FAKE-IPHONE",
+                lease,
+                &uploaded("build-24.ipa"),
+                CancellationToken::new(),
+            )
+            .await;
+        let what = format!("answered after {answers:?}, installs in {takes:?}: {result:?}");
+        assert_eq!(result.map(|_| end).map_err(|_| end), expected, "{what}");
+        assert!(started.elapsed() <= most + seconds(1), "{what}");
+        assert_eq!(
+            host.phone().events().len(),
+            usize::from(expected.is_ok()),
+            "{what}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_install_for_a_hold_is_waited_for_until_the_device_is_done() {
+    // Often enough to meet the cancel in either order wherever the call still looks for it.
+    const CANCELLED: usize = 16;
+    let host = Harness::new(vec![Some(ApprovalDecision::AllowOnce); 1 + CANCELLED]);
+    let lease = std::sync::Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let tools = RemoteTools::new(host.host.clone());
+    let path = uploaded("build-23.ipa");
+    let install = |cancel: CancellationToken| {
+        tools.install_lease_build(
+            AgentClient::new("Fleet agent"),
+            "FAKE-IPHONE",
+            lease.clone(),
+            &path,
+            cancel,
+        )
+    };
+    // Longer than an install from the build library may take.
+    host.phone().set_install_time(Duration::from_secs(150));
+    let (result, end) = install(CancellationToken::new()).await;
+    result.unwrap();
+    assert_eq!(end, DeviceEnd::Known);
+    assert_eq!(host.phone().events().len(), 1);
+    // A cancel does not report the install as over while the device still works on it.
+    for _ in 0..CANCELLED {
+        let cancel = CancellationToken::new();
+        let cancelling = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            cancelling.cancel();
+        });
+        let started = tokio::time::Instant::now();
+        let (result, end) = install(cancel.clone()).await;
+        assert_eq!(end, DeviceEnd::Known, "{result:?}");
+        assert!(started.elapsed() >= Duration::from_secs(150));
+        assert!(cancel.is_cancelled());
+    }
+    assert_eq!(host.phone().events().len(), 1 + CANCELLED);
 }
 
 #[tokio::test]

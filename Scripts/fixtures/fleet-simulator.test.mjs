@@ -123,3 +123,57 @@ test('inventory errors and late replies stop before dispatch with no stale fallb
         assert.equal(reads, boots + 1)
     }
 })
+
+test('a guest that starts during the slot wait prevents iOS host discovery', async () => {
+    const { launchSimulatorHost } = await import('./fleet-simulator.mjs')
+    const rows = ['  /sbin/launchd', '  /sdk/qemu-system-aarch64-headless']
+    let count = 0
+    const launch = () => ++count
+    const read = (file, args) => {
+        assert.equal(file, '/bin/ps')
+        assert.deepEqual(args, ['-axww', '-o', 'comm='])
+        return rows.shift()
+    }
+    assert.equal(launchSimulatorHost(launch, read), 1)
+    assert.throws(() => launchSimulatorHost(launch, read), /Android emulator/)
+    assert.equal(count, 1)
+})
+
+test('the iOS fixture refuses other emulator programs and unreadable process lists', async () => {
+    const { launchSimulatorHost } = await import('./fleet-simulator.mjs')
+    let launched = false
+    const start = () => { launched = true }
+    for (const program of ['emulator', 'emulator64-arm', 'qemu-system-aarch64', 'qemu-system-x86_64-headless']) {
+        assert.throws(() => launchSimulatorHost(start, () => '/sbin/launchd\n /private/example/' + program + '  \n'),
+            { message: 'An Android emulator is running. Wait for it to exit before starting the iOS host.' })
+    }
+    for (const read of [() => '  \n', () => { throw new Error('private process list') }]) {
+        assert.throws(() => launchSimulatorHost(start, read), { message: 'Cannot check for running Android emulators.' })
+    }
+    assert.equal(launched, false)
+    assert.equal(launchSimulatorHost(() => 'started', () => '/Applications/Simulator\n/tmp/emulator-helper\n'), 'started')
+})
+
+test('after a process inventory timeout only one new complete check can admit the host', async () => {
+    const { launchSimulatorHost } = await import('./fleet-simulator.mjs')
+    const expired = () => { throw Object.assign(new Error('private output'), { code: 'ETIMEDOUT', stdout: '/sbin/launchd' }) }
+    let launches = 0
+    for (const [second, expected] of [
+        [() => '/sbin/launchd\n/sdk/emulator', /Android emulator is running/],
+        [expired, /Cannot check for running Android emulators/],
+        [() => '', /Cannot check for running Android emulators/],
+        [() => '/sbin/launchd', null],
+    ]) {
+        let reads = 0
+        const check = () => launchSimulatorHost(() => ++launches, (file, args, options) => {
+            assert.equal(file, '/bin/ps')
+            assert.deepEqual(args, ['-axww', '-o', 'comm='])
+            assert.equal(options.timeout, reads === 0 ? 3000 : 30000)
+            return ++reads === 1 ? expired() : second()
+        })
+        if (expected) assert.throws(check, expected)
+        else assert.equal(check(), 1)
+        assert.equal(reads, 2)
+    }
+    assert.equal(launches, 1)
+})

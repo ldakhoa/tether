@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import IOSurface
+import Synchronization
 import Testing
 import TetherCore
 
@@ -25,10 +26,226 @@ enum Fixture {
 }
 
 struct AVDTests {
+    @Test func reviewOpensOnlyTheSavedInstallation() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "TetherTest-Review-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let name = "TetherTest-Phone"
+        let directory = root.appending(path: "\(name).avd")
+        let other = root.appending(path: "other/\(name).avd")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        try files.createDirectory(at: other, withIntermediateDirectories: true)
+        let pointer = root.appending(path: "\(name).ini")
+        for folder in [directory, other] {
+            try Data().write(to: folder.appending(path: "config.ini"))
+        }
+        func guest(_ pid: Int, _ port: Int, in folder: URL) throws -> RunningEmulator {
+            try #require(RunningEmulator(fileName: "pid_\(pid).ini", contents: """
+                avd.id=\(name)
+                avd.dir=\(folder.path)
+                port.serial=\(port)
+                """))
+        }
+        let original = try guest(42, 5582, in: directory)
+        let saved = try #require(original.avdGeneration)
+        let replacement = try guest(43, 5580, in: other)
+        var unknown = original
+        unknown.avdGeneration = nil
+        let scenarios = [
+            (original, original, directory, true), (original, replacement, directory, false),
+            (replacement, replacement, other, false), (replacement, replacement, directory, false),
+            (unknown, unknown, directory, false), (original, original, other, false),
+        ]
+        for (first, last, installed, permitted) in scenarios {
+            try Data("path=\(installed.path)\n".utf8).write(to: pointer)
+            let backend = AndroidBackend(sdk: AndroidSDK(root: root, avdHome: root))
+            let probes = Mutex<[Int32]>([])
+            var scans = 0
+            var connections: [Int32] = []
+            do {
+                let target = try await backend.sessionTarget(
+                    for: DeviceID(name), expectedGeneration: saved, discover: {
+                        scans += 1
+                        return [scans == 1 ? first : last]
+                    }, checkBoot: { emulator in
+                        probes.withLock { $0.append(emulator.processID) }
+                        return true
+                    })
+                connections.append(target.emulator.processID)
+                #expect(target.device.emulatorGeneration == saved)
+            } catch is DeviceError {
+                #expect(!permitted)
+            }
+            #expect(connections == (permitted ? [original.processID] : []))
+            let canProbe = first == original && installed == directory
+            #expect(probes.withLock { $0 } == (canProbe ? [original.processID] : []))
+        }
+    }
+
+    @Test func aSessionCannotUseAnotherGuestsPortsWithTheListedIdentity() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "TetherTest-Discovery-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let name = "TetherTest-Phone"
+        let directory = root.appending(path: "\(name).avd")
+        let other = root.appending(path: "other/\(name).avd")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        try files.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("path=\(directory.path)\n".utf8).write(to: root.appending(path: "\(name).ini"))
+        try Data().write(to: directory.appending(path: "config.ini"))
+        func guest(_ pid: Int, _ port: Int, in folder: URL) throws -> RunningEmulator {
+            try #require(RunningEmulator(fileName: "pid_\(pid).ini", contents: """
+                avd.id=\(name)
+                avd.dir=\(folder.path)
+                port.serial=\(port)
+                """))
+        }
+        let original = try guest(42, 5582, in: directory)
+        let replacement = try guest(43, 5580, in: other)
+        let restarted = try guest(44, 5582, in: directory)
+        let backend = AndroidBackend(sdk: AndroidSDK(root: root, avdHome: root))
+        let id = DeviceID(name)
+        // The first inventory sees a booted device. A second guest with the same
+        // name may take its place or sort first before the session connects.
+        let moved = try guest(42, 5584, in: directory)
+        for next in [[replacement, original], [replacement], [restarted], [original, replacement], [moved], []] {
+            var scans = 0
+            await #expect(throws: DeviceError.self) {
+                _ = try await backend.sessionTarget(for: id, discover: {
+                    scans += 1
+                    return scans == 1 ? [original] : next
+                }, checkBoot: { _ in true })
+            }
+        }
+        await #expect(throws: DeviceError.self) {
+            var scans = 0
+            _ = try await backend.sessionTarget(for: id, discover: {
+                scans += 1
+                return scans == 1 ? [original, replacement] : [original]
+            }, checkBoot: { _ in true })
+        }
+        let selected = try await backend.sessionTarget(for: id, discover: { [original] }, checkBoot: { _ in true })
+        #expect(selected.device.emulatorGeneration == original.avdGeneration)
+        #expect(selected.device.emulatorGeneration != nil)
+        #expect(selected.emulator == original)
+    }
+
+    @Test func anAVDNameDoesNotIdentifyAReplacementOrAnUnrelatedRunningGuest() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "TetherTest-Generation-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appending(path: "TetherTest-Phone.avd")
+        let name = "TetherTest-Phone"
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let avd = AVD(name: name, iniURL: root.appending(path: "\(name).ini"),
+                      folderURL: folder, config: [:], systemImageURL: nil)
+        func running(from directory: URL) throws -> RunningEmulator {
+            try #require(RunningEmulator(fileName: "pid_42.ini", contents: """
+                avd.id=\(name)
+                avd.dir=\(directory.path)
+                port.serial=5582
+                """))
+        }
+        func generation(_ emulator: RunningEmulator?) -> String? {
+            AndroidBackend.descriptor(for: avd, emulator: emulator, isBooted: emulator != nil, isStarting: false)
+                .emulatorGeneration
+        }
+        let original = try #require(generation(nil))
+        let runningOriginal = try running(from: folder)
+        #expect(generation(runningOriginal) == original)
+        try Data().write(to: folder.appending(path: "config.ini"))
+        #expect(generation(nil) == original)
+        #expect(try generation(running(from: root)) == nil)
+        try files.moveItem(at: folder, to: root.appending(path: "previous.avd"))
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let replacement = try #require(generation(nil))
+        #expect(replacement != original)
+        #expect(generation(runningOriginal) == nil)
+        #expect(try generation(running(from: folder)) == replacement)
+    }
+
+    @Test func aFailedDirectoryOrPointerReadIsNotAnEmptyInventory() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "TetherTest-List-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appending(path: "avd")
+        let sdk = AndroidSDK(root: root, avdHome: folder)
+        // A plain file where the directory should be makes the read fail even on a privileged runner.
+        try Data().write(to: folder)
+        #expect(throws: (any Error).self) { _ = try sdk.avds() }
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try sdk.avds().isEmpty)
+        let pointer = folder.appending(path: "TetherTest-Handset.ini")
+        // A failed read, even if the name is still present in the directory.
+        try files.createDirectory(at: pointer, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { _ = try sdk.avds() }
+        try files.removeItem(at: pointer)
+        let avd = folder.appending(path: "TetherTest-Handset.avd")
+        try files.createDirectory(at: avd, withIntermediateDirectories: false)
+        try "path=\(avd.path)\n".write(to: pointer, atomically: true, encoding: .utf8)
+        try "hw.device.name=handset\n".write(to: avd.appending(path: "config.ini"), atomically: true, encoding: .utf8)
+        #expect(try sdk.avds().map(\.name) == ["TetherTest-Handset"])
+    }
+
+    @Test func unusablePointersLeaveTheOtherAVDsAvailable() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: "TetherTest-Pointers-\(UUID().uuidString)")
+        let avd = folder.appending(path: "TetherTest-Phone.avd")
+        try files.createDirectory(at: avd, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let sdk = AndroidSDK(root: folder, avdHome: folder)
+        let backend = AndroidBackend(sdk: sdk)
+        let good = folder.appending(path: "TetherTest-Phone.ini")
+        let pointer = Data("path=\(avd.path)\n".utf8)
+        try pointer.write(to: good)
+        let broken = folder.appending(path: "TetherTest-Old.ini")
+        for contents in [Data(), Data([0xff, 0xff]), Data("target=android-35\n".utf8),
+                         Data("path=\(folder.path)/Old.avd\n".utf8),
+                         Data("path=\(folder.path)/Old.avd\npath.rel=\(folder.lastPathComponent)/Old.avd\n".utf8),
+                         Data("path=\(good.path)\n".utf8)] {
+            try contents.write(to: broken)
+            #expect(try backend.listInstalledAVDs(in: sdk).map(\.name) == ["TetherTest-Phone"])
+        }
+        // An actual I/O error must still leave the previous inventory in place.
+        try files.removeItem(at: good)
+        try files.createDirectory(at: good, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { _ = try backend.listInstalledAVDs(in: sdk) }
+        try files.removeItem(at: good)
+        try pointer.write(to: good)
+        #expect(try backend.listInstalledAVDs(in: sdk).map(\.name) == ["TetherTest-Phone"])
+        try files.removeItem(at: good)
+        #expect(try backend.listInstalledAVDs(in: sdk).isEmpty)
+    }
+
+    @Test func aMissingAVDHomeCannotConfirmThatEveryInstalledEmulatorWasDeleted() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "TetherTest-Mounted-\(UUID().uuidString)")
+        let folder = root.appending(path: "avd")
+        let sdk = AndroidSDK(root: root, avdHome: folder)
+        let backend = AndroidBackend(sdk: sdk)
+        defer { try? files.removeItem(at: root) }
+        // A fresh SDK need not have any AVD home.
+        #expect(try backend.listInstalledAVDs(in: sdk).isEmpty)
+        let avd = folder.appending(path: "TetherTest-Mounted.avd")
+        try files.createDirectory(at: avd, withIntermediateDirectories: true)
+        let pointer = folder.appending(path: "TetherTest-Mounted.ini")
+        try "path=\(avd.path)\n".write(to: pointer, atomically: true, encoding: .utf8)
+        #expect(try backend.listInstalledAVDs(in: sdk).map(\.name) == ["TetherTest-Mounted"])
+        let hidden = root.appending(path: "hidden")
+        try files.moveItem(at: folder, to: hidden)
+        for _ in 0..<2 { #expect(throws: (any Error).self) { _ = try backend.listInstalledAVDs(in: sdk) } }
+        try files.moveItem(at: hidden, to: folder)
+        #expect(try backend.listInstalledAVDs(in: sdk).map(\.name) == ["TetherTest-Mounted"])
+        try files.removeItem(at: pointer)
+        #expect(try backend.listInstalledAVDs(in: sdk).isEmpty)
+    }
+
     @Test func loadsAnAVDThroughItsRelativePath() throws {
         let avdHome = Fixture.url("avd")
         let sdk = AndroidSDK(root: Fixture.url("no-sdk"), avdHome: avdHome)
-        let avds = sdk.avds()
+        let avds = try sdk.avds()
         #expect(avds.map(\.name) == ["TetherTest-Android"])
         let avd = try #require(sdk.avd(named: "TetherTest-Android"))
         #expect(avd.folderURL.lastPathComponent == "TetherTest-Android.avd")

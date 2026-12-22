@@ -17,6 +17,10 @@ public struct BootOptions: Hashable, Sendable, Codable {
     /// (`SimulatorSlimChoices`): the person chose it with Restart as Slim (or Full) Simulator, in
     /// the Mac app or the browser page. An agent's choice lasts one boot.
     public var remembersSlimChoice: Bool
+    /// What this Mac accepts and adds to a start. The registry sets it, whatever a caller says.
+    public var policy: SimulatorServicePolicy?
+    /// How long the start may take on this Mac. The registry sets it, whatever a caller says.
+    public var timeouts: StartTimeouts?
 
     public init(
         slim: Bool = false, coldBoot: Bool = false, serviceTier: SimulatorServiceTier? = nil, slimChoice: Bool? = nil,
@@ -36,6 +40,8 @@ public struct BootOptions: Hashable, Sendable, Codable {
         serviceTier = try container.decodeIfPresent(SimulatorServiceTier.self, forKey: .serviceTier)
         slimChoice = try container.decodeIfPresent(Bool.self, forKey: .slimChoice)
         remembersSlimChoice = try container.decodeIfPresent(Bool.self, forKey: .remembersSlimChoice) ?? false
+        policy = try container.decodeIfPresent(SimulatorServicePolicy.self, forKey: .policy)
+        timeouts = try container.decodeIfPresent(StartTimeouts.self, forKey: .timeouts)
     }
 }
 

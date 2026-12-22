@@ -95,25 +95,34 @@ import { ReviewOverlay } from './components/ReviewOverlay.tsx';
 import {
   DEFAULT_REVIEW_COLOR,
   DEFAULT_REVIEW_CONTEXT,
+  PendingReviewCoordinator,
   addShapeToNotes,
-  buildSaveReviewArgs,
   bytesToDataUrl,
   captureReviewCanvas,
   deleteAndRenumberNotes,
+  endedPendingRequestMessage,
+  evaluatePendingActivityTransition,
+  isMissingPendingRequestError,
+  isSavedReviewEditCurrent,
   matchedElementsForShape,
+  normalizeDeviceRegistration,
   parseRefElements,
-  parseReviewDetail,
   parseReviewList,
-  runningReviewRequest,
-  savedNoteToDraft,
+  reconcileDraftPendingRequest,
+  resolveReviewSubmitPlan,
+  reviewOwnerKey,
+  runningReviewRequestIds,
+  submitSavedReview,
 } from './lib/review.ts';
 import type {
   DraftReviewNote,
   PendingReviewRequest,
+  PreparedSavedReviewEdit,
   ReviewContextOptions,
   ReviewElementAnchor,
   ReviewShape,
   ReviewTool,
+  SavedReviewEditSnapshot,
   SavedReviewRecord,
 } from './lib/review.ts';
 import { Titlebar } from './components/Titlebar.tsx';
@@ -494,6 +503,7 @@ function RemoteApp() {
   // Visual review annotation mode on the frozen mirror screen.
   const [reviewActive, setReviewActive] = useState(false);
   const [reviewEditingReviewId, setReviewEditingReviewId] = useState<string | null>(null);
+  const [reviewEditingToken, setReviewEditingToken] = useState<string | null>(null);
   const [reviewFrozenUrl, setReviewFrozenUrl] = useState<string | null>(null);
   const [reviewElements, setReviewElements] = useState<ReviewElementAnchor[]>([]);
   const [reviewNotes, setReviewNotes] = useState<DraftReviewNote[]>([]);
@@ -505,9 +515,14 @@ function RemoteApp() {
   const [reviewEditingId, setReviewEditingId] = useState<string | null>(null);
   const [reviewAddingToId, setReviewAddingToId] = useState<string | null>(null);
   const [reviewContext, setReviewContext] = useState<ReviewContextOptions>(DEFAULT_REVIEW_CONTEXT);
-  const [reviewPending, setReviewPending] = useState<PendingReviewRequest | null>(null);
+  const [reviewPendingList, setReviewPendingList] = useState<PendingReviewRequest[]>([]);
+  const reviewPending = reviewPendingList[0] ?? null;
+  const [reviewDraftRequest, setReviewDraftRequest] = useState<PendingReviewRequest | null>(null);
+  const [reviewLimits, setReviewLimits] = useState<ReviewContextOptions>();
+  const [savedReview, setSavedReview] = useState<SavedReviewRecord | null>(null);
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewErrorUnconfirmed, setReviewErrorUnconfirmed] = useState(false);
 
   const stageMode: StageMode = reviewActive ? 'review'
     : stagePicker ? 'inspect'
@@ -691,6 +706,8 @@ function RemoteApp() {
   offeredToolsRef.current = offeredTools;
   const selectedIdRef = useRef(chosenId);
   selectedIdRef.current = chosenId;
+  const shownRegistrationRef = useRef<string | null>(null);
+  const onSelectedRegistrationChangeRef = useRef<() => void>(() => {});
 
   const syncMirror = useCallback((list = devicesRef.current, chosenId = selectedIdRef.current) => {
     const connection = connectionRef.current;
@@ -698,6 +715,18 @@ function RemoteApp() {
     const input = mainInputRef.current;
     if (!connection || !mirror || !input) return;
     const device = list.find((entry) => entry.id === chosenId) ?? null;
+    const nextRegistration = normalizeDeviceRegistration(device?.registrationId);
+    const kept = pageSessions.keepsSessions;
+    if (
+      mirror.deviceId !== null &&
+      device?.id === mirror.deviceId &&
+      shownRegistrationRef.current !== nextRegistration &&
+      !endedStays({ kept, status: mirror.status, lost: mirror.endedByConnection })
+    ) {
+      input.cancelAll();
+      mirror.stop();
+      shownRegistrationRef.current = null;
+    }
     const step = streamStep({
       wanted: device?.id ?? null,
       // Being restarted or erased: the page says so in place of the picture, so there is none to
@@ -708,12 +737,13 @@ function RemoteApp() {
       shown: mirror.deviceId,
       status: mirror.status,
       lost: mirror.endedByConnection,
-      kept: pageSessions.keepsSessions,
+      kept,
       takingOver: device ? pageSessions.isTakingOver(device.id) : false,
     });
     if (step === 'stop') {
       input.cancelAll();
       mirror.stop(true);
+      shownRegistrationRef.current = null;
     } else if (step === 'start' && device) {
       input.cancelAll();
       const ended = pageSessions.endedStreams.getSnapshot().get(device.id);
@@ -726,6 +756,7 @@ function RemoteApp() {
         if (mirror.deviceId) mirror.stop(true);
         return;
       }
+      shownRegistrationRef.current = nextRegistration;
       mirror.show(device.id, device, intent === 'preview');
     }
   }, []);
@@ -756,6 +787,36 @@ function RemoteApp() {
     layoutHighlight();
   }, [inputRef, mirrorRef, layoutHighlight]);
 
+  const recoveryRef = useRef<{ owner: string; text: string } | null>(null);
+  const [recovery, setRecovery] = useState<{ owner: string; text: string } | null>(null);
+  const reviewEditTokenRef = useRef(0);
+  const reviewDraftSessionRef = useRef<SavedReviewEditSnapshot | null>(null);
+  const submittingReview = useRef<SavedReviewEditSnapshot | null>(null);
+  const originalNoteText = useRef(new Map<string, string>());
+
+  const endReview = useCallback(() => {
+    reviewEditTokenRef.current += 1;
+    reviewDraftSessionRef.current = null;
+    submittingReview.current = null;
+    recoveryRef.current = null;
+    originalNoteText.current.clear();
+    setReviewActive(false);
+    setReviewDraftRequest(null);
+    setReviewEditingReviewId(null);
+    setReviewEditingToken(null);
+    setReviewLimits(undefined);
+    setReviewFrozenUrl(null);
+    setReviewElements((prev) => (prev.length ? [] : prev));
+    setReviewNotes((prev) => (prev.length ? [] : prev));
+    setReviewUndoStack((prev) => (prev.length ? [] : prev));
+    setReviewSelectedId(null);
+    setReviewEditingId(null);
+    setReviewAddingToId(null);
+    setReviewError(null);
+    setReviewErrorUnconfirmed(false);
+    setReviewSubmitting(false);
+  }, []);
+
   const toggleGrid = useCallback(() => {
     if (gridActiveRef.current) {
       setGridActive(false);
@@ -763,14 +824,14 @@ function RemoteApp() {
     }
     gridActiveRef.current = true;
     pageSessions.leave();
-    setReviewActive(false);
+    endReview();
     if (canvasActiveRef.current) {
       canvasActiveRef.current = false;
       canvas.setActive(false);
     }
     syncMirror();
     setGridActive(true);
-  }, [syncMirror, canvas]);
+  }, [syncMirror, canvas, endReview]);
 
   useLayoutEffect(() => {
     // The tiles dispose their mirrors during layout cleanup before the single mirror starts.
@@ -785,10 +846,12 @@ function RemoteApp() {
   // selection so the toolbar need not wait for an effect after the switch.
   const selectId = useCallback((id: string | null) => {
     if (selectedIdRef.current === id) return;
+    endReview();
+    setRecovery(null);
     selectedIdRef.current = id;
     setSelectedId(id);
     if (canvasActiveRef.current) publishMirror();
-  }, [publishMirror]);
+  }, [publishMirror, endReview]);
 
   /** A click on the canvas's empty space selected nothing: no device is selected for it meanwhile. */
   const canvasDeselectedRef = useRef(false);
@@ -817,12 +880,12 @@ function RemoteApp() {
     setCapturesKeyboard(false);
     mainInputRef.current?.setCapturesKeyboard(false);
     setDesignTools((prev) => (prev.measuring || prev.magnifying ? { ...prev, measuring: false, magnifying: false } : prev));
-    setReviewActive(false);
+    endReview();
     canvas.setActive(true);
     const next = selectionOnEntering(canvas.members, selectedIdRef.current);
     if (next && next !== selectedIdRef.current) chooseSelection(next);
     else publishMirror();
-  }, [canvas, syncMirror, chooseSelection, publishMirror]);
+  }, [canvas, syncMirror, chooseSelection, publishMirror, endReview]);
 
   useLayoutEffect(() => {
     // The canvas's devices dispose their mirrors during layout cleanup before the single one starts.
@@ -1021,6 +1084,7 @@ function RemoteApp() {
           const kept = pageSessions.keepsSessions;
           if (mirror.status === 'ended' && !endedStays({ kept, status: mirror.status, lost: mirror.endedByConnection })) {
             mirror.stop();
+            shownRegistrationRef.current = null;
           }
           devicesArrived = false;
           const session = ++toolsSession;
@@ -1056,9 +1120,37 @@ function RemoteApp() {
             }
             return next.size === prev.size ? prev : next;
           });
+          const prevList = devicesRef.current;
+          const prevSelectedId = selectedIdRef.current;
+          const prevSelected = prevSelectedId ? prevList.find((d) => d.id === prevSelectedId) ?? null : null;
+          const nextSelected = prevSelectedId ? list.find((d) => d.id === prevSelectedId) ?? null : null;
+          const selectedRegistrationChanged = Boolean(
+            prevSelected &&
+            nextSelected &&
+            normalizeDeviceRegistration(prevSelected.registrationId) !== normalizeDeviceRegistration(nextSelected.registrationId),
+          );
           setDevices(list);
           setDevicesReady(true);
           devicesRef.current = list;
+          if (selectedRegistrationChanged) {
+            onSelectedRegistrationChangeRef.current();
+          }
+          if (canvasActiveRef.current) {
+            const kept = pageSessions.keepsSessions;
+            for (const [id, engine] of canvasEnginesRef.current) {
+              const prevEntry = prevList.find((d) => d.id === id);
+              const nextEntry = list.find((d) => d.id === id);
+              if (
+                prevEntry &&
+                nextEntry &&
+                nextEntry.state === 'booted' &&
+                normalizeDeviceRegistration(prevEntry.registrationId) !== normalizeDeviceRegistration(nextEntry.registrationId) &&
+                !endedStays({ kept, status: engine.mirror.status, lost: engine.mirror.endedByConnection })
+              ) {
+                engine.restart();
+              }
+            }
+          }
           for (const id of cyclesRef.current.keys()) {
             stepCycle(id, (cycle) => cycleObserved(cycle, list.find((d) => d.id === id)));
           }
@@ -1868,92 +1960,202 @@ function RemoteApp() {
   const reviewControlKey = reviewTargetId && control.settingsKey
     ? pageSessions.controlKey(reviewTargetId)
     : null;
-  const reviewTargetRef = useRef<string | null>(reviewTargetId);
-  reviewTargetRef.current = reviewTargetId;
-  const reviewControlKeyRef = useRef<string | null>(reviewControlKey);
-  reviewControlKeyRef.current = reviewControlKey;
-  const reviewActiveRef = useRef(reviewActive);
-  reviewActiveRef.current = reviewActive;
-  const reviewActionRef = useRef(0);
-  const reviewDraftVersionRef = useRef(0);
-  const reviewSubmitRef = useRef(0);
-  const reviewSessionKeyRef = useRef<string | null>(null);
+  // Recover only text written here. Images, references, edit tokens and pending
+  // requests belong to the old connection and cannot be used to resume a save.
+  // The same device may be handed back to this browser while the inspector is
+  // open, or a booted guest may be replaced under the same ID. Never carry a
+  // list, draft, recovery, ref, comment or pending request into a new guest or hold.
+  const liveDeviceRegistration = normalizeDeviceRegistration(liveDevice?.registrationId);
+  const reviewOwner = liveDevice && reviewControlKey && canReview
+    ? reviewOwnerKey({
+        hostId,
+        deviceId: liveDevice.id,
+        registrationId: liveDeviceRegistration,
+        kept: fleet || sessionsSnapshot.kept,
+        holdSinceMs: holder?.sinceMs ?? null,
+        sessionLink: sessionLinks?.get(liveDevice.id) ?? null,
+      })
+    : null;
+  const reviewOwnerRef = useRef<string | null>(null);
+  reviewOwnerRef.current = reviewOwner;
+  const reviewPendingListRef = useRef<PendingReviewRequest[]>([]);
+  const reviewSessionEpochRef = useRef(0);
+  const pendingOrderRef = useRef(new PendingReviewCoordinator());
 
-  const reviewingCurrentScreen = reviewActive && reviewControlKey !== null
-    && reviewSessionKeyRef.current === reviewControlKey;
+  const currentDeviceRegistration = useCallback((deviceId: string | null): string | null => {
+    if (!deviceId) return null;
+    return normalizeDeviceRegistration(
+      devicesRef.current.find((entry) => entry.id === deviceId)?.registrationId,
+    );
+  }, []);
 
-  // An external End can replace the hold without changing the selected
-  // device. Retire the old screenshot and its callbacks before paint.
-  // Keep the empty draft stable so a selection without a review doesn't
-  // render the entire canvas again just to clear three empty arrays.
+  const currentReviewDevice = useCallback(() => {
+    const id = selectedIdRef.current;
+    return id && !gridActiveRef.current && reviewControlKey && pageSessions.controlKey(id) === reviewControlKey
+      ? id : null;
+  }, [reviewControlKey]);
+  const reviewingCurrentScreen = Boolean(reviewActive && reviewOwner && reviewDraftSessionRef.current
+    && currentReviewDevice() === reviewDraftSessionRef.current.deviceId
+    && reviewDraftSessionRef.current.deviceRegistration === liveDeviceRegistration);
+
+  const currentReviewSnapshot = useCallback((): SavedReviewEditSnapshot => {
+    const devId = currentReviewDevice();
+    return {
+      token: reviewEditTokenRef.current,
+      deviceId: devId,
+      connection: connectionRef.current,
+      deviceRegistration: currentDeviceRegistration(devId),
+    };
+  }, [currentDeviceRegistration, currentReviewDevice]);
+
+  const publishReviewPendingList = useCallback((next: PendingReviewRequest[]) => {
+    reviewPendingListRef.current = next;
+    setReviewPendingList(next);
+  }, []);
+
+  const beginReviewPendingRead = useCallback((
+    deviceId: string | null = selectedIdRef.current,
+  ) => {
+    const owner = reviewOwnerRef.current;
+    const token = pendingOrderRef.current.beginRead(owner);
+    return (pending: readonly PendingReviewRequest[]): boolean => {
+      const result = pendingOrderRef.current.commitRead(token, deviceId, pending);
+      if (!result.applied) return false;
+      publishReviewPendingList(result.list);
+      return true;
+    };
+  }, [publishReviewPendingList]);
+
+  const clearDefiniteReviewPending = useCallback(() => {
+    const result = pendingOrderRef.current.clearDefinite(reviewOwnerRef.current);
+    if (!result.applied) return;
+    publishReviewPendingList(result.list);
+  }, [publishReviewPendingList]);
+
+  const removeLocalReviewPending = useCallback((requestId: string) => {
+    const result = pendingOrderRef.current.removeLocal(reviewOwnerRef.current, requestId);
+    if (!result.applied) return;
+    publishReviewPendingList(result.list);
+  }, [publishReviewPendingList]);
+
+  const updateReviewPendingList = useCallback((
+    next: readonly PendingReviewRequest[],
+    deviceId: string | null = selectedIdRef.current,
+  ) => {
+    const commit = beginReviewPendingRead(deviceId);
+    commit(next);
+  }, [beginReviewPendingRead]);
+
   useLayoutEffect(() => {
-    reviewActionRef.current += 1;
-    reviewDraftVersionRef.current += 1;
-    reviewSubmitRef.current += 1;
-    reviewSessionKeyRef.current = null;
-    reviewActiveRef.current = false;
-    setReviewActive(false);
-    setReviewEditingReviewId(null);
-    setReviewFrozenUrl(null);
-    setReviewElements((prev) => (prev.length ? [] : prev));
-    setReviewNotes((prev) => (prev.length ? [] : prev));
-    setReviewUndoStack((prev) => (prev.length ? [] : prev));
-    setReviewSelectedId(null);
-    setReviewEditingId(null);
-    setReviewAddingToId(null);
-    setReviewPending(null);
-    setReviewSubmitting(false);
-    setReviewError(null);
-    setReviewContext(DEFAULT_REVIEW_CONTEXT);
-  }, [selectedId, reviewControlKey]);
+    if (!reviewActive || !reviewOwner) return;
+    const changed = reviewNotes.filter((note) =>
+      note.text.trim() && note.text !== originalNoteText.current.get(note.id),
+    );
+    recoveryRef.current = changed.length
+      ? { owner: reviewOwner, text: changed.map((note) => note.text).join('\n\n') }
+      : null;
+  }, [reviewActive, reviewNotes, reviewOwner]);
+
+  const resetReviewSession = useCallback((forceReset = false) => {
+    reviewSessionEpochRef.current += 1;
+    endReview();
+    setSavedReview(null);
+    if (forceReset) pendingOrderRef.current.reset(null);
+    else pendingOrderRef.current.syncOwner(reviewOwnerRef.current);
+    publishReviewPendingList([]);
+  }, [endReview, publishReviewPendingList]);
+
+  onSelectedRegistrationChangeRef.current = () => {
+    resetReviewSession(true);
+    setRecovery(null);
+  };
+
+  useLayoutEffect(() => {
+    if (!reviewActive || reviewEditingReviewId || !reviewDraftRequest || reviewSubmitting) return;
+    const next = reconcileDraftPendingRequest({
+      draftRequest: reviewDraftRequest,
+      livePending: reviewPendingList,
+      deviceId: selectedId,
+      submitting: reviewSubmitting,
+    });
+    if (!next) setReviewDraftRequest(null);
+  }, [reviewActive, reviewEditingReviewId, reviewDraftRequest, reviewPendingList, selectedId, reviewSubmitting]);
+
+  useLayoutEffect(() => {
+    resetReviewSession(false);
+    const conn = connectionRef.current;
+    if (!conn) return;
+    const offDisconnected = conn.on('disconnected', () => {
+      if (recoveryRef.current) setRecovery(recoveryRef.current);
+      resetReviewSession(true);
+    });
+    const offEstablished = conn.on('established', () => resetReviewSession(true));
+    return () => {
+      offDisconnected();
+      offEstablished();
+    };
+  }, [connectionState.name, reviewOwner, reviewControlKey, resetReviewSession]);
+
+  useLayoutEffect(() => {
+    if (!recovery) return;
+    const terminal = !['connected', 'connecting', 'waiting'].includes(connectionState.name);
+    if (terminal || (connected && devicesReady && (!controlReady || (canReview && recovery.owner !== reviewOwner)))) {
+      setRecovery(null);
+    }
+  }, [recovery, reviewOwner, connected, devicesReady, controlReady, canReview, connectionState.name]);
 
   // An agent's `request_review` on the selected device shows up in the pushed agent activity; fetch
   // the pending request then (so the banner appears without opening the Review tab first) and
-  // bring the Review tab forward. When the call ends (answered here, in a terminal, or withdrawn),
-  // drop the banner.
-  useEffect(() => {
-    if (!reviewTargetId || !reviewControlKey) {
-      setReviewPending(null);
-      return;
-    }
-    if (!agentStore) return;
-    const devId = reviewTargetId;
-    const controlKey = reviewControlKey;
+  // bring the Review tab forward. On definite completion of the only waiting call, clear without
+  // an extra fetch; on ambiguous eviction from the 100-row activity window, confirm against the
+  // host's authoritative pending list using the shared pending coordinator.
+  useLayoutEffect(() => {
+    if (!agentStore || !reviewOwner) return;
+    const owner = reviewOwner;
+    const expectedRegistration = liveDeviceRegistration;
     let cancelled = false;
-    let waitingOn: string | null | undefined = undefined;
-    const isCurrent = (conn: Connection) =>
-      !cancelled
-      && !gridActiveRef.current
-      && selectedIdRef.current === devId
-      && connectionRef.current === conn
-      && reviewTargetRef.current === devId
-      && reviewControlKeyRef.current === controlKey
-      && pageSessions.controlKey(devId) === controlKey;
+    let prevRunningIds: string[] = [];
     const update = () => {
       if (cancelled) return;
-      const running = runningReviewRequest(agentStore.getSnapshot(), devId);
-      if (running === waitingOn) return;
-      const ended = running === null;
-      waitingOn = running;
-      if (ended) {
-        setReviewPending(null);
+      pendingOrderRef.current.syncOwner(owner);
+      const snapshot = agentStore.getSnapshot();
+      const step = evaluatePendingActivityTransition({
+        state: snapshot,
+        deviceId: selectedId,
+        prevRunningIds,
+        prevAmbiguous: pendingOrderRef.current.ambiguous,
+        knownPendingCount: reviewPendingListRef.current.length,
+      });
+      pendingOrderRef.current.setAmbiguous(step.ambiguous);
+      if (step.transition === 'unchanged') return;
+      prevRunningIds = step.runningIds;
+      if (step.transition === 'clear') {
+        clearDefiniteReviewPending();
         return;
       }
       const conn = connectionRef.current;
-      if (!conn || !isCurrent(conn)) return;
+      if (!selectedId || !conn || currentReviewDevice() !== selectedId) return;
+      const devId = selectedId;
+      const epoch = reviewSessionEpochRef.current;
+      const commitPending = beginReviewPendingRead(devId);
+      const openTabOnPending = step.runningIds.length > 0;
       void (async () => {
         try {
           const reply = await conn.request((requestId) =>
             callToolMessage(requestId, devId, 'list_reviews', { format: 'json', limit: 1 }),
           );
-          if (waitingOn !== running || !isCurrent(conn)) return;
-          const listed = parseReviewList(reply).pending;
-          const pending = listed.find((p) => p.deviceId === devId) ?? listed.find((p) => !p.deviceId) ?? null;
-          if (!pending) {
-            setReviewPending(null);
-            return;
-          }
-          setReviewPending(pending);
+          if (
+            cancelled ||
+            reviewSessionEpochRef.current !== epoch ||
+            currentReviewDevice() !== devId ||
+            connectionRef.current !== conn ||
+            reviewOwnerRef.current !== owner ||
+            currentDeviceRegistration(devId) !== expectedRegistration
+          ) return;
+          const listed = parseReviewList(reply).pending.filter((p) => p.deviceId === devId);
+          const applied = commitPending(listed);
+          if (!applied || !openTabOnPending || !listed.length || reviewDraftSessionRef.current) return;
+          if (!runningReviewRequestIds(agentStore.getSnapshot(), devId).length) return;
           // Opened for the person, not by them: it is not remembered as their choice.
           setToolsOpen(true);
           setToolsTabRequest({ id: 'review' });
@@ -1966,68 +2168,47 @@ function RemoteApp() {
     const unsubscribe = agentStore.subscribe(update);
     return () => {
       cancelled = true;
-      waitingOn = null;
+      prevRunningIds = [];
       unsubscribe();
     };
-  }, [agentStore, reviewTargetId, reviewControlKey]);
+  }, [agentStore, selectedId, currentReviewDevice, connectionState.name, reviewOwner, liveDeviceRegistration, currentDeviceRegistration, beginReviewPendingRead, clearDefiniteReviewPending]);
 
   // A 3D mirror only paints its WebGL surface. Wait for the upright host image before
   // enabling drawing, and discard late replies when the user leaves or switches reviews.
   useEffect(() => {
     const conn = connectionRef.current;
-    if (!reviewActive || reviewFrozenUrl || reviewEditingReviewId || !conn || !reviewTargetId || !reviewControlKey) return;
-    if (reviewSessionKeyRef.current !== reviewControlKey) return;
-    const devId = reviewTargetId;
-    const controlKey = reviewControlKey;
-    if (pageSessions.controlKey(devId) !== controlKey) return;
-    const action = reviewActionRef.current;
+    const session = reviewDraftSessionRef.current;
+    if (!reviewActive || reviewFrozenUrl || reviewEditingReviewId || !conn || !selectedId || !session) return;
     let cancelled = false;
-    const isCurrent = () =>
-      !cancelled
-      && reviewActionRef.current === action
-      && reviewSessionKeyRef.current === controlKey
-      && !gridActiveRef.current
-      && selectedIdRef.current === devId
-      && connectionRef.current === conn
-      && reviewTargetRef.current === devId
-      && reviewControlKeyRef.current === controlKey
-      && pageSessions.controlKey(devId) === controlKey;
-    void conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: devId }))
+    const isStillCurrent = () => !cancelled && isSavedReviewEditCurrent(session, currentReviewSnapshot());
+    void conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: selectedId }))
       .then((shot) => {
-        if (!isCurrent()) return;
+        if (!isStillCurrent()) return;
         if (shot.type !== 'screenshot' || !shot.png.length) throw new Error('Missing screenshot');
         setReviewFrozenUrl(bytesToDataUrl(shot.png));
       })
       .catch(() => {
-        if (!isCurrent()) return;
-        reviewActiveRef.current = false;
-        reviewSessionKeyRef.current = null;
-        setReviewActive(false);
+        if (!isStillCurrent()) return;
+        endReview();
         showToast('Couldn’t capture the screen for review. Try again.');
       });
     return () => { cancelled = true; };
-  }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, reviewTargetId, reviewControlKey, showToast]);
+  }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, selectedId, reviewOwner, currentReviewSnapshot, showToast, endReview]);
 
-  const startReview = useCallback((request?: PendingReviewRequest | null) => {
+  const startReview = useCallback((request: PendingReviewRequest | null = reviewPending) => {
     const conn = connectionRef.current;
-    const devId = reviewTargetRef.current;
-    const controlKey = reviewControlKeyRef.current;
-    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
-      || pageSessions.controlKey(devId) !== controlKey) return;
-    const action = ++reviewActionRef.current;
-    reviewDraftVersionRef.current += 1;
-    reviewSessionKeyRef.current = controlKey;
-    reviewActiveRef.current = true;
-    const isCurrent = () =>
-      reviewActionRef.current === action
-      && reviewActiveRef.current
-      && reviewSessionKeyRef.current === controlKey
-      && !gridActiveRef.current
-      && selectedIdRef.current === devId
-      && connectionRef.current === conn
-      && reviewTargetRef.current === devId
-      && reviewControlKeyRef.current === controlKey
-      && pageSessions.controlKey(devId) === controlKey;
+    const devId = currentReviewDevice();
+    if (!conn || !devId || !reviewOwner || submittingReview.current || reviewDraftSessionRef.current) return;
+    if (currentDeviceRegistration(devId) !== liveDeviceRegistration) return;
+    if (request && request.deviceId !== devId) return;
+    const token = ++reviewEditTokenRef.current;
+    const session: SavedReviewEditSnapshot = {
+      token,
+      deviceId: devId,
+      connection: conn,
+      deviceRegistration: liveDeviceRegistration,
+    };
+    reviewDraftSessionRef.current = session;
     const frozen = captureReviewCanvas(canvasActiveRef.current
       ? activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null
       : canvasRef.current);
@@ -2041,6 +2222,7 @@ function RemoteApp() {
       canvas.setActive(false);
     }
     setReviewEditingReviewId(null);
+    setReviewEditingToken(null);
     setReviewFrozenUrl(frozen);
     setReviewElements([]);
     setReviewNotes([]);
@@ -2049,124 +2231,85 @@ function RemoteApp() {
     setReviewSelectedId(null);
     setReviewEditingId(null);
     setReviewAddingToId(null);
+    const resolvedRequest = request
+      ? reconcileDraftPendingRequest({
+          draftRequest: request,
+          livePending: reviewPendingListRef.current,
+          deviceId: devId,
+        })
+      : null;
     setReviewError(null);
-    if (request !== undefined) setReviewPending(request);
+    setReviewErrorUnconfirmed(false);
+    setReviewDraftRequest(resolvedRequest);
+    setReviewLimits(undefined);
     setReviewActive(true);
     setToolsOpen(true);
     try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
     setToolsTabRequest({ id: 'review' });
 
+    const isStillCurrent = () => isSavedReviewEditCurrent(session, currentReviewSnapshot());
     void (async () => {
       try {
         const uiReply = await conn.request((requestId) =>
           callToolMessage(requestId, devId, 'describe_ui', { refs: true, format: 'json' }),
         );
-        if (!isCurrent()) return;
+        if (!isStillCurrent()) return;
         setReviewElements(parseRefElements(uiReply).elements);
       } catch {
         // Element snapping is best-effort; freehand/rect annotations still work without refs.
       }
-      if (!request && isCurrent()) {
-        try {
-          const listReply = await conn.request((requestId) =>
-            callToolMessage(requestId, devId, 'list_reviews', { format: 'json', limit: 1 }),
-          );
-          if (!isCurrent()) return;
-          const parsed = parseReviewList(listReply);
-          const pending = parsed.pending.find((p) => p.deviceId === devId)
-            ?? parsed.pending.find((p) => !p.deviceId)
-            ?? null;
-          if (pending) setReviewPending(pending);
-        } catch {
-          // Ignore pending check failure.
-        }
-      }
     })();
-  }, [activeEngine, canvas]);
+  }, [activeEngine, canvas, currentDeviceRegistration, currentReviewSnapshot, liveDeviceRegistration, reviewOwner, reviewPending]);
 
-  const endReview = useCallback(() => {
-    reviewActionRef.current += 1;
-    reviewSessionKeyRef.current = null;
-    reviewActiveRef.current = false;
-    setReviewActive(false);
-    setReviewEditingReviewId(null);
-    setReviewEditingId(null);
-    setReviewAddingToId(null);
-  }, []);
-
-  const editSavedReview = useCallback(async (reviewId: string, initialNoteNumber?: number) => {
+  const editSavedReview = useCallback((
+    edit: PreparedSavedReviewEdit,
+    deviceId: string,
+    expectedRegistration?: string | null,
+  ) => {
     const conn = connectionRef.current;
-    const devId = reviewTargetRef.current;
-    const controlKey = reviewControlKeyRef.current;
-    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
-      || pageSessions.controlKey(devId) !== controlKey) return;
-    const action = ++reviewActionRef.current;
-    const isCurrent = () =>
-      reviewActionRef.current === action
-      && !gridActiveRef.current
-      && selectedIdRef.current === devId
-      && connectionRef.current === conn
-      && reviewTargetRef.current === devId
-      && reviewControlKeyRef.current === controlKey
-      && pageSessions.controlKey(devId) === controlKey;
+    if (!conn || deviceId !== currentReviewDevice() || !reviewOwner ||
+        submittingReview.current || reviewDraftSessionRef.current) return;
+    if (
+      expectedRegistration !== undefined &&
+      normalizeDeviceRegistration(expectedRegistration) !== liveDeviceRegistration
+    ) return;
+    if (currentDeviceRegistration(deviceId) !== liveDeviceRegistration) return;
+    reviewDraftSessionRef.current = {
+      token: ++reviewEditTokenRef.current,
+      deviceId,
+      connection: conn,
+      deviceRegistration: liveDeviceRegistration,
+    };
+    originalNoteText.current = new Map(edit.notes.map((note) => [note.id, note.text]));
     setReviewError(null);
-    try {
-      const reply = await conn.request((requestId) =>
-        callToolMessage(requestId, devId, 'get_review', {
-          id: reviewId,
-          include_images: true,
-          raw_screens: true,
-          format: 'json',
-        }),
-      );
-      if (!isCurrent()) return;
-      const saved = parseReviewDetail(reply);
-      if (!saved) {
-        showToast(`Couldn’t open Review ${reviewId} for editing.`);
-        return;
-      }
-      if (gridActiveRef.current) setGridActive(false);
-      if (canvasActiveRef.current) {
-        focusStageOnReturn.current = true;
-        canvas.setActive(false);
-      }
-      const firstScreen = saved.screens?.[0];
-      const rawUrl = (firstScreen && saved.imagesByFile?.[firstScreen.imageFile])
-        ?? (firstScreen?.markedImageFile ? saved.imagesByFile?.[firstScreen.markedImageFile] : undefined)
-        ?? (saved.imagesByFile ? Object.values(saved.imagesByFile)[0] : undefined)
-        ?? null;
-      const drafts = saved.notes.map((n) => savedNoteToDraft(n, saved.id));
-      const initialTarget = initialNoteNumber
-        ? drafts.find((n) => n.number === initialNoteNumber) ?? null
-        : null;
-
-      reviewDraftVersionRef.current += 1;
-      reviewSessionKeyRef.current = controlKey;
-      reviewActiveRef.current = true;
-      setReviewEditingReviewId(saved.id);
-      setReviewFrozenUrl(rawUrl);
-      setReviewElements(firstScreen?.elements ?? []);
-      setReviewNotes(drafts);
-      setReviewUndoStack([]);
-      setReviewTool('rect');
-      setReviewSelectedId(initialTarget?.id ?? null);
-      setReviewEditingId(initialTarget?.id ?? null);
-      setReviewAddingToId(null);
-      setReviewContext(saved.context ?? DEFAULT_REVIEW_CONTEXT);
-      setReviewPending(null);
-      setReviewActive(true);
-      setToolsOpen(true);
-      try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
-      setToolsTabRequest({ id: 'review' });
-    } catch (error) {
-      if (!isCurrent()) return;
-      showToast(errorMessage(error));
+    setReviewErrorUnconfirmed(false);
+    setReviewDraftRequest(null);
+    setReviewLimits(edit.context);
+    if (gridActiveRef.current) setGridActive(false);
+    if (canvasActiveRef.current) {
+      focusStageOnReturn.current = true;
+      canvas.setActive(false);
     }
-  }, [canvas, showToast]);
+    setReviewEditingReviewId(edit.reviewId);
+    setReviewEditingToken(edit.editToken);
+    setReviewFrozenUrl(edit.frozenUrl);
+    setReviewElements(edit.elements);
+    setReviewNotes(edit.notes);
+    setReviewUndoStack([]);
+    setReviewTool('rect');
+    setReviewSelectedId(edit.initialTargetId);
+    setReviewEditingId(edit.initialTargetId);
+    setReviewAddingToId(null);
+    setReviewContext(edit.context);
+    setReviewActive(true);
+    setToolsOpen(true);
+    try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
+    setToolsTabRequest({ id: 'review' });
+  }, [canvas, currentReviewDevice, currentDeviceRegistration, liveDeviceRegistration, reviewOwner]);
 
   const uprightPointsRef = useRef<Size | null>(null);
   const addReviewShape = useCallback((shape: ReviewShape, explicitElements?: ReviewElementAnchor[]) => {
-    reviewDraftVersionRef.current += 1;
+    if (submittingReview.current || !reviewDraftSessionRef.current) return;
     const matched = explicitElements ?? matchedElementsForShape(shape, reviewElements, uprightPointsRef.current, reviewSnap);
     setReviewNotes((prev) => {
       setReviewUndoStack((stack) => [...stack.slice(-39), prev]);
@@ -2179,7 +2322,7 @@ function RemoteApp() {
   }, [reviewElements, reviewSnap, reviewAddingToId]);
 
   const updateReviewNote = useCallback((id: string, mutate: (note: DraftReviewNote) => DraftReviewNote) => {
-    reviewDraftVersionRef.current += 1;
+    if (submittingReview.current || !reviewDraftSessionRef.current) return;
     setReviewNotes((prev) => prev.map((n) => {
       if (n.id !== id) return n;
       const updated = mutate(n);
@@ -2193,7 +2336,7 @@ function RemoteApp() {
   }, []);
 
   const deleteReviewNote = useCallback((id: string) => {
-    reviewDraftVersionRef.current += 1;
+    if (submittingReview.current || !reviewDraftSessionRef.current) return;
     setReviewNotes((prev) => {
       setReviewUndoStack((stack) => [...stack.slice(-39), prev]);
       return deleteAndRenumberNotes(prev, id);
@@ -2204,7 +2347,7 @@ function RemoteApp() {
   }, []);
 
   const undoReview = useCallback(() => {
-    reviewDraftVersionRef.current += 1;
+    if (submittingReview.current || !reviewDraftSessionRef.current) return;
     setReviewUndoStack((stack) => {
       if (stack.length === 0) return stack;
       const last = stack[stack.length - 1];
@@ -2220,78 +2363,89 @@ function RemoteApp() {
     overrideRequestId?: string | null,
   ): Promise<SavedReviewRecord | null> => {
     const conn = connectionRef.current;
-    const devId = reviewTargetRef.current;
-    const controlKey = reviewControlKeyRef.current;
-    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
-      || pageSessions.controlKey(devId) !== controlKey) return null;
-    // A pending request can be approved without starting a draft. All
-    // draft actions must still belong to the screen that was annotated.
-    if (reviewControlKey !== controlKey || reviewActive !== reviewActiveRef.current) return null;
-    if (reviewActive ? reviewSessionKeyRef.current !== controlKey : overrideOutcome !== 'approved') return null;
-    const action = reviewActionRef.current;
-    const draftVersion = reviewDraftVersionRef.current;
-    const submitId = ++reviewSubmitRef.current;
-    const isCurrent = () =>
-      reviewSubmitRef.current === submitId
-      && reviewActionRef.current === action
-      && !gridActiveRef.current
-      && selectedIdRef.current === devId
-      && connectionRef.current === conn
-      && reviewTargetRef.current === devId
-      && reviewControlKeyRef.current === controlKey
-      && pageSessions.controlKey(devId) === controlKey;
+    const devId = currentReviewDevice();
+    if (!conn || !devId) return null;
+    if (submittingReview.current || !reviewOwner) return null;
+    if (reviewActive !== !!reviewDraftSessionRef.current) return null;
+    const plan = resolveReviewSubmitPlan({
+      deviceId: devId,
+      reviewActive,
+      editingReviewId: reviewEditingReviewId,
+      draftRequest: reviewDraftRequest,
+      pendingRequest: reviewPending,
+      livePending: reviewPendingListRef.current,
+      noteCount: reviewNotes.length,
+      overrideOutcome,
+      overrideRequestId,
+    });
+    if (!plan) return null;
+    const { isUpdate, outcome: outcomeKind, request } = plan;
+    const expected: SavedReviewEditSnapshot = reviewDraftSessionRef.current ?? {
+      token: reviewEditTokenRef.current,
+      deviceId: devId,
+      connection: conn,
+      deviceRegistration: liveDeviceRegistration,
+    };
+    const current = currentReviewSnapshot;
+    if (!isSavedReviewEditCurrent(expected, current())) return null;
+    submittingReview.current = expected;
     setReviewSubmitting(true);
     setReviewError(null);
+    setReviewErrorUnconfirmed(false);
     try {
-      const isUpdate = Boolean(reviewEditingReviewId);
-      const reqId = isUpdate ? null : (overrideRequestId !== undefined ? overrideRequestId : reviewPending?.id ?? null);
-      const outcome = overrideOutcome ?? (reviewNotes.length === 0 ? 'approved' : 'submitted');
-      const args = buildSaveReviewArgs({
-        reviewId: reviewEditingReviewId,
-        requestId: reqId,
-        outcome,
-        prompt: isUpdate ? null : (reviewPending?.message ?? null),
-        notes: outcome === 'submitted' ? reviewNotes : [],
-        context: reviewContext,
+      const result = await submitSavedReview({
+        expected,
+        current,
+        options: {
+          reviewId: reviewEditingReviewId,
+          editToken: isUpdate ? reviewEditingToken : null,
+          requestId: plan.requestId,
+          outcome: outcomeKind,
+          prompt: plan.prompt,
+          contextLimits: reviewLimits,
+          notes: outcomeKind === 'submitted' ? reviewNotes : [],
+          context: reviewContext,
+          deviceRegistration: expected.deviceRegistration,
+        },
+        sendSave: (args) => conn.request((requestId) =>
+          callToolMessage(requestId, devId, 'save_review', args),
+        ),
       });
-      const reply = await conn.request((requestId) =>
-        callToolMessage(requestId, devId, 'save_review', args),
-      );
-      if (reply.type === 'tool' && reply.isError) {
-        throw new Error(reply.text);
+      if (result.status === 'stale') return null;
+      if (result.status === 'error') {
+        if (request && !result.unconfirmed && isMissingPendingRequestError(result.message)) {
+          removeLocalReviewPending(request.id);
+          setReviewDraftRequest((draft) => (draft?.id === request.id ? null : draft));
+          const message = endedPendingRequestMessage(reviewActive && !isUpdate && reviewNotes.length > 0);
+          setReviewError(message);
+          setReviewErrorUnconfirmed(false);
+          showToast(message);
+          return null;
+        }
+        setReviewError(result.message);
+        setReviewErrorUnconfirmed(Boolean(result.unconfirmed));
+        showToast(result.message);
+        return null;
       }
-      if (!isCurrent()) return null;
-      const saved = parseReviewDetail(reply);
-      if (reviewDraftVersionRef.current === draftVersion) {
-        reviewActionRef.current += 1;
-        reviewSessionKeyRef.current = null;
-        reviewActiveRef.current = false;
-        setReviewActive(false);
-        setReviewEditingReviewId(null);
-        setReviewNotes([]);
-        setReviewUndoStack([]);
-        setReviewEditingId(null);
-        setReviewSelectedId(null);
-        setReviewAddingToId(null);
+      const saved = result.review;
+      endReview();
+      setSavedReview(saved);
+      if (request) {
+        removeLocalReviewPending(request.id);
       }
-      setReviewPending((cur) => (reqId === null || cur?.id === reqId ? null : cur));
       if (isUpdate) showToast(saved ? `Review ${saved.id} Updated.` : 'Review Updated.');
-      else if (outcome === 'approved') showToast('Review Approved.');
-      else if (outcome === 'declined') showToast('Review Declined.');
+      else if (outcomeKind === 'approved') showToast('Review Approved.');
+      else if (outcomeKind === 'declined') showToast('Review Declined.');
       else showToast(saved ? `Review ${saved.id} Saved.` : 'Review Saved.');
       return saved;
-    } catch (error) {
-      if (!isCurrent()) return null;
-      const msg = errorMessage(error);
-      setReviewError(msg);
-      showToast(msg);
-      return null;
     } finally {
-      if (reviewSubmitRef.current === submitId) {
+      if (submittingReview.current === expected) {
+        submittingReview.current = null;
         setReviewSubmitting(false);
       }
     }
-  }, [reviewActive, reviewControlKey, reviewEditingReviewId, reviewPending, reviewNotes, reviewContext, showToast]);
+  }, [reviewOwner, liveDeviceRegistration, currentReviewSnapshot, reviewActive, reviewDraftRequest, reviewEditingReviewId, reviewEditingToken,
+    reviewPending, reviewNotes, reviewContext, reviewLimits, endReview, showToast, removeLocalReviewPending]);
 
   const copyReviewText = useCallback(async (text: string) => {
     try {
@@ -2617,6 +2771,7 @@ function RemoteApp() {
       return;
     }
     mirror?.stop();
+    if (mirror === mainMirrorRef.current) shownRegistrationRef.current = null;
     syncMirror(devicesRef.current, id);
   }, [syncMirror, mirrorRef, activeEngine]);
 
@@ -2626,7 +2781,10 @@ function RemoteApp() {
     setStoppedMirrorId(device.id);
     inputRef.current?.cancelAll();
     const shown = mirrorRef.current;
-    if (shown?.deviceId === device.id) shown.stop();
+    if (shown?.deviceId === device.id) {
+      shown.stop();
+      if (shown === mainMirrorRef.current) shownRegistrationRef.current = null;
+    }
   }, [inputRef, mirrorRef]);
 
   /** Starts a stopped Android emulator without its saved state. */
@@ -2998,7 +3156,7 @@ function RemoteApp() {
       onFoldAngle={(degrees) => fold({ type: 'hingeAngle', degrees })}
       agents={agentStore}
       onShowAgentActivity={showAgentActivity}
-      canReview={canReview}
+      canReview={reviewOwner !== null}
       reviewing={reviewingCurrentScreen}
       onToggleReview={() => (reviewActive ? endReview() : startReview())}
     />
@@ -3224,7 +3382,7 @@ function RemoteApp() {
                 editingNoteId={reviewEditingId}
                 editingReviewId={reviewEditingReviewId}
                 addingToNoteId={reviewAddingToId}
-                pendingRequest={reviewPending}
+                pendingRequest={reviewDraftRequest}
                 submitting={reviewSubmitting}
                 onToolChange={setReviewTool}
                 onColorChange={setReviewColor}
@@ -3246,9 +3404,9 @@ function RemoteApp() {
                 onCancelAddRegion={() => setReviewAddingToId(null)}
                 onCloseEditor={() => setReviewEditingId(null)}
                 onDone={endReview}
-                onApprove={() => void submitReview('approved')}
-                onSend={() => void submitReview('submitted')}
-                onDecline={() => void submitReview('declined')}
+                onApprove={() => void submitReview('approved', reviewDraftRequest?.id ?? null)}
+                onSend={() => void submitReview('submitted', reviewEditingReviewId ? undefined : (reviewDraftRequest?.id ?? null))}
+                onDecline={() => void submitReview('declined', reviewDraftRequest?.id ?? null)}
               />
             ) : null}
           />
@@ -3372,15 +3530,23 @@ function RemoteApp() {
           onResizeStart={(event) => startPanelResize('inspector', event)}
           agents={agentStore}
           tabRequest={toolsTabRequest}
+          reviewOwner={reviewOwner}
+          currentDeviceRegistration={currentDeviceRegistration}
           review={canReview ? {
             isReviewing: reviewingCurrentScreen,
             editingReviewId: reviewEditingReviewId,
             notes: reviewNotes,
             selectedNoteId: reviewSelectedId,
             context: reviewContext,
-            pendingRequest: reviewPending,
+            pendingRequest: reviewActive ? reviewDraftRequest : reviewPending,
+            contextLimits: reviewLimits,
+            savedReview,
+            onSavedReviewShown: setSavedReview,
+            recoveredText: controlReady && recovery?.owner === reviewOwner ? recovery.text : null,
+            onDiscardText: () => setRecovery(null),
             submitting: reviewSubmitting,
             submitError: reviewError,
+            submitUnconfirmed: reviewErrorUnconfirmed,
             onStartReview: startReview,
             onEditSavedReview: editSavedReview,
             onCancelReview: endReview,
@@ -3396,10 +3562,11 @@ function RemoteApp() {
             },
             onDeleteNote: deleteReviewNote,
             onContextChange: setReviewContext,
-            onSubmit: () => submitReview('submitted'),
+            onSubmit: () => submitReview('submitted', reviewEditingReviewId ? undefined : (reviewDraftRequest?.id ?? null)),
             onApprove: async (reqId) => { await submitReview('approved', reqId); },
             onCopyText: copyReviewText,
-            onPendingUpdated: setReviewPending,
+            onPendingUpdated: updateReviewPendingList,
+            onBeginPendingRead: beginReviewPendingRead,
           } : null}
         />
       </div>

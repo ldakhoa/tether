@@ -15,8 +15,10 @@ use tempfile::{NamedTempFile, TempPath};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
+use tether_hub_link::refusal::Code;
+
 use super::{
-    Body, Shared, attachment, bearer, error, header_text, json_response, member, read_json,
+    Body, Shared, attachment, bearer, error, header_text, json_response, member, read_json, refuse,
     same_origin, secure,
 };
 use crate::accounts::{Role, Team};
@@ -34,6 +36,22 @@ const TOKEN_CHECK: Duration = Duration::from_secs(1);
 
 pub(super) fn build_limit() -> u64 {
     setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)
+}
+
+fn recording_upload_limit() -> u64 {
+    setting("TETHER_MAX_RECORDING_BYTES", 2048 * MIB)
+}
+
+/// The size at which the page is to save a recording: the `recording-limit` setting, kept a
+/// little under what the hub takes of an upload, so that the last frames of a recording that
+/// reached it still fit.
+pub(super) fn recording_limit(shared: &Shared) -> u64 {
+    offered_recording_bytes(shared.limits().recording_limit, recording_upload_limit())
+}
+
+fn offered_recording_bytes(limit_mib: u64, upload: u64) -> u64 {
+    let room = (upload / 32).min(32 * MIB);
+    limit_mib.saturating_mul(MIB).min(upload - room)
 }
 
 pub(super) fn authenticate(
@@ -65,7 +83,8 @@ fn authenticate_with_team(
         }
         let writable = webhooks
             || (*method == Method::POST
-                && (matches!(route, "builds" | "comments" | "runs") || route.starts_with("runs/")));
+                && (matches!(route, "apps" | "builds" | "comments" | "runs")
+                    || route.starts_with("runs/")));
         if (!reading || webhooks) && (!writable || team.api_key(token, true).is_none()) {
             return Err(denied());
         }
@@ -153,8 +172,24 @@ pub(super) async fn handle(
     request: Request<Incoming>,
     route: &str,
 ) -> Response<Body> {
+    // Kept for a refusal, to tell a token without the scope from a person without the role.
+    let token = bearer(request.headers()).map(str::to_owned);
     match execute(shared.clone(), request, route).await {
         Ok(response) => response,
+        Err(Error(StatusCode::FORBIDDEN, message))
+            if token.is_some_and(|token| {
+                let team = shared.fleet().team;
+                team.api_key(&token, false).is_some() && team.api_key(&token, true).is_none()
+            }) =>
+        {
+            refuse(
+                &shared,
+                StatusCode::FORBIDDEN,
+                Code::WrongScope,
+                &message,
+                None,
+            )
+        }
         Err(Error(status, message)) => error(&shared, status, &message),
     }
 }
@@ -167,7 +202,7 @@ fn unavailable() -> Error {
 }
 
 /// How many seconds a request the hub had no turn for is told to wait before it is sent again.
-const RETRY_AFTER: u32 = 2;
+const RETRY_AFTER: u64 = 2;
 
 /// The answer to a request that got no turn: an upload, or the first download of a build, which
 /// waits for a turn to read builds. The hub has done nothing with it, so a client may send it
@@ -176,9 +211,8 @@ const RETRY_AFTER: u32 = 2;
 fn busy(shared: &Shared) -> Response<Body> {
     use tether_hub_link::health::{HUB_BUSY, HUB_HEADER};
     let Error(status, message) = unavailable();
-    let mut response = error(shared, status, &message);
+    let mut response = refuse(shared, status, Code::HubBusy, &message, Some(RETRY_AFTER));
     let headers = response.headers_mut();
-    headers.insert(header::RETRY_AFTER, RETRY_AFTER.into());
     headers.insert(HUB_HEADER, HeaderValue::from_static(HUB_BUSY));
     response
 }
@@ -222,7 +256,7 @@ async fn execute(
         {
             Some(setting("TETHER_MAX_COMMENT_BYTES", 5 * MIB))
         }
-        ("POST", "recordings/upload") => Some(setting("TETHER_MAX_RECORDING_BYTES", 2048 * MIB)),
+        ("POST", "recordings/upload") => Some(recording_upload_limit()),
         _ => None,
     };
     let folder = library::folder(&shared.history);
@@ -244,6 +278,12 @@ async fn execute(
             )
         })??
     } else {
+        if super::other_type(&request) {
+            return Err(Error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                super::NOT_JSON.into(),
+            ));
+        }
         let fields = if method == "POST"
             && matches!(
                 route.split('/').collect::<Vec<_>>().as_slice(),
@@ -276,10 +316,30 @@ async fn execute(
             .upload
             .map(|upload| upload.prepare(&route, &folder))
             .transpose()?;
+        // Pin the final package, including any repackaging, before publishing
+        // it. Hash outside the database transaction and recheck membership.
+        let archive_digest = prepared
+            .as_ref()
+            .filter(|(_, asset)| asset.build.is_some())
+            .map(|(file, _)| package_digest(file))
+            .transpose()?;
         // A slow upload, package inspection or another writer can outlive a
         // membership. Authorize again immediately before the transaction.
         let mut database = worker.history.database();
         let (actor, team) = authenticate_with_team(&worker, &method, &route, &headers)?;
+        // A recording can name the device session it was made in: only its holder's own.
+        if method == Method::POST
+            && route == "recordings/upload"
+            && let Some(session) = query.get("sessionId")
+            && !team.member_id_of(&actor.id).is_some_and(|member| {
+                worker.member_held(&member, session.as_str().unwrap_or_default())
+            })
+        {
+            return Err(Error(
+                StatusCode::FORBIDDEN,
+                "You do not hold this device session, and did not in the last hour.".into(),
+            ));
+        }
         let transaction = database.transaction()?;
         let request = Operation {
             method,
@@ -296,6 +356,14 @@ async fn execute(
         )?;
         let mut saved = None;
         if let Some((file, asset)) = prepared {
+            if let Some(digest) = archive_digest
+                && transaction.execute(
+                    "UPDATE builds SET archive_sha256=?1 WHERE file=?2",
+                    rusqlite::params![digest, asset.file],
+                )? != 1
+            {
+                return Err(unavailable());
+            }
             let path = folder.join(asset.file);
             file.persist_noclobber(&path)
                 .map_err(|failure| failure.error)?;
@@ -375,10 +443,9 @@ async fn execute(
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let digest = package_digest(&library::folder(&worker.history).join(&file))?;
-            worker.history.database().execute(
-                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
-                rusqlite::params![digest, file],
-            )?;
+            if !library::remember_package(&worker.history.database(), &file, &digest, true)? {
+                return Err(invalid("The build file has changed."));
+            }
             Ok::<_, Error>(())
         })
         .await
@@ -493,6 +560,7 @@ impl Operation {
                     fields["body"].as_str().unwrap_or(""),
                     asset,
                     *now,
+                    &team.contributors(),
                 )?
             }
             ("DELETE", ["comments", _]) => library::remove_comment(database, actor, item()?)?,
@@ -504,7 +572,15 @@ impl Operation {
             )?,
             ("POST", ["recordings", "upload"]) => {
                 status = StatusCode::CREATED;
-                library::add_recording(database, actor, id(&query["buildId"])?, file()?, *now)?
+                let session = query["sessionId"].as_str();
+                library::add_recording(
+                    database,
+                    actor,
+                    id(&query["buildId"])?,
+                    session,
+                    file()?,
+                    *now,
+                )?
             }
             ("GET", ["builds", _, "file"] | ["comments", _, "image"] | ["recordings", _]) => {
                 return Ok(Reply::File(library::download(
@@ -773,8 +849,15 @@ impl Upload {
     }
 }
 
-fn package_digest(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+pub(super) fn package_digest(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -872,6 +955,7 @@ mod tests {
             host: false,
             write: false,
             devices: false,
+            operations: false,
         };
         let token = change(&reader, &cookie, action)["token"]
             .as_str()
@@ -963,6 +1047,7 @@ mod tests {
                 host: false,
                 write: false,
                 devices: false,
+                operations: false,
             };
             let token = change(&shared, &cookie, action)["token"]
                 .as_str()

@@ -62,6 +62,7 @@ function publishSettings() {
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
   dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
+    leave: () => byId('sign-out').click(),
     profile: enhancedProfile && !byId('profile').hidden ? { id: profile.id, name: profile.name, email: profile.email,
       role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile } : null,
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,

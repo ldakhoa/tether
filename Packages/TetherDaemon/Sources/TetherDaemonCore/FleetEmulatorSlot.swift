@@ -2,26 +2,53 @@ import Foundation
 import Synchronization
 import TetherAndroid
 import TetherCore
+import TetherHubLink
 
 protocol FleetWorkerSlot: DeviceBackend {
     var created: DeviceDescriptor { get }
     func retire() async throws
     nonisolated func verifyForClaim(warm: Bool) throws
+    /// True only when a started guest is known to have stopped running by itself. An unknown or
+    /// unreadable state is false: the worker keeps the device and its normal checks still apply.
+    func guestStopped() async -> Bool
+    /// The Mac processes the started guest consists of, for measuring what it uses; empty when it
+    /// does not run.
+    func guestProcesses() async -> [pid_t]
+    /// Has the guest write what its apps saved to its disk, before it is shut down to be kept.
+    func flushGuest() async throws
+    /// Repairs the slot's own device after `error` at a boot before the hub link starts, while
+    /// nobody can hold it. Returns whether it did, so the boot may be tried once more.
+    func repairBeforeUse(after error: any Error) async throws -> Bool
 }
 
 extension FleetSimulatorSlot: FleetWorkerSlot {}
 
 extension FleetWorkerSlot {
+    func repairBeforeUse(after _: any Error) async throws -> Bool { false }
+    func flushGuest() async throws {}
+
     /// Called before the hub link starts. The caller must retire this slot on any failure.
     func warmUp() async throws {
         try Task.checkCancellation()
-        try await boot(created.id)
+        do {
+            try await boot(created.id)
+        } catch {
+            guard try await repairBeforeUse(after: error) else { throw error }
+            try Task.checkCancellation()
+            try await boot(created.id)
+        }
         try Task.checkCancellation()
         let inventory = try await devices()
         guard inventory.count == 1, inventory.first?.id == created.id, inventory.first?.state == .booted else {
             throw DeviceError.operationFailed("Could not verify the booted Fleet worker.")
         }
     }
+}
+
+/// Making the device failed, and everything made for it is confirmed gone: a reserved place in the
+/// pool can be given back.
+struct FleetProvisioningUndone: Error {
+    let cause: any Error
 }
 
 /// A fresh AVD is visible through this backend alone. Never ask the shared
@@ -32,6 +59,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     nonisolated let created: DeviceDescriptor
     private let sdk: AndroidSDK
     private let files: FleetAVDHome.Files
+    private let bootStalled: @Sendable (DeviceID) -> Void
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     // Only this actor writes the handle. Admission runs synchronously
     // on DeviceSessions so it can check the child without yielding a grant.
@@ -51,7 +79,10 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     private var deleted = false
 
     static func create(
-        in state: URL, template: String, runtime: String, beforeProvisioning: () throws -> Void = {}
+        in state: URL, template: String, runtime: String,
+        hardware: AndroidWorkerHardware = AndroidWorkerHardware(),
+        copying: (@Sendable (URL) throws -> FleetBaseline.Copy)? = nil, beforeProvisioning: () throws -> Void = {},
+        bootStalled: @escaping @Sendable (DeviceID) -> Void = { _ in }
     ) async throws -> FleetEmulatorSlot {
         // Validate the catalog before creating the directory that fences a
         // failed or interrupted worker.
@@ -61,21 +92,40 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
               image.supports(profile) else {
             throw DeviceError.operationFailed("Choose a supported Android profile and installed native system image.")
         }
+        try hardware.check()
         try Task.checkCancellation()
         try FleetWorkerCapacity.check(at: state)
         let home = try FleetAVDHome(state: state, beforeProvisioning: beforeProvisioning)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
-        let (device, config, pointer) = try source.provisionWorker(name: home.name, templateID: template, runtimeID: runtime)
+        let (device, config, pointer) = try source.provisionWorker(
+            name: home.name, templateID: template, runtimeID: runtime, hardware: hardware)
         guard device.id.rawValue == home.name, device.name == home.name,
               device.kind == .emulator, device.platform == .android, device.backendID == source.id,
               device.osVersion == image.version, device.state == .shutdown else {
             throw DeviceError.operationFailed("Unexpected Fleet emulator identity. Inspect the private AVD home.")
         }
-        return try FleetEmulatorSlot(sdk: sdk, device: device, files: home.bind(config: config, pointer: pointer))
+        var worker = device
+        worker.runtimeID = image.id
+        let files = try home.bind(config: config, pointer: pointer)
+        if let copying {
+            do {
+                try files.fill(copying)
+            } catch {
+                // Nothing was started and the home holds only what was made above, so it goes
+                // again: the worker leaves nothing behind.
+                try files.removeStoppedFiles()
+                throw FleetProvisioningUndone(cause: error)
+            }
+        }
+        return FleetEmulatorSlot(sdk: sdk, device: worker, files: files, bootStalled: bootStalled)
     }
 
-    private init(sdk: AndroidSDK, device: DeviceDescriptor, files: FleetAVDHome.Files) {
+    private init(
+        sdk: AndroidSDK, device: DeviceDescriptor, files: FleetAVDHome.Files,
+        bootStalled: @escaping @Sendable (DeviceID) -> Void
+    ) {
+        self.bootStalled = bootStalled
         self.sdk = sdk
         self.created = device
         self.files = files
@@ -89,6 +139,21 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
             try child.verify()
         }
         guard !retired else { throw DeviceError.deviceNotFound(created.id.rawValue) }
+    }
+
+    func guestProcesses() async -> [pid_t] {
+        guard !retired, state == .booted, let process, !process.hasExited else { return [] }
+        return [process.processIdentifier]
+    }
+
+    func flushGuest() async throws {
+        guard !retired, state == .booted, let process else { throw DeviceError.notBooted(created.name) }
+        try await process.flushGuest()
+    }
+
+    func guestStopped() async -> Bool {
+        guard !retired, state == .booted, !busy, let process else { return false }
+        return process.hasExited
     }
 
     func devices() async throws -> [DeviceDescriptor] {
@@ -142,7 +207,9 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         process = child
         publish(.booting)
         do {
-            try await child.waitForBoot()
+            try await BootWatch.run(stalled: { [bootStalled, id = created.id] in bootStalled(id) }) {
+                try await child.waitForBoot()
+            }
             try Task.checkCancellation()
             try files.verify()
             try child.verify()

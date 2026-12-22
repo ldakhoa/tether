@@ -561,6 +561,8 @@ final class SessionCore: Sendable {
         switch message {
         case .devices(let devices):
             self.devices.send(devices)
+        case .registeredDevices(let entries):
+            self.devices.send(entries.map(\.device))
         case .reply(let requestID, let result):
             if case .streamStarted(let info) = result {
                 // Registered before the reply is delivered: frames may follow at once.

@@ -112,6 +112,11 @@ pub enum Action {
     Headless(crate::headless::Request),
     /// `tether serve`: runs the standalone daemon without Tether.app.
     Serve(Box<crate::serve::Request>),
+    /// `tether serve config`: this Mac's settings file, with the options that go before it.
+    ServeConfig(
+        tether_hub_link::settings::Config,
+        Box<crate::serve::Request>,
+    ),
     /// `tether hub`: the fleet hub's commands, and the hub with this Mac joined.
     Hub(crate::hub::Request),
     /// `tether remote browser`: opens browser pairing and prints the links for people.
@@ -120,6 +125,8 @@ pub enum Action {
     SimulatorRun(crate::simulator_run::Request),
     /// `tether watch`: the live screen in this terminal.
     Watch(crate::watch::Request),
+    /// `tether lab`: the operator's list of test phones, in the state folder, without the socket.
+    Lab(crate::lab::Request),
     /// `tether tools`: the list, or one tool in full.
     Tools(Option<String>),
     /// `tether replay`: run the tool calls in a local script.

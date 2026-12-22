@@ -20,6 +20,7 @@
 # With --no-boot the slot is held and the ports are chosen, but the command boots the emulator
 # itself (to test booting); whatever emulator then runs that AVD is stopped when the command ends.
 #
+# Requires Node.js for checking SDK announcements. Only the named AVD can be cleaned up.
 # Only AVDs whose name starts with "TetherTest-" are accepted, so a person's own emulators are
 # never started or stopped here. The emulator runs with -no-window (it never shows a window),
 # -no-snapshot (a cold boot that saves nothing), -grpc-use-token (its gRPC port listens on every
@@ -95,6 +96,13 @@ if [ -z "$sdk" ]; then
 fi
 emulator="$sdk/emulator/emulator"
 
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    if [[ -z ${ANDROID_AVD_HOME:-} || ${ANDROID_AVD_HOME} != /* ]]; then
+        echo "Isolated Android runs require an absolute ANDROID_AVD_HOME." >&2
+        exit 64
+    fi
+fi
+
 avd_home="${ANDROID_AVD_HOME:-${ANDROID_EMULATOR_HOME:-$HOME/.android}/avd}"
 if [ ! -f "$avd_home/$avd.ini" ]; then
     echo "No AVD named $avd in $avd_home. Create it first (tether-android create)." >&2
@@ -104,33 +112,62 @@ fi
 # Every running emulator writes pid_<pid>.ini here, with its AVD name and ports.
 discovery_dirs=("$HOME/Library/Caches/TemporaryItems/avd/running" "${TMPDIR:-/tmp}/avd/running")
 
-# Prints "pid<TAB>avd" for every running emulator that announces itself.
-running_emulators() {
-    local dir file pid name
-    for dir in "${discovery_dirs[@]}"; do
-        [ -d "$dir" ] || continue
-        for file in "$dir"/pid_*.ini; do
-            [ -f "$file" ] || continue
-            pid="${file##*/pid_}"
-            pid="${pid%.ini}"
-            name="$(awk -F= '$1 == "avd.id" { id=$2 } $1 == "avd.name" { name=$2 }
-                END { print (id != "" ? id : name) }' "$file" | tr -d '\r')"
-            if kill -0 "$pid" 2>/dev/null; then
-                printf '%s\t%s\n' "$pid" "$name"
-            fi
-        done
-    done
+# Read-only executable inventory (PID and comm only; no arguments or environment).
+process_inventory() {
+    /bin/ps -axww -o pid=,comm= 2>/dev/null
 }
 
-# A previous test may still own the slot while this test builds its fixture.
-# Check after acquiring it, before installing the cleanup trap or stopping anything.
+# Verify SDK announcements and executable inventory with the same rules as the
+# boot receipt. Isolated runs require an empty process and announcement slot
+# before launch and private avd.dir under ANDROID_AVD_HOME at cleanup; browser
+# boot loss binds strictly to the recorded receipt PID.
+running_emulators() {
+    local mode="$1" inventory=""
+    shift
+    case "$mode" in
+        --require-empty)
+            inventory="$(process_inventory 2>/dev/null)" || {
+                echo "Could not confirm an isolated Android test device." >&2
+                return 1
+            }
+            printf '%s' "$inventory" | node "$here/fixtures/android-announcement.mjs" \
+                --require-empty "$avd" "${discovery_dirs[@]}"
+            ;;
+        --selected-isolated)
+            inventory="$(process_inventory 2>/dev/null)" || {
+                echo "Could not confirm an isolated Android test device." >&2
+                return 1
+            }
+            printf '%s' "$inventory" | node "$here/fixtures/android-announcement.mjs" \
+                --selected-isolated "$avd" "$avd_home" "${discovery_dirs[@]}"
+            ;;
+        --browser-boot-pid)
+            inventory="$(process_inventory 2>/dev/null)" || {
+                echo "Could not confirm an isolated Android test device." >&2
+                return 1
+            }
+            printf '%s' "$inventory" | node "$here/fixtures/android-announcement.mjs" \
+                --browser-boot-pid "$avd" "$avd_home" "$avd_home/browser-boot-loss.json" "${discovery_dirs[@]}" "$@"
+            ;;
+        --selected)
+            node "$here/fixtures/android-announcement.mjs" \
+                --selected "$avd" "${discovery_dirs[@]}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
-    while IFS=$'\t' read -r pid name; do
-        if [[ ${TETHER_NETWORK_LIVE_ANDROID:-0} == 1 || $name == "$prefix"* ]]; then
-            echo 'Another emulator is already running.' >&2
-            exit 1
-        fi
-    done < <(running_emulators)
+    slot="$(running_emulators --require-empty)" || {
+        echo "Could not confirm an isolated Android test device." >&2
+        exit 1
+    }
+    [[ "$slot" == empty ]] || {
+        echo "Could not confirm an isolated Android test device." >&2
+        exit 1
+    }
 fi
 
 port_in_use() {
@@ -162,19 +199,54 @@ stop_pid() {
     fi
 }
 
-stop_test_emulators() {
-    local pid name
-    running_emulators | while IFS=$'\t' read -r pid name; do
-        if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && $name != "$avd" ]]; then continue; fi
-        case "$name" in
-            "$prefix"*) stop_pid "$pid" ;;
-        esac
+stop_browser_boot_pid() {
+    local pid="$1" waited=0 confirmed=""
+    [[ $pid =~ ^[1-9][0-9]*$ && ${#pid} -le 10 && $pid -gt 1 && $pid -le 2147483647 ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 0
+    kill -TERM "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 20 ]; do
+        sleep 1
+        waited=$((waited + 1))
     done
+    if kill -0 "$pid" 2>/dev/null; then
+        confirmed="$(running_emulators --browser-boot-pid "$pid")" || return 1
+        [[ -n "$confirmed" ]] || return 0
+        [[ "$confirmed" == "$pid" ]] || return 1
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    fi
+}
+
+stop_test_emulators() {
+    local pid
+    if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && ${boot:-1} == 0 && ${TETHER_TEST_BROWSER_BOOT_LOSS:-0} == 1 ]]; then
+        pid="$(running_emulators --browser-boot-pid)" || return 1
+        if [[ -n "$pid" ]]; then
+            stop_browser_boot_pid "$pid" || return 1
+        fi
+        return 0
+    fi
+    if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+        pid="$(running_emulators --selected-isolated)" || return 1
+    else
+        pid="$(running_emulators --selected)" || return 1
+    fi
+    if [[ -n "$pid" ]]; then
+        stop_pid "$pid"
+    fi
 }
 
 started_pid=""
 port=""
+cleanup_armed=1
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    cleanup_armed=0
+fi
 cleanup() {
+    if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && ${cleanup_armed:-1} == 0 ]]; then
+        return 0
+    fi
     if [ -n "$port" ] && [ -n "$started_pid" ] && kill -0 "$started_pid" 2>/dev/null; then
         console_kill "$port"
         local waited=0
@@ -197,8 +269,10 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# Clear what a killed session left behind.
-stop_test_emulators
+# Never stop anything between the isolated admission check and launch.
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} != 1 ]]; then
+    stop_test_emulators
+fi
 
 # A console port pair (console, adb) from 5600 up that nothing listens on, and a gRPC port.
 for candidate in $(seq 5600 2 5680); do
@@ -235,6 +309,18 @@ if [ "$boot" -eq 1 ]; then
         waited=$((waited + 5))
     done
 
+    if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+        slot="$(running_emulators --require-empty)" || {
+            echo "Could not confirm an isolated Android test device." >&2
+            exit 1
+        }
+        [[ "$slot" == empty ]] || {
+            echo "Could not confirm an isolated Android test device." >&2
+            exit 1
+        }
+    fi
+
+    cleanup_armed=1
     log="${TMPDIR:-/tmp}/tether-emulator-$port.log"
     nice -n 5 "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
         -port "$port" -grpc "$grpc_port" -grpc-use-token </dev/null >"$log" 2>&1 &
@@ -259,4 +345,5 @@ if [ "$boot" -eq 1 ]; then
     echo "with-emulator.sh: $avd is starting as $TETHER_EMULATOR_SERIAL (pid $started_pid, gRPC $grpc_port)." >&2
 fi
 
+cleanup_armed=1
 "$@"

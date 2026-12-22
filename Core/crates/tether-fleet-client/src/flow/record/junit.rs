@@ -259,12 +259,13 @@ impl Preparation {
             .ok_or("Missing Fleet run.")
     }
 
-    pub(in crate::flow) fn abort_pending(&mut self, signal: Option<i32>, reason: &'static str) {
+    /// `code` is the status the program itself ends with.
+    pub(in crate::flow) fn abort_pending(&mut self, code: i32, reason: &'static str) {
         if let Some(run) = self.pending.take() {
             let message =
                 format!("{reason} The command did not start. Device cleanup is unconfirmed.");
             let result = run.post("finish", json!({
-                "status":"aborted","exitCode":signal.unwrap_or(2),"failureKind":"environment","errorMessage":message
+                "status":"aborted","exitCode":code,"failureKind":"environment","errorMessage":message
             }));
             diagnostic!("Fleet run {}: {message}", run.id);
             if result.is_err() {

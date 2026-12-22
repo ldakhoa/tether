@@ -5,6 +5,8 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -18,7 +20,10 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
+use crate::metadata;
 use crate::protocol::websocket_config;
+use crate::refusal::{Code, Refusal};
+use crate::service_headers::{self, HeaderFile};
 
 /// How long the hub's name may take to resolve. The system resolver can keep a name that does not
 /// exist waiting for half a minute, and the link reports nothing until the attempt ends.
@@ -243,6 +248,11 @@ pub enum DialError {
     /// Anything else: the network, TLS, or an unexpected answer.
     #[error("{0}")]
     Failed(String),
+    /// The hub refused before the WebSocket opened, so nothing was done: its sentence and its
+    /// code. Only a fleet client ([`Dialer::for_fleet`]) gets every refusal this way; any other
+    /// caller gets a decision about its claim ([`crate::refusal::Code::decides_claim`]).
+    #[error("{0}")]
+    Refused(String, Refusal),
 }
 
 /// Opens connections to one hub, reusing one TLS configuration.
@@ -250,6 +260,20 @@ pub enum DialError {
 pub struct Dialer {
     address: HubAddress,
     tls: Option<TlsConnector>,
+    /// Headers for an access proxy in front of the hub, read again for each connection, and the
+    /// setting they came from.
+    headers: Arc<HeaderFile>,
+    headers_setting: &'static str,
+    /// A client of the fleet, not a Mac: it says its version and reads why it was refused.
+    fleet: bool,
+    /// Ask for real devices ([`crate::lab::REAL_DEVICES_HEADER`]) on every claim.
+    real_devices: bool,
+    /// Sent with every claim, for the hub's admission program ([`crate::metadata`]).
+    metadata: Option<String>,
+    /// Whether the hub said that it used them.
+    metadata_ignored: Arc<AtomicBool>,
+    /// The claims are a flow run's own.
+    flow: bool,
 }
 
 /// Automatic parallel jobs can use the surviving subset of an inventory
@@ -262,7 +286,26 @@ pub enum QueueMode {
 
 /// Additional submissions after four queue slots may only take idle capacity.
 pub const QUEUE_IDLE_HEADER: &str = "tether-queue-idle";
+/// The creation time limits retries even after the hub retires its receipt.
+pub fn booking_timestamp(id: &str) -> Option<i64> {
+    let (stamp, nonce) = id.split_once('-')?;
+    let created = stamp.parse::<i64>().ok()?;
+    (stamp.len() == 10
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && nonce.len() == 36
+        && nonce.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        }))
+    .then_some(created)
+}
+
 pub const MAX_IDLE_PROBES: usize = 4;
+/// The explicit pool route validates the entire set before queueing.
+pub const MAX_POOL_TARGETS: usize = 16;
 
 enum Refresh {
     Disabled,
@@ -283,7 +326,60 @@ impl Dialer {
         } else {
             None
         };
-        Ok(Self { address, tls })
+        Ok(Self {
+            address,
+            tls,
+            headers: HeaderFile::none(),
+            headers_setting: service_headers::HUB_VARIABLE,
+            fleet: false,
+            real_devices: false,
+            metadata: None,
+            metadata_ignored: Arc::default(),
+            flow: false,
+        })
+    }
+
+    /// Sends the headers of `headers` with every connection, naming `setting` when a proxy
+    /// still asks for a sign-in.
+    pub fn with_headers(mut self, headers: Arc<HeaderFile>, setting: &'static str) -> Self {
+        self.headers = headers;
+        self.headers_setting = setting;
+        self
+    }
+
+    /// The dialer of the fleet clients (`tether-fleet`, its MCP server, flow runs): it sends the
+    /// headers of [`service_headers::FLEET_VARIABLE`]. Every dialer in those clients is made
+    /// here, so that none leaves them out.
+    pub fn for_fleet(address: HubAddress) -> Result<Self, DialError> {
+        let headers = service_headers::fleet().map_err(DialError::Failed)?;
+        let mut dialer = Self::new(address)?.with_headers(headers, service_headers::FLEET_VARIABLE);
+        dialer.fleet = true;
+        Ok(dialer)
+    }
+
+    /// With `real`, every claim asks for the enrolled lab phones the token's pool names instead
+    /// of virtual devices (`tether mcp fleet --physical`).
+    pub fn with_real_devices(mut self, real: bool) -> Self {
+        self.real_devices = real;
+        self
+    }
+
+    /// Sends `pairs` with every claim. They must have passed [`metadata::check`].
+    pub fn with_metadata(mut self, pairs: &serde_json::Map<String, serde_json::Value>) -> Self {
+        self.metadata = (!pairs.is_empty()).then(|| metadata::header(pairs));
+        self.metadata_ignored = Arc::default();
+        self
+    }
+
+    /// Says that the claims are a flow run's own.
+    pub fn for_flow(mut self) -> Self {
+        self.flow = true;
+        self
+    }
+
+    /// Whether a hub granted a claim of this dialer and had no use for its metadata.
+    pub fn metadata_ignored(&self) -> bool {
+        self.metadata_ignored.load(Ordering::Relaxed)
     }
 
     pub fn address(&self) -> &HubAddress {
@@ -305,7 +401,7 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, config, None, Refresh::Disabled)
+        self.connect(path, token, config, None, Refresh::Disabled, None)
             .await
     }
 
@@ -323,6 +419,7 @@ impl Dialer {
             websocket_config(),
             Some(deadline),
             Refresh::Disabled,
+            None,
         )
         .await
     }
@@ -340,6 +437,7 @@ impl Dialer {
             websocket_config(),
             Some(deadline),
             Refresh::Append,
+            None,
         )
         .await
     }
@@ -358,6 +456,25 @@ impl Dialer {
             websocket_config(),
             Some(deadline),
             Refresh::AppendAndProbe,
+            None,
+        )
+        .await
+    }
+
+    /// Opens the lease channel whose key `key` the hub gave for a hold of `token`'s
+    /// ([`crate::lease`]). The key travels in a header, never in the URL.
+    pub async fn open_lease_channel(
+        &self,
+        token: &str,
+        key: &str,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.connect(
+            crate::lease::CHANNEL_PATH,
+            token,
+            websocket_config(),
+            None,
+            Refresh::Disabled,
+            Some(key),
         )
         .await
     }
@@ -417,6 +534,7 @@ impl Dialer {
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
         deadline: Option<Instant>,
         refresh: Refresh,
+        lease_key: Option<&str>,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
         // A late reply to a sent upgrade may still describe a live grant.
         // Spend the queue budget on transport only until we send the upgrade.
@@ -444,6 +562,32 @@ impl Dialer {
                 http::header::USER_AGENT,
                 concat!("tether-hub-link/", env!("CARGO_PKG_VERSION")),
             );
+        let request = self.headers.current().apply_to(request);
+        let request = if self.real_devices {
+            request.header(crate::lab::REAL_DEVICES_HEADER, "1")
+        } else {
+            request
+        };
+        let request = if self.fleet {
+            request.header(crate::client::CLIENT_HEADER, crate::client::THIS_CLIENT)
+        } else {
+            request
+        };
+        let claim = path.starts_with("/api/v1/devices/");
+        let request = match &self.metadata {
+            Some(pairs) if claim => request.header(metadata::HEADER, pairs),
+            _ => request,
+        };
+        let request = if claim {
+            request.header(crate::capacity::REASONS_HEADER, "1")
+        } else {
+            request
+        };
+        let request = if claim && self.flow {
+            request.header(metadata::FLOW_HEADER, "1")
+        } else {
+            request
+        };
         let request = match deadline {
             Some(until) => {
                 let ms = until.saturating_duration_since(Instant::now()).as_millis();
@@ -462,18 +606,57 @@ impl Dialer {
                     .header(QUEUE_REMAINING_HEADER, ms.to_string())
             }
             None => request,
+        };
+        let request = match lease_key {
+            Some(key) => request.header(crate::lease::KEY_HEADER, key),
+            None => request,
         }
         .body(())
         .map_err(|error| DialError::Failed(error.to_string()))?;
         match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
-            Ok((socket, _)) => Ok(socket),
+            Ok((socket, response)) => {
+                // A hub from before admission programs says nothing about them.
+                if claim && self.metadata.is_some() {
+                    let used = response
+                        .headers()
+                        .get(metadata::HEADER)
+                        .is_some_and(|word| word == metadata::USED);
+                    self.metadata_ignored.store(!used, Ordering::Relaxed);
+                }
+                Ok(socket)
+            }
+            Err(WsError::Http(response))
+                if service_headers::asks_for_sign_in(
+                    response.status(),
+                    response.headers(),
+                    self.address.secure,
+                    &self.address.authority,
+                    path,
+                ) =>
+            {
+                Err(DialError::Rejected(
+                    self.headers.sign_in_sentence(self.headers_setting),
+                ))
+            }
             Err(WsError::Http(response)) => {
                 let status = response.status();
+                let refusal = Refusal::read(
+                    status.as_u16(),
+                    response.body().as_deref().unwrap_or_default(),
+                );
                 let sentence = response
                     .body()
                     .as_deref()
                     .and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
                     .and_then(|value| value.get("error")?.as_str().map(str::to_owned));
+                if self.fleet || refusal.named && refusal.code().is_some_and(Code::decides_claim) {
+                    return Err(DialError::Refused(
+                        sentence.unwrap_or_else(|| {
+                            format!("The hub answered HTTP {}.", status.as_u16())
+                        }),
+                        refusal,
+                    ));
+                }
                 if status == http::StatusCode::UNAUTHORIZED || status == http::StatusCode::FORBIDDEN
                 {
                     Err(DialError::Rejected(sentence.unwrap_or_else(|| {
@@ -537,6 +720,139 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.to_string(), "no such name");
+    }
+
+    /// A stand-in for an access proxy: records the first request and answers `answer`.
+    async fn proxy_answering(answer: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+            String::from_utf8(request).unwrap()
+        });
+        (origin, seen)
+    }
+
+    #[tokio::test]
+    async fn service_headers_go_to_the_hub_and_a_sign_in_page_names_the_setting() {
+        let headers = HeaderFile::fixed(
+            crate::ServiceHeaders::parse(br#"{"X-Access-Client-Id": "id-example"}"#).unwrap(),
+        );
+        let (origin, seen) = proxy_answering(
+            "HTTP/1.1 302 Found\r\nLocation: https://sso.example.com/login\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        let dialer = Dialer::new(HubAddress::parse(&origin).unwrap())
+            .unwrap()
+            .with_headers(headers, service_headers::FLEET_VARIABLE);
+        let Err(DialError::Rejected(sentence)) = dialer.open("/hub/v1/control", "token").await
+        else {
+            panic!("a sign-in page must not count as a connection");
+        };
+        assert!(
+            sentence.contains(service_headers::FLEET_VARIABLE),
+            "{sentence}"
+        );
+        let request = seen.await.unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("x-access-client-id: id-example\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: bearer token\r\n"),
+            "{request}"
+        );
+
+        // A sign-in page, and a sign-in path on the hub's own host.
+        for answer in [
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /oauth2/sign_in?rd=%2F\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let (origin, seen) = proxy_answering(answer).await;
+            let dialer = Dialer::new(HubAddress::parse(&origin).unwrap()).unwrap();
+            let Err(DialError::Rejected(sentence)) = dialer.open("/hub/v1/control", "token").await
+            else {
+                panic!("a proxy's sign-in must be reported: {answer}");
+            };
+            assert!(
+                sentence.contains(service_headers::HUB_VARIABLE),
+                "{sentence}"
+            );
+            assert!(
+                !seen
+                    .await
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("x-access")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claim_carries_its_metadata_and_gives_the_hubs_own_sentence() {
+        let body =
+            r#"{"error":"Release branches only.","code":"admission_refused","retryable":false}"#;
+        let answer: &'static str = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .leak();
+        for (path, sent) in [
+            ("/api/v1/devices/any?wait=1", true),
+            ("/api/v1/bookings/one/attach", false),
+        ] {
+            let (origin, seen) = proxy_answering(answer).await;
+            let dialer = Dialer::new(HubAddress::parse(&origin).unwrap())
+                .unwrap()
+                .with_metadata(&metadata::pairs(["branch=main"]).unwrap())
+                .for_flow();
+            let Err(DialError::Refused(sentence, _)) = dialer.open(path, "token").await else {
+                panic!("the hub's decision must be told");
+            };
+            assert_eq!(sentence, "Release branches only.");
+            // Nothing was granted, so there is nothing to say about the metadata.
+            assert!(!dialer.metadata_ignored());
+            let request = seen.await.unwrap().to_ascii_lowercase();
+            assert_eq!(
+                request.contains("tether-metadata: {\"branch\":\"main\"}\r\n"),
+                sent
+            );
+            assert_eq!(request.contains("tether-flow: 1\r\n"), sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_error_page_is_a_failure_to_retry_soon_not_a_sign_in() {
+        // What a common reverse proxy sends while the hub restarts, and for a body too large.
+        for (answer, status) in [
+            (
+                "HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: 20\r\n\r\n<h1>Bad Gateway</h1>",
+                502,
+            ),
+            (
+                "HTTP/1.1 413 Request Entity Too Large\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\r\n<h1>",
+                413,
+            ),
+        ] {
+            let (origin, _seen) = proxy_answering(answer).await;
+            let dialer = Dialer::new(HubAddress::parse(&origin).unwrap()).unwrap();
+            match dialer.open("/hub/v1/control", "token").await {
+                Err(DialError::Failed(sentence)) => {
+                    assert_eq!(sentence, format!("The hub answered HTTP {status}."))
+                }
+                other => panic!("{status}: {:?}", other.err()),
+            }
+        }
     }
 
     #[tokio::test]

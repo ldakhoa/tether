@@ -429,12 +429,25 @@ public struct ReviewContextOptions: Hashable, Sendable, Codable {
     }
 }
 
+/// An action in the saved list or detail view belongs to the version on screen.
+public struct ReviewVersion: Hashable, Sendable {
+    public let id: String
+    public let deviceId: String
+    public let editToken: String
+}
+
 /// A saved visual review as stored in `review.json`.
 public struct ReviewRecord: Identifiable, Hashable, Sendable, Codable {
     public var id: String
     public var deviceId: String
     public var deviceName: String
     public var deviceKind: String
+    public var revision: String?
+    public var editToken: String?
+    public var version: ReviewVersion {
+        ReviewVersion(id: id, deviceId: deviceId, editToken: editToken ?? revision ?? "")
+    }
+    public var deviceGeneration: String?
     public var requestedBy: String?
     public var prompt: String?
     public var createdAt: String
@@ -463,6 +476,8 @@ public struct ReviewRecord: Identifiable, Hashable, Sendable, Codable {
         deviceId: String,
         deviceName: String,
         deviceKind: String,
+        revision: String? = nil,
+        deviceGeneration: String? = nil,
         requestedBy: String? = nil,
         prompt: String? = nil,
         createdAt: String = "",
@@ -478,6 +493,8 @@ public struct ReviewRecord: Identifiable, Hashable, Sendable, Codable {
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceKind = deviceKind
+        self.revision = revision
+        self.deviceGeneration = deviceGeneration
         self.requestedBy = requestedBy
         self.prompt = prompt
         self.createdAt = createdAt
@@ -494,6 +511,10 @@ public struct ReviewRecord: Identifiable, Hashable, Sendable, Codable {
 /// Lightweight summary returned by `listReviews`.
 public struct ReviewSummaryRecord: Identifiable, Hashable, Sendable, Codable {
     public var id: String
+    public var editToken: String?
+    public var version: ReviewVersion {
+        ReviewVersion(id: id, deviceId: deviceId, editToken: editToken ?? "")
+    }
     public var deviceId: String
     public var deviceName: String
     public var deviceKind: String
@@ -526,9 +547,11 @@ public struct ReviewSummaryRecord: Identifiable, Hashable, Sendable, Codable {
         resolvedNotes: Int = 0,
         acceptedNotes: Int = 0,
         firstScreenFile: String? = nil,
-        previewText: String? = nil
+        previewText: String? = nil,
+        editToken: String? = nil
     ) {
         self.id = id
+        self.editToken = editToken
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceKind = deviceKind
@@ -610,6 +633,8 @@ public struct ReviewDraft: Sendable {
     public var deviceId: String
     public var deviceName: String
     public var deviceKind: String
+    public var expectedRevision: String?
+    public var deviceGeneration: String?
     public var requestedBy: String?
     public var prompt: String?
     public var outcome: ReviewOutcome
@@ -623,6 +648,8 @@ public struct ReviewDraft: Sendable {
         deviceId: String,
         deviceName: String,
         deviceKind: String,
+        expectedRevision: String? = nil,
+        deviceGeneration: String? = nil,
         requestedBy: String? = nil,
         prompt: String? = nil,
         outcome: ReviewOutcome = .submitted,
@@ -635,6 +662,8 @@ public struct ReviewDraft: Sendable {
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceKind = deviceKind
+        self.expectedRevision = expectedRevision
+        self.deviceGeneration = deviceGeneration
         self.requestedBy = requestedBy
         self.prompt = prompt
         self.outcome = outcome
@@ -703,16 +732,22 @@ public protocol ReviewService: AnyObject, Sendable {
     func review(id: String) async -> ReviewRecord?
     func saveReview(_ draft: ReviewDraft) async throws -> ReviewRecord
     func updateReview(id: String, draft: ReviewDraft) async throws -> ReviewRecord
-    func setNoteStatus(reviewID: String, note: Int, status: ReviewNoteStatus, reopenComment: String?) async throws -> ReviewRecord
-    func deleteReview(id: String) async throws
-    func copyPrompt(for reviewID: String) async -> String?
+    func setNoteStatus(version: ReviewVersion, note: Int, status: ReviewNoteStatus, reopenComment: String?) async throws -> ReviewRecord
+    func deleteReview(_ version: ReviewVersion) async throws
+    func copyPrompt(for version: ReviewVersion) async -> String?
     func imageURL(reviewID: String, filename: String) -> URL
-    func imageData(reviewID: String, filename: String) -> Data?
+    func imageData(version: ReviewVersion, filename: String) -> Data?
     /// Captures anchors for a draft. The live service shares refs with agents when the
     /// person saves the screen with elements.
     func snapshotElements(deviceID: DeviceID, tree: UIElement) async -> [ReviewElementAnchor]
+    /// Release the frozen tree when the Mac closes the draft without sharing it.
+    func discardScreen(deviceID: DeviceID)
     /// Emits whenever any review is saved, resolved by an agent, updated, or deleted.
     func updates() -> AsyncStream<Void>
+}
+
+extension ReviewService {
+    public func discardScreen(deviceID: DeviceID) {}
 }
 
 /// Flattens a `UIElement` tree into numbered `@e1…` anchors locally when no live Rust server is
@@ -780,7 +815,7 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
                     requestedBy: r.requestedBy, prompt: r.prompt, createdAt: r.createdAt, updatedAt: r.updatedAt,
                     outcome: r.outcome, screenCount: r.screens.count, noteCount: r.notes.count,
                     openNotes: r.openNoteCount, resolvedNotes: r.resolvedNoteCount, acceptedNotes: r.acceptedNoteCount,
-                    firstScreenFile: firstScreenFile, previewText: previewText
+                    firstScreenFile: firstScreenFile, previewText: previewText, editToken: r.version.editToken
                 )
             }
         }
@@ -821,6 +856,7 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
             }
             let rec = ReviewRecord(
                 id: id, deviceId: draft.deviceId, deviceName: draft.deviceName, deviceKind: draft.deviceKind,
+                revision: UUID().uuidString, deviceGeneration: draft.deviceGeneration,
                 requestedBy: draft.requestedBy, prompt: draft.prompt, createdAt: now, updatedAt: now,
                 outcome: draft.outcome, context: draft.context, screens: screens, notes: notes,
                 networkSummary: draft.networkSummary, logsSummary: draft.logsSummary
@@ -840,6 +876,10 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
                 throw ReviewServiceError("Review \(id) not found.")
             }
             let existing = reviews[rIdx]
+            guard existing.deviceId == draft.deviceId, existing.deviceKind == draft.deviceKind,
+                  existing.deviceGeneration == draft.deviceGeneration, existing.revision == draft.expectedRevision else {
+                throw ReviewServiceError("Review \(id) changed. Open it again before editing it.")
+            }
             var blobs = imageBlobs[id] ?? [:]
             let screens = draft.screens.enumerated().map { idx, s in
                 let file = "screen-\(idx + 1).png"
@@ -879,6 +919,8 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
                 deviceId: draft.deviceId,
                 deviceName: draft.deviceName,
                 deviceKind: draft.deviceKind,
+                revision: UUID().uuidString,
+                deviceGeneration: draft.deviceGeneration,
                 requestedBy: draft.requestedBy ?? existing.requestedBy,
                 prompt: draft.prompt ?? existing.prompt,
                 createdAt: existing.createdAt,
@@ -898,14 +940,16 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
         return updated
     }
 
-    public func setNoteStatus(reviewID: String, note: Int, status: ReviewNoteStatus, reopenComment: String?) async throws -> ReviewRecord {
+    public func setNoteStatus(version: ReviewVersion, note: Int, status: ReviewNoteStatus, reopenComment: String?) async throws -> ReviewRecord {
         let updated: ReviewRecord = try lock.withLock {
-            guard let rIdx = reviews.firstIndex(where: { $0.id == reviewID }) else {
-                throw ReviewServiceError("Review \(reviewID) not found.")
+            guard let rIdx = reviews.firstIndex(where: { $0.version == version }) else {
+                throw ReviewServiceError("Review \(version.id) changed. Open it again.")
             }
             guard let nIdx = reviews[rIdx].notes.firstIndex(where: { $0.number == note }) else {
-                throw ReviewServiceError("Review \(reviewID) has no note #\(note).")
+                throw ReviewServiceError("Review \(version.id) has no note #\(note).")
             }
+            reviews[rIdx].revision = UUID().uuidString
+            reviews[rIdx].editToken = nil
             reviews[rIdx].notes[nIdx].status = status
             if status == .open {
                 if let comment = reopenComment?.trimmingCharacters(in: .whitespacesAndNewlines), !comment.isEmpty {
@@ -919,16 +963,19 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
         return updated
     }
 
-    public func deleteReview(id: String) async throws {
-        lock.withLock {
-            reviews.removeAll { $0.id == id }
-            imageBlobs.removeValue(forKey: id)
+    public func deleteReview(_ version: ReviewVersion) async throws {
+        try lock.withLock {
+            guard let index = reviews.firstIndex(where: { $0.version == version }) else {
+                throw ReviewServiceError("Review \(version.id) changed. Open it again.")
+            }
+            reviews.remove(at: index)
+            imageBlobs.removeValue(forKey: version.id)
         }
         changes.send(())
     }
 
-    public func copyPrompt(for reviewID: String) async -> String? {
-        guard let record = await review(id: reviewID) else { return nil }
+    public func copyPrompt(for version: ReviewVersion) async -> String? {
+        guard let record = await review(id: version.id), record.version == version else { return nil }
         var lines = ["Review \(record.id) · \(record.deviceName) · \(record.notes.count) notes"]
         for note in record.notes {
             let anchor = note.elements.first?.chipTitle ?? ""
@@ -941,10 +988,12 @@ public final class InMemoryReviewService: ReviewService, @unchecked Sendable {
         reviewsFolder.appending(path: reviewID, directoryHint: .isDirectory).appending(path: filename)
     }
 
-    public func imageData(reviewID: String, filename: String) -> Data? {
-        let cached = lock.withLock { imageBlobs[reviewID]?[filename] }
-        if let cached { return cached }
-        return try? Data(contentsOf: imageURL(reviewID: reviewID, filename: filename))
+    public func imageData(version: ReviewVersion, filename: String) -> Data? {
+        lock.withLock {
+            guard reviews.contains(where: { $0.version == version }) else { return nil }
+            if let cached = imageBlobs[version.id]?[filename] { return cached }
+            return try? Data(contentsOf: imageURL(reviewID: version.id, filename: filename))
+        }
     }
 
     public func snapshotElements(deviceID: DeviceID, tree: UIElement) async -> [ReviewElementAnchor] {

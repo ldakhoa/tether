@@ -63,9 +63,15 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
             json_output,
         ))
     } else {
-        // `status` follows the global --json.
+        // Hub diagnostics follow the global --json.
         let mut command = request.command.clone();
-        if let Command::Status { json } = &mut command {
+        if let Command::Status { json }
+        | Command::Logs { json, .. }
+        | Command::Config(command::Config::List { json })
+        | Command::Usage { json, .. }
+        | Command::Component { json, .. }
+        | Command::Access { json, .. } = &mut command
+        {
             *json = json_output;
         }
         runtime
@@ -101,12 +107,14 @@ async fn serve_and_join(
     let machine = Machine::live(options);
     let daemon = serve::find_daemon(&machine.executable, |key| std::env::var(key).ok());
     // Refuse before making or starting anything when this Mac already serves, or cannot.
-    let check = serve::Request {
+    let mac = &serve::with_settings(&serve::Request {
         hub: Some(String::new()),
         ..mac.clone()
-    };
-    serve::plan(&check, json_output, &machine, daemon.clone())?;
+    })?;
+    serve::plan(mac, json_output, &machine, daemon.clone())?;
 
+    // The settings file counts here too, such as its public origin.
+    let settings = &settings.clone().with_file().map_err(failed)?;
     let state = settings.open_state().map_err(failed)?;
     let name = request.name.clone().unwrap_or_else(mac_name);
     let local = admin::local_host(&state, &name).map_err(failed)?;
@@ -119,7 +127,7 @@ async fn serve_and_join(
         let token_file = local.token_file.to_string_lossy().into_owned();
         let planned = serve::plan(
             &serve::Request {
-                hub: Some(join_address(listening, settings.public_origin.as_deref())),
+                hub: Some(join_address(listening, settings.get("public-origin"))),
                 hub_token_file: Some(token_file),
                 ..mac.clone()
             },
@@ -139,7 +147,7 @@ async fn serve_and_join(
         let origin = command::opened_origin(&state);
         let hints = Hints {
             state_dir: request.settings.state_dir.as_deref(),
-            loopback_only: listening.ip().is_loopback(),
+            loopback_only: loopback_only(listening, settings),
         };
         if json_output {
             print_json(&json!({
@@ -171,6 +179,7 @@ async fn serve_and_join(
             .env_remove("TETHER_HUB_ADMIN_PASSWORD")
             .env_remove("TETHER_HUB_ADMIN_EMAIL")
             .args(&planned.arguments)
+            .envs(planned.environment.iter().map(|(key, value)| (key, value)))
             .env(SOCKET_ENVIRONMENT_KEY, &machine.socket)
             .env(serve::SUPERVISOR_VARIABLE, std::process::id().to_string())
             .env_remove(HUB_TOKEN_VARIABLE)
@@ -207,6 +216,14 @@ fn join_address(listening: SocketAddr, public_origin: Option<&str>) -> String {
     } else {
         public_origin.unwrap_or_default().to_owned()
     }
+}
+
+/// Whether nothing else can reach the hub: it opens HTTPS (`--https`) or a tunnel (`--tunnel`)
+/// itself while its HTTP address stays on loopback.
+fn loopback_only(listening: SocketAddr, settings: &Settings) -> bool {
+    listening.ip().is_loopback()
+        && settings.get("https").is_none()
+        && settings.get("tunnel").is_none()
 }
 
 /// How the printed commands reach the same hub.
@@ -290,6 +307,7 @@ mod tests {
     fn local(added: bool) -> admin::LocalHost {
         admin::LocalHost {
             record: HostRecord {
+                drain_agents: false,
                 id: "test-mac".into(),
                 name: "Test Mac".into(),
                 token_hash: String::new(),
@@ -324,6 +342,21 @@ mod tests {
             ),
             "https://fleet.example.com"
         );
+    }
+
+    #[test]
+    fn a_hub_with_its_own_way_in_is_not_on_loopback_only() {
+        let loopback = "127.0.0.1:48640".parse().unwrap();
+        let settings = Settings::default();
+        assert!(loopback_only(loopback, &settings));
+        assert!(!loopback_only("0.0.0.0:48640".parse().unwrap(), &settings));
+        for (key, value) in [
+            ("tunnel", "/etc/tether-hub/tunnel.json"),
+            ("https", "10.0.0.12"),
+        ] {
+            let settings = Settings::default().with_option(key, value);
+            assert!(!loopback_only(loopback, &settings), "{key}");
+        }
     }
 
     #[test]

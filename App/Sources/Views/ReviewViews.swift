@@ -66,6 +66,7 @@ struct ReviewAgentBanner: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("More Review Actions")
+                .disabled(isSubmitting)
             }
         }
         .padding(.horizontal, 12)
@@ -211,6 +212,7 @@ struct ReviewFloatingToolbar: View {
 struct ReviewScreenStrip: View {
     let session: ReviewSessionModel
     let isCapturing: Bool
+    let canUseLiveDevice: Bool
     let onAddScreen: () -> Void
     let onResumeLive: () -> Void
     let onReturnToReview: () -> Void
@@ -237,7 +239,7 @@ struct ReviewScreenStrip: View {
                     }
                     .buttonStyle(.themeProminent)
                     .controlSize(.small)
-                    .disabled(isCapturing)
+                    .disabled(isCapturing || !canUseLiveDevice)
                     Button("Back to Review", action: onReturnToReview)
                         .controlSize(.small)
                 }
@@ -269,8 +271,8 @@ struct ReviewScreenStrip: View {
                         .background(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isCapturing)
-                    .help("Navigate the device live and freeze another screen in this review")
+                    .disabled(isCapturing || !canUseLiveDevice)
+                    .help(canUseLiveDevice ? "Navigate the device live and freeze another screen in this review" : "The original device is unavailable")
 
                     Divider().frame(height: 22)
 
@@ -284,7 +286,8 @@ struct ReviewScreenStrip: View {
                         .frame(height: 30)
                     }
                     .buttonStyle(.plain)
-                    .help("Temporarily resume live control of the device")
+                    .disabled(!canUseLiveDevice)
+                    .help(canUseLiveDevice ? "Temporarily resume live control of the device" : "The original device is unavailable")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -472,6 +475,7 @@ struct ReviewInspectorPane: View {
             let active = model.reviews.session(for: device.id)
             if let active {
                 ActiveReviewInspector(session: active, device: device, mirror: mirror)
+                    .disabled(active.isSubmitting || model.reviews.capturingDevices.contains(device.id))
             } else {
                 SavedReviewsInspector(device: device, mirror: mirror)
             }
@@ -488,6 +492,7 @@ private struct ActiveReviewInspector: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let submission = session.submission
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
@@ -614,7 +619,7 @@ private struct ActiveReviewInspector: View {
                 if session.editingReviewID != nil {
                     HStack(spacing: 8) {
                         Button("Cancel") {
-                            model.reviews.endReview(for: device.id)
+                            model.reviews.closeReview(session)
                         }
                         .controlSize(.small)
                         .disabled(session.isSubmitting)
@@ -624,7 +629,7 @@ private struct ActiveReviewInspector: View {
                         Button(session.isSubmitting ? "Saving…" : "Save Changes") {
                             Task {
                                 _ = await model.reviews.submit(
-                                    deviceID: device.id,
+                                    submission,
                                     mirror: mirror,
                                     networkCapture: model.environment.networkCapture
                                 )
@@ -639,7 +644,7 @@ private struct ActiveReviewInspector: View {
                         Button {
                             Task {
                                 await model.reviews.copySessionAsPrompt(
-                                    deviceID: device.id,
+                                    submission,
                                     mirror: mirror,
                                     networkCapture: model.environment.networkCapture
                                 )
@@ -656,7 +661,7 @@ private struct ActiveReviewInspector: View {
                             Button(session.notes.isEmpty ? "Save" : "Save \(session.notes.count) \(session.notes.count == 1 ? "Note" : "Notes")") {
                                 Task {
                                     _ = await model.reviews.submit(
-                                        deviceID: device.id,
+                                        submission,
                                         mirror: mirror,
                                         networkCapture: model.environment.networkCapture
                                     )
@@ -796,7 +801,7 @@ struct ReviewKeyMonitorModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear { syncMonitor() }
-            .onChange(of: session?.deviceID) { syncMonitor() }
+            .onChange(of: session.map(ObjectIdentifier.init)) { syncMonitor() }
             .onChange(of: session?.isNavigatingLive ?? true) { syncMonitor() }
             .onDisappear { removeMonitor() }
     }
@@ -938,16 +943,16 @@ private struct SavedReviewsListView: View {
                                 summary: summary,
                                 canEdit: mirror != nil,
                                 onOpen: {
-                                    Task { await model.reviews.selectSavedReview(id: summary.id, for: device.id) }
+                                    Task { await model.reviews.selectSavedReview(summary.version, for: device.id) }
                                 },
                                 onEdit: {
-                                    Task { _ = await model.reviews.editSavedReview(id: summary.id, for: device.id) }
+                                    Task { _ = await model.reviews.editSavedReview(summary.version, for: device.id) }
                                 },
                                 onCopy: {
-                                    Task { await model.reviews.copyAsPrompt(reviewID: summary.id, mirror: mirror) }
+                                    Task { await model.reviews.copyAsPrompt(version: summary.version, mirror: mirror) }
                                 },
                                 onDelete: {
-                                    Task { await model.reviews.deleteSavedReview(id: summary.id, deviceID: device.id) }
+                                    Task { await model.reviews.deleteSavedReview(summary.version, deviceID: device.id) }
                                 }
                             )
                         }
@@ -991,9 +996,8 @@ private struct ReviewSummaryCard: View {
                     Group {
                         if let file = summary.firstScreenFile {
                             ReviewThumbnailView(
-                                reviewID: summary.id,
+                                version: summary.version,
                                 filename: file,
-                                cacheVersion: summary.updatedAt,
                                 maxPixelSize: 120
                             )
                         } else {
@@ -1178,7 +1182,7 @@ private struct SavedReviewDetailView: View {
 
     private func triggerCopyPrompt() {
         Task {
-            await model.reviews.copyAsPrompt(reviewID: review.id, mirror: mirror)
+            await model.reviews.copyAsPrompt(version: review.version, mirror: mirror)
             copied = true
             try? await Task.sleep(for: .milliseconds(1600))
             copied = false
@@ -1215,7 +1219,7 @@ private struct SavedReviewDetailView: View {
                 .help(canEdit ? "Reopen this review on the mirror to edit annotations" : "Boot the device to edit annotations")
 
                 Button(role: .destructive) {
-                    Task { await model.reviews.deleteSavedReview(id: review.id, deviceID: deviceID) }
+                    Task { await model.reviews.deleteSavedReview(review.version, deviceID: deviceID) }
                 } label: {
                     Image(systemName: "trash")
                         .frame(width: 22, height: 22)
@@ -1238,9 +1242,8 @@ private struct SavedReviewDetailView: View {
                         if review.screens.count == 1, let screen = review.screens.first {
                             HStack(alignment: .top, spacing: 10) {
                                 SavedScreenPreviewButton(
-                                    reviewID: review.id,
+                                    version: review.version,
                                     screen: screen,
-                                    cacheVersion: review.updatedAt,
                                     noteCount: review.notes.filter { $0.screenIndex == screen.index }.count,
                                     canEdit: canEdit,
                                     showsCaption: false
@@ -1309,9 +1312,8 @@ private struct SavedReviewDetailView: View {
                                         HStack(spacing: 8) {
                                             ForEach(review.screens) { screen in
                                                 SavedScreenPreviewButton(
-                                                    reviewID: review.id,
+                                                    version: review.version,
                                                     screen: screen,
-                                                    cacheVersion: review.updatedAt,
                                                     noteCount: review.notes.filter { $0.screenIndex == screen.index }.count,
                                                     canEdit: canEdit
                                                 ) {
@@ -1342,8 +1344,7 @@ private struct SavedReviewDetailView: View {
                     } else {
                         ForEach(review.notes) { note in
                             SavedNoteCard(
-                                reviewID: review.id,
-                                cacheVersion: review.updatedAt,
+                                version: review.version,
                                 note: note,
                                 deviceID: deviceID,
                                 canEdit: canEdit,
@@ -1376,9 +1377,8 @@ private struct SavedReviewDetailView: View {
 }
 
 private struct SavedScreenPreviewButton: View {
-    let reviewID: String
+    let version: ReviewVersion
     let screen: ReviewScreen
-    let cacheVersion: String
     let noteCount: Int
     let canEdit: Bool
     var showsCaption: Bool = true
@@ -1391,9 +1391,8 @@ private struct SavedScreenPreviewButton: View {
             VStack(spacing: 3) {
                 ZStack {
                     ReviewThumbnailView(
-                        reviewID: reviewID,
+                        version: version,
                         filename: screen.markedImageFile ?? screen.imageFile,
-                        cacheVersion: cacheVersion,
                         maxPixelSize: 200
                     )
                     .frame(width: 52, height: 92)
@@ -1438,8 +1437,7 @@ private struct SavedScreenPreviewButton: View {
 /// One saved note card with Before/After cropped images when resolved, Accept / Reopen actions,
 /// and a zero-jitter hover Edit button to jump straight into editing that note on the mirror.
 private struct SavedNoteCard: View {
-    let reviewID: String
-    let cacheVersion: String
+    let version: ReviewVersion
     let note: ReviewNote
     let deviceID: DeviceID
     let canEdit: Bool
@@ -1488,9 +1486,8 @@ private struct SavedNoteCard: View {
                                 if let before = note.cropFile {
                                     CropPreviewTile(
                                         label: "Before",
-                                        reviewID: reviewID,
-                                        filename: before,
-                                        cacheVersion: cacheVersion
+                                        version: version,
+                                        filename: before
                                     )
                                 }
                                 if let after = resolution.afterCropFile {
@@ -1500,9 +1497,8 @@ private struct SavedNoteCard: View {
                                         .padding(.top, 24)
                                     CropPreviewTile(
                                         label: "After",
-                                        reviewID: reviewID,
-                                        filename: after,
-                                        cacheVersion: cacheVersion
+                                        version: version,
+                                        filename: after
                                     )
                                 }
                             }
@@ -1531,7 +1527,7 @@ private struct SavedNoteCard: View {
                                     reopenComment = ""
                                     Task {
                                         await model.reviews.reopenNote(
-                                            reviewID: reviewID, note: note.number, comment: comment, deviceID: deviceID
+                                            version: version, note: note.number, comment: comment, deviceID: deviceID
                                         )
                                     }
                                 }
@@ -1548,7 +1544,7 @@ private struct SavedNoteCard: View {
                             Button(note.status == .needsUser ? "I’m Done" : "Accept") {
                                 Task {
                                     await model.reviews.acceptNote(
-                                        reviewID: reviewID, note: note.number, deviceID: deviceID
+                                        version: version, note: note.number, deviceID: deviceID
                                     )
                                 }
                             }
@@ -1583,9 +1579,8 @@ private struct SavedNoteCard: View {
 
 private struct CropPreviewTile: View {
     let label: String
-    let reviewID: String
+    let version: ReviewVersion
     let filename: String
-    let cacheVersion: String
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -1594,9 +1589,8 @@ private struct CropPreviewTile: View {
                 .font(.caption2)
                 .foregroundStyle(.theme.secondaryText)
             ReviewThumbnailView(
-                reviewID: reviewID,
+                version: version,
                 filename: filename,
-                cacheVersion: cacheVersion,
                 maxPixelSize: 240,
                 contentMode: .fit
             )
@@ -1607,22 +1601,26 @@ private struct CropPreviewTile: View {
     }
 }
 
-/// Decodes and caches a downsampled review image once per `(reviewID, filename, cacheVersion)` so
-/// scrolling and hovering over review cards never re-decodes full-resolution PNGs.
+/// A reused review number or a second save within the same second gets a fresh thumbnail.
 private struct ReviewThumbnailView: View {
-    let reviewID: String
+    let version: ReviewVersion
     let filename: String
-    let cacheVersion: String
     let maxPixelSize: Int
     var contentMode: ContentMode = .fill
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
-    @State private var image: NSImage?
+    private struct Key: Hashable {
+        let version: ReviewVersion
+        let filename: String
+        let maxPixelSize: Int
+    }
+    @State private var thumbnail: (key: Key, image: NSImage)?
 
     var body: some View {
+        let key = Key(version: version, filename: filename, maxPixelSize: maxPixelSize)
         Group {
-            if let image {
-                Image(nsImage: image)
+            if let thumbnail, thumbnail.key == key {
+                Image(nsImage: thumbnail.image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
             } else {
@@ -1634,11 +1632,12 @@ private struct ReviewThumbnailView: View {
                 }
             }
         }
-        .task(id: "\(reviewID)|\(filename)|\(cacheVersion)|\(maxPixelSize)") {
-            image = Self.decodeThumbnail(
-                data: model.reviews.imageData(reviewID: reviewID, filename: filename),
+        .task(id: key) {
+            guard !Task.isCancelled else { return }
+            thumbnail = Self.decodeThumbnail(
+                data: model.reviews.imageData(version: version, filename: filename),
                 maxPixelSize: maxPixelSize
-            )
+            ).map { (key, $0) }
         }
     }
 

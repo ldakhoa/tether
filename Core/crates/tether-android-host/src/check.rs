@@ -1,0 +1,338 @@
+//! What `tether-fleet doctor android --serve` adds to the Android checks: whether this machine
+//! can run the emulator a hub leases. One line per part, each with what fixes it. It looks and
+//! reports; it installs nothing. The SDK, adb and emulator lines stay with the doctor, which
+//! already has them.
+
+use std::path::{Path, PathBuf};
+
+use crate::capacity::{DISK_COMFORT, DISK_FLOOR, free_disk, sysctl_u64, total_memory};
+use crate::sdk::{Sdk, host_abi};
+
+/// Memory below which one emulator (2 GiB of guest memory) and the worker do not fit.
+const MINIMUM_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Warning,
+    Fail,
+}
+
+/// One line of the check. A line that is not `Ok` says in its message what fixes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckLine {
+    pub id: &'static str,
+    pub status: Status,
+    pub message: String,
+}
+
+impl CheckLine {
+    fn new(id: &'static str, status: Status, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+/// What the check looks at. Tests point it at fakes.
+#[derive(Debug, Clone)]
+pub struct CheckInputs {
+    /// The SDK folder the doctor found, if any.
+    pub sdk: Option<PathBuf>,
+    /// Where free disk space is measured: the folder the worker will keep its devices in.
+    pub folder: PathBuf,
+    /// `/dev/kvm` on Linux.
+    pub kvm: PathBuf,
+    /// The image a lease asks for, or `None` for the newest installed.
+    pub image: Option<String>,
+}
+
+impl CheckInputs {
+    pub fn new(sdk: Option<PathBuf>, folder: impl Into<PathBuf>) -> Self {
+        Self {
+            sdk,
+            folder: folder.into(),
+            kvm: PathBuf::from("/dev/kvm"),
+            image: None,
+        }
+    }
+}
+
+/// Runs every check, in a fixed order.
+pub fn run(inputs: &CheckInputs) -> Vec<CheckLine> {
+    vec![
+        image_line(inputs.sdk.as_deref(), inputs.image.as_deref()),
+        acceleration_line(&inputs.kvm),
+        disk_line(&inputs.folder),
+        memory_line(),
+        virtual_line(),
+    ]
+}
+
+fn image_line(root: Option<&Path>, request: Option<&str>) -> CheckLine {
+    let Some(abi) = host_abi() else {
+        return CheckLine::new(
+            "serve_image",
+            Status::Fail,
+            "This processor runs no Android system image. Use an x86_64 or arm64 machine.",
+        );
+    };
+    let Some(sdk) = root.and_then(|root| Sdk::locate(Some(root)).ok()) else {
+        return CheckLine::new(
+            "serve_image",
+            Status::Fail,
+            "No leased emulator without the Android SDK: fix the SDK line first.",
+        );
+    };
+    match sdk.image(request, abi) {
+        Ok(image) => CheckLine::new(
+            "serve_image",
+            Status::Ok,
+            format!("A lease gets {}.", image.package()),
+        ),
+        Err(error) => {
+            let mut message = error.to_string();
+            if !message.contains("sdkmanager") {
+                message.push_str(&format!(
+                    " Install one with `sdkmanager \"system-images;android-35;google_apis;{abi}\"`."
+                ));
+            }
+            CheckLine::new("serve_image", Status::Fail, message)
+        }
+    }
+}
+
+/// Hardware acceleration: `/dev/kvm` opened for reading and writing on Linux, the hypervisor on
+/// macOS.
+fn acceleration_line(kvm: &Path) -> CheckLine {
+    let line = |status, message: &str| CheckLine::new("serve_acceleration", status, message);
+    if cfg!(target_os = "macos") {
+        return match sysctl_u64("kern.hv_support") {
+            Some(1) => line(Status::Ok, "The macOS hypervisor is available."),
+            _ => line(
+                Status::Fail,
+                "The macOS hypervisor is not available, as on a virtual Mac without nested virtualisation. Serve from a Mac that is not itself virtual.",
+            ),
+        };
+    }
+    if !kvm.exists() {
+        return line(
+            Status::Fail,
+            "/dev/kvm is missing: virtualisation is off in the firmware, the kvm module is not loaded, or this machine is virtual without nested virtualisation. Turn on VT-x or AMD-V in the firmware and load kvm_intel or kvm_amd.",
+        );
+    }
+    match std::fs::OpenOptions::new().read(true).write(true).open(kvm) {
+        Ok(_) => line(Status::Ok, "/dev/kvm is present and this user can open it."),
+        Err(_) => line(
+            Status::Fail,
+            "/dev/kvm is present but this user cannot open it. Add the user to the kvm group (sudo usermod -aG kvm \"$USER\") and log in again.",
+        ),
+    }
+}
+
+fn disk_line(folder: &Path) -> CheckLine {
+    disk_verdict(free_disk(folder))
+}
+
+fn disk_verdict(free: Option<u64>) -> CheckLine {
+    let line = |status, message: String| CheckLine::new("serve_disk", status, message);
+    match free {
+        Some(free) if free >= DISK_COMFORT => line(
+            Status::Ok,
+            format!("{} GiB free for the leased emulator.", free >> 30),
+        ),
+        Some(free) if free >= DISK_FLOOR => line(
+            Status::Warning,
+            format!(
+                "{} GiB free: enough to start an emulator, but one can grow to {} GiB. Free some disk space or keep the worker's folder on a larger disk.",
+                free >> 30,
+                DISK_COMFORT >> 30
+            ),
+        ),
+        Some(free) => line(
+            Status::Fail,
+            format!(
+                "{} GiB free; an emulator starts only with {} GiB. Free disk space or keep the worker's folder on a larger disk.",
+                free >> 30,
+                DISK_FLOOR >> 30
+            ),
+        ),
+        None => line(Status::Warning, "Free disk space is unknown.".into()),
+    }
+}
+
+fn memory_line() -> CheckLine {
+    let line = |status, message: String| CheckLine::new("serve_memory", status, message);
+    match total_memory() {
+        Some(total) if total >= MINIMUM_MEMORY => {
+            line(Status::Ok, format!("{} GiB of memory.", total >> 30))
+        }
+        Some(total) => line(
+            Status::Fail,
+            format!(
+                "{} GiB of memory; one emulator and the worker need {} GiB. Serve from a machine with more memory.",
+                total >> 30,
+                MINIMUM_MEMORY >> 30
+            ),
+        ),
+        None => line(Status::Warning, "Memory is unknown.".into()),
+    }
+}
+
+fn virtual_line() -> CheckLine {
+    let line = |status, message: &str| CheckLine::new("serve_virtual", status, message);
+    match is_virtual() {
+        Some(true) => line(
+            Status::Warning,
+            "This machine is itself virtual: emulators need nested virtualisation and run slower. Turn on nested virtualisation, or serve from a physical machine.",
+        ),
+        Some(false) => line(Status::Ok, "This machine is not virtual."),
+        None => line(Status::Ok, "Unknown whether this machine is virtual."),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_virtual() -> Option<bool> {
+    sysctl_u64("kern.hv_vmm_present").map(|present| present == 1)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_virtual() -> Option<bool> {
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    if cpu.lines().any(|line| {
+        line.starts_with("flags") && line.split_whitespace().any(|flag| flag == "hypervisor")
+    }) {
+        return Some(true);
+    }
+    let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+    Some(is_virtual_vendor(&vendor))
+}
+
+/// Vendors that only make virtual machines.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn is_virtual_vendor(vendor: &str) -> bool {
+    let vendor = vendor.trim().to_ascii_lowercase();
+    // Not "Microsoft Corporation": it also makes physical machines (Surface), and its virtual
+    // ones set the `hypervisor` CPU flag, which is checked first.
+    [
+        "qemu",
+        "kvm",
+        "vmware",
+        "innotek",
+        "xen",
+        "amazon ec2",
+        "google",
+        "parallels",
+    ]
+    .iter()
+    .any(|known| vendor.contains(known))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::tests::fake_sdk;
+
+    fn line<'a>(lines: &'a [CheckLine], id: &str) -> &'a CheckLine {
+        lines.iter().find(|line| line.id == id).unwrap()
+    }
+
+    #[test]
+    fn names_the_image_a_lease_gets_and_no_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = fake_sdk(&folder.path().join("sdk"));
+        let lines = run(&CheckInputs::new(
+            Some(sdk.root.clone()),
+            folder.path().join("worker"),
+        ));
+        let ids: Vec<&str> = lines.iter().map(|line| line.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "serve_image",
+                "serve_acceleration",
+                "serve_disk",
+                "serve_memory",
+                "serve_virtual"
+            ]
+        );
+        if host_abi() == Some("arm64-v8a") {
+            assert_eq!(line(&lines, "serve_image").status, Status::Ok);
+            assert!(
+                line(&lines, "serve_image")
+                    .message
+                    .contains("android-35;google_apis;")
+            );
+        }
+        let text: String = lines.iter().map(|line| line.message.clone()).collect();
+        assert!(
+            !text.contains(&folder.path().display().to_string()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_missing_sdk_or_image_fails_with_its_fix() {
+        let folder = tempfile::tempdir().unwrap();
+        let missing = run(&CheckInputs::new(
+            Some(folder.path().join("nothing")),
+            folder.path(),
+        ));
+        assert_eq!(line(&missing, "serve_image").status, Status::Fail);
+        assert!(line(&missing, "serve_image").message.contains("SDK"));
+        let sdk = fake_sdk(&folder.path().join("sdk"));
+        let inputs = CheckInputs {
+            image: Some("android-21".into()),
+            ..CheckInputs::new(Some(sdk.root.clone()), folder.path())
+        };
+        let lines = run(&inputs);
+        if host_abi().is_some() {
+            assert_eq!(line(&lines, "serve_image").status, Status::Fail);
+            assert!(line(&lines, "serve_image").message.contains("sdkmanager"));
+        }
+        // With no image at all the reason already names the command: once is enough.
+        std::fs::remove_dir_all(sdk.root.join("system-images")).unwrap();
+        let lines = run(&CheckInputs::new(Some(sdk.root.clone()), folder.path()));
+        if host_abi().is_some() {
+            let message = &line(&lines, "serve_image").message;
+            assert_eq!(message.matches("sdkmanager").count(), 1, "{message}");
+        }
+    }
+
+    #[test]
+    fn disk_space_fails_only_where_a_start_would_be_refused() {
+        assert_eq!(disk_verdict(Some(DISK_COMFORT)).status, Status::Ok);
+        assert_eq!(disk_verdict(Some(DISK_FLOOR)).status, Status::Warning);
+        assert_eq!(disk_verdict(Some(DISK_FLOOR - 1)).status, Status::Fail);
+        assert_eq!(disk_verdict(None).status, Status::Warning);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn kvm_must_be_present_and_open_for_this_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let missing = acceleration_line(&folder.path().join("kvm"));
+        assert_eq!(missing.status, Status::Fail);
+        let device = folder.path().join("kvm");
+        std::fs::write(&device, "").unwrap();
+        assert_eq!(acceleration_line(&device).status, Status::Ok);
+        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o400)).unwrap();
+        // Root opens anything; the refusal is only testable for other users.
+        if unsafe { libc::geteuid() } != 0 {
+            let refused = acceleration_line(&device);
+            assert_eq!(refused.status, Status::Fail);
+            assert!(refused.message.contains("usermod -aG kvm"));
+        }
+    }
+
+    #[test]
+    fn knows_the_vendors_that_make_only_virtual_machines() {
+        assert!(is_virtual_vendor("QEMU\n"));
+        assert!(is_virtual_vendor("Amazon EC2"));
+        assert!(!is_virtual_vendor("Dell Inc."));
+        assert!(!is_virtual_vendor("Microsoft Corporation"));
+    }
+}

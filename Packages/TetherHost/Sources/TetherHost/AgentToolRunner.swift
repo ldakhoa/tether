@@ -12,8 +12,8 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     private let validateLog: @Sendable (String) async throws -> Void
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
-    private static func coreLimit(for tool: String, asks: Bool) -> Duration {
-        RemoteToolLimits.limit(for: tool, asks: asks) - .seconds(5)
+    private static func coreLimit(for call: RemoteToolCall, asks: Bool) -> Duration {
+        (call.limit ?? RemoteToolLimits.limit(for: call.tool, asks: asks)) - .seconds(5)
     }
 
     /// The runner for Tether.app, which keeps `server` alive. With `fleetRegistry`, every call
@@ -117,7 +117,7 @@ public final class AgentToolRunner: RemoteAppLogRunner {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
                 argumentsJSON: call.argumentsJSON,
-                timeout: Self.coreLimit(for: call.tool, asks: await askingTools().contains(call.tool)),
+                timeout: Self.coreLimit(for: call, asks: await askingTools().contains(call.tool)),
                 networkCapture: call.allowsNetworkCapture, sessionSince: call.sessionSince,
                 reportStart: { movie, captureID in
                     call.startReceipt?.confirm(movie: movie, captureID: captureID)

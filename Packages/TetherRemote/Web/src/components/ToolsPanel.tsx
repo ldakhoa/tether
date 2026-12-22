@@ -64,34 +64,10 @@ import { ConfirmEraseDialog } from './DeviceRowDialogs.tsx';
 import { AgentPanel, useAgents } from './AgentTab.tsx';
 import { offersJev } from '../lib/jev.ts';
 import type { AgentStore } from '../lib/agents.ts';
-import { ReviewTab } from './ReviewTab.tsx';
-import type {
-  DraftReviewNote,
-  PendingReviewRequest,
-  ReviewContextOptions,
-  SavedReviewRecord,
-} from '../lib/review.ts';
+import { ReviewTab, type ReviewTabProps } from './ReviewTab.tsx';
+import { normalizeDeviceRegistration } from '../lib/review.ts';
 
-export interface ToolsPanelReviewProps {
-  isReviewing: boolean;
-  editingReviewId: string | null;
-  notes: readonly DraftReviewNote[];
-  selectedNoteId: string | null;
-  context: ReviewContextOptions;
-  pendingRequest: PendingReviewRequest | null;
-  submitting: boolean;
-  submitError: string | null;
-  onStartReview: (request?: PendingReviewRequest | null) => void;
-  onEditSavedReview: (reviewId: string, initialNoteNumber?: number) => Promise<void>;
-  onCancelReview: () => void;
-  onSelectNote: (id: string, openEditor?: boolean) => void;
-  onDeleteNote: (id: string) => void;
-  onContextChange: (next: ReviewContextOptions) => void;
-  onSubmit: () => Promise<SavedReviewRecord | null>;
-  onApprove: (requestId?: string | null) => Promise<void>;
-  onCopyText: (text: string) => Promise<void>;
-  onPendingUpdated: (pending: PendingReviewRequest | null) => void;
-}
+export type ToolsPanelReviewProps = Omit<ReviewTabProps, 'device' | 'callTool' | 'active' | 'currentDeviceRegistration'>;
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -214,6 +190,8 @@ interface ToolsPanelProps {
   /** A tab to show now (the MCP pill's Show All Activity); a new object each time. */
   tabRequest?: { id: string } | null;
   /** Visual review session & callbacks for the Review inspector tab. */
+  reviewOwner: string | null;
+  currentDeviceRegistration?: (deviceId: string) => string | null;
   review?: ToolsPanelReviewProps | null;
 }
 
@@ -253,6 +231,8 @@ export function ToolsPanel({
   onResizeStart,
   agents = null,
   tabRequest = null,
+  reviewOwner,
+  currentDeviceRegistration,
   review = null,
 }: ToolsPanelProps) {
   const agentsAvailable = useAgents(agents).available;
@@ -332,32 +312,45 @@ export function ToolsPanel({
   const generationRef = useRef(0);
   const logsListRef = useRef<HTMLOListElement>(null);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const scopeRef = useRef<string | null>(null);
+  const deviceScopeRef = useRef<string | null>(null);
 
   const deviceId = device?.id;
-  // A child may make its first call before parent effects run. Change the
-  // generation during render and reject late calls as well as late replies.
-  const scope = deviceId ? JSON.stringify([deviceId, settingsKey]) : null;
-  if (scopeRef.current !== scope) {
-    scopeRef.current = scope;
+  const deviceRegistration = normalizeDeviceRegistration(device?.registrationId);
+  const deviceScope = deviceId ? JSON.stringify([deviceId, deviceRegistration, settingsKey]) : null;
+  // Advance generation synchronously during render before any keyed child's mount `useEffect`
+  // calls `callTool`; incrementing inside `useEffect` runs AFTER child effects and causes the
+  // child's initial request to throw `StaleReply`.
+  if (deviceScopeRef.current !== deviceScope) {
+    deviceScopeRef.current = deviceScope;
     generationRef.current += 1;
   }
   const generation = generationRef.current;
   const callTool = useCallback<CallTool>(async (tool, args) => {
     if (!deviceId || !connection) throw new Error('No device is shown.');
     if (generation !== generationRef.current) throw new StaleReply();
+    const pinnedRegistration = deviceRegistration;
+    if (currentDeviceRegistration && currentDeviceRegistration(deviceId) !== pinnedRegistration) {
+      throw new StaleReply();
+    }
     const result = await connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
-    if (generation !== generationRef.current) throw new StaleReply();
+    if (
+      generation !== generationRef.current ||
+      (currentDeviceRegistration && currentDeviceRegistration(deviceId) !== pinnedRegistration)
+    ) {
+      throw new StaleReply();
+    }
     return result;
-  }, [connection, deviceId, generation]);
+  }, [connection, deviceId, generation, deviceRegistration, currentDeviceRegistration]);
 
   const readScreenshot = useCallback(async (id: string) => {
-    if (!connection || id !== deviceId || generation !== generationRef.current) throw new StaleReply();
+    const current = () => generation === generationRef.current
+      && (!currentDeviceRegistration || currentDeviceRegistration(id) === deviceRegistration);
+    if (!connection || id !== deviceId || !current()) throw new StaleReply();
     const result = await connection.request((requestId) => ({ type: 'screenshot', requestId, deviceId: id }));
-    if (generation !== generationRef.current) throw new StaleReply();
+    if (!current()) throw new StaleReply();
     if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
     return result.png;
-  }, [connection, deviceId, generation]);
+  }, [connection, deviceId, generation, currentDeviceRegistration, deviceRegistration]);
 
   const refreshApps = useCallback(async (success = '') => {
     if (!device) return;
@@ -392,15 +385,15 @@ export function ToolsPanel({
   }, [canReadLogs, reader, logsFollow]);
 
   // Reset per-device panel state whenever the selected booted device changes.
-  const prevScope = useRef(scope);
+  const prevScope = useRef(deviceScope);
   useEffect(() => {
-    if (scope === prevScope.current) return;
-    prevScope.current = scope;
+    if (deviceScope === prevScope.current) return;
+    prevScope.current = deviceScope;
     setApps((prev) => (prev.length ? [] : prev));
     setAppData(null);
     setClearAsked(null);
     setAppsStatus('');
-  }, [scope]);
+  }, [deviceScope]);
 
   // An install changes the apps: read them again when they are next shown.
   useEffect(() => {
@@ -1055,30 +1048,20 @@ export function ToolsPanel({
             role="tabpanel"
             aria-labelledby="tab-review"
           >
-            <ReviewTab
-              key={deviceId}
-              device={device}
-              callTool={callTool}
-              active={shown && activeTab === 'review'}
-              isReviewing={review.isReviewing}
-              editingReviewId={review.editingReviewId}
-              notes={review.notes}
-              selectedNoteId={review.selectedNoteId}
-              context={review.context}
-              pendingRequest={review.pendingRequest}
-              submitting={review.submitting}
-              submitError={review.submitError}
-              onStartReview={review.onStartReview}
-              onEditSavedReview={review.onEditSavedReview}
-              onCancelReview={review.onCancelReview}
-              onSelectNote={review.onSelectNote}
-              onDeleteNote={review.onDeleteNote}
-              onContextChange={review.onContextChange}
-              onSubmit={review.onSubmit}
-              onApprove={review.onApprove}
-              onCopyText={review.onCopyText}
-              onPendingUpdated={review.onPendingUpdated}
-            />
+            {reviewOwner === null ? (
+              <p className="px-1 py-3 text-[12px] text-secondary" role="status">
+                Hold this device to see its reviews.
+              </p>
+            ) : (
+              <ReviewTab
+                key={reviewOwner}
+                device={device}
+                callTool={callTool}
+                active={shown && activeTab === 'review'}
+                currentDeviceRegistration={currentDeviceRegistration}
+                {...review}
+              />
+            )}
           </section>
         )}
       </div>

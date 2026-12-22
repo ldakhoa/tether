@@ -35,9 +35,16 @@ private final class TestFilter: FilterChannel {
 
 private struct NetworkRunner: RemoteToolRunner {
     var asks = false
+    /// Whether apps may be launched, and whether that asks at the Mac.
+    var launches = false
+    var asksToLaunch = false
 
-    func tools() async -> [RemoteTool] { [RemoteTool(name: "set_device_setting", title: "Settings")] }
-    func askingTools() async -> Set<String> { asks ? ["set_device_setting"] : [] }
+    func tools() async -> [RemoteTool] {
+        [RemoteTool(name: "set_device_setting", title: "Settings")] + (launches ? [RemoteTool(name: "launch_app", title: "Launch")] : [])
+    }
+    func askingTools() async -> Set<String> {
+        Set((asks ? ["set_device_setting"] : []) + (asksToLaunch ? ["launch_app"] : []))
+    }
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         Issue.record("The filter must not be reached through ordinary device tools.")
         throw CancellationError()
@@ -284,6 +291,31 @@ struct BrowserSimulatorNetworkTests {
         let disabled = await HostSessionsTests.failure { _ = try await browser.callTool(tool, on: device) }
         #expect(disabled?.code == .unsupported)
         #expect(await sessions.state(of: device) == nil)
+    }
+
+    /// Telling an app that it is offline restarts it, so it needs what launching an app needs.
+    @Test(arguments: [(false, false), (true, true), (true, false)])
+    func anAppIsToldOnlyWhereABrowserMayLaunchApps(launches: Bool, asks: Bool) async throws {
+        let runner = NetworkRunner(launches: launches, asksToLaunch: asks)
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: DeviceSessions { _ in }, allowsSimulatorNetwork: true)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        let names = try await browser.tools().map(\.name)
+        #expect(names.contains(BrowserSimulatorNetwork.tool))
+        #expect(names.contains(BrowserSimulatorNetwork.appCapability) == (launches && !asks))
+        let tools = await runner.tools(), asking = await runner.askingTools()
+        func check(_ arguments: String) throws {
+            try BrowserSimulatorNetwork.checkMayRestartApp(arguments, tools: tools, asking: asking)
+        }
+        if launches, !asks {
+            try check(#"{"offline":true,"app":"com.example.lakeside"}"#)
+        } else {
+            #expect(throws: RemoteToolRefusal.self) { try check(#"{"offline":true,"app":"com.example.lakeside"}"#) }
+        }
+        try check(#"{"offline":false,"app":"com.example.lakeside"}"#)
+        try check(#"{"offline":true}"#)
+        try check("{}")
     }
 
     @Test func theMacCanRevokeOnlyOfflineTestsAndOldGrantsNeverRecover() async throws {

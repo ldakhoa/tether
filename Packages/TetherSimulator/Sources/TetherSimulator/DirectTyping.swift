@@ -3,6 +3,9 @@ import TetherCore
 import TetherViewProbe
 
 struct DirectTyping {
+    /// What a run that asked for direct typing hears when the app in front is not on the list.
+    static let notListed = "Direct typing needs the app under test in front, listed by this Mac's operator in TETHER_SIMULATOR_TEXT_APPS. Nothing was typed."
+
     let bundles: Set<String>
     let webBundles: Set<String>
 

@@ -3,20 +3,36 @@
 How a person opens a device of a [fleet](fleet.md) in the browser, and how the Mac keeps each
 device for one person at a time.
 
+## Manual QA capture
+
+Automatic capture is off by default. Each account can enable it independently.
+The hub stores that choice and confirms whether the browser still holds the
+selected device. The check takes only a member, device and session ID. It
+never accepts a recording, typed text or a screenshot.
+
+A browser can keep a draft in memory for a brief reconnect to that same
+hold. Observation stops while offline. A different sign-in, another device,
+a new hold, a Mac or hub restart, or turning capture off invalidates the
+draft. Enabling capture again starts a new draft. Save verified flows before
+leaving the page or ending a session.
+
 ## Opening a device
 
-On desktop, **Settings** sits above your account at the bottom of the sidebar. On mobile,
-open the account menu. Under **Settings → Profile → Theme**, choose **System** (the default),
+Select your name at the bottom of the sidebar or the account icon on mobile to open
+**Settings** or **Keyboard shortcuts**. Press **?** to see shortcuts when single-key
+shortcuts are enabled. Under **Settings → Profile → Theme**, choose **System** (the default),
 **Light** or **Dark**. System follows your operating system. The choice applies to Fleet
 and Watch in this browser, including other tabs on the same origin. The device browser
 page keeps its own appearance. If storage is blocked, the change lasts for this page only.
 
 Choose **Devices** in
-the sidebar, or in the navigation bar on a narrow screen. Use the sidebar button or ⌘B (Ctrl+B)
-to switch between icons and full labels. The browser remembers your choice. On an older web root
+the sidebar, or in the navigation bar on a narrow screen. Use the button at the top or ⌘B
+(Ctrl+B) to switch between icons and full labels. Drag the sidebar’s right edge or focus
+it and press ← or → to resize it. Double-click the edge or press Enter to reset the width.
+The browser remembers your choices. On an older web root
 without `dashboard/ui.js` and `dashboard/ui.css`, the hub uses its built-in page with tabs instead.
 
-The fleet page lists the devices of every connected Mac above the Macs themselves, grouped by
+**Devices** lists the devices of every connected Mac, grouped by
 system version (the newest version of each system first, devices whose Mac reports no version
 last). To find one:
 
@@ -70,6 +86,12 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   period without a call or renewal. Even if the expiry timer is delayed, the Mac refuses
   late renewals, starts and attempts to reopen or take over the expired session.
   If a boot is in progress, cleanup must finish before another lease can start.
+- **Live Grid** shows [agent sessions explicitly shared with the team](fleet-device-control.md#share-with-everyone-on-the-team).
+  Choose **Watch** to inspect the activity without taking control. Return to **List** for
+  normal session actions. Only the publisher can opt in, with `--share-live --live-grid`.
+  A page can also stay with one device: a
+  [standing link](fleet-api.md#get-apiwatchdevicehostdevice) says when that device is shared with
+  the team and when that ends. It never mentions a private watch link or a person's session.
 - **Someone else's device** is not shown: no picture, no screenshots and no tool calls; the page
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.
@@ -320,6 +342,23 @@ developer device as part of automatic cleanup.
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.
 
+### Previews
+
+A Mac can let the fleet page show a small still of each device nobody has taken. It is off by
+default. Whoever runs the Mac turns it on:
+
+```sh
+tether serve --hub https://fleet.example.com --hub-token-file ~/hub-token --screen-previews
+```
+
+The hub asks for a still only while a member looks at the device, and at most once in ten seconds.
+There is no still of a device that is off, starting, held by a person, being cleaned up or
+connected by USB, and the page is not told which it is. A device an agent drives can be pictured,
+as anyone can already watch it by opening it. The Mac app does not offer previews, and neither does
+a Mac started with `--fleet-agents-only`. A Mac whose live views are off (`--watching off`) refuses
+the option. [Security](fleet-security.md#what-the-hub-can-and-cannot-see)
+says who sees a still and how long the hub keeps it.
+
 ### Simulators and the Mac's clipboard
 
 Simulator's **Edit ▸ Automatically Sync Pasteboard** gives every simulator the Mac's clipboard.
@@ -411,8 +450,8 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   processor for a minute. Over the limit on memory alone, a person may still take a device that is
   already running, which needs no more memory; an agent may not. The Mac decides by the same
   readings it reports to the hub; with no reading in the last 15 seconds, it refuses nothing.
-- **One device starts at a time.** A second start waits for the first to finish, at most a
-  minute, then goes ahead anyway; the person sees "Another device is starting on this Mac; yours is
+- **One device starts at a time**, or as many as the Mac's `starts-at-once` says. A second start
+  waits for the first to finish, at most a minute, then goes ahead anyway; the person sees "Another device is starting on this Mac; yours is
   next." in the device's place and on the fleet page. A person's start goes ahead of an agent's.
   An agent's boot, restart or erase waits the same way, at most 30 seconds: its answer then says
   how long it waited, or, if the Mac is still busy, that nothing was started and to try again in
@@ -443,6 +482,70 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
 
 The fleet page shows a Mac over the limit with the reason, in words as well as colour, and a
 shut-down device on a Mac over the limit on memory as one that cannot be started now.
+
+### Limits of a Mac
+
+The Mac's owner can say how many devices run there and how much memory they leave free. Nothing is
+limited until a setting says so ([all of them](fleet-configuration.md#limits-on-what-runs)):
+
+```sh
+tether serve config set ios-devices 4
+tether serve config set android-devices 2
+tether serve config set reserve-memory 8G
+tether status
+```
+
+- **Everything counts.** Every simulator and emulator that runs takes a place, also one started in
+  Xcode or a terminal and one this Mac does not offer. So does a start in progress, and two starts
+  never both get the last place.
+- **Nothing is ever stopped for a limit.** The limits decide about new starts only. After a limit is
+  lowered, or when someone starts a device outside Tether, `tether status` and the fleet show the Mac
+  as over the limit until devices end.
+- **A start with no room waits, then is refused.** It waits as any start does, people first: a person
+  a minute, an agent 30 seconds. The refusal begins with the reason, which programs can match, and
+  nothing was started:
+
+| Reason | The limit |
+| --- | --- |
+| `ios_limit` | `ios-devices` |
+| `android_limit` | `android-devices` |
+| `running_limit` | `running-devices` |
+| `memory_budget` | `reserve-memory`, by the estimates in `device-memory` |
+| `agent_limit` | `agent-devices`, by the weights in `device-weight`; an agent is refused at once |
+
+- **A booking waits in the hub's queue** for as long as it asked to, and says why in `code`. A
+  device that already runs can be taken at any time: it needs no new place.
+- **A longer start.** With `ios-start-timeout`, `slim-start-timeout` or `android-start-timeout` a start
+  has that long in all, and a hub and `tether-fleet` wait for it. An older hub waits 6 minutes, and
+  then the shorter time counts. A start that runs out of time is shut down when it began the boot.
+- **Creating devices.** At `existing-simulators` or `existing-emulators` Tether creates no more of that
+  kind, and says so. It deletes none.
+
+`tether status` on the Mac shows how much runs, each limit, what agents keep and what stops the next
+start; `tether status --json` has the same under `capacity`, and so does the Mac's entry in
+[`GET /api/fleet`](fleet-api.md#shape-host).
+
+### Service tiers of a Mac
+
+A simulator can start with fewer background services: `stock`, `lean` or `slim`
+([what each leaves out](flows.md#run-on-a-fleet)). The Mac's owner says which of them a start may ask
+for, and which one it gets when it does not say:
+
+```sh
+tether serve config set service-tiers stock,lean
+tether serve config set service-tier lean
+tether serve config set slim-keep push,photos
+```
+
+- A run that asks for a tier passes over a Mac that does not accept it. `tether-fleet devices explain
+  --service-tier slim` marks such a device `incompatible` and names what is missing.
+- A Mac that gets such a request anyway, from an older client for example, refuses before it starts,
+  restarts or shuts down anything, with the reason `service_tier_unavailable`.
+- Android, and iOS or iPadOS before 18.5, have `stock` only. A run that asks for `lean` or `slim` uses
+  `stock` there and says so. Add `--strict-tier` to leave those devices out.
+- What a start gets, first match: the tier it asks for, Restart as Slim or Full, the way chosen for this
+  simulator before (if the Mac still accepts it), `service-tier`, and last the Slim Simulators setting.
+- `service-tiers` without `stock` needs a `service-tier`, since a plain start would otherwise be refused.
 
 ### Ending a session from the hub
 

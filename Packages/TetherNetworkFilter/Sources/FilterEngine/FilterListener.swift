@@ -1,4 +1,5 @@
 import Foundation
+import SimulatorOwner
 import TetherNetworkFilter
 
 final class FilterListener: NSObject, NSXPCListenerDelegate {

@@ -101,11 +101,17 @@ impl Connection {
     pub(crate) async fn share(
         &mut self,
         dialer: &Dialer,
+        dashboard: bool,
     ) -> Result<(String, String), &'static str> {
-        let start = Request {
+        let mut start = Request {
             tool: SHARE.into(),
             arguments: Default::default(),
         };
+        if dashboard {
+            start
+                .arguments
+                .insert("dashboard".into(), Value::Bool(true));
+        }
         let Reply::Watching { id, origin } = self.request(&start).await? else {
             return Err(
                 "Live sharing is unavailable. Check hub and Mac support and available watch slots. The device was disconnected.",

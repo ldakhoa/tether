@@ -76,6 +76,7 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         .into(),
         platform: platform.into(),
         os_version: None,
+        worker_image: None,
         service_tier: None,
         capabilities: Default::default(),
         state: "booted".into(),
@@ -83,6 +84,8 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         start: None,
         model: None,
         unavailable_reason: None,
+        lab: None,
+        tags: Vec::new(),
     })
 }
 

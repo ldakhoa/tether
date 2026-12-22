@@ -116,6 +116,26 @@ struct StoppedSimulatorTests {
         #expect(calls.withLock { $0 } == [clone, erase])
     }
 
+    /// The set after `--set` is the source's, the last argument the one the copy is made in.
+    @Test func aSavedSimulatorIsClonedFromItsOwnSetIntoAnother() async throws {
+        let from = URL(filePath: "/Users/someone/worker/FleetSeed")
+        let into = URL(filePath: "/Users/someone/worker/FleetDevices")
+        let calls = Mutex<[[String]]>([])
+        let id = source.id.rawValue
+        let answer = Mutex("00000000-0000-0000-0000-00000000A002")
+        let simctl = Simctl(developerDirectory: FileManager.default.temporaryDirectory, deviceSetPath: into) { _, arguments, _, _ in
+            calls.withLock { $0.append(arguments) }
+            return ProcessOutput(status: 0, standardOutput: answer.withLock { $0 } + "\n", standardError: "")
+        }
+        let made = try await simctl.using(deviceSet: from).clone(id, name: "Worker", into: into, timeout: .seconds(5), operation: "to copy")
+        #expect(made == "00000000-0000-0000-0000-00000000A002")
+        #expect(calls.withLock { $0 } == [["simctl", "--set", from.path, "clone", id, "Worker", into.path]])
+        answer.withLock { $0 = id }
+        await #expect(throws: DeviceError.self) {
+            try await simctl.using(deviceSet: from).clone(id, name: "Worker", into: into, timeout: .seconds(5), operation: "to copy")
+        }
+    }
+
     @Test func requiresAShutDownSimulatorFromTheCurrentSet() {
         #expect(throws: DeviceError.self) { try StoppedSimulator(source.id, in: []) }
         #expect(throws: DeviceError.self) { try StoppedSimulator("all", in: [source]) }

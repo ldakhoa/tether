@@ -937,6 +937,7 @@ pub async fn run(
             executor
                 .report
                 .sent_so_far("Sent the delete_simulator request.".into());
+            host.ax_refs.retire(&device.id);
             host.temporary.forget(&device.id);
             let note = if shut_down {
                 " It was running, so it was shut down first."

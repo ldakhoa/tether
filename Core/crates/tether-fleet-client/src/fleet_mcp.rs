@@ -12,18 +12,24 @@ use rmcp::service::RequestContext;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
+use tether_hub_link::refusal::Code;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::http_client::HttpClient;
 use crate::library::{page, page_path};
+use crate::problem::Problem;
 use crate::session::exit;
 use crate::spec::Opt;
 
 pub const ALLOW_DEVICES: Opt = Opt::flag(
     "allow-devices",
     "With fleet: permit reading UI trees and controlling a virtual device on an opted-in Mac. Requires a device control token.",
+);
+pub const PHYSICAL: Opt = Opt::flag(
+    "physical",
+    "With fleet --allow-devices: list and claim only the enrolled lab phones your token's device pool names, never virtual devices.",
 );
 pub const ALLOW_INSTALLS: Opt = Opt::flag(
     "allow-installs",
@@ -36,6 +42,10 @@ pub const ALLOW_CLEAR_STATE: Opt = Opt::flag(
 pub const SHARE_LIVE: Opt = Opt::flag(
     "share-live",
     "With fleet --allow-devices: share the unredacted screen and redacted steps with signed-in teammates who have the watch link.",
+);
+pub const LIVE_GRID: Opt = Opt::flag(
+    "live-grid",
+    "With --share-live: show the unredacted live screen and redacted steps to every signed-in teammate in Sessions.",
 );
 pub const SHARE_VERIFIED_FLOWS: Opt = Opt::flag(
     "share-verified-flows",
@@ -53,6 +63,15 @@ pub const ALLOW_RECORDINGS: Opt = Opt::flag(
     "allow-recordings",
     "With fleet --allow-devices: allow silent, unredacted MP4 recordings in the MCP server's temporary directory. Saved clips persist after exit.",
 );
+pub const ALLOW_FILES: Opt = Opt::value(
+    "allow-files",
+    "folder",
+    "With fleet --allow-devices: let device_files copy files between this folder and the held device's lease files on its Mac. Off by default.",
+);
+pub const ALLOW_PORTS: Opt = Opt::flag(
+    "allow-ports",
+    "With fleet --allow-devices: let device_ports connect localhost ports of the held virtual device with this machine. Off by default.",
+);
 pub const ALLOW_SCREENSHOTS: Opt = Opt::flag(
     "allow-screenshots",
     "With fleet: share failed-flow images (up to four per run, 4 MiB total); with --allow-devices, also permit live screenshots.",
@@ -60,13 +79,17 @@ pub const ALLOW_SCREENSHOTS: Opt = Opt::flag(
 
 pub const OPTIONS: &[Opt] = &[
     ALLOW_DEVICES,
+    PHYSICAL,
     ALLOW_INSTALLS,
     ALLOW_CLEAR_STATE,
     SHARE_LIVE,
+    LIVE_GRID,
     SHARE_VERIFIED_FLOWS,
     ALLOW_FLOW_FILES,
     ALLOW_SAVE_FLOWS,
     ALLOW_RECORDINGS,
+    ALLOW_FILES,
+    ALLOW_PORTS,
     ALLOW_SCREENSHOTS,
 ];
 
@@ -115,8 +138,8 @@ fn tools(screenshots: bool) -> Vec<Tool> {
     vec![
         tool(
             "get_testing_guide",
-            "Read once before testing: coverage, verification and reporting.",
-            json!({}),
+            "Read testing guidance, the migration checklist or how to write a flow.",
+            json!({"topic":{"type":"string","enum":["testing","migration","flows"],"default":"testing"}}),
             &[],
         ),
         tool(
@@ -154,8 +177,12 @@ fn tools(screenshots: bool) -> Vec<Tool> {
 }
 
 enum Read {
-    Guide(bool),
+    Guide { devices: bool, text: &'static str },
     Devices(Map<String, Value>),
+    Explain(Map<String, Value>),
+    BookingStats,
+    Bookings(Option<String>),
+    Booking(String, Value),
     Page(String),
     Detail(Uuid),
 }
@@ -164,7 +191,47 @@ fn request(name: &str, args: &Map<String, Value>, devices: bool) -> Result<Read,
     let invalid =
         || McpError::invalid_params("Check the tool's parameters and allowed values.", None);
     let endpoint = match name {
-        "get_testing_guide" if args.is_empty() => return Ok(Read::Guide(devices)),
+        "get_testing_guide" => {
+            let text = match (args.len(), args.get("topic").and_then(Value::as_str)) {
+                (0, _) | (1, Some("testing")) => GUIDE,
+                (1, Some("migration")) => include_str!("fleet_migration.md"),
+                (1, Some("flows")) => include_str!("fleet_flows.md"),
+                _ => return Err(invalid()),
+            };
+            return Ok(Read::Guide { devices, text });
+        }
+        "get_booking" if devices => {
+            let id = args
+                .get("bookingId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            if tether_hub_link::dial::booking_timestamp(id).is_none() {
+                return Err(invalid());
+            }
+            let options = match (args.len(), args.get("waitSeconds")) {
+                (1, None) => Value::Null,
+                (2, Some(wait)) => {
+                    json!({"waitSeconds":crate::library::booking_wait(wait).map_err(|_| invalid())?})
+                }
+                _ => return Err(invalid()),
+            };
+            return Ok(Read::Booking(id.to_owned(), options));
+        }
+        "list_bookings" if devices => {
+            let run = match (args.len(), args.get("runId").and_then(Value::as_str)) {
+                (0, _) => None,
+                (1, Some(id)) if tether_hub_link::dial::booking_timestamp(id).is_some() => {
+                    Some(id.to_owned())
+                }
+                _ => return Err(invalid()),
+            };
+            return Ok(Read::Bookings(run));
+        }
+        "booking_stats" if devices && args.is_empty() => return Ok(Read::BookingStats),
+        "explain_devices" if devices => {
+            crate::library::check_explain(args).map_err(|_| invalid())?;
+            return Ok(Read::Explain(args.clone()));
+        }
         "list_devices" if devices => {
             tether_hub_link::device_filter::DeviceFilter::parse(args).map_err(|_| invalid())?;
             return Ok(Read::Devices(args.clone()));
@@ -206,17 +273,35 @@ fn read(
     request: Read,
     screenshots: bool,
     token: &CancellationToken,
-) -> Result<Vec<ContentBlock>, String> {
+) -> Result<Vec<ContentBlock>, Problem> {
     let id = match request {
-        Read::Guide(enabled) => {
-            let policy = if enabled {
+        Read::Guide { devices, text } => {
+            let policy = if devices {
                 devices::INSTRUCTIONS
             } else {
                 "This server cannot control a device or change a record."
             };
-            let guide = format!("{policy}\n\n{GUIDE}")
+            let guide = format!("{policy}\n\n{text}")
                 .replace("tether flow", &format!("{} flow", crate::command_name()));
             return Ok(vec![ContentBlock::text(guide)]);
+        }
+        Read::Booking(id, options) => {
+            let receipt = crate::library::booking(client, "status", &id, options)?;
+            return Ok(vec![ContentBlock::text(receipt.to_string())]);
+        }
+        Read::Bookings(run) => {
+            return Ok(vec![ContentBlock::text(
+                crate::library::active_bookings(client, run.as_deref())?.to_string(),
+            )]);
+        }
+        Read::BookingStats => {
+            return Ok(vec![ContentBlock::text(
+                crate::library::booking_stats(client)?.to_string(),
+            )]);
+        }
+        Read::Explain(filters) => {
+            let result = crate::library::explain(client, &filters)?;
+            return Ok(vec![ContentBlock::text(result.to_string())]);
         }
         Read::Devices(filters) => {
             let devices = crate::library::list(client, "devices", &filters)?;
@@ -227,10 +312,10 @@ fn read(
     };
     let path = format!("/api/v1/runs/{id}");
     let bytes = client.get_hub(&path, "application/json", 12 * MIB)?;
-    let invalid = "Invalid fleet report.";
-    let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    let invalid = || Problem::new(Code::ConnectionLost, "Invalid fleet report.");
+    let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if data["id"] != id.to_string() {
-        return Err(invalid.into());
+        return Err(invalid());
     }
     data["url"] = json!(format!("{}/?run={id}#runs", client.hub_origin()));
     let mut images = Vec::new();
@@ -239,14 +324,14 @@ fn read(
     for (index, flow) in data["flows"]
         .as_array_mut()
         .filter(|flows| flows.len() <= 500)
-        .ok_or(invalid)?
+        .ok_or_else(invalid)?
         .iter_mut()
         .enumerate()
     {
         if flow["idx"].as_u64() != Some(index as u64) {
-            return Err(invalid.into());
+            return Err(invalid());
         }
-        let flow = flow.as_object_mut().ok_or(invalid)?;
+        let flow = flow.as_object_mut().ok_or_else(invalid)?;
         flow.remove("video");
         flow.remove("screenshot");
         flow.remove("imageIndex");
@@ -373,6 +458,42 @@ impl ServerHandler for Fleet {
         call: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let Some(token) = context.meta.get_progress_token() else {
+            return self.execute(call, context.ct).await;
+        };
+        // Drive both futures in this request. A slow notification cannot
+        // block the operation, and returning drops the timer and sender.
+        let progress = async {
+            let mut elapsed = 1u64;
+            tokio::time::sleep(Duration::from_secs(elapsed)).await;
+            loop {
+                let update =
+                    rmcp::model::ProgressNotificationParam::new(token.clone(), elapsed as f64)
+                        .with_message("Fleet is still working.");
+                if context.peer.notify_progress(update).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                elapsed += 5;
+            }
+        };
+        let operation = self.execute(call, context.ct.clone());
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            result = &mut operation => result,
+            _ = context.ct.cancelled() => operation.await,
+            _ = progress => operation.await,
+        }
+    }
+}
+
+impl Fleet {
+    async fn execute(
+        &self,
+        call: CallToolRequestParams,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResponse, McpError> {
         let mut arguments = call.arguments.unwrap_or_default();
         if call.name == "save_flow" && self.save_flows {
             let (Some(Value::String(name)), Some(Value::String(yaml))) =
@@ -393,7 +514,7 @@ impl ServerHandler for Fleet {
                 .map_err(|_| McpError::internal_error("Fleet is busy. Try again.", None))?;
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                crate::flow::save_draft(&name, yaml, &context.ct)
+                crate::flow::save_draft(&name, yaml, &cancel)
             })
             .await
             .map_err(|_| McpError::internal_error("Could not save the flow.", None))?;
@@ -408,14 +529,23 @@ impl ServerHandler for Fleet {
         if let Some(devices) = &self.devices
             && !matches!(
                 call.name.as_ref(),
-                "get_testing_guide" | "list_builds" | "list_runs" | "get_run" | "list_devices"
+                "get_testing_guide"
+                    | "list_builds"
+                    | "list_runs"
+                    | "get_run"
+                    | "list_devices"
+                    | "booking_stats"
+                    | "list_bookings"
+                    | "get_booking"
+                    | "explain_devices"
             )
         {
             return devices
-                .call(&call.name, arguments, &context.ct)
+                .call(&call.name, arguments, &cancel)
                 .await
                 .map(CallToolResponse::Complete);
         }
+        let listing = call.name == "list_devices";
         let action = request(&call.name, &arguments, self.devices.is_some())?;
         let permit = self
             .permits
@@ -426,13 +556,20 @@ impl ServerHandler for Fleet {
         let screenshots = self.screenshots;
         let response = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            read(&client, action, screenshots, &context.ct)
+            read(&client, action, screenshots, &cancel)
         })
         .await
         .map_err(|_| McpError::internal_error("Fleet reader stopped.", None))?;
         Ok(CallToolResponse::Complete(match response {
-            Ok(content) => CallToolResult::success(content),
-            Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+            Ok(content) => {
+                if listing && let Some(devices) = &self.devices {
+                    for text in content.iter().filter_map(|block| block.as_text()) {
+                        devices.note_idle_limits(&text.text);
+                    }
+                }
+                CallToolResult::success(content)
+            }
+            Err(problem) => devices::coded(problem.message(), &problem.refusal),
         }))
     }
 }
@@ -448,14 +585,17 @@ pub fn run(
     } else {
         "mcp fleet"
     };
+    let physical = access.as_ref().is_some_and(|access| access.physical);
     let client = match HttpClient::hub(origin, command, token) {
+        Ok(client) if physical => Arc::new(client.with_real_devices()),
         Ok(client) => Arc::new(client),
         Err(message) => {
             diagnostic!("{message}");
             return exit::USAGE;
         }
     };
-    let devices = if let Some(access) = access {
+    let save_flows = access.as_ref().is_some_and(|access| access.save_flows);
+    let devices = if let Some(access) = access.clone() {
         let Some(devices) =
             devices::Devices::new(origin, token.unwrap_or_default(), screenshots, access)
         else {
@@ -481,7 +621,7 @@ pub fn run(
         permits: Arc::new(Semaphore::new(2)),
         screenshots,
         devices,
-        save_flows: access.is_some_and(|access| access.save_flows),
+        save_flows,
     };
     serve(server, if access.is_some() { 2 * MIB } else { 64 * 1024 })
 }
@@ -537,10 +677,29 @@ mod device_filter_tests {
     use super::*;
 
     #[test]
+    fn booking_receipt_requires_device_access() {
+        let id = crate::library::booking_id();
+        let args = json!({"bookingId":id});
+        assert!(request("get_booking", args.as_object().unwrap(), false).is_err());
+        assert!(request("get_booking", args.as_object().unwrap(), true).is_ok());
+    }
+
+    #[test]
     fn device_listing_requires_opt_in_and_valid_constraints() {
         let fields = json!({"platform":"android", "minOs":"15", "model":"Pixel 9"});
         let args = fields.as_object().unwrap();
         assert!(request("list_devices", args, false).is_err());
+        assert!(request("explain_devices", args, false).is_err());
+        assert!(request("list_bookings", &Map::new(), false).is_err());
+        assert!(request("booking_stats", &Map::new(), false).is_err());
+        assert!(matches!(
+            request("booking_stats", &Map::new(), true),
+            Ok(Read::BookingStats)
+        ));
+        assert!(matches!(
+            request("explain_devices", args, true),
+            Ok(Read::Explain(_))
+        ));
         assert!(
             matches!(request("list_devices", args, true), Ok(Read::Devices(values)) if &values == args)
         );

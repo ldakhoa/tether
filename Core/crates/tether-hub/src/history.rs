@@ -18,12 +18,13 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use tether_hub_link::protocol::LoadReport;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The database's file name in the state folder.
 pub const DATABASE_FILE: &str = "hub.sqlite3";
@@ -32,8 +33,13 @@ pub const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How often old samples are removed.
 const PRUNE_EVERY: i64 = 60 * 60;
 
+/// How long the database keeps a booking's request and a closed run's marker, in seconds,
+/// whatever the `booking-records` setting says. The setting only decides how much of this a lookup
+/// believes, so raising it later forgets nothing.
+pub const BOOKING_ROWS_KEPT: i64 = 24 * 60 * 60;
+
 /// The steps from one schema version to the next: step `n` takes version `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     // 1: load samples and when each Mac was last seen.
     "CREATE TABLE load_samples (
         host_id TEXT NOT NULL,
@@ -75,6 +81,31 @@ const MIGRATIONS: &[&str] = &[
     // who contributed a particular file. Leave unknown IDs unset.
     "ALTER TABLE builds ADD COLUMN uploader_id TEXT;
      ALTER TABLE recordings ADD COLUMN author_id TEXT;",
+    // Only enough to recognize a request after a hub restart. No grant or device state.
+    "CREATE TABLE booking_requests (
+        request_hash TEXT PRIMARY KEY,
+        selection_hash TEXT NOT NULL,
+        created INTEGER NOT NULL
+     ) WITHOUT ROWID;
+     CREATE INDEX booking_requests_by_time ON booking_requests(created);",
+    // The upload pins the repacked file. The separate download digest
+    // continues to identify packages actually sent to a browser.
+    "ALTER TABLE builds ADD COLUMN archive_sha256 TEXT;
+     UPDATE builds SET archive_sha256=package_sha256 WHERE package_sha256 IS NOT NULL;",
+    include_str!("operations.sql"),
+    // The device session a recording was made in, when whoever uploaded it named one.
+    "ALTER TABLE recordings ADD COLUMN session_id TEXT;",
+    // A review notification says which build it is about: its platform and version, as they were
+    // when the review changed, so that a retry sends the same body.
+    include_str!("webhooks-build.sql"),
+    include_str!("builds-abis.sql"),
+    // Device sessions that were no booking stand beside the finished bookings: an agent's hold
+    // (`agent`) and a person's session in the browser (`person`). The names are those of the time.
+    "ALTER TABLE usage_grants ADD COLUMN kind TEXT NOT NULL DEFAULT 'booking';
+     ALTER TABLE usage_grants ADD COLUMN host_label TEXT;
+     ALTER TABLE usage_grants ADD COLUMN device_id TEXT;
+     ALTER TABLE usage_grants ADD COLUMN device_label TEXT;
+     CREATE INDEX usage_grants_by_member ON usage_grants (member_id, id);",
 ];
 
 /// One report, as the hub records it.
@@ -200,6 +231,31 @@ pub struct History {
     /// Whether changes wait in a write-ahead file this reader could not read (see
     /// [`Self::open_to_read`]).
     unread_changes: bool,
+    /// One more connection that only reads, opened when first needed, for long reads (see
+    /// [`Self::reader`]).
+    reader: Mutex<Option<Connection>>,
+    /// Who may read through it next (see [`Self::turn`]).
+    turns: Arc<Semaphore>,
+}
+
+/// The connection [`History::reader`] lends: its own read-only one, or the main one when that
+/// could not be opened.
+pub(crate) enum Reader<'a> {
+    Own(MutexGuard<'a, Option<Connection>>),
+    Main(MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Own(slot) => slot
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("opened before lent")),
+            Self::Main(connection) => connection,
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -211,6 +267,37 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl History {
     pub(crate) fn database(&self) -> MutexGuard<'_, Connection> {
         lock(&self.connection)
+    }
+
+    /// The turn of a request that reads through [`Self::reader`]. Requests wait here, where they
+    /// cost nothing: waiting for the connection itself would take one of the threads that check
+    /// passwords and store files. Keep it until the read ends, also when the client goes away.
+    pub(crate) async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+        self.turns.clone().acquire_owned().await.ok()
+    }
+
+    /// A connection for a long read, such as a page of events or the usage figures over months:
+    /// not the one bookings, events and samples are written through, so the read holds none of
+    /// them up. In write-ahead mode the reader and the writer never wait for each other. There
+    /// is one such connection, so long reads take turns. Falls back to the main connection if
+    /// it cannot be opened.
+    pub(crate) fn reader(&self) -> Reader<'_> {
+        let mut slot = lock(&self.reader);
+        if slot.is_none() {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let opened = Connection::open_with_flags(&self.path, flags).and_then(|connection| {
+                connection.busy_timeout(Duration::from_secs(5))?;
+                Ok(connection)
+            });
+            match opened {
+                Ok(connection) => *slot = Some(connection),
+                Err(_) => {
+                    drop(slot);
+                    return Reader::Main(self.database());
+                }
+            }
+        }
+        Reader::Own(slot)
     }
 
     /// Opens (or creates) the database in `folder`, brings its schema up to date and removes
@@ -236,6 +323,8 @@ impl History {
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MIN),
             unread_changes: false,
+            reader: Mutex::new(None),
+            turns: Arc::new(Semaphore::new(1)),
         };
         history.prune(now)?;
         Ok(history)
@@ -288,6 +377,8 @@ impl History {
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MAX),
             unread_changes,
+            reader: Mutex::new(None),
+            turns: Arc::new(Semaphore::new(1)),
         }))
     }
 
@@ -443,6 +534,10 @@ impl History {
         lock(&self.connection).execute(
             "DELETE FROM load_samples WHERE minute < ?1",
             params![oldest],
+        )?;
+        lock(&self.connection).execute(
+            "DELETE FROM booking_requests WHERE created < ?1",
+            params![now - BOOKING_ROWS_KEPT],
         )?;
         crate::library::prune(self, now)?;
         *lock(&self.last_prune) = now;

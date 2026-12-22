@@ -30,6 +30,8 @@ struct Hub {
     listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
     build: Value,
+    elements: Vec<Value>,
+    edit_on_release: Option<PathBuf>,
     refuse: &'static str,
     /// The HTTP status the hub answers `refuse` with.
     refuse_status: u16,
@@ -49,6 +51,8 @@ impl Default for Hub {
             initial: None,
             listed: false.into(),
             devices: vec![row("A")],
+            elements: Vec::new(),
+            edit_on_release: None,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
             refuse: "",
             refuse_status: 403,
@@ -155,6 +159,20 @@ impl Hub {
                 denial()
             } else {
                 match tool {
+                    "check_flow" if request.arguments.contains_key("requireInstalled") => {
+                        assert_eq!(
+                            json!(request.arguments),
+                            json!({"buildId":7,"bundle_id":"com.example.Notes","requireInstalled":true})
+                        );
+                        Reply::Done {
+                            text: if self.refuse == "unproven" {
+                                "flow-ready"
+                            } else {
+                                "build-ready"
+                            }
+                            .into(),
+                        }
+                    }
                     "check_flow" => Reply::Done {
                         text: "flow-ready".into(),
                     },
@@ -162,6 +180,12 @@ impl Hub {
                         assert!(request.arguments.is_empty());
                         Reply::Done {
                             text: agent::NETWORK_READY.into(),
+                        }
+                    }
+                    agent::PREPARE_CAPTURE => {
+                        assert!(request.arguments.is_empty());
+                        Reply::Done {
+                            text: agent::CAPTURE_READY.into(),
                         }
                     }
                     agent::VIDEO_START => {
@@ -188,7 +212,12 @@ impl Hub {
                             data: STANDARD.encode(MOVIE),
                         }
                     }
-                    "disconnect_device" => Reply::Released,
+                    "disconnect_device" => {
+                        if let Some(path) = &self.edit_on_release {
+                            std::fs::write(path, "# changed during replay").unwrap();
+                        }
+                        Reply::Released
+                    }
                     "share_live" => Reply::Watching {
                         id: WATCH.into(),
                         origin: None,
@@ -204,12 +233,16 @@ impl Hub {
                             text: String::new(),
                         }
                     }
+                    "rotate" => Reply::Done {
+                        text: json!({"before":"portrait","orientation":request.arguments["orientation"]})
+                            .to_string(),
+                    },
                     "screenshot" => Reply::Image {
                         mime: "image/png".into(),
                         data: STANDARD.encode(TINY_PNG),
                     },
                     "query_ui_tree" => Reply::Done {
-                        text: json!({"screen":{"width":320,"height":480},"elements":[]})
+                        text: json!({"screen":{"width":320,"height":480},"elements":self.elements})
                             .to_string(),
                     },
                     _ => {
@@ -560,6 +593,69 @@ fn emulator_network_is_checked_per_file_before_inputs_and_never_retried_on_failu
 }
 
 #[test]
+fn fleet_launch_settings_check_ios_before_install_and_hide_the_entire_run() {
+    let world = allow();
+    file(
+        &world,
+        "launch.yaml",
+        &format!(
+            "app_id: com.example.Notes\nsteps: [{{launch: {{env: {{QA_FIXTURE: {PRIVATE}, APP_EMPTY: true}}}}}}]"
+        ),
+    );
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "launch.yaml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--share-live",
+            "--share-video",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:check_flow",
+            "A:install_app",
+            "A:check_flow",
+            "A:launch_app",
+            "A:disconnect_device"
+        ]
+    );
+    assert_eq!(
+        trace.payload(":check_flow"),
+        &json!({"buildId":7,"bundle_id":"com.example.Notes","requiresIos":true})
+    );
+    assert_eq!(
+        trace.payload(":launch_app"),
+        &json!({"bundle_id":"com.example.Notes","terminate_running":true,"environment":{"QA_FIXTURE":PRIVATE,"APP_EMPTY":true}})
+    );
+    assert!(!ran.stdout.contains(PRIVATE) && !ran.stderr.contains(PRIVATE));
+    for (path, payload) in &trace.0 {
+        if !path.ends_with(":launch_app") {
+            assert!(!payload.to_string().contains(PRIVATE));
+        }
+    }
+    let mut hub = Hub::default();
+    hub.devices[0]["kind"] = json!("emulator");
+    hub.devices[0]["platform"] = json!("Android");
+    let (refused, trace) = hub.run(
+        &world,
+        &["launch.yaml", "--device", "Test A", "--no-record"],
+        &[],
+    );
+    assert_eq!(refused.code, 2);
+    assert!(trace.actions().is_empty());
+    assert!(!refused.stdout.contains(PRIVATE) && !refused.stderr.contains(PRIVATE));
+}
+
+#[test]
 fn resolves_the_build_boots_once_installs_once_and_reports_in_order() {
     let world = allow();
     file(&world, "plain.yaml", "steps: [launchApp, {button: home}]");
@@ -591,6 +687,7 @@ fn resolves_the_build_boots_once_installs_once_and_reports_in_order() {
             "A:boot_device",
             "A:check_flow",
             "A:install_app",
+            "A:check_flow",
             "A:launch_app",
             "A:press_button",
             "A:screenshot",
@@ -720,6 +817,25 @@ fn service_tier_refusal_or_lost_result_never_installs_or_retries() {
 }
 
 #[test]
+fn a_macs_refusal_of_a_service_tier_reaches_the_person_with_its_reason() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = Hub {
+        refuse: "boot_device",
+        refusal: agent::SERVICE_TIER_UNAVAILABLE,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(&world, &["run.yml", "--service-tier", "slim"], &[]);
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert!(
+        ran.stderr.contains("service_tier_unavailable"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!trace.actions().contains(&"A:go_back"));
+}
+
+#[test]
 fn preflight_rejects_conflicts_unsafe_targets_and_unsupported_late_steps() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");
@@ -780,8 +896,7 @@ fn preflight_rejects_conflicts_unsafe_targets_and_unsupported_late_steps() {
         assert!(trace.0.is_empty(), "{flags:?}: {trace:?}");
     }
     for step in [
-        "{open_url: 'https://example.com'}",
-        "{terminate: com.example.Notes}",
+        "{open_url: 'file:///etc/hosts'}",
         "{launch: {bundle_id: com.example.Notes, arguments: [test]}}",
         "{launch: {bundle_id: com.example.Notes, env: {KEY: value}}}",
         "{clear_state: com.example.Notes}",
@@ -1330,6 +1445,7 @@ fn admission_retries_only_before_dispatch_releasing_each_hold_before_reconnectin
             "A:boot_device",
             "A:check_flow",
             "A:install_app",
+            "A:check_flow",
             "A:launch_app",
             "A:go_back",
             "A:disconnect_device",
@@ -1587,6 +1703,7 @@ fn every_setup_refusal_stops_input_and_releases_a_claimed_device() {
             "A:boot_device",
             "A:check_flow",
             "A:install_app",
+            "A:check_flow",
             "A:launch_app",
         ];
         let end = sequence
@@ -1598,6 +1715,56 @@ fn every_setup_refusal_stops_input_and_releases_a_claimed_device() {
             expected.push("A:disconnect_device");
         }
         assert_eq!(actions, expected);
+    }
+}
+
+#[test]
+fn an_install_acknowledgement_without_proof_never_starts_ci_or_clears_data() {
+    let world = allow();
+    file(
+        &world,
+        "fresh.yml",
+        "app_id: com.example.Notes\nsteps: [clear_state,launch]",
+    );
+    let (denied, log) = Hub::default().run(
+        &world,
+        &[
+            "fresh.yml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--allow-clear-state",
+            "--no-install",
+        ],
+        &[],
+    );
+    assert_eq!(denied.code, 2);
+    assert!(log.actions().is_empty());
+    for (refuse, code) in [("unproven", 2), ("", 0)] {
+        let (ran, trace) = Hub {
+            refuse,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[
+                "fresh.yml",
+                "--device",
+                "Test A",
+                "--build",
+                "7",
+                "--allow-clear-state",
+            ],
+            &[],
+        );
+        assert_eq!(ran.code, code, "{} {trace:?}", ran.stderr);
+        let mut expected = vec!["A:hold", "A:check_flow", "A:install_app", "A:check_flow"];
+        if code == 0 {
+            expected.extend(["A:prepare_flow_capture", "A:clear_app_data", "A:launch_app"]);
+        }
+        expected.push("A:disconnect_device");
+        assert_eq!(trace.actions(), expected);
     }
 }
 
@@ -1627,6 +1794,7 @@ fn clear_always_needs_explicit_consent_and_denial_never_falls_through() {
             [
                 "A:hold",
                 "A:check_flow",
+                "A:prepare_flow_capture",
                 "A:clear_app_data",
                 "A:disconnect_device"
             ]
@@ -2489,5 +2657,505 @@ fn unconfirmed_final_release_is_a_run_error_without_replaying_or_rewriting_flows
                 ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
             );
         }
+    }
+}
+
+#[test]
+fn only_a_reviewed_proposal_can_be_replayed_and_promoted_for_its_build() {
+    use std::os::unix::fs::PermissionsExt;
+    const REVIEW: &str = ".tether/import/main.report.json";
+    const VERIFIED: &str = ".tether/verified/main.yaml";
+    for (format, source, check) in [
+        (
+            "appium",
+            "main.py",
+            "assert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "onView(withId(R.id.home)).check(matches(isDisplayed()))",
+        ),
+        (
+            "xcuitest",
+            "main.swift",
+            "XCTAssertTrue(app.staticTexts[\"home\"].exists)",
+        ),
+    ] {
+        for (scenario, expected) in [
+            ("pass", 0),
+            ("changed-effect", 1),
+            ("no-approval", 2),
+            ("changed-source", 2),
+            ("edited-proposal", 2),
+            ("unconfirmed-release", 2),
+            ("changed-during-replay", 2),
+            ("again", 2),
+            ("platform", 2),
+        ] {
+            if scenario == "platform" && format == "appium" {
+                continue;
+            }
+            let world = allow();
+            file(&world, source, check);
+            let exe = world.folder().join("adapter");
+            file(
+                &world,
+                "adapter",
+                r#"#!/bin/sh
+IFS= read -r line
+case "$line" in *home*|*main.*) exit 4 ;; *'"canStage":true'*) ;; *) exit 5 ;; esac
+echo '{"decisions":[{"item":1,"action":"stage"}]}'
+"#,
+            );
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let imported = world.tether(&[
+                "flow",
+                "import",
+                "--from",
+                format,
+                source,
+                "--repair-agent",
+                exe.to_str().unwrap(),
+                "--yes",
+                "--resume",
+            ]);
+            assert_eq!(
+                imported.code, 1,
+                "{format}: {} {}",
+                imported.stdout, imported.stderr
+            );
+            let report = world.folder().join(REVIEW);
+            let before = std::fs::read_to_string(&report).unwrap();
+            let data: Value = serde_json::from_str(&before).unwrap();
+            let approved = data["checksum"].as_str().unwrap();
+            let mut hub = Hub::default();
+            if (format == "espresso") != (scenario == "platform") {
+                hub.build["platform"] = json!("android");
+                hub.devices[0]["kind"] = json!("emulator");
+                hub.devices[0]["platform"] = json!("Android");
+            }
+            hub.devices[0]["revision"] = json!("R".repeat(43));
+            hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+            if scenario != "changed-effect" {
+                hub.elements.push(json!({"ref":"@e1","identifier":"home","label":"Welcome","role":"Text","enabled":true,"center":{"x":100,"y":200}}));
+            }
+            let target = world.folder().join(VERIFIED);
+            match scenario {
+                "changed-source" => file(&world, source, "assert false"),
+                "edited-proposal" => file(&world, REVIEW, &before.replace("home", "other")),
+                "changed-during-replay" => hub.edit_on_release = Some(report.clone()),
+                "unconfirmed-release" => hub.close = "disconnect_device",
+                "again" => {
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    file(&world, VERIFIED, "keep previous");
+                }
+                _ => {}
+            }
+            let wrong = "0".repeat(64);
+            let flags = [
+                REVIEW,
+                "--promote-import",
+                source,
+                "--reviewed-import",
+                if scenario == "no-approval" {
+                    &wrong
+                } else {
+                    approved
+                },
+                "--build",
+                "7",
+                "--capabilities",
+                "single_use",
+                "--parallel",
+                "1",
+                "--within",
+                "0.05",
+            ];
+            let (ran, trace) = hub.run(&world, &flags, &[]);
+            assert_eq!(
+                ran.code, expected,
+                "{format} {scenario}: {} {} {trace:?}",
+                ran.stdout, ran.stderr
+            );
+            match scenario {
+                "pass" => {
+                    assert_eq!(ran.json()["promoted"], VERIFIED);
+                    let yaml = std::fs::read_to_string(&target).unwrap();
+                    assert!(
+                        yaml.contains("com.example.Notes")
+                            && yaml.contains("home")
+                            && yaml.contains("visible")
+                    );
+                    assert_eq!(trace.actions().last(), Some(&"A:disconnect_device"));
+                    assert_eq!(std::fs::read_to_string(report).unwrap(), before);
+                }
+                "again" => assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep previous"),
+                _ => assert!(!target.exists()),
+            }
+            if scenario == "platform" {
+                assert!(trace.actions().is_empty());
+            }
+            if matches!(
+                scenario,
+                "no-approval" | "changed-source" | "edited-proposal" | "again"
+            ) {
+                assert!(trace.0.is_empty(), "{scenario}: {trace:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() {
+    const FLOW: &str = ".tether/flows/main.yaml";
+    const VERIFIED: &str = ".tether/verified/main.yaml";
+    let flags = [
+        FLOW,
+        "--promote-import",
+        "main.yml",
+        "--build",
+        "7",
+        "--capabilities",
+        "single_use",
+        "--parallel",
+        "1",
+        "--within",
+        "0.05",
+    ];
+    for (scenario, result) in [
+        ("passed", 0),
+        ("release", 2),
+        ("during", 2),
+        ("changed", 2),
+        ("edited", 2),
+        ("missing", 1),
+        ("shared", 2),
+        ("empty", 2),
+        ("exists", 2),
+    ] {
+        let world = allow();
+        let assertion = match scenario {
+            "missing" => "- extendedWaitUntil: {visible: Missing, timeout: 100}",
+            "empty" => "",
+            _ => "- assertVisible: Welcome",
+        };
+        file(
+            &world,
+            "main.yml",
+            &format!("appId: com.example.Notes\n---\n- launchApp\n{assertion}\n"),
+        );
+        let imported = world.tether(&["flow", "import", "--from", "maestro", "main.yml"]);
+        assert_eq!(imported.code, 0, "{} {}", imported.stdout, imported.stderr);
+        let mut hub = Hub::default();
+        hub.devices[0]["revision"] = json!("R".repeat(43));
+        hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+        hub.elements.push(json!({"ref":"e1","label":"Welcome","role":"Text","enabled":true,"center":{"x":100,"y":200}}));
+        let target = world.folder().join(VERIFIED);
+        match scenario {
+            "changed" => file(
+                &world,
+                "main.yml",
+                "appId: com.example.Notes\n---\n- launchApp\n- assertVisible: Changed\n",
+            ),
+            "edited" => file(&world, FLOW, "steps: [back]"),
+            "during" => hub.edit_on_release = Some(world.folder().join("main.yml")),
+            "release" => hub.close = "disconnect_device",
+            "exists" => {
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                file(&world, VERIFIED, "existing");
+            }
+            "shared" => hub.devices[0]["capabilities"] = json!(["agents_only"]),
+            _ => {}
+        }
+        let (ran, trace) = hub.run(&world, &flags, &[]);
+        assert_eq!(
+            ran.code, result,
+            "{scenario} {} {} {trace:?}",
+            ran.stdout, ran.stderr
+        );
+        match scenario {
+            "passed" => {
+                assert_eq!(ran.json()["promoted"], VERIFIED);
+                assert_eq!(
+                    std::fs::read(&target).unwrap(),
+                    std::fs::read(world.folder().join(FLOW)).unwrap()
+                );
+                assert_eq!(trace.actions().last(), Some(&"A:disconnect_device"));
+            }
+            "exists" => assert_eq!(std::fs::read_to_string(&target).unwrap(), "existing"),
+            _ => assert!(!target.exists()),
+        }
+        if !matches!(scenario, "passed" | "missing" | "release" | "during") {
+            assert!(trace.actions().is_empty(), "{scenario}");
+        }
+    }
+}
+
+#[test]
+fn held_links_and_app_ends_are_checked_first_and_sent_as_device_requests() {
+    let world = allow();
+    file(
+        &world,
+        "links.yaml",
+        "appId: com.example.Notes\nsteps:\n  - launchApp: {wait_seconds: 60}\n  - openUrl: 'notes://new'\n  - setOrientation: landscape\n  - terminate: com.example.Notes\n",
+    );
+    let (ran, trace) = Hub::default().run(&world, &["links.yaml", "--device", "Test A"], &[]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:check_flow",
+            "A:launch_app",
+            "A:open_url",
+            "A:rotate",
+            "A:terminate_app",
+            "A:disconnect_device"
+        ]
+    );
+    assert_eq!(trace.payload(":check_flow"), &json!({"appControl":true}));
+    assert_eq!(
+        trace.payload(":launch_app"),
+        &json!({"bundle_id":"com.example.Notes","wait_seconds":60})
+    );
+    assert_eq!(trace.payload(":open_url"), &json!({"url":"notes://new"}));
+    assert_eq!(
+        trace.payload(":terminate_app"),
+        &json!({"bundle_id":"com.example.Notes"})
+    );
+}
+
+#[test]
+fn an_older_hub_or_mac_is_named_before_any_step_and_a_file_address_before_any_hold() {
+    let world = allow();
+    file(
+        &world,
+        "links.yaml",
+        "steps:\n  - openUrl: 'notes://new'\n  - back\n",
+    );
+    let sentence = tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED;
+    for (refusal, wants) in [(sentence, sentence), (PRIVATE, "may be too old")] {
+        let hub = Hub {
+            refuse: "check_flow",
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &["links.yaml", "--device", "Test A"], &[]);
+        assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+        let text = format!("{}{}", ran.stdout, ran.stderr);
+        assert!(text.contains(wants), "{text}");
+        assert!(text.contains("open_url") || refusal == sentence, "{text}");
+        assert!(!text.contains(PRIVATE), "the Mac's own text is never shown");
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:disconnect_device"]
+        );
+    }
+    for url in ["file:///etc/hosts", "FILE:/etc/hosts"] {
+        file(
+            &world,
+            "file.yaml",
+            &format!("steps:\n  - openUrl: '{url}'\n"),
+        );
+        let (ran, trace) = Hub::default().run(&world, &["file.yaml", "--device", "Test A"], &[]);
+        assert_eq!(ran.code, 2);
+        assert!(format!("{}{}", ran.stdout, ran.stderr).contains("file:"));
+        assert!(trace.actions().is_empty(), "no device was held");
+    }
+}
+
+const DEFAULTS: &str = "com.example.Notes:\n  arguments: {demo: true}\n  environment: {QA_FIXTURE: empty}\n  environment_from: {APP_TOKEN: STAGING_TOKEN}\n";
+const TOKEN: &str = "env-derived-token-value";
+
+#[test]
+fn launch_defaults_reach_an_ios_launch_and_their_values_never_show() {
+    let world = allow();
+    file(
+        &world,
+        "launch.yaml",
+        "app_id: com.example.Notes\nsteps: [launch]",
+    );
+    file(&world, "launch-defaults.yaml", DEFAULTS);
+    // The shell hands over every file of a glob, the defaults file too: it is not a flow.
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "launch.yaml",
+            "launch-defaults.yaml",
+            "--device",
+            "Test A",
+            "--no-record",
+        ],
+        &[("STAGING_TOKEN", TOKEN)],
+    );
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:check_flow",
+            "A:launch_app",
+            "A:disconnect_device"
+        ]
+    );
+    // The flow has no variables of its own, so it asks for no iOS simulator.
+    assert_eq!(trace.payload(":check_flow"), &json!({}));
+    assert_eq!(
+        trace.payload(":launch_app"),
+        &json!({
+            "bundle_id":"com.example.Notes",
+            "arguments":{"demo":true},
+            "environment":{"QA_FIXTURE":"empty","APP_TOKEN":TOKEN},
+            "terminate_running":true
+        })
+    );
+    assert!(!ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN));
+    for (path, payload) in &trace.0 {
+        if !path.ends_with(":launch_app") {
+            assert!(!payload.to_string().contains(TOKEN), "{path}");
+        }
+    }
+}
+
+#[test]
+fn an_android_launch_gets_the_arguments_and_one_line_names_what_it_went_without() {
+    let world = allow();
+    file(
+        &world,
+        "launch.yaml",
+        "app_id: com.example.Notes\nsteps: [launch]",
+    );
+    file(&world, "launch-defaults.yaml", DEFAULTS);
+    let mut hub = Hub::default();
+    hub.devices[0]["kind"] = json!("emulator");
+    hub.devices[0]["platform"] = json!("Android");
+    let (ran, trace) = hub.run(
+        &world,
+        &["launch.yaml", "--device", "Test A", "--no-record"],
+        &[("STAGING_TOKEN", TOKEN)],
+    );
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        trace.payload(":launch_app"),
+        &json!({"bundle_id":"com.example.Notes","arguments":{"demo":true}})
+    );
+    let lines: Vec<_> = ran
+        .stderr
+        .lines()
+        .filter(|line| line.contains("com.example.Notes") && line.contains("iOS simulator only"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{}", ran.stderr);
+    assert!(lines[0].contains("QA_FIXTURE") && lines[0].contains("APP_TOKEN"));
+    assert!(!ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN));
+    for (_, payload) in &trace.0 {
+        assert!(!payload.to_string().contains(TOKEN));
+    }
+}
+
+#[test]
+fn a_flow_the_tags_leave_out_needs_none_of_the_variables_and_does_not_make_the_run_private() {
+    let world = allow();
+    file(
+        &world,
+        "slow.yaml",
+        "app_id: com.example.Notes\ntags: [slow]\nsteps: [launch]",
+    );
+    file(
+        &world,
+        "fast.yaml",
+        "app_id: com.example.Other\nsteps: [back]",
+    );
+    file(&world, "launch-defaults.yaml", DEFAULTS);
+    // STAGING_TOKEN is not set: the flow that needs it is not selected.
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "slow.yaml",
+            "fast.yaml",
+            "--exclude-tags",
+            "slow",
+            "--device",
+            "Test A",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert!(
+        !trace.actions().contains(&"A:launch_app"),
+        "{:?}",
+        trace.actions()
+    );
+    // The flow that runs keeps its step details: the run is not private.
+    assert!(ran.stdout.contains("\"back\""), "{}", ran.stdout);
+    // Selected, it needs the variable.
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &["slow.yaml", "--device", "Test A", "--no-record"],
+        &[],
+    );
+    assert_eq!(ran.code, 2);
+    assert!(format!("{}{}", ran.stdout, ran.stderr).contains("STAGING_TOKEN"));
+    assert!(trace.actions().is_empty());
+}
+
+#[test]
+fn the_defaults_file_is_never_a_flow_and_check_reads_it_as_defaults() {
+    let world = allow();
+    file(&world, "a.yaml", "app_id: com.example.Notes\nsteps: [back]");
+    file(&world, "launch-defaults.yaml", DEFAULTS);
+    let (ran, _) = Hub::default().run(
+        &world,
+        &["launch-defaults.yaml", "--device", "Test A", "--no-record"],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "a run of the defaults file alone has no flow");
+    assert!(format!("{}{}", ran.stdout, ran.stderr).contains("launch defaults"));
+
+    for files in [
+        &["launch-defaults.yaml"][..],
+        &["a.yaml", "launch-defaults.yaml"][..],
+    ] {
+        let ran = world.tether(&[&["flow", "check"][..], files].concat());
+        assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+        assert!(
+            ran.stderr
+                .contains("launch-defaults.yaml is valid as launch defaults")
+        );
+    }
+    file(
+        &world,
+        "launch-defaults.yaml",
+        "com.example.Notes: {environment: hunter2}",
+    );
+    // Named among the inputs, or only lying beside a flow: a broken file is refused either way,
+    // without repeating what it holds.
+    for name in ["launch-defaults.yaml", "a.yaml"] {
+        let ran = world.tether(&["flow", "check", name]);
+        let said = format!("{}{}", ran.stdout, ran.stderr);
+        assert_eq!(ran.code, 2, "{said}");
+        assert!(said.contains("environment has the wrong shape"), "{said}");
+        assert!(!said.contains("hunter2"), "{said}");
+    }
+}
+
+#[test]
+fn flow_schema_prints_json_and_takes_nothing_else() {
+    let world = allow();
+    let ran = world.tether(&["flow", "schema"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let schema: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(schema["type"], "object");
+    for extra in [
+        &["flow", "schema", "a.yaml"][..],
+        &["flow", "schema", "--device", "Test A"][..],
+    ] {
+        let ran = world.tether(extra);
+        assert_eq!(ran.code, 2, "{extra:?}");
+        assert!(
+            ran.stderr.contains("flow schema takes no files or options"),
+            "{extra:?}"
+        );
     }
 }

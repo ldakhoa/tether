@@ -37,6 +37,12 @@ pub(super) async fn settings(
                 .map_err(|_| invalid("Incomplete settings form."))??;
             Some(input.fields)
         }
+        Method::PATCH if crate::http::other_type(&request) => {
+            return Err(Error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                crate::http::NOT_JSON.into(),
+            ));
+        }
         Method::PATCH => Some(
             crate::http::read_json(request)
                 .await

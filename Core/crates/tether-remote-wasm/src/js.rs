@@ -147,6 +147,8 @@ impl From<remote::DeviceCapabilities> for DeviceCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDevice {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub registration_id: Option<String>,
     pub name: String,
     pub kind: DeviceKind,
     pub platform: DevicePlatform,
@@ -173,6 +175,7 @@ impl From<remote::RemoteDevice> for RemoteDevice {
         } = value;
         RemoteDevice {
             id,
+            registration_id: None,
             name,
             kind: kind.into(),
             platform: platform.into(),
@@ -1561,6 +1564,15 @@ impl From<remote::HostMessage> for Event {
     fn from(message: remote::HostMessage) -> Self {
         use remote::HostMessage as R;
         match message {
+            R::RegisteredDevices { devices } => Event::Devices {
+                devices: devices
+                    .into_iter()
+                    .map(|entry| RemoteDevice {
+                        registration_id: Some(entry.registration_id),
+                        ..entry.device.into()
+                    })
+                    .collect(),
+            },
             R::Devices { devices } => Event::Devices {
                 devices: devices.into_iter().map(Into::into).collect(),
             },
@@ -2048,6 +2060,33 @@ mod tests {
                 "modelName": "iPad Pro", "state": "shuttingDown", "canBoot": true
             })
         );
+    }
+
+    #[test]
+    fn device_registrations_follow_their_own_rows() {
+        let row = |id: &str, registration: &str| remote::RegisteredRemoteDevice {
+            device: remote::RemoteDevice {
+                id: id.into(),
+                name: "Test phone".into(),
+                kind: remote::DeviceKind::Emulator,
+                platform: remote::DevicePlatform::Android,
+                os_version: "16".into(),
+                model_name: "Phone".into(),
+                state: remote::DeviceState::Booted,
+                unavailability_reason: None,
+                can_boot: true,
+            },
+            registration_id: registration.into(),
+        };
+        let event = Event::from(remote::HostMessage::RegisteredDevices {
+            devices: vec![row("B", "second"), row("A", "first")],
+        });
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], "devices");
+        assert_eq!(value["devices"][0]["id"], "B");
+        assert_eq!(value["devices"][0]["registrationId"], "second");
+        assert_eq!(value["devices"][1]["id"], "A");
+        assert_eq!(value["devices"][1]["registrationId"], "first");
     }
 
     #[test]

@@ -24,6 +24,8 @@ use tether_core::tools::{HostPaths, ToolHost};
 
 #[path = "flow/fleet_mcp.rs"]
 mod fleet_mcp;
+#[path = "flow/fleet_tools.rs"]
+mod fleet_tools;
 #[path = "flow/fleet.rs"]
 mod flow_fleet;
 #[path = "flow/import.rs"]
@@ -2441,7 +2443,8 @@ mod skill {
     }
 
     /// Words that are neither tools nor arguments, and may stand in backticks.
-    const OTHER_WORDS: &[&str] = &["tether", "xcodebuild"];
+    /// `restart_with_build` is offered by the fleet server, not by a Mac's own.
+    const OTHER_WORDS: &[&str] = &["tether", "xcodebuild", "restart_with_build"];
 
     /// One paragraph or bullet at a time: every name in backticks must be a tool, or an
     /// argument or choice of a tool named in the same paragraph or bullet.
@@ -3665,6 +3668,73 @@ fn simulator_run_passes_a_terminate_signal_to_the_command_and_still_deletes() {
 }
 
 #[test]
+fn the_device_environment_variable_narrows_saved_reviews_and_a_gone_device_needs_no_after() {
+    let world = allow();
+    let note = r#"{"notes":[{"text":"Move the button","shapes":[{"kind":"rect","frame":{"x":20,"y":100,"width":120,"height":30}}]}]}"#;
+    let saved = world.tether(&["call", "save_review", "--args", note]);
+    assert_eq!(saved.code, 0, "{}", saved.stderr);
+
+    // Another device in $TETHER_DEVICE neither shows nor resolves the review, as --device would.
+    let elsewhere = [("TETHER_DEVICE", "FAKE-IPAD")];
+    for id in ["r1", "latest"] {
+        let shown = run(
+            &world.socket,
+            &["review", "show", id, "--no-images"],
+            &elsewhere,
+        );
+        assert_ne!(shown.code, 0, "{}", shown.stdout);
+        assert!(
+            !shown.stdout.contains("Move the button"),
+            "{}",
+            shown.stdout
+        );
+    }
+    let resolved = run(
+        &world.socket,
+        &["review", "resolve", "r1", "1", "Done"],
+        &elsewhere,
+    );
+    assert_ne!(resolved.code, 0, "{}", resolved.stdout);
+    let own = [("TETHER_DEVICE", "FAKE-IPHONE")];
+    let shown = run(
+        &world.socket,
+        &["review", "show", "r1", "--no-images"],
+        &own,
+    );
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(shown.stdout.contains("Move the button"), "{}", shown.stdout);
+
+    // Once its device is gone, a capturing resolve says what to do instead, and --no-after works.
+    world.backend.set_devices(vec![]);
+    let gone = world.tether(&["review", "resolve", "r1", "1", "Done"]);
+    assert_ne!(gone.code, 0, "{}", gone.stdout);
+    let said = format!("{}{}", gone.stdout, gone.stderr);
+    assert!(said.contains("--no-after"), "{said}");
+    let filtered = ["review", "resolve", "r1", "1", "Done", "--no-after"];
+    let wrong = run(&world.socket, &filtered, &elsewhere);
+    assert_ne!(wrong.code, 0, "{}", wrong.stdout);
+    let explicit = world.tether(&[
+        "review",
+        "resolve",
+        "r1",
+        "1",
+        "Done",
+        "--no-after",
+        "--device",
+        "FAKE-IPHONE",
+    ]);
+    assert_eq!(explicit.code, 0, "{}", explicit.stderr);
+    let via_env = run(
+        &world.socket,
+        &["review", "resolve", "latest", "1", "Help", "--needs-user"],
+        &own,
+    );
+    assert_eq!(via_env.code, 0, "{}", via_env.stderr);
+    let plain = world.tether(&["review", "resolve", "r1", "1", "Done", "--no-after"]);
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+}
+
+#[test]
 fn the_device_environment_variable_stands_in_for_the_device_argument() {
     let world = allow();
     // Not given and not set: the only booted device is used, as before.
@@ -3883,6 +3953,27 @@ fn connect_saves_only_the_validated_url_and_selects_targets_in_order() {
         &[("TETHER_URL", &other_url), ("TETHER_AUTH_TOKEN", "wrong")],
     );
     assert_eq!(from_flag.json()["url"], url);
+    // A named socket is a Tether on this Mac: neither the variable nor the saved connection may
+    // send the command to another one. Only an address given with it does.
+    let socket = world.socket.to_str().unwrap();
+    for extra in [&[][..], &[token_env[0], ("TETHER_URL", &other_url)]] {
+        let named = run(
+            &world.socket,
+            &["--socket", socket, "status", "--json"],
+            extra,
+        );
+        assert_eq!(named.code, 0, "{}", named.stderr);
+        assert_eq!(named.json()["socket"], socket);
+        assert_eq!(named.json()["url"], Value::Null);
+        let devices = run(&world.socket, &["--socket", socket, "devices"], extra);
+        assert_eq!(devices.code, 0, "{}", devices.stderr);
+    }
+    let both = run(
+        &world.socket,
+        &["--socket", socket, "--url", &url, "status", "--json"],
+        &token_env,
+    );
+    assert_eq!(both.json()["url"], url);
 
     let invalid = world.tether(&[
         "connect",

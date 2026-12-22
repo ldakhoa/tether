@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TetherHubLink
 @testable import TetherDaemonCore
 
 struct FleetAVDHomeTests {
@@ -51,6 +52,50 @@ struct FleetAVDHomeTests {
             #expect(next.name != home.name)
             #expect(throws: DaemonOptionError.self) { try files.removeStoppedFiles() }
             #expect(manager.fileExists(atPath: next.directory.path))
+        }
+    }
+
+    @Test func aSavedDevicesFilesGoInOnceAndLeaveWithTheWorker() throws {
+        try fixture { _, home, folder, _ in
+            let files = try bind(home)
+            let manager = FileManager.default
+            let copy: (URL) throws -> FleetBaseline.Copy = { target in
+                #expect(target.standardizedFileURL.path == folder.standardizedFileURL.path)
+                try Data([1]).write(to: target.appending(path: "userdata-qemu.img.qcow2"))
+                try manager.createDirectory(at: target.appending(path: "data"), withIntermediateDirectories: false)
+                return .init(milliseconds: 1, cloned: true, names: ["userdata-qemu.img.qcow2", "data"])
+            }
+            try files.fill(copy)
+            #expect(throws: DaemonOptionError.self) { try files.fill(copy) }
+            // Anything beyond the copy and the generated configuration still blocks the start.
+            let other = folder.appending(path: "other")
+            try Data().write(to: other)
+            #expect(throws: DaemonOptionError.self) { try files.verify() }
+            #expect(throws: DaemonOptionError.self) { try files.removeStoppedFiles() }
+            try manager.removeItem(at: other)
+            #expect(try Data(contentsOf: folder.appending(path: "config.ini")) == Data("AvdId=test".utf8))
+            try files.removeStoppedFiles()
+            #expect(!manager.fileExists(atPath: home.directory.path))
+        }
+        try fixture { _, home, _, _ in
+            let files = try bind(home)
+            files.didLaunch()
+            #expect(throws: DaemonOptionError.self) {
+                try files.fill { _ in
+                    Issue.record("Copied into a started device")
+                    return .init(milliseconds: 0, cloned: true, names: [])
+                }
+            }
+        }
+    }
+
+    @Test func aCopyThatFailedLeavesAHomeThatCanBeRemoved() throws {
+        struct Refused: Error {}
+        try fixture { _, home, _, _ in
+            let files = try bind(home)
+            #expect(throws: Refused.self) { try files.fill { _ in throw Refused() } }
+            try files.removeStoppedFiles()
+            #expect(!FileManager.default.fileExists(atPath: home.directory.path))
         }
     }
 

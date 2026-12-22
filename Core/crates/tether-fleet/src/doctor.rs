@@ -9,17 +9,24 @@ use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 
 use crate::{android, ios, network, probe};
 
+mod service;
 mod worker;
 
 const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
+       tether-fleet doctor android --serve [--json]
        tether-fleet doctor hub --hub <origin> [--json]
        tether-fleet doctor net-filter [--json]
+       tether-fleet doctor service [--json]
+       tether-fleet doctor --fix [service|permissions|socket|program] [--yes]
        tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]
 Use worker to inspect shared and dedicated cleanup markers without changing state or contacting the hub.
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
 On a busy loopback port, check /healthz without credentials. Only --hub contacts an explicit origin.
 Use --hub to check /healthz via HTTPS (HTTP only on loopback). No credentials or redirects.
+Use android --serve on a machine that will serve Android emulators to a hub: it checks the SDK, adb
+and emulator, the image a lease gets, hardware acceleration (/dev/kvm on Linux), disk space in the
+home folder, memory and whether the machine is itself virtual.
 Default: Android, plus iOS on macOS. Use net-filter to require only the iOS network filter.
 Warnings do not change the exit status. Failed checks exit 1.";
 
@@ -220,6 +227,7 @@ fn report(groups: [(&str, Option<Vec<Check>>); 3], as_json: bool) -> i32 {
 }
 
 const LOCAL_USAGE: &str = "tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]";
+const SERVE_USAGE: &str = "tether-fleet doctor android --serve [--json]";
 const HUB_USAGE: &str = "tether-fleet doctor hub --hub <origin> [--json]";
 const NET_FILTER_USAGE: &str = "tether-fleet doctor net-filter [--json]";
 const WORKER_USAGE: &str =
@@ -232,10 +240,17 @@ fn wrong(problem: &str, usage: &str) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<i32, String> {
+    // `doctor service` and `doctor --fix` check and repair the services `tether service` installs.
+    let rest = args.get(1..).unwrap_or_default();
+    if rest.first().is_some_and(|word| word == "service") || rest.iter().any(|word| word == "--fix")
+    {
+        return service::run(rest);
+    }
     let mut as_json = false;
     let mut words = Vec::new();
     let mut listen = None;
     let mut origin = None;
+    let mut serve = false;
     let mut arguments = args.iter();
     let twice = |option: &str| {
         wrong(
@@ -247,6 +262,8 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         match word.as_str() {
             "--json" if as_json => return Err(twice("--json")),
             "--json" => as_json = true,
+            "--serve" if serve => return Err(twice("--serve")),
+            "--serve" => serve = true,
             "--hub" | "--listen" if (word == "--hub" && origin.is_some()) || (word == "--listen" && listen.is_some()) => {
                 return Err(twice(word));
             }
@@ -280,6 +297,24 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
             other => words.push(other),
         }
+    }
+    if serve && (words != ["doctor", "android"] || listen.is_some() || origin.is_some()) {
+        return Err(wrong(
+            "--serve goes with doctor android alone.",
+            SERVE_USAGE,
+        ));
+    }
+    if serve {
+        // Nothing of the hub's port or the web build matters to a worker.
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .unwrap_or_else(std::env::temp_dir);
+        let checks = android::Sdk::locate().serve_checks(&home);
+        return Ok(report(
+            [("common", None), ("ios", None), ("android", Some(checks))],
+            as_json,
+        ));
     }
     if let ["doctor", "worker", rest @ ..] = words.as_slice() {
         if rest
@@ -371,7 +406,15 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 HUB_USAGE,
             )
         })?;
-        let check = match tether_fleet_client::http_client::probe_hub_health(&address) {
+        // The service headers go with the health check, as with every request to the hub. Their
+        // names are shown, never their values.
+        let variable = tether_hub_link::service_headers::FLEET_VARIABLE;
+        let source = tether_hub_link::service_headers::fleet();
+        let headers = match &source {
+            Ok(file) => file.current(),
+            Err(_) => Default::default(),
+        };
+        let check = match tether_fleet_client::http_client::probe_hub_health(&address, &headers) {
             Ok(()) => Check::new(
                 "hub_health",
                 Status::Ok,
@@ -379,12 +422,26 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             ),
             Err(reason) => Check::new("hub_health", Status::Fail, reason),
         };
+        let mut checks = vec![check];
+        if std::env::var_os(variable).is_some_and(|path| !path.is_empty()) {
+            checks.push(match source {
+                Ok(file) => match file.problem() {
+                    None => Check::new(
+                        "service_headers",
+                        Status::Ok,
+                        format!(
+                            "Sent {} service header(s) from {variable}: {}.",
+                            headers.names().len(),
+                            headers.names().join(", ")
+                        ),
+                    ),
+                    Some(reason) => Check::new("service_headers", Status::Fail, reason),
+                },
+                Err(reason) => Check::new("service_headers", Status::Fail, reason),
+            });
+        }
         return Ok(report(
-            [
-                ("common", Some(vec![check])),
-                ("ios", None),
-                ("android", None),
-            ],
+            [("common", Some(checks)), ("ios", None), ("android", None)],
             as_json,
         ));
     }

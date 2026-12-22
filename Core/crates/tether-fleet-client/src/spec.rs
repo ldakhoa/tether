@@ -34,18 +34,39 @@ impl Opt {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FleetDeviceAccess {
+    /// The folder `device_files` may read and write, from `--allow-files`.
+    pub files: Option<std::path::PathBuf>,
+    /// Offer `device_ports`, from `--allow-ports`.
+    pub ports: bool,
     pub recordings: bool,
     pub flow_files: bool,
     pub save_flows: bool,
     pub clear_state: bool,
     pub installs: bool,
     pub share_live: bool,
+    pub live_grid: bool,
     pub share_verified_flows: bool,
+    /// `--physical`: offer and claim only the enrolled lab phones the token's device pool names,
+    /// never simulators or emulators (docs/fleet-lab-phones.md).
+    pub physical: bool,
 }
 
 impl FleetDeviceAccess {
+    /// The folder `--allow-files` names, resolved.
+    pub fn folder(parsed: &Parsed) -> Result<Option<std::path::PathBuf>, String> {
+        let Some(folder) = parsed.value("allow-files") else {
+            return Ok(None);
+        };
+        std::path::Path::new(folder)
+            .canonicalize()
+            .ok()
+            .filter(|folder| folder.is_dir())
+            .map(Some)
+            .ok_or_else(|| "--allow-files needs an existing folder".into())
+    }
+
     pub fn parse(parsed: &Parsed) -> Result<Option<Self>, String> {
         if !parsed.has("allow-devices") {
             for flag in [
@@ -55,13 +76,20 @@ impl FleetDeviceAccess {
                 "allow-installs",
                 "allow-clear-state",
                 "share-live",
+                "live-grid",
                 "share-verified-flows",
+                "allow-files",
+                "allow-ports",
+                "physical",
             ] {
-                if parsed.has(flag) {
+                if parsed.has(flag) || parsed.value(flag).is_some() {
                     return Err(format!("--{flag} requires --allow-devices"));
                 }
             }
             return Ok(None);
+        }
+        if parsed.has("live-grid") && !parsed.has("share-live") {
+            return Err("--live-grid requires --share-live".into());
         }
         if parsed.has("share-verified-flows")
             && !(parsed.has("share-live") && parsed.has("allow-clear-state"))
@@ -71,13 +99,17 @@ impl FleetDeviceAccess {
             );
         }
         Ok(Some(Self {
+            files: Self::folder(parsed)?,
+            ports: parsed.has("allow-ports"),
             recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
             save_flows: parsed.has("allow-save-flows"),
             clear_state: parsed.has("allow-clear-state"),
             installs: parsed.has("allow-installs"),
             share_live: parsed.has("share-live"),
+            live_grid: parsed.has("live-grid"),
             share_verified_flows: parsed.has("share-verified-flows"),
+            physical: parsed.has("physical"),
         }))
     }
 }

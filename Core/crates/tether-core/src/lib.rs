@@ -47,6 +47,7 @@ pub mod goal;
 pub mod host;
 pub mod identity;
 pub mod keyboard;
+pub mod lab;
 pub mod locale;
 pub mod lookin;
 pub mod model;

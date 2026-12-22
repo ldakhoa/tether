@@ -397,7 +397,7 @@ export function Toolbar({
               className={`capsule-button ${reviewing ? 'bg-accent text-white' : ''}`}
               aria-label={reviewing ? 'Exit Review' : 'Review Screen'}
               aria-pressed={reviewing}
-              disabled={!(connected && device?.state === 'booted' && mirrorStatus === 'live')}
+              disabled={!reviewing && !(connected && device?.state === 'booted' && mirrorStatus === 'live')}
               onClick={onToggleReview}
             >
               <Icon name="review" className="icon w-4 h-4" />

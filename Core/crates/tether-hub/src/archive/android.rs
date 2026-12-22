@@ -21,6 +21,7 @@ pub(super) fn metadata(bytes: &[u8], resources: &[u8]) -> Result<Metadata> {
         process_name: None,
         version: None,
         number: None,
+        abis: None,
     };
     if bytes.starts_with(&XML.to_le_bytes()) {
         binary_manifest(bytes, resources, &mut metadata).ok_or(BAD_MANIFEST)?;

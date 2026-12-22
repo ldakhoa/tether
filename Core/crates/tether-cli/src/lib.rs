@@ -13,12 +13,16 @@ pub mod headless;
 pub mod help;
 pub mod http_bridge;
 pub mod hub;
+pub mod lab;
+mod mac_capacity;
+pub mod mac_settings;
 mod recording_inspect;
 pub mod remote_browser;
 pub mod remote_connect;
 pub mod render;
 mod script;
 pub mod serve;
+pub mod service;
 pub mod session;
 pub mod simulator_run;
 pub mod skill;
@@ -31,6 +35,7 @@ pub mod watch;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tether_fleet_client::token::Given;
 use tether_fleet_client::{fleet_mcp, http_client};
 
 use session::{Failure, Options, Session, exit, has_property, typed_value};
@@ -318,7 +323,7 @@ fn type_name(property: &Value) -> String {
 fn execute(
     command: &'static Cmd,
     parsed: &Parsed,
-    hub_token: Option<&str>,
+    hub_token: &Given,
     run_token: Option<&str>,
 ) -> i32 {
     let globals = match globals(command, parsed) {
@@ -345,13 +350,32 @@ fn execute(
     if plan.action == Action::Status {
         return status::run(&globals.options, globals.json);
     }
+    if parsed.value("token-file").is_some()
+        && parsed.value("hub").is_none()
+        && parsed.value("watch-hub").is_none()
+        && !matches!(plan.action, Action::FleetMcp { .. })
+    {
+        return usage_error(
+            Some(command),
+            "--token-file needs --hub, --watch-hub or mcp fleet",
+        );
+    }
+    // Read only for a command that sends it: a wrong file stops no other command.
+    let token = || hub_token.resolve(parsed.value("token-file"));
     if plan.action == Action::Flow {
+        let token = match token() {
+            Ok(token) if parsed.value("hub").is_some() => token,
+            Err(message) if parsed.value("hub").is_some() => {
+                return usage_error(Some(command), &message);
+            }
+            _ => hub_token.value.clone(),
+        };
         let context = tether_fleet_client::Globals {
             device: globals.device,
             json: globals.json,
             local: Some(session::flow_connector(globals.options)),
         };
-        return flow::run(parsed, &context, hub_token, run_token);
+        return flow::run(parsed, &context, token.as_deref(), run_token);
     }
     if let Action::FleetMcp {
         origin,
@@ -359,14 +383,25 @@ fn execute(
         devices,
     } = &plan.action
     {
-        return fleet_mcp::run(origin, hub_token, *screenshots, *devices);
+        let token = match token() {
+            Ok(token) => token,
+            Err(message) => return usage_error(Some(command), &message),
+        };
+        return fleet_mcp::run(origin, token.as_deref(), *screenshots, devices.clone());
     }
     if let Action::ReplayMcp(device) = plan.action {
+        let token = match token() {
+            Ok(token) => token,
+            Err(message) if parsed.value("watch-hub").is_some() => {
+                return usage_error(Some(command), &message);
+            }
+            Err(_) => None,
+        };
         return flow::replay::run(
             device,
             session::flow_connector(globals.options),
             parsed.value("watch-hub"),
-            hub_token,
+            token.as_deref(),
         );
     }
     let result = match &plan.action {
@@ -398,8 +433,14 @@ fn execute(
     if let Action::Serve(request) = &plan.action {
         return serve::run(request, &globals.options, globals.json);
     }
+    if let Action::ServeConfig(config, request) = &plan.action {
+        return serve::config(config, request, globals.json);
+    }
     if let Action::Hub(request) = &plan.action {
         return hub::run(request, &globals.options, globals.json);
+    }
+    if let Action::Lab(request) = &plan.action {
+        return lab::run(request, globals.json);
     }
     if let Action::Mcp(verb) = plan.action {
         return app::mcp(
@@ -469,7 +510,9 @@ fn execute(
         | Action::ReplayMcp(_)
         | Action::Headless(_)
         | Action::Serve(_)
+        | Action::ServeConfig(..)
         | Action::Hub(_)
+        | Action::Lab(_)
         | Action::RemoteBrowser(_)
         | Action::SimulatorRun(_)
         | Action::Watch(_) => {
@@ -522,18 +565,14 @@ fn execute(
 
 /// Runs the command line (without the program name) and returns the exit status.
 pub fn run(args: &[String]) -> i32 {
-    run_with_hub_token(args, None)
+    run_with_hub_token(args, &Given::default())
 }
 
-pub fn run_with_hub_token(args: &[String], hub_token: Option<&str>) -> i32 {
+pub fn run_with_hub_token(args: &[String], hub_token: &Given) -> i32 {
     run_with_hub_tokens(args, hub_token, None)
 }
 
-pub fn run_with_hub_tokens(
-    args: &[String],
-    hub_token: Option<&str>,
-    run_token: Option<&str>,
-) -> i32 {
+pub fn run_with_hub_tokens(args: &[String], hub_token: &Given, run_token: Option<&str>) -> i32 {
     if let Some(code) = recording_inspect::run(args) {
         return code;
     }
@@ -542,6 +581,22 @@ pub fn run_with_hub_tokens(
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
+    if let Some((words, only)) = service::words(args) {
+        return service::run(words, only);
+    }
+    let mut args = args.to_vec();
+    let capture = match service::log_capture(&mut args) {
+        Ok(capture) => capture,
+        Err(message) => return usage_error(None, &message),
+    };
+    let code = run_invocation(&args, hub_token, run_token);
+    if let Some(capture) = capture {
+        capture.finish();
+    }
+    code
+}
+
+fn run_invocation(args: &[String], hub_token: &Given, run_token: Option<&str>) -> i32 {
     match read_invocation(args) {
         Ok(Invocation::Help(None)) => {
             print!("{}", help::overview(commands::COMMANDS));

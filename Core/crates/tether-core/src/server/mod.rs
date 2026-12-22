@@ -15,7 +15,7 @@ use crate::host::ServerStatus;
 use crate::statefile::{HostState, ServerState, ServerSwitch, host_state, write_state};
 use crate::tools::ToolHost;
 
-pub use connection::{SERVER_NAME, mcp_tool};
+pub use connection::{CAPACITY_METHOD, SERVER_NAME, mcp_tool};
 pub use socket::{MAX_SOCKET_PATH, SocketError};
 
 /// How long `stop` waits for connections to wind down before dropping them.

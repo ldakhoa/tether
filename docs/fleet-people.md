@@ -36,8 +36,12 @@ as long whether or not the account exists. Behind a proxy, the peer is the proxy
 everyone behind it counts as one peer, and five wrong passwords from any of them make an account
 wait for all of them.
 
-- **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
-  with their email and role, then send them the one-time link privately. It expires in seven days.
+- **Administrators** manage the workspace and members under **Settings → Team**. Set the Fleet
+  name and choose **Upload Logo** or **Replace Logo**. Use a PNG or JPEG up to 2 MB and
+  4096 pixels per side. The hub keeps one thumbnail without the original metadata.
+  Signed-in members see it in the dashboard header. **Remove Logo** restores the Tether
+  icon and keeps the workspace name.
+  Invite a person with their email and role, then send them the one-time link privately. It expires in seven days.
   A password reset link lasts two hours. Using it ends the person's sessions and revokes their tokens.
   Removing a member also revokes their tokens. Role changes close existing connections.
   Downloads of builds, recordings and videos end when their member is removed or signs out, and
@@ -61,6 +65,113 @@ wait for all of them.
   devices and Macs before confirming. Hiding changes the team's default list and leaves
   access and active sessions unchanged. Turn on **Show hidden** to find hidden devices.
   Use the device menu to change a display name without affecting automation.
+- A script keeps your own favorites and saved views with any API token of yours that reads; see
+  [the API reference](fleet-api.md#your-favorites-and-views-from-a-script). It cannot hide or
+  rename devices, or change anything else about your account.
+
+## Flow capture preference
+
+Each account has one preference for capturing flows through the hub, and it is **off by default**.
+The [`manual_capture` account action](fleet-api.md#post-apiaccount-action-manual_capture) turns it
+on or off for your own account. While it is off, the hub answers that capture is not enabled for
+a session you hold. It never covers anyone else's sessions, and changing or resetting your
+password turns it off again.
+
+## Email invitations and password resets
+
+Manual links are the default. If your team wants the hub to send an individual
+invitation or reset link by email, set the hub's `--public-origin` to the HTTPS
+address recipients can open. The hub uses this address even behind a proxy.
+It ignores request headers when building the link.
+
+Set `TETHER_HUB_SMTP_CONFIG` to the absolute path of a JSON file like this one
+and restart the hub. Substitute your own relay and sender.
+
+```json
+{
+  "host": "smtp.example.com",
+  "port": 465,
+  "secure": true,
+  "from": "fleet@example.com",
+  "user": "fleet@example.com",
+  "password_file": "/run/secrets/fleet-smtp"
+}
+```
+
+Use a plain sender address. Omit both `user` and `password_file` for a relay
+that accepts mail from this hub without authentication. Put only the SMTP
+password in the secret file, on one line, up to 4096 bytes including the
+optional final newline. Mount it read-only from your secret store with mode
+`0400` or `0600`. Keep it out of the hub's state folder and its backups.
+For a private relay CA, point `ca_file` at its PEM certificate. This selects
+that CA for mail only. Otherwise the relay uses the system trust store.
+
+All three file paths must be absolute. Use regular files owned by the service
+account or root. The hub refuses symbolic links and files writable by other
+users. Restart after changing a setting or rotating credentials.
+
+Alternatively, set the following variables without `TETHER_HUB_SMTP_CONFIG`.
+Mixing the two sources prevents startup.
+
+| Setting | Environment variable | Meaning |
+| --- | --- | --- |
+| `host` | `TETHER_HUB_SMTP_HOST` | Required relay name matching its TLS certificate |
+| `from` | `TETHER_HUB_SMTP_FROM` | Required sender address |
+| `secure` | `TETHER_HUB_SMTP_SECURE` | `true` starts TLS immediately (default). `false` requires STARTTLS before authentication or mail. |
+| `port` | `TETHER_HUB_SMTP_PORT` | Defaults to 465 for immediate TLS or 587 for STARTTLS |
+| `user` | `TETHER_HUB_SMTP_USER` | Optional SMTP account |
+| `password_file` | `TETHER_HUB_SMTP_PASSWORD_FILE` | Path to the private password file for that account |
+| `ca_file` | `TETHER_HUB_SMTP_CA_FILE` | Optional private CA for the relay |
+
+When delivery is configured, administrators see `email_delivery: true` in
+`GET /api/account`. For an individual `invite` or `reset` request to
+`POST /api/account`, add `"email_link": true` only when you want to send the
+email. The hub sends to the invited address or the current member's registered
+address. A shared invitation has no email recipient.
+
+A response with `delivery` set to `accepted` means the relay accepted the
+message. It does not guarantee arrival. If the response says `unconfirmed`,
+the relay might already have it. The same link is available once in the
+response for private delivery. Never retry automatically. Creating another
+link invalidates the first one. After losing the response, check pending links
+and revoke the previous one before deliberately issuing a replacement.
+
+## People who sign in through a company sign-in proxy
+
+When the hub sits behind your company's access proxy, people can sign in with the company's
+sign-in instead of a password: see
+[Sign in through your company's sign-in proxy](fleet-proxy.md#sign-in-through-your-companys-sign-in-proxy).
+
+- **Who gets in.** A person with an account is linked by email on their first proxy sign-in. A
+  person with an open invitation accepts it. Anyone else gets an account only when a rule in
+  `new_people` matches their email, email domain or a claim of the token, with that rule's
+  role; without rules, only invited people get in.
+- **Administrators** are never linked by email alone. Signed in through the proxy, an
+  administrator confirms with their password on the account page; the operator can instead run
+  `tether-hub sign-in-proxy link <email> <subject>`. An `admin` rule for one exact email makes
+  an administrator whose sign-in counts as confirmed; it needs an email the token or the operator
+  says was [verified](fleet-proxy.md#what-the-hub-accepts).
+- **Making a member an administrator** ends the sessions the proxy opened for them and stops
+  their unconfirmed proxy sign-in from reaching the account: the next sign-in answers
+  `needs_link` until they confirm it with their password. A person who never had a password
+  needs a password reset link from an administrator first, or the operator's
+  `sign-in-proxy link`. A member can confirm their sign-in earlier, while still a member, and
+  then keeps it through the promotion.
+- **Until the hub has an administrator**, nobody signs in through the proxy, except the person
+  an `admin` rule names by email.
+- **Removing a member** also keeps their proxy sign-in out until someone invites their email
+  again, even if the proxy still lets them through. End their access at the provider as well: the
+  hub does not remember a sign-in that was unlinked before the removal. A role change and the
+  limit of 20 sessions apply as for a password sign-in.
+- **A new password** also unlinks proxy sign-ins: a reset unlinks all of them, a change all but
+  the one the person is using the hub with. A member is linked again by email on their next
+  request. An administrator confirms their sign-in again with the new password, also one whose
+  account an `admin` rule made. If someone else may have known the password, that is what puts
+  them out.
+- **Signing out** in the page keeps the browser signed out even while the proxy still lets the
+  person through; **Sign In** signs them in again. With `sign_out_url`, the page also signs them
+  out at the proxy.
+- An account can have a password and proxy sign-ins (up to 8, one per issuer) at once.
 
 ## Shared invitations without accounts
 

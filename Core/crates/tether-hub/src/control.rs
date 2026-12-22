@@ -71,6 +71,12 @@ pub async fn run(
         () = shared.shutdown.cancelled() => return,
         hello = timeout(HELLO_TIMEOUT, read_hello) => hello,
     };
+    // Whether the Mac reports events: the hub then takes them, and says so in its welcome.
+    let reports_events = matches!(
+        &hello,
+        Ok(Some(HostMessage::Hello { features, .. }))
+            if features.iter().any(|f| f == tether_hub_link::protocol::FEATURE_EVENTS)
+    );
     let (tether_version, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
@@ -99,6 +105,7 @@ pub async fn run(
                     disconnect_grace: lists(FEATURE_DISCONNECT_GRACE),
                     runtimes: lists(FEATURE_RUNTIMES),
                     rescan: lists(tether_hub_link::protocol::FEATURE_RESCAN),
+                    baselines: lists(tether_hub_link::protocol::FEATURE_BASELINES),
                     sessions: lists(FEATURE_SESSIONS),
                     confirm_sessions: lists(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
@@ -106,8 +113,22 @@ pub async fn run(
                     transfer_session: lists(FEATURE_TRANSFER_SESSION),
                     manage_devices: lists(tether_hub_link::protocol::FEATURE_MANAGE_DEVICES),
                     device_agent: lists(FEATURE_DEVICE_AGENT),
+                    app_control: lists(tether_hub_link::protocol::FEATURE_APP_CONTROL),
+                    restart_with_build: lists(
+                        tether_hub_link::protocol::FEATURE_RESTART_WITH_BUILD,
+                    ),
                     agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
                     single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
+                    lease_idle: lists(tether_hub_link::protocol::FEATURE_LEASE_IDLE),
+                    lease_files: lists(tether_hub_link::protocol::FEATURE_LEASE_FILES),
+                    lease_ports: lists(tether_hub_link::protocol::FEATURE_LEASE_PORTS),
+                    lease_adb: lists(tether_hub_link::protocol::FEATURE_LEASE_ADB),
+                    lab_devices: lists(tether_hub_link::lab::FEATURE_LAB_DEVICES),
+                    components: lists(tether_hub_link::protocol::FEATURE_COMPONENTS),
+                    tiers: tether_hub_link::mac::Tiers::from_features(lists),
+                    watching_off: lists(tether_hub_link::mac::FEATURE_WATCHING_OFF),
+                    screen_previews: lists(tether_hub_link::protocol::FEATURE_SCREEN_PREVIEWS),
+                    events: lists(tether_hub_link::protocol::FEATURE_EVENTS),
                 },
             )
         }
@@ -125,6 +146,8 @@ pub async fn run(
     let (sender, mut outgoing) = mpsc::channel::<HubMessage>(64);
     let cancel = shared.shutdown.child_token();
     let close = Arc::new(Mutex::new(None));
+    // Events a Mac kept while it was away keep their time, back to when the hub last saw it.
+    let previous_end = shared.history.last_seen().get(&record.id).copied();
     let Some(connection) = shared.connect_host(
         &record,
         sender,
@@ -137,6 +160,11 @@ pub async fn run(
             "Mac {} was removed or given a new token before it said hello; refused it",
             record.id
         ));
+        shared.notices.events.record_detail(
+            crate::journal::Event::Refused,
+            None,
+            crate::journal::Detail::mac(&record.id, None).reason("removed"),
+        );
         send(
             &mut socket,
             &shared.shutdown,
@@ -163,6 +191,18 @@ pub async fn run(
     }
     if features.rescan {
         supported.push(tether_hub_link::protocol::FEATURE_RESCAN.to_owned());
+    }
+    if features.baselines {
+        supported.push(tether_hub_link::protocol::FEATURE_BASELINES.to_owned());
+    }
+    if reports_events {
+        supported.push(tether_hub_link::protocol::FEATURE_EVENTS.to_owned());
+    }
+    if crate::fleet::lab_devices(&features) {
+        supported.push(tether_hub_link::lab::FEATURE_LAB_DEVICES.to_owned());
+    }
+    if features.components {
+        supported.push(tether_hub_link::protocol::FEATURE_COMPONENTS.to_owned());
     }
     let updates_grace = features.sessions && features.disconnect_grace;
     let mut grace = shared.disconnect_grace.subscribe();
@@ -234,6 +274,24 @@ pub async fn run(
                     heard = Instant::now();
                     match incoming {
                         Some(Ok(Message::Text(body))) => match serde_json::from_str::<HostMessage>(&body) {
+                            // A Mac that did not say it reports events has none taken.
+                            Ok(HostMessage::Events { events, dropped }) => {
+                                if reports_events {
+                                    shared.note_warmed(&record.id, connection, &events);
+                                    shared.operations.reports.receive(
+                                        &shared.notices.events,
+                                        &crate::operations::host_events::Sender {
+                                            mac: &record.id,
+                                            label: &record.name,
+                                            connection,
+                                            previous_end,
+                                        },
+                                        events,
+                                        dropped,
+                                        Instant::now(),
+                                    );
+                                }
+                            }
                             Ok(message) => {
                                 let report = confirm && matches!(message, HostMessage::Devices { .. });
                                 handle(&shared, &record.id, connection, message);
@@ -258,7 +316,11 @@ pub async fn run(
             }
         }
     }
+    shared
+        .operations
+        .closing(connection, crate::operations::close_code(ended));
     shared.disconnect_host(&record.id, connection);
+    shared.components.lost(connection);
     log(&format!("Mac {} {ended}", record.id));
 }
 
@@ -269,7 +331,12 @@ fn text(message: &HubMessage) -> Message {
 fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
     match message {
         HostMessage::Runtimes { inventory } => shared.set_runtimes(id, connection, inventory),
-        HostMessage::Devices { devices } => shared.set_devices(id, connection, devices),
+        HostMessage::Baselines { report } => shared.set_baselines(id, connection, report),
+        HostMessage::Devices { devices, capacity } => {
+            // First, so that whoever waits is woken by the devices and sees both.
+            shared.set_capacity(id, connection, capacity);
+            shared.set_devices(id, connection, devices);
+        }
         HostMessage::PairingCode { request, code } => {
             let digits: String = code.chars().filter(char::is_ascii_digit).collect();
             let result = if (6..=9).contains(&digits.len()) && digits.len() == code.trim().len() {
@@ -286,6 +353,8 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             truncate(&mut reason);
             shared.answer_pairing(id, connection, request, Err(reason));
         }
+        HostMessage::Components(report) => shared.set_components(id, connection, report),
+        HostMessage::ComponentList(answer) => shared.components.listed(id, answer.checked()),
         HostMessage::Load(report) => shared.set_load(id, connection, report),
         HostMessage::SessionEndAnswer {
             request,
@@ -302,9 +371,12 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             };
             shared.answer_end(id, connection, request, result);
         }
+        HostMessage::ScreenPreviewAnswer { request, jpeg } => {
+            shared.answer_preview(id, connection, request, jpeg.as_deref());
+        }
         // A repeated hello, or a newer Mac's message this hub does not know: neither needs an
         // answer, and the link stays up.
-        HostMessage::Hello { .. } | HostMessage::Unknown => {}
+        HostMessage::Hello { .. } | HostMessage::Unknown | HostMessage::Events { .. } => {}
     }
 }
 

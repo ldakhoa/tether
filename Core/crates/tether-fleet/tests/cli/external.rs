@@ -507,7 +507,7 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
             if matches!(case, "missing" | "denied" | "storage" | "lost") {
                 interrupted(
                     &listener,
-                    2,
+                    if case == "lost" { 8 } else { 2 },
                     match case {
                         "lost" => "Boot result unknown. Release was not confirmed.",
                         "denied" => "Device boot failed or was refused.",
@@ -559,7 +559,11 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                     "-ec",
                     r#"test "$ANDROID_SERIAL" = emulator-5556 && touch began"#,
                 ]),
-            if case == "retry" { 0 } else { 2 },
+            match case {
+                "retry" => 0,
+                "lost" => 8,
+                _ => 2,
+            },
         );
         assert!(!stdout.contains("tether-fleet: Admission "));
         if case == "retry" {
@@ -661,7 +665,7 @@ fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
         }
         interrupted(
             &listener,
-            if cancel { 143 } else { 2 },
+            if cancel { 143 } else { 11 },
             if cancel {
                 "Device preparation cancelled."
             } else {
@@ -670,7 +674,7 @@ fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
         );
         assert_eq!(
             child.wait().unwrap().code(),
-            Some(if cancel { 143 } else { 2 })
+            Some(if cancel { 143 } else { 11 })
         );
         assert!(!root.path().join("began").exists());
     }
@@ -720,7 +724,11 @@ fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
                 .args(["run", "--hub", &origin])
                 .args(args)
                 .args(["--", "/usr/bin/touch", "began"]),
-            2,
+            if reason.starts_with("no matching") {
+                10
+            } else {
+                2
+            },
         );
         assert!(output.contains(reason), "{output}");
         server.join().unwrap();
@@ -731,10 +739,10 @@ fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
 #[test]
 fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
     for (script, expected, stall) in [
-        ("echo once >> revoked; exit 0", 2, false),
+        ("echo once >> revoked; exit 0", 12, false),
         (
             "echo $$ > driver.pid; echo once >> revoked; exec sleep 30",
-            2,
+            12,
             true,
         ),
         (

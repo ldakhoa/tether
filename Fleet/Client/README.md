@@ -1,0 +1,155 @@
+# Fleet device client for Node
+
+Import [fleet.ts](fleet.ts) directly with Node 22.18 or newer. The client
+uses built-in Fetch. It talks to one hub over HTTPS or loopback HTTP. Keep
+the device-control token in the runner's secret store. Never include it in
+arguments, URLs, logs or source. Use an origin with no path or credentials.
+
+```ts
+import { bookingId, fleetClient } from './Fleet/Client/fleet.ts';
+
+const { TETHER_HUB_URL, TETHER_HUB_API_TOKEN } = process.env;
+if (!TETHER_HUB_URL || !TETHER_HUB_API_TOKEN) throw new Error('Missing Fleet settings.');
+const fleet = fleetClient(TETHER_HUB_URL, TETHER_HUB_API_TOKEN);
+const report = await fleet.explain({ platform: 'android', capabilities: 'ui_tree' });
+const selected = report.items.find(row => row.status === 'ready');
+if (!selected) throw new Error(report.advice);
+
+const id = bookingId();
+// Save id in the job's private state before sending the request.
+const receipt = await fleet.create(id, {
+  sessionId: selected.sessionId, revision: selected.revision,
+  leaseSeconds: 120, maxLeaseSeconds: 300, waitSeconds: 15,
+});
+```
+
+`leaseSeconds` is optional: leave it out and the hub uses its default length, when its operator set
+one. A length from 1 to 43200 seconds is sent as it is and the hub's own limit decides. When the
+hub refuses a request, the thrown `FleetError` carries its status and its one-sentence reason in
+`error.sentence`, for example the longest booking this hub allows. `error.code` is the reason for a
+script, from [the table of codes](../../docs/fleet-api.md#codes), and `error.retryable` says whether
+nothing was done and the same request can work later (`error.retryAfterSeconds`, when the hub knows).
+A hub of version 0.7.0 or older sends no code, and `retryable` is then false.
+
+When nothing is ready, `report.items[].blockers` names every reason, `report.hosts` the Macs that are
+away, and `report.available` what there is when nothing matched. `fleet.tokenStatus()` describes the
+client's own token and the hub's version, and `fleet.fleetStatus()` counts the devices it may use.
+
+The hub's operator can run [their own rule](../../docs/fleet-admission.md) for each claim. Add
+`metadata: { job: 'nightly' }` to the selection to tell it more, up to 16 texts; the receipt's
+`metadata` says `used` or `ignored`. A refused claim throws a `FleetError` with the rule's sentence
+in `error.sentence`, a fixed `error.code` such as `admission_refused` or `holder_limit`, and
+`error.retryable`. A create can take up to two minutes while the rule decides.
+`withWorkerDevices` takes `metadata` too.
+
+Behind an access proxy that admits programs by service token, pass its headers as
+`fleetClient(origin, token, { headers: { 'X-Access-Client-Id': id, 'X-Access-Client-Secret': secret } })`,
+read from the runner's secret store. At most 8 headers, none of the names the hub or the
+connection uses ([Service headers](../../docs/fleet-proxy.md#service-headers-for-macs-and-programs)).
+`attach` takes the same `{ headers }` after its signal and `withWorkerDevices` takes `headers` among
+its options, so they go with the device's WebSocket too. They go to the hub's origin only and never
+show in an error. When the proxy answers with a sign-in page or a redirect to
+another host, the client throws a `FleetError` that says so and does not follow it.
+
+Single-use guests can include a public catalog ID in `workerImage`. To require
+one, pass `require: 'image=android-35.google_apis.arm64-v8a'` to `fleet.explain`.
+Check for a ready item with `requirements.image.source === 'connector'`
+and use its session and revision together.
+
+A successful create can still be pending. Use `fleet.status(id)` after a lost
+reply and while queued. To display queue position, observe the same request
+and its original device revision. Each read is a GET. The iterator stops
+after the first nonpending reply, on a failure, or after 310 seconds.
+
+```ts
+for await (const update of fleet.reservationUpdates(id, selected)) {
+  if (update.status === 'pending') {
+    console.log('Queue position', update.queuePosition ?? 'unknown');
+  } else if (update.status !== 'reserved') {
+    throw new Error('Check the original booking before proceeding.');
+  }
+}
+```
+
+For a single read that waits for admission, call `fleet.waitForBooking(id, 5)`.
+Use an integer from 1 to 5 seconds. A timeout returns the latest receipt, which
+may still be pending. Only one wait can be active per booking. Use `status`
+for an immediate read or with older hubs.
+
+Stopping observation leaves the booking in place. The attachment deadline
+continues to run while the client waits. After the hub reports reserved, attach once with
+`attach()` from [device.ts](device.ts), with MCP
+[connect_device](../../docs/fleet-cli.md#recover-a-reservation), or with
+`tether-fleet device connect --booking`, using the same ID, session and revision.
+
+Call `fleet.renew(id, 240)` for a **total** of 240 seconds from attachment.
+Use `fleet.cancel(id)` to abandon or finish the booking. The client never
+retries an operation. An interrupted receipt means the hub restarted and
+cannot restore the connection. A lost reply does not mean an action failed.
+Check the original run and device before issuing further work.
+
+For CI cleanup, generate a separate `runId` with `bookingId()` and include it
+in each selection in the group. Use `fleet.listBookings(runId)` to inspect
+unfinished requests in that run or omit the ID for all of this token’s active
+requests. Keep IDs for final status checks after entries leave the list.
+Call `fleet.closeRun(runId)` in the coordinator's
+cleanup step with the same token to cancel matching bookings and refuse late
+arrivals. Check [run limits and recovery](../../docs/fleet-cli.md#close-a-ci-run).
+
+Every operation takes an optional trailing AbortSignal. Aborting a local
+request stops waiting for its reply. It does not cancel a booking. Requests
+time out after 30 seconds, a create after two minutes. A FleetError may include an HTTP status. The
+client keeps only the sentence and the code of an error's body and refuses redirects.
+
+## Drive a device
+
+[device.ts](device.ts) opens the hub's attach WebSocket with the token in an
+`Authorization` header, which Node 22 and newer can send and browsers cannot.
+The wire format is in [the device protocol](../../docs/fleet-device-protocol.md).
+
+```ts
+import { attach, OutcomeUnknownError } from './Fleet/Client/device.ts';
+
+const device = await attach(TETHER_HUB_URL, TETHER_HUB_API_TOKEN, id, selected);
+try {
+  await device.call('tap', { label: 'Sign In' });
+  const shot = await device.call('screenshot', { format: 'png' });
+  if (shot.status === 'image') writeFileSync('shot.png', Buffer.from(shot.data, 'base64'));
+} catch (error) {
+  if (error instanceof OutcomeUnknownError) console.error('Check the device before repeating', error.tool);
+  throw error;
+} finally {
+  await device.close();
+}
+```
+
+`call` sends one request and resolves with its reply: `done`, `image`, `failed`
+or `released`. `failed` means that the Mac refused the action, or it failed. Part of
+it may have happened: look at the device before repeating it. A second call while one runs is refused, and so is a call whose
+signal is already aborted; aborting later ends the connection. When the connection
+ends before the reply, `call` rejects with `OutcomeUnknownError`: the action
+may have run, so never repeat it on its own. There is no reconnection; a
+booking attaches once. `close()` releases the device with `disconnect_device`.
+`attach` takes a booking, so it reaches simulators and emulators; a
+[lab phone](../../docs/fleet-device-protocol.md#lab-phones) is claimed without one.
+
+For CI, `withWorkerDevices` holds one device per worker, runs `setup` and then
+the work on each, renews up to `maxLeaseSeconds` and always releases. `leaseSeconds`
+is optional here too and may be up to 43200, as the hub allows. Every
+booking shares one run ID, and the run is closed at the end, also after a
+failure or an abort. An abort through `signal` closes every device at once: a
+running call ends with `OutcomeUnknownError` and the function returns. Each
+result carries the booking ID, the device's session, the booking's last
+`status` (such as `attached`, `busy` or `expired`) and `queueMs`, the time the
+hub kept it in the queue. A refused attachment is a `FleetError` with the Mac's
+or the hub's sentence as its message.
+
+```ts
+import { withWorkerDevices } from './Fleet/Client/device.ts';
+
+const results = await withWorkerDevices(TETHER_HUB_URL, TETHER_HUB_API_TOKEN, {
+  workers: 2, platform: 'ios', leaseSeconds: 600, maxLeaseSeconds: 1800, waitSeconds: 120,
+  setup: device => device.call('launch_app', { bundle_id: 'com.example.lakeside' }).then(() => {}),
+}, async (device, index) => runSuite(device, index));
+if (results.some(r => r.error)) process.exitCode = 1;
+```

@@ -24,6 +24,9 @@ use crate::session::Connector;
 
 pub(crate) mod capture;
 
+#[cfg(test)]
+mod evidence;
+
 pub(crate) const MAX_SOURCE: usize = 1024 * 1024;
 const INVALID_PATH: &str = "Choose a readable .yaml or .yml file below the working directory, without links or parent paths.";
 
@@ -223,6 +226,8 @@ pub(super) fn fleet_request(tool: LocalTool, args: Value) -> Option<Request> {
         | LocalTool::PressKey
         | LocalTool::PressButton
         | LocalTool::ClearAppData
+        | LocalTool::OpenUrl
+        | LocalTool::TerminateApp
         | LocalTool::LaunchApp => tool.name(),
         _ => return None,
     };
@@ -234,16 +239,73 @@ pub(super) fn fleet_request(tool: LocalTool, args: Value) -> Option<Request> {
     (serde_json::to_vec(&request).ok()?.len() <= MAX_REQUEST).then_some(request)
 }
 
+/// The fixed sentence a refusal from the hub or the Mac stands for, for a failure that is worth
+/// more than "the operation failed". Nothing else a Mac or hub says is passed on.
+pub(crate) fn known_refusal(tool: &str, message: &str) -> Option<&'static str> {
+    use tether_hub_link::agent::{
+        APP_CONTROL_DECLINED, APP_CONTROL_FILE_URL, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
+        APP_CONTROL_NOT_INSTALLED, TYPING_CHOICE_TOO_OLD,
+    };
+    use tether_hub_link::protocol::{APP_CONTROL_FLOW_REFUSED, APP_CONTROL_STEP_REFUSED};
+    tether_core::tools::reach::refusal(message)
+        .or_else(|| tether_core::flow::paste_warning(tool, message))
+        .or_else(|| {
+            [
+                APP_CONTROL_FLOW_REFUSED,
+                APP_CONTROL_STEP_REFUSED,
+                APP_CONTROL_DECLINED,
+                APP_CONTROL_NOBODY,
+                APP_CONTROL_HOLD_ENDED,
+                APP_CONTROL_FILE_URL,
+                APP_CONTROL_NOT_INSTALLED,
+                TYPING_CHOICE_TOO_OLD,
+            ]
+            .into_iter()
+            .find(|sentence| message == *sentence)
+        })
+}
+
+/// What to tell the person when the check before a flow's first step did not pass. The hub's own
+/// sentence about a Mac that is too old is kept. A hub that does not know the steps refuses
+/// them as an unknown build, so a flow that needs them says which side may be too old.
+pub(crate) fn check_refusal(reason: Option<&str>, app_control: &[&str]) -> String {
+    if reason == Some(tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED) {
+        return tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED.into();
+    }
+    if app_control.is_empty() {
+        return "Cannot verify the build, app or host support. No steps ran.".into();
+    }
+    format!(
+        "Cannot verify the build, app or host support. This flow uses {}, which the hub and the Mac must both be new enough for. Update them, or remove those steps. No steps ran.",
+        app_control.join(", ")
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct FleetPolicy {
     pub build_id: Option<i64>,
     pub clear_state: bool,
-    pub verify_capture: bool,
+    pub require_installation: bool,
 }
 
 pub(super) fn validate_fleet(flow: &super::Flow, secrets: &super::Bindings) -> Result<(), String> {
     use super::format::Action;
     for (index, step) in flow.steps.iter().enumerate() {
+        if let Action::Call {
+            tool: LocalTool::OpenUrl,
+            args,
+            ..
+        } = &step.action
+            && args["url"]
+                .as_str()
+                .is_some_and(tether_hub_link::agent::is_file_url)
+        {
+            return Err(format!(
+                "Step {}: {} No steps ran.",
+                index + 1,
+                tether_hub_link::agent::APP_CONTROL_FILE_URL
+            ));
+        }
         let supported = match &step.action {
             Action::Assert(_) | Action::Swipe(_) => true,
             Action::Call {
@@ -268,6 +330,52 @@ pub(super) fn validate_fleet(flow: &super::Flow, secrets: &super::Bindings) -> R
         }
     }
     Ok(())
+}
+
+/// Start from the same one-app clear as verification. Resolving the
+/// disposable target is read-only. The host must still confirm the exact
+/// installed archive before preparation and approve the clear itself.
+pub(crate) fn reset_capture(
+    build: i64,
+    cancel: &CancellationToken,
+    watch: Option<usize>,
+    mut call: impl FnMut(Request) -> Result<String, &'static str>,
+) -> Result<CallToolResult, String> {
+    let app = disposable_build(build, cancel, &mut call)?;
+    connected(
+        Source::Inline(json!({"app_id":app,"steps":["clear_state"]}).to_string()),
+        cancel,
+        watch,
+        FleetPolicy {
+            build_id: Some(build),
+            clear_state: true,
+            require_installation: true,
+        },
+        call,
+    )
+}
+
+fn disposable_build(
+    build: i64,
+    cancel: &CancellationToken,
+    call: &mut Exchange<'_>,
+) -> Result<String, &'static str> {
+    if cancel.is_cancelled() {
+        return Err("Capture cancelled.");
+    }
+    match call(Request {
+        tool: "resolve_flow_build".into(),
+        arguments: Map::from_iter([
+            ("buildId".into(), json!(build)),
+            ("requireDisposable".into(), Value::Bool(true)),
+        ]),
+    }) {
+        Ok(app) if tether_hub_link::agent::exact_app_id(&app) => Ok(app),
+        Err(CONNECTION_LOST) => Err(CONNECTION_LOST),
+        _ => Err(
+            "Check the disposable profile, held session and library build. Use boot_device first if shut down. No reset attempted.",
+        ),
+    }
 }
 
 pub(crate) fn connected(
@@ -297,19 +405,12 @@ pub(crate) const CONNECTION_LOST: &str = "The device connection ended. Call conn
 pub(super) const NETWORK_FAILURE: &str = "Cannot confirm the device network. Check airplane mode, the hold and Mac host version. No steps ran.";
 const CAPTURE_FAILURE: &str = "Cannot prepare capture. Check the simulator keyboard, emulator airplane mode, hold and Mac host version. No steps ran.";
 
-pub(super) fn prepare_network(
+pub(super) fn prepare_device(
     cancel: &CancellationToken,
     call: &mut Exchange<'_>,
+    clean: bool,
 ) -> Result<(), &'static str> {
-    prepare_device(cancel, call, false)
-}
-
-fn prepare_device(
-    cancel: &CancellationToken,
-    call: &mut Exchange<'_>,
-    capture: bool,
-) -> Result<(), &'static str> {
-    let (tool, expected, failure) = if capture {
+    let (tool, expected, failure) = if clean {
         (PREPARE_CAPTURE, CAPTURE_READY, CAPTURE_FAILURE)
     } else {
         (PREPARE_NETWORK, NETWORK_READY, NETWORK_FAILURE)
@@ -345,11 +446,26 @@ fn run_connected(
     if target.is_some() && !policy.clear_state {
         return Err("Clearing app data requires --allow-clear-state. No steps ran.".into());
     }
-    if target.is_some() || policy.build_id.is_some() {
+    let app_control = flow.app_control_steps();
+    if target.is_some()
+        || policy.build_id.is_some()
+        || flow.has_launch_variables()
+        || !app_control.is_empty()
+    {
         if cancel.is_cancelled() {
             return Err("Replay cancelled.".into());
         }
         let mut arguments = Map::new();
+        if !app_control.is_empty() {
+            arguments.insert("appControl".into(), json!(true));
+        }
+        if flow.has_launch_variables() {
+            arguments.insert("requiresIos".into(), json!(true));
+        }
+        let verify = policy.require_installation || (target.is_some() && policy.build_id.is_some());
+        if verify {
+            arguments.insert("requireInstalled".into(), json!(true));
+        }
         if let Some(id) = policy.build_id {
             arguments.insert("buildId".into(), json!(id));
             if let Some(app) = flow.app_id.as_deref().or(target) {
@@ -366,17 +482,33 @@ fn run_connected(
         if matches!(check, Err(CONNECTION_LOST)) {
             return Err(CONNECTION_LOST.into());
         }
-        if !matches!(check.as_deref(), Ok("flow-ready")) {
-            return Err("Cannot verify the build, app or host support. No steps ran.".into());
+        if verify && check.as_deref() != Ok("build-ready") {
+            return Err("Cannot confirm this installation. Install the chosen build on this hold and check the host version before verifying. No reset attempted.".into());
+        }
+        if !verify && !matches!(check.as_deref(), Ok("flow-ready")) {
+            return Err(check_refusal(check.err(), &app_control));
         }
     }
-    prepare_device(cancel, call, policy.verify_capture)?;
+    prepare_device(cancel, call, target.is_some())?;
     let case = runner::connected(flow, cancel, secrets, |dispatch| {
         let request = match dispatch {
             runner::Dispatch::Operation(tool, args) => fleet_request(tool, args)
                 .ok_or_else(|| super::Problem::environment("Unsupported fleet operation."))?,
             runner::Dispatch::Activity(number, step, outcome) => {
-                observe(number, outcome, call)?;
+                if let Err(reason) = observe(number, outcome, call) {
+                    if let Some(group) = watch
+                        && outcome.is_some()
+                    {
+                        let mut event = live::step_event(group, number, step);
+                        live::finish_event(&mut event, step, false);
+                        call(Request {
+                            tool: tether_hub_link::agent::ACTIVITY.into(),
+                            arguments: event.as_object().unwrap().clone(),
+                        })
+                        .map_err(super::Problem::environment)?;
+                    }
+                    return Err(reason);
+                }
                 let Some(group) = watch else {
                     return Ok(String::new());
                 };
@@ -558,7 +690,7 @@ mod tests {
         let policy = || FleetPolicy {
             clear_state: true,
             build_id: Some(7),
-            verify_capture: false,
+            require_installation: false,
         };
         assert!(
             connected(source(), &cancel, None, FleetPolicy::default(), |_| panic!(
@@ -571,12 +703,13 @@ mod tests {
             Ok("ok"),
             Ok(""),
             Err("mismatched build"),
+            Ok("flow-ready"),
         ] {
             let result = connected(source(), &cancel, None, policy(), |request| {
                 assert_eq!(request.tool, "check_flow");
                 assert_eq!(
                     json!(request.arguments),
-                    json!({"buildId":7,"bundle_id":"com.example.Notes"})
+                    json!({"buildId":7,"bundle_id":"com.example.Notes","requireInstalled":true})
                 );
                 ack.map(str::to_owned)
             });
@@ -586,8 +719,8 @@ mod tests {
         let result = connected(source(), &cancel, None, policy(), |request| {
             calls.push(request.tool.clone());
             match request.tool.as_str() {
-                "check_flow" => Ok("flow-ready".into()),
-                PREPARE_NETWORK => Ok(NETWORK_READY.into()),
+                "check_flow" => Ok("build-ready".into()),
+                PREPARE_CAPTURE => Ok(CAPTURE_READY.into()),
                 "clear_app_data" => {
                     assert_eq!(
                         request.operation().unwrap().1["bundle_id"],
@@ -601,9 +734,63 @@ mod tests {
         .unwrap();
         assert_eq!(
             calls,
-            ["check_flow", PREPARE_NETWORK, "go_back", "clear_app_data"]
+            ["check_flow", PREPARE_CAPTURE, "go_back", "clear_app_data"]
         );
         assert_eq!(result.is_error, Some(true));
+    }
+
+    #[test]
+    fn launch_variables_require_ios_before_network_or_input_and_stay_out_of_reports() {
+        let yaml = "appId: com.example.Notes\nsteps: [back, {launchApp: {env: {APP_MODE: fixture-value}}}]";
+        for allowed in [false, true] {
+            let mut calls = Vec::new();
+            let result = connected(
+                Source::Inline(yaml.into()),
+                &CancellationToken::new(),
+                None,
+                FleetPolicy::default(),
+                |request| {
+                    calls.push(request.tool.clone());
+                    match request.tool.as_str() {
+                        "check_flow" => {
+                            assert_eq!(json!(request.arguments), json!({"requiresIos":true}));
+                            if !allowed {
+                                return Err("unsupported");
+                            }
+                            Ok("flow-ready".into())
+                        }
+                        tether_hub_link::agent::PREPARE_NETWORK => {
+                            Ok(tether_hub_link::agent::NETWORK_READY.into())
+                        }
+                        "go_back" => Ok("Done".into()),
+                        "launch_app" => {
+                            let (_, args) = request.operation().unwrap();
+                            assert_eq!(args["environment"]["APP_MODE"], "fixture-value");
+                            assert_eq!(args["terminate_running"], true);
+                            Ok("Done".into())
+                        }
+                        _ => panic!("unexpected call"),
+                    }
+                },
+            );
+            if allowed {
+                assert_eq!(
+                    calls,
+                    [
+                        "check_flow",
+                        tether_hub_link::agent::PREPARE_NETWORK,
+                        "go_back",
+                        "launch_app"
+                    ]
+                );
+                let report = result.unwrap();
+                assert_ne!(report.is_error, Some(true));
+                assert!(!json!(report).to_string().contains("fixture-value"));
+            } else {
+                assert!(result.is_err());
+                assert_eq!(calls, ["check_flow"]);
+            }
+        }
     }
 
     #[test]
@@ -648,6 +835,76 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn focused_field_waits_for_formatting_and_never_reports_the_private_values() {
+        let field = json!({"ref":"@e1","identifier":"amount","role":"TextField","enabled":true,
+            "center":{"x":30,"y":60},"focused":true,"secure":false,"value":"USD 12.00"});
+        let replay = |condition: &str, elements: Value, delayed: bool| {
+            let yaml = format!("steps: [{{field_value: {{{condition}}}}}]");
+            let mut reads = 0;
+            let result = connected_online(
+                Source::Inline(yaml),
+                &CancellationToken::new(),
+                Some(1),
+                FleetPolicy::default(),
+                |request| {
+                    if request.tool == tether_hub_link::agent::ACTIVITY {
+                        let event = Value::Object(request.arguments);
+                        assert!(
+                            tether_hub_link::watch::Activity::parse(&event.to_string()).is_some()
+                        );
+                        assert!(!event.to_string().contains("USD"));
+                        return Ok(String::new());
+                    }
+                    assert_eq!(request.tool, "query_ui_tree");
+                    reads += 1;
+                    let mut snapshot =
+                        json!({"screen":{"width":390,"height":800},"elements":elements});
+                    if delayed && reads == 1 {
+                        snapshot["elements"][0]["value"] = json!("12");
+                    }
+                    Ok(snapshot.to_string())
+                },
+            )
+            .unwrap();
+            let report = json!(result).to_string();
+            assert!(!report.contains("USD") && !report.contains("12.00"));
+            if delayed {
+                assert!(reads >= 2);
+            }
+            (result.is_error == Some(true), report)
+        };
+        assert!(
+            !replay(
+                "id: amount, equals: 'USD 12.00', within: 1",
+                json!([field]),
+                true
+            )
+            .0
+        );
+        assert!(!replay("contains: '12.00'", json!([field]), false).0);
+        for condition in [
+            "equals: 'USD 12', within: 0.001",
+            "id: wrong, contains: USD, within: 0.001",
+        ] {
+            let (failed, report) = replay(condition, json!([field]), false);
+            assert!(failed && report.contains("product"));
+        }
+        for (key, value) in [
+            ("secure", json!(true)),
+            ("secure", Value::Null),
+            ("value", Value::Null),
+            ("focused", json!(false)),
+            ("role", json!("SecureTextField")),
+        ] {
+            let mut hidden = field.clone();
+            hidden[key] = value;
+            let (failed, report) = replay("contains: USD, within: 0.001", json!([hidden]), false);
+            assert!(failed && report.contains("environment"));
+        }
+        assert!(replay("contains: USD, within: 0.001", json!([field, field]), false).0);
     }
 
     #[test]
@@ -729,8 +986,7 @@ mod tests {
     fn connected_replay_checks_the_whole_plan_before_acting() {
         for action in [
             "{type: {secret: TEST_PASSWORD}}",
-            "{open_url: 'https://example.com'}",
-            "{terminate: com.example.app}",
+            "{open_url: 'file:///etc/hosts'}",
             "{launch: {bundle_id: com.example.app, arguments: [test]}}",
             "{type: {text: hello, submit: true}}",
             "{ime_action: {key: return}}",
@@ -748,6 +1004,32 @@ mod tests {
             );
             assert!(result.is_err(), "{action}");
         }
+    }
+
+    #[test]
+    fn links_and_app_ends_are_checked_on_the_hold_before_the_first_step() {
+        let yaml =
+            "steps: [{button: home}, {open_url: 'example://open'}, {terminate: com.example.Notes}]";
+        let mut calls = Vec::new();
+        let result = connected(
+            Source::Inline(yaml.into()),
+            &CancellationToken::new(),
+            None,
+            FleetPolicy::default(),
+            |request| {
+                calls.push(request.tool.clone());
+                assert_eq!(request.tool, "check_flow");
+                assert_eq!(json!(request.arguments), json!({"appControl":true}));
+                Err("unsupported")
+            },
+        );
+        let message = result.unwrap_err();
+        assert_eq!(calls, ["check_flow"]);
+        assert!(
+            message.contains("open_url") && message.contains("terminate"),
+            "{message}"
+        );
+        assert!(!message.contains("example://open"), "{message}");
     }
 
     #[test]

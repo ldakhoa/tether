@@ -23,16 +23,17 @@ struct Loopback {
         toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil,
         deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil,
         deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil,
+        offer: DeviceOffer = .everything, allowsLiveView: Bool = true,
         log: @escaping @Sendable (String) -> Void = { _ in }, logsStreamStatistics: Bool = false
     ) async throws {
         backend = FakeBackend(devices: devices)
-        registry = DeviceRegistry(backends: [backend])
+        registry = DeviceRegistry(backends: [backend], offer: offer)
         await registry.start()
         await registry.refresh()
         server = try RemoteControlServer(
             registry: registry, store: store, hostName: "Test Mac", advertises: false,
             browserPort: browser ? .any : nil, webAPIOnly: browser, toolRunner: toolRunner, agents: agents,
-            deviceSessions: await deviceSessions?(registry), deviceSound: deviceSound,
+            deviceSessions: await deviceSessions?(registry), deviceSound: deviceSound, allowsLiveView: allowsLiveView,
             log: log, logsStreamStatistics: logsStreamStatistics
         )
         server.useTailnetResolver(.fake(addresses: []))

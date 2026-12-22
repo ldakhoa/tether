@@ -1647,11 +1647,16 @@ impl Tool {
                 &[],
             ),
             Self::Tap => {
+                target.insert("at".into(), at_place());
                 target.insert("intent".into(),string("One control to tap, instead of a selector. Exact labels and identifiers stay local. If configured, the host can send the intent and visible button labels to its decision service. Uncertain results stop before input."));
                 object(with_device(target), &[])
             }
-            Self::DoubleTap => object(with_device(target), &[]),
+            Self::DoubleTap => {
+                target.insert("at".into(), at_place());
+                object(with_device(target), &[])
+            }
             Self::LongPress => {
+                target.insert("at".into(), at_place());
                 target.insert(
                     "duration_ms".into(),
                     integer("How long to hold, in milliseconds. Default 800."),
@@ -1768,6 +1773,13 @@ impl Tool {
                         choice(
                             "Send hardware keystrokes using the device's active Apple keyboard layout, including supported accents. This does not switch layouts. Omit for normal device typing.",
                             crate::keyboard::KeyboardLayout::NAMES,
+                        ),
+                    ),
+                    (
+                        "typing",
+                        choice(
+                            "How the text is put in. auto (default): keystrokes, and what the device needs for other characters. direct: inserted from inside the app, on an iOS or iPadOS simulator, for an app this Mac lists in TETHER_SIMULATOR_TEXT_APPS. keys: keystrokes only.",
+                            &["auto", "direct", "keys"],
                         ),
                     ),
                     (
@@ -1929,7 +1941,7 @@ impl Tool {
                         &["next", "previous"],
                     ),
                 );
-                selector.insert("max_steps".into(), json!({"type":"integer","minimum":1,"maximum":60,"default":12,"description":"Maximum number of row changes."}));
+                selector.insert("max_steps".into(), json!({"type":"integer","minimum":1,"maximum":60,"default":super::defaults::PICKER_STEPS,"description":"Maximum number of row changes."}));
                 object(with_device(selector), &["value"])
             }
             Self::SetSlider => {
@@ -2053,6 +2065,13 @@ impl Tool {
                     (
                         "terminate_running",
                         boolean("Quit a running copy first so the app starts fresh."),
+                    ),
+                    (
+                        "wait_seconds",
+                        json!({
+                            "type": "integer", "minimum": 1, "maximum": 120,
+                            "description": "How long to wait for the app to draw its first screen, from 1 to 120 seconds. The default is 30. The call returns as soon as the app has drawn, and succeeds with a note when the wait runs out. An app without accessibility elements, such as many games, always takes the whole wait: give it a short one."
+                        }),
                     ),
                 ]));
                 properties.extend(super::app_actions::launch_input_properties());
@@ -2736,6 +2755,17 @@ fn choice(description: &str, choices: &[&str]) -> Value {
 
 fn number(description: &str) -> Value {
     json!({"type": "number", "description": description})
+}
+
+/// Where in an element a touch lands, for a tap, double tap or long press by ref or selector.
+fn at_place() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "number", "minimum": 0, "maximum": 1},
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "With a ref or a selector (label, identifier, role or state), not with x and y: touch this place inside the element, [x, y] as fractions of its frame from 0 to 1 (1 is the last point inside), instead of where it can be reached best. Refused when the place is outside the visible part of the element or covered."
+    })
 }
 
 fn integer(description: &str) -> Value {

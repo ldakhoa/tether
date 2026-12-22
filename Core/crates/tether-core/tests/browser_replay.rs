@@ -495,3 +495,91 @@ async fn cancelled_clear_withdraws_the_prompt_without_a_late_delete() {
     common::eventually(|| harness.approvals.withdrawn.load(Ordering::Acquire) == 1).await;
     assert!(harness.phone().events().is_empty());
 }
+
+#[tokio::test]
+async fn a_link_in_a_web_view_taps_by_its_label() {
+    let harness = Harness::new(vec![]);
+    let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+    let text =
+        UiElement::new("StaticText", Rect::new(24.0, 300.0, 120.0, 22.0)).label("Read the terms");
+    let link = UiElement::new("Link", Rect::new(20.0, 296.0, 140.0, 30.0))
+        .label("Read the terms")
+        .children(vec![text.clone()]);
+    harness.phone().set_ui_tree(
+        UiElement::new("Application", screen)
+            .children(vec![UiElement::new("WebView", screen).children(vec![link])]),
+    );
+    // WebKit answers a hit test with the text inside the link.
+    harness
+        .phone()
+        .set_hit_test(move |_| Ok(Some(text.clone())));
+    let result = report(
+        &harness,
+        json!({"mode":"match","step":{"tap":{"role":"link","label":"Read the terms"}}}),
+    )
+    .await;
+    assert_eq!(result["status"], "passed", "{result}");
+    assert_eq!(harness.phone().touches().len(), 2);
+    let none = report(
+        &harness,
+        json!({"mode":"match","step":{"tap":{"role":"link","label":"Read the policy"}}}),
+    )
+    .await;
+    assert_eq!(none["status"], "failed", "{none}");
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
+async fn typing_into_a_page_with_no_focused_field_fails_instead_of_passing() {
+    let harness = Harness::new(vec![]);
+    let screen = Rect::new(0.0, 0.0, 402.0, 874.0);
+    let field = UiElement::new("TextField", Rect::new(20.0, 200.0, 200.0, 40.0))
+        .identifier("name")
+        .value("");
+    let page = |field: UiElement| {
+        UiElement::new("Application", screen).children(vec![
+            UiElement::new("WebView", screen).children(vec![field]),
+        ])
+    };
+    let step = json!({"mode":"match","step":{"type":{"secret":"INPUT_1"}},"input":"fake-input"});
+
+    harness.phone().set_ui_tree(page(field.clone()));
+    let result = report(&harness, step.clone()).await;
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["kind"], "environment");
+    assert_eq!(
+        result["message"],
+        "No field in the page took the typed text. Tap the field before typing into it."
+    );
+    assert!(!result.to_string().contains("fake-input"));
+
+    // Where the text could have arrived unseen, the step is not refused: a field that hides its
+    // value, a page whose read lists no field, and a field that already shows the text.
+    for unsure in [
+        page(UiElement::new("SecureTextField", field.frame).value("")),
+        page(UiElement::new("StaticText", field.frame).label("Loading")),
+        page(field.clone().value("Fake Input")),
+    ] {
+        harness.phone().set_ui_tree(unsure);
+        let passed = report(&harness, step.clone()).await;
+        assert_eq!(passed["status"], "passed", "{passed}");
+    }
+
+    harness
+        .phone()
+        .set_ui_tree(page(field.traits(&["focused"])));
+    let focused = report(&harness, step.clone()).await;
+    assert_eq!(focused["status"], "passed", "{focused}");
+
+    // Outside a page a field that hides its value proves nothing either way, so it stays a warning.
+    harness
+        .phone()
+        .set_ui_tree(
+            UiElement::new("Application", screen).children(vec![UiElement::new(
+                "Button",
+                Rect::new(20.0, 300.0, 100.0, 40.0),
+            )]),
+        );
+    let native = report(&harness, step).await;
+    assert_eq!(native["status"], "passed", "{native}");
+}

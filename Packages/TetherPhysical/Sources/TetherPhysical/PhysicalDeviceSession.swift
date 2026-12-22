@@ -195,18 +195,26 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             record.features = features
         }
 
+        let started = backend.options.driverStarted
+        let deviceID = record.descriptor.id
         let driver: DriverManager? =
             backend.allowsDriver(on: record)
             ? record.udid.map {
-                DriverManager(destination: DriverDestination(udid: $0, isSimulator: record.isSimulator), configuration: backend.options.driverConfiguration())
+                DriverManager(
+                    destination: DriverDestination(udid: $0, isSimulator: record.isSimulator),
+                    configuration: backend.options.driverConfiguration(), onStart: { started(deviceID, .xctest) }
+                )
             }
             : nil
 
         // Live input needs only the person's consent: nothing is installed on the device.
-        let deviceID = record.descriptor.id
         let remoteHID: RemoteHIDInput? =
             !record.isSimulator && backend.allowsControl(on: record) && PhysicalMapping.offersLiveInput(features: record.features)
-            ? RemoteHIDInput(deviceName: name) { try await backend.openRemoteHID(for: deviceID, deviceName: name) }
+            ? RemoteHIDInput(deviceName: name) {
+                let channel = try await backend.openRemoteHID(for: deviceID, deviceName: name)
+                started(deviceID, .hid)
+                return channel
+            }
             : nil
         let remoteAX = remoteHID != nil ? await backend.accessibilityReader(for: record) : nil
 

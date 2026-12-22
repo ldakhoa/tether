@@ -42,10 +42,12 @@ fn setup(script: Vec<Option<ApprovalDecision>>) -> Harness {
     use DeviceKind::{Emulator, Physical, Simulator};
     use DevicePlatform::{Android, Ios, WatchOs};
     use DeviceState::{Booted, Booting, Shutdown};
+    let mut sim = device("SIM", Simulator, Ios, Booted);
+    sim.simulator.can_start_slim = true;
     let backend = Arc::new(FakeBackend::with_devices(
         "fake",
         vec![
-            device("SIM", Simulator, Ios, Booted),
+            sim,
             device("OFF", Simulator, Ios, Shutdown),
             device("WATCH", Simulator, WatchOs, Booted),
             device("EMU", Emulator, Android, Booted),
@@ -134,6 +136,25 @@ async fn a_restart_that_fails_says_how_far_it_got() {
         "{message}"
     );
     assert!(message.contains("No space left."), "{message}");
+}
+
+#[tokio::test]
+async fn a_restart_this_mac_would_refuse_leaves_the_simulator_running() {
+    let h = setup(vec![]);
+    h.backend.fail_power(
+        "check_boot_as",
+        "This Mac does not accept the requested service tier.",
+    );
+    let message = failure(
+        h.call("restart_device", json!({"device": "SIM", "slim": true}))
+            .await,
+    );
+    assert!(message.contains("service tier"), "{message}");
+    assert!(h.backend.power().is_empty());
+    assert_eq!(state_of(&h, "SIM").await, DeviceState::Booted);
+    // An emulator has no tiers: nothing is checked for it.
+    h.text("restart_device", json!({"device": "EMU"})).await;
+    assert_eq!(h.backend.power(), ["shutdown EMU", "cold_boot EMU"]);
 }
 
 #[tokio::test]

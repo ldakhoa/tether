@@ -7,8 +7,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::review::model::{
-    AnnotationShape, ElementAnchor, NoteStatus, PendingReviewInfo, Review, ReviewNote,
-    ReviewOutcome, ReviewSummary,
+    AnnotationShape, ElementAnchor, NoteStatus, PendingReviewInfo, Review, ReviewContextOptions,
+    ReviewNote, ReviewOutcome, ReviewSummary,
 };
 use crate::tools::{Content, ToolOutput};
 use crate::ui::format as ui_format;
@@ -41,9 +41,12 @@ pub fn format_markdown(review: &Review, folder: &Path) -> String {
     if let Some(prompt) = review.prompt.as_deref().filter(|s| !s.trim().is_empty()) {
         let _ = writeln!(out, "prompt: {}", ui_format::q(prompt));
     }
-    let _ = writeln!(out, "folder: {}", folder.display());
+    let context = review.context;
+    if context.include_screenshot || context.include_crops {
+        let _ = writeln!(out, "folder: {}", folder.display());
+    }
 
-    if !review.screens.is_empty() {
+    if context.include_screenshot && !review.screens.is_empty() {
         let images: Vec<String> = review
             .screens
             .iter()
@@ -95,7 +98,7 @@ pub fn format_markdown(review: &Review, folder: &Path) -> String {
             ui_format::number(screen.size.height)
         );
         for note in screen_notes {
-            write_note_markdown(&mut out, note, review.context.include_elements);
+            write_note_markdown(&mut out, note, context);
         }
     }
 
@@ -109,22 +112,24 @@ pub fn format_markdown(review: &Review, folder: &Path) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "Other notes");
         for note in orphan_notes {
-            write_note_markdown(&mut out, note, review.context.include_elements);
+            write_note_markdown(&mut out, note, context);
         }
     }
 
-    if let Some(network) = review
-        .network_summary
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
+    if context.include_network
+        && let Some(network) = review
+            .network_summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
     {
         let _ = writeln!(out);
         let _ = writeln!(out, "Recent network:\n{network}");
     }
-    if let Some(logs) = review
-        .logs_summary
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
+    if context.include_logs
+        && let Some(logs) = review
+            .logs_summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
     {
         let _ = writeln!(out);
         let _ = writeln!(out, "Recent logs:\n{logs}");
@@ -143,7 +148,8 @@ pub fn format_markdown(review: &Review, folder: &Path) -> String {
     out.trim_end().to_owned()
 }
 
-fn write_note_markdown(out: &mut String, note: &ReviewNote, include_elements: bool) {
+fn write_note_markdown(out: &mut String, note: &ReviewNote, context: ReviewContextOptions) {
+    let include_elements = context.include_elements;
     let badge = ReviewNote::circled_number(note.number);
     let kind = note.kind.as_str();
     let status_tag = match note.status {
@@ -199,14 +205,16 @@ fn write_note_markdown(out: &mut String, note: &ReviewNote, include_elements: bo
             .collect();
         meta.push(format!("linked: {}", refs.join(", ")));
     }
-    if let Some(crop) = &note.crop_file {
+    if context.include_crops
+        && let Some(crop) = &note.crop_file
+    {
         meta.push(format!("crop: {crop}"));
     }
     if !meta.is_empty() {
         let _ = writeln!(out, "     {}", meta.join("  "));
     }
 
-    for req in &note.network {
+    for req in note.network.iter().filter(|_| context.include_network) {
         let status = req.status.map(|s| format!(" → {s}")).unwrap_or_default();
         let extra = req
             .summary
@@ -233,6 +241,7 @@ fn write_note_markdown(out: &mut String, note: &ReviewNote, include_elements: bo
         let after = resolution
             .after_crop_file
             .as_deref()
+            .filter(|_| context.include_crops)
             .map(|f| format!(" (after: {f})"))
             .unwrap_or_default();
         let _ = writeln!(
@@ -273,14 +282,18 @@ pub fn format_copy_prompt(review: &Review, folder: &Path) -> String {
     );
     out.push_str(&format_markdown(review, folder));
     let mut paths = Vec::new();
-    for screen in &review.screens {
+    for screen in review
+        .screens
+        .iter()
+        .filter(|_| review.context.include_screenshot)
+    {
         if let Some(marked) = &screen.marked_image_file {
             paths.push(folder.join(marked).display().to_string());
         } else {
             paths.push(folder.join(&screen.image_file).display().to_string());
         }
     }
-    for note in &review.notes {
+    for note in review.notes.iter().filter(|_| review.context.include_crops) {
         if let Some(crop) = &note.crop_file {
             paths.push(folder.join(crop).display().to_string());
         }
@@ -296,10 +309,17 @@ pub fn format_copy_prompt(review: &Review, folder: &Path) -> String {
 
 /// Formats a review as structured JSON with absolute file paths for images and crops.
 pub fn format_json(review: &Review, folder: &Path) -> Value {
+    let context = review.context;
+    let path = |file: &str| folder.join(file).to_string_lossy().into_owned();
     let screens: Vec<Value> = review
         .screens
         .iter()
         .map(|s| {
+            let image = context.include_screenshot.then_some(s.image_file.as_str());
+            let marked = s
+                .marked_image_file
+                .as_deref()
+                .filter(|_| context.include_screenshot);
             json!({
                 "index": s.index,
                 "title": s.title,
@@ -307,10 +327,10 @@ pub fn format_json(review: &Review, folder: &Path) -> Value {
                 "size": s.size,
                 "scale": s.scale,
                 "capturedAt": s.captured_at,
-                "imageFile": s.image_file,
-                "imagePath": folder.join(&s.image_file).to_string_lossy(),
-                "markedImageFile": s.marked_image_file,
-                "markedImagePath": s.marked_image_file.as_ref().map(|f| folder.join(f).to_string_lossy().into_owned()),
+                "imageFile": image,
+                "imagePath": image.map(path),
+                "markedImageFile": marked,
+                "markedImagePath": marked.map(path),
                 "elements": if review.context.include_elements { &s.elements[..] } else { &[] },
             })
         })
@@ -320,6 +340,12 @@ pub fn format_json(review: &Review, folder: &Path) -> Value {
         .notes
         .iter()
         .map(|n| {
+            let crop = n.crop_file.as_deref().filter(|_| context.include_crops);
+            let after = n
+                .resolution
+                .as_ref()
+                .and_then(|r| r.after_crop_file.as_deref())
+                .filter(|_| context.include_crops);
             json!({
                 "number": n.number,
                 "screenIndex": n.screen_index,
@@ -328,18 +354,18 @@ pub fn format_json(review: &Review, folder: &Path) -> Value {
                 "shapes": n.shapes,
                 "elements": if review.context.include_elements { &n.elements[..] } else { &[] },
                 "linkedNotes": n.linked_notes,
-                "network": n.network,
-                "cropRect": n.crop_rect,
-                "cropFile": n.crop_file,
-                "cropPath": n.crop_file.as_ref().map(|f| folder.join(f).to_string_lossy().into_owned()),
+                "network": if context.include_network { &n.network[..] } else { &[] },
+                "cropRect": n.crop_rect.filter(|_| context.include_crops),
+                "cropFile": crop,
+                "cropPath": crop.map(path),
                 "status": n.status,
                 "resolution": n.resolution.as_ref().map(|r| json!({
                     "summary": r.summary,
                     "resolvedAt": r.resolved_at,
                     "resolvedBy": r.resolved_by,
                     "needsUser": r.needs_user,
-                    "afterCropFile": r.after_crop_file,
-                    "afterCropPath": r.after_crop_file.as_ref().map(|f| folder.join(f).to_string_lossy().into_owned()),
+                    "afterCropFile": after,
+                    "afterCropPath": after.map(path),
                 })),
             })
         })
@@ -347,7 +373,8 @@ pub fn format_json(review: &Review, folder: &Path) -> Value {
 
     json!({
         "id": review.id,
-        "folder": folder.to_string_lossy(),
+        "editToken": review.edit_token(),
+        "folder": (context.include_screenshot || context.include_crops).then(|| folder.to_string_lossy()),
         "deviceId": review.device_id,
         "deviceName": review.device_name,
         "deviceKind": review.device_kind,
@@ -359,8 +386,8 @@ pub fn format_json(review: &Review, folder: &Path) -> Value {
         "context": review.context,
         "screens": screens,
         "notes": notes,
-        "networkSummary": review.network_summary,
-        "logsSummary": review.logs_summary,
+        "networkSummary": review.network_summary.as_deref().filter(|_| context.include_network),
+        "logsSummary": review.logs_summary.as_deref().filter(|_| context.include_logs),
     })
 }
 
@@ -402,7 +429,7 @@ pub fn build_review_tool_output_with(
             }
         };
 
-        if review.context.include_screenshot || raw_screens || screens_only {
+        if review.context.include_screenshot {
             for screen in &review.screens {
                 let file = if raw_screens {
                     screen.image_file.as_str()

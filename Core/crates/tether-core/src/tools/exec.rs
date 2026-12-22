@@ -19,7 +19,7 @@ use crate::accessibility::voiceover;
 use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
-use crate::device::{DeviceSession, current_cancellation, pause};
+use crate::device::{DeviceSession, TypingRoute, current_cancellation, pause};
 use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
@@ -97,8 +97,8 @@ pub(super) struct CallReport {
     sent: std::sync::Mutex<Option<String>>,
     pub(super) before_input: OnceLock<String>,
     pub(super) withheld: OnceLock<String>,
-    /// The holder's sentence when the device's holder refused the call partway, after which
-    /// nothing more was read: a fact of the call, never read off its message, which can repeat
+    /// The holder's sentence when the device's holder refused the call or its start partway, after
+    /// which nothing more was read: a fact of the call, never read off its message, which can repeat
     /// text the agent chose (what a fill typed, say).
     refused: OnceLock<String>,
     /// When the call went to the device, right after the holder's last ask before it.
@@ -213,6 +213,8 @@ pub struct Executor<'a> {
     pub(super) refs: &'a ax_refs::RefOwner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
+    /// The hold's file of a lease operation ([`super::lease_operation`]), if this is one.
+    pub lease_file: Option<&'a super::lease_operation::LeaseFile>,
     /// Network requests, log entries and crash reports are limited to this session (see
     /// [`super::ToolSession::show_session_since`]).
     pub session_since: Option<std::time::SystemTime>,
@@ -457,7 +459,19 @@ impl Executor<'_> {
                 )
                 .await
             }
-            ToolCall::SimulatorControls(call) => call.run(session).await,
+            ToolCall::SimulatorControls(call) => {
+                if let Some(file) = self.lease_file
+                    && device.platform == DevicePlatform::Android
+                    && std::fs::metadata(&file.path).is_ok_and(|metadata| {
+                        metadata.len() > super::lease_operation::ANDROID_COPY_BYTES
+                    })
+                {
+                    return Err(ToolFailure::Failed(
+                        super::lease_operation::ANDROID_COPY_LIMIT.into(),
+                    ));
+                }
+                call.run(session).await
+            }
             ToolCall::Clipboard(call) => call.run(session).await,
             ToolCall::Utility(call) => call.run(session, device).await,
             ToolCall::EmulatorEvents(call) => call.run(session).await,
@@ -873,6 +887,7 @@ impl Executor<'_> {
                 submit,
                 hardware: None,
                 clear: true,
+                typing: TypingRoute::Auto,
             } if device.kind == DeviceKind::Emulator
                 && device.platform == DevicePlatform::Android =>
             {
@@ -895,6 +910,7 @@ impl Executor<'_> {
                 hardware,
                 submit,
                 clear,
+                typing,
             } => {
                 let before = session.ui_tree().await.ok();
                 self.before_input(&device.id).await?;
@@ -903,6 +919,7 @@ impl Executor<'_> {
                     before,
                     text,
                     hardware.as_ref(),
+                    *typing,
                     *submit,
                     *clear,
                     &mut after,
@@ -1068,6 +1085,7 @@ impl Executor<'_> {
                 environment,
                 terminate_running,
                 overrides,
+                wait,
             } => {
                 if !environment.is_empty() && device.kind != DeviceKind::Simulator {
                     return Err(ToolFailure::Failed(format!(
@@ -1113,7 +1131,8 @@ impl Executor<'_> {
                 let pid =
                     crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
                         .await?;
-                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await;
+                let wait = wait.unwrap_or(DRAW_WAIT);
+                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after, wait).await;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -1134,7 +1153,7 @@ impl Executor<'_> {
                         &sentence,
                     ));
                 }
-                Ok(ToolOutput::text(format!("{launched}{}", drawn?.note())))
+                Ok(ToolOutput::text(format!("{launched}{}", drawn?.note(wait))))
             }
             ToolCall::TerminateApp { bundle_id } => {
                 last_touch_answered(session).await?;
@@ -1403,7 +1422,9 @@ impl Executor<'_> {
                     started.elapsed().as_secs_f64(),
                 );
                 self.report.sent_so_far(launched.clone());
-                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
+                let drawn =
+                    wait_until_drawn(session, &product.bundle_id, pid, &mut None, DRAW_WAIT)
+                        .await?;
                 // Whether the app drew is how a wait ended, as for `launch_app`.
                 if let Err(sentence) = self.may_show_screen(&device.id, installing).await? {
                     return Ok(withheld(
@@ -1413,8 +1434,10 @@ impl Executor<'_> {
                         &sentence,
                     ));
                 }
-                Ok(ToolOutput::text(format!("{launched}{}", drawn.note()))
-                    .with_summary(format!("Build and run {}", product.scheme)))
+                Ok(
+                    ToolOutput::text(format!("{launched}{}", drawn.note(DRAW_WAIT)))
+                        .with_summary(format!("Build and run {}", product.scheme)),
+                )
             }
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
@@ -1800,8 +1823,14 @@ impl Executor<'_> {
             TapTarget::Point(point) => {
                 return Ok((*point, format::point(*point), String::new(), String::new()));
             }
-            TapTarget::Ref(reference) => {
-                let found = self.resolve_ref(session, device_id, reference).await?;
+            TapTarget::Ref(reference) | TapTarget::RefAt(reference, _) => {
+                let place = match target {
+                    TapTarget::RefAt(_, place) => Some(*place),
+                    _ => None,
+                };
+                let found = self
+                    .resolve_ref(session, device_id, reference, place)
+                    .await?;
                 let at = format!(
                     "{reference} {} at {}",
                     found.name,
@@ -1809,7 +1838,11 @@ impl Executor<'_> {
                 );
                 (found.point, at, found.note, found.verified)
             }
-            TapTarget::Element(query) => {
+            TapTarget::Element(query) | TapTarget::ElementAt(query, _) => {
+                let place = match target {
+                    TapTarget::ElementAt(_, place) => Some(*place),
+                    _ => None,
+                };
                 let (tree, at_rest) = match proof {
                     Some(result) => result,
                     None => tree_with_element_at_rest(session, query).await?,
@@ -1834,7 +1867,10 @@ impl Executor<'_> {
                     reach::Rest::confirmed(at_rest)
                 };
                 let (clip, wanted) = super::targeting::clear_of_bar(&tree, element, clip)?;
-                let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
+                let (point, verified) = match place {
+                    Some(place) => reach::touch_at(session, element, clip, place, rest).await?,
+                    None => reach::touch(session, element, clip, wanted, rest).await?,
+                };
                 super::targeting::check_point(session, &tree, element, point).await?;
                 note.push_str(&super::targeting::bar_note(&tree, element, point));
                 let at = format!(
@@ -1862,6 +1898,7 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         reference: &str,
+        place: Option<[f64; 2]>,
     ) -> Result<RefTouch, ToolFailure> {
         let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
         let id = ax_refs::lock(&self.host.ax_refs, self.refs)
@@ -1871,7 +1908,7 @@ impl Executor<'_> {
             .map_err(failure)?;
         // Whoever leases the device over the network gets a receipt for the point touched, which
         // always takes the second full look at the screen.
-        let known = if self.virtual_lease.is_some() {
+        let known = if self.virtual_lease.is_some() || place.is_some() {
             None
         } else {
             super::tap::known_ref(self.host, self.refs, session, id).await?
@@ -1929,7 +1966,10 @@ impl Executor<'_> {
             return Err(ToolFailure::Failed(reach::DISABLED.into()));
         }
         let rest = reach::Rest::confirmed(unmoved);
-        let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
+        let (point, verified) = match place {
+            Some(place) => reach::touch_at(session, element, clip, place, rest).await?,
+            None => reach::touch(session, element, clip, wanted, rest).await?,
+        };
         super::targeting::check_point(session, &tree, element, point).await?;
         Ok(RefTouch {
             point,
@@ -1953,7 +1993,9 @@ impl Executor<'_> {
                 let (point, name, needs_clear) = match &field.target {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
-                        let found = self.resolve_ref(session, device_id, reference).await?;
+                        let found = self
+                            .resolve_ref(session, device_id, reference, None)
+                            .await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));
                         (found.point, name, needs_clearing(&found.element))
@@ -1971,7 +2013,7 @@ impl Executor<'_> {
                             needs_clearing(element),
                         )
                     }
-                    TapTarget::Point(_) => {
+                    TapTarget::Point(_) | TapTarget::RefAt(..) | TapTarget::ElementAt(..) => {
                         return Err(ToolFailure::Invalid(
                             "fill: a field is found by label, identifier or ref.".into(),
                         ));
@@ -2356,8 +2398,10 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
     Ok(element)
 }
 
-/// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
-const DRAW_WAIT: Duration = Duration::from_secs(5);
+/// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen,
+/// unless the launch asks for another time (`wait_seconds`, up to 120 s). The wait ends as soon as
+/// the app has drawn, so a long limit costs only an app that is slow or never draws.
+const DRAW_WAIT: Duration = Duration::from_secs(30);
 
 /// The sentence that ends the message of a wait that ran out when the screen it last read
 /// follows the message.
@@ -2463,12 +2507,13 @@ enum Drawn {
 
 impl Drawn {
     /// What the launch result adds: nothing unless the app had not drawn yet.
-    fn note(self) -> &'static str {
+    fn note(self, waited: Duration) -> String {
         match self {
-            Self::NotYet => {
-                " The app had not drawn its first screen yet after 5 s: call wait_for with an element you expect to wait for it."
-            }
-            Self::Yes | Self::CannotTell => "",
+            Self::NotYet => format!(
+                " The app had not drawn its first screen yet after {} s: call wait_for with an element you expect to wait for it. An app without accessibility elements, as many games are, always takes the whole wait.",
+                waited.as_secs()
+            ),
+            Self::Yes | Self::CannotTell => String::new(),
         }
     }
 }
@@ -2508,10 +2553,10 @@ fn tree_of_launched(session: &dyn DeviceSession, launched: Option<i32>) -> Optio
     session.ui_tree_process_id().map(|read| read == launched)
 }
 
-/// Waits, for at most [`DRAW_WAIT`], until `bundle_id` is the frontmost app and its tree shows
-/// more than the status bar. A launch answers when the process starts, before the first screen
-/// is drawn, so a screenshot or a tree read right after it shows an empty screen. The wait never
-/// fails the launch: a device that cannot tell is not waited on.
+/// Waits, for at most `wait` ([`DRAW_WAIT`] unless the launch sets it), until `bundle_id` is the
+/// frontmost app and its tree shows more than the status bar. A launch answers when the process
+/// starts, before the first screen is drawn, so a screenshot or a tree read right after it shows an
+/// empty screen. The wait never fails the launch: a device that cannot tell is not waited on.
 ///
 /// A device that says which app was in front for a tree answers whether the tree is the launched
 /// app's by itself, and nothing else is asked: a system alert over the launched app, such as a
@@ -2524,8 +2569,9 @@ async fn wait_until_drawn(
     bundle_id: &str,
     launched: Option<i32>,
     observed: &mut Option<UiElement>,
+    wait: Duration,
 ) -> Result<Drawn, ToolFailure> {
-    let deadline = tokio::time::Instant::now() + DRAW_WAIT;
+    let deadline = tokio::time::Instant::now() + wait;
     let mut by_process = true;
     loop {
         let look = Look::begin(session);
@@ -2837,6 +2883,73 @@ async fn press_return(session: &dyn DeviceSession, done: &str) -> Result<(), Too
         })
 }
 
+/// Part of what `type_text` answers when a web page was on screen and, after reading it again for
+/// a while, its fields still show that none of them took the text (see [`page_took_nothing`]).
+pub(crate) const UNFOCUSED_PAGE: &str =
+    "no field's value changed in a page where no field reports keyboard focus";
+
+/// How often, and how far apart, the page is read again before the text counts as not taken: a
+/// web page can report a new value well after the keys arrived.
+const PAGE_REREADS: u32 = 4;
+const PAGE_REREAD_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether this one read shows that no field of the page holds `text`. Anything that leaves room
+/// for the text to have arrived answers no: a focused element or a keyboard on screen, a changed
+/// value, no field in the read, a field that hides its value, or one that already shows the text.
+fn shows_nothing_typed(before: &UiElement, after: &UiElement, text: &str) -> bool {
+    // Fields reformat what they are given, so only letters and digits are compared.
+    let plain = |value: &str| {
+        value
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let typed = plain(text);
+    let fields: Vec<&UiElement> = after
+        .flattened()
+        .into_iter()
+        .filter(|element| ui::is_text_field(element))
+        .collect();
+    ui::contains_web_content(after)
+        && ui::focused(after).is_none()
+        && !navigation::inspect_keyboard(after).showing
+        && ui::changed_value(before, after).is_none()
+        && !typed.is_empty()
+        && !fields.is_empty()
+        && fields.iter().all(|field| {
+            let value = field.value.as_deref().unwrap_or_default();
+            !field.role.to_ascii_lowercase().contains("secure")
+                && !value.contains(['\u{2022}', '\u{25cf}'])
+                && !plain(value).contains(&typed)
+        })
+}
+
+/// Whether an iOS page dropped the typed text: every read, over a short wait, shows that none of
+/// its fields took it. A read that fails answers no.
+async fn page_took_nothing(
+    session: &dyn DeviceSession,
+    before: &UiElement,
+    after: &UiElement,
+    text: &str,
+) -> Result<bool, ToolFailure> {
+    if !matches!(
+        session.device().platform,
+        DevicePlatform::Ios | DevicePlatform::IpadOs
+    ) || !shows_nothing_typed(before, after, text)
+    {
+        return Ok(false);
+    }
+    for _ in 0..PAGE_REREADS {
+        pause(PAGE_REREAD_PAUSE).await?;
+        match session.ui_tree().await {
+            Ok(later) if shows_nothing_typed(before, &later, text) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// Types into the focused field and says what the device could tell about where it went.
 #[allow(clippy::too_many_arguments)]
 async fn type_text(
@@ -2844,6 +2957,7 @@ async fn type_text(
     before: Option<UiElement>,
     text: &str,
     hardware: Option<&HardwareText>,
+    typing: TypingRoute,
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
@@ -2871,13 +2985,19 @@ async fn type_text(
         if clear {
             clear_with_layout(session, KeyboardLayout::Us, executor, &device).await?;
         }
-        session.type_text(text).await?;
+        session.type_text_routed(text, typing).await?;
     }
     report.sent_so_far(sent.to_owned());
     let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
         (Some(_), false) => session.ui_tree().await.ok(),
         _ => None,
+    };
+    let dropped = match (&before, &after) {
+        (Some(before), Some(after)) if ui::focused(before).is_none() => {
+            page_took_nothing(session, before, after, text).await?
+        }
+        _ => false,
     };
     let focused_name = before
         .as_ref()
@@ -2898,6 +3018,11 @@ async fn type_text(
                 "Typed {shown}: {} now holds {}.",
                 ui::display_name_with_role(element),
                 format::q(&value)
+            ),
+            // A page with no focused field drops what is typed at it. A flow fails on this
+            // sentence (see `UNFOCUSED_PAGE`).
+            None if dropped => format!(
+                "Sent the keystrokes for {shown}, but {UNFOCUSED_PAGE}, so the text may not have been typed. Tap a field in the page first, then check with describe_ui or a screenshot."
             ),
             None => format!(
                 "Sent the keystrokes for {shown}, but no field's value changed and this device cannot report which element has keyboard focus, so the text may not have been typed. If no text field was focused, nothing received it: tap a field first, then check with describe_ui or a screenshot."

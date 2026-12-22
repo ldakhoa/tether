@@ -251,6 +251,12 @@ impl Session {
         })
     }
 
+    /// How much runs on the Mac; none from a host that does not say.
+    pub fn capacity(&mut self) -> Option<Value> {
+        let method = tether_core::server::CAPACITY_METHOD;
+        self.client.request(method, json!({}), self.timeout).ok()
+    }
+
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
         if name == "request_user" {

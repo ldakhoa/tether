@@ -23,6 +23,47 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
 }
 
+@Test func savedReviewsBelongToOneStandaloneProfile() async throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(path: "TetherTest-Reviews-\(UUID().uuidString)")
+    let home = root.appending(path: "Home")
+    try files.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: root) }
+
+    // Both profiles use the same synthetic home. Only the state directory changes.
+    func visit(_ profile: String, saving note: String? = nil) async throws -> String {
+        let state = root.appending(path: profile)
+        let daemon = try TestDaemon(
+            arguments: ["--state-dir", state.path, "--no-real-devices"],
+            environment: ["HOME": home.path, "CFFIXED_USER_HOME": home.path]
+        )
+        _ = try await daemon.event("started")
+        let client = try TestMCP(socket: daemon.socket)
+        _ = try client.initialize()
+        if let note {
+            let saved = try client.call("save_review", arguments: [
+                "device": "FAKE-IPHONE", "notes": [["text": note]],
+            ])
+            #expect(saved["isError"] as? Bool != true)
+            #expect(files.fileExists(atPath: state.appending(path: "Reviews/r1/review.json").path))
+        }
+        let listed = try client.call("list_reviews", arguments: ["format": "json"])
+        #expect(listed["isError"] as? Bool != true)
+        let text = try #require((listed["content"] as? [[String: Any]])?.first?["text"] as? String)
+        try await daemon.stop()
+        return text
+    }
+
+    let first = try await visit("First", saving: "Move the button")
+    #expect(first.contains("Move the button"))
+    let second = try await visit("Second", saving: "Check the title")
+    #expect(second.contains("Check the title"))
+    #expect(!second.contains("Move the button"))
+    let reopened = try await visit("First")
+    #expect(reopened.contains("Move the button"))
+    #expect(!reopened.contains("Check the title"))
+}
+
 @Test func killingTheCommandThatStartedTheDaemonStopsTheDaemon() async throws {
     let daemon = try TestDaemon(supervised: true)
     _ = try await daemon.event("started")

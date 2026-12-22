@@ -9,7 +9,7 @@ interface FailureTarget {
   step?: number;
 }
 
-interface Timeline {
+export interface Timeline {
   note: string;
   received: number;
   targets?: FailureTarget[];
@@ -27,7 +27,7 @@ interface Timeline {
 
 declare function connectWatchDashboard(draw: (timeline: Timeline) => void): void;
 
-function WatchActivity({ store, container }: { store: LiveStore<Timeline>; container: HTMLElement }) {
+export function WatchActivity({ store, container }: { store: LiveStore<Timeline>; container: HTMLElement }) {
   const { groups, note, received, failure, targets: history } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const targets = history ?? (failure ? [failure] : []);
   const [pausedAt, setPausedAt] = useState<number | null>(null);

@@ -1,6 +1,7 @@
 //! `tether serve`: runs the standalone `tether-daemon` directly without requiring `Tether.app`,
 //! optionally exposing an authenticated loopback HTTP MCP bridge beside it.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
@@ -17,10 +18,14 @@ use tokio::process::Command;
 
 use crate::app::{Machine, already_running};
 use crate::http_bridge::Bridge;
+use crate::mac_settings;
 use crate::remote_connect::{self, RemoteUrl};
 use crate::render::print_json;
 use crate::session::{Failure, Options, exit};
 use crate::tunnel::{self, QuickTunnel};
+
+/// Names the daemon's file of service headers for the hub.
+const HUB_HEADERS_VARIABLE: &str = tether_hub_link::service_headers::HUB_VARIABLE;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
@@ -47,15 +52,38 @@ pub struct Request {
     /// never becomes an argument; without a file the daemon reads `TETHER_HUB_TOKEN`.
     pub hub: Option<String>,
     pub hub_token_file: Option<String>,
+    /// `--hub-headers`: the private file of headers an access proxy in front of the hub asks
+    /// for. It reaches the daemon as `TETHER_HUB_HEADERS_FILE`, never as an argument.
+    pub hub_headers_file: Option<String>,
     pub fleet_agent_access: bool,
+    /// Keep files for each held device on this Mac, behind the hub's lease channel.
+    pub fleet_agent_files: bool,
+    /// Let an agent connect ports of the virtual device it holds.
+    pub fleet_agent_ports: bool,
+    /// `--screen-previews`: answer the hub with small stills of devices no person holds.
+    pub screen_previews: bool,
     pub fleet_agents_only: bool,
+    /// `--lab-devices`: offer enrolled lab phones to the hub's agents.
+    pub lab_devices: bool,
+    /// Whether the hub may have this Mac install iOS runtimes and Android images.
+    pub components: ComponentInstalls,
+    /// `--auto-enroll`: enroll ready phones plugged in by cable.
+    pub auto_enroll: bool,
     pub fleet_avd_idle_exit: bool,
     pub fleet_simulator: Option<String>,
     pub fleet_emulator: Option<String>,
+    /// Hardware from an Android baseline, as `cores=4,memory=4096,gpu=host`.
+    pub fleet_emulator_hardware: Option<String>,
+    /// The baseline both came from, as `name@version#digest`.
+    pub fleet_baseline_pin: Option<String>,
+    /// `--fleet-prepare`: one private device for setting up a baseline, kept at the end.
+    pub fleet_prepare: bool,
     pub fleet_worker_pool: Option<String>,
     pub fleet_worker_limit: Option<String>,
     pub fleet_worker_warm: bool,
     pub fleet_worker_idle: Option<String>,
+    /// `--recover-simulators`: the daemon may end a broken simulator service while nothing uses it.
+    pub recover_simulators: bool,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
     /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
@@ -76,12 +104,78 @@ pub struct Request {
     pub browser_microphone: bool,
     /// `--run-goal`: offer `run_goal` to Claude Code, Codex and Gemini in Antigravity.
     pub run_goal: bool,
+    /// What this Mac offers and how its simulators start, by key ([`mac_settings::OFFER_KEYS`]):
+    /// the options' texts, and once [`mac_settings::resolve`] ran also the variables' and the
+    /// settings file's.
+    pub settings: BTreeMap<&'static str, String>,
+}
+
+/// The two options about iOS runtimes and Android images, kept together: what they are called,
+/// what they need and how they go on to the daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComponentInstalls {
+    /// `--component-installs` as given, checked. An `off` stays, so that it wins over the
+    /// settings file; `None` leaves the choice to the file.
+    pub installs: Option<String>,
+    /// `--accept-android-licenses`: Tether may accept the licenses an image asks for.
+    pub accept_licenses: bool,
+}
+
+impl ComponentInstalls {
+    pub const INSTALLS: &str = "component-installs";
+    pub const ACCEPT: &str = "accept-android-licenses";
+
+    /// Reads the options as given. `alone` says that they stand where they cannot work: without
+    /// a hub, in the demo or on a disposable worker.
+    pub fn read(
+        installs: Option<&str>,
+        accept_licenses: bool,
+        alone: bool,
+    ) -> Result<Self, String> {
+        use tether_components::Policy;
+        let policy = installs
+            .map(|text| {
+                Policy::parse(text)
+                    .ok_or("--component-installs expects off, administrators or bookings")
+            })
+            .transpose()?;
+        if alone && (installs.is_some() || accept_licenses) {
+            return Err("--component-installs and --accept-android-licenses need --hub, and go with neither --demo nor a private worker".into());
+        }
+        Ok(Self {
+            installs: policy.map(|policy| policy.as_str().to_owned()),
+            accept_licenses,
+        })
+    }
+
+    /// Whether the hub may have this Mac install anything.
+    pub fn on(&self) -> bool {
+        self.installs
+            .as_deref()
+            .is_some_and(|policy| policy != tether_components::Policy::Off.as_str())
+    }
+
+    fn arguments(&self) -> Vec<String> {
+        let mut arguments = Vec::new();
+        if !self.on() {
+            return arguments;
+        }
+        if let Some(policy) = &self.installs {
+            arguments.extend([format!("--{}", Self::INSTALLS), policy.clone()]);
+        }
+        if self.accept_licenses {
+            arguments.push(format!("--{}", Self::ACCEPT));
+        }
+        arguments
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub program: PathBuf,
     pub arguments: Vec<String>,
+    /// Variables to set in the daemon's environment.
+    pub environment: Vec<(String, String)>,
     pub notes: Vec<String>,
 }
 
@@ -142,6 +236,7 @@ pub fn plan(
             "could not find tether-daemon; run `make standalone` (or `Scripts/build-standalone.sh`) or set TETHER_DAEMON.",
         ));
     };
+    let mut environment = Vec::new();
     let mut arguments = vec![
         "--socket".into(),
         machine.socket.to_string_lossy().into_owned(),
@@ -193,10 +288,34 @@ pub fn plan(
     if request.run_goal {
         arguments.push("--run-goal".into());
     }
+    for (key, value) in &request.settings {
+        arguments.extend([format!("--{key}"), value.clone()]);
+    }
     match request.device_sound {
         Some(true) => arguments.push("--device-sound".into()),
         Some(false) => arguments.push("--no-device-sound".into()),
         None => {}
+    }
+    if request.hub.is_some() || request.fleet_prepare {
+        for (option, value) in [
+            ("--fleet-simulator", &request.fleet_simulator),
+            ("--fleet-emulator", &request.fleet_emulator),
+            (
+                "--fleet-emulator-hardware",
+                &request.fleet_emulator_hardware,
+            ),
+            // A daemon that does not know this option refuses to start: it would make a new
+            // device where a copy of a saved one is wanted.
+            ("--fleet-baseline-pin", &request.fleet_baseline_pin),
+            ("--fleet-worker-pool", &request.fleet_worker_pool),
+        ] {
+            if let Some(value) = value {
+                arguments.extend([option.into(), value.clone()]);
+            }
+        }
+        if request.fleet_prepare {
+            arguments.push("--fleet-prepare".into());
+        }
     }
     if let Some(hub) = &request.hub {
         // The daemon turns its browser endpoints on for the hub by itself.
@@ -204,20 +323,27 @@ pub fn plan(
         if request.fleet_agent_access {
             arguments.push("--fleet-agent-access".into());
         }
+        if request.fleet_agent_files {
+            arguments.push("--fleet-agent-files".into());
+        }
+        if request.fleet_agent_ports {
+            arguments.push("--fleet-agent-ports".into());
+        }
+        if request.screen_previews {
+            arguments.push("--screen-previews".into());
+        }
         if request.fleet_agents_only {
             arguments.push("--fleet-agents-only".into());
         }
+        if request.lab_devices {
+            arguments.push("--lab-devices".into());
+        }
+        if request.auto_enroll {
+            arguments.push("--auto-enroll".into());
+        }
+        arguments.extend(request.components.arguments());
         if request.fleet_avd_idle_exit {
             arguments.push("--fleet-avd-idle-exit".into());
-        }
-        if let Some(spec) = &request.fleet_simulator {
-            arguments.extend(["--fleet-simulator".into(), spec.clone()]);
-        }
-        if let Some(spec) = &request.fleet_emulator {
-            arguments.extend(["--fleet-emulator".into(), spec.clone()]);
-        }
-        if let Some(path) = &request.fleet_worker_pool {
-            arguments.extend(["--fleet-worker-pool".into(), path.clone()]);
         }
         if let Some(count) = &request.fleet_worker_limit {
             arguments.extend(["--fleet-worker-limit".into(), count.clone()]);
@@ -228,8 +354,17 @@ pub fn plan(
         if let Some(idle) = &request.fleet_worker_idle {
             arguments.extend(["--fleet-worker-idle".into(), idle.clone()]);
         }
+        if request.recover_simulators {
+            arguments.push("--recover-simulators".into());
+        }
         if let Some(path) = &request.hub_token_file {
             arguments.extend(["--hub-token-file".into(), path.clone()]);
+        }
+        if let Some(path) = &request.hub_headers_file {
+            // Read now, so that a wrong file stops the run here; only the path goes on.
+            tether_hub_link::ServiceHeaders::read(Path::new(path))
+                .map_err(|message| Failure::new(exit::USAGE, message))?;
+            environment.push((HUB_HEADERS_VARIABLE.to_owned(), path.clone()));
         }
         if request.allow_display_sleep {
             arguments.push("--allow-display-sleep".into());
@@ -280,6 +415,7 @@ pub fn plan(
     Ok(Planned {
         program,
         arguments,
+        environment,
         notes,
     })
 }
@@ -330,7 +466,51 @@ fn spoken_list(items: &[String]) -> String {
     }
 }
 
+/// `request` with this Mac's settings file and variables, after printing what does not count.
+pub(crate) fn with_settings(request: &Request) -> Result<Request, Failure> {
+    let (request, notes) = mac_settings::resolve(request, &|name| std::env::var(name).ok())
+        .map_err(|message| Failure::new(exit::USAGE, message))?;
+    for note in notes {
+        eprintln!("tether: {note}");
+    }
+    Ok(request)
+}
+
+/// `tether serve config …`.
+pub fn config(
+    config: &tether_hub_link::settings::Config,
+    request: &Request,
+    json_output: bool,
+) -> i32 {
+    use tether_hub_link::settings::Config;
+    let config = match config {
+        Config::List { .. } => &Config::List { json: json_output },
+        other => other,
+    };
+    let result = mac_settings::run(
+        config,
+        request,
+        &|name| std::env::var(name).ok(),
+        &crate::service::restart_command,
+        &mut io::stdout(),
+    );
+    match result {
+        Ok(()) => exit::OK,
+        Err(message) => {
+            eprintln!("tether: {message}");
+            exit::FAILED
+        }
+    }
+}
+
 pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
+    let request = &match with_settings(request) {
+        Ok(request) => request,
+        Err(failure) => {
+            eprintln!("tether: {}", failure.message);
+            return failure.code;
+        }
+    };
     let machine = Machine::live(options);
     let daemon = find_daemon(&machine.executable, |key| std::env::var(key).ok());
     let planned = match plan(request, json_output, &machine, daemon) {
@@ -343,7 +523,13 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
     for note in &planned.notes {
         eprintln!("tether: {note}");
     }
-    if request.http_port.is_some() || request.tunnel || request.public_origin.is_some() {
+    // A process that writes its own log (`--log-file`) stays as the daemon's parent: the log's
+    // writer lives in it.
+    if request.http_port.is_some()
+        || request.tunnel
+        || request.public_origin.is_some()
+        || crate::service::capturing()
+    {
         return match run_supervised(request, &planned, &machine.socket, options, json_output) {
             Ok(()) => exit::OK,
             Err(failure) => {
@@ -355,6 +541,7 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
     use std::os::unix::process::CommandExt;
     let error = std::process::Command::new(&planned.program)
         .args(&planned.arguments)
+        .envs(planned.environment.iter().map(|(key, value)| (key, value)))
         .env(SOCKET_ENVIRONMENT_KEY, &machine.socket)
         .exec();
     eprintln!(
@@ -383,7 +570,7 @@ fn run_supervised(
         None
     };
     tunnel::runtime()?.block_on(async {
-        let mut interrupt = tunnel::interrupts()?;
+        let mut interrupt = crate::service::Stops::new()?;
         let mut daemon_args = planned.arguments.clone();
         let mut quick_tunnel: Option<QuickTunnel> = None;
         let mut proxy_listener: Option<TcpListener> = None;
@@ -423,6 +610,7 @@ fn run_supervised(
         let mut command = Command::new(&planned.program);
         command
             .args(&daemon_args)
+            .envs(planned.environment.iter().map(|(key, value)| (key, value)))
             .env(SOCKET_ENVIRONMENT_KEY, socket)
             .env(SUPERVISOR_VARIABLE, std::process::id().to_string())
             .kill_on_drop(true);
@@ -640,10 +828,14 @@ pub(crate) async fn stop_daemon(child: &mut tokio::process::Child) {
         // SAFETY: the child has not been waited for, so the process id is still its own.
         unsafe { libc::kill(pid, libc::SIGTERM) };
     }
-    if tokio::time::timeout(Duration::from_secs(20), child.wait())
-        .await
-        .is_err()
-    {
+    // A service's manager waits longer (`tether service`: 120 s for a Mac), so its daemon may
+    // finish retiring devices.
+    let within = if crate::service::capturing() {
+        tether_service::Kind::Mac.stop_timeout() - Duration::from_secs(10)
+    } else {
+        Duration::from_secs(20)
+    };
+    if tokio::time::timeout(within, child.wait()).await.is_err() {
         let _ = child.kill().await;
     }
 }
@@ -759,6 +951,45 @@ mod tests {
         assert_eq!(rest, "cleaned up\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_daemon_gets_the_service_headers_file_in_its_environment_and_a_public_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("tether-serve-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("headers.json");
+        std::fs::write(&file, r#"{"X-Access-Client-Secret": "s3cret"}"#).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let planned = |mode: u32| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            plan(
+                &Request {
+                    hub: Some("https://fleet.example.com".into()),
+                    hub_headers_file: Some(path.clone()),
+                    ..Request::default()
+                },
+                false,
+                &fake_machine(folder.join("socket"), false),
+                Some(folder.join("tether-daemon")),
+            )
+        };
+        let good = planned(0o600).unwrap();
+        assert_eq!(
+            good.environment,
+            [("TETHER_HUB_HEADERS_FILE".to_owned(), path.clone())]
+        );
+        assert!(
+            !good
+                .arguments
+                .iter()
+                .any(|argument| argument.contains("headers") || argument.contains("s3cret"))
+        );
+        let refused = planned(0o644).err().unwrap();
+        assert!(refused.message.contains("chmod 600"), "{}", refused.message);
+        assert!(!refused.message.contains("s3cret"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn builds_daemon_arguments_and_refuses_when_already_running_or_missing() {
         let socket = PathBuf::from("/tmp/tether-serve-test/mcp.sock");
@@ -785,15 +1016,26 @@ mod tests {
                 browser_network_capture: true,
                 hub: None,
                 hub_token_file: None,
+                hub_headers_file: None,
                 fleet_agent_access: false,
+                fleet_agent_files: false,
+                fleet_agent_ports: false,
+                screen_previews: false,
                 fleet_agents_only: false,
+                lab_devices: false,
+                components: Default::default(),
+                auto_enroll: false,
                 fleet_avd_idle_exit: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_emulator_hardware: None,
+                fleet_baseline_pin: None,
+                fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
+                recover_simulators: false,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -803,6 +1045,7 @@ mod tests {
                 session_grace: None,
                 load_limit: None,
                 agent_devices: None,
+                settings: BTreeMap::from([("tags", "ci,gpu".to_owned())]),
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -824,6 +1067,8 @@ mod tests {
                 "--demo",
                 "--detached",
                 "--browser-network-capture",
+                "--tags",
+                "ci,gpu",
                 "--web",
                 "--session-pair",
                 "--web-port",
@@ -851,7 +1096,12 @@ mod tests {
             &Request {
                 hub: Some("https://fleet.example.com".into()),
                 fleet_agent_access: true,
+                fleet_agent_files: false,
+                fleet_agent_ports: false,
                 fleet_agents_only: true,
+                lab_devices: false,
+                components: Default::default(),
+                auto_enroll: false,
                 android_only: true,
                 fleet_avd_idle_exit: true,
                 ..Request::default()
@@ -868,17 +1118,14 @@ mod tests {
                 .any(|arg| arg == "--fleet-avd-idle-exit")
         );
 
-        let dedicated = plan(
+        // What the Mac offers for a held device reaches the daemon, with the agent access it needs.
+        let files = plan(
             &Request {
                 hub: Some("https://fleet.example.com".into()),
                 fleet_agent_access: true,
-                fleet_agents_only: true,
-                fleet_simulator: Some("phone@runtime".into()),
-                detached: true,
-                fleet_worker_pool: Some("/tmp/private pool".into()),
-                fleet_worker_limit: Some("2".into()),
-                fleet_worker_warm: true,
-                fleet_worker_idle: Some("15m".into()),
+                fleet_agent_files: true,
+                fleet_agent_ports: true,
+                screen_previews: true,
                 ..Request::default()
             },
             false,
@@ -886,10 +1133,70 @@ mod tests {
             Some(daemon.clone()),
         )
         .unwrap();
-        assert!(dedicated.arguments.windows(7).any(|w| w
+        assert!(files.arguments.windows(3).any(|w| w
             == [
+                "--fleet-agent-access",
+                "--fleet-agent-files",
+                "--fleet-agent-ports"
+            ]));
+        assert!(files.arguments.iter().any(|arg| arg == "--screen-previews"));
+        let without = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(!without.arguments.iter().any(|arg| {
+            arg == "--fleet-agent-files"
+                || arg == "--fleet-agent-ports"
+                || arg == "--screen-previews"
+        }));
+
+        let dedicated = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agent_files: false,
+                fleet_agent_ports: false,
+                fleet_agents_only: true,
+                lab_devices: false,
+                components: Default::default(),
+                auto_enroll: false,
+                fleet_simulator: Some("phone@runtime".into()),
+                detached: true,
+                fleet_worker_pool: Some("/tmp/private pool".into()),
+                fleet_baseline_pin: Some("phone@1#aa".into()),
+                fleet_worker_limit: Some("2".into()),
+                fleet_worker_warm: true,
+                fleet_worker_idle: Some("15m".into()),
+                recover_simulators: true,
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(dedicated.arguments.windows(4).any(|w| w
+            == [
+                "--fleet-baseline-pin",
+                "phone@1#aa",
                 "--fleet-worker-pool",
                 "/tmp/private pool",
+            ]));
+        assert!(
+            !dedicated
+                .arguments
+                .iter()
+                .any(|arg| arg == "--fleet-prepare")
+        );
+        assert!(dedicated.arguments.windows(5).any(|w| w
+            == [
                 "--fleet-worker-limit",
                 "2",
                 "--fleet-worker-warm",
@@ -908,6 +1215,36 @@ mod tests {
                 .arguments
                 .windows(2)
                 .any(|w| w == ["--fleet-simulator", "phone@runtime"])
+        );
+
+        // A preparation carries its device without any hub.
+        let prepared = plan(
+            &Request {
+                detached: true,
+                fleet_prepare: true,
+                fleet_simulator: Some("phone@runtime".into()),
+                fleet_baseline_pin: Some("phone@1#aa".into()),
+                fleet_worker_pool: Some("/tmp/pool".into()),
+                ..Request::default()
+            },
+            true,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.arguments[2..],
+            [
+                "--detached",
+                "--fleet-simulator",
+                "phone@runtime",
+                "--fleet-baseline-pin",
+                "phone@1#aa",
+                "--fleet-worker-pool",
+                "/tmp/pool",
+                "--fleet-prepare",
+                "--json"
+            ]
         );
 
         // Device sessions and their grace period go to the daemon as they are.

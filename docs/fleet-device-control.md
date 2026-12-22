@@ -6,6 +6,9 @@ workers](fleet-disposable-workers.md).
 
 ## Restrict device control by pool
 
+Real phones are lent separately, only from a Mac that enrolled them: see [Lab phones for agents and
+CI](fleet-lab-phones.md).
+
 By default a device-control token can request any eligible virtual device.
 To separate CI and developer credentials, create a regular file named
 `device-pools.json` in the hub state directory. Begin with `[]` to deny all
@@ -30,6 +33,16 @@ developer hosts, `agents_only` for reusable automation hosts and `single_use`
 for disposable workers. The hub trusts the host's reported mode. Use updated
 connectors on dedicated hosts. Older hosts without mode reporting count as shared.
 Only Mac tokens issued through an account have IDs for this policy.
+
+A token can also be written as `{"id":"BBBBBBBBBBBBBBBBBBBBBB","max_held":2}` to limit how many
+devices it may hold and wait for at once. See
+[Two limits without a program](fleet-admission.md#two-limits-without-a-program). To decide on each
+claim with a rule of your own, see [Your own rule for who gets a device](fleet-admission.md).
+
+Optionally set `"allow"` on a Mac entry to the lease features its devices may offer:
+`"files"`, `"ports"` and `"adb"`. Without it a device offers what its Mac offers; `[]` offers
+none. A pool with a list must name `"ports"` to offer ports. See
+[Files and ports of a held device](fleet-files-and-ports.md).
 
 Optionally set `max_lease_seconds` to a positive integer (1–4294967295)
 on a Mac entry. Omit it to keep the usual idle and operation timeouts
@@ -74,10 +87,13 @@ the MCP client each opt in separately:
 2. In the hub's **Settings → Tokens**, choose **Device control**.
    This token can read reports, but cannot write builds or run records. Neither view nor
    build-write tokens can control devices. Viewers cannot issue device control tokens.
-3. Set `TETHER_HUB_API_TOKEN` in the MCP client's private environment and run
+3. Set `TETHER_HUB_API_TOKEN` in the MCP client's private environment, or
+   `TETHER_HUB_API_TOKEN_FILE` to a private file that holds the token, and run
    `tether mcp fleet https://hub.example.com --allow-devices`. Add `--allow-screenshots` only
    if the model may see both live screens and failure images. This flag controls the tools
-   offered by the CLI, not what the token itself permits.
+   offered by the CLI, not what the token itself permits. Add `--allow-files <folder>` to keep
+   [files on the held device's Mac](fleet-files-and-ports.md), and `--allow-ports` to connect its
+   [`localhost` ports](fleet-files-and-ports.md#the-device_ports-tool) with this machine.
 
 **Automation-only Mac.** On a dedicated Mac account, add `--fleet-agents-only`
 alongside `--fleet-agent-access` to either standalone command above. Use a separate
@@ -124,7 +140,8 @@ request can take its turn even if the expired caller has yet to resume.
 The hub checks the queue deadline again before sending the request to the
 Mac. The budget covers queueing through dispatch. A dispatched request may
 still be waiting for the Mac to answer when that budget ends. A different device can proceed.
-Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens.
+Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens,
+unless the operator changed [the limits the hub sets](#limits-the-hub-sets).
 A disconnect cancels the wait. A replacement Mac or changed device requires
 new discovery. The Mac still decides ownership and may refuse a grant.
 If you revoke the device token while the Mac is preparing the session,
@@ -132,15 +149,29 @@ the hub rechecks access when the Mac answers and closes the connection
 without forwarding the grant. The Mac may already have taken a hold.
 Check its release before requesting another session.
 
-When the caller explicitly accepts interchangeable devices, pass up to three
+When the caller explicitly accepts interchangeable devices, pass up to 15
 `alternatives` to MCP `connect_device` alongside the primary `sessionId`,
 `revision` and `waitSeconds`. Each entry contains a distinct `sessionId` and
 its `revision` from the same discovery. Choose devices that meet the same
 platform, build, model, OS, capability and isolation requirements. Omit
-alternatives for a pinned request.
+alternatives for a pinned request. More than three alternatives require the
+`/api/v1/devices/pool` route. An older hub refuses this request. The runner
+never silently drops choices. Each Mac still enforces its per-account limit.
 
 The hub validates the entire list against the token's current pool grants
-before queueing. It tries the primary first, then candidates in list order.
+before queueing. By default it tries the primary first, then candidates in list order.
+
+To let the hub choose a warm worker, add `routing: "warm"` to `connect_device`
+with at least one alternative. On the WebSocket pool route put `&routing=warm`
+immediately after `wait` and before the first candidate. The hub ranks the whole
+list once. It prefers devices without a reservation or pressure block, then
+booted devices, lower reported load and Macs without an ongoing boot.
+For ties it compares median queue times only if every candidate has five or
+more reservations on this token and revision in the last hour. A failed wait
+without a reservation contributes no time. Remaining ties keep list order.
+A booted device may still contain developer data. Require the appropriate
+isolation separately. Older hubs reject this option.
+
 Only waiting tickets count toward the Mac's queue limits. Unrelated idle
 devices remain available. If one Mac's queue or account limit is full,
 the hub rechecks that candidate once a second while another candidate
@@ -165,9 +196,33 @@ cannot use another agent's Fleet lease.
 
 Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
-Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
-`label`, `identifier`, `ref` or `x` and `y` in points; add `holdMs` for a long press. Other
-actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`.
+Android). `query_ui_tree` returns accessibility elements and references.
+Give `tap` one target, either `text`, `label`, `identifier`, `ref`, or `x` and `y` in points.
+Add `holdMs` for a long press. For example, pass `"text": "Save"` with the held
+`sessionId`. Like a flow, this tries an exact identifier, then a whole label, a label
+substring and finally a whole input value. Label and input comparisons ignore case
+and accents. An ambiguous or disabled match sends no tap. Inspect the current tree
+and choose a unique reference. Never use secrets as selectors.
+
+For a test launch on an iPhone or iPad simulator, pass `environment` with the app ID or
+build. For example, use `"environment": {"QA_FIXTURE":"empty"}`. This restarts the app
+with fresh Mac approval. [Fleet launch variables](flows.md#fleet-launch-variables)
+describe allowed names and values. End capture first. Keep secrets out of the request.
+
+`launch_app` also takes `arguments` (named strings, numbers or booleans, restarting the app, with the same rules as
+a flow's launch) and `wait_seconds` (1 to 120, default 30), how long to wait for the app to draw. It returns as soon
+as the app has drawn. `tap` takes `at: [x, y]` beside a selector or `ref` to touch another place than the center
+of the element, as fractions of its size from 0 to 1. While a flow is being captured, `tap` refuses `at`:
+a recorded step would replay at the center.
+
+`open_url` opens a link on the held device, `terminate_app` ends an app a person installed (never a system app)
+and `rotate` turns the device to an `orientation`. The Mac must support app control; an older Mac or hub is
+refused with a sentence that says so, before anything reaches the device. `open_url` needs the same approval
+as on the Mac itself, and a `file:` address is refused. Three answers are told apart: declined, nobody there
+(start the Mac with `--allow open_url`, or have a person at it), and hold ended. These actions are omitted from
+flow capture. An action whose result is unknown is reported as unknown, never retried.
+
+Other actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`.
 Use `hide_keyboard` to request dismissal. On an iPhone or iPad simulator you can also focus
 a text field and use `toggle_keyboard` to switch the software keyboard on or off. Both tools
 take only the held `sessionId` and are omitted from flow capture. Check the keyboard state
@@ -183,11 +238,19 @@ only when explicitly enabled. To allow reviewed flows to [clear one app's data](
 add `--allow-clear-state` alongside `--allow-devices`. This restricts the CLI, not the token.
 The Mac asks for approval on every clear. There is no device-wide reset or general Mac tool access.
 For a reusable regression test, [capture an agent's actions](flows.md#capture-a-fleet-agents-steps)
-with `connect_device` and `capture: true` before launching a library build. `capture_flow` needs
-`--allow-clear-state` and returns YAML only after an approved replay succeeds.
+with `connect_device` and `capture: true`. Get permission to install the library build on
+this hold, then launch it by `buildId`. A new hold needs its own installation. `capture_flow` needs
+`--allow-clear-state` and returns YAML only after two independently reset replays agree.
+To record from the same clean state, connect without capture first. On a booted
+single-use worker or an operator-designated `disposable_qa` guest, install the selected
+build on this hold. With both `--allow-installs` and `--allow-clear-state` and permission
+to erase the app's data, call `connect_device` again with the same `sessionId`,
+`capture: true`, `reset: true` and the installed `buildId`. This requires separate Mac
+approval for the clear. Launch the same build after the reset succeeds. A lost reply
+does not authorize another reset.
 
 Always call `disconnect_device` when done. The Mac also releases the hold on connection loss,
-token revocation or five minutes without a request. While it holds the device, the Mac checks
+token revocation or five minutes without a request (`--lease-idle` changes the five minutes). While it holds the device, the Mac checks
 every three seconds that the hold is still the agent's. A busy Mac, compiling while it serves
 devices, keeps the hold while those checks are slow: it ends the hold when a check refuses it,
 or when one goes unanswered for up to 20 seconds. A read waits for its check before the screen's
@@ -211,6 +274,29 @@ result of any pending action before proceeding. A replacement with identical
 metadata and no reported gap is indistinguishable from the original.
 If the Mac reconnects, start a fresh request. Reservations belong to a single
 connection and do not survive a hub restart.
+
+### Limits the hub sets
+
+The operator sets these in the hub's [settings file, option or variable](fleet-configuration.md#the-settings-file).
+Each can change while the hub runs, and lowering one never ends a hold or a booking that is already
+running: it applies to the next request.
+
+| Setting | Range | Default | Effect |
+| --- | --- | --- | --- |
+| `lease-default` | 30 seconds up to `lease-max` | none | The length of a booking whose request names none. With no default, a request without a length is refused, and `tether-fleet device connect` then asks for 10 minutes. |
+| `lease-max` | 1 minute to 12 hours | 1 hour | The longest a booking may last, renewals included. A request for more is refused with the ceiling in the sentence ("This hub books a device for 1h at most. Ask for a shorter lease."). A Mac's `max_lease_seconds` still lowers it, and discovery's `maxLeaseSeconds` shows the lower of the two. |
+| `lease-idle` | 30 seconds to 1 hour | 5 minutes | How long an agent's hold lasts without a request. |
+| `queue-per-mac` | 1 to 256 | 32 | Requests waiting for one Mac. |
+| `queue-per-account` | 1 to 64 | 4 | Requests one account has waiting for one Mac. |
+| `devices-per-account` | 1 to 256, or `off` | `off` | Devices one account holds at once over all Macs and tokens. Held and attaching bookings count; attended sessions and one-shot inspections do not. A request over the limit stays queued until the account has room, blocks no other account, and ends with the usual queue timeout. Direct refusals say "Your account already holds as many devices as this hub allows at once. Let one go, or wait." |
+| `booking-records` | 1 hour to 24 hours | 1 hour | How long an ended booking and its ID are remembered, so that a repeated request gets the same answer. The hub keeps at most 16384 ended bookings in memory, dropping the oldest ones older than an hour first. The hub's quotas on bookings and closed runs count the last hour whatever this says. |
+
+The hub tells a Mac the idle time only when the Mac says it understands it (feature
+`lease_idle_v1`). A Mac without that feature keeps releasing an idle agent after five minutes: a
+`lease-idle` above five minutes has no effect on it, and a lower one still works because the hub
+ends the hold first. Update the Mac to make the hub's value apply there too.
+When a device's idle time is not five minutes, `GET /api/v1/devices` gives it as
+`idleTimeoutSeconds`.
 
 ### Read a virtual device over HTTP
 
@@ -314,6 +400,35 @@ A loopback address only works on the computer running the CLI. The dashboard doe
 these links. Any signed-in teammate with the link, including a Viewer, can watch. Up to four
 people can watch at once, each in at most two tabs. The page has no sound or controls.
 
+#### Share with everyone on the team
+
+For work safe to show to **every signed-in teammate**, including Viewers,
+add `--live-grid` to the Fleet MCP command.
+
+```sh
+tether-fleet mcp --hub https://hub.example.com --allow-devices --share-live --live-grid
+```
+
+In **Sessions**, choose **Live Grid**. Filter by device, Mac, platform or the
+latest step's result. **Watch** opens Agent Activity. Press Escape to go back.
+The step age measures time since an update. A quiet device might be waiting
+for approval or running a long command. The grid cannot tell which.
+
+Grid previews and link viewers share the same four places per feed and two
+per teammate. The grid opens up to four visible previews per tab and pauses
+on a hidden page. When a feed is full, close another view and choose **Retry**.
+Switch to **List** to close all previews. Watching does not claim a device.
+Use the existing, separately authorized controls to request control.
+
+The grid shows the Mac and device names, elapsed sharing time, unredacted
+screen and redacted steps. It never lists Watch links, flow names, app logs
+or exported YAML. Even with `--share-verified-flows`, exports stay on the
+original Watch link. Ending the connection removes the preview. Starting
+another connection creates a new share. Without `--live-grid`, link sharing
+keeps its original audience.
+
+#### When Watch ends
+
 The hub checks Watch credentials every second, even while a publisher is idle.
 Revoking a device token or the linked run's writer token ends its Watch for all
 viewers. Signing out closes only that browser session's view. A stalled connection
@@ -372,8 +487,12 @@ tether mcp fleet https://hub.example.com --allow-devices --allow-installs
 2. After connecting and booting, call `install_app` with `{"sessionId":"<sessionId>","buildId":42}`.
    No local file, URL or upload is accepted. The hub sends the library copy directly to the
    Mac (up to 500 MiB, two minutes for transfer). The Mac checks its SHA-256 transfer digest
-   and the device hold, then asks for approval unless already allowed. The install including
-   approval can take up to two more minutes. A digest check does not authenticate the publisher.
+   and the device hold, then asks for approval unless already allowed. The person has up to 110
+   seconds to answer, and the install then up to two minutes, or what is left of 170 seconds for
+   both, which is at least one minute. An install that takes longer is stopped and may still
+   finish on the device. A Mac keeps the copies of at most eight builds at a time. The next one
+   waits up to 20 seconds, then the call is refused, nothing was sent to the device, and the
+   session goes on. A digest check does not authenticate the publisher.
 3. Call `launch_app` with the same arguments to look up the app's identifier, or provide its
    `bundle_id` instead of `buildId`. Launching alone never installs or checks the version. Use
    `query_ui_tree` to check the first screen. Release the device when finished.
@@ -383,3 +502,109 @@ for an agent that should only see reports. A build installed in an iOS simulator
 Mac's user: before a Mac installs without asking, read
 [What an installed build can reach](fleet-security.md#what-an-installed-build-can-reach). If a
 connection drops, check whether the install already took effect.
+
+
+### Restarting with the build under test
+
+With both `--allow-installs` and `--allow-clear-state`, the CLI also lists `restart_with_build`.
+It takes `{"sessionId":"<sessionId>","buildId":42}` on a held device whose hold already
+installed that build with `install_app`. The Mac restarts the device, installs the same build
+again, permanently clears that app's data and launches it. The hub sends the library copy
+again; the Mac compares its SHA-256 digest with the one it installed on this hold and refuses
+other bytes. One approval at the Mac covers the whole action. Clearing app data is asked every
+time, so `--allow` on the host cannot answer it: someone at the Mac, or at the terminal that
+runs `tether serve`, approves it.
+
+It is refused before anything restarts when the hold installed no build or another one, the
+build is gone from the library, the Mac's Tether is too old (it says so), capture is on, or the
+Mac would not start the device now (it is cleaning up, or a Mac reserved for agents is at its
+limit or starting another device). A Mac reserved for agents restarts simulators only; for an
+Android emulator it says to shut the emulator down and start it again. Each of these answers,
+and a decline or a request nobody at the Mac answered, ends with "Nothing was restarted.", and
+the hold keeps its installed build, so the restart can be asked for again.
+
+The steps run in order: restart, install, clear, launch. A failed step stops the rest and the
+answer names it, for example "The install step failed after the restart. The device is running;
+the app's data was not cleared." Nothing is repeated. After a failed step, install the build
+again before the next restart. The install step is stopped after two minutes, and the whole
+action after 630 seconds on the Mac. The hold stays with the client through the restart; if it
+ends midway, the answer says which steps did not run.
+
+An app installed through the hold's [files](fleet-files-and-ports.md) may have replaced the build,
+so after one the build has to be installed again before `restart_with_build`. On a Mac that offers
+files, an install or a restart is refused while such a file operation still runs on the device. What
+happens to the device when the hold ends during one is in
+[How it works](fleet-files-and-ports.md#how-it-works).
+
+### Choosing by tag
+
+A Mac's owner can give its devices [tags](fleet-macs.md#tags). `--tag ci,office` on `devices list`,
+`devices explain`, `connect` and `flow run` keeps the devices that carry all of them, and `require` takes
+`tag=ci,tag=office` beside the traits below. A tag is the Mac's own statement and never stands in for a
+profile. To limit a token to tagged devices of a Mac, add `"tags": ["ci"]` to that Mac's entry in
+`device-pools.json`: it narrows the grant and never widens it.
+
+### Device profiles
+
+An updated single-use worker reports its public catalog ID in `workerImage`
+when it recognizes the installed image. For Android the ID includes the
+API level, system image tag and ABI, for example
+`android-35.google_apis.arm64-v8a`. For iOS it is a CoreSimulator runtime ID
+such as `com.apple.CoreSimulator.SimRuntime.iOS-26-0`. The hub prefers these
+values over an operator's `image` and, on Android, `abi`. Changing or
+withdrawing the reported ID invalidates the previous device revision.
+
+The ID describes a catalog entry. Two installations of the same entry can
+have different patches or data. Check the source of each trait and the
+revision before claiming. Shared devices, older connectors and custom
+Android tags can omit the field.
+
+To declare public inventory traits, add a `profiles` array to the matching Mac
+entry in `device-pools.json`. Copy the session ID, exact model and OS version
+from that pool's `tether-fleet devices list --json`. For example, one array
+element could be
+
+```json
+{
+  "session_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "model": "Example Phone",
+  "os_version": "16.0",
+  "traits": "form=phone,abi=x86_64,image=api-36,gpu=software,adb=yes,play_services=no"
+}
+```
+
+Use one entry per session ID. The hub rejects malformed traits and any
+attempt to declare isolation. Restart the hub to apply a policy change.
+Matching requires the same pool grant, session ID, model and OS version.
+Refresh declarations whenever the image or host changes. They are visible
+to authorized device clients. Never include private names or credentials.
+[Check readiness](fleet-cli.md#check-a-request-before-claiming) before booking.
+
+### Start QA from a build
+
+In the browser, review the build, Mac and virtual device together. Opening a
+build link or refreshing the page does not start a device or install anything.
+Confirm the selected target before starting. The host must support exact
+session IDs. Use an iOS or iPadOS simulator for a simulator build and an
+Android emulator for an APK. A closed review must be reopened first.
+
+The hub binds confirmation to this sign-in, host connection, device, build
+and hold for up to five minutes. A cold start can acquire its first hold.
+Changing the holder cancels the confirmation, even if the same member later
+gets the device back. Approve the installation on the Mac. Use **Launch**
+after the installation succeeds. If a reply goes missing, check the device
+before making another explicit request. Reconnecting never repeats a step.
+
+The optional clean start permanently clears only the chosen app's data with
+another approval on the Mac. Enable this only for a disposable test guest.
+The hub operator adds `"disposable_qa": true` alongside `traits` in that
+guest's [device profile](#device-profiles) on a `shared` Mac, preserves
+the existing token grants and restarts the hub. A missing flag, a different
+model or OS, or a physical device cannot qualify. Creating a pool file also
+restricts agent access, so include all intended Mac and token grants.
+
+The tester chooses clean start separately each time. The Mac must report a
+successful installation of the selected package on this hold before the
+browser can request a clear. Reinstalling the same file requires an updated
+host that distinguishes successive installations. Other apps, permissions
+and the iOS keychain can retain state. See [what each platform clears](flows.md#clearing-one-app).

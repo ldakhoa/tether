@@ -1,3 +1,4 @@
+import { LiveGrid } from './LiveGrid.tsx';
 import { ArrowLeft, ChevronDown, ChevronUp, Clock3, Radio, RefreshCw } from 'lucide-react';
 import { CopyLink } from './CopyLink.tsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -145,6 +146,9 @@ export function SessionList({ rows, context }: { rows: ActiveSession[]; context:
 
 export function Sessions({ fleet }: { fleet: FleetView }) {
   const { rows, selected, grace } = fleet.sessions;
+  const [grid, showGrid] = useState(false);
+  const [refresh, reload] = useState(0);
+  const live = !selected && fleet.accounts && grid;
   const recovery = selected === '#sessions/waiting';
   const shortcuts = useContext(FilterShortcuts);
   const [fromWaiting, setFromWaiting] = useState(recovery);
@@ -219,13 +223,18 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       <div>
         <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
         <p className="text-xs text-secondary" role="status">
-          {visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}
+          {live ? 'Watch shared agent sessions without taking control.' : <>{visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}</>}
         </p>
       </div>
-      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" aria-label="Refresh Sessions" onClick={fleet.refresh}>
+      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" aria-label="Refresh Sessions" onClick={live ? () => reload(n => n + 1) : fleet.refresh}>
         <RefreshCw size={15} aria-hidden />
       </Button></Tooltip>
     </div>
+    {!selected && fleet.accounts && <div role="group" aria-label="Session view" className="flex gap-1">
+      <Button hub size="sm" variant={!grid ? 'outline' : 'ghost'} aria-pressed={!grid} onClick={() => showGrid(false)}>List</Button>
+      <Button hub size="sm" variant={grid ? 'outline' : 'ghost'} aria-pressed={grid} onClick={() => showGrid(true)}>Live Grid</Button>
+    </div>}
+    {live ? <LiveGrid key={fleet.memberId} refresh={refresh} /> : <>
     {!selected && <div role="search" aria-label="Sessions" className="flex flex-wrap gap-2">
       <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={words => change({ filter, words: words.slice(0, 500) })} />
       <Choice value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
@@ -235,5 +244,6 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       {recovery ? 'No sessions waiting for you.' : selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
       {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => change({ filter: '', words: '' })}>Clear filters</Button>}
     </div>}
+    </>}
   </div>;
 }

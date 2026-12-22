@@ -22,6 +22,7 @@ import {
   elementAtPoint,
   elementChipTitle,
   elementKey,
+  pendingRequesterName,
   shapeAnchor,
   shapeBounds,
 } from '../lib/review.ts';
@@ -158,6 +159,14 @@ export function ReviewOverlay({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  useEffect(() => {
+    if (!submitting) return;
+    setDrag(null);
+    setHovered(null);
+    setShowColors(false);
+    setShowLinkMenu(false);
+  }, [submitting]);
+
   const editingNote = editingNoteId ? notes.find((n) => n.id === editingNoteId) ?? null : null;
 
   useEffect(() => {
@@ -179,6 +188,7 @@ export function ReviewOverlay({
         else onDone();
         return;
       }
+      if (submitting) return;
       if (!typing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         event.stopPropagation();
@@ -221,6 +231,7 @@ export function ReviewOverlay({
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [
+    submitting,
     editingNoteId,
     addingToNoteId,
     selectedNoteId,
@@ -245,6 +256,7 @@ export function ReviewOverlay({
   }
 
   function handlePointerDown(event: PointerEvent<SVGSVGElement>) {
+    if (submitting) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -275,6 +287,7 @@ export function ReviewOverlay({
   }
 
   function handlePointerMove(event: PointerEvent<SVGSVGElement>) {
+    if (submitting) return;
     event.stopPropagation();
     const pt = toDevicePoint(event);
     if (!drag) {
@@ -296,6 +309,7 @@ export function ReviewOverlay({
   }
 
   function handlePointerUp(event: PointerEvent<SVGSVGElement>) {
+    if (submitting) return;
     event.stopPropagation();
     if (!drag) return;
     const pt = toDevicePoint(event);
@@ -377,13 +391,17 @@ export function ReviewOverlay({
           borderRadius: screenRadius,
         }}
       >
-        {frozenDataUrl && (
+        {frozenDataUrl ? (
           <img
             src={frozenDataUrl}
             alt="Frozen device screen"
             draggable={false}
             className="absolute inset-0 w-full h-full object-fill pointer-events-none"
           />
+        ) : (
+          <div className="absolute inset-0 grid place-items-center bg-black text-white text-sm">
+            Screen not shared
+          </div>
         )}
 
         {/* Interactive SVG drawing surface in upright device points */}
@@ -580,6 +598,7 @@ export function ReviewOverlay({
               return (
                 <button
                   key={`${note.id}-txt-${idx}`}
+                  disabled={submitting}
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -623,14 +642,14 @@ export function ReviewOverlay({
 
       {/* Top overlay: pending agent request banner + Markup floating toolbar */}
       <div className="absolute top-3 inset-x-4 flex flex-col items-center gap-2 pointer-events-none">
-        {pendingRequest && (
+        {!editingReviewId && pendingRequest && (
           <div className="pointer-events-auto flex items-center gap-2.5 max-w-[540px] w-full px-3 py-2 rounded-2xl border border-accent/40 bg-card/90 backdrop-blur-xl shadow-lg">
             <span className="grid place-items-center w-6 h-6 rounded-full bg-gradient-to-br from-pink-500 to-purple-500 text-white flex-none">
               <Sparkle className="w-3.5 h-3.5" />
             </span>
             <div className="flex-1 min-w-0">
               <div className="text-[12px] font-semibold text-primary truncate">
-                {pendingRequest.client || 'Agent'} is waiting for your review
+                {pendingRequesterName(pendingRequest)} is waiting for your review
               </div>
               <div className="text-[11px] text-secondary line-clamp-2">
                 “{pendingRequest.message}”
@@ -669,7 +688,7 @@ export function ReviewOverlay({
         )}
 
         <div className="pointer-events-auto flex items-center gap-2">
-          <div className="capsule flex items-center gap-0.5 p-1">
+          <fieldset disabled={submitting} className="capsule flex items-center gap-0.5 p-1">
             {TOOLS.map(({ id, label, key, icon: ToolIcon }) => (
               <button
                 key={id}
@@ -688,9 +707,9 @@ export function ReviewOverlay({
                 <ToolIcon className="w-3.5 h-3.5" strokeWidth={1.9} />
               </button>
             ))}
-          </div>
+          </fieldset>
 
-          <div className="capsule relative flex items-center gap-0.5 p-1">
+          <fieldset disabled={submitting} className="capsule relative flex items-center gap-0.5 p-1">
             <button
               type="button"
               title="Annotation Color"
@@ -759,7 +778,7 @@ export function ReviewOverlay({
             >
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.9} />
             </button>
-          </div>
+          </fieldset>
 
           {editingReviewId ? (
             <>
@@ -767,7 +786,6 @@ export function ReviewOverlay({
                 type="button"
                 title="Discard Edits (Esc)"
                 className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
-                disabled={submitting}
                 onClick={onDone}
               >
                 Cancel
@@ -802,7 +820,7 @@ export function ReviewOverlay({
 
       {/* Inline note editor card */}
       {editingNote && (
-        <div className="absolute right-4 bottom-4 w-[276px] p-2.5 rounded-2xl border border-card-border bg-card/95 backdrop-blur-xl shadow-xl flex flex-col gap-2">
+        <fieldset disabled={submitting} className="absolute right-4 bottom-4 min-w-0 w-[276px] p-2.5 rounded-2xl border border-card-border bg-card/95 backdrop-blur-xl shadow-xl flex flex-col gap-2">
           <div className="flex items-center gap-2">
             <span
               className="grid place-items-center w-5 h-5 rounded-full text-[10px] font-bold text-white flex-none"
@@ -828,6 +846,7 @@ export function ReviewOverlay({
 
           <textarea
             ref={textAreaRef}
+            readOnly={submitting}
             rows={3}
             value={editingNote.text}
             placeholder="Describe the change, bug, or question…"
@@ -940,7 +959,7 @@ export function ReviewOverlay({
               Save
             </button>
           </div>
-        </div>
+        </fieldset>
       )}
     </div>
   );

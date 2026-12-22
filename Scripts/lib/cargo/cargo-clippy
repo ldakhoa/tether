@@ -1,0 +1,17 @@
+#!/bin/bash
+# What `cargo clippy` starts inside Scripts/heavy.sh: cargo-target.sh puts this folder first in PATH.
+#
+# Checkouts that share a Cargo target are told apart by the path of the compiler wrapper (see
+# cargo-target.sh). Clippy replaces that wrapper with the `clippy-driver` beside its own program,
+# the same file for every checkout, so a crate linted in one would pass for the same crate in
+# another. Started through a link in this checkout, it takes the driver from there.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+toolchain="$(rustc --print sysroot)/bin"
+folder="$root/Core/build/clippy"
+mkdir -p "$folder"
+for program in cargo-clippy clippy-driver; do
+    [[ "$(readlink "$folder/$program" || true)" == "$toolchain/$program" ]] ||
+        ln -sf "$toolchain/$program" "$folder/$program"
+done
+exec "$folder/cargo-clippy" "$@"

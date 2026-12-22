@@ -59,6 +59,10 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   a CI recipe.
 - [Device control for agents and CI](fleet-device-control.md): let agents and CI control virtual
   devices, limit them by pool and watch them live.
+- [Your own rule for who gets a device](fleet-admission.md): refuse or reorder claims with a small
+  program, and limit how many devices a token holds.
+- [Lab phones for agents and CI](fleet-lab-phones.md): enroll real iPhones, iPads and Android
+  phones on a Mac, lend them to agents by pool and clean them after each hold.
 - [Capacity and single-use workers](fleet-disposable-workers.md): cap concurrent workers and run
   clean disposable simulators or emulators.
 - [The `tether-fleet` command](fleet-cli.md): upload builds, run flows, serve Fleet MCP and check

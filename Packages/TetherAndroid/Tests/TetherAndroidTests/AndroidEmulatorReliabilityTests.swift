@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TetherCore
 
 @testable import TetherAndroid
 
@@ -151,6 +152,45 @@ struct AndroidEmulatorReliabilityTests {
         }
         #expect(running.map(\.avdName) == ["TetherTest-Fold", announced.avdName])
         #expect(running.last == announced)
+    }
+
+    @Test func theAdbPortIsOnlyGivenForOneRunningEmulator() {
+        func emulator(_ name: String, console: Int) -> RunningEmulator {
+            RunningEmulator(listener: EmulatorListener(processID: Int32(console), consolePort: console), avdName: name)
+        }
+        let running = [
+            emulator("TetherTest-Phone", console: 5610), emulator("TetherTest-Twin", console: 5612),
+            emulator("TetherTest-Twin", console: 5614),
+        ]
+        #expect(EmulatorAdb.port(of: "TetherTest-Phone", among: running) == 5611)
+        #expect(EmulatorAdb.port(of: "TetherTest-Twin", among: running) == nil)
+        #expect(EmulatorAdb.port(of: "TetherTest-Gone", among: running) == nil)
+    }
+
+    @Test func theAdbPortOfAWorkersEmulatorIsOnlyGivenToThatWorker() throws {
+        let name = "TetherTest-Fleet-CI-" + UUID().uuidString
+        let running = [RunningEmulator(listener: EmulatorListener(processID: 101, consolePort: 5610), avdName: name)]
+        #expect(EmulatorAdb.port(of: DeviceID(name), among: running, startedHere: { $0 == 101 }) == 5611)
+        #expect(EmulatorAdb.port(of: DeviceID(name), among: running, startedHere: { _ in false }) == nil)
+        let child = Process()
+        child.executableURL = URL(filePath: "/bin/sleep")
+        child.arguments = ["60"]
+        try child.run()
+        defer { child.terminate() }
+        #expect(EmulatorAdb.isChild(child.processIdentifier))
+        #expect(!EmulatorAdb.isChild(getppid()))
+    }
+
+    @Test func thePortsOfAdbAndEmulatorsAreKnown() {
+        for port: UInt16 in [5037, 5554, 5555, 5585, 5600, 5681] {
+            #expect(AndroidToolPorts.include(port, environment: [:]), "\(port)")
+        }
+        for port: UInt16 in [5038, 5553, 5586, 5599, 5682, 8081] {
+            #expect(!AndroidToolPorts.include(port, environment: [:]), "\(port)")
+        }
+        let moved = ["ANDROID_ADB_SERVER_PORT": "5038"]
+        #expect(AndroidToolPorts.include(5038, environment: moved))
+        #expect(AndroidToolPorts.include(5037, environment: moved))
     }
 
     private let panels = """

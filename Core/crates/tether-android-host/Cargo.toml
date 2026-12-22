@@ -1,0 +1,31 @@
+[package]
+name = "tether-android-host"
+description = "Android emulators served from a Linux or macOS machine, each in a private world of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes = "=1.12.2"
+h2 = "=0.4.21"
+http = "=1.6.0"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+libc.workspace = true
+quick-xml = "=0.42.0"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.10.9"
+tether-core.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

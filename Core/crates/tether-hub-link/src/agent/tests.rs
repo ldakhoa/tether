@@ -139,6 +139,31 @@ fn immediate_admission_is_stripped_only_from_a_plain_boot() {
             false,
             false,
         ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","limits":true}),
+            true,
+            true,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","limits":true,"serviceTier":{"name":"slim","keep":[]}}),
+            true,
+            true,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","limits":false}),
+            false,
+            false,
+        ),
+        ("boot_device", json!({"limits":true}), false, false),
+        (
+            "boot_device",
+            json!({"admission":"immediate","limits":true,"device":"other"}),
+            false,
+            false,
+        ),
         ("boot_device", json!({"admission":true}), false, false),
         ("boot_device", json!({"admission":"force"}), false, false),
         (
@@ -254,6 +279,7 @@ fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
 
 #[derive(Default)]
 struct Mac {
+    watching_off: bool,
     releases: AtomicUsize,
     preparing: Notify,
     booting: Notify,
@@ -280,6 +306,10 @@ struct Mac {
 
 #[async_trait::async_trait]
 impl DeviceAgent for Mac {
+    fn allows_watching(&self) -> bool {
+        !self.watching_off
+    }
+
     async fn claim(&self) -> Result<(), ClaimError> {
         if self.refuse.load(Ordering::SeqCst) {
             return Err(ClaimError::Waiting(Admission::Capacity));
@@ -359,7 +389,11 @@ impl DeviceAgent for Mac {
 }
 
 async fn connect() -> (DuplexStream, Arc<Mac>) {
-    let mac = Arc::new(Mac::default());
+    connect_to(Mac::default()).await
+}
+
+async fn connect_to(mac: Mac) -> (DuplexStream, Arc<Mac>) {
+    let mac = Arc::new(mac);
     let (mut client, host) = duplex(4096);
     tokio::spawn(serve(host, mac.clone(), false));
     assert!(matches!(reply(&mut client).await, Reply::Ready));
@@ -401,6 +435,38 @@ async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
     }
     advance(Duration::from_secs(29)).await;
     assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    assert!(
+        timeout(Duration::from_secs(2), client.read_u8())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(last_action.elapsed(), IDLE);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mac_without_live_views_refuses_one_and_keeps_the_hold() {
+    let (mut client, mac) = connect_to(Mac {
+        watching_off: true,
+        ..Default::default()
+    })
+    .await;
+    for _ in 0..2 {
+        request(&mut client, SHARE).await;
+        assert!(matches!(
+            reply(&mut client).await,
+            Reply::Failed { message } if message == WATCHING_OFF
+        ));
+    }
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    // Being refused is no use of the device: the hold still ends when idle.
+    let last_action = Instant::now();
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, SHARE).await;
+    assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
     assert!(
         timeout(Duration::from_secs(2), client.read_u8())
             .await
@@ -591,7 +657,9 @@ async fn disconnect_interrupts_provider_preparation_without_waiting_for_claim_ti
     }
 }
 
+mod lease_receipt;
 mod provider;
+mod restart;
 
 #[tokio::test(start_paused = true)]
 async fn stalled_writes_do_not_keep_a_provider_alive() {
@@ -704,14 +772,31 @@ fn only_boot_gets_a_cold_start_budget_inside_the_relay_and_client_deadlines() {
             arguments: Map::new(),
         };
         let seconds = if tool == "boot_device" { 360 } else { 180 };
-        assert_eq!(request.operation_limit(), Duration::from_secs(seconds));
         assert_eq!(
-            request.host_reply_limit(),
+            request.operation_limit(START_SECONDS),
+            Duration::from_secs(seconds)
+        );
+        assert_eq!(
+            request.host_reply_limit(START_SECONDS),
             Duration::from_secs(seconds + 15)
         );
         if tool == "boot_device" {
-            assert_eq!(request.boot_client_limit(), Duration::from_secs(400));
+            assert_eq!(
+                request.boot_client_limit(START_SECONDS),
+                Duration::from_secs(400)
+            );
         }
+        // A Mac whose starts may take longer says so; nothing else waits longer for it.
+        let longer = if tool == "boot_device" { 900 } else { 180 };
+        assert_eq!(request.operation_limit(900), Duration::from_secs(longer));
+        // Neither less than today nor without an end.
+        assert_eq!(request.operation_limit(1), Duration::from_secs(seconds));
+        let most = if tool == "boot_device" {
+            MAX_START_SECONDS
+        } else {
+            180
+        };
+        assert_eq!(request.operation_limit(u64::MAX), Duration::from_secs(most));
     }
 }
 
@@ -854,7 +939,7 @@ async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
         mac.revoked
             .store(expected == SessionEnd::RenewalDenied, Ordering::SeqCst);
         let mut trace = local::LeaseTrace::default();
-        let session = run_claimed(&mut host, &mac, false, &mut trace);
+        let session = run_claimed(&mut host, &mac, false, IDLE, &mut trace);
         let driver = async {
             assert!(matches!(reply(&mut client).await, Reply::Ready));
             request(&mut client, "boot_device").await;
@@ -872,6 +957,31 @@ async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
             _ => Duration::ZERO,
         };
         assert_eq!(start.elapsed(), after);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hold_ends_after_the_idle_time_the_hub_asked_for() {
+    for idle in [Duration::from_secs(60), Duration::from_secs(1800)] {
+        let (mut client, mut host) = duplex(4096);
+        let mac = Mac::default();
+        let mut trace = local::LeaseTrace::default();
+        let session = run_claimed(&mut host, &mac, false, idle, &mut trace);
+        let driver = async {
+            assert!(matches!(reply(&mut client).await, Reply::Ready));
+            // A device action keeps the hold for the same time again.
+            advance(idle - Duration::from_secs(1)).await;
+            request(&mut client, "query_ui_tree").await;
+            assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+        };
+        let start = Instant::now();
+        let (end, ()) = tokio::join!(session, driver);
+        assert_eq!(end, SessionEnd::SessionTimeout, "{idle:?}");
+        assert_eq!(
+            start.elapsed(),
+            idle * 2 - Duration::from_secs(1),
+            "{idle:?}"
+        );
     }
 }
 
@@ -961,20 +1071,23 @@ async fn a_read_near_its_limit_still_settles_inside_the_hubs_reply_window() {
         tool: "query_ui_tree".into(),
         arguments: Map::new(),
     };
-    assert!(tree.operation_limit() + READ_FENCE_AFTER_LIMIT < tree.host_reply_limit());
+    assert!(
+        tree.operation_limit(START_SECONDS) + READ_FENCE_AFTER_LIMIT
+            < tree.host_reply_limit(START_SECONDS)
+    );
     let (mut client, mac) = connect().await;
     mac.slow_tree.store(true, Ordering::SeqCst);
     let start = Instant::now();
     request(&mut client, "query_ui_tree").await;
     mac.reading.notified().await;
-    advance(tree.operation_limit() - Duration::from_secs(1)).await;
+    advance(tree.operation_limit(START_SECONDS) - Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     mac.slow_renew.store(true, Ordering::SeqCst);
     mac.finish_read.notify_one();
     assert!(client.read_u8().await.is_err(), "unconfirmed tree sent");
     assert_eq!(
         start.elapsed(),
-        tree.operation_limit() + READ_FENCE_AFTER_LIMIT
+        tree.operation_limit(START_SECONDS) + READ_FENCE_AFTER_LIMIT
     );
     released(&mac).await;
 }
@@ -1032,4 +1145,193 @@ async fn a_watched_provider_that_stops_answering_still_ends_the_hold_in_bounded_
     assert!(withheld > 1);
     assert_eq!(start.elapsed(), RENEW_INTERVAL + RENEWAL_LIMIT);
     released(&mac).await;
+}
+
+#[test]
+fn fleet_launch_variables_are_scoped_to_a_single_explicit_restart() {
+    let launch = |env: Value, restart: bool| {
+        let args =
+            json!({"bundle_id":"com.example.Notes","environment":env,"terminate_running":restart});
+        Request {
+            tool: "launch_app".into(),
+            arguments: args.as_object().unwrap().clone(),
+        }
+        .operation()
+    };
+    let safe = json!({"APP_MODE":"demo","QA_ATTEMPT":2,"APP_BANNER":true});
+    let (_, args) = launch(safe.clone(), true).unwrap();
+    assert_eq!(args["environment"], safe);
+    assert!(launch(safe, false).is_none());
+    for bad in [
+        json!({}),
+        json!({"APP_MODE":null}),
+        json!({"APP_MODE":["demo"]}),
+        json!({"APP_MODE":"bad\0field"}),
+        json!({"PATH":"other"}),
+        json!({"APP_":"empty"}),
+        json!({"QA_BAD=NAME":"invalid"}),
+        json!({"APP_MODE":"a".repeat(4097)}),
+        json!({"QA_MODE":true,"HOME":"other"}),
+    ] {
+        assert!(launch(bad, true).is_none());
+    }
+}
+
+fn asked(tool: &str, arguments: Value) -> Option<(&'static str, Map<String, Value>)> {
+    Request {
+        tool: tool.into(),
+        arguments: arguments.as_object().unwrap().clone(),
+    }
+    .operation()
+}
+
+#[test]
+fn a_held_device_opens_links_and_ends_apps_only_with_valid_arguments() {
+    assert!(asked("open_url", json!({"url":"example://open?x=1"})).is_some());
+    assert!(asked("open_url", json!({"url":"https://example.com/a"})).is_some());
+    for url in [
+        json!("no scheme"),
+        json!("1bad:thing"),
+        json!("a b:c"),
+        json!("example://x\u{7}"),
+        json!(format!("example://{}", "a".repeat(2100))),
+        json!(5),
+    ] {
+        assert!(asked("open_url", json!({ "url": url })).is_none(), "{url}");
+    }
+    assert!(asked("open_url", json!({"url":"example://x","device":"other"})).is_none());
+    assert!(asked("terminate_app", json!({"bundle_id":"com.example.Notes"})).is_some());
+    for arguments in [
+        json!({"bundle_id":"Notes"}),
+        json!({"bundle_id":"com.example.Notes","device":"other"}),
+        json!({"bundle_id":"../x.y"}),
+        json!({}),
+    ] {
+        assert!(
+            asked("terminate_app", arguments.clone()).is_none(),
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn a_launch_wait_is_between_one_and_one_hundred_twenty_seconds_and_fits_every_deadline_above_it() {
+    for seconds in [1, 30, 120] {
+        assert!(
+            asked(
+                "launch_app",
+                json!({"bundle_id":"com.example.Notes","wait_seconds":seconds})
+            )
+            .is_some()
+        );
+    }
+    for seconds in [json!(0), json!(121), json!(-1), json!("5"), json!(1.5)] {
+        assert!(
+            asked(
+                "launch_app",
+                json!({"bundle_id":"com.example.Notes","wait_seconds":seconds})
+            )
+            .is_none(),
+            "{seconds}"
+        );
+    }
+    let launch = Request {
+        tool: "launch_app".into(),
+        arguments: json!({"bundle_id":"com.example.Notes","wait_seconds":120})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    // The Mac's own limit leaves room for starting the app, the hub waits longer than the Mac,
+    // and the client waits longer than the hub.
+    assert!(launch.operation_limit(START_SECONDS) >= Duration::from_secs(120 + 30));
+    assert!(launch.host_reply_limit(START_SECONDS) > launch.operation_limit(START_SECONDS));
+    assert!(launch.host_reply_limit(START_SECONDS) < Duration::from_secs(200));
+}
+
+#[test]
+fn a_place_inside_an_element_is_allowed_on_every_touch() {
+    for (tool, arguments) in [
+        ("tap", json!({"ref":"@e1","at":[0.5,0.5]})),
+        ("tap", json!({"label":"Volume","at":[1,0.5]})),
+        ("tap", json!({"ref":"@e1","at":[0.5,0.5],"holdMs":900})),
+        ("double_tap", json!({"ref":"@e1","at":[0.1,0.9]})),
+    ] {
+        assert!(
+            asked(tool, arguments.clone()).is_some(),
+            "{tool} {arguments}"
+        );
+    }
+}
+
+fn app_request(tool: &str, arguments: Value) -> Request {
+    Request {
+        tool: tool.into(),
+        arguments: arguments.as_object().unwrap().clone(),
+    }
+}
+
+#[test]
+fn a_mac_without_app_control_is_refused_before_anything_reaches_it() {
+    for (tool, arguments) in [
+        ("open_url", json!({"url":"example://open"})),
+        ("terminate_app", json!({"bundle_id":"com.example.Notes"})),
+        ("tap", json!({"ref":"@e1","at":[0.5,0.5]})),
+        ("double_tap", json!({"ref":"@e1","at":[0.5,0.5]})),
+        (
+            "launch_app",
+            json!({"bundle_id":"com.example.Notes","wait_seconds":60}),
+        ),
+    ] {
+        let mut asked = app_request(tool, arguments.clone());
+        assert_eq!(
+            asked.app_control_refusal(false),
+            Some(crate::protocol::APP_CONTROL_STEP_REFUSED),
+            "{tool}"
+        );
+        assert_eq!(asked.app_control_refusal(true), None, "{tool}");
+    }
+    let mut flow = app_request("check_flow", json!({"appControl":true}));
+    assert_eq!(
+        flow.app_control_refusal(false),
+        Some(crate::protocol::APP_CONTROL_FLOW_REFUSED)
+    );
+    // The flag is the hub's alone, so it is gone before the Mac sees the request.
+    assert!(flow.arguments.is_empty());
+    let mut flow = app_request("check_flow", json!({"appControl":true,"requiresIos":true}));
+    assert_eq!(flow.app_control_refusal(true), None);
+    assert_eq!(json!(flow.arguments), json!({"requiresIos":true}));
+}
+
+#[test]
+fn requests_that_need_no_app_control_pass_an_older_mac() {
+    for (tool, arguments) in [
+        ("tap", json!({"ref":"@e1"})),
+        ("launch_app", json!({"bundle_id":"com.example.Notes"})),
+        ("check_flow", json!({})),
+        ("check_flow", json!({"appControl":false})),
+        ("describe_ui", json!({})),
+    ] {
+        assert_eq!(
+            app_request(tool, arguments).app_control_refusal(false),
+            None,
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn a_file_address_is_never_a_link_for_a_held_device() {
+    for url in [
+        "file:///etc/hosts",
+        "FILE:/etc/hosts",
+        "File:///private/x",
+        "fIlE://host/a",
+    ] {
+        assert!(is_file_url(url), "{url}");
+        assert!(asked("open_url", json!({"url": url})).is_none(), "{url}");
+    }
+    for url in ["https://example.com/file:", "example://open", "profile://x"] {
+        assert!(!is_file_url(url), "{url}");
+    }
 }

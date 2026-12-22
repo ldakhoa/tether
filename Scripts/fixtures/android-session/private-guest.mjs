@@ -32,7 +32,9 @@ export function privateGuest(expected, env = process.env, root = process.cwd(), 
     }
     function listener(target = port) {
         const reply = command('/usr/sbin/lsof', ['-nP', '-a', '-iTCP:' + target, '-sTCP:LISTEN', '-Fp'], 'listener check')
-        return /^p([1-9]\d*)$/.exec(reply)?.[1]
+        // Some macOS lsof builds include one f field per descriptor
+        // even with -Fp. Require exactly one process record.
+        return /^p([1-9]\d*)(?:\nf\d+)*$/.exec(reply)?.[1]
     }
     let pid
     function verifyHeadless() {

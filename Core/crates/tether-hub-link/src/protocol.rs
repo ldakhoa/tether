@@ -55,6 +55,9 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const FEATURE_LOAD: &str = "load";
 pub const FEATURE_RUNTIMES: &str = "runtimes";
 pub const FEATURE_RESCAN: &str = "rescan";
+/// A disposable worker says which baseline its device was made from, and one worker of a pool
+/// lists the pool's ([`HostMessage::Baselines`]). Sent only to a hub that lists it.
+pub const FEATURE_BASELINES: &str = "baselines_v1";
 pub const RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The feature that says a side keeps one person per device. A Mac lists it in
@@ -68,9 +71,22 @@ pub const FEATURE_SESSIONS: &str = "sessions";
 /// applying the full inventory. Neither peer assumes support from sessions alone.
 pub const FEATURE_CONFIRM_SESSIONS: &str = "confirm_sessions_v1";
 pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
+/// A Mac lists it in [`HostMessage::Hello`] when its device agents take
+/// [`crate::agent::RESTART_WITH_BUILD`]. A hub refuses that request for a Mac that does not list
+/// it, before anything reaches the Mac.
+pub const FEATURE_RESTART_WITH_BUILD: &str = "restart_with_build_v1";
 /// Mac policy for this connection. Missing features make no isolation promise.
 pub const FEATURE_AGENTS_ONLY: &str = "agents_only_v1";
 pub const FEATURE_SINGLE_USE: &str = "single_use_v1";
+/// A Mac that opens links and ends an app on a held device, takes a place inside an element on a
+/// touch, and waits as long as a launch asks. A hub sends such a request only to a Mac that
+/// lists it, and tells the person which side to update otherwise.
+pub const FEATURE_APP_CONTROL: &str = "app_control_v1";
+/// What a hub says when a flow needs `FEATURE_APP_CONTROL` and the Mac lacks it.
+pub const APP_CONTROL_FLOW_REFUSED: &str = "This Mac is too old for the flow's open_url, terminate, launch wait or element place steps. Update Tether on the Mac. No steps ran.";
+/// The same for one device step.
+pub const APP_CONTROL_STEP_REFUSED: &str =
+    "This Mac is too old for this device step. Update Tether on the Mac. Nothing was sent.";
 
 /// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
 /// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
@@ -88,6 +104,35 @@ pub const FEATURE_END_SESSION: &str = "end_session";
 pub const FEATURE_TRANSFER_SESSION: &str = "transfer_session";
 pub const FEATURE_MANAGE_DEVICES: &str = "manage_devices";
 pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
+/// The feature that says a Mac takes the hub's idle limit for an agent's hold in
+/// [`HubMessage::OpenAgentCircuit::idle_seconds`]. A hub sends the field only to a Mac that lists
+/// it; a Mac without it ends a hold that sits idle after [`crate::agent::IDLE`], and the hub still
+/// ends one earlier when its own limit is lower.
+pub const FEATURE_LEASE_IDLE: &str = "lease_idle_v1";
+/// The Mac keeps files for each device a client holds, through a lease channel
+/// ([`crate::lease`]). Sent only when the Mac's owner turned files on.
+pub const FEATURE_LEASE_FILES: &str = "lease_files_v1";
+/// The Mac forwards ports of each device a client holds. Sent only when the owner turned it on.
+pub const FEATURE_LEASE_PORTS: &str = "lease_ports_v1";
+/// The Mac lends adb for each Android device a client holds. Sent only when the owner turned it
+/// on.
+pub const FEATURE_LEASE_ADB: &str = "lease_adb_v1";
+/// The feature that says a side reports, or records, what happens on a Mac as typed events
+/// ([`HostMessage::Events`]). A Mac lists it in [`HostMessage::Hello`] when it can report them; a
+/// hub lists it in [`HubMessage::Welcome`] only when the Mac did and it records them. A Mac sends
+/// events only to a hub that lists it: a hub from before them closes the link on a message it
+/// does not know.
+pub const FEATURE_EVENTS: &str = "events_v1";
+/// The feature that says a Mac reports its policy for iOS runtimes and Android images
+/// ([`HostMessage::Components`]) and answers [`HubMessage::Component`], refusing what the policy
+/// does not allow. A hub lists it in its welcome only to such a Mac; without it a Mac reports
+/// nothing, because an older hub closes the link on a message it does not know.
+pub const FEATURE_COMPONENTS: &str = "components_v1";
+/// The feature that says a Mac takes a still of a device's screen when the hub asks for one
+/// ([`HubMessage::ScreenPreview`]). A Mac lists it in [`HostMessage::Hello`] only when its owner
+/// started it with `--screen-previews`, and never when it serves agents alone; a hub asks only a
+/// Mac that lists it.
+pub const FEATURE_SCREEN_PREVIEWS: &str = "screen_previews_v1";
 
 /// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
 /// new session.
@@ -155,9 +200,20 @@ pub enum HostMessage {
     /// The Mac's devices, all of them, sent after the welcome and whenever they change.
     Devices {
         devices: Vec<DeviceSummary>,
+        /// How much runs on the Mac and what stops its next start, sent only to a hub whose
+        /// welcome lists [`FEATURE_ADMISSION`]. A hub from before the limits ignores it, and a Mac
+        /// from before sends none. A Mac that sends it also understands the `limits` argument of
+        /// `boot_device` ([`crate::capacity::REASONS_ARGUMENT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capacity: Option<crate::capacity::MacCapacity>,
     },
     Runtimes {
         inventory: Option<RuntimeInventory>,
+    },
+    /// The baselines of a disposable worker and its pool, sent when they change and only to a
+    /// hub whose welcome lists [`FEATURE_BASELINES`].
+    Baselines {
+        report: crate::baseline::report::Report,
     },
     /// The pairing code for the browser of [`HubMessage::StartPairing`] number `request`.
     PairingCode {
@@ -180,9 +236,127 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The answer to [`HubMessage::ScreenPreview`] number `request`: a JPEG in base64 that
+    /// [`crate::preview`] accepts, or none when the device may not be pictured now. It never says
+    /// why.
+    ScreenPreviewAnswer {
+        request: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jpeg: Option<String>,
+    },
+    /// What happened on the Mac since the last report, sent only to a hub whose welcome lists
+    /// [`FEATURE_EVENTS`], at most [`EVENTS_PER_MESSAGE`] at a time. `dropped` counts the events
+    /// that did not fit in the Mac's queue of [`EVENT_OUTBOX_LIMIT`] since the last report.
+    Events {
+        events: Vec<HostEvent>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        dropped: u32,
+    },
+    /// The Mac's policy for iOS runtimes and Android images and the operations a hub asked for,
+    /// sent after the welcome and whenever they change, only to a hub whose welcome lists
+    /// [`FEATURE_COMPONENTS`].
+    Components(tether_components::Report),
+    /// The answer to a [`HubMessage::Component`] that asks for a list.
+    ComponentList(tether_components::ListAnswer),
     /// A message of a later version: a hub reads it as nothing. Never sent.
     #[serde(other)]
     Unknown,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The most events a Mac keeps while it cannot send them.
+pub const EVENT_OUTBOX_LIMIT: usize = 256;
+/// The most events in one [`HostMessage::Events`].
+pub const EVENTS_PER_MESSAGE: usize = 64;
+
+/// What a Mac reports about itself and its devices. Each kind names a fact, never text: the
+/// hub stamps the event with the Mac of the connection it came over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostEventKind {
+    /// A disposable device was created for an agent.
+    Provisioned,
+    /// A device finished booting and waits, warm, for its first agent.
+    Warmed,
+    /// The warm pool started a device to replace one that was taken.
+    Replenishing,
+    /// A disposable device was deleted after use or when idle.
+    Retired,
+    /// A device's cleanup could not be confirmed, so it is kept out of use.
+    CleanupUnconfirmed,
+    /// A started device nobody held stopped running by itself.
+    Crashed,
+    /// The Mac's memory pressure changed (`reason`: `normal`, `warning`, `critical`).
+    WorkerPressure,
+    /// The Mac's free disk space fell below 4 GiB (`count`: GiB free).
+    LowDisk,
+    /// Xcode's simulator service, or one simulator (`device`), has a problem Tether can name
+    /// (`reason`, such as `service_not_answering`).
+    SimulatorProblem,
+    /// Tether ended the simulator service so that a working one starts (`reason`: why).
+    SimulatorServiceRestarted,
+    /// What [`Self::SimulatorProblem`] named works again.
+    SimulatorRecovered,
+    /// An installation a hub asked for began. For the four kinds about components, `device`
+    /// holds the component's key, such as `ios-26.0`.
+    ComponentStarted,
+    ComponentInstalled,
+    /// It failed after it began (`reason`: a [`tether_components::Reason`]).
+    ComponentFailed,
+    ComponentRemoved,
+    /// A device takes much longer to start than devices usually do (`reason`: the stage it is
+    /// in, such as `bootstatus`). Once for each start.
+    BootStalled,
+    /// After the Mac restarted, a worker's slot was cleared of what the last worker left there
+    /// (`device`, when it left one).
+    Recovered,
+    /// After the Mac restarted, a worker's slot could not be cleared and waits for a person.
+    RecoveryFailed,
+    /// A person had a parked slot's device removed with `worker recover` or `worker empty`.
+    Purged,
+    /// A person asked for that, and the device could not be removed.
+    PurgeFailed,
+    /// What Tether controls a real device with started (`reason`: `xctest` or `hid`).
+    DriverStarted,
+    /// How much processor time a prepared device uses while nobody holds it (`count`: percent of
+    /// one core; `reason`: the simulator's service tier).
+    IdleCpu,
+    /// A baseline was saved in a worker pool. For the three baseline events and the two about
+    /// settling, `reason` is the baseline's `name@version`.
+    BaselineSaved,
+    /// A baseline was removed from a worker pool.
+    BaselineRemoved,
+    /// A baseline no longer fits its Mac, such as after its runtime was updated.
+    BaselineStale,
+    /// A started device waits until its own processes are quiet.
+    SettleStarted,
+    /// That wait ended (`count`: its seconds).
+    SettleEnded,
+    /// A kind from a later version: the hub ignores it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One thing that happened on a Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEvent {
+    pub event: HostEventKind,
+    /// When it happened, in seconds since 1970, by the Mac's clock.
+    pub at: i64,
+    /// The device it is about, by the Mac's device ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// A short code that says more, such as `critical` or a tier's name: letters, digits, `-`
+    /// and `_`, at most 32 of them, or a baseline's `name@version` where the event is about one.
+    /// Anything else is left out by the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A number that says more, such as the GiB free on the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
 }
 
 /// How busy a Mac is, as it reports it to a hub.
@@ -259,6 +433,19 @@ pub enum HubMessage {
         library_transfers: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         watch_edge: Option<u32>,
+        /// How long the hold may sit without a request before the Mac lets the device go, in
+        /// seconds. Sent only to a Mac that lists [`FEATURE_LEASE_IDLE`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_seconds: Option<u64>,
+    },
+    /// Dial circuit `circuit` and serve the lease channel of the hold on agent circuit
+    /// `agent_circuit` on it, doing only what `allow` names. Sent only to a Mac whose hello lists
+    /// a lease feature; a Mac from before ignores it, and the hub's claim times out.
+    OpenLeaseChannel {
+        circuit: String,
+        agent_circuit: String,
+        #[serde(deserialize_with = "crate::lease::known_features")]
+        allow: Vec<crate::lease::Feature>,
     },
     /// A member's browser asks to pair: open a pairing and answer with its code.
     /// `requester` names the member and their browser, for the Mac to show or log. `member` says
@@ -286,6 +473,10 @@ pub enum HubMessage {
     DisconnectGrace {
         seconds: u64,
     },
+    /// List, install or remove iOS runtimes and Android images. Sent only to a Mac whose hello
+    /// lists [`FEATURE_COMPONENTS`]. An installation's result comes with
+    /// [`HostMessage::Components`], on this connection or a later one.
+    Component(tether_components::Request),
     /// A member asks, from the hub's page, to end their waiting session on device `device`.
     /// Sent only to a Mac whose hello lists [`FEATURE_END_SESSION`]. The Mac ends it only when
     /// the session is member `member`'s, and answers [`HostMessage::SessionEndAnswer`].
@@ -302,6 +493,12 @@ pub enum HubMessage {
         device: String,
         session: String,
         replacement: String,
+    },
+    /// Take one still of device `device` and answer [`HostMessage::ScreenPreviewAnswer`]. Sent
+    /// only to a Mac whose hello lists [`FEATURE_SCREEN_PREVIEWS`].
+    ScreenPreview {
+        request: u64,
+        device: String,
     },
 }
 
@@ -346,6 +543,9 @@ pub struct ConfirmedSession {
 pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation: Option<String>,
+    /// Fresh success marker for a reinstall of the same archive on one grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_event: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// `held`, or `waiting` while the holder is away and the session waits for them until
@@ -388,6 +588,9 @@ pub struct DeviceSummary {
     pub os_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Public catalog identity of a disposable guest. Never an SDK path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_image: Option<String>,
     /// Confirmed device features. Absence is an empty set on older Macs.
     #[serde(
         default,
@@ -410,13 +613,22 @@ pub struct DeviceSummary {
     /// Why the device cannot be used now, in the Mac's words, while its state is `unavailable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// An enrolled lab phone's tags and state, sent only between a Mac and a hub that both list
+    /// [`crate::lab::FEATURE_LAB_DEVICES`]. None for every other device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<crate::lab::LabSummary>,
+    /// The tags the Mac gives the device in its own settings ([`crate::mac`]): the Mac's
+    /// statement, which a hub from before ignores.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// A start that waits on a Mac that starts one device at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartSummary {
-    /// Why it waits: [`START_AFTER_ANOTHER`] or [`START_LOW_MEMORY`]. A string, so that a hub
-    /// shows a reason it does not know yet.
+    /// Why it waits: [`START_AFTER_ANOTHER`], [`START_LOW_MEMORY`] or a limit of the Mac
+    /// ([`crate::capacity::StartLimit::reason`]). A string, so that a hub shows a reason it does
+    /// not know yet.
     pub reason: String,
     /// When it starts anyway if it is still waiting, in seconds since 1970 by the Mac's clock.
     pub until: i64,
@@ -470,11 +682,72 @@ pub fn bounded_inventory(devices: Vec<DeviceSummary>, single_use: bool) -> Vec<D
                             .is_none_or(|member| exact_key(&member.id))
                 })
         })
-        .map(DeviceSummary::truncated)
+        .map(|mut row| {
+            if !single_use
+                || row
+                    .worker_image
+                    .as_deref()
+                    .is_some_and(|id| !valid_catalog_image(&row.kind, &row.platform, id))
+            {
+                row.worker_image = None;
+            }
+            row.truncated()
+        })
         .collect()
 }
 
+/// Public provider identifiers shared by disposable-device discovery and
+/// local baseline selection. Never shorten an image into a different one.
+pub fn valid_catalog_image(kind: &str, platform: &str, id: &str) -> bool {
+    let version = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|c| c.is_ascii_digit());
+    match (kind, platform) {
+        ("simulator", "iOS" | "iPadOS") => {
+            let Some(raw) = id.strip_prefix("com.apple.CoreSimulator.SimRuntime.iOS-") else {
+                return false;
+            };
+            (2..=3).contains(&raw.split('-').count()) && raw.split('-').all(version)
+        }
+        ("emulator", "android" | "Android") => {
+            let Some(raw) = id.strip_prefix("android-") else {
+                return false;
+            };
+            let mut parts = raw.split('.');
+            parts.next().is_some_and(version)
+                && matches!(
+                    parts.next(),
+                    Some(
+                        "default"
+                            | "google_apis"
+                            | "google_apis_playstore"
+                            | "aosp_atd"
+                            | "google_atd"
+                    )
+                )
+                && matches!(
+                    parts.next(),
+                    Some("arm64-v8a" | "x86_64" | "x86" | "armeabi-v7a")
+                )
+                && parts.next().is_none()
+        }
+        _ => false,
+    }
+}
+
 impl DeviceSummary {
+    /// Whether two reports with one id are of the same device: nothing a client chose it by has
+    /// changed. What it is doing, and who holds it, may differ.
+    pub fn same_device(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.kind == other.kind
+            && self.platform == other.platform
+            && self.os_version == other.os_version
+            && self.worker_image == other.worker_image
+            && self.model == other.model
+            && self.name == other.name
+            && self.capabilities == other.capabilities
+            && self.lab.as_ref().map(|lab| &lab.tags) == other.lab.as_ref().map(|lab| &lab.tags)
+    }
+
     /// Limit descriptive fields only after verifying the original keys.
     fn truncated(mut self) -> Self {
         self.service_tier = self.service_tier.filter(|tier| {
@@ -504,6 +777,9 @@ impl DeviceSummary {
             session.installation = session.installation.take().filter(|value| {
                 session.holder == HOLDER_MEMBER && session.id.is_some() && value.len() <= 84
             });
+            if session.installation.is_none() {
+                session.installation_event = None;
+            }
             truncate(&mut session.state);
             truncate(&mut session.holder);
             if let Some(member) = &mut session.member {
@@ -513,6 +789,7 @@ impl DeviceSummary {
         if let Some(start) = self.start.as_mut() {
             truncate(&mut start.reason);
         }
+        self.tags = crate::mac::bounded_tags(self.tags);
         self
     }
 }
@@ -685,11 +962,13 @@ mod tests {
             kind: "simulator".into(),
             platform: "iOS".into(),
             os_version: None,
+            worker_image: None,
             service_tier: None,
             capabilities: Default::default(),
             state: "booted".into(),
             session: Some(SessionSummary {
                 installation: None,
+                installation_event: None,
                 id: None,
                 state: SESSION_WAITING.into(),
                 holder: HOLDER_MEMBER.into(),
@@ -703,6 +982,8 @@ mod tests {
             start: None,
             model: None,
             unavailable_reason: None,
+            lab: None,
+            tags: Vec::new(),
         };
         let text = serde_json::to_string(&held).unwrap();
         assert_eq!(
@@ -757,6 +1038,7 @@ mod tests {
             kind: "simulator".into(),
             platform: "iOS".into(),
             os_version: Some("26.0".into()),
+            worker_image: None,
             service_tier: None,
             capabilities: Default::default(),
             state: "shutdown".into(),
@@ -767,6 +1049,8 @@ mod tests {
             }),
             model: None,
             unavailable_reason: None,
+            lab: None,
+            tags: Vec::new(),
         };
         let text = serde_json::to_string(&waiting).unwrap();
         assert_eq!(
@@ -822,6 +1106,7 @@ mod tests {
             kind: "physical".into(),
             platform: "iOS".into(),
             os_version: None,
+            worker_image: None,
             service_tier: None,
             capabilities: Default::default(),
             state: "unavailable".into(),
@@ -829,6 +1114,8 @@ mod tests {
             start: None,
             model: Some("iPhone 17 Pro".into()),
             unavailable_reason: Some("Device is locked".into()),
+            lab: None,
+            tags: Vec::new(),
         };
         let text = serde_json::to_string(&unavailable).unwrap();
         assert_eq!(
@@ -925,6 +1212,47 @@ mod tests {
     }
 
     #[test]
+    fn worker_images_require_a_single_use_provider_and_a_public_catalog_id() {
+        let announced = |image: &str, single: bool, kind: &str, platform: &str| {
+            let mut value = serde_json::to_value(guest("test")).unwrap();
+            value["kind"] = serde_json::json!(kind);
+            value["platform"] = serde_json::json!(platform);
+            value["worker_image"] = serde_json::json!(image);
+            let row = serde_json::from_value(value).unwrap();
+            let bounded = bounded_inventory(vec![row], single);
+            assert_eq!(bounded.len(), 1);
+            serde_json::to_value(&bounded[0]).unwrap()["worker_image"].clone()
+        };
+        let android = "android-35.google_apis.arm64-v8a";
+        let ios = "com.apple.CoreSimulator.SimRuntime.iOS-27-0";
+        assert_eq!(announced(android, true, "emulator", "android"), android);
+        assert_eq!(announced(ios, true, "simulator", "iOS"), ios);
+        for bad in [
+            ios,
+            "/private/data",
+            "android-35.arm64-v8a",
+            "android-35..x86_64",
+            "android-35.google_apis.arm64-v8a.extra",
+            "android-35.a/../b.x86_64",
+            "android-35.test.arm64-v8a\n",
+        ] {
+            assert!(announced(bad, true, "emulator", "android").is_null());
+        }
+        assert!(announced(android, false, "emulator", "android").is_null());
+        assert!(announced(android, true, "physical", "android").is_null());
+        assert!(announced(android, true, "simulator", "iOS").is_null());
+        assert!(
+            announced(
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-my-name",
+                true,
+                "simulator",
+                "iOS"
+            )
+            .is_null()
+        );
+    }
+
+    #[test]
     fn a_collision_past_the_inventory_limit_cannot_publish_an_alias() {
         let mut rows: Vec<_> = (0..MAX_DEVICES)
             .map(|n| guest(&format!("phone-{n}")))
@@ -976,6 +1304,7 @@ mod tests {
             held.session = Some(SessionSummary {
                 id: Some(session.into()),
                 installation: None,
+                installation_event: None,
                 holder: HOLDER_MEMBER.into(),
                 state: SESSION_HELD.into(),
                 member: Some(MemberRef {
@@ -991,6 +1320,7 @@ mod tests {
         legacy.session = Some(SessionSummary {
             id: None,
             installation: None,
+            installation_event: None,
             holder: HOLDER_AGENT.into(),
             state: SESSION_HELD.into(),
             member: None,
@@ -1005,5 +1335,67 @@ mod tests {
         let mut text = "é".repeat(MAX_FIELD_CHARS + 5);
         truncate(&mut text);
         assert_eq!(text.chars().count(), MAX_FIELD_CHARS);
+    }
+
+    #[test]
+    fn the_idle_limit_is_additive_on_the_agent_circuit() {
+        // A hub from before the field sends none, and a Mac reads that as "no limit given".
+        let old = r#"{"type":"open_agent_circuit","circuit":"c","device":"phone"}"#;
+        assert!(matches!(
+            serde_json::from_str::<HubMessage>(old).unwrap(),
+            HubMessage::OpenAgentCircuit {
+                idle_seconds: None,
+                ..
+            }
+        ));
+        let mut message: HubMessage = serde_json::from_str(old).unwrap();
+        assert!(
+            !serde_json::to_string(&message)
+                .unwrap()
+                .contains("idle_seconds")
+        );
+        if let HubMessage::OpenAgentCircuit { idle_seconds, .. } = &mut message {
+            *idle_seconds = Some(90);
+        }
+        let text = serde_json::to_string(&message).unwrap();
+        assert!(text.contains(r#""idle_seconds":90"#), "{text}");
+        assert_eq!(serde_json::from_str::<HubMessage>(&text).unwrap(), message);
+    }
+
+    #[test]
+    fn a_device_is_the_same_while_nothing_a_client_chose_it_by_changes() {
+        let row = |change: serde_json::Value| -> DeviceSummary {
+            let mut row = serde_json::json!({
+                "id": "a", "name": "Test iPhone", "kind": "simulator", "platform": "iOS",
+                "state": "booted", "lab": {"tags": ["ci"], "state": "ready"},
+            });
+            for (key, value) in change.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            serde_json::from_value(row).unwrap()
+        };
+        let first = row(serde_json::json!({}));
+        for same in [
+            serde_json::json!({"state": "shutdown"}),
+            serde_json::json!({"lab": {"tags": ["ci"], "state": "held"}}),
+        ] {
+            assert!(first.same_device(&row(same)));
+        }
+        let mut image = first.clone();
+        image.worker_image = Some("another".into());
+        assert!(!first.same_device(&image));
+        for changed in [
+            serde_json::json!({"id": "b"}),
+            serde_json::json!({"name": "Test iPad"}),
+            serde_json::json!({"kind": "emulator"}),
+            serde_json::json!({"platform": "iPadOS"}),
+            serde_json::json!({"model": "iPhone 17"}),
+            serde_json::json!({"lab": {"tags": ["qa"], "state": "ready"}}),
+        ] {
+            assert!(!first.same_device(&row(changed.clone())), "{changed}");
+        }
+        let mut version = first.clone();
+        version.os_version = Some("26.1".into());
+        assert!(!first.same_device(&version));
     }
 }

@@ -39,6 +39,7 @@ pub(super) fn metadata(bytes: &[u8], app: &str, ipa: File) -> Result<Metadata> {
         process_name: text(executable).filter(|name| name.len() <= 255 && name == executable),
         version: version("CFBundleShortVersionString"),
         number: version("CFBundleVersion"),
+        abis: None,
     })
 }
 

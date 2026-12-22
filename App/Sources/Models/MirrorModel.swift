@@ -69,6 +69,7 @@ final class MirrorModel {
     var notice: Notice?
 
     private let registry: DeviceRegistry
+    @ObservationIgnored private var registrationIsCurrent: (@Sendable () -> Bool)?
     private let recorder: (any RecordingService)?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var orientationTask: Task<Void, Never>?
@@ -121,7 +122,22 @@ final class MirrorModel {
     }
 
     func update(_ device: DeviceDescriptor) {
+        let replaced = !matchesGuest(device) || registrationIsCurrent?() == false
         if device != self.device { self.device = device }
+        if replaced { reattach() }
+    }
+
+    private func matchesGuest(_ other: DeviceDescriptor) -> Bool {
+        device.id.rawValue.utf8.elementsEqual(other.id.rawValue.utf8)
+            && device.backendID == other.backendID && device.kind == other.kind
+            && device.emulatorGeneration == other.emulatorGeneration
+    }
+
+    /// Only a picture from the guest named by both the mirror and its open
+    /// session can be frozen or used to enrich a review.
+    var reviewSession: (any DeviceSession)? {
+        guard let session, registrationIsCurrent?() == true, matchesGuest(session.device) else { return nil }
+        return session
     }
 
     // MARK: Connection
@@ -229,7 +245,10 @@ final class MirrorModel {
         connectTask = Task { [weak self] in
             do {
                 let session = try await registry.session(for: id)
+                let current = await registry.registrationCheck(for: session)
                 guard !Task.isCancelled else { return }
+                guard let current, current() else { throw DeviceError.deviceNotFound(id.rawValue) }
+                self?.registrationIsCurrent = current
                 self?.attach(session)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -253,6 +272,7 @@ final class MirrorModel {
         let id = deviceID
         connectTask = Task { [weak self] in
             await registry.closeSession(for: id)
+            guard !Task.isCancelled else { return }
             self?.connectTask = nil
             self?.connect()
         }
@@ -361,6 +381,7 @@ final class MirrorModel {
         posture = nil
         input?.stop()
         input = nil
+        registrationIsCurrent = nil
         session = nil
         display = nil
         capabilities = []

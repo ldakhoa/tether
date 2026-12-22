@@ -102,10 +102,12 @@ pub struct Selector {
     #[serde(skip)]
     bare: Option<String>,
     id: Option<String>,
+    #[serde(alias = "text")]
     label: Option<String>,
     role: Option<String>,
     index: Option<usize>,
     exact: Option<bool>,
+    #[serde(alias = "timeout")]
     within: Option<f64>,
 }
 
@@ -210,6 +212,35 @@ impl Selector {
         matched
     }
 
+    /// Says which elements an ambiguous selector matched, so the flow can name one: role, label
+    /// and identifier of at most ten. A secure or editable element, and any text that is not a
+    /// plain short name, shows only its role, never what was typed into it.
+    pub fn candidates(matched: &[&Element]) -> String {
+        const SHOWN: usize = 10;
+        let mut parts: Vec<String> = matched
+            .iter()
+            .take(SHOWN)
+            .map(|element| {
+                let mut part = role_key(&element.role);
+                let label = element
+                    .label
+                    .as_deref()
+                    .filter(|text| element.secure != Some(true) && !element.input() && safe(text));
+                if let Some(label) = label {
+                    part.push_str(&format!(" \"{label}\""));
+                }
+                if let Some(id) = element.identifier.as_deref().filter(|text| safe(text)) {
+                    part.push_str(&format!(" (id {id})"));
+                }
+                part
+            })
+            .collect();
+        if matched.len() > SHOWN {
+            parts.push(format!("and {} more", matched.len() - SHOWN));
+        }
+        parts.join("; ")
+    }
+
     pub fn repairs(&self, snapshot: &Snapshot) -> Vec<Value> {
         let matches = self.matches(snapshot);
         let names: Vec<_> = [&self.bare, &self.id, &self.label]
@@ -303,7 +334,7 @@ fn key(text: &str) -> Vec<char> {
         .collect()
 }
 
-fn edit_distance(left: &[char], right: &[char]) -> usize {
+pub(super) fn edit_distance(left: &[char], right: &[char]) -> usize {
     let mut row: Vec<_> = (0..=right.len()).collect();
     for (index, first) in left.iter().enumerate() {
         let mut diagonal = row[0];
@@ -421,6 +452,34 @@ mod tests {
         assert!(find(json!({"label":"sav", "exact":true})).is_empty());
         assert_eq!(find(json!("Hint")), ["@e3"]);
         assert!(find(json!({"label":"Hint"})).is_empty());
+    }
+
+    #[test]
+    fn an_ambiguous_selector_names_its_candidates_without_typed_or_secret_text() {
+        let mut rows: Vec<(&str, &str, &str)> = vec![
+            ("Button", "save-a", "Save"),
+            ("TextField", "", "typed-secret-text"),
+            ("Button", "", "Save ${VAR}"),
+        ];
+        for _ in 0..10 {
+            rows.push(("Button", "more", "Save"));
+        }
+        let mut page = screen(&rows);
+        page.elements[2].secure = Some(true);
+        let matched: Vec<&Element> = page.elements.iter().collect();
+        let text = Selector::candidates(&matched);
+        assert!(
+            text.starts_with("button \"Save\" (id save-a); textfield; button"),
+            "{text}"
+        );
+        assert!(!text.contains("typed-secret-text") && !text.contains("${VAR}"));
+        assert!(!text.contains("Hint"), "a value is never shown");
+        assert_eq!(
+            text.matches(';').count(),
+            10,
+            "ten candidates and the count of the rest"
+        );
+        assert!(text.ends_with("and 3 more"), "{text}");
     }
 
     #[test]

@@ -230,4 +230,34 @@ struct SimulatorSlimBootTests {
         store.update(udid: "U", bootTime: "new") { $0.slim = true }
         #expect(store.record(udid: "U", bootTime: "new")?.serviceTier == nil)
     }
+
+    // MARK: What a Mac adds (`--slim-keep`, `--slim-disable`)
+
+    @Test func theServicesAMacMayTurnOffAreOnesTheSlimTierAlreadyDoes() {
+        let optional = Set(SimulatorSlimBoot.optionalServices.map { "com.apple.\($0)" })
+        #expect(optional.isSubset(of: SimulatorSlimBoot.services(for: .init(.slim))))
+        #expect(optional.isDisjoint(with: SimulatorSlimBoot.disabledServices))
+        #expect(optional.isDisjoint(with: SimulatorSlimBoot.neverDisabled))
+    }
+
+    @Test func aMacsOwnListsChangeOnlySlimStarts() {
+        let plain = SimulatorSlimBoot.services(for: .init(.slim, keep: [.push]))
+        #expect(!plain.contains("com.apple.apsd"))
+        let more = SimulatorSlimBoot.services(for: .init(.slim, keep: [.push]), disable: ["swcd", "apsd", "sharingd"])
+        // The feature that is kept wins, and a service that is not on the list is not touched.
+        #expect(!more.contains("com.apple.apsd"))
+        #expect(!more.contains("com.apple.sharingd"))
+        #expect(more.contains("com.apple.swcd"))
+        #expect(SimulatorSlimBoot.services(for: .init(.lean), disable: ["swcd"]) == SimulatorSlimBoot.services(for: .init(.lean)))
+        #expect(SimulatorSlimBoot.services(for: .init(.stock), disable: ["swcd"]).isEmpty)
+    }
+
+    @Test func aSlimSimulatorKeepsAndDisablesWhatTheMacSays() {
+        #expect(SimulatorSlimBoot.slimServices(keep: [], disable: []) == SimulatorSlimBoot.disabledServices)
+        let disabled = SimulatorSlimBoot.slimServices(keep: [], disable: ["apsd", "sharingd"])
+        #expect(Set(disabled) == Set(SimulatorSlimBoot.disabledServices).union(["com.apple.apsd"]))
+        #expect(!SimulatorSlimBoot.slimServices(keep: [.push], disable: ["apsd"]).contains("com.apple.apsd"))
+        #expect(SimulatorSlimBoot.disabledServices.contains("com.apple.newsd"))
+        #expect(!SimulatorSlimBoot.slimServices(keep: [.news], disable: []).contains("com.apple.newsd"))
+    }
 }

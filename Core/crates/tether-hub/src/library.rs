@@ -29,6 +29,17 @@ fn contributor<'a>(
     Ok(id.as_deref().and_then(|id| names.get(id).copied()))
 }
 
+/// The name of whoever a build or recording belongs to. Rows from before ids were kept name
+/// nobody; an id that is no longer on the roster is a removed member.
+fn shown<'a>(row: &Row, column: &str, names: &Contributors<'a>) -> rusqlite::Result<&'a str> {
+    let kept = row.get::<_, Option<String>>(column)?;
+    Ok(match contributor(row, column, names)? {
+        Some(name) => name,
+        None if kept.is_some() => "Removed member",
+        None => "",
+    })
+}
+
 #[derive(Debug)]
 pub struct Error(pub StatusCode, pub String);
 
@@ -69,7 +80,7 @@ impl From<rusqlite::Error> for Error {
                 conflict()
             }
             _ => {
-                crate::log(&format!("Could not update the build library: {error}"));
+                crate::log_error(&format!("Could not update the build library: {error}"));
                 Self(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "The library is unavailable. Try again.".into(),
@@ -81,7 +92,7 @@ impl From<rusqlite::Error> for Error {
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        crate::log(&format!("Could not access a library file: {error}"));
+        crate::log_error(&format!("Could not access a library file: {error}"));
         Self(
             StatusCode::INSUFFICIENT_STORAGE,
             "Check the hub’s available disk space and permissions.".into(),
@@ -116,7 +127,7 @@ pub fn discard(database: &Connection, folder: &std::path::Path) -> rusqlite::Res
         if let Err(error) = std::fs::remove_file(folder.join(&file))
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            crate::log(&format!(
+            crate::log_error(&format!(
                 "Could not remove an expired library file: {error}"
             ));
             continue;
@@ -127,8 +138,13 @@ pub fn discard(database: &Connection, folder: &std::path::Path) -> rusqlite::Res
 }
 
 pub fn setting(key: &str, fallback: u64) -> u64 {
-    std::env::var(key)
-        .ok()
+    positive(std::env::var(key).ok().as_deref(), fallback)
+}
+
+/// `value` as a whole number above zero; anything else (no value, zero, a negative number, a
+/// fraction, a word, nothing at all) is `fallback`.
+fn positive(value: Option<&str>, fallback: u64) -> u64 {
+    value
         .and_then(|value| value.parse().ok())
         .filter(|value| *value > 0)
         .unwrap_or(fallback)
@@ -396,11 +412,11 @@ pub fn add_build(
     let app = match_app(database, meta, fields, now)?;
     let review = status(fields, "status")?;
     database.execute(
-        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploader_id,uploaded_at,completed_at,file,bytes,process_name)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?11,?12,?13,?14,?15)",
+        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploader_id,uploaded_at,completed_at,file,bytes,process_name,abis)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?11,?12,?13,?14,?15,?16)",
         params![app, meta.platform, meta.bundle_id, meta.version, meta.number,
             text(fields, "version_name")?, text(fields, "build_number")?, text(fields, "label")?,
-            review, actor.id, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name],
+            review, actor.id, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name, meta.abis],
     )?;
     let build_id = database.last_insert_rowid();
     if let Some(body) = fields.get("comment") {
@@ -412,6 +428,7 @@ pub fn add_build(
                 .ok_or_else(|| invalid("Expected comment text."))?,
             None,
             now,
+            names,
         )?;
     }
     build(database, build_id, names)
@@ -425,7 +442,8 @@ fn build_row(row: &Row, names: &Contributors<'_>) -> rusqlite::Result<Value> {
     Ok(
         json!({"id":number("id")?, "app_id":number("app_id")?, "name":string("name")?, "platform":string("platform")?, "bundle_id":string("bundle_id")?,
         "process_name":string("process_name")?, "version_name":string("version")?, "build_number":string("number")?, "version_label":string("label")?, "status_label":string("status")?,
-        "binary":{"version_name":string("file_version")?,"build_number":string("file_number")?}, "uploader":contributor(row, "uploader_id", names)?.unwrap_or_default(),
+        "abis":string("abis")?.map(|list| list.split(',').filter(|abi| !abi.is_empty()).map(str::to_owned).collect::<Vec<_>>()),
+        "binary":{"version_name":string("file_version")?,"build_number":string("file_number")?}, "uploader":shown(row, "uploader_id", names)?,
         "uploaded_at":number("uploaded_at")?, "completed_at":number("completed_at")?, "delete_after":number("delete_after")?, "bytes":number("bytes")?}),
     )
 }
@@ -502,11 +520,36 @@ pub fn installed_build(database: &Connection, receipt: &str, platform: &str) -> 
         .ok()
 }
 
+/// A digest belongs to the stored file. Never bless a replacement just
+/// because a later download or agent request observed it.
+pub(crate) fn remember_package(
+    database: &Connection,
+    file: &str,
+    digest: &str,
+    browser: bool,
+) -> rusqlite::Result<bool> {
+    Ok(database.execute(
+        "UPDATE builds SET archive_sha256=COALESCE(archive_sha256,?1),
+         package_sha256=CASE WHEN ?3 THEN ?1 ELSE package_sha256 END
+         WHERE file=?2 AND (archive_sha256 IS NULL OR archive_sha256=?1)
+         AND (package_sha256 IS NULL OR package_sha256=?1)",
+        params![digest, file, browser],
+    )? == 1)
+}
+
+pub(crate) fn archive_digest(database: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    database.query_row(
+        "SELECT archive_sha256 FROM builds WHERE id=?1",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 pub fn builds(database: &Connection, fields: &Value, names: &Contributors<'_>) -> Result<Value> {
     let limit = fields["limit"]
         .as_str()
         .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(20)
+        .unwrap_or(crate::BUILD_PAGE_SIZE)
         .clamp(1, 100);
     let page = fields["page"]
         .as_str()
@@ -620,6 +663,7 @@ pub fn add_comment(
     body: &str,
     image: Option<&Asset>,
     now: i64,
+    names: &Contributors<'_>,
 ) -> Result<Value> {
     let body = body.trim();
     if (body.is_empty() && image.is_none()) || body.chars().count() > 10000 || body.contains('\0') {
@@ -630,7 +674,10 @@ pub fn add_comment(
     require_build(database, build_id)?;
     database.execute("INSERT INTO comments(build_id,author_id,author,body,created_at,file,mime) VALUES(?1,?2,'',?3,?4,?5,?6)",
         params![build_id,actor.id,body,now,image.map(|asset| &asset.file),image.map(|asset|asset.mime)])?;
-    Ok(json!({"id":database.last_insert_rowid()}))
+    let author = names.get(actor.id.as_str()).copied();
+    Ok(
+        json!({"id":database.last_insert_rowid(),"body":body,"created_at":now,"author":author.unwrap_or("Removed member")}),
+    )
 }
 
 pub fn remove_comment(database: &Connection, actor: &Actor, comment: i64) -> Result<Value> {
@@ -653,14 +700,16 @@ pub fn recordings(
 ) -> Result<Value> {
     list(
         database,
-        "SELECT id,build_id,author_id,created_at,expires_at,bytes,mime FROM recordings WHERE (build_id=?1 OR ?1 IS NULL) AND expires_at>?2 ORDER BY id DESC",
+        "SELECT id,build_id,author_id,created_at,expires_at,bytes,mime,session_id FROM recordings WHERE (build_id=?1 OR ?1 IS NULL) AND expires_at>?2 ORDER BY id DESC",
         params![build_id, now],
         |row| {
             let recording: i64 = row.get(0)?;
-            Ok(
-                json!({"id":recording,"buildId":row.get::<_,i64>(1)?,"author":contributor(row, "author_id", names)?.unwrap_or_default(),"createdAt":row.get::<_,i64>(3)?,
-                "expiresAt":row.get::<_,i64>(4)?,"fileSize":row.get::<_,i64>(5)?,"mime":row.get::<_,String>(6)?,"url":format!("/api/v1/recordings/{recording}")}),
-            )
+            let mut listed = json!({"id":recording,"buildId":row.get::<_,i64>(1)?,"author":shown(row, "author_id", names)?,"createdAt":row.get::<_,i64>(3)?,
+                "expiresAt":row.get::<_,i64>(4)?,"fileSize":row.get::<_,i64>(5)?,"mime":row.get::<_,String>(6)?,"url":format!("/api/v1/recordings/{recording}")});
+            if let Some(session) = row.get::<_, Option<String>>(7)? {
+                listed["sessionId"] = json!(session);
+            }
+            Ok(listed)
         },
     )
 }
@@ -669,12 +718,13 @@ pub fn add_recording(
     database: &Connection,
     actor: &Actor,
     build_id: i64,
+    session: Option<&str>,
     video: &Asset,
     now: i64,
 ) -> Result<Value> {
     require_build(database, build_id)?;
-    database.execute("INSERT INTO recordings(build_id,author,author_id,created_at,expires_at,file,mime,bytes) VALUES(?1,'',?2,?3,?4,?5,?6,?7)",
-        params![build_id,actor.id,now,now+72*3600,video.file,video.mime,video.bytes])?;
+    database.execute("INSERT INTO recordings(build_id,author,author_id,created_at,expires_at,file,mime,bytes,session_id) VALUES(?1,'',?2,?3,?4,?5,?6,?7,?8)",
+        params![build_id,actor.id,now,now+72*3600,video.file,video.mime,video.bytes,session])?;
     let recording = database.last_insert_rowid();
     Ok(json!({"id":recording,"url":format!("/api/v1/recordings/{recording}")}))
 }
@@ -747,4 +797,37 @@ pub fn download(database: &Connection, kind: &str, item: i64, now: i64) -> Resul
         return Err(missing());
     }
     Ok(download)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::positive;
+
+    #[test]
+    fn a_setting_is_a_whole_number_above_zero_or_the_default() {
+        assert_eq!(positive(None, 7), 7);
+        for value in ["1", "2", "36500", "18446744073709551615"] {
+            assert_eq!(
+                positive(Some(value), 7),
+                value.parse::<u64>().unwrap(),
+                "{value}"
+            );
+        }
+        for value in [
+            "0",
+            "-5",
+            "many",
+            "1.5",
+            "",
+            " ",
+            " 3",
+            "3 ",
+            "+",
+            "1e3",
+            "0x10",
+            "18446744073709551616",
+        ] {
+            assert_eq!(positive(Some(value), 7), 7, "{value:?}");
+        }
+    }
 }

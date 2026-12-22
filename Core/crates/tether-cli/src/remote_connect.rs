@@ -79,7 +79,13 @@ fn save(path: &Path, url: &RemoteUrl) -> Result<(), Failure> {
     result.map_err(profile_error)
 }
 
+/// The remote Tether a command goes to, if any: `--url`, then `TETHER_URL`, then the saved
+/// connection. `--socket` names a Tether on this Mac, so without `--url` neither the environment
+/// nor a saved connection can send the command to another one.
 pub fn target(options: &Options) -> Result<Option<RemoteUrl>, Failure> {
+    if options.url.is_none() && options.socket.is_some() {
+        return Ok(None);
+    }
     if let Some(raw) = options
         .url
         .clone()

@@ -155,7 +155,7 @@ async fn a_lease_refusal_before_dispatch_is_never_a_declined_approval() {
                 };
                 let device = phone.device();
                 let (out, ()) = tokio::join!(
-                    Box::pin(session.call_on(&parsed, Some(&device), recorder)),
+                    Box::pin(session.call_on(&parsed, Some(&device), recorder, None)),
                     change
                 );
                 let out = out.unwrap();
@@ -236,5 +236,84 @@ async fn an_approval_and_renewal_cannot_restart_the_commands_clock() {
             assert!(phone.events().is_empty());
             assert!(context.report.action().is_none());
         }
+    }
+}
+
+#[tokio::test]
+async fn fleet_launch_variables_need_fresh_approval_and_the_original_ios_hold() {
+    use crate::device_holds::fake::FakeDeviceHolds;
+    struct Prompt {
+        calls: AtomicUsize,
+        holds: Arc<FakeDeviceHolds>,
+    }
+    #[async_trait]
+    impl crate::host::ApprovalProvider for Prompt {
+        async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision {
+            assert_eq!(request.device_id.as_deref(), Some(ID));
+            assert_eq!(request.tool, "launch_app");
+            assert!(request.asked_every_time && !request.can_stop_asking);
+            assert!(!format!("{request:?}").contains("fixture-value"));
+            assert!(request.title.contains("com.example.Notes"));
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                0 => ApprovalDecision::Deny,
+                1 => ApprovalDecision::AllowOnce,
+                2 => {
+                    self.holds.hold_for_person(ID);
+                    ApprovalDecision::AllowOnce
+                }
+                _ => panic!("unexpected prompt"),
+            }
+        }
+    }
+    for android in [false, true] {
+        let mut descriptor = FakeBackend::new().fake_session(ID).unwrap().device();
+        if android {
+            descriptor.kind = DeviceKind::Emulator;
+            descriptor.platform = DevicePlatform::Android;
+        }
+        let backend = Arc::new(FakeBackend::with_devices("fake", vec![descriptor]));
+        let phone = backend.fake_session(ID).unwrap();
+        let holds = Arc::new(FakeDeviceHolds::default());
+        let prompt = Arc::new(Prompt {
+            calls: AtomicUsize::new(0),
+            holds: holds.clone(),
+        });
+        let host = ToolHost::new(
+            DeviceRegistry::new(vec![backend]),
+            prompt.clone(),
+            Arc::new(NoObserver),
+        );
+        let session = ToolSession::new(Arc::new(host), AgentClient::new("QA"))
+            .pin_virtual_device(ID.into(), holds);
+        let mut args = json!({"device":ID,"bundle_id":"com.example.Notes","terminate_running":true,
+            "environment":{"APP_MODE":"fixture-value","QA_PROMPT":false}});
+        let launch =
+            async |value: &Value| session.call("launch_app", value.as_object().unwrap()).await;
+        if android {
+            assert!(launch(&args).await.is_err());
+            assert!(phone.launches().is_empty());
+            assert_eq!(prompt.calls.load(Ordering::SeqCst), 0);
+            continue;
+        }
+        assert!(matches!(launch(&args).await, Err(ToolFailure::Denied(_))));
+        assert!(phone.launches().is_empty());
+        let allowed = launch(&args).await.unwrap();
+        assert!(!allowed.is_error && !format!("{allowed:?}").contains("fixture-value"));
+        assert_eq!(phone.launches().len(), 1);
+        assert_eq!(phone.launches()[0].1.environment.len(), 2);
+        assert!(
+            phone.launches()[0]
+                .1
+                .environment
+                .contains(&("APP_MODE".into(), "fixture-value".into()))
+        );
+        // The next ordinary launch does not inherit variables or ask for them.
+        let saved = args.as_object_mut().unwrap().remove("environment").unwrap();
+        assert!(!launch(&args).await.unwrap().is_error);
+        assert!(phone.launches()[1].1.environment.is_empty());
+        args["environment"] = saved;
+        assert!(launch(&args).await.is_err());
+        assert_eq!(phone.launches().len(), 2);
+        assert_eq!(prompt.calls.load(Ordering::SeqCst), 3);
     }
 }

@@ -205,6 +205,9 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
         .extension()
         .is_some_and(|extension| extension == "py");
     let source = files::read(&paths.source);
+    let revision = source
+        .as_deref()
+        .map(|text| files::checksum(text.as_bytes()));
     if source
         .as_ref()
         .is_none_or(|text| text.trim().is_empty() || text.contains('\0'))
@@ -265,26 +268,38 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
                 converter.steps += 1;
                 converter.push(json!({"kind":"candidate", "step":step,"origin":converter.origin(line),
                     "detail":"Verify the target, platform ID and semantics on the device before replay."}));
-            } else if [
-                "typeText(",
-                "replaceText(",
-                "sendKeys(",
-                "send_keys(",
-                "setValue(",
-            ]
-            .iter()
-            .any(|name| statement.contains(name))
-            {
-                converter.gap("input", line, INPUT, "");
-            } else if statement.contains("XCTAssert")
-                || statement.contains("assert")
-                || statement.contains(".check(")
-                || statement.contains("expect(")
-            {
-                converter.assertions += 1;
-                converter.gap("assertion", line, CHECK, "");
             } else {
-                converter.gap("statement", line, UNKNOWN, "");
+                // Input and assertions can share a line or a fluent chain.
+                // Report both obligations without including the source text.
+                let input = [
+                    "typeText(",
+                    "replaceText(",
+                    "sendKeys(",
+                    "send_keys(",
+                    "setValue(",
+                ]
+                .iter()
+                .any(|name| statement.contains(name));
+                let assertion = [
+                    "XCTAssert",
+                    "assert",
+                    ".check(",
+                    "expect(",
+                    "#expect(",
+                    "XCTFail(",
+                ]
+                .iter()
+                .any(|name| statement.contains(name));
+                if input {
+                    converter.gap("input", line, INPUT, "");
+                }
+                if assertion {
+                    converter.assertions += 1;
+                    converter.gap("assertion", line, CHECK, "");
+                }
+                if !input && !assertion {
+                    converter.gap("statement", line, UNKNOWN, "");
+                }
             }
         }
     }
@@ -293,7 +308,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
         checks = 0;
     }
     let files = vec![paths.source.clone()];
-    let report = json!({"version":1,"source":{"format":format,"files":files},"complete":false,
+    let report = json!({"version":1,"source":{"format":format,"files":files,"revisions":[revision]},"complete":false,
         "testLines":tests,"assertions":{"source":converter.assertions,"converted":0,"candidates":checks,"estimated":true},"items":converter.items});
     Outcome {
         paths,
@@ -301,5 +316,6 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
         report,
         yaml: None,
         retained: false,
+        action: super::Action::Preview,
     }
 }

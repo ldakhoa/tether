@@ -1,16 +1,19 @@
 //! `tether`: see the library for the details.
 
+use tether_fleet_client::token::{self, Given};
+
 fn main() {
-    let hub_token = std::env::var("TETHER_HUB_API_TOKEN").ok();
+    let hub_token = Given::from_environment();
     let run_token = std::env::var("TETHER_HUB_RUN_TOKEN").ok();
     unsafe {
-        std::env::remove_var("TETHER_HUB_API_TOKEN");
+        std::env::remove_var(token::VARIABLE);
+        std::env::remove_var(token::FILE_VARIABLE);
         std::env::remove_var("TETHER_HUB_RUN_TOKEN");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(tether_cli::run_with_hub_tokens(
         &args,
-        hub_token.as_deref(),
+        &hub_token,
         run_token.as_deref(),
     ));
 }

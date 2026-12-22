@@ -24,7 +24,8 @@ fn standalone_help_and_version_need_no_host_or_profile_and_bad_paths_do_not_pani
         concat!("tether-fleet ", env!("CARGO_PKG_VERSION"))
     );
     for name in [
-        "flow", "mcp", "runs", "builds", "devices", "login", "logout", "doctor", "setup", "migrate",
+        "flow", "mcp", "runs", "builds", "apps", "devices", "login", "logout", "doctor", "setup",
+        "migrate",
     ] {
         let help = invoke(cli(home.path()).args([name, "--help"]), 0);
         assert!(help.contains("Usage: tether-fleet"));
@@ -84,6 +85,91 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
         &["doctor", "hub", "--listen", "private-response"],
     ] {
         assert!(invoke(cli(home.path()).args(args), 2).contains("Usage:"));
+    }
+}
+
+#[test]
+fn android_doctor_with_serve_adds_the_lines_for_leased_emulators() {
+    let home = tempdir().unwrap();
+    let root = home.path().join("sdk");
+    let report = invoke(
+        cli(home.path())
+            .env("ANDROID_HOME", &root)
+            .args(["doctor", "android", "--serve", "--json"]),
+        1,
+    );
+    let json: Value = serde_json::from_str(&report).unwrap();
+    let ids: Vec<&str> = json["android"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    // Without an SDK its line stands alone; the rest is the machine.
+    assert_eq!(
+        ids,
+        [
+            "sdk",
+            "serve_image",
+            "serve_acceleration",
+            "serve_disk",
+            "serve_memory",
+            "serve_virtual"
+        ]
+    );
+    assert!(json["common"].is_null());
+    assert!(!report.contains(&home.path().display().to_string()));
+    let plain = invoke(
+        cli(home.path())
+            .env("ANDROID_HOME", &root)
+            .args(["doctor", "android", "--json"]),
+        1,
+    );
+    assert!(!plain.contains("serve_"));
+    // An SDK with only what a worker needs: no line asks for a JDK or build tools.
+    for tool in ["emulator/emulator", "platform-tools/adb"] {
+        let file = root.join(tool);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64-v8a"
+    } else {
+        "x86_64"
+    };
+    let image = root
+        .join("system-images/android-36.1/google_apis")
+        .join(arch);
+    fs::create_dir_all(&image).unwrap();
+    fs::write(image.join("system.img"), "").unwrap();
+    let output = cli(home.path())
+        .env("ANDROID_HOME", &root)
+        .args(["doctor", "android", "--serve", "--json"])
+        .output()
+        .unwrap();
+    // Whether this machine can accelerate an emulator is its own matter; the rest is ready.
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for item in json["android"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        assert!(
+            !["jdk", "cmdline_tools", "aapt", "avd"].contains(&id),
+            "{id}"
+        );
+        if ["sdk", "adb", "emulator", "serve_image"].contains(&id) {
+            assert_eq!(item["status"], "ok", "{item}");
+        }
+    }
+    for args in [
+        &["doctor", "ios", "--serve"][..],
+        &["doctor", "--serve"],
+        &["doctor", "android", "--serve", "--serve"],
+        &["doctor", "android", "--serve", "--listen", "0"],
+    ] {
+        assert!(
+            invoke(cli(home.path()).args(args), 2).contains("Usage:"),
+            "{args:?}"
+        );
     }
 }
 
@@ -481,7 +567,7 @@ fn latest_build_is_scoped_to_one_app_and_platform_and_matches_labels_exactly() {
     let home = tempdir().unwrap();
     let args = ["builds", "latest", "--app-id", "7", "--platform", "ios"];
     let page = r#"{"items":[{"id":23,"app_id":7,"platform":"ios","version_label":"main-v2"},{"id":21,"app_id":7,"platform":"ios","version_label":"main"},{"id":19,"app_id":7,"platform":"ios","version_label":"main"}],"total":3}"#;
-    for (label, expected) in [("main", 0), ("Main", 2), ("unknown", 2)] {
+    for (label, expected) in [("main", 0), ("Main", 10), ("unknown", 10)] {
         let (origin, server) = hub("200 OK", page);
         let output = invoke(
             cli(home.path())
@@ -543,13 +629,13 @@ fn login_persists_only_the_verified_origin_and_failed_replacement_is_atomic() {
         fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    for (status, response) in [
-        ("401 Unauthorized", "private-response"),
-        ("200 OK", "{}"),
-        ("200 OK", "not JSON"),
+    for (status, response, code) in [
+        ("401 Unauthorized", "private-response", 10),
+        ("200 OK", "{}", 3),
+        ("200 OK", "not JSON", 3),
     ] {
         let (other, server) = hub(status, response);
-        invoke(cli(home.path()).args(["login", &other]), 2);
+        invoke(cli(home.path()).args(["login", &other]), code);
         server.join().unwrap();
         assert_eq!(fs::read_to_string(&profile).unwrap(), origin);
     }
@@ -709,6 +795,8 @@ fn origins_credentials_and_scope_flags_fail_closed() {
         &["mcp", "--allow-flow-files"],
         &["mcp", "--allow-save-flows"],
         &["mcp", "--share-live"],
+        &["mcp", "--live-grid"],
+        &["mcp", "--allow-devices", "--live-grid"],
         &["mcp", "--share-verified-flows"],
         &[
             "mcp",
@@ -767,7 +855,7 @@ fn redirects_never_forward_bearer_tokens_and_large_or_invalid_pages_fail() {
         let (origin, server) = hub("200 OK", &body);
         invoke(
             cli(home.path()).args(["builds", "list", "--hub", &origin]),
-            2,
+            3,
         );
         server.join().unwrap();
     }
@@ -780,8 +868,8 @@ fn multipart_upload_preserves_large_binary_and_utf8_and_checks_the_receipt() {
     fs::write(home.path().join("demo.apk"), &bytes).unwrap();
     for (status, data, code) in [
         ("201 Created", r#"{"id":7,"app_id":2}"#, 0),
-        ("201 Created", r#"{"id":-3}"#, 2),
-        ("403 Forbidden", "private-response", 2),
+        ("201 Created", r#"{"id":-3}"#, 3),
+        ("403 Forbidden", "private-response", 10),
     ] {
         let (origin, server) = hub(status, data);
         let output = invoke(
@@ -953,6 +1041,40 @@ fn selector_patch_checks_one_copy_offline_without_overwriting_any_path() {
         original.replace("${BUTTON}", r#"{"id":"save"}"#)
     );
     assert_eq!(fs::metadata(copy).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[test]
+fn a_folder_of_flows_reads_its_launch_defaults_as_defaults() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let flows = root.join("flows");
+    fs::create_dir(&flows).unwrap();
+    fs::write(
+        flows.join("a.yaml"),
+        "app_id: com.example.Notes\nsteps: [back]\n",
+    )
+    .unwrap();
+    let defaults = flows.join("launch-defaults.yaml");
+    fs::write(&defaults, "com.example.Notes: {arguments: {mode: demo}}\n").unwrap();
+    let out = invoke(cli(root).args(["flow", "check", "flows", "--json"]), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(report["flows"][0]["status"], "checked");
+
+    fs::write(&defaults, "com.example.Notes: {colour: red}\n").unwrap();
+    let refused = invoke(cli(root).args(["flow", "check", "flows"]), 2);
+    assert!(refused.contains("unknown setting colour"), "{refused}");
+    // A folder that holds only the defaults has no flow to run.
+    fs::remove_file(flows.join("a.yaml")).unwrap();
+    // Refused before the hub is reached: nothing listens at this address.
+    let refused = invoke(
+        cli(root)
+            .env("TETHER_HUB_API_TOKEN", "test")
+            .args(["flow", "run", "flows", "--device", "Test"])
+            .args(["--hub", "http://127.0.0.1:9"]),
+        2,
+    );
+    assert!(refused.contains("no flow files"), "{refused}");
 }
 
 #[test]
@@ -1359,6 +1481,10 @@ fn worker_doctor_reports_both_fences_without_opening_device_files() {
     symlink("missing", &android).unwrap();
     assert_eq!(check(1)["common"][1]["status"], "fail");
     fs::remove_file(android).unwrap();
+    let seed = state.join("FleetSeed");
+    fs::create_dir(&seed).unwrap();
+    assert_eq!(check(1)["common"][2]["status"], "fail");
+    fs::remove_dir(&seed).unwrap();
     fs::write(ios.join("device_set.plist"), b"private-response").unwrap();
     check(0);
     fs::set_permissions(&ios, Permissions::from_mode(0o755)).unwrap();
@@ -1573,4 +1699,873 @@ fn doctor_correlates_only_a_complete_record_on_the_original_directories() {
     fs::set_permissions(&marker, Permissions::from_mode(0o700)).unwrap();
     set(record.as_bytes());
     assert_eq!(inspect(), None);
+}
+
+#[test]
+fn readiness_uses_a_read_only_route_and_rejects_unpinned_revisions() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[],"status":"unknown","advice":"Refresh discovery."}"#,
+    );
+    let output = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args([
+            "devices",
+            "explain",
+            "--platform",
+            "ios",
+            "--json",
+        ]),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap()["status"],
+        "unknown"
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/devices/explain?platform=ios ")
+    );
+    assert!(
+        invoke(
+            cli(home.path()).env("TETHER_HUB_URL", origin).args([
+                "devices",
+                "explain",
+                "--revision",
+                &"x".repeat(43)
+            ]),
+            2
+        )
+        .contains("session ID")
+    );
+}
+
+#[test]
+fn booking_id_is_known_before_sending_the_creation_request() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let id = id.trim();
+    let (origin, server) = hub("200 OK", r#"{"status":"pending"}"#);
+    let reply = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "bookings",
+            "create",
+            id,
+            "--session",
+            &"s".repeat(43),
+            "--revision",
+            &"v".repeat(43),
+            "--lease-seconds",
+            "120",
+            "--max-lease-seconds",
+            "180",
+        ]),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).unwrap()["requestId"],
+        id
+    );
+    let request = server.join().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap()["maxLeaseSeconds"],
+        180
+    );
+    assert!(
+        request
+            .headers
+            .starts_with(&format!("POST /api/v1/bookings/{id} "))
+    );
+}
+
+#[test]
+fn a_booking_without_a_length_is_sent_without_one_and_the_hub_chooses() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let id = id.trim();
+    let (origin, server) = hub("200 OK", r#"{"status":"pending"}"#);
+    invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "bookings",
+            "create",
+            id,
+            "--session",
+            &"s".repeat(43),
+            "--revision",
+            &"v".repeat(43),
+        ]),
+        0,
+    );
+    let body: Value = serde_json::from_slice(&server.join().unwrap().body).unwrap();
+    assert!(body.get("leaseSeconds").is_none(), "{body}");
+}
+
+#[test]
+fn a_booking_may_ask_for_any_length_the_hub_could_allow_and_the_hub_decides() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let id = id.trim();
+    let create = |length: &str| {
+        let mut command = cli(home.path());
+        command.args([
+            "bookings",
+            "create",
+            id,
+            "--session",
+            &"s".repeat(43),
+            "--revision",
+            &"v".repeat(43),
+            "--lease-seconds",
+            length,
+        ]);
+        command
+    };
+    let (origin, server) = hub("200 OK", r#"{"status":"pending"}"#);
+    invoke(create("43200").env("TETHER_HUB_URL", origin), 0);
+    let body: Value = serde_json::from_slice(&server.join().unwrap().body).unwrap();
+    assert_eq!(body["leaseSeconds"], 43200);
+    // Past what any hub allows, nothing is sent.
+    let (origin, _server) = hub("200 OK", r#"{"status":"pending"}"#);
+    for length in ["0", "43201"] {
+        let error = invoke(create(length).env("TETHER_HUB_URL", &origin), 2);
+        assert!(
+            error.contains("--lease-seconds takes 1 to 43200"),
+            "{error}"
+        );
+    }
+    // Within it, the hub's own limit is the one that refuses, and its sentence reaches the person.
+    let (origin, server) = hub(
+        "400 Bad Request",
+        r#"{"error":"This hub allows a booking of 1h at most."}"#,
+    );
+    let error = invoke(create("7200").env("TETHER_HUB_URL", origin), 2);
+    assert!(error.contains("HTTP 400"), "{error}");
+    assert!(
+        error.contains("This hub allows a booking of 1h at most."),
+        "{error}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn booking_wait_is_a_bounded_status_read() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let id = id.trim();
+    let (origin, server) = hub("200 OK", r#"{"status":"pending"}"#);
+    let args = ["bookings", "status", id, "--wait-seconds"];
+    // Keep the server listening so that a request which should have been
+    // rejected locally cannot pass the test with a connection error.
+    for disallowed in [
+        &["new-id", "--session", id][..],
+        &["renew", id, "--lease-seconds", "30", "--session", id],
+        &["close-run", id, "--run", id],
+        &["list", "--wait-seconds", "2"],
+        &["cancel", id, "--wait-seconds", "2"],
+        &["stats", "--session", id],
+    ] {
+        let error = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", &origin)
+                .arg("bookings")
+                .args(disallowed),
+            2,
+        );
+        assert!(error.contains("bookings --help"));
+    }
+    for extra in [
+        &["0"][..],
+        &["6"],
+        &["1", "--lease-seconds", "3"],
+        &["1", "--run", id],
+    ] {
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", &origin)
+                .args(args)
+                .args(extra),
+            2,
+        );
+    }
+    invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", &origin)
+            .args(args)
+            .arg("5"),
+        0,
+    );
+    let request = server.join().unwrap();
+    assert!(
+        request
+            .headers
+            .starts_with(&format!("GET /api/v1/bookings/{id}?wait=5 "))
+    );
+    assert!(request.body.is_empty());
+}
+
+#[test]
+fn booking_renewal_names_the_total_budget_and_rejects_reselection() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let id = id.trim();
+    let (origin, server) = hub("200 OK", r#"{"status":"attached","leaseSeconds":90}"#);
+    let args = ["bookings", "renew", id, "--lease-seconds", "90"];
+    invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args(args),
+        0,
+    );
+    let request = server.join().unwrap();
+    assert!(
+        request
+            .headers
+            .starts_with(&format!("POST /api/v1/bookings/{id}/renew "))
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        serde_json::json!({"leaseSeconds":90})
+    );
+    invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", &origin)
+            .args(args)
+            .args(["--session", &"s".repeat(43)]),
+        2,
+    );
+}
+
+#[test]
+fn readiness_carries_profile_criteria_only_to_explain() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[{"unknown":["abi"],"missing":[],"requirements":{"form":{"actual":"phone","source":"operator"}}}],"status":"unknown","advice":"Check declarations."}"#,
+    );
+    let result = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args([
+            "devices",
+            "explain",
+            "--require",
+            "abi=arm64,form=phone",
+        ]),
+        0,
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/devices/explain?require=abi%3Darm64%2Cform%3Dphone ")
+    );
+    assert!(result.contains("\tabi\t"), "{result}");
+    assert!(result.contains("form=phone (operator)"), "{result}");
+    for (action, query) in [
+        ("list", "abi=arm64"),
+        ("explain", "abi=x,abi=y"),
+        ("explain", "access=admin"),
+    ] {
+        invoke(
+            cli(home.path()).env("TETHER_HUB_URL", &origin).args([
+                "devices",
+                action,
+                "--require",
+                query,
+            ]),
+            2,
+        );
+    }
+}
+
+#[test]
+fn booking_cleanup_uses_a_distinct_run_id_and_refuses_ambiguous_commands() {
+    let home = tempdir().unwrap();
+    let new_id = || {
+        invoke(cli(home.path()).args(["bookings", "new-id"]), 0)
+            .trim()
+            .to_owned()
+    };
+    let run = new_id();
+    let id = new_id();
+    let (origin, server) = hub("200 OK", r#"{"status":"pending"}"#);
+    invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args([
+            "bookings",
+            "create",
+            &id,
+            "--session",
+            &"s".repeat(43),
+            "--revision",
+            &"r".repeat(43),
+            "--lease-seconds",
+            "60",
+            "--run",
+            &run,
+        ]),
+        0,
+    );
+    let request = server.join().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap()["runId"],
+        run
+    );
+    let (origin, server) = hub("200 OK", r#"{"status":"closed","matched":1}"#);
+    let args = ["bookings", "close-run", &run];
+    let result = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args(args),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["runId"],
+        run
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with(&format!("POST /api/v1/bookings/{run}/close-run "))
+    );
+    invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", &origin)
+            .args(args)
+            .args(["--run", &id]),
+        2,
+    );
+}
+
+#[test]
+fn booking_stats_are_read_only_and_reject_extra_selection_options() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[],"minimumSamples":5,"windowSeconds":3600}"#,
+    );
+    let result = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", &origin)
+            .args(["bookings", "stats"]),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["items"],
+        serde_json::json!([])
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/bookings/stats ")
+    );
+    invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "bookings",
+            "stats",
+            "--run",
+            "unrelated",
+        ]),
+        2,
+    );
+}
+
+/// `--since` asks the hub's history, which a hub from before it does not have.
+#[test]
+fn booking_stats_since_reads_the_hubs_history() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub("200 OK", r#"{"grants":3,"windowSeconds":604800}"#);
+    let since = |origin: &str, since: &str, code| {
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", origin)
+                .args(["bookings", "stats", "--since", since]),
+            code,
+        )
+    };
+    let result = since(&origin, "7d", 0);
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["grants"], 3);
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/bookings/stats?since=7d ")
+    );
+    // A malformed duration never reaches the hub.
+    for bad in ["7d&token=x", "7д"] {
+        assert!(since(&origin, bad, 2).contains("Give --since as a duration"));
+    }
+}
+
+#[test]
+fn booking_list_only_gets_active_requests_for_the_selected_run() {
+    let home = tempdir().unwrap();
+    let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
+    let run = id.trim();
+    let (origin, server) = hub("200 OK", r#"{"items":[]}"#);
+    let result = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", &origin)
+            .args(["bookings", "list", "--run", run]),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["items"],
+        serde_json::json!([])
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with(&format!("GET /api/v1/bookings/active?runId={run} "))
+    );
+    for args in [["--run", "bad"], ["--wait-seconds", "5"]] {
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", &origin)
+                .args(["bookings", "list"])
+                .args(args),
+            2,
+        );
+    }
+}
+
+#[test]
+fn pool_commands_only_toggle_local_admission_and_preserve_occupied_slots() {
+    let home = tempdir().unwrap();
+    let root = home.path().join("pool");
+    let flag = root.join(".tether-drain");
+    let occupied = root.join("3/.tether-occupied");
+    let snapshot = |action, expected| {
+        invoke(
+            cli(home.path())
+                .args(["pool", action])
+                .arg(&root)
+                .arg("--json"),
+            expected,
+        )
+    };
+    assert!(snapshot("drain", 2).contains("private"));
+    assert!(!root.exists());
+    for dir in [&root, &root.join("3"), &root.join("16"), &occupied] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    }
+    for (action, draining) in [
+        ("status", false),
+        ("drain", true),
+        ("drain", true),
+        ("status", true),
+        ("resume", false),
+        ("resume", false),
+    ] {
+        let result: Value = serde_json::from_str(&snapshot(action, 0)).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({"slots":2,"occupied":[3],"draining":draining})
+        );
+        assert_eq!(flag.is_dir(), draining);
+        assert!(occupied.is_dir());
+    }
+    invoke(
+        cli(home.path())
+            .args(["--hub", "http://localhost", "pool", "drain"])
+            .arg(&root),
+        2,
+    );
+    invoke(cli(home.path()).args(["pool", "drain", "pool"]), 2);
+    assert!(!flag.exists());
+    symlink(&occupied, &flag).unwrap();
+    assert!(snapshot("resume", 2).contains("Cannot confirm"));
+    assert!(flag.is_symlink() && occupied.exists());
+    fs::remove_file(&flag).unwrap();
+    snapshot("drain", 0);
+    fs::write(flag.join("operator-note"), "keep").unwrap();
+    assert!(!snapshot("resume", 2).contains("operator-note"));
+    assert_eq!(
+        fs::read_to_string(flag.join("operator-note")).unwrap(),
+        "keep"
+    );
+    symlink(&root, root.join("2")).unwrap();
+    assert!(snapshot("status", 2).contains("private"));
+}
+
+#[test]
+fn pool_status_identifies_reserved_capacity_and_drain_survives_damaged_rules() {
+    let home = tempdir().unwrap();
+    let root = home.path().join("pool");
+    for name in [
+        "",
+        "2",
+        "2/.tether-ios-only",
+        "5",
+        "5/.tether-android-only",
+        "5/.tether-on-demand",
+    ] {
+        let path = root.join(name);
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+    }
+    let read = |action: &str| -> Value {
+        let output = invoke(
+            cli(home.path())
+                .args(["pool", action])
+                .arg(&root)
+                .arg("--json"),
+            0,
+        );
+        serde_json::from_str(&output).unwrap()
+    };
+    assert_eq!(
+        read("status")["restrictions"],
+        serde_json::json!([
+            {"slot":2, "platform":"ios", "onDemandOnly":false},
+            {"slot":5, "platform":"android", "onDemandOnly":true}
+        ])
+    );
+    let status = || invoke(cli(home.path()).args(["pool", "status"]).arg(&root), 0);
+    assert!(status().contains("Slot 5 supports Android, on demand only."));
+    symlink(&root, root.join("2/.tether-android-only")).unwrap();
+    assert!(status().contains("Pool blocked by invalid slot restrictions."));
+    let drained = read("drain");
+    assert_eq!(drained["draining"], true);
+    assert_eq!(
+        drained["restrictions"][0],
+        serde_json::json!({"slot":2,"invalid":true})
+    );
+    invoke(cli(home.path()).args(["pool", "resume"]).arg(&root), 2);
+    assert!(root.join(".tether-drain").is_dir());
+    assert!(root.join("2/.tether-android-only").is_symlink());
+}
+
+#[test]
+fn hub_doctor_sends_the_service_headers_and_shows_only_their_names() {
+    let home = tempdir().unwrap();
+    let file = home.path().join("headers.json");
+    // The secret is one of the words `invoke` checks never appears in the output.
+    fs::write(&file, r#"{"X-Access-Client-Secret": "private-response"}"#).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        exchange(
+            &listener,
+            "HTTP/1.1 200 OK\r\nX-Tether-Hub: ok\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n",
+        )
+    });
+    let result = invoke(
+        cli(home.path())
+            .env("TETHER_FLEET_HEADERS_FILE", &file)
+            .args([
+                "doctor",
+                "hub",
+                "--json",
+                "--hub",
+                &format!("http://{address}"),
+            ]),
+        0,
+    );
+    let request = server.join().unwrap().headers.to_ascii_lowercase();
+    assert!(
+        request.contains("x-access-client-secret: private-response\r\n"),
+        "{request}"
+    );
+    assert!(!request.contains("authorization"));
+    let result: Value = serde_json::from_str(result.trim()).unwrap();
+    assert_eq!(result["common"][1]["id"], "service_headers");
+    assert_eq!(result["common"][1]["status"], "ok");
+    assert!(
+        result["common"][1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("x-access-client-secret")
+    );
+
+    // A file others can read is refused, by name of the rule and without its value.
+    fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+    let free = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let result = invoke(
+        cli(home.path())
+            .env("TETHER_FLEET_HEADERS_FILE", &file)
+            .args([
+                "doctor",
+                "hub",
+                "--json",
+                "--hub",
+                &format!("http://{free}"),
+            ]),
+        1,
+    );
+    let result: Value = serde_json::from_str(result.trim()).unwrap();
+    assert_eq!(result["common"][1]["status"], "fail");
+    assert!(
+        result["common"][1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("chmod 600")
+    );
+}
+
+#[test]
+fn baselines_of_the_workers_are_listed_and_an_older_hub_is_explained() {
+    let home = tempdir().unwrap();
+    let digest = "0".repeat(64);
+    let (origin, server) = hub(
+        "200 OK",
+        &format!(
+            r#"{{"items":[{{"name":"shop","version":2,"kind":"image","platform":"ios","digest":"{digest}","stale":"runtime_changed\u001b[2J","workers":3}}]}}"#
+        ),
+    );
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", origin)
+            .arg("baselines"),
+        0,
+    );
+    assert!(
+        output.contains("shop\t2\timage\tios\t3\truntime_changed[2J"),
+        "{output}"
+    );
+    let request = server.join().unwrap();
+    assert!(request.headers.starts_with("GET /api/v1/baselines "));
+
+    let (origin, server) = hub("404 Not Found", "private-response");
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", origin)
+            .arg("baselines"),
+        10,
+    );
+    assert!(output.contains("before saved devices") && !output.contains("private-response"));
+    server.join().unwrap();
+    // Any other refusal says nothing about the hub's age.
+    let (origin, server) = hub("401 Unauthorized", "private-response");
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", origin)
+            .arg("baselines"),
+        10,
+    );
+    assert!(!output.contains("before saved devices"), "{output}");
+    server.join().unwrap();
+    invoke(cli(home.path()).args(["baselines", "extra"]), 2);
+}
+
+#[test]
+fn apps_are_listed_and_added_and_a_bad_request_never_reaches_the_hub() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub("201 Created", r#"{"id":3,"ok":true}"#);
+    let output = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "apps",
+            "create",
+            "--name",
+            "Notes",
+            "--bundle-id",
+            "com.example.notes",
+            "--platform",
+            "ios",
+        ]),
+        0,
+    );
+    assert_eq!(output.trim(), "Added app 3.");
+    let request = server.join().unwrap();
+    assert!(request.headers.starts_with("POST /api/v1/apps "));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        serde_json::json!({"name":"Notes","bundle_id_key":"com.example.notes","platform":"ios"})
+    );
+
+    let (origin, server) = hub("409 Conflict", "private-response");
+    let output = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "apps",
+            "create",
+            "--name",
+            "Notes",
+            "--bundle-id",
+            "com.example.notes",
+            "--platform",
+            "ios",
+        ]),
+        10,
+    );
+    assert!(output.contains("already uses that bundle ID") && !output.contains("private-response"));
+    server.join().unwrap();
+
+    let (origin, server) = hub(
+        "200 OK",
+        r#"[{"id":3,"name":"Notes","bundle_ids":{"ios":"com.example.notes","android":null},"version_name":null,"build_number":null}]"#,
+    );
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", origin)
+            .args(["apps", "list"]),
+        0,
+    );
+    assert!(output.contains("Notes") && output.contains("ios=com.example.notes"));
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/apps ")
+    );
+
+    // Nothing listens here: a refused argument is refused before any request.
+    for args in [
+        &["apps", "create", "--name", "N", "--platform", "ios"][..],
+        &[
+            "apps",
+            "create",
+            "--name",
+            "N",
+            "--bundle-id",
+            "a b",
+            "--platform",
+            "ios",
+        ],
+        &[
+            "apps",
+            "create",
+            "--name",
+            "N",
+            "--bundle-id",
+            "a",
+            "--platform",
+            "web",
+        ],
+        &["apps", "list", "--name", "N"],
+    ] {
+        let output = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", "http://127.0.0.1:9")
+                .args(args),
+            2,
+        );
+        assert!(
+            !output.contains("did not answer") && !output.contains("connect"),
+            "{output}"
+        );
+    }
+}
+
+/// Every option whose help states a default, held to the value the code applies. An option that
+/// gains a default has no row here and fails until it gets one.
+#[test]
+fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
+    use tether_fleet_client::defaults as used;
+    let stated: Vec<(&str, &str, String)> = vec![
+        (
+            "builds",
+            "limit",
+            format!("(default {})", tether_hub::BUILD_PAGE_SIZE),
+        ),
+        (
+            "runs",
+            "limit",
+            format!("(default {})", tether_hub::RUN_PAGE_SIZE),
+        ),
+        (
+            "run",
+            "command-timeout",
+            format!("(default {})", used::COMMAND_SECONDS),
+        ),
+        (
+            "run",
+            "admission-timeout",
+            format!("(default {};", used::ADMISSION_SECONDS),
+        ),
+        (
+            "flow",
+            "admission-timeout",
+            format!("(default {};", used::ADMISSION_SECONDS),
+        ),
+        ("flow", "out", format!("(default {})", used::FLOWS_FOLDER)),
+        (
+            "flow",
+            "agent-timeout",
+            format!("(default {})", used::AGENT_SECONDS),
+        ),
+        (
+            "flow",
+            "within",
+            format!("deadline, {} seconds", used::WITHIN_SECONDS),
+        ),
+        ("flow", "retries", format!("Default {}.", used::RETRIES)),
+        (
+            "flow",
+            "artifacts",
+            format!("Default {}.", used::ARTIFACTS_FOLDER),
+        ),
+        ("flow", "typing", "Default auto.".into()),
+        (
+            "flow",
+            "launch-defaults",
+            "Default: launch-defaults.yaml beside the flows.".into(),
+        ),
+        (
+            "device",
+            "name",
+            "(default: TETHER_FLEET_DEVICE, or the only one)".into(),
+        ),
+        (
+            "device",
+            "wait",
+            format!("(default {})", used::BUSY_WAIT_SECONDS),
+        ),
+        (
+            "device",
+            "lease-seconds",
+            format!("(default: the hub's own, or {})", used::LEASE_SECONDS),
+        ),
+        ("device", "typing", "Default auto.".into()),
+        ("mcp", "allow-files", "Off by default.".into()),
+        (
+            "bookings",
+            "lease-seconds",
+            "leave it out for the hub's default.".into(),
+        ),
+    ];
+    let home = tempdir().unwrap();
+    let mut seen = 0;
+    for command in [
+        "flow", "mcp", "runs", "builds", "apps", "devices", "bookings", "run", "device",
+    ] {
+        let help = invoke(cli(home.path()).args([command, "--help"]), 0);
+        let lines: Vec<&str> = help.lines().collect();
+        for pair in lines.windows(2) {
+            // An option that takes a value; a flag is off unless given.
+            let Some(option) = pair[0]
+                .strip_prefix("  --")
+                .filter(|line| line.ends_with('>'))
+                .and_then(|line| line.split_once(" <"))
+                .map(|(option, _)| option)
+            else {
+                continue;
+            };
+            if !pair[1].to_ascii_lowercase().contains("default") {
+                continue;
+            }
+            let expected = stated
+                .iter()
+                .find(|(c, o, _)| *c == command && *o == option)
+                .unwrap_or_else(|| panic!("{command} --{option} states an unchecked default"));
+            assert!(
+                pair[1].contains(&expected.2),
+                "{command} --{option}: help says {:?}, the code uses {:?}",
+                pair[1].trim(),
+                expected.2
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, stated.len(), "a row names an option no help shows");
 }

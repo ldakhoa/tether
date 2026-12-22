@@ -18,6 +18,10 @@ use crate::fleet::{Shared, now};
 use crate::secrets;
 use crate::store::{Fleet, HostRecord, StateDir, slug};
 
+mod logo;
+pub(crate) mod sign_in_proxy;
+pub use logo::Logo;
+
 pub const LIFETIME: Duration = Duration::from_secs(7 * 86400);
 const RESET: i64 = 2 * 3600;
 const WORK: NonZeroU32 = NonZeroU32::new(220_000).unwrap();
@@ -84,9 +88,13 @@ pub struct Team {
     links: Vec<Link>,
     workspace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    logo: Option<Logo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     disconnect_grace: Option<u64>,
     #[serde(default)]
     devices: BTreeMap<String, Display>,
+    #[serde(default, skip_serializing_if = "sign_in_proxy::Removed::is_empty")]
+    removed_sign_ins: sign_in_proxy::Removed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +133,12 @@ struct Person {
     favorites: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     device_views: Vec<DeviceView>,
+    /// New on each opt-in. A previous draft can never resume after disabling capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual_capture: Option<String>,
+    /// The identities a sign-in proxy vouches for that reach this account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sign_in_proxy: Vec<sign_in_proxy::ProxyIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +196,30 @@ struct Token {
     #[serde(default)]
     devices: bool,
     expires: Option<i64>,
+}
+
+/// See [`Team::token_status`].
+pub(crate) struct TokenStatus<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub write: bool,
+    pub devices: bool,
+    pub expires: Option<i64>,
+}
+
+/// What a token for the operational history (`/api/operations/`: events, bookings and usage)
+/// stores in front of its hash. The scope lives in the hash itself rather than in a field of its
+/// own, so that a hub from before the scope, which would ignore such a field and take the token
+/// for a read-only library token, never matches the hash and refuses the token, and so that the
+/// scope survives that hub rewriting `hub.json`.
+const OPERATIONS_HASH: &str = "operations:";
+
+impl Token {
+    /// Whether the token reads the operational history, and nothing else. Only an
+    /// administrator's token can, and only while its owner is one.
+    fn operations(&self) -> bool {
+        self.hash.starts_with(OPERATIONS_HASH)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -908,7 +946,7 @@ impl Failing {
     }
 }
 
-fn address(raw: &str) -> Result<String, Error> {
+pub(crate) fn address(raw: &str) -> Result<String, Error> {
     let email = raw.trim().to_ascii_lowercase();
     if email.len() > 254
         || email
@@ -1002,13 +1040,17 @@ impl Team {
             tokens: Vec::new(),
             favorites: BTreeSet::new(),
             device_views: Vec::new(),
+            manual_capture: None,
+            sign_in_proxy: Vec::new(),
         });
         Ok(key)
     }
 
     pub fn settings(&self, key: &str) -> Result<Value, Error> {
         let person = self.person(key)?;
-        let mut result = json!({"profile":person.summary(), "workspace":self.workspace});
+        let mut result = json!({"profile":person.summary(), "workspace":self.workspace,
+             "member_id":secrets::member_id(key), "manual_capture":person.manual_capture.is_some(),
+             "logo": self.logo().map(Logo::path)});
         if person.role == Role::Admin {
             result["members"] = self.people.iter().map(Person::summary).collect();
             let time = now();
@@ -1036,8 +1078,13 @@ impl Team {
         result["tokens"] = person.tokens.iter().map(|token| json!({
             "id":token.id, "name":token.name, "created":token.created, "host":token.host, "write":token.write,
             "devices":token.devices, "expires":token.expires, "expired":token.expires.is_some_and(|until| until <= now()),
+            "operations":token.operations(),
         })).collect();
         Ok(result)
+    }
+
+    pub fn logo(&self) -> Option<&Logo> {
+        self.logo.as_ref()
     }
 
     pub fn workspace(&self) -> &str {
@@ -1058,6 +1105,22 @@ impl Team {
             .collect()
     }
 
+    /// The id Macs are told for the person behind a library actor.
+    pub(crate) fn member_id_of(&self, actor: &str) -> Option<String> {
+        self.people
+            .iter()
+            .find(|person| person.id == actor)
+            .map(|person| secrets::member_id(&person.key))
+    }
+
+    /// The library's id for each person, by the id Macs are told.
+    pub(crate) fn member_ids(&self) -> HashMap<String, String> {
+        self.people
+            .iter()
+            .map(|person| (secrets::member_id(&person.key), person.id.clone()))
+            .collect()
+    }
+
     pub fn actor(&self, key: &str) -> Option<crate::library::Actor> {
         let person = self.person(key).ok()?;
         Some(crate::library::Actor {
@@ -1066,6 +1129,10 @@ impl Team {
             name: person.name.clone(),
             role: person.role,
         })
+    }
+
+    pub(crate) fn capture_period(&self, key: &str) -> Option<&str> {
+        self.person(key).ok()?.manual_capture.as_deref()
     }
 
     pub fn device_views(&self, key: &str) -> Option<Value> {
@@ -1132,8 +1199,44 @@ impl Team {
         self.scoped_key(hash, write, false)
     }
 
+    pub(crate) fn own_device_token(&self, key: &str, id: &str) -> Option<&str> {
+        let token = self.person(key).ok()?.tokens.iter().find(|t| t.id == id)?;
+        (self.device_key(&token.hash)? == key).then_some(token.hash.as_str())
+    }
+
     pub(crate) fn device_token_id(&self, hash: &str) -> Option<&str> {
         self.scoped_key(hash, false, true).map(|(_, id)| id)
+    }
+
+    /// The id of token `hash` if it may read the operational history now: an unexpired token
+    /// made for it, whose owner is still an administrator.
+    pub(crate) fn operations_token(&self, hash: &str) -> Option<&str> {
+        self.people
+            .iter()
+            .filter(|owner| owner.role == Role::Admin)
+            .flat_map(|owner| owner.tokens.iter())
+            .find(|token| {
+                token.host.is_none()
+                    && token
+                        .hash
+                        .strip_prefix(OPERATIONS_HASH)
+                        .is_some_and(|stored| stored == hash)
+                    && token.expires.is_none_or(|until| until > now())
+            })
+            .map(|token| token.id.as_str())
+    }
+
+    /// Each token's id, with its name and its owner's member id, for the operational history.
+    pub(crate) fn token_owners(&self) -> HashMap<String, (String, String)> {
+        self.people
+            .iter()
+            .flat_map(|owner| {
+                owner
+                    .tokens
+                    .iter()
+                    .map(|token| (token.id.clone(), (token.name.clone(), owner.id.clone())))
+            })
+            .collect()
     }
 
     pub(crate) fn mac_token_ids(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -1149,6 +1252,27 @@ impl Team {
         self.scoped_key(hash, false, true).map(|(key, _)| key)
     }
 
+    /// What the holder of token `hash` may know about it: None for a token that does nothing (any
+    /// more), and for one of the operational history.
+    pub(crate) fn token_status(&self, hash: &str) -> Option<TokenStatus<'_>> {
+        self.people.iter().find_map(|owner| {
+            let token = owner.tokens.iter().find(|token| {
+                token.hash == hash
+                    && token.host.is_none()
+                    && !token.operations()
+                    && token.expires.is_none_or(|until| until > now())
+            })?;
+            let changes = owner.role != Role::Viewer;
+            Some(TokenStatus {
+                id: &token.id,
+                label: &token.name,
+                write: token.write && changes,
+                devices: token.devices && changes,
+                expires: token.expires,
+            })
+        })
+    }
+
     fn scoped_key(&self, hash: &str, write: bool, devices: bool) -> Option<(&str, &str)> {
         self.people.iter().find_map(|owner| {
             owner
@@ -1157,6 +1281,8 @@ impl Team {
                 .find(|token| {
                     token.host.is_none()
                         && token.hash == hash
+                        // A token for the operational history reads nothing else.
+                        && !token.operations()
                         && token.expires.is_none_or(|until| until > now())
                         && (!write || (token.write && owner.role != Role::Viewer))
                         && (!devices || (token.devices && owner.role != Role::Viewer))
@@ -1218,13 +1344,21 @@ pub enum Action {
     Profile {
         name: String,
     },
+    ManualCapture {
+        member: String,
+        enabled: bool,
+    },
     SaveDeviceView {
+        /// Left out for the caller's own id.
+        #[serde(default)]
         member: String,
         name: String,
         filters: DeviceFilters,
         replace: Option<String>,
     },
     DeleteDeviceView {
+        /// Left out for the caller's own id.
+        #[serde(default)]
         member: String,
         id: String,
     },
@@ -1239,6 +1373,8 @@ pub enum Action {
         hidden: bool,
     },
     SetFavorites {
+        /// Left out for the caller's own id.
+        #[serde(default)]
         member: String,
         devices: BTreeMap<String, Vec<String>>,
         enabled: bool,
@@ -1253,6 +1389,10 @@ pub enum Action {
     Workspace {
         name: String,
     },
+    // Only the binary upload route can supply a decoded logo.
+    #[serde(skip)]
+    SetLogo(Logo),
+    RemoveLogo,
     DisconnectGrace {
         seconds: u64,
     },
@@ -1260,6 +1400,8 @@ pub enum Action {
     Invite {
         email: String,
         role: Role,
+        #[serde(default)]
+        email_link: bool,
     },
     RevokeInvitation {
         id: String,
@@ -1269,6 +1411,8 @@ pub enum Action {
     },
     Reset {
         id: String,
+        #[serde(default)]
+        email_link: bool,
     },
     Role {
         id: String,
@@ -1284,6 +1428,8 @@ pub enum Action {
         write: bool,
         #[serde(default)]
         devices: bool,
+        #[serde(default)]
+        operations: bool,
     },
     Revoke {
         id: String,
@@ -1291,6 +1437,51 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether an API token that can read may ask for this on behalf of its owner: their
+    /// favorites and saved device views, which nobody else sees, and nothing else. Every action
+    /// is named here, so that a new one has to be decided.
+    pub fn personal(&self) -> bool {
+        match self {
+            Self::Favorite { .. }
+            | Self::SetFavorites { .. }
+            | Self::SaveDeviceView { .. }
+            | Self::DeleteDeviceView { .. } => true,
+            Self::Setup { .. }
+            | Self::SignIn { .. }
+            | Self::Accept { .. }
+            | Self::Password { .. }
+            | Self::SignOutOthers { .. }
+            | Self::Profile { .. }
+            | Self::ManualCapture { .. }
+            | Self::SetVisibility { .. }
+            | Self::Device { .. }
+            | Self::Workspace { .. }
+            | Self::SetLogo(_)
+            | Self::RemoveLogo
+            | Self::DisconnectGrace { .. }
+            | Self::ResetDisconnectGrace
+            | Self::Invite { .. }
+            | Self::RevokeInvitation { .. }
+            | Self::RevokeReset { .. }
+            | Self::Reset { .. }
+            | Self::Role { .. }
+            | Self::Remove { .. }
+            | Self::Token { .. }
+            | Self::Revoke { .. } => false,
+        }
+    }
+
+    /// Names the caller where `member` was left out.
+    fn name_owner(&mut self, owner: &str) {
+        if let Self::SaveDeviceView { member, .. }
+        | Self::DeleteDeviceView { member, .. }
+        | Self::SetFavorites { member, .. } = self
+            && member.is_empty()
+        {
+            owner.clone_into(member);
+        }
+    }
+
     /// Whether only a signed-in member may ask for this.
     pub fn needs_member(&self) -> bool {
         !matches!(
@@ -1303,6 +1494,62 @@ impl Action {
 pub enum Reply {
     SignedIn(String),
     Changed(Value),
+    Deliver(Box<crate::mail::Delivery>),
+}
+
+/// A concurrent replacement or a role change must not expose the new link
+/// to a stale browser, even if the relay has already accepted the message.
+pub(crate) async fn deliver(
+    shared: &Shared,
+    cookie: Option<&str>,
+    delivery: &crate::mail::Delivery,
+) -> Result<Value, Error> {
+    let mailer = shared.mailer.as_ref().ok_or(Error::Forbidden)?;
+    let current = || {
+        let member = cookie
+            .and_then(|cookie| shared.member(cookie))
+            .ok_or(Error::SignedOut)?;
+        let team = shared.fleet().team;
+        let person = team.person(&member.key)?;
+        if person.role != Role::Admin {
+            return Err(Error::Forbidden);
+        }
+        if !team.links.iter().any(|link| {
+            link.hash == delivery.hash
+                && link.issuer.as_ref() == Some(&person.id)
+                && link.valid(&team, now())
+        }) {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    };
+    current()?;
+    let accepted = mailer.send(delivery).await;
+    current()?;
+    if accepted {
+        Ok(json!({"delivery":"accepted","expires":delivery.expires}))
+    } else {
+        Ok(json!({"delivery":"unconfirmed","expires":delivery.expires,"link":delivery.link}))
+    }
+}
+
+/// A personal change asked for with an API token. The token is checked in the same write as the
+/// change, so one revoked meanwhile changes nothing.
+pub fn apply_with_token(shared: &Shared, action: Action, token: &str) -> Result<Reply, Error> {
+    if !action.personal() {
+        return Err(Error::SignedOut);
+    }
+    let (reply, _) = shared.state.update(|fleet| {
+        let actor = fleet
+            .team
+            .api_key(token, false)
+            .ok_or(Error::SignedOut)?
+            .0
+            .to_owned();
+        change(fleet, &actor, action, None)
+    })?;
+    shared.refresh();
+    Ok(reply)
 }
 
 pub fn apply(
@@ -1311,6 +1558,19 @@ pub fn apply(
     cookie: Option<&str>,
     local: bool,
     peer: Client,
+) -> Result<Reply, Error> {
+    apply_with_sign_in(shared, action, cookie, local, peer, None)
+}
+
+/// [`apply`] for a request on which a sign-in proxy vouched for `identity`: a password change
+/// keeps that one linked sign-in.
+pub(crate) fn apply_with_sign_in(
+    shared: &Shared,
+    action: Action,
+    cookie: Option<&str>,
+    local: bool,
+    peer: Client,
+    identity: Option<&crate::sign_in_proxy::token::Identity>,
 ) -> Result<Reply, Error> {
     let state = &shared.state;
     let member = cookie.and_then(|value| shared.member(value));
@@ -1378,7 +1638,9 @@ pub fn apply(
                         .find(|person| person.id == id)
                         .ok_or(Error::Expired)?;
                     person.password = digest;
+                    person.manual_capture = None;
                     person.key = secrets::random_secret();
+                    person.keep_only_sign_in(None);
                     person.revoke(&mut fleet.hosts, |_| true);
                     person.key.clone()
                 } else {
@@ -1405,7 +1667,9 @@ pub fn apply(
                     .find(|person| person.key == actor)
                     .ok_or(Error::SignedOut)?;
                 person.password = digest;
+                person.manual_capture = None;
                 person.key = secrets::random_secret();
+                person.keep_only_sign_in(identity);
                 fleet
                     .team
                     .links
@@ -1415,12 +1679,24 @@ pub fn apply(
         }
         other => {
             let actor = actor.ok_or(Error::SignedOut)?;
-            let (body, disconnect) = state.update(|fleet| change(fleet, actor, other))?;
+            let promotes = matches!(
+                other,
+                Action::Role {
+                    role: Role::Admin,
+                    ..
+                }
+            );
+            let (reply, disconnect) =
+                state.update(|fleet| change(fleet, actor, other, shared.mailer.as_ref()))?;
             shared.refresh();
             if let Some(key) = disconnect {
                 shared.disconnect_member(&key);
+                if promotes {
+                    // A sign-in nobody confirmed may have opened them.
+                    shared.end_proxy_sessions(&key);
+                }
             }
-            return Ok(Reply::Changed(body));
+            return Ok(reply);
         }
     };
     shared.refresh();
@@ -1431,8 +1707,10 @@ pub fn apply(
 fn change(
     fleet: &mut Fleet,
     actor: &str,
-    action: Action,
-) -> Result<(Value, Option<String>), Error> {
+    mut action: Action,
+    mailer: Option<&crate::mail::Mailer>,
+) -> Result<(Reply, Option<String>), Error> {
+    action.name_owner(&secrets::member_id(actor));
     let device_key = |host: &str, device: &str| {
         if !fleet.hosts.iter().any(|record| record.id == host)
             || device.is_empty()
@@ -1467,9 +1745,19 @@ fn change(
     let person = &mut team.people[position];
     let mut result = json!({});
     let mut disconnect = None;
+    let mut delivery = None;
     team.links.retain(|link| link.expires > now());
     match action {
         Action::Profile { name } => person.name = label(&name)?,
+        Action::ManualCapture { member, enabled } => {
+            if member != secrets::member_id(actor) {
+                return Err(Error::Forbidden);
+            }
+            if enabled != person.manual_capture.is_some() {
+                person.manual_capture = enabled.then(identifier);
+            }
+            result = json!({"manual_capture":enabled});
+        }
         Action::SaveDeviceView {
             member,
             name,
@@ -1501,6 +1789,7 @@ fn change(
                 name,
                 filters,
             };
+            result = json!({"id": view.id});
             if let Some(id) = replace {
                 let current = views
                     .iter_mut()
@@ -1562,8 +1851,16 @@ fn change(
             host,
             write,
             devices,
+            operations,
         } => {
             if let Some(refusal) = token_refusal(person.role, host, write, devices) {
+                return Err(Error::Refused(refusal));
+            }
+            if let Some(refusal) = crate::operations::token_refusal(
+                person.role == Role::Admin,
+                operations,
+                host || write || devices,
+            ) {
                 return Err(Error::Refused(refusal));
             }
             if days.is_some_and(|days| !(1..=365).contains(&days)) {
@@ -1580,7 +1877,11 @@ fn change(
             } else {
                 format!("thub_api_{}", secrets::random_secret())
             };
-            let hash = secrets::hash(&secret);
+            let hash = if operations {
+                format!("{OPERATIONS_HASH}{}", secrets::hash(&secret))
+            } else {
+                secrets::hash(&secret)
+            };
             let host_id = if host {
                 let id = slug(&name).ok_or(Error::Invalid(
                     "Use a Mac name with at least one letter or digit.",
@@ -1589,6 +1890,7 @@ fn change(
                     return Err(Error::Invalid("That Mac name is already taken."));
                 }
                 fleet.hosts.push(HostRecord {
+                    drain_agents: false,
                     id: id.clone(),
                     name: name.clone(),
                     token_hash: hash.clone(),
@@ -1658,6 +1960,11 @@ fn change(
             }
         }
         Action::Workspace { name } => team.workspace = label(&name)?,
+        Action::SetLogo(logo) => {
+            result = json!({"logo":logo.path()});
+            team.logo = Some(logo);
+        }
+        Action::RemoveLogo => team.logo = None,
         Action::DisconnectGrace { seconds } => {
             if !valid_grace(seconds) {
                 return Err(Error::Invalid(
@@ -1680,19 +1987,20 @@ fn change(
                 }))?;
             team.links.remove(index);
         }
-        Action::Invite { .. } | Action::Reset { .. } => {
+        Action::Invite { email_link, .. } | Action::Reset { email_link, .. } => {
             let issuer = Some(person.id.clone());
             let (email, role, reset) = match action {
-                Action::Invite { email, role } => {
+                Action::Invite { email, role, .. } => {
                     let email = address(&email)?;
                     if team.people.iter().any(|person| person.email == email) {
                         return Err(Error::Invalid(
                             "Someone with that email is already on the team.",
                         ));
                     }
+                    team.invited_again(&email);
                     (email, role, None)
                 }
-                Action::Reset { id } => {
+                Action::Reset { id, .. } => {
                     let target = team
                         .people
                         .iter()
@@ -1710,6 +2018,14 @@ fn change(
                     LIFETIME.as_secs() as i64
                 };
             let kind = if reset.is_some() { "reset" } else { "accept" };
+            if email_link {
+                let mailer = mailer.ok_or(Error::Invalid(
+                    "Email delivery is not configured. Create a link to share privately.",
+                ))?;
+                delivery = Some(mailer.prepare(&email, reset.is_some(), &secret, expires)?);
+            } else {
+                result = json!({"link":format!("/{kind}#{secret}"), "expires":expires});
+            }
             team.links.retain(|link| link.email != email);
             team.links.push(Link {
                 hash: secrets::hash(&secret),
@@ -1719,7 +2035,6 @@ fn change(
                 reset,
                 expires,
             });
-            result = json!({"link":format!("/{kind}#{secret}"), "expires":expires});
         }
         Action::Role { ref id, .. } | Action::Remove { ref id } => {
             let index = team
@@ -1737,11 +2052,17 @@ fn change(
                 if target.role != role {
                     target.role = role;
                     disconnect = Some(target.key.clone());
+                    if role == Role::Admin {
+                        target.promoted();
+                    }
                     team.links.retain(|link| link.reset.as_ref() != Some(id));
                     if role != Role::Admin {
                         team.links.retain(|link| link.issuer.as_ref() != Some(id));
                         target.revoke(&mut fleet.hosts, |token| {
-                            token.host.is_some() || (role == Role::Viewer && token.devices)
+                            // An operations token would work again after a later promotion.
+                            token.host.is_some()
+                                || token.operations()
+                                || (role == Role::Viewer && token.devices)
                         });
                     }
                 }
@@ -1749,12 +2070,16 @@ fn change(
                 target.revoke(&mut fleet.hosts, |_| true);
                 team.links
                     .retain(|link| link.email != target.email && link.issuer.as_ref() != Some(id));
+                team.remember_removed(index);
                 team.people.remove(index);
             }
         }
         _ => unreachable!(),
     }
-    Ok((result, disconnect))
+    Ok((
+        delivery.map_or(Reply::Changed(result), Reply::Deliver),
+        disconnect,
+    ))
 }
 
 #[cfg(test)]

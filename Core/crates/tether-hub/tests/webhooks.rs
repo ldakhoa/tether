@@ -113,6 +113,46 @@ async fn exact_approval_is_required_and_secrets_stay_private() {
 }
 
 #[tokio::test]
+async fn a_receiver_inside_the_network_needs_the_word_private_in_a_file_of_the_operator() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fleet = Fleet::start("review-private").await;
+    let admin = admin(&fleet).await;
+    let config = fleet.state_dir.join("review-hooks.json");
+    let write = |text: &str, mode: u32| {
+        std::fs::write(&config, text).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(
+        &json!([URL, {"url": OTHER, "private": true}]).to_string(),
+        0o600,
+    );
+    fleet.restart().await;
+    for url in [URL, OTHER] {
+        let created = send(&fleet, &admin, "POST", HOOKS, json!({"url":url})).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    }
+    fleet.stop().await;
+
+    // A file that others can read may not grant it, and a misspelled word grants nothing.
+    for (text, mode, wants) in [
+        (
+            json!([{"url": OTHER, "private": true}]).to_string(),
+            0o644,
+            "chmod 600",
+        ),
+        (
+            json!([{"url": OTHER, "privat": true}]).to_string(),
+            0o600,
+            "review-hooks.json",
+        ),
+    ] {
+        write(&text, mode);
+        let error = fleet.try_restart_with(|_| {}).await.unwrap_err();
+        assert!(error.contains(wants), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn only_writers_can_manage_or_list_hooks() {
     let mut fleet = Fleet::start("review-access").await;
     std::fs::write(

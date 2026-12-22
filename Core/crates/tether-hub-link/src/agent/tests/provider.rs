@@ -48,8 +48,11 @@ impl HostActions for Provider {
             session: None,
             start: None,
             unavailable_reason: None,
+            worker_image: None,
             service_tier: None,
             capabilities: Default::default(),
+            lab: None,
+            tags: Vec::new(),
         }]
     }
 

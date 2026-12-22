@@ -16,11 +16,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
+import { SidebarResize } from './SidebarResize.tsx';
 import { Keys, ShortcutGuide } from './ShortcutGuide.tsx';
 import { pageKey } from './shortcuts.ts';
 import { commands, destinations, navigationNames, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
-import { Overview, WaitingSessions } from './Overview.tsx';
+import { MacResources, Overview, WaitingSessions } from './Overview.tsx';
 import { SessionReminder, Sessions } from './Sessions.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
@@ -167,21 +168,17 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
         <div className="fleet-brand ml-1 min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
         </div>
-        <Tooltip label={<>Keyboard shortcuts{enabled && <kbd>?</kbd>}</>} side="bottom">
-          <Button variant="ghost" size="icon" className="md:size-7" aria-label="Keyboard shortcuts"
-            aria-keyshortcuts={enabled ? '?' : undefined} onClick={showShortcuts}><Keyboard size={16} aria-hidden /></Button>
-        </Tooltip>
         <Tooltip label={<>Jump to<kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd></>} side="bottom">
           <Button variant="ghost" size="icon" className="md:size-7" aria-label="Jump to"
             aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
         </Tooltip>
-        <div className="hidden md:block">
+        <div className={compact ? "hidden md:order-first md:block" : "hidden md:block"}>
           <Tooltip label={<>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}</kbd></>} side="right">
             <Button variant="ghost" size="icon-sm" aria-label={label} aria-expanded={!compact}
               onClick={() => setCompact(current => !current)}><PanelLeft size={16} aria-hidden /></Button>
           </Tooltip>
         </div>
-        {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
+        <div className="md:hidden"><AccountMenu model={model} enabled={enabled} showShortcuts={showShortcuts} mobile /></div>
       </div>
       {searching && <JumpTo model={model} onDismiss={() => setSearching(false)} enabled={enabled} showShortcuts={showShortcuts} />}
       <ShortcutGuide links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
@@ -191,16 +188,19 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
       <div className="mt-auto hidden min-w-0 flex-col gap-2 md:flex">
-        {settings && <NavigationItem {...settings} compact={compact} />}
         <div className="flex min-w-0 border-t border-border pt-2">
-          {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} compact={compact} />}
+          <AccountMenu model={model} enabled={enabled} showShortcuts={showShortcuts} compact={compact} />
         </div>
       </div>
+      <SidebarResize />
     </aside>
   );
 }
 
-function AccountMenu({ model, mobile = false, compact = false }: { model: FleetView; mobile?: boolean; compact?: boolean }) {
+function AccountMenu({ model, enabled, showShortcuts, mobile = false, compact = false }: {
+  model: FleetView | SettingsView; enabled: boolean; showShortcuts: () => void; mobile?: boolean; compact?: boolean;
+}) {
+  const accounts = model.view === 'settings' || model.accounts;
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger render={<Button variant="ghost" size={mobile ? 'icon' : 'default'}
       className={mobile ? '' : 'fleet-account h-auto w-full px-1.5 py-1.5 text-foreground'}
@@ -209,8 +209,12 @@ function AccountMenu({ model, mobile = false, compact = false }: { model: FleetV
     </DropdownMenuTrigger>
     <DropdownMenuContent side={mobile ? 'bottom' : 'top'} align={mobile ? 'end' : 'start'}>
       <div className="mb-1 truncate border-b border-border px-2 py-1.5 text-xs text-muted-foreground">{model.member}</div>
-      {model.accounts && <DropdownMenuItem onClick={() => location.assign('/account')}><Settings size={14} aria-hidden />Settings…</DropdownMenuItem>}
-      <DropdownMenuItem onClick={model.leave}><LogOut size={14} aria-hidden />{model.accounts ? 'Sign Out' : 'Leave Fleet'}</DropdownMenuItem>
+      {model.view !== 'settings' && model.accounts && <DropdownMenuItem onClick={() => location.assign('/account')}><Settings size={14} aria-hidden />Settings…</DropdownMenuItem>}
+      <DropdownMenuItem onClick={showShortcuts} aria-keyshortcuts={enabled ? '?' : undefined}>
+        <Keyboard size={14} aria-hidden />Keyboard shortcuts
+        {enabled && <span className="ml-auto" aria-hidden><Keys keys={['?']} /></span>}
+      </DropdownMenuItem>
+      {model.leave && <DropdownMenuItem onClick={model.leave}><LogOut size={14} aria-hidden />{accounts ? 'Sign Out' : 'Leave Fleet'}</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -325,7 +329,8 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   if (fleet.view === 'macs') return createPortal(<Overview key={fleet.memberId} fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {
     return createPortal(<>
-      <h2 className="text-lg font-semibold tracking-tight">Resources</h2>
+      <MacResources fleet={fleet} />
+      <h2 className="text-base font-semibold">Usage history</h2>
       <div role="group" aria-label="Time range" className="inline-flex rounded-lg border border-border bg-muted p-0.5">
         {fleet.ranges.map(option => <Button key={option.value} size="sm" variant="ghost" aria-pressed={option.value === fleet.range}
           className="aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs" disabled={option.disabled}

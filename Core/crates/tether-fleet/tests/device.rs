@@ -1,0 +1,1840 @@
+//! `tether-fleet device` end to end: real holder processes against a fake loopback hub that speaks
+//! the booking API and the agent protocol.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tether_hub_link::{
+    WsByteStream,
+    agent::{self, Reply},
+    lease::{
+        self, Code, Feature,
+        markers::HoldMarkers,
+        ports::{Arrivals, PortDevice, Ports},
+        scope::Io,
+        server::{self, Channel},
+        store::Store,
+    },
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const TOKEN: &str = "device-token-private-value";
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+fn session(letter: char) -> String {
+    letter.to_string().repeat(43)
+}
+
+fn revision() -> String {
+    "r".repeat(43)
+}
+
+/// What a lying Mac or hub might send to drive the terminal of whoever reads it.
+const HOSTILE: &str = "\u{1b}]0;x\u{7}\r\u{7f}\u{9b}2J";
+
+fn assert_printable(text: &str) {
+    assert!(
+        !text.chars().any(|ch| ch.is_control() && ch != '\n'),
+        "{text:?}"
+    );
+}
+
+#[derive(Default)]
+struct Hub {
+    /// Replaces the booking status, for ends the hub decides (takeover, revocation).
+    status: Option<String>,
+    /// Answers booking reads with this HTTP status, for a revoked token or a restarted hub.
+    error: Option<u16>,
+    /// Every agent tool the Mac received, in order.
+    tools: Vec<String>,
+    creates: Vec<Value>,
+    renewals: Vec<u64>,
+    cancels: usize,
+    attaches: usize,
+    closed: usize,
+    bookings: std::collections::HashMap<String, Booking>,
+    busy: bool,
+    unauthorized: usize,
+    /// How far the hub's clock is from this machine's, in seconds.
+    skew: i64,
+    /// Refuse renewals with this HTTP status.
+    renew_error: Option<u16>,
+    /// The arguments of every agent tool the Mac received, beside `tools`.
+    arguments: Vec<Value>,
+    /// The text of every type_text request.
+    typed: Vec<String>,
+    /// The longest booking the hub allows; a longer one is refused with its sentence.
+    ceiling: Option<u64>,
+    /// The hub has no default length, and refuses a booking that names none.
+    no_default: bool,
+    /// Added to every device row, such as the Mac's own idle limit.
+    row: Value,
+    /// The hub has lab phones, and lists them to whoever asks for real devices.
+    lab: bool,
+    /// The proxy's header on every request, as (is a WebSocket, value).
+    proxied: Vec<(bool, Option<String>)>,
+    /// Requests that asked for real devices, by path.
+    real: Vec<String>,
+    /// The hub and the Mac offer files and ports, kept in this folder.
+    channel: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct Booking {
+    lease: u64,
+    max: u64,
+    attached_at: Option<i64>,
+}
+
+type Shared = Arc<Mutex<Hub>>;
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The value of a header in a lowercased request head.
+fn header(head: &str, name: &str) -> Option<String> {
+    head.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+        .map(|value| value.trim().to_owned())
+}
+
+/// The one lab phone, as the hub lists it: busy while someone holds it.
+fn phones(hub: &Hub) -> Value {
+    let held = hub.attaches > hub.closed;
+    json!({"items":[{"host":"Lab Mac","sessionId":session('P'),"revision":revision(),
+        "name":"lab-phone-1","displayName":"lab-phone-1","kind":"physical","platform":"iOS",
+        "osVersion":"26.0","model":"Test iPhone","capabilities":[],"state":"booted","busy":held,
+        "hidden":false,"hostOverLimit":false,
+        "lab":{"tags":[],"state":if held { "held" } else { "ready" }}}]})
+}
+
+fn devices(busy: bool, extra: &Value) -> Value {
+    let row = |letter, name: &str, platform: &str, kind: &str| {
+        let mut row = json!({"host":"Test Mac","sessionId":session(letter),"revision":revision(),
+            "name":name,"displayName":name,"kind":kind,"platform":platform,"osVersion":"26.0",
+            "model":name,"capabilities":[],"state":"booted","busy":busy,"hidden":false,
+            "hostOverLimit":false});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    json!({"items":[
+        row('A', "Test iPhone", "iOS", "simulator"),
+        row('B', "Test Pixel", "Android", "emulator"),
+    ]})
+}
+
+fn receipt(hub: &Hub, id: &str) -> Value {
+    let booking = &hub.bookings[id];
+    // The hub ends a booking at its limit on its own clock.
+    let status = hub.status.clone().unwrap_or_else(|| {
+        match booking.attached_at {
+            Some(start) if now() >= start + booking.lease as i64 => "expired",
+            Some(_) => "attached",
+            None => "reserved",
+        }
+        .into()
+    });
+    json!({"status":status,"revision":revision(),"leaseSeconds":booking.lease,
+        "maxLeaseSeconds":booking.max,"queueMs":12,
+        "expiresAt":booking.attached_at.map(|start| start + booking.lease as i64 + hub.skew)})
+}
+
+/// Starts the fake hub on a loopback port in a thread of its own.
+fn start_hub() -> (String, Shared) {
+    let shared = Shared::default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let state = shared.clone();
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    continue;
+                };
+                tokio::spawn(serve(socket, state.clone()));
+            }
+        });
+    });
+    (origin, shared)
+}
+
+async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
+    let mut head = vec![0; 16 * 1024];
+    let size = loop {
+        let size = socket.peek(&mut head).await.unwrap_or(0);
+        if size == 0 {
+            return;
+        }
+        if head[..size].windows(4).any(|w| w == b"\r\n\r\n") {
+            break size;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    let text = String::from_utf8_lossy(&head[..size]).to_lowercase();
+    if !text.contains(&format!("authorization: bearer {TOKEN}")) {
+        hub.lock().unwrap().unauthorized += 1;
+    }
+    let upgrade = text.contains("upgrade: websocket");
+    let real = header(&text, "x-tether-real-devices").as_deref() == Some("1");
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.proxied
+            .push((upgrade, header(&text, "x-access-client-secret")));
+        if real {
+            let path = text.split_whitespace().nth(1).unwrap_or_default();
+            hub.real.push(path.to_owned());
+        }
+    }
+    if upgrade {
+        let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        if text.contains(lease::CHANNEL_PATH) {
+            let folder = hub.lock().unwrap().channel.clone().unwrap();
+            serve_channel(WsByteStream::new(ws), folder).await;
+            return;
+        }
+        let id = text.split('/').nth(4).unwrap_or_default().to_owned();
+        agent_session(WsByteStream::new(ws), hub, id).await;
+        return;
+    }
+    let end = text.find("\r\n\r\n").unwrap() + 4;
+    let mut request = vec![0; end];
+    socket.read_exact(&mut request).await.unwrap();
+    let request = String::from_utf8_lossy(&request).to_string();
+    let length = request
+        .lines()
+        .find_map(|line| {
+            line.to_lowercase()
+                .strip_prefix("content-length: ")
+                .map(str::to_owned)
+        })
+        .and_then(|size| size.trim().parse::<usize>().ok())
+        .unwrap_or_default();
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let mut words = request.split_whitespace();
+    let (method, target) = (
+        words.next().unwrap().to_owned(),
+        words.next().unwrap().to_owned(),
+    );
+    let path = target.split('?').next().unwrap().to_owned();
+    let (status, reply) = {
+        let mut hub = hub.lock().unwrap();
+        let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+        match (method.as_str(), parts.as_slice()) {
+            ("GET", ["api", "v1", "devices"]) => {
+                if let (true, Some(code)) = (real, hub.error) {
+                    (code, json!({"error":"No device pools."}))
+                } else if real && hub.lab {
+                    (200, phones(&hub))
+                } else {
+                    (200, devices(hub.busy, &hub.row))
+                }
+            }
+            ("POST", ["api", "v1", "bookings", _])
+                if body["leaseSeconds"].as_u64() > hub.ceiling && hub.ceiling.is_some() =>
+            {
+                let sentence = "This hub books a device for 1h at most. Ask for a shorter lease.";
+                (400, json!({"error":sentence}))
+            }
+            ("POST", ["api", "v1", "bookings", _])
+                if hub.no_default && body.get("leaseSeconds").is_none() =>
+            {
+                (
+                    400,
+                    json!({"error":"This hub has no default lease length."}),
+                )
+            }
+            ("GET", ["api", "v1", "bookings", id]) if !hub.bookings.contains_key(*id) => {
+                (404, json!({"error":"No such booking."}))
+            }
+            ("POST", ["api", "v1", "bookings", id]) => {
+                let lease = body["leaseSeconds"].as_u64().unwrap_or(600);
+                let max = body["maxLeaseSeconds"].as_u64().unwrap_or(lease);
+                hub.bookings.insert(
+                    id.to_string(),
+                    Booking {
+                        lease,
+                        max,
+                        attached_at: None,
+                    },
+                );
+                hub.creates.push(body);
+                (200, receipt(&hub, id))
+            }
+            ("GET", ["api", "v1", "bookings", id]) => match hub.error {
+                Some(code) => (code, json!({"error":"nope"})),
+                None => (200, receipt(&hub, id)),
+            },
+            ("POST", ["api", "v1", "bookings", _, "renew"]) if hub.renew_error.is_some() => (
+                hub.renew_error.unwrap(),
+                json!({"error":"Renewal is off for this team."}),
+            ),
+            ("POST", ["api", "v1", "bookings", id, "renew"]) => {
+                let lease = body["leaseSeconds"].as_u64().unwrap();
+                hub.bookings.get_mut(*id).unwrap().lease = lease;
+                hub.renewals.push(lease);
+                (200, receipt(&hub, id))
+            }
+            ("POST", ["api", "v1", "bookings", _, "cancel"]) => {
+                hub.cancels += 1;
+                (200, json!({"status":"cancelled"}))
+            }
+            _ => (404, json!({"error":"not found"})),
+        }
+    };
+    let body = reply.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = socket.write_all(response.as_bytes()).await;
+    let _ = socket.shutdown().await;
+}
+
+/// The Mac's side of a lease channel, on a device whose ports each have a server that echoes.
+async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: PathBuf) {
+    let channel = Arc::new(Channel {
+        store: Store::new(folder.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
+        device: None,
+        allow: vec![Feature::Files, Feature::Ports],
+        cancel: Default::default(),
+        stall: Duration::from_secs(5),
+        operations: Default::default(),
+        working: Duration::from_secs(1),
+        installs: Default::default(),
+        on_device: Default::default(),
+        markers: HoldMarkers::begin(&folder, "device").unwrap(),
+        ports: Some(Ports::new(Arc::new(Echo), Default::default())),
+        activity: Default::default(),
+        transfers: Arc::new(tokio::sync::Semaphore::new(lease::MAX_STREAMS)),
+    });
+    let mut tasks = tokio::task::JoinSet::new();
+    server::serve(socket, channel, &mut tasks).await;
+    while tasks.join_next().await.is_some() {}
+}
+
+struct Echo;
+
+#[async_trait::async_trait]
+impl PortDevice for Echo {
+    async fn reverse(&self, port: u16, _: Arrivals) -> Result<(), Code> {
+        if port == 8082 {
+            return Err(Code::PortInUse);
+        }
+        Ok(())
+    }
+
+    async fn end_reverse(&self, _: u16) -> Result<(), Code> {
+        Ok(())
+    }
+
+    async fn check_forward(&self, _: u16) -> Result<(), Code> {
+        Ok(())
+    }
+
+    async fn connect(&self, _: u16) -> Result<Box<dyn Io>, Code> {
+        let (ours, server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let (mut read, mut write) = tokio::io::split(server);
+            let _ = tokio::io::copy(&mut read, &mut write).await;
+        });
+        Ok(Box::new(ours))
+    }
+
+    async fn close(&self) -> bool {
+        true
+    }
+}
+
+/// The Mac's side of an attachment. `press_key pagedown` takes three seconds; `press_key pageup`
+/// closes the connection without an answer.
+async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Shared, id: String) {
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.attaches += 1;
+        if let Some(booking) = hub.bookings.get_mut(&id) {
+            booking.attached_at = Some(now());
+        }
+    }
+    agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+        .await
+        .unwrap();
+    loop {
+        let Ok(request) = agent::receive::<agent::Request>(&mut stream, agent::MAX_REQUEST).await
+        else {
+            break;
+        };
+        {
+            let mut hub = hub.lock().unwrap();
+            hub.tools.push(request.tool.clone());
+            hub.arguments.push(json!(request.arguments));
+        }
+        if let Some(text) = request.arguments.get("text").and_then(Value::as_str) {
+            hub.lock().unwrap().typed.push(text.to_owned());
+        }
+        let key = request.arguments.get("key").and_then(Value::as_str);
+        let hostile = request.arguments.get("text").and_then(Value::as_str) == Some("hostile");
+        let reply = match (request.tool.as_str(), key) {
+            ("type_text", _) if hostile => Reply::Failed {
+                message: HOSTILE.into(),
+            },
+            ("press_key", Some("pageup")) => break,
+            // A reason this client has never heard of, as a newer Mac may send.
+            ("press_key", Some("escape")) => Reply::Failed {
+                message: "ack_lost_later: the device did not say what happened.".into(),
+            },
+            ("press_key", Some("pagedown")) => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Reply::Done {
+                    text: "Done.".into(),
+                }
+            }
+            ("screenshot", _) => Reply::Image {
+                mime: "image/png".into(),
+                data: PNG.into(),
+            },
+            (lease::TOOL, _) if hub.lock().unwrap().channel.is_some() => Reply::Done {
+                text: json!({"key":"k".repeat(43),"allow":["files","ports"]}).to_string(),
+            },
+            ("disconnect_device", _) => {
+                let _ = agent::send(&mut stream, &Reply::Released, agent::MAX_REPLY).await;
+                break;
+            }
+            _ => Reply::Done {
+                text: "Done.".into(),
+            },
+        };
+        if agent::send(&mut stream, &reply, agent::MAX_REPLY)
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    hub.lock().unwrap().closed += 1;
+}
+
+struct Machine {
+    root: tempfile::TempDir,
+    origin: String,
+}
+
+impl Machine {
+    fn new(origin: &str) -> Self {
+        // A short folder keeps socket paths well under the platform limit.
+        let root = tempfile::Builder::new()
+            .prefix("td")
+            .tempdir_in("/tmp")
+            .unwrap();
+        Self {
+            root,
+            origin: origin.into(),
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root.path().join("tether/fleet-devices")
+    }
+
+    fn fleet(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tether-fleet"));
+        command
+            .env_clear()
+            .current_dir(self.root.path())
+            .env("HOME", self.root.path())
+            .env("XDG_STATE_HOME", self.root.path())
+            .env("TETHER_HUB_URL", &self.origin)
+            .env("TETHER_HUB_API_TOKEN", TOKEN)
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        output(self.fleet(args).output().unwrap())
+    }
+
+    fn expect(&self, args: &[&str], code: i32) -> String {
+        let (actual, stdout, stderr) = self.run(args);
+        assert_eq!(actual, code, "{args:?}\nstdout: {stdout}\nstderr: {stderr}");
+        format!("{stdout}{stderr}")
+    }
+
+    fn status(&self, name: &str) -> Value {
+        let text = self.expect(&["device", "status", name, "--json"], 0);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn wait_for(&self, name: &str, state: &str, within: Duration) -> Value {
+        let start = Instant::now();
+        loop {
+            let status = self.status(name);
+            if status["state"] == state {
+                return status;
+            }
+            assert!(
+                start.elapsed() < within,
+                "{name} never became {state}: {status}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Nothing secret in any file the commands wrote.
+    fn check_files_hold_no_token(&self) {
+        for entry in std::fs::read_dir(self.state()).unwrap().flatten() {
+            if entry.file_type().unwrap().is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(TOKEN),
+                    "{:?}",
+                    entry.file_name()
+                );
+            }
+        }
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.fleet(&["device", "disconnect", "--all"]).output();
+        // A holder that ignored the disconnect still must not outlive the test.
+        for entry in std::fs::read_dir(self.state())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Ok(text) = std::fs::read_to_string(entry.path())
+                && let Ok(record) = serde_json::from_str::<Value>(&text)
+                && record["state"] != "ended"
+                && let Some(pid) = record["pid"].as_i64()
+            {
+                let _ = Command::new("/bin/kill")
+                    .args(["-9", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
+fn output(output: Output) -> (i32, String, String) {
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stdout.contains(TOKEN) && !stderr.contains(TOKEN));
+    (output.status.code().unwrap_or(-1), stdout, stderr)
+}
+
+fn arguments_of(pid: i64) -> String {
+    let output = Command::new("/bin/ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn wait_until(within: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < within, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_whole_session_runs_one_command_per_action_and_ends_for_good() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+
+    let held = machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--allow-screenshots",
+        ],
+        0,
+    );
+    assert!(held.contains("Holding Test iPhone"), "{held}");
+    assert!(held.contains("as phone"), "{held}");
+    let status = machine.status("phone");
+    assert_eq!(status["state"], "held");
+    assert_eq!(status["sessionId"], session('A'));
+    assert_eq!(status["queueMs"], 12);
+    assert!(status["timeLeftSeconds"].as_i64().unwrap() > 590);
+    let created = hub.lock().unwrap().creates[0].clone();
+    // Without --lease-seconds the length is the hub's: this one's own is 600.
+    assert!(created.get("leaseSeconds").is_none(), "{created}");
+    assert_eq!(created["sessionId"], session('A'));
+
+    // The holder's command line carries no token, and no file does.
+    let pid = status["pid"].as_i64().unwrap();
+    let arguments = arguments_of(pid);
+    assert!(
+        arguments.contains("__hold") && !arguments.contains(TOKEN),
+        "{arguments}"
+    );
+    machine.check_files_hold_no_token();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&machine.state()), 0o700);
+    assert_eq!(mode(&machine.state().join("phone.sock")), 0o600);
+
+    // A live name cannot be connected again.
+    let again = machine.expect(&["device", "connect", "phone"], 2);
+    assert!(again.contains("already held"), "{again}");
+
+    // Actions, with the only session chosen by default.
+    machine.expect(&["device", "key", "return"], 0);
+    machine.expect(&["device", "elements"], 0);
+    machine.expect(&["device", "tap", "--x", "10", "--y", "20"], 0);
+    let shot = machine.root.path().join("screen.png");
+    let saved = machine.expect(&["device", "screenshot", shot.to_str().unwrap()], 0);
+    assert!(saved.contains("Saved"), "{saved}");
+    assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"));
+    // An existing file is never replaced without --force, and the device is not asked.
+    let before = hub.lock().unwrap().tools.len();
+    let exists = machine.expect(&["device", "screenshot", shot.to_str().unwrap()], 2);
+    assert!(exists.contains("--force"), "{exists}");
+    assert_eq!(hub.lock().unwrap().tools.len(), before);
+    // A permission not given at connect is named, with the way to get it.
+    let install = machine.expect(&["device", "install", "7"], 2);
+    assert!(install.contains("--allow-installs"), "{install}");
+    let record = machine.expect(&["device", "record", "start"], 2);
+    assert!(record.contains("--allow-recordings"), "{record}");
+
+    // A second session needs a different name, and then commands must say which.
+    machine.expect(&["device", "connect", "pixel", "--platform", "android"], 0);
+    let ambiguous = machine.expect(&["device", "key", "return"], 2);
+    assert!(
+        ambiguous.contains("--name") && ambiguous.contains("TETHER_FLEET_DEVICE"),
+        "{ambiguous}"
+    );
+    machine.expect(&["device", "key", "return", "--name", "pixel"], 0);
+    let mut named = machine.fleet(&["device", "key", "return"]);
+    named.env("TETHER_FLEET_DEVICE", "pixel");
+    assert_eq!(output(named.output().unwrap()).0, 0);
+    let missing = machine.expect(&["device", "key", "return", "--name", "tablet"], 9);
+    assert!(
+        missing.contains("No device session named tablet"),
+        "{missing}"
+    );
+    let list = machine.expect(&["device", "list"], 0);
+    assert!(list.contains("phone") && list.contains("pixel"), "{list}");
+
+    // Disconnect releases the device, cancels the booking and ends the name for good.
+    let released = machine.expect(&["device", "disconnect", "phone"], 0);
+    assert!(released.contains("Released phone"), "{released}");
+    let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+    assert_eq!(ended["reason"], "Disconnected.");
+    assert_eq!(ended["lastAction"]["action"], "device disconnect");
+    let after = machine.expect(&["device", "key", "return", "--name", "phone"], 8);
+    assert!(after.contains("phone has ended: Disconnected."), "{after}");
+    machine.expect(&["device", "disconnect", "--all"], 0);
+    machine.wait_for("pixel", "ended", Duration::from_secs(10));
+
+    let hub = hub.lock().unwrap();
+    assert_eq!(
+        hub.tools
+            .iter()
+            .filter(|tool| *tool == "disconnect_device")
+            .count(),
+        2
+    );
+    assert_eq!(hub.cancels, 2);
+    assert_eq!(hub.closed, 2);
+    assert_eq!(hub.unauthorized, 0);
+    // Each command reached the device once.
+    assert_eq!(
+        hub.tools.iter().filter(|tool| *tool == "press_key").count(),
+        3
+    );
+    assert_eq!(
+        hub.tools
+            .iter()
+            .filter(|tool| *tool == "screenshot")
+            .count(),
+        1
+    );
+    drop(hub);
+    // The ended name may be connected again.
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    machine.check_files_hold_no_token();
+}
+
+#[test]
+fn one_action_at_a_time_and_a_lost_holder_never_repeats_an_action() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let pid = machine.status("phone")["pid"].as_i64().unwrap();
+
+    let slow = machine
+        .fleet(&["device", "key", "pagedown"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until(Duration::from_secs(5), "the slow key", || {
+        hub.lock()
+            .unwrap()
+            .tools
+            .iter()
+            .any(|tool| tool == "press_key")
+    });
+    let refused = machine.expect(&["device", "key", "return"], 10);
+    assert!(refused.contains("still running"), "{refused}");
+    let running = machine.status("phone");
+    assert_eq!(running["lastAction"]["outcome"], "running", "{running}");
+
+    // The holder dies during the action: the outcome is unknown and has its own exit status.
+    Command::new("/bin/kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    let (code, _, stderr) = output(slow.wait_with_output().unwrap());
+    assert_eq!(code, 8, "{stderr}");
+    assert!(stderr.contains("outcome is unknown"), "{stderr}");
+    let ended = machine.status("phone");
+    assert_eq!(ended["state"], "ended");
+    assert_eq!(ended["lastAction"]["outcome"], "unknown", "{ended}");
+    assert!(
+        ended["reason"]
+            .as_str()
+            .unwrap()
+            .contains("stopped unexpectedly")
+    );
+    // The Mac sees the connection close, so the device goes to the next owner.
+    wait_until(Duration::from_secs(10), "the attachment to close", || {
+        hub.lock().unwrap().closed == 1
+    });
+    let next = machine.expect(&["device", "key", "return"], 8);
+    assert!(next.contains("has ended"), "{next}");
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.tools, ["press_key"], "nothing was sent again");
+}
+
+#[test]
+fn a_command_right_after_another_never_ends_the_hold() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    for _ in 0..3 {
+        let started = Instant::now();
+        let quick = machine
+            .fleet(&["device", "key", "return"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let slow = machine
+            .fleet(&["device", "key", "pagedown"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let quick = output(quick.wait_with_output().unwrap());
+        // The quick command answers on its own: it never waits for the slow one (3 seconds) to
+        // tell whether the device is still held, and never takes that wait for a lost hold.
+        assert!(
+            started.elapsed() < Duration::from_millis(2500),
+            "{:?}",
+            started.elapsed()
+        );
+        let slow = output(slow.wait_with_output().unwrap());
+        for (code, _, stderr) in [&quick, &slow] {
+            // Done, or refused because the other one still runs.
+            assert!(matches!(code, 0 | 10), "{code} {stderr}");
+        }
+        assert_eq!(machine.status("phone")["state"], "held");
+    }
+    assert_eq!(hub.lock().unwrap().closed, 0);
+}
+
+#[test]
+fn disconnect_stops_a_running_action_and_returns_when_the_name_is_free() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "ci",
+            "--platform",
+            "ios",
+            "--idle",
+            "2",
+        ],
+        0,
+    );
+    // Idle time does not run during an action longer than --idle.
+    machine.expect(&["device", "key", "pagedown"], 0);
+    assert_eq!(machine.status("ci")["state"], "held");
+
+    let slow = machine
+        .fleet(&["device", "key", "pagedown"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until(Duration::from_secs(5), "the slow key", || {
+        hub.lock().unwrap().tools.len() == 2
+    });
+    let released = machine.expect(&["device", "disconnect", "ci"], 0);
+    assert!(
+        released.contains("Stopped the running action and released ci"),
+        "{released}"
+    );
+    let (code, _, stderr) = output(slow.wait_with_output().unwrap());
+    assert_eq!(code, 8, "{stderr}");
+    assert!(stderr.contains("outcome is unknown"), "{stderr}");
+    assert_eq!(machine.status("ci")["reason"], "Disconnected.");
+
+    // A script can connect the same name as soon as disconnect returns.
+    for _ in 0..20 {
+        machine.expect(&["device", "connect", "ci", "--platform", "ios"], 0);
+        machine.expect(&["device", "disconnect", "ci"], 0);
+    }
+    assert_eq!(hub.lock().unwrap().creates.len(), 21);
+}
+
+#[test]
+fn a_second_disconnect_only_waits_for_the_first() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "ci", "--platform", "ios"], 0);
+    let spawn = |args: &[&str]| {
+        machine
+            .fleet(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let slow = spawn(&["device", "key", "pagedown"]);
+    wait_until(Duration::from_secs(5), "the slow key", || {
+        hub.lock().unwrap().tools.len() == 1
+    });
+    let both = [0, 1].map(|_| spawn(&["device", "disconnect", "ci"]));
+    let texts = both.map(|child| {
+        let (code, stdout, stderr) = output(child.wait_with_output().unwrap());
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        stdout
+    });
+    let stopped = texts
+        .iter()
+        .filter(|text| text.contains("Stopped the running action"))
+        .count();
+    assert_eq!(stopped, 1, "{texts:?}");
+    assert_eq!(output(slow.wait_with_output().unwrap()).0, 8);
+
+    // Also when the later ones arrive while the holder is already exiting.
+    for _ in 0..10 {
+        machine.expect(&["device", "connect", "ci", "--platform", "ios"], 0);
+        let many = [0, 15, 30, 45].map(|delay| {
+            thread::sleep(Duration::from_millis(delay));
+            spawn(&["device", "disconnect", "ci"])
+        });
+        for child in many {
+            let (code, stdout, stderr) = output(child.wait_with_output().unwrap());
+            assert_eq!(code, 0, "{stdout}{stderr}");
+        }
+    }
+}
+
+#[test]
+fn an_input_failure_the_client_does_not_know_is_not_reported_as_unsent() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let said = machine.expect(&["device", "key", "escape"], 1);
+    assert!(said.contains("ack_lost_later"), "{said}");
+    assert!(
+        !said.contains("Nothing was sent") && !said.contains("reconnect"),
+        "{said}"
+    );
+    // The action stays on record as failed, not as refused before it was sent, and the hold lasts.
+    let status = machine.status("phone");
+    assert_eq!(status["lastAction"]["outcome"], "failed", "{status}");
+    machine.expect(&["device", "key", "tab"], 0);
+    assert_eq!(hub.lock().unwrap().tools, ["press_key", "press_key"]);
+}
+
+#[test]
+fn the_typing_choice_of_a_hold_is_sent_with_every_typing() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--platform",
+        "ios",
+        "--typing",
+    ];
+    let refused = machine.expect(&[&connect[..], &["paste"]].concat(), 2);
+    assert!(refused.contains("auto, direct or keys"), "{refused}");
+    assert_eq!(hub.lock().unwrap().attaches, 0, "nothing was held");
+
+    machine.expect(&[&connect[..], &["keys"]].concat(), 0);
+    machine.expect(&["device", "type", "hello"], 0);
+    machine.expect(&["device", "key", "tab"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.tools, ["type_text", "press_key"]);
+    assert_eq!(hub.arguments[0]["typing"], "keys");
+    assert!(hub.arguments[1].get("typing").is_none());
+}
+
+#[test]
+fn a_refused_action_leaves_the_last_action_as_it_was() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    machine.expect(&["device", "key", "nonsense"], 2);
+    assert!(machine.status("phone")["lastAction"].is_null());
+    let internal = machine.expect(&["device", "--json", "__hold"], 2);
+    assert!(internal.contains("unknown device command"), "{internal}");
+    machine.expect(&["device", "key", "tab"], 0);
+    let before = machine.status("phone")["lastAction"].clone();
+    assert_eq!(before["outcome"], "done", "{before}");
+    machine.expect(&["device", "key", "nonsense"], 2);
+    assert_eq!(machine.status("phone")["lastAction"], before);
+    assert_eq!(hub.lock().unwrap().tools, ["press_key"]);
+
+    // The default name matches the format that was asked for.
+    machine.expect(&["device", "disconnect"], 0);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--allow-screenshots",
+        ],
+        0,
+    );
+    let saved = machine.expect(&["device", "screenshot", "--format", "jpeg"], 0);
+    assert!(saved.contains(".jpg"), "{saved}");
+}
+
+#[test]
+fn every_action_of_the_guide_reaches_the_mac() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--allow-installs",
+            "--allow-clear-state",
+        ],
+        0,
+    );
+    for (words, tool, arguments) in [
+        (
+            "tap @e3 --hold-ms 700",
+            "tap",
+            json!({"ref":"@e3","holdMs":700}),
+        ),
+        ("tap --id sign-in", "tap", json!({"identifier":"sign-in"})),
+        ("tap --label Save", "tap", json!({"label":"Save"})),
+        (
+            "swipe --from 10,400 --to 10,100 --duration 300",
+            "swipe",
+            json!({"from_x":10.0,"from_y":400.0,"to_x":10.0,"to_y":100.0,"duration_ms":300}),
+        ),
+        (
+            "tap --label Tags --at 0.9,0.5",
+            "tap",
+            json!({"label":"Tags","at":[0.9,0.5]}),
+        ),
+        (
+            "open lakeside://cabins/7",
+            "open_url",
+            json!({"url":"lakeside://cabins/7"}),
+        ),
+        (
+            "terminate com.example.lakeside",
+            "terminate_app",
+            json!({"bundle_id":"com.example.lakeside"}),
+        ),
+        (
+            "rotate landscape_left",
+            "rotate",
+            json!({"orientation":"landscape_left"}),
+        ),
+        ("restart 7", "restart_with_build", json!({"buildId":7})),
+        ("button home", "press_button", json!({"button":"home"})),
+        ("keyboard hide", "hide_keyboard", json!({})),
+        ("keyboard toggle", "toggle_keyboard", json!({})),
+        ("boot", "boot_device", json!({})),
+        ("shutdown", "shutdown_device", json!({})),
+        (
+            "launch com.example.lakeside",
+            "launch_app",
+            json!({"bundle_id":"com.example.lakeside"}),
+        ),
+        (
+            "launch com.example.lakeside --env APP_MODE=test",
+            "launch_app",
+            json!({"bundle_id":"com.example.lakeside","environment":{"APP_MODE":"test"},
+                "terminate_running":true}),
+        ),
+        (
+            "launch com.example.lakeside --arg demo=1 --wait-seconds 60",
+            "launch_app",
+            json!({"bundle_id":"com.example.lakeside","arguments":{"demo":"1"},
+                "wait_seconds":60,"terminate_running":true}),
+        ),
+    ] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        machine.expect(&args, 0);
+        let hub = hub.lock().unwrap();
+        assert_eq!(hub.tools.last().unwrap(), tool, "{words}");
+        assert_eq!(hub.arguments.last().unwrap(), &arguments, "{words}");
+    }
+    // Refused before anything reaches the Mac: the same checks as the MCP tools'.
+    let before = hub.lock().unwrap().tools.len();
+    for words in [
+        "open file:///etc/hosts",
+        "open cabins",
+        "terminate ../lakeside",
+        "tap --x 1 --y 1 --at 0.5,0.5",
+        "tap --label Tags --at 90,50",
+        "launch com.example.lakeside --wait-seconds 121",
+        "restart latest",
+    ] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        machine.expect(&args, 2);
+    }
+    assert_eq!(hub.lock().unwrap().tools.len(), before);
+}
+
+#[test]
+fn files_and_ports_go_through_the_holds_own_channel() {
+    use std::io::{Read, Write};
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let mac = machine.root.path().join("mac");
+    hub.lock().unwrap().channel = Some(mac);
+    let shared = machine.root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("seed.json"), b"{}").unwrap();
+    let seed = shared.join("seed.json");
+    let seed = seed.to_str().unwrap();
+
+    machine.expect(&["device", "connect", "plain"], 0);
+    let refused = machine.expect(&["device", "files", "list"], 2);
+    assert!(refused.contains("--allow-files"), "{refused}");
+    let refused = machine.expect(&["device", "forward", "9000"], 2);
+    assert!(refused.contains("--allow-ports"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+    assert!(!hub.lock().unwrap().tools.iter().any(|t| t == lease::TOOL));
+
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--allow-ports",
+        "--allow-files",
+        shared.to_str().unwrap(),
+    ];
+    let connected = machine.expect(&connect, 0);
+    assert!(
+        connected.contains("allow-files, allow-ports"),
+        "{connected}"
+    );
+    machine.expect(&["device", "files", "put", seed], 0);
+    let listed = machine.expect(&["device", "files", "list"], 0);
+    assert!(listed.contains("seed.json (file, 2 bytes)"), "{listed}");
+    // A second put needs --force, and the refusal carries its code.
+    let exists = machine.expect(&["device", "files", "put", seed], 1);
+    assert!(exists.contains("(exists)"), "{exists}");
+    machine.expect(&["device", "files", "put", seed, "--force"], 0);
+    let back = shared.join("back.json");
+    let back = back.to_str().unwrap();
+    machine.expect(&["device", "files", "get", "seed.json", back], 0);
+    assert_eq!(std::fs::read(back).unwrap(), b"{}");
+    // Nothing outside the folder is read or written.
+    let outside = machine.root.path().join("other.json");
+    std::fs::write(&outside, b"private").unwrap();
+    let outside = machine.expect(&["device", "files", "put", outside.to_str().unwrap()], 2);
+    assert!(outside.contains("--allow-files"), "{outside}");
+
+    let none = machine.expect(&["device", "ports"], 0);
+    assert!(none.contains("No port rules."), "{none}");
+    machine.expect(&["device", "reverse", "8081"], 0);
+    let taken = machine.expect(&["device", "reverse", "8082"], 1);
+    assert!(taken.contains("(port_in_use)"), "{taken}");
+    let opened = machine.expect(&["device", "forward", "9000", "--json"], 0);
+    let opened: Value = serde_json::from_str(&opened).unwrap();
+    let opened: Value = serde_json::from_str(opened["text"].as_str().unwrap()).unwrap();
+    let local = opened["rule"]["localPort"].as_u64().unwrap() as u16;
+    let mut program = std::net::TcpStream::connect(("127.0.0.1", local)).unwrap();
+    program.write_all(b"ping").unwrap();
+    let mut read = [0; 4];
+    program.read_exact(&mut read).unwrap();
+    assert_eq!(&read, b"ping");
+    let rules = machine.expect(&["device", "ports"], 0);
+    assert!(
+        rules.contains("localhost:8081 on the device leads to localhost:8081 on this computer"),
+        "{rules}"
+    );
+    assert!(
+        rules.contains(&format!("localhost:{local} on this computer")),
+        "{rules}"
+    );
+    machine.expect(&["device", "reverse", "--close", "8081"], 0);
+    let missing = machine.expect(&["device", "reverse", "--close", "8081"], 1);
+    assert!(missing.contains("(no_rule)"), "{missing}");
+
+    // The forwarded port closes with the hold.
+    machine.expect(&["device", "disconnect"], 0);
+    assert!(matches!(program.read(&mut read), Ok(0) | Err(_)));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", local)).is_err());
+}
+
+#[test]
+fn a_restart_with_a_build_needs_both_permissions() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--allow-installs"], 0);
+    let refused = machine.expect(&["device", "restart", "7"], 2);
+    assert!(refused.contains("--allow-clear-state"), "{refused}");
+    assert!(hub.lock().unwrap().tools.is_empty());
+}
+
+#[test]
+fn a_length_up_to_twelve_hours_is_sent_and_the_hubs_refusal_is_shown() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let connect = |lease: &str, code| {
+        machine.expect(
+            &["device", "connect", "long", "--lease-seconds", lease],
+            code,
+        )
+    };
+    connect("43200", 0);
+    assert_eq!(hub.lock().unwrap().creates[0]["leaseSeconds"], 43200);
+    assert!(machine.status("long")["timeLeftSeconds"].as_i64().unwrap() > 43_000);
+    machine.expect(&["device", "disconnect", "long"], 0);
+    let refused = connect("43201", 2);
+    assert!(refused.contains("1 to 43200"), "{refused}");
+
+    hub.lock().unwrap().ceiling = Some(3600);
+    let refused = connect("7200", 2);
+    assert!(
+        refused.contains("This hub books a device for 1h at most. Ask for a shorter lease."),
+        "{refused}"
+    );
+    assert_eq!(hub.lock().unwrap().creates.len(), 1);
+}
+
+#[test]
+fn a_hub_without_a_default_length_is_asked_for_ten_minutes_or_what_it_allows() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().no_default = true;
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone"], 0);
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    hub.lock().unwrap().row = json!({"maxLeaseSeconds":300});
+    machine.expect(&["device", "connect", "short"], 0);
+    machine.expect(&["device", "disconnect", "short"], 0);
+    machine.expect(
+        &["device", "connect", "own", "--max-lease-seconds", "120"],
+        0,
+    );
+    let hub = hub.lock().unwrap();
+    let lengths = hub.creates.iter().map(|created| &created["leaseSeconds"]);
+    assert_eq!(lengths.collect::<Vec<_>>(), [600, 300, 120]);
+}
+
+#[test]
+fn keep_alone_renews_up_to_what_the_hub_lists_for_the_device() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().row = json!({"maxLeaseSeconds":43200});
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--keep"], 0);
+    let created = hub.lock().unwrap().creates[0].clone();
+    assert_eq!(created["maxLeaseSeconds"], 43200);
+    assert!(created.get("leaseSeconds").is_none(), "{created}");
+}
+
+#[test]
+fn the_idle_limit_of_the_hub_explains_the_end_and_shows_in_status() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().row = json!({"idleTimeoutSeconds":1});
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--lease-seconds", "20"], 0);
+    let shown = machine.expect(&["device", "status", "phone"], 0);
+    assert!(shown.contains("idle limit 1s"), "{shown}");
+    thread::sleep(Duration::from_millis(1200));
+    hub.lock().unwrap().status = Some("ended".into());
+    let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+    assert_eq!(
+        ended["reason"],
+        "No action came for 1 second, so the Mac released the device."
+    );
+
+    // A booking made elsewhere gets the limit from the device's listing too.
+    let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.status = None;
+        hub.bookings.insert(
+            booking.into(),
+            Booking {
+                lease: 60,
+                max: 60,
+                attached_at: None,
+            },
+        );
+    }
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "booked",
+            "--booking",
+            booking,
+            "--session",
+            &session('A'),
+            "--revision",
+            &revision(),
+        ],
+        0,
+    );
+    assert_eq!(machine.status("booked")["idleLimitSeconds"], 1);
+}
+
+#[test]
+fn the_proxys_headers_go_with_bookings_and_with_the_devices_websocket() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let file = machine.root.path().join("headers.json");
+    let secret = "synthetic-proxy-secret";
+    std::fs::write(&file, json!({"X-Access-Client-Secret":secret}).to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = machine.fleet(args);
+        command.env("TETHER_FLEET_HEADERS_FILE", &file);
+        output(command.output().unwrap())
+    };
+    let (code, stdout, stderr) = run(&["device", "connect", "phone"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains(secret) && !stderr.contains(secret));
+    machine.expect(&["device", "key", "return"], 0);
+    {
+        let hub = hub.lock().unwrap();
+        assert!(hub.proxied.iter().any(|(websocket, _)| *websocket));
+        assert!(
+            hub.proxied
+                .iter()
+                .all(|(_, value)| value.as_deref() == Some(secret)),
+            "{:?}",
+            hub.proxied
+        );
+    }
+    for entry in std::fs::read_dir(machine.state()).unwrap().flatten() {
+        if entry.file_type().unwrap().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+        }
+    }
+    // A file others can read is refused, without its content.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (code, stdout, stderr) = run(&["device", "connect", "other"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stdout.contains(secret) && !stderr.contains(secret));
+}
+
+#[test]
+fn a_lab_phone_is_held_only_when_asked_for_and_without_a_booking() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().lab = true;
+    let machine = Machine::new(&origin);
+    // Without the option the hub is never asked for real devices.
+    let held = machine.expect(&["device", "connect", "virtual", "--platform", "ios"], 0);
+    assert!(held.contains("Test iPhone"), "{held}");
+    assert!(hub.lock().unwrap().real.is_empty());
+    machine.expect(&["device", "disconnect", "virtual"], 0);
+    wait_until(Duration::from_secs(5), "the release", || {
+        hub.lock().unwrap().closed == 1
+    });
+
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "lab",
+            "--physical",
+            "--lease-seconds",
+            "20",
+        ],
+        0,
+    );
+    let status = machine.status("lab");
+    assert_eq!(status["physical"], true, "{status}");
+    assert_eq!(status["device"], "lab-phone-1");
+    assert!(status.get("bookingId").is_none(), "{status}");
+    machine.expect(&["device", "tap", "--x", "1", "--y", "2"], 0);
+    // Longer than one look at the listing: it says the phone is busy, and the hold goes on.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(machine.status("lab")["state"], "held");
+    let refused = machine.expect(&["device", "connect", "second", "--physical"], 11);
+    assert!(refused.contains("Pass --wait SECONDS"), "{refused}");
+    let claim = format!("/api/v1/devices/{}?", session('p'));
+    {
+        let hub = hub.lock().unwrap();
+        assert_eq!(hub.creates.len(), 1, "the phone was not booked");
+        assert!(
+            hub.real.iter().any(|path| path.starts_with(&claim)),
+            "{:?}",
+            hub.real
+        );
+        assert_eq!(hub.tools.last().unwrap(), "tap");
+    }
+    machine.expect(&["device", "disconnect", "lab"], 0);
+
+    wait_until(Duration::from_secs(5), "the phone's release", || {
+        hub.lock().unwrap().closed == 2
+    });
+
+    // The holder counts the time itself.
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "short",
+            "--physical",
+            "--lease-seconds",
+            "1",
+        ],
+        0,
+    );
+    let ended = machine.wait_for("short", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"]
+            .as_str()
+            .unwrap()
+            .contains("--lease-seconds"),
+        "{ended}"
+    );
+}
+
+#[test]
+fn a_lab_phone_is_refused_by_a_hub_without_them_and_with_options_it_cannot_have() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let refused = machine.expect(&["device", "connect", "lab", "--physical"], 10);
+    assert!(refused.contains("does not lend lab phones"), "{refused}");
+    for option in [
+        &["--boot"][..],
+        &["--keep"],
+        &["--allow-installs"],
+        &["--allow-ports"],
+        &["--kind", "simulator"],
+    ] {
+        let mut args = vec!["device", "connect", "lab", "--physical"];
+        args.extend_from_slice(option);
+        let refused = machine.expect(&args, 2);
+        assert!(refused.contains("--physical"), "{refused}");
+    }
+    // A hub whose operator set up no pools answers 403.
+    hub.lock().unwrap().error = Some(403);
+    let refused = machine.expect(&["device", "connect", "lab", "--physical"], 10);
+    assert!(refused.contains("your token's pool"), "{refused}");
+    // Never a virtual device instead.
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.attaches), (0, 0));
+}
+
+#[test]
+fn control_characters_from_a_mac_or_a_record_never_reach_the_terminal() {
+    let (origin, _hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let answer = machine.expect(&["device", "type", "hostile"], 1);
+    assert!(answer.contains("]0;x"), "{answer:?}");
+    assert_printable(&answer);
+    // The only held session is named, though the command did not name it.
+    let released = machine.expect(&["device", "disconnect"], 0);
+    assert!(released.contains("phone"), "{released}");
+
+    let file = machine.state().join("phone.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["reason"] = json!(HOSTILE);
+    std::fs::write(&file, record.to_string()).unwrap();
+    for (words, code) in [("status", 0), ("disconnect", 0), ("key return", 8)] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        let shown = machine.expect(&args, code);
+        assert!(shown.contains("]0;x"), "{words}: {shown:?}");
+        assert!(shown.contains("phone"), "{words}: {shown:?}");
+        assert_printable(&shown);
+    }
+}
+
+#[test]
+fn a_connecting_session_takes_no_action_and_can_be_stopped() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().status = Some("pending".into());
+    let machine = Machine::new(&origin);
+    let connect = machine
+        .fleet(&[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--wait",
+            "60",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until(Duration::from_secs(10), "the booking", || {
+        hub.lock().unwrap().creates.len() == 1
+    });
+    // Refused at once: it must not wait and then act on the device minutes later.
+    let started = Instant::now();
+    let early = machine.expect(&["device", "key", "return", "--name", "phone"], 10);
+    assert!(early.contains("still connecting"), "{early}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    let (code, _, stderr) = output(connect.wait_with_output().unwrap());
+    assert_ne!(code, 0, "{stderr}");
+    {
+        let mut hub = hub.lock().unwrap();
+        assert_eq!((hub.cancels, hub.attaches), (1, 0));
+        assert!(hub.tools.is_empty());
+        hub.status = None;
+    }
+    // The name is free again.
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+}
+
+#[test]
+fn a_renewal_made_elsewhere_keeps_the_hold() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--lease-seconds",
+            "3",
+        ],
+        0,
+    );
+    // As `tether-fleet bookings renew` does.
+    for booking in hub.lock().unwrap().bookings.values_mut() {
+        booking.lease = 60;
+    }
+    thread::sleep(Duration::from_secs(8));
+    let status = machine.status("phone");
+    assert_eq!(status["state"], "held", "{status}");
+    assert!(status["timeLeftSeconds"].as_i64().unwrap() > 40, "{status}");
+    machine.expect(&["device", "key", "return"], 0);
+}
+
+#[test]
+fn leases_are_counted_on_this_machine_whatever_the_hub_clock_says() {
+    let mut machines = Vec::new();
+    for skew in [3600, -3600] {
+        let (origin, hub) = start_hub();
+        hub.lock().unwrap().skew = skew;
+        let machine = Machine::new(&origin);
+        machine.expect(
+            &[
+                "device",
+                "connect",
+                "phone",
+                "--platform",
+                "ios",
+                "--lease-seconds",
+                "4",
+                "--keep",
+                "--max-lease-seconds",
+                "8",
+            ],
+            0,
+        );
+        let left = machine.status("phone")["timeLeftSeconds"].as_i64().unwrap();
+        assert!((2..=4).contains(&left), "{skew}: {left}");
+        machines.push((machine, hub));
+    }
+    thread::sleep(Duration::from_secs(5));
+    for (machine, hub) in &machines {
+        let status = machine.status("phone");
+        assert_eq!(status["state"], "held", "{status}");
+        assert_eq!(hub.lock().unwrap().renewals, [8]);
+    }
+    for (machine, _) in &machines {
+        let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+        assert!(
+            ended["reason"].as_str().unwrap().contains("time limit"),
+            "{ended}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_renewal_is_shown_in_status() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().renew_error = Some(409);
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--lease-seconds",
+            "4",
+            "--keep",
+        ],
+        0,
+    );
+    let start = Instant::now();
+    let problem = loop {
+        let status = machine.status("phone");
+        if let Some(problem) = status["renewalProblem"].as_str() {
+            break problem.to_owned();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{status}");
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert!(problem.contains("renewal"), "{problem}");
+    let shown = machine.expect(&["device", "status", "phone"], 0);
+    assert!(shown.contains("renewal"), "{shown}");
+}
+
+#[test]
+fn a_connection_lost_during_an_action_ends_the_hold_with_the_outcome_unknown() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let lost = machine.expect(&["device", "key", "pageup"], 8);
+    assert!(lost.contains("outcome is unknown"), "{lost}");
+    let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("unknown"),
+        "{ended}"
+    );
+    assert_eq!(ended["lastAction"]["outcome"], "unknown");
+    assert_eq!(hub.lock().unwrap().tools, ["press_key"]);
+}
+
+#[test]
+fn holds_end_at_the_time_limit_when_idle_or_when_the_bound_process_exits() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "limit",
+            "--platform",
+            "ios",
+            "--lease-seconds",
+            "2",
+        ],
+        0,
+    );
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "idle",
+            "--platform",
+            "android",
+            "--idle",
+            "1",
+        ],
+        0,
+    );
+    let mut bound = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = bound.id().to_string();
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "bound",
+            "--platform",
+            "ios",
+            "--bind-pid",
+            &pid,
+        ],
+        0,
+    );
+
+    let limit = machine.wait_for("limit", "ended", Duration::from_secs(10));
+    assert!(
+        limit["reason"].as_str().unwrap().contains("time limit"),
+        "{limit}"
+    );
+    let idle = machine.wait_for("idle", "ended", Duration::from_secs(10));
+    assert!(
+        idle["reason"].as_str().unwrap().contains("--idle"),
+        "{idle}"
+    );
+    assert_eq!(machine.status("bound")["state"], "held");
+    bound.kill().unwrap();
+    bound.wait().unwrap();
+    let ended = machine.wait_for("bound", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("--bind-pid"),
+        "{ended}"
+    );
+    let missing = machine.expect(&["device", "connect", "late", "--bind-pid", &pid], 2);
+    assert!(missing.contains("No process"), "{missing}");
+    wait_until(Duration::from_secs(10), "three releases", || {
+        hub.lock().unwrap().cancels == 3
+    });
+}
+
+#[test]
+fn keep_renews_up_to_the_ceiling_and_then_the_hold_ends() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--lease-seconds",
+            "2",
+            "--keep",
+            "--max-lease-seconds",
+            "4",
+        ],
+        0,
+    );
+    let ended = machine.wait_for("phone", "ended", Duration::from_secs(15));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("time limit"),
+        "{ended}"
+    );
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.renewals, [4]);
+    assert_eq!(hub.creates[0]["maxLeaseSeconds"], 4);
+}
+
+#[test]
+fn ends_decided_by_the_hub_are_explained() {
+    for (status, error, reason) in [
+        (Some("ended"), None, "takeover"),
+        (Some("revoked"), None, "revoked"),
+        (None, Some(401), "refused the token"),
+        (None, Some(404), "may have restarted"),
+    ] {
+        let (origin, hub) = start_hub();
+        let machine = Machine::new(&origin);
+        machine.expect(
+            &[
+                "device",
+                "connect",
+                "phone",
+                "--platform",
+                "ios",
+                "--lease-seconds",
+                "20",
+            ],
+            0,
+        );
+        {
+            let mut hub = hub.lock().unwrap();
+            hub.status = status.map(str::to_owned);
+            hub.error = error;
+        }
+        let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+        assert!(
+            ended["reason"].as_str().unwrap().contains(reason),
+            "{ended}"
+        );
+        let next = machine.expect(&["device", "key", "return"], 8);
+        assert!(next.contains(reason), "{next}");
+    }
+}
+
+#[test]
+fn a_signal_disconnects_first_and_busy_devices_need_wait() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let pid = machine.status("phone")["pid"].as_i64().unwrap();
+    Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("signal"),
+        "{ended}"
+    );
+    wait_until(Duration::from_secs(5), "the release", || {
+        let hub = hub.lock().unwrap();
+        hub.tools.contains(&"disconnect_device".to_owned()) && hub.cancels == 1
+    });
+
+    hub.lock().unwrap().busy = true;
+    let busy = machine.expect(&["device", "connect", "other", "--platform", "ios"], 11);
+    assert!(busy.contains("--wait"), "{busy}");
+}
+
+#[test]
+fn two_connects_for_one_name_hold_one_device() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let first = machine
+        .fleet(&["device", "connect", "phone", "--platform", "ios"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let second = machine
+        .fleet(&["device", "connect", "phone", "--platform", "ios"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut codes = [first, second].map(|child| output(child.wait_with_output().unwrap()).0);
+    codes.sort();
+    assert_eq!(codes, [0, 2]);
+    assert_eq!(machine.status("phone")["state"], "held");
+    // The losing holder never reached the hub.
+    assert_eq!(hub.lock().unwrap().creates.len(), 1);
+}
+
+#[test]
+fn stale_files_loose_folders_and_other_versions_are_refused_or_recognised() {
+    let (origin, _hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "list"], 0);
+    let state = machine.state();
+
+    // A record and socket left by a holder that is gone: recognised by its lock, not its age.
+    let record = json!({"name":"old","state":"held","version":"0.0.1","pid":999999,"since":now(),
+        "keep":false,"permissions":[]});
+    std::fs::write(state.join("old.json"), record.to_string()).unwrap();
+    std::os::unix::net::UnixListener::bind(state.join("old.sock")).unwrap();
+    let old = machine.status("old");
+    assert_eq!(old["state"], "ended");
+    assert!(!state.join("old.sock").exists());
+    machine.expect(&["device", "connect", "old", "--platform", "ios"], 0);
+
+    // A command from another version is refused with a sentence that says what to do.
+    let mut socket = std::os::unix::net::UnixStream::connect(state.join("old.sock")).unwrap();
+    let call =
+        json!({"version":"0.0.1","tool":"press_key","arguments":{"key":"return"}}).to_string();
+    use std::io::{Read, Write};
+    socket
+        .write_all(&(call.len() as u32).to_be_bytes())
+        .unwrap();
+    socket.write_all(call.as_bytes()).unwrap();
+    let mut size = [0; 4];
+    socket.read_exact(&mut size).unwrap();
+    let mut answer = vec![0; u32::from_be_bytes(size) as usize];
+    socket.read_exact(&mut answer).unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["outcome"], "refused");
+    assert!(
+        answer["text"].as_str().unwrap().contains("0.0.1"),
+        "{answer}"
+    );
+    machine.expect(&["device", "disconnect", "old"], 0);
+
+    // A folder others can read is refused with the fix.
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let loose = machine.expect(&["device", "list"], 2);
+    assert!(loose.contains("chmod 700"), "{loose}");
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // No token: nothing starts.
+    let mut bare = machine.fleet(&["device", "connect", "new", "--platform", "ios"]);
+    bare.env_remove("TETHER_HUB_API_TOKEN");
+    let (code, _, stderr) = output(bare.output().unwrap());
+    assert_eq!(code, 2);
+    assert!(stderr.contains("TETHER_HUB_API_TOKEN"), "{stderr}");
+}
+
+#[test]
+fn type_reads_text_from_stdin_or_a_file_and_keeps_it_out_of_the_process_list() {
+    use std::io::Write;
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let mut typing = machine
+        .fleet(&["device", "type", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    typing
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"pass word from stdin")
+        .unwrap();
+    let (code, _, stderr) = output(typing.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{stderr}");
+    let secret = machine.root.path().join("secret.txt");
+    std::fs::write(&secret, "from a file").unwrap();
+    machine.expect(
+        &[
+            "device",
+            "type",
+            "--file",
+            secret.to_str().unwrap(),
+            "--clear",
+        ],
+        0,
+    );
+    machine.expect(&["device", "type", "plain"], 0);
+    for wrong in [
+        &["device", "type", "plain", "--stdin"][..],
+        &["device", "type", "--stdin", "--file", "secret.txt"],
+        &["device", "type"],
+        &["device", "type", "--file", "missing.txt"],
+    ] {
+        machine.expect(wrong, 2);
+    }
+    std::fs::write(&secret, "x".repeat(61 * 1024)).unwrap();
+    machine.expect(&["device", "type", "--file", secret.to_str().unwrap()], 2);
+    assert_eq!(
+        hub.lock().unwrap().typed,
+        ["pass word from stdin", "from a file", "plain"]
+    );
+}

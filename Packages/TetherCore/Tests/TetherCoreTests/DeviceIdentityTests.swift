@@ -3,6 +3,33 @@ import TetherCore
 import TetherCoreTesting
 
 struct DeviceIdentityTests {
+    @Test func closingASessionRetiresItsMirrorCheckButKeepsTheDevice() async throws {
+        var phone = FakeBackend.sampleDevices()[0]
+        let backend = FakeBackend(devices: [phone])
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        let registration = try #require(await registry.registeredDevices().first)
+        let first = try await registry.session(for: phone.id)
+        let current = try #require(await registry.registrationCheck(for: first))
+        phone.name = "Renamed"
+        backend.setDevices([phone])
+        await registry.refresh()
+        #expect(current())
+
+        await registry.closeSession(for: phone.id)
+        #expect(registration.current())
+        #expect(!current())
+        let second = try await registry.session(for: phone.id)
+        let replacement = try #require(await registry.registrationCheck(for: second))
+        #expect(replacement())
+        #expect(!current())
+        phone.state = .shutdown
+        backend.setDevices([phone])
+        await registry.refresh()
+        #expect(!replacement())
+        #expect(registration.current())
+    }
+
     @Test func virtualProofTracksStateWithinOneRegistration() async throws {
         let backend = FakeBackend()
         let registry = DeviceRegistry(backends: [backend])

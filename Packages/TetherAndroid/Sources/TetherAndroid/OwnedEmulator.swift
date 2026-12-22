@@ -71,7 +71,7 @@ public final class DedicatedEmulator: Sendable {
         guard !running.contains(where: { $0.avdName == name }) else {
             throw DeviceError.operationFailed("Another process is using this Fleet AVD.")
         }
-        let consoles = name.hasPrefix("TetherTest-") ? 5600...5680 : 5554...5584
+        let consoles = name.hasPrefix("TetherTest-") ? AndroidToolPorts.workerConsoles : AndroidToolPorts.consoles
         let ports = try AndroidBackend.LaunchPorts.select(
             consoles: Array(stride(from: consoles.lowerBound, through: consoles.upperBound, by: 2)), grpcBase: nil,
             occupied: Set(running.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } }),
@@ -81,15 +81,11 @@ public final class DedicatedEmulator: Sendable {
         process.arguments = AndroidBackend.emulatorArguments(
             avdName: name, consolePort: ports.console, grpcPort: ports.grpc, coldBoot: false
         ) + ["-no-snapshot", "-idle-grpc-timeout", String(idleSeconds)]
-        var environment = ProcessInfo.processInfo.environment.filter {
-            ["HOME", "TMPDIR", "PATH", "USER", "LOGNAME", "LANG", "ANDROID_USER_HOME"].contains($0.key)
-        }
-        environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
-        environment["ANDROID_SDK_ROOT"] = sdk.root.path
-        process.environment = environment
+        process.environment = Self.launchEnvironment(sdk: sdk, from: ProcessInfo.processInfo.environment)
+        let log = try AndroidBackend.openLog(port: ports.console)
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        process.standardOutput = log
+        process.standardError = log
         self.device = device
         self.avd = avd
         self.owner = OwnedEmulator(name: name, process: process, ports: ports)
@@ -101,6 +97,16 @@ public final class DedicatedEmulator: Sendable {
         // daemon cleanup. Native suites and warm workers may legitimately
         // use no gRPC at all. Refresh only our verified child's deadline.
         heartbeat = Self.startHeartbeat(owner, idleSeconds: idleSeconds)
+    }
+
+    /// Only what an emulator needs of the worker's environment. It must trust the adb key Tether
+    /// connects with, also when `ANDROID_SDK_HOME` says where that is.
+    static func launchEnvironment(sdk: AndroidSDK, from environment: [String: String]) -> [String: String] {
+        var passed = environment.filter { ["TMPDIR", "PATH", "USER", "LOGNAME", "LANG"].contains($0.key) }
+        if environment["ANDROID_USER_HOME"]?.isEmpty == false || environment["ANDROID_SDK_HOME"]?.isEmpty == false {
+            passed["ANDROID_USER_HOME"] = AdbKey.defaultURL(environment: environment).deletingLastPathComponent().path
+        }
+        return AndroidBackend.launchEnvironment(sdk: sdk, from: passed)
     }
 
     static func startHeartbeat(
@@ -131,7 +137,11 @@ public final class DedicatedEmulator: Sendable {
     func stopHeartbeat() { heartbeat.cancel() }
 
     private static func announcement(_ owner: OwnedEmulator) throws -> RunningEmulator? {
-        guard owner.process.isRunning else { throw DeviceError.operationFailed("The Fleet emulator exited.") }
+        guard owner.process.isRunning else {
+            let log = AndroidBackend.logURL(port: owner.ports.console).lastPathComponent
+            throw DeviceError.operationFailed(
+                "The Fleet emulator exited with status \(owner.process.terminationStatus). See \(log) in ~/Library/Caches/dev.tether.android.")
+        }
         let rows = AndroidSDK.runningEmulators().filter { $0.avdName == owner.name }
         guard rows.count <= 1, rows.first.map({ $0.processID == owner.process.processIdentifier }) ?? true else {
             throw DeviceError.operationFailed("The Fleet emulator identity changed.")
@@ -153,9 +163,27 @@ public final class DedicatedEmulator: Sendable {
         throw DeviceError.timedOut("the dedicated Android emulator to start")
     }
 
+    /// The child process ended, by itself or otherwise. Never proof that its AVD is free.
+    public var hasExited: Bool { !owner.process.isRunning }
+
     public func verify() throws {
         guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
         try owner.verify(row)
+    }
+
+    /// The child's process, which is the whole virtual machine.
+    public var processIdentifier: Int32 { owner.process.processIdentifier }
+
+    /// Has Android write what its apps saved to the virtual disk. Ending the process keeps only
+    /// what is on the disk by then.
+    public func flushGuest() async throws {
+        guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
+        try owner.verify(row)
+        let adb = try await AdbConnection.connect(port: row.adbPort, key: AdbKey.load(), timeout: .seconds(10))
+        defer { adb.close() }
+        guard try await adb.shell("sync", timeout: .seconds(60)).succeeded else {
+            throw DeviceError.operationFailed("Android could not write its data to the virtual disk.")
+        }
     }
 
     public func openSession() async throws -> AndroidSession {

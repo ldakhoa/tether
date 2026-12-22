@@ -52,14 +52,37 @@ extension SimulatorSlimBoot {
         ])
     }()
 
-    static func services(for tier: SimulatorServiceTier) -> [String] {
+    /// The services `slim-disable` may name: a slim tier turns them off already, a Slim Simulator
+    /// start leaves them on. Everything the device or Tether's control needs is not here. The
+    /// `tether` command checks the same list.
+    static let optionalServices: Set<String> = [
+        "amsaccountsd", "amsengagementd", "appstored", "apsd", "assetsd", "calaccessd",
+        "chronod", "contactsd", "financed", "itunesstored", "linkd", "liveactivitiesd",
+        "navd", "passd", "security.cloudkeychainproxy3", "storebookkeeperd", "storekitd", "swcd",
+    ]
+
+    /// The services a Slim Simulator start leaves off, with what this Mac keeps and adds.
+    static func slimServices(keep: Set<SimulatorServiceTier.Feature>, disable: Set<String>) -> [String] {
+        guard !keep.isEmpty || !disable.isEmpty else { return disabledServices }
+        let off = Set(disabledServices.map { String($0.dropFirst("com.apple.".count)) })
+        return labels(off: off.union(disable.intersection(optionalServices)), keep: keep)
+    }
+
+    static func services(for tier: SimulatorServiceTier, disable: Set<String> = []) -> [String] {
         guard tier.name != .stock else { return [] }
         var off = lean
         if tier.name == .slim {
             off.formUnion(disabledServices.map { String($0.dropFirst("com.apple.".count)) })
             for labels in groups.values { off.formUnion(labels) }
+            off.formUnion(disable.intersection(optionalServices))
         }
-        var keep = tier.keep
+        return labels(off: off, keep: tier.keep)
+    }
+
+    // What is kept, and what that depends on, wins over what is turned off.
+    private static func labels(off: Set<String>, keep: Set<SimulatorServiceTier.Feature>) -> [String] {
+        var off = off
+        var keep = keep
         var remaining = Array(keep)
         while let feature = remaining.popLast() {
             off.subtract(groups[feature] ?? [])
@@ -69,4 +92,9 @@ extension SimulatorSlimBoot {
         }
         return off.map { "com.apple.\($0)" }.filter { !neverDisabled.contains($0) }.sorted()
     }
+}
+
+public extension SimulatorBackend {
+    /// The services `--slim-disable` may name, without `com.apple.`.
+    static var optionalServices: Set<String> { SimulatorSlimBoot.optionalServices }
 }

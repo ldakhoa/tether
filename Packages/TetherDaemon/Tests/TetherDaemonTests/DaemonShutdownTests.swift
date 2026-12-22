@@ -150,3 +150,61 @@ struct DaemonShutdownTests {
         }
     }
 }
+
+extension DaemonShutdownTests {
+    @Test func coldWorkerRequiresAnActiveDrainWhenItsProviderCheckFinishes() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in ["", "1"] {
+            try FileManager.default.createDirectory(at: root.appending(path: path), withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        let pool = try FleetWorkerPool(root, state: root)
+        let worker = DeviceSessions(fleetAgentsOnly: true, afterSingleUse: {}) { _ in
+            Issue.record("Private provider must handle retirement")
+        }
+        await worker.update(devices: [SessionDevice(id: "cold", name: "cold", isRunning: false, isReal: false)])
+        let pressure = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "cold", pool: pool,
+            verify: { Issue.record("Pressure cannot reclaim a cold guest") }, pressure: { 4 })
+        #expect(pressure == nil)
+        let drain = root.appending(path: ".tether-drain")
+        try FileManager.default.createDirectory(at: drain, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try pool.verifyAdmission() }
+        let resumed = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "cold", pool: pool,
+            verify: { try FileManager.default.removeItem(at: drain) }, pressure: { 1 })
+        #expect(resumed == nil)
+        try pool.verifyAdmission()
+        try FileManager.default.createDirectory(at: drain, withIntermediateDirectories: false)
+        let ended = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "cold", pool: pool, verify: {}, pressure: { 1 })
+        #expect(ended?.draining == true)
+        #expect(await worker.fleetInventory().retiring)
+        await worker.endAll()
+        try pool.release()
+    }
+
+    @Test func drainingAPoolRetiresUnusedCapacityButLeavesTheCurrentJobAlone() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in ["", "1", "2", "a", "b"] {
+            try FileManager.default.createDirectory(at: root.appending(path: path), withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        let idle = await warmWorker("a")
+        let busy = await warmWorker("b")
+        let pools = try ["a", "b"].map { try FleetWorkerPool(root, state: root.appending(path: $0)) }
+        try #require(await busy.claimAgent("b", owner: "ci") == .granted)
+        let drain = root.appending(path: ".tether-drain")
+        try FileManager.default.createDirectory(at: drain, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let active = await FleetWorkerCapacity.reclaimIfNeeded(busy, device: "b", pool: pools[1],
+            verify: { Issue.record("A drain cannot retire an active job") }, pressure: { 1 })
+        #expect(active == nil)
+        #expect(await busy.renewAgent("b", owner: "ci") == nil)
+        let ended = await FleetWorkerCapacity.reclaimIfNeeded(idle, device: "a", pool: pools[0], verify: {}, pressure: { 1 })
+        #expect(ended?.draining == true)
+        #expect(await idle.fleetInventory().retiring)
+        #expect(await idle.claimAgent("a", owner: "late") != .granted)
+        await idle.endAll()
+        await busy.endAll()
+        for pool in pools { try pool.release() }
+    }
+}

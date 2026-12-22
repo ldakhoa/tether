@@ -10,6 +10,55 @@ use super::selector::{Element, Selector, Snapshot};
 pub enum Condition {
     Selector { selector: Selector, visible: bool },
     Changes(Changes),
+    FieldValue(FieldValue),
+}
+
+pub struct FieldValue {
+    id: Option<String>,
+    expected: String,
+    partial: bool,
+    within: Option<Duration>,
+}
+
+impl FieldValue {
+    fn check(&self, snapshot: &Snapshot) -> Result<(), Problem> {
+        let mut focused = snapshot.elements.iter().filter(|item| item.focused);
+        let unreadable = || Problem::environment("Cannot verify one readable, focused text field.");
+        let item = focused.next().ok_or_else(unreadable)?;
+        if focused.next().is_some()
+            || !item.enabled
+            || role_key(&item.role) != "textfield"
+            || item.secure != Some(false)
+        {
+            return Err(unreadable());
+        }
+        if let Some(id) = &self.id {
+            if item.identifier.as_ref() != Some(id) {
+                return Err(Problem::product("The expected field does not have focus."));
+            }
+            if snapshot
+                .elements
+                .iter()
+                .filter(|other| other.identifier.as_ref() == Some(id))
+                .count()
+                != 1
+            {
+                return Err(unreadable());
+            }
+        }
+        // Neither the expected nor observed value belongs in a failure,
+        // suggested selector, shared timeline or report.
+        let actual = item
+            .value
+            .as_deref()
+            .filter(|text| Some(*text) != item.label.as_deref())
+            .ok_or_else(unreadable)?;
+        if actual == self.expected || (self.partial && actual.contains(&self.expected)) {
+            Ok(())
+        } else {
+            Err(Problem::product("The focused field value did not match."))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -26,7 +75,7 @@ pub struct Changes {
 struct Expected {
     id: Option<String>,
     text: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "ignoreNumbers")]
     ignore_numbers: bool,
     role: Option<String>,
     checked: Option<bool>,
@@ -223,6 +272,41 @@ impl Condition {
         positions
     }
 
+    pub fn field_value(value: Value) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            id: Option<String>,
+            equals: Option<String>,
+            contains: Option<String>,
+            #[serde(alias = "timeout")]
+            within: Option<f64>,
+        }
+        let invalid =
+            "field_value requires either equals or nonempty contains, optional id and within";
+        if value
+            .as_object()
+            .is_none_or(|fields| fields.values().any(Value::is_null))
+        {
+            return Err(invalid.into());
+        }
+        let fields: Fields = serde_json::from_value(value).map_err(|_| invalid)?;
+        if fields.id.as_ref().is_some_and(|id| id.trim().is_empty()) {
+            return Err(invalid.into());
+        }
+        let (expected, partial) = match (fields.equals, fields.contains) {
+            (Some(text), None) => (text, false),
+            (None, Some(text)) if !text.is_empty() => (text, true),
+            _ => return Err(invalid.into()),
+        };
+        Ok(Self::FieldValue(FieldValue {
+            id: fields.id,
+            expected,
+            partial,
+            within: fields.within.map(super::format::duration).transpose()?,
+        }))
+    }
+
     pub fn selector(name: &str, value: Value) -> Result<Self, String> {
         Ok(Self::Selector {
             selector: Selector::parse(value)?,
@@ -232,8 +316,10 @@ impl Condition {
 
     pub fn expect(value: Value) -> Result<Self, String> {
         if let Some(map) = value.as_object().filter(|map| map.len() == 1)
-            && let Some((name @ ("visible" | "absent"), selector)) =
-                map.iter().next().map(|(key, value)| (key.as_str(), value))
+            && let Some((name @ ("visible" | "absent"), selector)) = map
+                .iter()
+                .next()
+                .map(|(key, value)| (super::alias::native_step(key), value))
         {
             return Self::selector(name, selector.clone());
         }
@@ -244,12 +330,14 @@ impl Condition {
         match self {
             Self::Selector { selector, .. } => selector.timeout(fallback),
             Self::Changes(_) => fallback,
+            Self::FieldValue(field) => field.within.unwrap_or(fallback),
         }
     }
 
     pub fn check(&self, snapshot: &Snapshot) -> Result<(), Problem> {
         match self {
             Self::Changes(changes) => changes.check(snapshot),
+            Self::FieldValue(field) => field.check(snapshot),
             Self::Selector { selector, visible } => {
                 if selector.matches(snapshot).is_empty() != *visible {
                     return Ok(());
@@ -268,6 +356,22 @@ impl Condition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn field_checks_require_one_explicit_comparison() {
+        for invalid in [
+            json!({}),
+            json!({"contains":""}),
+            json!({"equals":"x","id":""}),
+            json!({"equals":"x","within":0}),
+            json!({"equals":"x","contains":"x"}),
+            json!({"equals":"x","secret":"hidden"}),
+            json!({"equals":null}),
+            json!({"equals":12}),
+        ] {
+            assert!(Condition::field_value(invalid).is_err());
+        }
+    }
 
     #[test]
     fn failed_checks_report_only_group_positions_and_edit_options() {

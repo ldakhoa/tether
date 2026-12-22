@@ -43,8 +43,11 @@ public final class SimulatorBackend: DeviceBackend {
     private let dedicatedSet: (any DedicatedSimulatorSet)?
     private let networkRouteDirectory: URL?
     private let reportBootStage: @Sendable (SimulatorBootStage) -> Void
+    private let bootStalled: @Sendable (DeviceID, SimulatorBootStage) -> Void
     private let bootsSlim: @Sendable () -> Bool
     private let slimChoices: SimulatorSlimChoices
+    let serviceRecovery: SimulatorServiceRecovery?
+    let createTimeout: Duration
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -61,18 +64,29 @@ public final class SimulatorBackend: DeviceBackend {
     ///   a state folder of its own passes one inside it.
     /// - Parameter sharedBootStage: Optional progress for shared boots, including the
     ///   initial stage before opening a device. Dedicated sets receive their own events.
+    /// - Parameter bootStalled: Called once for a boot that is not over after `BootWatch.usual`,
+    ///   with the stage it is in. The boot goes on.
     /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
     ///   the options had asked for it. For a host whose own setting decides (the standalone host's
     ///   Slim Simulators); the app passes the choice in each boot's options instead.
     /// - Parameter slimChoices: How the person chose each simulator to start (Restart as Slim or
     ///   Full Simulator), read at every boot and kept when a boot's options say to remember.
+    /// - Parameter createTimeout: How long creating or cloning a simulator may take.
+    /// - Parameter serviceRecovery: Names CoreSimulator's problems in the list and at boot, shows
+    ///   a device whose data or runtime is missing as unavailable, and may end a broken service
+    ///   (see `SimulatorServiceRecovery`). A headless host passes one; nil keeps the errors as
+    ///   CoreSimulator gave them.
     public init(
         developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
         dedicatedSet: (any DedicatedSimulatorSet)? = nil,
         sharedBootStage: @escaping @Sendable (SimulatorBootStage) -> Void = { _ in },
+        bootStalled: @escaping @Sendable (DeviceID, SimulatorBootStage) -> Void = { _, _ in },
         bootsSlim: @escaping @Sendable () -> Bool = { false },
-        slimChoices: SimulatorSlimChoices = .standard
+        slimChoices: SimulatorSlimChoices = .standard,
+        serviceRecovery: SimulatorServiceRecovery? = nil,
+        createTimeout: Duration = .seconds(120)
     ) {
+        self.createTimeout = createTimeout
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = dedicatedSet?.directory ?? deviceSetPath
         self.dedicatedSet = dedicatedSet
@@ -81,9 +95,11 @@ public final class SimulatorBackend: DeviceBackend {
         } else {
             self.reportBootStage = sharedBootStage
         }
+        self.bootStalled = bootStalled
         self.networkRouteDirectory = networkRouteDirectory
         self.bootsSlim = bootsSlim
         self.slimChoices = slimChoices
+        self.serviceRecovery = serviceRecovery
     }
 
     deinit {
@@ -110,8 +126,84 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     public func devices() async throws -> [DeviceDescriptor] {
+        guard let serviceRecovery else { return try await listedDevices() }
+        let list = try await serviceRecovery.run({ try await self.listedDevices() }, afterRestart: { self.dropConnection() })
+        return Self.marking(list, problems: serviceRecovery.deviceProblemsNow())
+    }
+
+    /// The devices as CoreSimulator lists them, without the problems `serviceRecovery` noted.
+    func listedDevices() async throws -> [DeviceDescriptor] {
         let connection = try await connectionOrThrow()
         return try await runBlocking { Self.snapshot(of: connection.deviceSet) }
+    }
+
+    /// Shows a shut-down device whose data or runtime is missing as unavailable, with the sentence
+    /// that says what a person does; the hub shows it as the device's reason.
+    static func marking(_ list: [DeviceDescriptor], problems: [String: SimulatorServiceProblem]) -> [DeviceDescriptor] {
+        guard !problems.isEmpty else { return list }
+        return list.map { device in
+            guard let problem = problems[device.id.rawValue], device.state == .shutdown || device.state == .unavailable else {
+                return device
+            }
+            var marked = device
+            marked.state = .unavailable
+            marked.unavailabilityReason = problem.explanation(deviceID: device.id.rawValue)
+            return marked
+        }
+    }
+
+    private func marked(_ list: [DeviceDescriptor]) -> [DeviceDescriptor] {
+        serviceRecovery.map { Self.marking(list, problems: $0.deviceProblemsNow()) } ?? list
+    }
+
+    /// Sends the list again when a call's outcome changed what it shows.
+    func refreshList() async {
+        guard state.withLock({ $0.isObserving }), let connection = try? await connection() else { return }
+        scheduleSnapshot(connection.deviceSet)
+    }
+
+    /// Forgets the connection to CoreSimulator, so the next call opens one to the new service.
+    /// The device list was observed through the old connection, whose notifications stop with
+    /// the old service: when anyone observed it, the list is observed again on the new one.
+    func dropConnection() {
+        let (old, observed, poll) = state.withLock { state in
+            defer {
+                state.connecting = nil
+                state.isObserving = false
+                state.pollTask = nil
+                state.cacheWatcher = nil
+            }
+            return (state.connecting, state.isObserving, state.pollTask)
+        }
+        poll?.cancel()
+        if let old {
+            Task { (try? await old.value)?.deviceSet.stopObserving() }
+        }
+        if observed { startObservingIfNeeded() }
+    }
+
+    /// Stops the notifications of the device set connected now, as a service that dies stops
+    /// them; for tests of `dropConnection()`.
+    func stopNotificationsOfCurrentSet() async throws -> @Sendable () -> Void {
+        let deviceSet = try await connection().deviceSet
+        return { deviceSet.stopObserving() }
+    }
+
+    /// The failure to throw for `error` from a call about `deviceID` (or about no device): a
+    /// named service problem, after the recovery has reported it, or `error` itself.
+    func named(_ error: any Error, deviceID: String?) async -> any Error {
+        guard let serviceRecovery else { return error }
+        guard let failure = await serviceRecovery.failure(
+            for: error, deviceID: deviceID, afterRestart: { self.dropConnection() }) else { return error }
+        if deviceID != nil, failure.problem.isPerDevice {
+            await refreshList()
+            // The mark lapses on its own; the list has to say so.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(SimulatorServiceRecovery.deviceProblemShown + 1))
+                await self?.refreshList()
+            }
+        }
+        return failure
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
@@ -135,31 +227,63 @@ public final class SimulatorBackend: DeviceBackend {
     /// slim only when the simulator's launchd confirms it, so every Tether process reports
     /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        guard let serviceRecovery else { return try await watchedBoot(id, options: options) }
+        do {
+            try await watchedBoot(id, options: options)
+            await serviceRecovery.noteSuccess(deviceID: id.rawValue)
+            await refreshList()
+        } catch {
+            // Named and reported, never booted again here: a boot that failed for the service
+            // is the caller's to repeat.
+            throw await named(error, deviceID: id.rawValue)
+        }
+    }
+
+    private func watchedBoot(_ id: DeviceID, options: BootOptions) async throws {
+        let stage = Mutex(SimulatorBootStage.starting)
+        try await BootWatch.run(stalled: { [bootStalled] in bootStalled(id, stage.withLock { $0 }) }) {
+            try await bootAndWait(id, options: options) { reached in
+                stage.withLock { $0 = reached }
+                reportBootStage(reached)
+            }
+        }
+    }
+
+    private func bootAndWait(
+        _ id: DeviceID, options: BootOptions, reportBootStage: (SimulatorBootStage) -> Void
+    ) async throws {
         reportBootStage(.starting)
+        let began = ContinuousClock.now
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
         let platform = SimulatorMapping.platform(
             runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier, productFamily: info.productFamily)
         let version = info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier)
-        let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? options.serviceTier : nil
         if options.remembersSlimChoice, let choice = options.slimChoice {
             slimChoices.set(choice, for: id)
         }
-        let wanted = options.slimChoice ?? slimChoices.choice(for: id) ?? (options.slim || bootsSlim())
-        let slim = wanted && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
-        let services = tier.map(SimulatorSlimBoot.services) ?? (slim ? SimulatorSlimBoot.disabledServices : [])
+        let policy = options.policy ?? .standard
+        let start = policy.start(options, savedChoice: slimChoices.choice(for: id), slimByDefault: bootsSlim())
+        let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? start.tier : nil
+        let slim = start.slim && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
+        let services = tier.map { SimulatorSlimBoot.services(for: $0, disable: policy.disable) }
+            ?? (slim ? SimulatorSlimBoot.slimServices(keep: policy.keep, disable: policy.disable) : [])
+        // A time set for the whole start takes the place of the time each stage has of its own.
+        let allowed = options.timeouts?.limit(for: .simulator, slim: slim || (tier.map { $0.name != .stock } ?? false))
+        let deadline = allowed.map { began + .seconds($0) }
+        func time(_ standard: Duration) -> Duration { deadline.map { max(.zero, $0 - .now) } ?? standard }
         var startedSlim = false
         switch SimulatorMapping.state(raw: info.state) {
         case .booted, .booting:
             break
         case .shuttingDown:
-            try await waitForState(of: device, timeout: .seconds(120)) { $0 == .shutdown }
-            startedSlim = try await startBoot(device, services: services, required: tier != nil)
+            try await waitForState(of: device, timeout: time(.seconds(120))) { $0 == .shutdown }
+            startedSlim = try await startBoot(device, services: services, required: tier != nil, timeout: time(.seconds(300)))
         default:
-            startedSlim = try await startBoot(device, services: services, required: tier != nil)
+            startedSlim = try await startBoot(device, services: services, required: tier != nil, timeout: time(.seconds(300)))
         }
         reportBootStage(.state)
-        try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
+        try await waitForState(of: device, timeout: time(.seconds(300))) { $0 == .booted }
         if startedSlim {
             // launchd_sim writes the boot time as it starts, so it is there once booted.
             let printed = try? await connection.simctl.run(["spawn", id.rawValue, "launchctl", "print-disabled", "system"], timeout: .seconds(30))
@@ -172,7 +296,7 @@ public final class SimulatorBackend: DeviceBackend {
                 }
             }
         }
-        if let tier {
+        if let tier, start.isExplicit || startedSlim {
             let current = Self.bootRecord(device.info())
             guard tier.name == .stock ? current?.slim != true : current?.serviceTier == tier else {
                 throw DeviceError.operationFailed("The simulator did not confirm the requested service tier.")
@@ -180,9 +304,9 @@ public final class SimulatorBackend: DeviceBackend {
         }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
         reportBootStage(.bootstatus)
-        try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
+        try await connection.simctl.check(["bootstatus", id.rawValue], timeout: time(.seconds(300)), operation: "waiting for \(info.name) to finish booting")
         reportBootStage(.display)
-        let screen = SimulatorScreenDeadlines(start: .now)
+        let screen = SimulatorScreenDeadlines(start: .now, limit: deadline)
         try await waitForDisplay(of: device, until: screen.display)
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
@@ -357,7 +481,7 @@ public final class SimulatorBackend: DeviceBackend {
                 self.state.withLock { $0.isObserving = false }
                 return
             }
-            self.changes.send((try? await runBlocking { Self.snapshot(of: connection.deviceSet) }) ?? [])
+            self.changes.send(self.marked((try? await runBlocking { Self.snapshot(of: connection.deviceSet) }) ?? []))
             let deviceSet = connection.deviceSet
             self.watchSharedCaches(deviceSet)
             do {
@@ -406,7 +530,7 @@ public final class SimulatorBackend: DeviceBackend {
         snapshotQueue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
             guard let self else { return }
             self.snapshotPending.withLock { $0 = false }
-            let devices = Self.snapshot(of: deviceSet)
+            let devices = self.marked(Self.snapshot(of: deviceSet))
             if devices != self.changes.latest {
                 self.changes.send(devices)
             }
@@ -465,7 +589,7 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Starts the boot; with `slim`, through `SimulatorSlimBoot`'s launchd override store.
     /// Returns whether this call started a slim boot.
-    private func startBoot(_ device: TSBDevice, services: [String], required: Bool) async throws -> Bool {
+    private func startBoot(_ device: TSBDevice, services: [String], required: Bool, timeout: Duration) async throws -> Bool {
         let udid = device.info().udid
         let restoreError = DeviceError.operationFailed("Could not restore the simulator’s service settings.")
         // A slim boot that a dead process left half done would otherwise make this boot (and
@@ -483,7 +607,7 @@ public final class SimulatorBackend: DeviceBackend {
         }
         // launchd_sim has read the store by the time the boot call returns.
         do {
-            try await awaitBridge(timeout: .seconds(300), operation: "booting") { resume in
+            try await awaitBridge(timeout: timeout, operation: "booting") { resume in
                 device.boot { error in resume(error.map { .failure($0) } ?? .success(())) }
             }
         } catch {
@@ -629,11 +753,13 @@ extension SimulatorBackend {
 /// SpringBoard.
 struct SimulatorScreenDeadlines {
     let start: ContinuousClock.Instant
+    /// When the whole start has to be over, when a time is set for it.
+    var limit: ContinuousClock.Instant?
 
-    var display: ContinuousClock.Instant { start + .seconds(120) }
+    var display: ContinuousClock.Instant { limit ?? start + .seconds(120) }
 
     func interface(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
-        min(now + .seconds(120), start + .seconds(150))
+        limit ?? min(now + .seconds(120), start + .seconds(150))
     }
 }
 

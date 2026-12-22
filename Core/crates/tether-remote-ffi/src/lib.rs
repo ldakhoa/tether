@@ -193,6 +193,13 @@ pub struct FoldableModelFrame {
     pub presentation_micros: Option<u64>,
 }
 
+/// A device and one continuous registration. This value conveys no permissions.
+#[uniffi::remote(Record)]
+pub struct RegisteredRemoteDevice {
+    pub device: RemoteDevice,
+    pub registration_id: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct RemoteDevice {
     pub id: String,
@@ -668,6 +675,10 @@ pub enum HostMessage {
     DeviceSessionsExact {
         sessions: Vec<RemoteDeviceSession>,
         takeover_ids: std::collections::HashMap<String, String>,
+    },
+    /// Version 16. Preserve the positional layout of the original Devices list.
+    RegisteredDevices {
+        devices: Vec<RegisteredRemoteDevice>,
     },
 }
 

@@ -1,6 +1,7 @@
 //! A validated `tools/call` request.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -12,6 +13,7 @@ use super::args::{Args, expand_tilde};
 use super::browser::BrowserCall;
 use super::camera::CameraCall;
 use super::catalog::Tool;
+use super::defaults;
 use super::language::LanguageCall;
 use super::lookin::LookinCall;
 use super::navigation::NavigationCall;
@@ -25,6 +27,7 @@ use super::tether_app::TetherCall;
 use super::user_defaults::UserDefaultsCall;
 use super::window::WindowCall;
 use crate::app_actions::LaunchOverrides;
+use crate::device::TypingRoute;
 use crate::host::HandoffReason;
 use crate::keyboard::{self, HardwareText, KeyboardLayout};
 use crate::model::*;
@@ -75,6 +78,10 @@ pub enum TapTarget {
     Point(Point),
     Element(ElementQuery),
     Ref(String),
+    /// A ref, touched at a place inside it: fractions from 0 to 1 of its frame.
+    RefAt(String, [f64; 2]),
+    /// A selector, touched at a place inside the element it finds.
+    ElementAt(ElementQuery, [f64; 2]),
 }
 
 impl TapTarget {
@@ -83,6 +90,8 @@ impl TapTarget {
             Self::Point(point) => format::point(*point),
             Self::Element(query) => query.short(),
             Self::Ref(reference) => reference.clone(),
+            Self::RefAt(reference, [x, y]) => format!("{reference} at ({x}, {y})"),
+            Self::ElementAt(query, [x, y]) => format!("{} at ({x}, {y})", query.short()),
         }
     }
 }
@@ -101,7 +110,9 @@ impl WaitCondition {
         })?;
         Ok(Self {
             query,
-            timeout_ms: args.int("timeout_ms", 0, 600_000)?.unwrap_or(5000) as u64,
+            timeout_ms: args
+                .int("timeout_ms", 0, 600_000)?
+                .unwrap_or(defaults::WAIT_MS as i64) as u64,
             gone: args.bool("gone")?.unwrap_or(false),
         })
     }
@@ -429,6 +440,7 @@ pub enum ToolCall {
         submit: bool,
         /// Empty the focused field first, the way `fill` empties a field.
         clear: bool,
+        typing: TypingRoute,
     },
     Fill {
         fields: Vec<FillField>,
@@ -482,6 +494,8 @@ pub enum ToolCall {
         terminate_running: bool,
         /// The language, region and time zone for this launch.
         overrides: LaunchOverrides,
+        /// How long to wait for the app to draw its first screen, when the call sets it.
+        wait: Option<Duration>,
     },
     TerminateApp {
         bundle_id: String,
@@ -811,7 +825,10 @@ impl ParsedCall {
             ToolCall::Review(
                 ReviewCall::List { .. }
                 | ReviewCall::Get { .. }
-                | ReviewCall::ResolveNote { .. }
+                | ReviewCall::ResolveNote {
+                    capture_after: false,
+                    ..
+                }
                 | ReviewCall::Save {
                     review_id: Some(_), ..
                 },
@@ -988,8 +1005,36 @@ impl ToolCall {
                     )));
                 }
             }
+            if args.has("at") && !matches!(tool, Tool::Tap | Tool::DoubleTap | Tool::LongPress) {
+                return Err(invalid(format!(
+                    "{name}: at is for tap, double_tap and long_press."
+                )));
+            }
+            let place = match args.value("at") {
+                Some(at) => Some(
+                    at.as_array()
+                        .filter(|pair| pair.len() == 2)
+                        .and_then(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
+                        .filter(|pair| pair.iter().all(|part| (0.0..=1.0).contains(part)))
+                        .ok_or_else(|| {
+                            args.invalid("at", "[x, y], fractions of the element from 0 to 1")
+                        })?,
+                ),
+                None => None,
+            };
             if let Some(query) = query {
-                return Ok(TapTarget::Element(query));
+                return Ok(match place {
+                    Some(place) => TapTarget::ElementAt(query, place),
+                    None => TapTarget::Element(query),
+                });
+            }
+            if let Some(place) = place {
+                return match reference {
+                    Some(reference) => Ok(TapTarget::RefAt(reference, place)),
+                    None => Err(invalid(format!(
+                        "{name}: at is a place inside an element, so it needs a label, identifier, role, state or ref."
+                    ))),
+                };
             }
             if let Some(reference) = reference {
                 return Ok(TapTarget::Ref(reference));
@@ -1173,6 +1218,7 @@ impl ToolCall {
                             "role",
                             "state",
                             "value",
+                            "at",
                         ]
                         .iter()
                         .any(|key| args.has(key))
@@ -1194,12 +1240,12 @@ impl ToolCall {
             },
             Tool::LongPress => Self::LongPress {
                 target: target()?,
-                duration_ms: ms("duration_ms", 800)?,
+                duration_ms: ms("duration_ms", defaults::LONG_PRESS_MS)?,
                 settle: after_gesture()?,
             },
             Tool::Swipe => Self::Swipe {
                 motion: motion()?,
-                duration_ms: ms("duration_ms", 300)?,
+                duration_ms: ms("duration_ms", defaults::SWIPE_MS)?,
             },
             Tool::Drag if args.has("from") || args.has("to") => {
                 if ["from_x", "from_y", "to_x", "to_y", "path"]
@@ -1214,7 +1260,10 @@ impl ToolCall {
                 Self::DragElements {
                     from: super::targeting::endpoint(args, "from")?,
                     to: super::targeting::endpoint(args, "to")?,
-                    hold_ms: args.int("hold_ms", 0, 10_000)?.unwrap_or(600) as u64,
+                    hold_ms: args
+                        .int("hold_ms", 0, 10_000)?
+                        .unwrap_or(defaults::DRAG_HOLD_MS as i64)
+                        as u64,
                     duration_ms: ms("duration_ms", 500)?,
                 }
             }
@@ -1223,7 +1272,7 @@ impl ToolCall {
                 hold_ms: args
                     .int("hold_ms", 0, 10_000)?
                     .map(|v| v as u64)
-                    .unwrap_or(600),
+                    .unwrap_or(defaults::DRAG_HOLD_MS),
                 duration_ms: ms("duration_ms", 500)?,
             },
             Tool::Pinch => {
@@ -1255,7 +1304,9 @@ impl ToolCall {
                     Some("right") => ScrollDirection::Right,
                     _ => return Err(invalid("scroll: \"direction\" is required.".into())),
                 };
-                let distance = args.number("distance")?.unwrap_or(0.5);
+                let distance = args
+                    .number("distance")?
+                    .unwrap_or(defaults::SCROLL_DISTANCE);
                 if distance <= 0.0 || distance > 1.0 {
                     return Err(invalid(
                         "scroll: \"distance\" must be greater than 0 and at most 1.".into(),
@@ -1287,9 +1338,21 @@ impl ToolCall {
                     .map(|name| KeyboardLayout::parse(&name)?.prepare(&text))
                     .transpose()
                     .map_err(|error| invalid(format!("type_text: {error}")))?;
+                let typing = match args.choice("typing", &["auto", "direct", "keys"])? {
+                    Some("direct") => TypingRoute::Direct,
+                    Some("keys") => TypingRoute::Keys,
+                    _ => TypingRoute::Auto,
+                };
+                if typing == TypingRoute::Direct && hardware.is_some() {
+                    return Err(invalid(
+                        "type_text: \"layout\" sends keystrokes, so it cannot go with \"typing\": \"direct\". Nothing was typed."
+                            .into(),
+                    ));
+                }
                 Self::TypeText {
                     text,
                     hardware,
+                    typing,
                     submit: args.bool("submit")?.unwrap_or(false),
                     clear: args.bool("clear")?.unwrap_or(false),
                 }
@@ -1446,7 +1509,9 @@ impl ToolCall {
                     next: args
                         .choice("direction", &["next", "previous"])?
                         .map(|s| s == "next"),
-                    max_steps: args.int("max_steps", 1, 60)?.unwrap_or(12) as u8,
+                    max_steps: args
+                        .int("max_steps", 1, 60)?
+                        .unwrap_or(defaults::PICKER_STEPS) as u8,
                 }
             }
             Tool::SetSlider => {
@@ -1524,6 +1589,9 @@ impl ToolCall {
                     android_extras,
                     terminate_running,
                     overrides: parse_launch_overrides(args)?,
+                    wait: args
+                        .int("wait_seconds", 1, 120)?
+                        .map(|seconds| Duration::from_secs(seconds as u64)),
                 }
             }
             Tool::TerminateApp => Self::TerminateApp {
@@ -1696,7 +1764,7 @@ impl ToolCall {
                     _ => None,
                 },
                 app: args.non_empty("app")?,
-                limit: args.int("limit", 1, 200)?.unwrap_or(20) as usize,
+                limit: args.int("limit", 1, 200)?.unwrap_or(defaults::REPORT_LIMIT) as usize,
                 json: args.choice("format", &["text", "json"])? == Some("json"),
                 wait_seconds: args
                     .int("wait_seconds", 0, MAX_REPORT_WAIT_SECONDS as i64)?
@@ -1717,10 +1785,12 @@ impl ToolCall {
                         process: args.non_empty("process")?,
                         subsystem: args.non_empty("subsystem")?,
                         message_contains: args.non_empty("text")?,
-                        minimum_level: level.unwrap_or(LogLevel::Notice),
+                        minimum_level: level.unwrap_or(defaults::LOG_LEVEL),
                     },
-                    last_seconds: args.int("last_seconds", 1, 86_400)?.unwrap_or(300) as u64,
-                    limit: args.int("limit", 1, 1000)?.unwrap_or(100) as u32,
+                    last_seconds: args
+                        .int("last_seconds", 1, 86_400)?
+                        .unwrap_or(defaults::LOG_SECONDS) as u64,
+                    limit: args.int("limit", 1, 1000)?.unwrap_or(defaults::LOG_LINES) as u32,
                     json: args.choice("format", &["text", "json"])? == Some("json"),
                 }
             }

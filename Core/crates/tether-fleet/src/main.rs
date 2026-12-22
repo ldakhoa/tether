@@ -1,33 +1,60 @@
 mod android;
+mod baseline;
+mod component;
 mod doctor;
 mod external;
 mod inputs;
 mod ios;
 mod network;
+mod pool;
 mod probe;
 mod profile;
 mod setup;
+mod workers;
 
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use tether_fleet_client::http_client::HttpClient;
+use tether_fleet_client::problem::{Problem, wants_json};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::spec::{self, FleetDeviceAccess, Opt, Parsed};
+use tether_fleet_client::token::{self, Given};
 use tether_fleet_client::{Globals, fleet_mcp, flow, library};
+use tether_hub_link::refusal::Code;
 
 const HELP: &str = "tether-fleet — control a remote fleet without a local Mac or daemon
 
-Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
+Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [--json]
 
   login [origin]           Verify TETHER_HUB_API_TOKEN and save only the hub origin
+  device connect NAME      Hold one device in the background; then device tap, screenshot, flow …
+                           (see tether-fleet device --help)
+  whoami                   What the token may do: kind, pools, limits, expiry and the hub's version
+  token status             The same as whoami
   logout                   Forget the saved origin, without revoking any tokens
   devices list             [--platform ios|android] [--kind simulator|emulator] [--model MODEL]
-                           [--min-os VERSION] [--max-os VERSION] [--capabilities LIST] (device control token)
+                           [--min-os VERSION] [--max-os VERSION] [--capabilities LIST] [--tag LIST]
+                           [--service-tier TIER] (device control token)
+  devices explain          [list filters] [--session ID [--revision REV]] [--require KEY=VALUE,...]
+                           Check availability and exact traits without claiming
+  baselines                List what the disposable workers you may use start from (device control token)
+  bookings list            [--run ID] List this token’s unfinished bookings
+  bookings stats           Show this token’s recent booking outcomes and timings by revision
+                           [--since 24h|7d] From the hub's history instead, across restarts
+  bookings new-id          Generate an ID locally before requesting a device
+  bookings create ID       --session ID --revision REV [--lease-seconds N] [--max-lease-seconds N] [--wait-seconds N] [--run ID] [--require KEY=VALUE,...] [--meta KEY=VALUE]
+  bookings renew ID        --lease-seconds N (total from attachment)
+  bookings status ID       [--wait-seconds 1..5] Look up the original reservation
+  bookings cancel ID       Stop waiting or end the connection
+  bookings close-run ID    Cancel this token’s bookings for a run and stop new ones
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
+  apps list                The apps of the build library
+  apps create              --name NAME --bundle-id ID --platform ios|android|both (write token)
+                           Add an app before its first build; an upload of that ID goes to it
   run [--platform ios|android] [--mac NAME] [--timings] [--command-timeout SECONDS] [--junit FILE] -- <command> [args…]
                            Run a local suite on a held Fleet device, booting if needed
   runs import <report.xml> Publish JUnit test names and outcomes [--build ID] [--share-messages]
@@ -40,24 +67,82 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
 Local host tools, without --hub:
   doctor [ios|android]     Check local host tools without starting devices (--json)
   doctor hub               Check a local port (--listen) or Fleet health (--hub <origin>, --json)
-  doctor worker           Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
+  baseline list|show|create|check|remove <pool>  Manage versioned device recipes (--json)
+  baseline prepare|save <pool> <name@version>  Set up one device and save it for every worker
+  pool status|drain|resume <absolute-path>  Manage local worker admission (--json)
+  worker check|setup|run|status|forget|recover|empty <file>  Keep disposable workers ready
+  doctor worker            Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
   setup [ios|android]      Guide Xcode or Android SDK setup in a local terminal
+  component list|install|remove  The iOS runtimes and Android images of this Mac (--json)
   migrate net-filter       Upgrade the network filter from that app
 
 Hub: --hub overrides TETHER_HUB_URL and the saved origin. HTTPS only except loopback.
-Use TETHER_HUB_API_TOKEN for API access. For flow run, set a separate write token
+Use TETHER_HUB_API_TOKEN for API access, or name a private file that holds the token with
+--token-file or TETHER_HUB_API_TOKEN_FILE. For flow run, set a separate write token
 in TETHER_HUB_RUN_TOKEN to record results. Tokens are never accepted as arguments.
+Exit status: 0 done, 1 failed, 2 usage or setup, 3 no hub, 10 refused, 11 no device was free,
+12 the hold ended during run. With --json a failure is one object on standard error.
 Use tether-fleet <command> --help for options.";
 
+/// The longest booking any hub accepts, 12 hours; each hub's own limit is lower or equal and is
+/// the one that refuses.
+const LONGEST_BOOKING_SECONDS: u64 = 12 * 3600;
 const COMMON: &[Opt] = &[
     Opt::value("hub", "origin", "Trusted Fleet origin."),
+    token::OPTION,
     Opt::flag("json", "Print machine-readable output."),
     Opt::flag("help", "Show command help.").short('h'),
 ];
 const SELECT: &[Opt] = &[
     Opt::value("device", "name", "Exact fleet device name.").short('d'),
     Opt::value("timeout", "seconds", "Alias for --within."),
+];
+const REQUIRE: Opt = Opt::value(
+    "require",
+    "key=value,...",
+    "Explain form, abi, image, gpu, network, adb, metro, play_services or isolation, and tags (tag=ci,tag=gpu).",
+);
+const PIN: &[Opt] = &[
+    Opt::value("session", "id", "Explain only this session ID."),
+    Opt::value(
+        "revision",
+        "revision",
+        "Check the discovery revision with --session.",
+    ),
+];
+const BOOKING: &[Opt] = &[
+    flow::META,
+    Opt::value(
+        "run",
+        "id",
+        "Group by a second ID from bookings new-id for cleanup.",
+    ),
+    Opt::value(
+        "lease-seconds",
+        "seconds",
+        "Total connection time in seconds, 1–43200. The hub allows at most its own limit. On create, leave it out for the hub's default.",
+    ),
+    Opt::value(
+        "max-lease-seconds",
+        "seconds",
+        "Allow renewals up to this total, 1–43200 seconds. The hub allows at most its own limit.",
+    ),
+    Opt::value(
+        "wait-seconds",
+        "seconds",
+        "Queue for 0–300 seconds on create. Wait for a status change for 1–5 seconds on status.",
+    ),
+    Opt::value(
+        "require",
+        "key=value,...",
+        "On create, book only a device that meets these requirements, as in devices explain.",
+    ),
+    Opt::value(
+        "since",
+        "duration",
+        "With stats: read this token's finished bookings from the hub's history, such as 24h or 7d.",
+    ),
 ];
 const DEVICES: &[Opt] = &[
     Opt::value("platform", "platform", "ios or android."),
@@ -66,9 +151,15 @@ const DEVICES: &[Opt] = &[
     flow::MIN_OS,
     flow::MAX_OS,
     flow::CAPABILITIES,
+    flow::TAG,
+    Opt::value(
+        "service-tier",
+        "stock|lean|slim",
+        "Only devices whose Mac starts a simulator with this service tier.",
+    ),
 ];
 const BUILDS: &[Opt] = &[
-    Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
+    Opt::value("limit", "count", "Page size, 1–100 (default 20)."),
     Opt::value("page", "number", "Zero-based page number."),
     Opt::value("platform", "platform", "ios or android."),
     Opt::value(
@@ -90,12 +181,17 @@ const BUILDS: &[Opt] = &[
     ),
     Opt::value("comment", "text", "First comment on the uploaded build."),
 ];
+const APPS: &[Opt] = &[
+    Opt::value("name", "name", "The new app's name."),
+    Opt::value("bundle-id", "id", "Its bundle ID or Android package name."),
+    Opt::value("platform", "platform", "ios, android or both."),
+];
 const RUNS: &[Opt] = &[
     Opt::flag(
         "share-messages",
         "Import only. Share failure and error message attributes with the team.",
     ),
-    Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
+    Opt::value("limit", "count", "Page size, 1–100 (default 50)."),
     Opt::value("build", "id", "Build ID."),
     Opt::value("before", "cursor", "Next page cursor."),
     Opt::value("after", "cursor", "Previous page cursor."),
@@ -122,10 +218,11 @@ const RUNS: &[Opt] = &[
 ];
 
 fn main() {
-    let token = std::env::var("TETHER_HUB_API_TOKEN").ok();
+    let given = Given::from_environment();
     let writer = std::env::var("TETHER_HUB_RUN_TOKEN").ok();
     unsafe {
-        std::env::remove_var("TETHER_HUB_API_TOKEN");
+        std::env::remove_var(token::VARIABLE);
+        std::env::remove_var(token::FILE_VARIABLE);
         std::env::remove_var("TETHER_HUB_RUN_TOKEN");
     }
     let Some(args) = std::env::args_os()
@@ -136,10 +233,8 @@ fn main() {
         eprintln!("tether-fleet: arguments must be UTF-8");
         std::process::exit(exit::USAGE);
     };
-    let code = run(&args, token.as_deref(), writer.as_deref()).unwrap_or_else(|error| {
-        eprintln!("tether-fleet: {error}");
-        exit::USAGE
-    });
+    let code = run(&args, &given, writer.as_deref())
+        .unwrap_or_else(|problem| problem.report("tether-fleet", wants_json(&args)));
     std::process::exit(code);
 }
 
@@ -150,21 +245,35 @@ fn command(args: &[String]) -> Result<&str, String> {
             "--hub" => {
                 words.next().ok_or("--hub needs an origin")?;
             }
+            token::FILE_OPTION => {
+                words.next().ok_or("--token-file needs a path")?;
+            }
             "--json" => (),
-            flag if flag.starts_with("--hub=") => (),
+            flag if flag.starts_with("--hub=") || flag.starts_with("--token-file=") => (),
             other => return Ok(other),
         }
     }
     Err("missing command; try tether-fleet --help".into())
 }
 
-fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32, String> {
+fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Problem> {
     let name = command(args)?;
     let mut options = COMMON.iter().collect::<Vec<_>>();
     match name {
-        "doctor" => return doctor::run(args),
-        "setup" => return setup::run(args),
-        "migrate" => return network::run(args),
+        "doctor" => return Ok(doctor::run(args)?),
+        "pool" => return Ok(pool::run(args)?),
+        "baseline" => return Ok(baseline::run(args)?),
+        "worker" => return Ok(workers::run(args)?),
+        "setup" => return Ok(setup::run(args)?),
+        "component" => return Ok(component::run(args)?),
+        "migrate" => return Ok(network::run(args)?),
+        "device" => {
+            return Ok(tether_fleet_client::hold::run(
+                args,
+                given,
+                &profile::origin,
+            ));
+        }
         "-V" | "--version" => {
             println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
             return Ok(exit::OK);
@@ -173,8 +282,10 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        "login" | "logout" => (),
-        "devices" => options.extend(DEVICES),
+        "login" | "logout" | "whoami" | "token" | "baselines" => (),
+        "devices" => options.extend(DEVICES.iter().chain(PIN).chain([&REQUIRE])),
+        "bookings" => options.extend(BOOKING.iter().chain(PIN)),
+        "apps" => options.extend(APPS),
         "builds" => options.extend(BUILDS),
         "runs" => options.extend(RUNS),
         "run" => {
@@ -187,6 +298,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
                         | "build"
                         | "no-install"
                         | "admission-timeout"
+                        | "meta"
                         | "share-video"
                         | "share-live"
                         | "ci-provider"
@@ -199,11 +311,12 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         "mcp" => options.extend(fleet_mcp::OPTIONS),
         "flow" => {
             options.extend(SELECT);
-            options.extend(
-                flow::OPTIONS
-                    .iter()
-                    .filter(|option| !matches!(option.long, "hub" | "record-hub" | "build-id")),
-            );
+            options.extend(flow::OPTIONS.iter().filter(|option| {
+                !matches!(
+                    option.long,
+                    "hub" | "record-hub" | "build-id" | "token-file"
+                )
+            }));
         }
         _ => return Err("unknown command; try tether-fleet --help".into()),
     }
@@ -230,33 +343,131 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     for option in options {
         if !matches!(
             option.long,
-            "var" | "secret" | "include-tags" | "exclude-tags" | "env"
+            "var" | "secret" | "include-tags" | "exclude-tags" | "env" | "meta"
         ) && parsed.values(option.long).len() > 1
         {
-            return Err(format!("pass --{} only once", option.long));
+            return Err(format!("pass --{} only once", option.long).into());
         }
     }
     let json = parsed.has("json");
     let hub = parsed.value("hub");
+    // Read only by a command that sends it: a wrong file stops no other command.
+    let read_token = || given.resolve(parsed.value("token-file"));
     let words = parsed
         .positionals
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
+    let connect = |hub| -> Result<HttpClient, Problem> {
+        let origin = profile::origin(hub)?;
+        Ok(HttpClient::hub(&origin, "--hub", read_token()?.as_deref())?)
+    };
+    if name == "bookings" {
+        // PIN and BOOKING take values. Parsed::has only covers switches.
+        let accepts_only = |allowed: &[&str]| {
+            PIN.iter()
+                .chain(BOOKING)
+                .all(|opt| parsed.value(opt.long).is_none() || allowed.contains(&opt.long))
+        };
+        if words == ["list"] && accepts_only(&["run"]) {
+            let client = connect(hub)?;
+            print_json(&library::active_bookings(&client, parsed.value("run"))?);
+            return Ok(exit::OK);
+        }
+        if words == ["stats"] && accepts_only(&["since"]) {
+            let client = connect(hub)?;
+            let report = match parsed.value("since") {
+                Some(since) => library::booking_history(&client, since)?,
+                None => library::booking_stats(&client)?,
+            };
+            print_json(&report);
+            return Ok(exit::OK);
+        }
+        if words == ["new-id"] && accepts_only(&[]) {
+            let id = library::booking_id();
+            if json {
+                print_json(&json!({"requestId":id}));
+            } else {
+                println!("{id}");
+            }
+            return Ok(exit::OK);
+        }
+        let [action, id] = words.as_slice() else {
+            return Err("Check bookings --help.".into());
+        };
+        let seconds = |name: &str, default: &str| {
+            parsed
+                .value(name)
+                .unwrap_or(default)
+                .parse::<u64>()
+                .map_err(|_| format!("Check --{name}."))
+        };
+        // A length the hub's limit decides on: only the range any hub could accept is checked here.
+        let length = |name: &str| {
+            seconds(name, "").and_then(|value| {
+                (1..=LONGEST_BOOKING_SECONDS)
+                    .contains(&value)
+                    .then_some(value)
+                    .ok_or_else(|| {
+                        format!("--{name} takes 1 to {LONGEST_BOOKING_SECONDS} seconds.")
+                    })
+            })
+        };
+        let selection = match *action {
+            "create" => {
+                let mut value = json!({"sessionId":parsed.value("session").ok_or("Missing --session.")?,
+                    "revision":parsed.value("revision").ok_or("Missing --revision.")?,
+                    "waitSeconds":seconds("wait-seconds","0")?});
+                if parsed.value("lease-seconds").is_some() {
+                    value["leaseSeconds"] = json!(length("lease-seconds")?);
+                }
+                if let Some(run) = parsed.value("run") {
+                    value["runId"] = json!(run);
+                }
+                if let Some(require) = parsed.value("require") {
+                    tether_hub_link::device_filter::Requirements::parse(require)?;
+                    value["require"] = json!(require);
+                }
+                if parsed.value("max-lease-seconds").is_some() {
+                    value["maxLeaseSeconds"] = json!(length("max-lease-seconds")?);
+                }
+                let metadata = flow::meta(&parsed)?;
+                if !metadata.is_empty() {
+                    value["metadata"] = metadata.into();
+                }
+                value
+            }
+            "renew" if accepts_only(&["lease-seconds"]) => {
+                json!({"leaseSeconds":length("lease-seconds")?})
+            }
+            "status"
+                if accepts_only(&["wait-seconds"]) && parsed.value("wait-seconds").is_some() =>
+            {
+                json!({"waitSeconds":seconds("wait-seconds","")?})
+            }
+            "status" | "cancel" | "close-run" if accepts_only(&[]) => Value::Null,
+            _ => return Err("Check bookings --help.".into()),
+        };
+        let client = connect(hub)?;
+        print_json(&library::booking(&client, action, id, selection)?);
+        return Ok(exit::OK);
+    }
     if name == "run" {
         if words != ["run"] || parsed.rest.is_empty() || json {
             return Err(
                 "use tether-fleet run [options] -- <command> [args…] without --json".into(),
             );
         }
-        parsed.set_default_hub(profile::origin(hub)?);
-        return flow::external(&parsed, token, writer, external::devices);
+        let origin = profile::origin(hub)?;
+        let token = read_token()?;
+        parsed.set_default_hub(origin);
+        return flow::external(&parsed, token.as_deref(), writer, external::devices);
     }
     if name == "runs" {
         if let ["import", path] = words.as_slice() {
             for option in RUNS {
                 if option.long != "build" && parsed.value(option.long).is_some() {
-                    return Err(format!("--{} only applies to runs list", option.long));
+                    return Err(format!("--{} only applies to runs list", option.long).into());
                 }
             }
             let origin = profile::origin(hub)?;
@@ -264,7 +475,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
                 .filter(|v| !v.trim().is_empty())
                 .ok_or("Set TETHER_HUB_RUN_TOKEN for runs import")?;
             let client = HttpClient::hub(&origin, "--hub", Some(writer))
-                .map_err(|error| error.replace("TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN"))?;
+                .map_err(|error| error.replace(token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
             let report = flow::import_junit(client, &parsed, path)?;
             if json {
                 print_json(&report);
@@ -289,14 +500,17 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     }
     if name == "flow" {
         flow::validate(&parsed)?;
+        let mut token = None;
         if words[0] == "run" {
             let origin = profile::origin(hub)?;
+            token = read_token()?;
             parsed.set_default_hub(origin);
         } else if hub.is_some()
             || parsed.value("device").is_some()
             || parsed.value("timeout").is_some()
+            || parsed.value("token-file").is_some()
         {
-            return Err("--hub, --device and --timeout require flow run".into());
+            return Err("--hub, --token-file, --device and --timeout require flow run".into());
         }
         if parsed.positionals[0] != "import" {
             let paths = inputs::expand(&parsed.positionals[1..])?;
@@ -309,7 +523,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
                 json,
                 ..Globals::default()
             },
-            token,
+            token.as_deref(),
             writer,
         ));
     }
@@ -325,26 +539,38 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     let explicit = match (name, words.as_slice()) {
         ("login" | "mcp", [origin]) if hub.is_none() => Some(*origin),
         ("login" | "mcp", [])
+        | ("whoami", [])
+        | ("token", ["status"])
+        | ("devices", ["explain"])
+        | ("baselines", [])
         | ("devices" | "builds" | "runs", ["list"])
         | ("builds", ["latest"])
-        | ("builds", ["upload", _]) => hub,
-        _ => return Err(format!("invalid arguments; try tether-fleet {name} --help")),
+        | ("builds", ["upload", _])
+        | ("apps", ["list" | "create"]) => hub,
+        _ => return Err(format!("invalid arguments; try tether-fleet {name} --help").into()),
     };
-    let origin = profile::origin(explicit)?;
     if name == "mcp" {
+        let origin = profile::origin(explicit)?;
         if json {
             return Err("mcp uses JSON-RPC on stdio; omit --json".into());
         }
         let access = FleetDeviceAccess::parse(&parsed)?;
         return Ok(fleet_mcp::run(
             &origin,
-            token,
+            read_token()?.as_deref(),
             parsed.has("allow-screenshots"),
             access,
         ));
     }
-    let client = HttpClient::hub(&origin, "--hub", token)?;
-    if name == "login" {
+    let client = connect(explicit)?;
+    if matches!(name, "whoami" | "token") {
+        let status = library::token_status(&client)?;
+        if json {
+            print_json(&status);
+        } else {
+            print!("{}", library::describe_token(&client.hub_origin(), &status));
+        }
+    } else if name == "login" {
         library::list(
             &client,
             "builds",
@@ -356,6 +582,41 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
             print_json(&json!({"origin":origin}));
         } else {
             println!("Verified {origin}. Saved the origin only.");
+        }
+    } else if name == "baselines" {
+        let list = library::baselines(&client)?;
+        if json {
+            print_json(&list);
+        } else {
+            print_rows(
+                "baselines",
+                list["items"].as_array().map_or(&[], Vec::as_slice),
+            );
+        }
+    } else if name == "apps" {
+        if words == ["list"] {
+            if let Some(opt) = APPS.iter().find(|opt| parsed.value(opt.long).is_some()) {
+                return Err(format!("--{} requires apps create", opt.long).into());
+            }
+            let apps = library::apps(&client)?;
+            if json {
+                print_json(&apps);
+            } else {
+                print_rows("apps", apps.as_array().map_or(&[], Vec::as_slice));
+            }
+        } else {
+            let value = |key: &str| parsed.value(key).unwrap_or_default();
+            let app = library::add_app(
+                &client,
+                value("name"),
+                value("bundle-id"),
+                value("platform"),
+            )?;
+            if json {
+                print_json(&app);
+            } else {
+                println!("Added app {}.", app["id"]);
+            }
         }
     } else if words == ["latest"] {
         let build = latest(&client, &parsed)?;
@@ -389,22 +650,64 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
             println!("Uploaded build {} (app {}).", build["id"], build["app_id"]);
         }
     } else {
-        let page = library::list(&client, name, &filters(name, &parsed)?)?;
+        let mut filters = filters(name, &parsed)?;
+        if name == "devices" {
+            if let Some(value) = parsed.value("require") {
+                if words != ["explain"] {
+                    return Err("--require needs devices explain.".into());
+                }
+                filters.insert("require".into(), json!(value));
+            }
+            for opt in PIN {
+                if let Some(value) = parsed.value(opt.long) {
+                    filters.insert(
+                        if opt.long == "session" {
+                            "sessionId"
+                        } else {
+                            "revision"
+                        }
+                        .into(),
+                        json!(value),
+                    );
+                }
+            }
+        }
+        let explain = words == ["explain"];
+        let page = if explain {
+            library::explain(&client, &filters)?
+        } else {
+            library::list(&client, name, &filters)?
+        };
         if json {
             print_json(&page);
         } else {
-            print_rows(name, page["items"].as_array().unwrap());
+            if explain {
+                let advice: String = page["advice"]
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect();
+                println!("{}  {advice}", page["status"].as_str().unwrap());
+            }
+            print_rows(
+                if explain { "explain" } else { name },
+                page["items"].as_array().unwrap(),
+            );
+            if explain {
+                print!("{}", library::describe_explanation(&page));
+            }
         }
     }
     Ok(exit::OK)
 }
 
-fn latest(client: &HttpClient, parsed: &Parsed) -> Result<Value, String> {
+fn latest(client: &HttpClient, parsed: &Parsed) -> Result<Value, Problem> {
     for option in BUILDS {
         if !matches!(option.long, "app-id" | "platform" | "label")
             && parsed.value(option.long).is_some()
         {
-            return Err(format!("--{} does not apply to builds latest", option.long));
+            return Err(format!("--{} does not apply to builds latest", option.long).into());
         }
     }
     let app = parsed
@@ -451,10 +754,16 @@ fn latest(client: &HttpClient, parsed: &Parsed) -> Result<Value, String> {
                 .as_u64()
                 .is_some_and(|total| total <= ((page + 1) * limit) as u64)
         {
-            return Err("No build matches this app, platform and label selection.".into());
+            return Err(Problem::new(
+                Code::NotFound,
+                "No build matches this app, platform and label selection.",
+            ));
         }
     }
-    Err("No match in the newest 10,000 builds. Choose a build ID explicitly.".into())
+    Err(Problem::new(
+        Code::NotFound,
+        "No match in the newest 10,000 builds. Choose a build ID explicitly.",
+    ))
 }
 
 fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
@@ -472,6 +781,7 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
             "app-id" => "appId",
             "min-os" => "minOs",
             "max-os" => "maxOs",
+            "service-tier" => "serviceTier",
             "build" => "buildId",
             "failure-kind" => "failureKind",
             "flow-failure-kind" => "flowFailureKind",
@@ -503,6 +813,17 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
 
 fn print_rows(name: &str, rows: &[Value]) {
     let columns: &[&str] = match name {
+        "explain" => &[
+            "sessionId",
+            "host",
+            "name",
+            "status",
+            "blockers",
+            "missing",
+            "unknown",
+            "requirements",
+            "revision",
+        ],
         "devices" => &[
             "sessionId",
             "name",
@@ -512,6 +833,8 @@ fn print_rows(name: &str, rows: &[Value]) {
             "busy",
             "host",
         ],
+        "baselines" => &["name", "version", "kind", "platform", "workers", "stale"],
+        "apps" => &["id", "name", "bundle_ids", "version_name", "build_number"],
         "builds" => &[
             "id",
             "name",
@@ -528,6 +851,50 @@ fn print_rows(name: &str, rows: &[Value]) {
             .iter()
             .map(|key| match &row[key] {
                 Value::String(text) => text.chars().filter(|ch| !ch.is_control()).collect(),
+                Value::Object(ids) if *key == "bundle_ids" => ids
+                    .iter()
+                    .filter_map(|(platform, id)| {
+                        let id: String =
+                            id.as_str()?.chars().filter(|ch| !ch.is_control()).collect();
+                        Some(format!("{platform}={id}"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Value::Object(fields) if *key == "requirements" => fields
+                    .iter()
+                    .filter_map(|(name, field)| {
+                        let actual = field["actual"].as_str()?;
+                        let source = field["source"].as_str()?;
+                        Some(format!("{name}={actual} ({source})"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect(),
+                Value::Array(blockers) if *key == "blockers" && !blockers.is_empty() => blockers
+                    .iter()
+                    .filter_map(|blocker| blocker["code"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect(),
+                // An older hub names one reason, and a ready device has no blocker.
+                _ if *key == "blockers" => row["reason"]
+                    .as_str()
+                    .unwrap_or("-")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect(),
+                Value::Array(names) if matches!(*key, "missing" | "unknown") => names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect(),
                 scalar @ (Value::Bool(_) | Value::Number(_)) => scalar.to_string(),
                 _ => "-".into(),
             })

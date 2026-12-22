@@ -1,0 +1,207 @@
+//! `GET /api/operations/events`, `/bookings`, `/usage` and `/attention`: the operational history
+//! and what needs someone now, for a signed-in administrator or an API token made for it
+//! (`"operations": true`, which only an administrator can create). Members, build tokens and
+//! device tokens are refused. Access is checked again on every request, so a revoked token or a
+//! former administrator is refused at once.
+
+use std::collections::HashMap;
+
+use super::*;
+use crate::journal::Options;
+use crate::operations::usage::{self, GroupBy};
+
+const REFUSED: &str =
+    "Only administrators and tokens made to read the operational history can read this.";
+
+fn authorized(shared: &Shared, headers: &HeaderMap) -> Result<(), Response<Body>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        shared.refresh();
+        let token = bearer(headers)
+            .filter(|token| token.starts_with("thub_api_"))
+            .ok_or_else(|| error(shared, StatusCode::UNAUTHORIZED, REFUSED))?;
+        if headers.contains_key(header::ORIGIN) && !same_origin(shared, headers) {
+            return Err(error(shared, StatusCode::FORBIDDEN, REFUSED));
+        }
+        let hash = crate::secrets::hash(token);
+        if shared.fleet().team.operations_token(&hash).is_none() {
+            return Err(error(shared, StatusCode::FORBIDDEN, REFUSED));
+        }
+        return Ok(());
+    }
+    let user = member(shared, headers).ok_or_else(|| not_member(shared))?;
+    match shared.fleet().team.actor(&user.key) {
+        Some(actor) if actor.role == accounts::Role::Admin => Ok(()),
+        _ => Err(error(shared, StatusCode::FORBIDDEN, REFUSED)),
+    }
+}
+
+fn csv_response(shared: &Shared, body: String) -> Response<Body> {
+    let mut response = Response::new(full(body));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    secure(shared, response)
+}
+
+/// The query's pairs, decoded; None when a name repeats or is not one of `allowed`.
+pub(super) fn query(
+    request: &Request<Incoming>,
+    allowed: &[&str],
+) -> Option<HashMap<String, String>> {
+    let mut pairs = HashMap::new();
+    for (name, value) in
+        form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+    {
+        if !allowed.contains(&name.as_ref())
+            || pairs
+                .insert(name.into_owned(), value.into_owned())
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(pairs)
+}
+
+pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
+    if request.method() != Method::GET {
+        return error(&shared, StatusCode::METHOD_NOT_ALLOWED, "Use GET.");
+    }
+    if let Err(refused) = authorized(&shared, request.headers()) {
+        return refused;
+    }
+    match request.uri().path() {
+        "/api/operations/events" => events(shared, &request).await,
+        "/api/operations/bookings" => json_response(
+            &shared,
+            StatusCode::OK,
+            crate::operations::bookings::overview(&shared),
+        ),
+        "/api/operations/attention" => json_response(
+            &shared,
+            StatusCode::OK,
+            crate::alerts::attention::list(&shared),
+        ),
+        "/api/operations/usage" => usage(shared, &request).await,
+        _ => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),
+    }
+}
+
+async fn events(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Body> {
+    let Some(pairs) = query(
+        request,
+        &["lines", "since", "after", "event", "host", "format"],
+    ) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Check the query.");
+    };
+    let get = |name: &str| pairs.get(name).map(String::as_str);
+    let csv = match get("format") {
+        None | Some("json") => false,
+        Some("csv") => true,
+        Some(_) => {
+            return error(
+                &shared,
+                StatusCode::BAD_REQUEST,
+                "Ask for format json or csv.",
+            );
+        }
+    };
+    let options = match Options::parse(get("lines"), get("since"), get("after"), false)
+        .and_then(|options| options.filters(get("event"), get("host"), csv))
+    {
+        Ok(mut options) => {
+            options.resolve_host(&shared.fleet().hosts);
+            options
+        }
+        Err(message) => return error(&shared, StatusCode::BAD_REQUEST, &message),
+    };
+    let reader = shared.clone();
+    let turn = shared.history.turn().await;
+    let page = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        crate::operations::events::select(&reader.history.reader(), &options)
+    })
+    .await;
+    let page = match page {
+        Ok(Ok((page, _))) => page,
+        Ok(Err(crate::operations::events::SelectError::Cursor(message))) => {
+            return error(&shared, StatusCode::GONE, message);
+        }
+        _ => {
+            return error(
+                &shared,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The event history cannot be read now.",
+            );
+        }
+    };
+    if csv {
+        let mut body = Vec::new();
+        if crate::journal::write_page(&mut body, &page, false, true, true).is_err() {
+            return error(
+                &shared,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not write.",
+            );
+        }
+        return csv_response(&shared, String::from_utf8_lossy(&body).into_owned());
+    }
+    json_response(&shared, StatusCode::OK, json!(page))
+}
+
+async fn usage(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Body> {
+    let Some(pairs) = query(request, &["since", "by", "format"]) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Check the query.");
+    };
+    let since = match pairs.get("since").map(|text| usage::parse_since(text)) {
+        None => usage::DEFAULT_SINCE,
+        Some(Ok(seconds)) => seconds,
+        Some(Err(message)) => return error(&shared, StatusCode::BAD_REQUEST, &message),
+    };
+    let by = match pairs.get("by").map(|text| GroupBy::parse(text)) {
+        None => GroupBy::default(),
+        Some(Ok(by)) => by,
+        Some(Err(message)) => return error(&shared, StatusCode::BAD_REQUEST, &message),
+    };
+    let csv = match pairs.get("format").map(String::as_str) {
+        None | Some("json") => false,
+        Some("csv") => true,
+        Some(_) => {
+            return error(
+                &shared,
+                StatusCode::BAD_REQUEST,
+                "Ask for format json or csv.",
+            );
+        }
+    };
+    let reader = shared.clone();
+    let from = crate::fleet::now() - since;
+    let turn = shared.history.turn().await;
+    let summary = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        usage::summary(&reader.history.reader(), from, by)
+    })
+    .await;
+    let Ok(Ok(mut summary)) = summary else {
+        return error(
+            &shared,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The usage cannot be read now.",
+        );
+    };
+    let names = usage::names(&shared.fleet(), by);
+    if let Some(groups) = summary["groups"].as_array_mut() {
+        for group in groups {
+            let name = group["key"]
+                .as_str()
+                .and_then(|key| names.get(key))
+                .cloned();
+            group["name"] = json!(name);
+        }
+    }
+    if csv {
+        return csv_response(&shared, usage::csv(&summary, by));
+    }
+    json_response(&shared, StatusCode::OK, summary)
+}

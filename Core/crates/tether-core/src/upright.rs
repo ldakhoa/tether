@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::app_files::{AppContainer, AppFileEntry};
 use crate::camera::{CameraFeedReport, CameraSource};
-use crate::device::{DeviceSession, TapDecision};
+use crate::device::{DeviceSession, TapDecision, TypingRoute};
 use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -75,6 +75,10 @@ impl UprightSession {
 impl DeviceSession for UprightSession {
     fn device(&self) -> DeviceDescriptor {
         self.inner.device()
+    }
+
+    fn emulator_generation(&self) -> Option<String> {
+        self.inner.emulator_generation()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -185,6 +189,10 @@ impl DeviceSession for UprightSession {
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         self.inner.type_text(text).await
+    }
+
+    async fn type_text_routed(&self, text: &str, route: TypingRoute) -> DeviceResult<()> {
+        self.inner.type_text_routed(text, route).await
     }
 
     async fn replace_text(&self, text: &str) -> DeviceResult<()> {

@@ -13,6 +13,10 @@ Core/
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
                                 the agent skill it installs and the Claude Code plugin's
                                 device-driving agent
+  crates/tether-android-host    Android emulators on a Linux or macOS machine without the app: one
+                                private folder, adb server and emulator per worker
+  crates/tether-components      installs and removes iOS runtimes and Android images on a Mac, with
+                                Xcode's and Android's own tools
   crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector
@@ -28,6 +32,8 @@ Core/
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
                                 the Mac's load sampler, and the limits of the session grace
                                 period, the load limit and the agents' cap
+  crates/tether-service         `tether service`: launchd and systemd units for the hub, a Mac and its
+                                workers, shared by the three commands
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 

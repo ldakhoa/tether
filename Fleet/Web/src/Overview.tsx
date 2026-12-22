@@ -135,7 +135,6 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   ].filter(Boolean).join(' · ');
   const filtered = hasDeviceFilters(finding);
   const clear = () => find({ words: '', version: '', group: finding.group }, hidden);
-  const connected = fleet.hosts.filter(host => host.connected).length;
   const available = fleet.hosts.filter(host => host.create);
   return (
     <div className="flex flex-col gap-5">
@@ -221,17 +220,23 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             : <Button variant="outline" onClick={clear}>Clear Filters</Button>}
         </div>
         : <EmptyDevices state={emptyDevicesState(fleet.hosts, fleet.role === 'admin')} />)}
-      <div>
-        <div className="mb-2 flex items-baseline justify-between">
-          <h2 className="text-base font-semibold">Macs</h2>
-          <span className="text-xs text-secondary">{connected} of {fleet.hosts.length} connected</span>
-        </div>
-        <div className="grid gap-3">
-          {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
-            <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
-          </MacCard>)}
-          {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
-        </div>
+    </div>
+  );
+}
+
+export function MacResources({ fleet }: { fleet: FleetView }) {
+  const connected = fleet.hosts.filter(host => host.connected).length;
+  return (
+    <div className="mb-3 w-full">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-lg font-semibold tracking-tight">Mac resources</h2>
+        <span className="text-xs text-secondary">{connected} of {fleet.hosts.length} connected</span>
+      </div>
+      <div className="grid gap-3">
+        {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
+          <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
+        </MacCard>)}
+        {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
       </div>
     </div>
   );

@@ -1,8 +1,37 @@
 import Darwin
 import Foundation
 
-enum SimulatorProcesses {
-    static func process(_ pid: pid_t) -> ProcessIdentity? {
+/// One process of this Mac. The time it started tells it from a later one with the same number.
+public struct ProcessIdentity: Equatable, Sendable {
+    public let pid: pid_t
+    public let parent: pid_t
+    public let user: uid_t
+    public let birth: UInt64
+    public let name: String
+
+    public init(pid: pid_t, parent: pid_t, user: uid_t, birth: UInt64, name: String) {
+        self.pid = pid
+        self.parent = parent
+        self.user = user
+        self.birth = birth
+        self.name = name
+    }
+}
+
+/// The `launchd_sim` of one booted simulator, which every process of that simulator descends from.
+public struct SimulatorRoot: Equatable, Sendable {
+    public let device: UUID
+    public let process: ProcessIdentity
+
+    public init(device: UUID, process: ProcessIdentity) {
+        self.device = device
+        self.process = process
+    }
+}
+
+/// Tells which simulator a process of this Mac belongs to.
+public enum SimulatorProcesses {
+    public static func process(_ pid: pid_t) -> ProcessIdentity? {
         var information = proc_bsdinfo()
         let count = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &information, count) == count,
@@ -12,25 +41,51 @@ enum SimulatorProcesses {
         return ProcessIdentity(pid: pid, parent: parent, user: information.pbi_uid, birth: birth, name: name)
     }
 
-    static func resolve(device: UUID, user: uid_t) -> SimulatorRoot? {
-        guard user != 0, let uid = Int32(exactly: user) else { return nil }
-        var query = [CTL_KERN, KERN_PROC, KERN_PROC_UID, uid]
-        var size = 0
-        guard sysctl(&query, 4, nil, &size, nil, 0) == 0, size > 0 else { return nil }
-        let stride = MemoryLayout<kinfo_proc>.stride
-        var processes = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
-        size = processes.count * stride
-        guard sysctl(&query, 4, &processes, &size, nil, 0) == 0 else { return nil }
+    /// The running simulator with this identifier, or nil when there is none or more than one.
+    public static func resolve(device: UUID, user: uid_t) -> SimulatorRoot? {
         var found: SimulatorRoot?
-        for entry in processes.prefix(size / stride) {
-            let name = withUnsafeBytes(of: entry.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            guard name == "launchd_sim", let root = process(entry.kp_proc.p_pid), root.user == user, root.name == name,
+        for entry in table(of: user) where entry.name == "launchd_sim" {
+            guard let root = process(entry.pid), root.user == user, root.name == entry.name,
                   identifies(device, in: arguments(of: root.pid)), isSimulatorExecutable(root.pid),
                   process(root.pid) == root else { continue }
             guard found == nil else { return nil }
             found = SimulatorRoot(device: device, process: root)
         }
         return found
+    }
+
+    /// The `launchd_sim` that `pid` descends from, or is. Nil for any other process, for one of
+    /// another user, and when a number on the way up was given to a newer process.
+    public static func root(
+        above pid: pid_t, user: uid_t, process: (pid_t) -> ProcessIdentity? = Self.process
+    ) -> ProcessIdentity? {
+        var current = pid
+        var childBirth = UInt64.max
+        for _ in 0..<64 {
+            guard current > 1, let entry = process(current), entry.pid == current, entry.user == user,
+                  entry.birth > 0, entry.birth <= childBirth else { return nil }
+            if entry.name == "launchd_sim" { return entry }
+            guard entry.parent != current else { return nil }
+            childBirth = entry.birth
+            current = entry.parent
+        }
+        return nil
+    }
+
+    /// The numbers and names of a user's processes.
+    static func table(of user: uid_t) -> [(pid: pid_t, name: String)] {
+        guard user != 0, let uid = Int32(exactly: user) else { return [] }
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_UID, uid]
+        var size = 0
+        guard sysctl(&query, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var processes = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
+        size = processes.count * stride
+        guard sysctl(&query, 4, &processes, &size, nil, 0) == 0 else { return [] }
+        return processes.prefix(size / stride).map { entry in
+            let name = withUnsafeBytes(of: entry.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            return (entry.kp_proc.p_pid, name)
+        }
     }
 
     static func identifies(_ device: UUID, in arguments: [String]) -> Bool {

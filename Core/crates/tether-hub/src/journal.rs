@@ -1,0 +1,1107 @@
+//! Recent operational events for the owner of this running hub. Keep only
+//! typed events. Never buffer stderr, which may contain peer-supplied values,
+//! paths, member or computer names. Each hub gets its own bounded journal.
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::status::{self, AskError};
+
+const LIMIT: usize = 512;
+/// The most events waiting for the database writer. More are counted and reported as one
+/// `events.dropped` event.
+pub(crate) const QUEUE_LIMIT: usize = 4096;
+/// How long the same event (the same name and details) is collapsed into one row.
+pub(crate) const COLLAPSE_SECONDS: i64 = 60;
+/// The most distinct events collapsed at once.
+const COLLAPSE_KEYS: usize = 1024;
+/// The most events of one Mac, and of the hub itself, that wait for the alerts.
+const ALERT_SHARE: usize = 256;
+const INVALID: &str = "Invalid response from the hub log socket.";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub(crate) enum Event {
+    #[serde(rename = "hub.started")]
+    Started,
+    #[serde(rename = "hub.web-unavailable")]
+    NoPage,
+    #[serde(rename = "worker.connected")]
+    Connected,
+    #[serde(rename = "worker.disconnected")]
+    Disconnected,
+    /// A Mac came back with other tags on some devices; `number` says on how many.
+    #[serde(rename = "worker.tags-changed")]
+    TagsChanged,
+    #[serde(rename = "worker.drain-started")]
+    Draining,
+    #[serde(rename = "worker.drain-ended")]
+    Resumed,
+    #[serde(rename = "request.dispatched")]
+    Dispatched,
+    #[serde(rename = "worker.slot-returned")]
+    Returned,
+    #[serde(rename = "config.reloaded")]
+    Reloaded,
+    #[serde(rename = "config.failed")]
+    ReloadFailed,
+    #[serde(rename = "history.failed")]
+    HistoryFailed,
+    #[serde(rename = "history.recovered")]
+    HistoryRecovered,
+    #[serde(rename = "request.invalid-host")]
+    Host,
+    #[serde(rename = "request.invalid-origin")]
+    Origin,
+    #[serde(rename = "request.missing-upgrade")]
+    Upgrade,
+    #[serde(rename = "request.failed")]
+    ServerError,
+    #[serde(rename = "sessions.unsaved")]
+    Sessions,
+    #[serde(rename = "sessions.saved")]
+    SessionsSaved,
+    #[serde(rename = "tunnel.connected")]
+    TunnelConnected,
+    #[serde(rename = "tunnel.lost")]
+    TunnelLost,
+    #[serde(rename = "hub.stopping")]
+    Stopping,
+    #[serde(rename = "worker.refused")]
+    Refused,
+    #[serde(rename = "worker.removed")]
+    Removed,
+    #[serde(rename = "booking.requested")]
+    BookingRequested,
+    #[serde(rename = "booking.queued")]
+    BookingQueued,
+    #[serde(rename = "booking.granted")]
+    BookingGranted,
+    #[serde(rename = "booking.renewed")]
+    BookingRenewed,
+    #[serde(rename = "booking.released")]
+    BookingReleased,
+    #[serde(rename = "booking.expired")]
+    BookingExpired,
+    #[serde(rename = "booking.declined")]
+    BookingDeclined,
+    #[serde(rename = "booking.rejected")]
+    BookingRejected,
+    /// The admission program gave no decision; the reason says why.
+    #[serde(rename = "admission.failed")]
+    AdmissionFailed,
+    #[serde(rename = "events.dropped")]
+    Dropped,
+    #[serde(rename = "events.failed")]
+    EventsFailed,
+    #[serde(rename = "events.recovered")]
+    EventsRecovered,
+    #[serde(rename = "alert.failed")]
+    AlertFailed,
+    // Reported by a Mac (see `tether_hub_link::protocol::HostEventKind`).
+    #[serde(rename = "device.provisioned")]
+    DeviceProvisioned,
+    #[serde(rename = "device.ready")]
+    DeviceReady,
+    #[serde(rename = "warm-pool.replenishing")]
+    Replenishing,
+    #[serde(rename = "device.deleted")]
+    DeviceDeleted,
+    #[serde(rename = "device.quarantined")]
+    DeviceQuarantined,
+    #[serde(rename = "device.crash-detected")]
+    DeviceCrashed,
+    #[serde(rename = "memory.pressure-changed")]
+    MemoryPressure,
+    #[serde(rename = "device.absence-detected")]
+    DeviceAbsent,
+    #[serde(rename = "disk.pressure-detected")]
+    DiskPressure,
+    #[serde(rename = "simulator.problem-detected")]
+    SimulatorProblem,
+    #[serde(rename = "simulator.service-restarted")]
+    SimulatorServiceRestarted,
+    #[serde(rename = "simulator.recovered")]
+    SimulatorRecovered,
+    // An administrator's request, then what each Mac reports.
+    #[serde(rename = "component.requested")]
+    ComponentRequested,
+    #[serde(rename = "component.install-started")]
+    ComponentStarted,
+    #[serde(rename = "component.installed")]
+    ComponentInstalled,
+    #[serde(rename = "component.install-failed")]
+    ComponentFailed,
+    #[serde(rename = "component.removed")]
+    ComponentRemoved,
+    #[serde(rename = "device.boot_stalled")]
+    BootStalled,
+    #[serde(rename = "device.recovered")]
+    DeviceRecovered,
+    #[serde(rename = "device.recovery_failed")]
+    RecoveryFailed,
+    #[serde(rename = "device.purged")]
+    DevicePurged,
+    #[serde(rename = "device.purge_failed")]
+    PurgeFailed,
+    #[serde(rename = "driver.started")]
+    DriverStarted,
+    #[serde(rename = "device.idle_cpu")]
+    IdleCpu,
+    // What the hub sees in a Mac's list of devices.
+    #[serde(rename = "capacity.empty")]
+    CapacityEmpty,
+    #[serde(rename = "capacity.back")]
+    CapacityBack,
+    #[serde(rename = "baseline.saved")]
+    BaselineSaved,
+    #[serde(rename = "baseline.removed")]
+    BaselineRemoved,
+    #[serde(rename = "baseline.stale")]
+    BaselineStale,
+    #[serde(rename = "seed.settle_started")]
+    SettleStarted,
+    #[serde(rename = "seed.settle_ended")]
+    SettleEnded,
+    #[serde(rename = "worker.events-dropped")]
+    WorkerDropped,
+    #[serde(rename = "worker.events-limited")]
+    WorkerLimited,
+    /// An event from a newer hub, read from a shared database.
+    #[serde(rename = "unknown", other)]
+    Unknown,
+}
+
+impl Event {
+    /// The event's typed name, such as `worker.connected`.
+    pub(crate) fn name(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// The event named `name`, if there is one.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned()))
+            .ok()
+            .filter(|event| *event != Self::Unknown)
+    }
+}
+
+/// What an event is about. Only ids and labels that exist for the purpose, enumerated reason
+/// codes and numbers: never a path, token, address, app content or text someone typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct Detail {
+    /// The Mac's id, and the label it had then (for `alert.failed`, the label is the name of
+    /// the destination in alerts.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The token id or member id the event concerns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<i64>,
+}
+
+impl Detail {
+    pub(crate) fn mac(id: &str, label: Option<&str>) -> Self {
+        Self {
+            mac: Some(id.to_owned()),
+            label: label.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn reason(mut self, code: &str) -> Self {
+        self.reason = Some(code.to_owned());
+        self
+    }
+
+    pub(crate) fn number(mut self, number: i64) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    pub(crate) fn booking(mut self, id: &str) -> Self {
+        self.booking = Some(id.to_owned());
+        self
+    }
+
+    pub(crate) fn device(mut self, id: &str) -> Self {
+        self.device = Some(id.to_owned());
+        self
+    }
+
+    pub(crate) fn actor(mut self, id: Option<&str>) -> Self {
+        self.actor = id.map(str::to_owned);
+        self
+    }
+
+    pub(crate) fn label(mut self, label: &str) -> Self {
+        self.label = Some(label.to_owned());
+        self
+    }
+}
+
+/// An event waiting for the database writer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Record {
+    pub at: i64,
+    pub event: Event,
+    pub connection: Option<u64>,
+    pub detail: Detail,
+    /// How many more times it happened in the [`COLLAPSE_SECONDS`] after its first row.
+    pub repeated: u64,
+}
+
+struct Window {
+    started: i64,
+    repeats: u64,
+}
+
+/// What repeats of `event` are told apart by. A client chooses its booking IDs, so a refused
+/// booking is collapsed by token and reason alone, and a renewal by its booking without the new
+/// length; otherwise a client asking again and again with new IDs would write a row each time and
+/// push everything else out of the history. The first row keeps the full detail.
+fn collapse_key(event: Event, detail: &Detail) -> Detail {
+    match event {
+        Event::BookingRejected | Event::AdmissionFailed => Detail {
+            actor: detail.actor.clone(),
+            reason: detail.reason.clone(),
+            ..Detail::default()
+        },
+        Event::BookingRenewed => Detail {
+            number: None,
+            ..detail.clone()
+        },
+        _ => detail.clone(),
+    }
+}
+
+/// Events for the database: a bounded queue, a count of what did not fit, and the events being
+/// collapsed.
+#[derive(Default)]
+struct Durable {
+    queue: VecDeque<Record>,
+    dropped: u64,
+    windows: HashMap<(Event, Detail), Window>,
+}
+
+impl Durable {
+    fn push(&mut self, record: Record) {
+        if self.queue.len() >= QUEUE_LIMIT {
+            self.dropped += 1;
+        } else {
+            self.queue.push_back(record);
+        }
+    }
+
+    /// Queues the rows for collapsed repeats whose minute is over at `now` (all when None).
+    fn close_windows(&mut self, now: Option<i64>) {
+        let over: Vec<(Event, Detail)> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| now.is_none_or(|now| now - window.started >= COLLAPSE_SECONDS))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in over {
+            if let Some(window) = self.windows.remove(&key)
+                && window.repeats > 0
+            {
+                self.push(Record {
+                    at: now.unwrap_or_else(crate::fleet::now),
+                    event: key.0,
+                    connection: None,
+                    detail: key.1,
+                    repeated: window.repeats,
+                });
+            }
+        }
+    }
+
+    fn add(&mut self, record: Record) {
+        let key = (record.event, collapse_key(record.event, &record.detail));
+        if let Some(window) = self.windows.get_mut(&key) {
+            if record.at - window.started < COLLAPSE_SECONDS && record.at >= window.started {
+                window.repeats += 1;
+                return;
+            }
+            let repeats = window.repeats;
+            self.windows.remove(&key);
+            if repeats > 0 {
+                self.push(Record {
+                    at: record.at,
+                    event: record.event,
+                    connection: None,
+                    detail: key.1.clone(),
+                    repeated: repeats,
+                });
+            }
+        }
+        if self.windows.len() >= COLLAPSE_KEYS {
+            self.close_windows(Some(record.at));
+        }
+        if self.windows.len() < COLLAPSE_KEYS {
+            self.windows.insert(
+                key,
+                Window {
+                    started: record.at,
+                    repeats: 0,
+                },
+            );
+        }
+        self.push(record);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    sequence: u64,
+    at: i64,
+    event: Event,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<u64>,
+    #[serde(flatten)]
+    detail: Detail,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    repeated: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// An event as the alerts read it: what happened, when, and its detail.
+pub(crate) type Noted = (Event, i64, Detail);
+
+pub(crate) struct Journal {
+    stream: String,
+    entries: Mutex<VecDeque<Entry>>,
+    durable: Mutex<Durable>,
+    /// The events alerts come from, until the alerts read them, by Mac ("" for the hub's own).
+    /// They wait apart from `entries`, which a client can fill with refused bookings, and each
+    /// Mac has its own share, so that none can push out what another reported.
+    alerts: Mutex<BTreeMap<String, VecDeque<Noted>>>,
+}
+
+impl std::fmt::Debug for Journal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Journal")
+            .field("stream", &self.stream)
+            .finish()
+    }
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self {
+            // An instance label, independent of account and host identities.
+            stream: crate::secrets::random_secret()[..16].to_owned(),
+            entries: Mutex::default(),
+            durable: Mutex::default(),
+            alerts: Mutex::default(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    stream: String,
+    entries: Vec<Entry>,
+}
+
+impl Journal {
+    pub(crate) fn record(&self, event: Event, connection: Option<u64>) {
+        self.record_detail(event, connection, Detail::default());
+    }
+
+    /// Records `event` in memory and queues it for the database. Never blocks on the database
+    /// and never fails: when the queue is full the event is counted instead.
+    pub(crate) fn record_detail(&self, event: Event, connection: Option<u64>, detail: Detail) {
+        self.record_detail_at(event, connection, detail, crate::fleet::now());
+    }
+
+    /// Records `event` as having happened at `at`, such as an event a Mac kept while it was away.
+    pub(crate) fn record_detail_at(
+        &self,
+        event: Event,
+        connection: Option<u64>,
+        detail: Detail,
+        at: i64,
+    ) {
+        if crate::level_enabled(crate::operations::LogLevel::Debug) {
+            crate::log_debug(&format!(
+                "event {}{}{}",
+                event.name(),
+                detail
+                    .mac
+                    .as_deref()
+                    .map(|mac| format!(" mac {mac}"))
+                    .unwrap_or_default(),
+                detail
+                    .reason
+                    .as_deref()
+                    .map(|reason| format!(" reason {reason}"))
+                    .unwrap_or_default()
+            ));
+        }
+        if crate::alerts::uses(event, &detail) {
+            let mut alerts = self.alerts.lock().unwrap_or_else(|e| e.into_inner());
+            let share = alerts
+                .entry(detail.mac.clone().unwrap_or_default())
+                .or_default();
+            if share.len() == ALERT_SHARE {
+                share.pop_front();
+            }
+            share.push_back((event, at, detail.clone()));
+        }
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let sequence = entries.back().map_or(1, |last| last.sequence + 1);
+            if entries.len() == LIMIT {
+                entries.pop_front();
+            }
+            entries.push_back(Entry {
+                sequence,
+                at,
+                event,
+                connection,
+                detail: detail.clone(),
+                repeated: 0,
+            });
+        }
+        self.durable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(Record {
+                at,
+                event,
+                connection,
+                detail,
+                repeated: 0,
+            });
+    }
+
+    /// Takes the events waiting for the alerts: each Mac's oldest first, one Mac after another.
+    pub(crate) fn take_for_alerts(&self) -> Vec<Noted> {
+        let waiting = std::mem::take(&mut *self.alerts.lock().unwrap_or_else(|e| e.into_inner()));
+        waiting.into_values().flatten().collect()
+    }
+
+    /// The events in memory, oldest first.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> Vec<Noted> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .iter()
+            .map(|entry| (entry.event, entry.at, entry.detail.clone()))
+            .collect()
+    }
+
+    /// Takes the events waiting for the database at `now` (all of them when None, as the hub
+    /// stops), with an `events.dropped` row for those that did not fit in the queue.
+    pub(crate) fn take(&self, now: Option<i64>) -> Vec<Record> {
+        let mut durable = self.durable.lock().unwrap_or_else(|e| e.into_inner());
+        durable.close_windows(now);
+        let mut records: Vec<Record> = durable.queue.drain(..).collect();
+        let dropped = std::mem::take(&mut durable.dropped);
+        if dropped > 0 {
+            records.push(Record {
+                at: now.unwrap_or_else(crate::fleet::now),
+                event: Event::Dropped,
+                connection: None,
+                detail: Detail::default().number(i64::try_from(dropped).unwrap_or(i64::MAX)),
+                repeated: 0,
+            });
+        }
+        records
+    }
+
+    /// Puts back events that could not be written, ahead of newer ones, within the bound.
+    pub(crate) fn restore(&self, records: Vec<Record>) {
+        let mut durable = self.durable.lock().unwrap_or_else(|e| e.into_inner());
+        let newer = std::mem::take(&mut durable.queue);
+        for record in records {
+            if record.event == Event::Dropped {
+                durable.dropped += record.detail.number.unwrap_or(0).max(0) as u64;
+            } else {
+                durable.push(record);
+            }
+        }
+        for record in newer {
+            durable.push(record);
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> serde_json::Value {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        serde_json::json!(Snapshot {
+            stream: self.stream.clone(),
+            entries
+        })
+    }
+}
+
+pub(crate) fn valid_stream(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    lines: usize,
+    since: Option<i64>,
+    after: Option<(String, u64)>,
+    follow: bool,
+    event: Option<Event>,
+    /// A Mac's id or name, as given; resolved to its id before reading.
+    host: Option<String>,
+    csv: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            lines: crate::EVENT_LINES,
+            since: None,
+            after: None,
+            follow: false,
+            event: None,
+            host: None,
+            csv: false,
+        }
+    }
+}
+
+impl Options {
+    pub(crate) fn parse(
+        lines: Option<&str>,
+        since: Option<&str>,
+        after: Option<&str>,
+        follow: bool,
+    ) -> Result<Self, String> {
+        let mut options = Self {
+            follow,
+            ..Self::default()
+        };
+        if let Some(s) = lines {
+            options.lines = s
+                .parse()
+                .ok()
+                .filter(|v| (1..=LIMIT).contains(v))
+                .ok_or("--lines must be an integer from 1 through 512.")?;
+        }
+        if let Some(s) = since {
+            options.since = Some(
+                s.parse()
+                    .ok()
+                    .filter(|v| *v >= 0)
+                    .ok_or("--since needs a time in whole seconds since 1970.")?,
+            );
+        }
+        if let Some(s) = after {
+            if since.is_some() {
+                return Err("Choose either --after or --since.".into());
+            }
+            let invalid = "--after needs the cursor from an earlier JSON response.";
+            let (stream, n) = s
+                .split_once(':')
+                .filter(|(id, _)| valid_stream(id))
+                .ok_or(invalid)?;
+            options.after = Some((stream.to_owned(), n.parse().map_err(|_| invalid)?));
+        }
+        Ok(options)
+    }
+
+    /// Adds the filters: only events named `event`, only those about Mac `host` (an id or a
+    /// name), and comma-separated values instead of text.
+    pub(crate) fn filters(
+        mut self,
+        event: Option<&str>,
+        host: Option<&str>,
+        csv: bool,
+    ) -> Result<Self, String> {
+        if let Some(name) = event {
+            self.event = Some(Event::named(name).ok_or_else(|| {
+                "--event needs an event name, such as worker.disconnected or booking.granted; docs/fleet-hub.md lists them.".to_owned()
+            })?);
+        }
+        if let Some(host) = host {
+            if host.is_empty() || host.len() > 128 || host.chars().any(char::is_control) {
+                return Err("--host needs a Mac's name or id.".into());
+            }
+            self.host = Some(host.to_owned());
+        }
+        self.csv = csv;
+        Ok(self)
+    }
+
+    pub(crate) fn lines(&self) -> usize {
+        self.lines
+    }
+
+    pub(crate) fn since(&self) -> Option<i64> {
+        self.since
+    }
+
+    pub(crate) fn after(&self) -> Option<&(String, u64)> {
+        self.after.as_ref()
+    }
+
+    pub(crate) fn event(&self) -> Option<Event> {
+        self.event
+    }
+
+    pub(crate) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
+    /// Resolves the Mac filter to the id of the Mac with that id or name in `hosts`; a value
+    /// that names none is kept, for Macs removed since.
+    pub(crate) fn resolve_host(&mut self, hosts: &[crate::store::HostRecord]) {
+        if let Some(host) = &self.host
+            && let Some(record) = hosts.iter().find(|record| record.id == *host).or_else(|| {
+                hosts
+                    .iter()
+                    .find(|record| record.name.eq_ignore_ascii_case(host))
+            })
+        {
+            self.host = Some(record.id.clone());
+        }
+    }
+
+    fn matches(&self, entry: &Entry) -> bool {
+        self.since.is_none_or(|since| entry.at >= since)
+            && self.event.is_none_or(|event| entry.event == event)
+            && self.host.as_ref().is_none_or(|host| {
+                entry.detail.mac.as_ref() == Some(host)
+                    || (entry.detail.mac.is_some() && entry.detail.label.as_ref() == Some(host))
+            })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Page {
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) cursor: String,
+    #[serde(skip)]
+    pub(crate) sequence: u64,
+    pub(crate) truncated: bool,
+    pub(crate) more: bool,
+}
+
+pub(crate) const FOREIGN_CURSOR: &str =
+    "This cursor does not belong to the current hub. Read logs again without --after.";
+pub(crate) const EXPIRED_CURSOR: &str = "Hub events have expired since this cursor. Read logs again without --after and check the service log for the gap.";
+
+impl Snapshot {
+    fn select(&self, query: &Options) -> Result<Page, String> {
+        if !valid_stream(&self.stream)
+            || self.entries.len() > LIMIT
+            || self.entries.first().is_some_and(|v| v.sequence == 0)
+            || self
+                .entries
+                .windows(2)
+                .any(|pair| pair[0].sequence.checked_add(1) != Some(pair[1].sequence))
+        {
+            return Err(INVALID.into());
+        }
+        let latest = self.entries.last().map_or(0, |e| e.sequence);
+        let oldest = self.entries.first().map_or(0, |e| e.sequence);
+        let (entries, sequence, truncated) = if let Some((stream, n)) = &query.after {
+            if stream != &self.stream || *n > latest {
+                return Err(FOREIGN_CURSOR.into());
+            }
+            if *n < oldest.saturating_sub(1) {
+                return Err(EXPIRED_CURSOR.into());
+            }
+            let start = self.entries.partition_point(|e| e.sequence <= *n);
+            let end = (start + query.lines).min(self.entries.len());
+            let next = if end == start {
+                *n
+            } else {
+                self.entries[end - 1].sequence
+            };
+            // Advance across older timestamps too. The clock can move
+            // backwards while sequences keep increasing during --follow.
+            let page = self.entries[start..end]
+                .iter()
+                .filter(|entry| query.matches(entry))
+                .cloned()
+                .collect();
+            (page, next, false)
+        } else {
+            let mut entries: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|entry| query.matches(entry))
+                .cloned()
+                .collect();
+            let skip = entries.len().saturating_sub(query.lines);
+            entries.drain(..skip);
+            (entries, latest, skip > 0 || oldest > 1)
+        };
+        Ok(Page {
+            entries,
+            cursor: format!("{}:{sequence}", self.stream),
+            sequence,
+            truncated,
+            more: sequence < latest,
+        })
+    }
+}
+
+impl Entry {
+    pub(crate) fn from_row(
+        sequence: u64,
+        at: i64,
+        event: Event,
+        connection: Option<u64>,
+        detail: Detail,
+        repeated: u64,
+    ) -> Self {
+        Self {
+            sequence,
+            at,
+            event,
+            connection,
+            detail,
+            repeated,
+        }
+    }
+
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// The entry as one line of text.
+    fn line(&self) -> Result<String, String> {
+        let time = chrono::DateTime::from_timestamp(self.at, 0).ok_or(INVALID)?;
+        let mut line = format!(
+            "{}  {}  {}",
+            time.format("%Y-%m-%dT%H:%M:%SZ"),
+            self.sequence,
+            self.event.name()
+        );
+        let detail = &self.detail;
+        if let Some(mac) = &detail.mac {
+            line += &format!("  mac {}", printable(mac));
+            if let Some(label) = &detail.label {
+                line += &format!(" ({})", printable(label));
+            }
+        } else if let Some(label) = &detail.label {
+            line += &format!("  {}", printable(label));
+        }
+        for (name, value) in [
+            ("device", &detail.device),
+            ("booking", &detail.booking),
+            ("by", &detail.actor),
+            ("reason", &detail.reason),
+        ] {
+            if let Some(value) = value {
+                line += &format!("  {name} {}", printable(value));
+            }
+        }
+        if let Some(number) = detail.number {
+            line += &format!("  number {number}");
+        }
+        if self.repeated > 0 {
+            line += &format!("  repeated {} more times", self.repeated);
+        }
+        if let Some(connection) = self.connection {
+            line += &format!("  connection {connection}");
+        }
+        Ok(line)
+    }
+
+    /// The entry's cells, in the order of [`CSV_HEADER`].
+    pub(crate) fn cells(&self) -> Vec<String> {
+        let time = chrono::DateTime::from_timestamp(self.at, 0)
+            .map(|time| time.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_default();
+        let detail = &self.detail;
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        vec![
+            self.sequence.to_string(),
+            time,
+            self.event.name(),
+            text(&detail.mac),
+            text(&detail.label),
+            text(&detail.device),
+            text(&detail.booking),
+            text(&detail.actor),
+            text(&detail.reason),
+            detail.number.map(|n| n.to_string()).unwrap_or_default(),
+            self.repeated.to_string(),
+            self.connection.map(|n| n.to_string()).unwrap_or_default(),
+        ]
+    }
+}
+
+pub(crate) const CSV_HEADER: &[&str] = &[
+    "sequence",
+    "time",
+    "event",
+    "mac",
+    "label",
+    "device",
+    "booking",
+    "actor",
+    "reason",
+    "number",
+    "repeated",
+    "connection",
+];
+
+/// A value as it may appear on a terminal: controls written as `?`.
+fn printable(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// One comma-separated line. A control character becomes `?`, since the line may go to a terminal.
+/// A cell that a spreadsheet would take for a formula (one starting with `=`, `+`, `-` or `@`) gets
+/// a `'` in front, and a cell with a comma or quotation mark is quoted.
+pub(crate) fn csv_line(cells: &[impl AsRef<str>]) -> String {
+    cells
+        .iter()
+        .map(|cell| {
+            let mut value = printable(cell.as_ref());
+            if value.starts_with(['=', '+', '-', '@']) {
+                value.insert(0, '\'');
+            }
+            if value.contains([',', '"']) {
+                format!("\"{}\"", value.replace('"', "\"\""))
+            } else {
+                value
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Writes `page` as text, JSON or CSV (with the header when `header`).
+pub(crate) fn write_page(
+    out: &mut impl Write,
+    page: &Page,
+    json: bool,
+    csv: bool,
+    header: bool,
+) -> Result<(), String> {
+    let failed = |e: std::io::Error| e.to_string();
+    if csv {
+        if header {
+            writeln!(out, "{}", csv_line(CSV_HEADER)).map_err(failed)?;
+        }
+        for entry in &page.entries {
+            writeln!(out, "{}", csv_line(&entry.cells())).map_err(failed)?;
+        }
+    } else if json {
+        writeln!(out, "{}", serde_json::json!(page)).map_err(failed)?;
+    } else {
+        if page.truncated {
+            writeln!(
+                out,
+                "Earlier events omitted. See the service log for older entries."
+            )
+            .map_err(failed)?;
+        }
+        for entry in &page.entries {
+            writeln!(out, "{}", entry.line()?).map_err(failed)?;
+        }
+    }
+    out.flush().map_err(failed)
+}
+
+/// What the admission program last wrote to standard error, as the running hub remembers it. It is
+/// in no table and no event.
+fn write_said(out: &mut impl Write, last: &serde_json::Value) -> Result<(), String> {
+    let failed = |e: std::io::Error| e.to_string();
+    let (Some(at), Some(text)) = (last["at"].as_i64(), last["text"].as_str()) else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        return Ok(());
+    }
+    let time = chrono::DateTime::from_timestamp(at, 0)
+        .map(|time| time.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default();
+    writeln!(
+        out,
+        "The admission program last wrote to standard error at {time}:"
+    )
+    .map_err(failed)?;
+    for line in text.lines() {
+        writeln!(out, "  {}", printable(line)).map_err(failed)?;
+    }
+    out.flush().map_err(failed)
+}
+
+pub(crate) async fn run(
+    state: &Path,
+    options: &Options,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let mut query = options.clone();
+    if query.host.is_some()
+        && let Ok(fleet) = crate::store::StateDir::open_to_read(state).and_then(|dir| dir.load())
+    {
+        query.resolve_host(&fleet.hosts);
+    }
+    // The event history in the database, kept across restarts; the running hub's memory when
+    // the database is from a hub without one.
+    let history = crate::operations::events::Reader::open(state)?;
+    // Reading the database shows only what was saved: say so when the running hub cannot save.
+    if history.is_some()
+        && let Ok(status) = status::query(state, "/v1/status").await
+        && let Some(warning) = crate::operations::history_warning(&status)
+    {
+        eprintln!("{warning}");
+    }
+    let mut first = true;
+    // Text only: a program that reads JSON or CSV gets the events and nothing else.
+    let mut said = None;
+    loop {
+        let (page, stream) = match &history {
+            Some(reader) => reader.select(&query)?,
+            None => {
+                let value = status::query(state, "/v1/logs").await.map_err(|error| {
+                    match error {
+                        AskError::NotRunning(_) => "No running hub answered in this state folder. Check the service log for earlier events.".to_owned(),
+                        AskError::Failed(reason) => format!("Cannot read current hub logs: {reason}"),
+                    }
+                })?;
+                let snapshot: Snapshot = serde_json::from_value(value).map_err(|_| INVALID)?;
+                (snapshot.select(&query)?, snapshot.stream)
+            }
+        };
+        if first || !page.entries.is_empty() {
+            write_page(out, &page, json, query.csv, first)?;
+            if !json && !query.csv {
+                let last = status::query(state, "/v1/admission")
+                    .await
+                    .unwrap_or_default();
+                if said.as_ref() != Some(&last) {
+                    write_said(out, &last)?;
+                    said = Some(last);
+                }
+            }
+        }
+        if !query.follow {
+            return Ok(());
+        }
+        first = false;
+        query.after = Some((stream, page.sequence));
+        if !page.more {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(journal: &Journal) -> Snapshot {
+        serde_json::from_value(journal.snapshot()).unwrap()
+    }
+
+    #[test]
+    fn restart_and_eviction_report_gaps_but_pagination_keeps_order() {
+        let journal = Journal::default();
+        let cursor = |n: usize| {
+            let s = format!("{}:{n}", journal.stream);
+            Options::parse(Some("2"), None, Some(&s), false).unwrap()
+        };
+        for _ in 0..LIMIT + 3 {
+            journal.record(Event::Returned, Some(11));
+        }
+        let snapshot = read(&journal);
+        assert_eq!(snapshot.entries.len(), LIMIT);
+        assert_eq!(snapshot.entries.first().unwrap().sequence, 4);
+        let tail = snapshot.select(&Options::default()).unwrap();
+        assert!(tail.truncated && !tail.more);
+        assert_eq!(tail.entries.len(), 100);
+        let first = snapshot.select(&cursor(3)).unwrap();
+        assert_eq!(first.entries[0].sequence, 4);
+        assert_eq!(first.entries[1].sequence, 5);
+        assert!(first.more && !first.truncated);
+        let next = Options::parse(None, None, Some(&first.cursor), false).unwrap();
+        assert_eq!(snapshot.select(&next).unwrap().entries[0].sequence, 6);
+        assert!(
+            snapshot
+                .select(&cursor(2))
+                .err()
+                .unwrap()
+                .contains("expired")
+        );
+        assert!(snapshot.select(&cursor(LIMIT + 4)).is_err());
+        assert!(read(&Journal::default()).select(&cursor(0)).is_err());
+        let done = snapshot.select(&cursor(LIMIT + 3)).unwrap();
+        assert!(done.entries.is_empty() && !done.more);
+        assert_eq!(done.cursor, tail.cursor);
+    }
+
+    #[test]
+    fn time_filter_is_inclusive_and_handles_clock_changes_while_following() {
+        let journal = Journal::default();
+        for _ in 0..3 {
+            journal.record(Event::Reloaded, None);
+        }
+        let mut snapshot = read(&journal);
+        for (entry, t) in snapshot.entries.iter_mut().zip([20, 18, 22]) {
+            entry.at = t;
+        }
+        let mut query = Options::parse(Some("1"), Some("20"), None, true).unwrap();
+        let page = snapshot.select(&query).unwrap();
+        assert_eq!(page.entries[0].sequence, 3);
+        assert!(page.truncated);
+        query.after = Some((journal.stream.clone(), 0));
+        assert_eq!(snapshot.select(&query).unwrap().entries[0].at, 20);
+        query.after = Some((journal.stream.clone(), 1));
+        let page = snapshot.select(&query).unwrap();
+        assert!(page.entries.is_empty() && page.more);
+        assert_eq!(page.sequence, 2);
+        query.after = Some((journal.stream.clone(), page.sequence));
+        assert_eq!(snapshot.select(&query).unwrap().entries[0].at, 22);
+        assert!(Options::parse(None, Some("1"), Some(&page.cursor), false).is_err());
+        snapshot.entries[2].sequence = 8;
+        assert!(snapshot.select(&query).is_err());
+        assert!(Options::parse(None, Some("-1"), None, false).is_err());
+    }
+
+    #[test]
+    fn repeated_notices_never_store_the_supplied_message() {
+        let notices = crate::notices::Notices::default();
+        for _ in 0..3 {
+            notices.log(crate::notices::Kind::Config, || "synthetic-message".into());
+        }
+        let snapshot = notices.events.snapshot();
+        assert!(!snapshot.to_string().contains("synthetic-message"));
+        assert_eq!(snapshot["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["entries"][0]["event"], "config.failed");
+    }
+}

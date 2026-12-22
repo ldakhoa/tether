@@ -25,7 +25,7 @@ use super::catalog::Tool;
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::app_files::*;
 use crate::device::DeviceSession;
-use crate::model::{DeviceDescriptor, DeviceError, DeviceKind};
+use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform};
 
 /// Most entries a listing shows when the agent does not ask for another number.
 pub const DEFAULT_LIST_LIMIT: usize = 200;
@@ -358,13 +358,19 @@ impl AppFilesCall {
         Some((
             format!("Write {path} in {bundle_id} on {device}?"),
             format!(
-                "{client} wants to write {what} to {path} in {} of {bundle_id}. A file already there is copied to a folder on this Mac first, so it can be put back.",
+                "{client} wants to write {what} to {path} in {} of {bundle_id}.{KEEPS_OLD_FILE}",
                 container.phrase()
             ),
             format!("write {path} in {bundle_id}"),
         ))
     }
 }
+
+/// How the question about a write says what becomes of a file already there.
+pub(super) const KEEPS_OLD_FILE: &str =
+    " A file already there is copied to a folder on this Mac first, so it can be put back.";
+/// The same for a lease operation, which keeps nothing outside the hold's files.
+pub(super) const REPLACES_OLD_FILE: &str = " A file already there is replaced; no copy is kept.";
 
 impl WriteSource {
     /// `12 bytes`, `1.5 KB`; a file that cannot be looked at is shown by its name alone.
@@ -496,19 +502,22 @@ pub async fn run(
             path,
             destination,
             max_chars,
-        } => {
-            read(
-                host,
-                session,
-                device,
-                bundle_id,
-                container,
-                path,
-                destination.as_deref(),
-                *max_chars,
-            )
-            .await
-        }
+        } => match executor.lease_file {
+            Some(file) => lease_pull(session, device, bundle_id, container, path, file).await,
+            None => {
+                read(
+                    host,
+                    session,
+                    device,
+                    bundle_id,
+                    container,
+                    path,
+                    destination.as_deref(),
+                    *max_chars,
+                )
+                .await
+            }
+        },
         AppFilesCall::Write {
             bundle_id,
             container,
@@ -654,6 +663,49 @@ fn text_of(bytes: &[u8], max_chars: usize) -> (String, usize) {
         Some((end, _)) => (text[..end].to_owned(), end),
         None => (text.to_owned(), text.len()),
     }
+}
+
+/// A copy of an app file into a hold's file, which never takes more than the room the hold has
+/// left. The size is checked before and while copying, so a file that grows meanwhile is cut off
+/// one byte past the limit and refused.
+async fn lease_pull(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+    bundle_id: &str,
+    container: &AppContainer,
+    path: &str,
+    file: &super::lease_operation::LeaseFile,
+) -> Result<ToolOutput, ToolFailure> {
+    use super::lease_operation::{
+        ANDROID_COPY_BYTES, ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, NO_APP_FILE,
+    };
+    let info = existing(session, device, bundle_id, container, path).await?;
+    let Some(info) = info.filter(|info| info.kind == FileKind::File) else {
+        return Err(ToolFailure::Failed(NO_APP_FILE.into()));
+    };
+    let limit = file.limit.unwrap_or(u64::MAX);
+    if device.platform == DevicePlatform::Android && info.size > ANDROID_COPY_BYTES {
+        return Err(ToolFailure::Failed(ANDROID_COPY_LIMIT.into()));
+    }
+    if info.size > limit {
+        return Err(ToolFailure::Failed(APP_FILE_TOO_LARGE.into()));
+    }
+    let copied = session
+        .pull_app_file(
+            bundle_id,
+            container,
+            path,
+            &file.path,
+            Some(limit.saturating_add(1)),
+        )
+        .await
+        .map_err(|error| failure(error, device))?;
+    if copied > limit {
+        let _ = std::fs::remove_file(&file.path);
+        return Err(ToolFailure::Failed(APP_FILE_TOO_LARGE.into()));
+    }
+    Ok(ToolOutput::text(format!("Copied {}.", size_text(copied)))
+        .with_summary(format!("Read {path} of {bundle_id}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -944,9 +996,20 @@ async fn write_staged(
             container.phrase()
         )));
     }
-    // Keep what is there before anything is changed; when that fails, nothing has been.
+    if executor.lease_file.is_some()
+        && device.platform == DevicePlatform::Android
+        && size > super::lease_operation::ANDROID_COPY_BYTES
+    {
+        return Err(ToolFailure::Failed(
+            super::lease_operation::ANDROID_COPY_LIMIT.into(),
+        ));
+    }
+    // Keep what is there before anything is changed; when that fails, nothing has been. A lease
+    // operation keeps nothing outside the hold's files, so it keeps no copy.
     let mut kept: Option<(PathBuf, u64)> = None;
-    if let Some(old) = &old {
+    if let Some(old) = &old
+        && executor.lease_file.is_none()
+    {
         executor.before_input(&device.id).await?;
         let folder =
             new_timestamped_folder(&kept_parent(executor.host, "Replaced", device, bundle_id))?;
@@ -1005,6 +1068,7 @@ async fn write_staged(
             size_text(*copied),
             target.display()
         )),
+        None if old.is_some() => text.push_str(" It replaced a file; no copy was kept."),
         None => text.push_str(" The file is new. Nothing was replaced."),
     }
     text.push_str(

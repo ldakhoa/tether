@@ -13,13 +13,15 @@ use crate::ui::{ElementQuery, is_interactive, role_key};
 pub const COVERED: &str = "occluded: the target is covered. No touch was sent.";
 pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent. Read the screen again (describe_ui with refs=true) and target what it shows.";
 pub const DISABLED: &str = "disabled: the target is disabled. No touch was sent.";
+/// A place inside an element (`at`) that its visible part does not include.
+pub const OUTSIDE: &str = "outside: the chosen place is outside the visible part of the element. No touch was sent. Scroll the element into view or choose another place.";
 
 /// What the simulator bridge (`TSBAccessibility.m`) reports when nothing is in front.
 const NO_FRONTMOST: &str =
     "The simulator did not report a frontmost application. Is it still starting up?";
 
 pub fn refusal(message: &str) -> Option<&'static str> {
-    [COVERED, UNSTABLE, DISABLED]
+    [COVERED, UNSTABLE, DISABLED, OUTSIDE]
         .into_iter()
         .find(|reason| message == *reason)
 }
@@ -109,7 +111,12 @@ pub fn remote_reason(
             }
         }
     }
-    let fixed = if message == NO_FRONTMOST {
+    if let Some(input) = missing_input(message) {
+        return Some(input.sentence.into());
+    }
+    let fixed = if message == OUTSIDE {
+        OUTSIDE
+    } else if message == NO_FRONTMOST {
         "The device has no app in front yet. It may still be starting: wait a moment, then read the UI tree again."
     } else if message.starts_with("Timed out waiting for ") {
         "The device did not answer in time. Read the UI tree before repeating any input."
@@ -121,6 +128,50 @@ pub fn remote_reason(
         return None;
     };
     Some(fixed.into())
+}
+
+/// A way to send input that the device does not have now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingInput {
+    /// `touch`, `multi-touch` or `keyboard`.
+    pub path: &'static str,
+    /// What a remote caller is told.
+    pub sentence: &'static str,
+}
+
+const INPUTS: [(&str, MissingInput); 3] = [
+    (
+        "multi-touch input",
+        MissingInput {
+            path: "multi-touch",
+            sentence: "Multi-touch input is not available on this device now. Nothing was sent.",
+        },
+    ),
+    (
+        "touch input",
+        MissingInput {
+            path: "touch",
+            sentence: "Touch input is not available on this device now. Nothing was sent.",
+        },
+    ),
+    (
+        "keyboard input",
+        MissingInput {
+            path: "keyboard",
+            sentence: "Keyboard input is not available on this device now. Nothing was sent.",
+        },
+    ),
+];
+
+/// The input a failed call could not send, when that is the whole of `message`. A session checks
+/// that it has the input before it sends any, and a call that had sent something says so around
+/// the session's words, so the same call may be made again.
+pub fn missing_input(message: &str) -> Option<MissingInput> {
+    let rest = message.strip_prefix("This device does not support ")?;
+    INPUTS.iter().find_map(|(words, input)| {
+        let hint = rest.strip_prefix(words)?;
+        (hint == "." || hint.starts_with(" (") || hint.starts_with(" on this ")).then_some(*input)
+    })
 }
 
 pub fn receipt(text: &str) -> Option<serde_json::Value> {
@@ -304,6 +355,93 @@ async fn confirm_point(
         Some(Outcome::Occluded { .. }) => Err(ToolFailure::Failed(COVERED.into())),
         _ => Err(unstable()),
     }
+}
+
+/// Where `at` puts a touch on `element`: fractions of its frame, where 1 is the last point inside
+/// the frame (the frame itself does not contain its far edge). The place has to be in the part of
+/// the element the screen shows.
+fn place(element: &UiElement, clip: Rect, at: [f64; 2]) -> Result<Point, ToolFailure> {
+    let visible = intersection(clip, element.frame);
+    let along = |start: f64, size: f64, fraction: f64| {
+        let inset = (size / 2.0).min(0.5);
+        (start + size * fraction).min(start + size - inset)
+    };
+    let point = Point::new(
+        along(element.frame.x, element.frame.width, at[0]),
+        along(element.frame.y, element.frame.height, at[1]),
+    );
+    if visible.width <= 0.0 || visible.height <= 0.0 || !visible.contains(point) {
+        return Err(ToolFailure::Failed(OUTSIDE.into()));
+    }
+    Ok(point)
+}
+
+/// Whether a touch at `point` reaches `element`: `None` on a device without hit tests.
+async fn reaches(
+    session: &dyn DeviceSession,
+    element: &UiElement,
+    point: Point,
+) -> Result<Option<bool>, ToolFailure> {
+    match unless_cancelled(session.accessibility_hit(point)).await? {
+        Err(DeviceError::Unsupported(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+        Ok(None) => Err(ToolFailure::Failed(UNSTABLE.into())),
+        Ok(Some(hit)) if hits_target(element, &hit, point) => Ok(Some(true)),
+        Ok(Some(hit)) if hit.frame.contains(point) => Ok(Some(false)),
+        Ok(Some(_)) => Err(ToolFailure::Failed(UNSTABLE.into())),
+    }
+}
+
+/// Like [`touch`], for the place `at` inside the element instead of the best reachable one. The
+/// hit test looks at that place alone: a covered place is refused as a covered centre is.
+pub(super) async fn touch_at(
+    session: &dyn DeviceSession,
+    element: &UiElement,
+    clip: Rect,
+    at: [f64; 2],
+    rest: Rest,
+) -> Result<(Point, bool), ToolFailure> {
+    let timed_out =
+        |_| ToolFailure::Failed("Touch verification timed out. No touch was sent.".into());
+    if !element.is_enabled {
+        return Err(ToolFailure::Failed(DISABLED.into()));
+    }
+    let point = place(element, clip, at)?;
+    let first = unless_cancelled(tokio::time::timeout(
+        Duration::from_secs(4),
+        reaches(session, element, point),
+    ))
+    .await?
+    .map_err(timed_out)??;
+    match first {
+        None => return Ok((point, false)),
+        Some(false) => return Err(ToolFailure::Failed(COVERED.into())),
+        Some(true) if rest == Rest::Proven => return Ok((point, true)),
+        Some(true) => {}
+    }
+    // The element was not known to hold still: look again a moment later, as `touch` does.
+    let again = async {
+        crate::device::pause(Duration::from_millis(80)).await?;
+        let tree = session.ui_tree().await?;
+        let mut candidates = clipped_elements(&tree).filter(|(row, _)| same_element(element, row));
+        let unstable = || ToolFailure::Failed(UNSTABLE.into());
+        let (current, clip) = candidates.next().ok_or_else(unstable)?;
+        if candidates.next().is_some() || !super::exec::same_place(current.frame, element.frame) {
+            return Err(unstable());
+        }
+        if place(current, clip, at)? != point {
+            return Err(unstable());
+        }
+        match reaches(session, current, point).await? {
+            Some(true) => Ok(point),
+            Some(false) => Err(ToolFailure::Failed(COVERED.into())),
+            None => Err(unstable()),
+        }
+    };
+    let checked = unless_cancelled(tokio::time::timeout(Duration::from_secs(6), again))
+        .await?
+        .map_err(timed_out)??;
+    Ok((checked, true))
 }
 
 /// What is known about an element holding still when its touch point is looked for.

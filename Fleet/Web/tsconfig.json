@@ -20,5 +20,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.tsx", "src/**/*.ts"]
+  "include": ["../Client/**/*.ts", "src/**/*.tsx", "src/**/*.ts"]
 }

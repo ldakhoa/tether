@@ -19,8 +19,8 @@ struct TapDecisionServiceTests {
         let backend = FakeBackend(devices: [device], makeSession: { _ in session })
         let registry = DeviceRegistry(backends: [backend])
         let host = RegistryDeviceHost(registry: registry, jevScope: { permission.withLock { $0 } }, jevAPIKey: { "example" })
-        try await host.openSession(deviceId: device.id.rawValue)
-        let adapter = try #require(host.session(deviceId: device.id.rawValue) as? SessionAdapter)
+        let opened = try await host.openSession(deviceId: device.id.rawValue)
+        let adapter = try #require(opened.session as? SessionAdapter)
 
         for allowed in [JevScope.off, .app("com.example.Other")] {
             permission.withLock { $0 = allowed }

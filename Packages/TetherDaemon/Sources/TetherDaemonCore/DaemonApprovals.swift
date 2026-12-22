@@ -139,10 +139,13 @@ actor DaemonApprovals: AttendanceAwareApprovalProvider {
             message = "\(request.tool) approval: \(decision.rawValue)"
         } else {
             let choices = request.askedEveryTime || request.erasesData ? "y/n" : "y/a/n"
-            let detail = request.detail.map { "\n\($0)" } ?? ""
+            // The caller chose parts of the question: nothing in it may pass for a line of Tether's.
+            let detail = request.detail.map { "\n\($0.replacingOccurrences(of: "\n", with: "\n  "))" } ?? ""
+            let client = DaemonOutput.printable(request.client.name, singleLine: true)
+            let title = DaemonOutput.printable(request.title, singleLine: true)
             fields["choices"] = choices
             fields["detail"] = request.detail
-            message = "[\(request.client.name)] \(request.title)\(detail) [\(choices)]"
+            message = "[\(client)] \(title)\(detail) [\(choices)]"
         }
         output.emit("approval", message, fields: fields)
     }

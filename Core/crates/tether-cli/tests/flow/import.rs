@@ -554,3 +554,346 @@ fn ten_thousand_steps_round_trip_but_one_extra_never_publishes() {
         0
     );
 }
+
+#[test]
+fn migration_flags_assertions_even_when_a_statement_also_types_private_input() {
+    for (format, file, source) in [
+        (
+            "xcuitest",
+            "main.swift",
+            r#"app.textFields["amount"].typeText("PrivateMarker"); XCTAssertEqual(total, 12)"#,
+        ),
+        (
+            "espresso",
+            "main.kt",
+            r#"onView(withId(R.id.pay)).perform(replaceText("PrivateMarker")).check(matches(isDisplayed()))"#,
+        ),
+        (
+            "appium",
+            "main.py",
+            r#"driver.send_keys("PrivateMarker"); assert total == 12"#,
+        ),
+    ] {
+        let suite = Suite::new();
+        suite.write(file, source);
+        suite.review(format, &[file, "--json"], 1);
+        let report = suite.report();
+        assert!(!report.to_string().contains("PrivateMarker"));
+        assert_eq!(report["assertions"]["source"], 1, "{format}");
+        assert_eq!(report["assertions"]["converted"], 0);
+        for reason in ["private-input", "unsupported-assertion"] {
+            assert!(
+                report["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["reason"] == reason && item["origin"]["line"] == 1)
+            );
+        }
+        assert!(!suite.0.join(OUTPUT).exists());
+    }
+}
+
+#[test]
+fn import_preview_and_bounded_resume_preserve_the_source_and_output_pair() {
+    let s = Suite::new();
+    let source = "appId: org.example.demo\n---\n- runFlow: nested/part.yaml\n";
+    let part = "appId: org.example.demo\n---\n- assertVisible: Home\n";
+    s.write("inputs/a.yaml", source);
+    s.write("inputs/nested/part.yaml", part);
+    s.write("inputs/b.yaml", part);
+    let output = ".tether/flows/a.yaml";
+    let report = ".tether/import/a.report.json";
+    let summary = |args: &[&str], code| -> Value {
+        serde_json::from_str(&s.import(args, code).stdout).unwrap()
+    };
+    let preview = summary(&["inputs", "--preview", "--json"], 0);
+    assert_eq!(preview["flows"][0]["action"], "preview");
+    assert_eq!(preview["flows"][0]["assertions"]["source"], 1);
+    assert!(preview["flows"][0]["flow"].is_null());
+    assert!(!s.0.join(".tether").exists());
+    let batch = || summary(&["inputs", "--resume", "--limit", "1", "--json"], 1);
+    let first = batch();
+    assert_eq!(first["flows"][0]["action"], "written");
+    assert_eq!(first["flows"][1]["action"], "deferred");
+    assert!(!s.0.join(".tether/flows/b.yaml").exists());
+    let original = s.read(output);
+    let before = s.read(report);
+    s.write(
+        "inputs/nested/part.yaml",
+        &format!("{part}# source revision changed\n"),
+    );
+    s.import(&["inputs", "--resume"], 2);
+    assert!(!s.0.join(".tether/flows/b.yaml").exists());
+    s.write("inputs/nested/part.yaml", part);
+    let next = summary(&["inputs", "--resume", "--limit", "1", "--json"], 0);
+    assert_eq!(next["flows"][0]["action"], "unchanged");
+    assert_eq!(next["flows"][1]["action"], "written");
+    assert_eq!(s.read(report), before);
+    s.write(output, &format!("{original}# local edit\n"));
+    s.import(&["inputs", "--resume"], 2);
+    assert!(s.read(output).ends_with("# local edit\n"));
+    for bad in [
+        vec!["inputs", "--limit", "0"],
+        vec!["inputs", "--limit", "501"],
+        vec!["inputs", "--resume", "--overwrite"],
+        vec!["inputs", "--limit", "2", "--overwrite"],
+        vec!["inputs", "--preview", "--limit", "2"],
+    ] {
+        s.import(&bad, 2);
+    }
+}
+
+#[test]
+fn resuming_a_code_report_never_claims_replay_or_writes_yaml() {
+    let s = Suite::new();
+    s.write(
+        "main.py",
+        "driver.send_keys('PRIVATEINPUT')\nassert driver.ready\n",
+    );
+    for action in ["written", "unchanged"] {
+        let result = s.review("appium", &["main.py", "--resume", "--json"], 1);
+        let data: Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(data["flows"][0]["action"], action);
+        assert_eq!(data["complete"], false);
+        assert!(!s.read(REPORT).contains("PRIVATEINPUT"));
+        assert!(!s.0.join(OUTPUT).exists());
+    }
+    s.write(
+        "main.py",
+        "driver.send_keys('CHANGED')\nassert driver.ready\n",
+    );
+    s.review("appium", &["main.py", "--resume"], 2);
+}
+
+#[test]
+fn a_repair_can_stage_one_reviewable_test_but_cannot_omit_a_statement() {
+    use std::os::unix::fs::PermissionsExt;
+    for (format, path, body, expected) in [
+        (
+            "xcuitest",
+            "main.swift",
+            "func testHome() {\napp.buttons[\"next\"].tap()\nXCTAssertTrue(app.staticTexts[\"home\"].exists)\n}",
+            true,
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "@Test fun home() {\nonView(withId(R.id.next)).perform(click())\nonView(withId(R.id.home)).check(matches(isDisplayed()))\n}",
+            true,
+        ),
+        (
+            "appium",
+            "main.py",
+            "def test_home():\n    driver.find_element(AppiumBy.ID, 'next').click()\n    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+            true,
+        ),
+        (
+            "appium",
+            "main.py",
+            "driver.back()\nassert driver.find_element(AppiumBy.ID, 'home').is_displayed()\nassert driver.balance == 12",
+            false,
+        ),
+        (
+            "appium",
+            "main.py",
+            "def test_home():\n    driver.back()\nassert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+            false,
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "if (ready) {\nonView(withId(R.id.home)).check(matches(isDisplayed()))\n}",
+            false,
+        ),
+        (
+            "xcuitest",
+            "main.swift",
+            "func testA() {\napp.buttons[\"next\"].tap()\n}\nfunc testB() {\nXCTAssertTrue(app.staticTexts[\"home\"].exists)\n}",
+            false,
+        ),
+        (
+            "appium",
+            "main.py",
+            "driver.send_keys('private-input-value')\nassert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+            false,
+        ),
+        ("appium", "main.py", "driver.back()", false),
+    ] {
+        let suite = Suite::new();
+        suite.write(path, body);
+        let exe = suite.0.join("review");
+        let tail = if format == "appium" {
+            ""
+        } else {
+            r#",{"item":5,"action":"stage"}"#
+        };
+        let decisions = format!(
+            r#"{{"decisions":[{{"item":1,"action":"stage"}},{{"item":2,"action":"stage"}}{tail}]}}"#
+        );
+        suite.write(
+            "review",
+            &format!(
+                r#"#!/bin/sh
+IFS= read -r line
+case "$line" in *home*|*next*|*private-input-value*|*main.*) exit 3 ;; esac
+echo '{decisions}'
+"#
+            ),
+        );
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let args = [
+            path,
+            "--repair-agent",
+            exe.to_str().unwrap(),
+            "--yes",
+            "--resume",
+        ];
+        suite.review(format, &args, if expected { 1 } else { 2 });
+        assert!(!suite.0.join(OUTPUT).exists());
+        if expected {
+            let report = suite.report();
+            assert_eq!(report["complete"], false);
+            assert_eq!(report["assertions"]["converted"], 0);
+            assert_eq!(
+                report["repair"]["draft"]["steps"],
+                json!(["launch", {"tap":{"id":"next"}}, {"visible":{"id":"home"}}])
+            );
+            suite.write("review", "#!/bin/sh\nexit 1\n");
+            suite.review(format, &args, 1);
+            assert_eq!(suite.report(), report);
+        } else {
+            assert!(!suite.0.join(REPORT).exists());
+        }
+    }
+}
+
+#[test]
+fn local_repair_requires_consent_and_preserves_every_gap_on_resume() {
+    use std::os::unix::fs::PermissionsExt;
+    let suite = Suite::new();
+    suite.write("main.py", "assert driver.secret == 'must-never-leave'\n");
+    let exe = suite.0.join("review");
+    let script = exe.to_str().unwrap();
+    suite.write(
+        "review",
+        r#"#!/bin/sh
+set -eu
+test -z "${TETHER_HUB_API_TOKEN:-}"
+IFS= read -r line
+case "$line" in *must-never-leave*|*main.py*|*driver.secret*) exit 3 ;; esac
+case "$line" in *unsupported-assertion*) ;; *) exit 4 ;; esac
+echo '{"decisions":[{"item":1,"action":"manual"},{"item":2,"action":"field_value"}]}'
+"#,
+    );
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let options = [
+        "main.py",
+        "--repair-agent",
+        script,
+        "--yes",
+        "--resume",
+        "--limit",
+        "1",
+        "--agent-timeout",
+        "5",
+    ];
+    suite.review("appium", &options[..3], 2);
+    assert!(!suite.0.join(REPORT).exists());
+    let result = suite.review("appium", &options, 1);
+    assert!(!result.stdout.contains("must-never-leave"));
+    assert_eq!(
+        suite.report()["repair"]["decisions"][1]["action"],
+        "field_value"
+    );
+    assert_eq!(suite.report()["assertions"]["converted"], 0);
+    assert_eq!(suite.report()["complete"], false);
+    assert!(!suite.0.join(OUTPUT).exists());
+    let before = suite.read(REPORT);
+    suite.write("review", "#!/bin/sh\nexit 45\n");
+    suite.review("appium", &options, 1);
+    assert_eq!(suite.read(REPORT), before);
+    suite.write("main.py", "assert driver.secret == 'changed'\n");
+    suite.review("appium", &options, 2);
+    assert_eq!(suite.read(REPORT), before);
+}
+
+#[test]
+fn assistant_cannot_omit_a_gap_or_publish_its_own_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let suite = Suite::new();
+    suite.write("main.py", "assert driver.secret == 'hidden'\n");
+    let exe = suite.0.join("review");
+    let options = [
+        "main.py",
+        "--repair-agent",
+        exe.to_str().unwrap(),
+        "--yes",
+        "--agent-timeout",
+        "1",
+    ];
+    for script in [
+        r#"echo '{"decisions":[{"item":1,"action":"manual"}]}'"#,
+        r#"echo '{"decisions":[{"item":1,"action":"manual"},{"item":2,"action":"drop"}]}'"#,
+        r#"echo '{"decisions":[{"item":1,"action":"manual"},{"item":2,"action":"capture","value":"hidden"}]}'"#,
+        r#"echo hidden >&2; exit 1"#,
+        "exec /bin/sleep 15",
+    ] {
+        suite.write("review", &format!("#!/bin/sh\n{script}\n"));
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let start = std::time::Instant::now();
+        let result = suite.review("appium", &options, 2);
+        assert!(start.elapsed().as_secs() < 8);
+        assert!(!result.stderr.contains("hidden") && !result.stdout.contains("hidden"));
+        assert!(!suite.0.join(REPORT).exists() && !suite.0.join(OUTPUT).exists());
+    }
+}
+
+#[test]
+fn interrupted_agent_batch_preserves_completed_reviews() {
+    use std::os::unix::fs::PermissionsExt;
+    let suite = Suite::new();
+    suite.write("main.py", "assert driver.secret == 'hidden'\n");
+    suite.write("next.py", "\nassert driver.secret == 'hidden'\n");
+    let exe = suite.0.join("review");
+    let options = [
+        "main.py",
+        "next.py",
+        "--repair-agent",
+        exe.to_str().unwrap(),
+        "--yes",
+        "--resume",
+        "--limit",
+        "2",
+        "--agent-timeout",
+        "8",
+    ];
+    let decision =
+        r#"echo '{"decisions":[{"item":1,"action":"manual"},{"item":2,"action":"capture"}]}'"#;
+    suite.write(
+        "review",
+        &format!(
+            r#"#!/bin/sh
+IFS= read -r line
+case "$line" in
+    *'"line":2'*) /bin/dd if=/dev/zero bs=1024 count=513 ;;
+    *) {decision} ;;
+esac
+"#
+        ),
+    );
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = suite.review("appium", &options, 2);
+    assert!(
+        result.stderr.contains("Oversized repair response"),
+        "{}",
+        result.stderr
+    );
+    let before = suite.read(REPORT);
+    let next = ".tether/import/next.report.json";
+    assert!(!suite.0.join(next).exists());
+    suite.write("review", &format!("#!/bin/sh\n{decision}\n"));
+    suite.review("appium", &options, 1);
+    assert_eq!(suite.read(REPORT), before);
+    assert!(suite.read(next).contains("capture"));
+}

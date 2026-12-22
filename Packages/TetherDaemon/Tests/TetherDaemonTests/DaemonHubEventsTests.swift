@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+@testable import TetherDaemonCore
+
+@Suite struct DaemonHubEventsTests {
+    @Test func passesOnTheFleetEventsWithTheirDeviceAndNothingElse() {
+        let warmed = DaemonHubEvents.translate(
+            "warmed",
+            fields: ["device": "00000000-0000-0000-0000-00000000A001", "boot_ms": "1800", "worker_generation": "x"]
+        )
+        #expect(warmed?.event == "warmed")
+        #expect(warmed?.device == "00000000-0000-0000-0000-00000000A001")
+        #expect(warmed?.count == 1800)
+        #expect(DaemonHubEvents.translate("cleanup_unconfirmed", fields: [:])?.event == "cleanup_unconfirmed")
+        let problem = Daemon.serviceEvent(.problem(.serviceVersionUnclear, deviceID: nil, explanation: "Restart Tether."))
+        let forwarded = DaemonHubEvents.translate(problem.0, fields: problem.2)
+        #expect(forwarded?.event == "simulator_problem")
+        #expect(forwarded?.reason == "service_version_unclear")
+        let stalled = DaemonHubEvents.translate("boot_stalled", fields: ["device": "Test", "stage": "bootstatus"])
+        #expect(stalled?.event == "boot_stalled" && stalled?.device == "Test" && stalled?.reason == "bootstatus")
+        let driver = DaemonHubEvents.translate("driver_started", fields: ["device": "Test", "backend": "hid"])
+        #expect(driver?.event == "driver_started" && driver?.reason == "hid")
+        let idle = DaemonHubEvents.translate("idle_cpu", fields: ["device": "Test", "tier": "slim", "cpu": "7", "pool_slot": "2"])
+        #expect(idle?.event == "idle_cpu" && idle?.reason == "slim" && idle?.count == 7)
+        // The link reports memory pressure itself; lines for the person at the Mac, and anything
+        // carrying a path or message, stay local.
+        for local in ["worker_pressure", "started", "error", "camera", "hub_pairing", "simulator_inventory"] {
+            #expect(DaemonHubEvents.translate(local, fields: ["socket": "/Users/someone/tether.sock"]) == nil)
+        }
+    }
+
+    @Test func aSettledDeviceIsToldByItsBaselineAndSeconds() {
+        let fields = [
+            "device": "00000000-0000-0000-0000-00000000A001", "baseline": "shop@2", "seconds": "41", "quiet": "true",
+        ]
+        let started = DaemonHubEvents.translate("settle_started", fields: fields.filter { $0.key != "seconds" })
+        #expect(started?.event == "settle_started")
+        #expect(started?.reason == "shop@2")
+        #expect(started?.count == nil)
+        let ended = DaemonHubEvents.translate("settle_ended", fields: fields)
+        #expect(ended?.device == "00000000-0000-0000-0000-00000000A001")
+        #expect(ended?.reason == "shop@2")
+        #expect(ended?.count == 41)
+        // A device made without a baseline has no name to report.
+        #expect(DaemonHubEvents.translate("settle_ended", fields: ["seconds": "41"]) == nil)
+        #expect(DaemonHubEvents.translate("baseline_copied", fields: ["copy_ms": "3"]) == nil)
+    }
+
+    /// A disposable worker creates and boots its device before its link exists: those events wait,
+    /// in order, and the oldest give way when more than the limit come.
+    @Test func keepsTheNewestEventsInOrderUntilALinkIsAttached() {
+        let events = DaemonHubEvents()
+        events.forward("replenishing", fields: [:])
+        events.forward("provisioned", fields: ["device": "00000000-0000-0000-0000-00000000A001"])
+        events.forward("started", fields: [:])
+        events.forward("warmed", fields: ["device": "00000000-0000-0000-0000-00000000A001", "boot_ms": "900"])
+        #expect(events.pending.map(\.event) == ["replenishing", "provisioned", "warmed"])
+        for _ in 0..<DaemonHubEvents.pendingLimit {
+            events.forward("retired", fields: [:])
+        }
+        #expect(events.pending.count == DaemonHubEvents.pendingLimit)
+        #expect(events.pending.allSatisfy { $0.event == "retired" })
+        // What waits keeps the time it happened.
+        #expect(events.pending.allSatisfy { ($0.at ?? 0) > 1_700_000_000 })
+    }
+
+    @Test func takesOverOnlyWhatTheSupervisorWrites() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let device = "00000000-0000-0000-0000-00000000A001"
+        let past = DaemonHubEvents.past("recovered:900::,boot_stalled:950:\(device):bootstatus", now: now)
+        #expect(past.map(\.event) == ["recovered", "boot_stalled"])
+        #expect(past.map(\.device) == [nil, device])
+        #expect(past.map(\.reason) == [nil, "bootstatus"])
+        #expect(past.map(\.at) == [900, 950])
+        for wrong in [
+            "", "recovered", "recovered:900", "recovered:900:::", "retired:900::", "recovered:1001::", "recovered:-5::",
+            "recovered:x::", "purged:900:/Users/someone:", "purged:900::two words", "purged:900::" + String(repeating: "a", count: 33),
+        ] {
+            #expect(DaemonHubEvents.past(wrong, now: now).isEmpty, "\(wrong)")
+        }
+        let many = Array(repeating: "purged:900::", count: 50).joined(separator: ",")
+        #expect(DaemonHubEvents.past(many, now: now).count == DaemonHubEvents.pastLimit)
+    }
+}

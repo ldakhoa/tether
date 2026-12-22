@@ -445,6 +445,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   under way finishes on the device. Only the end of the session withdraws it.
 - **Watching an agent**: the picture stays while the agent lets the device go and nobody else
   takes it, and ends as soon as someone else holds the device.
+- **Saving a review** on this Mac from a browser requires protocol 16 or later.
+  Update the Mac and reload Web Remote together. If a guest is replaced, the page
+  discards its unfinished review even when the replacement uses the same ID.
+  Confirm the selected device and start a new review. Saved history stays available.
+  A pending request for the retired guest cannot be answered on its replacement.
 - **Take Control** and **Take Over** need protocol 14 or later on both ends.
   The Mac checks the exact agent session or the current period of absence.
   If the holder changes or returns, review the new state before confirming again.

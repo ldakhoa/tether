@@ -28,23 +28,52 @@ public final class AndroidPhysicalBackend: DeviceBackend {
     private struct State {
         var cache: [String: ProbedDevice] = [:]
         var trackTask: Task<Void, Never>?
+        var relistTask: Task<Void, Never>?
+        var last: [DeviceDescriptor]?
     }
 
     private let server: AdbServerClient
+    /// When set, only the devices with these serials are listed, probed or opened; every other
+    /// device is left alone, not even asked for its properties. Read at every listing.
+    private let onlySerials: (@Sendable () -> Set<String>)?
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
 
-    public init(port: Int? = nil) {
+    /// - Parameter onlySerials: the serials of the only devices to list (a Mac that offers its
+    ///   enrolled lab phones); nil lists every real device.
+    public init(port: Int? = nil, onlySerials: (@Sendable () -> Set<String>)? = nil) {
         self.server = AdbServerClient(port: port ?? AdbServerClient.defaultPort())
+        self.onlySerials = onlySerials
     }
 
-    init(server: AdbServerClient) {
+    init(server: AdbServerClient, onlySerials: (@Sendable () -> Set<String>)? = nil) {
         self.server = server
+        self.onlySerials = onlySerials
     }
 
     deinit {
-        state.withLock { $0.trackTask }?.cancel()
+        let tasks = state.withLock { [$0.trackTask, $0.relistTask] }
+        for task in tasks { task?.cancel() }
         changes.finish()
+    }
+
+    /// The real devices this backend may see: never an emulator, and only the listed serials
+    /// when the list is limited. Applied before anything is asked of a device.
+    private func listed(_ tracked: [AdbTrackedDevice]) -> [AdbTrackedDevice] {
+        let physical = tracked.filter { !$0.isEmulator }
+        guard let onlySerials else { return physical }
+        let only = onlySerials()
+        return physical.filter { only.contains($0.serial) }
+    }
+
+    /// Sends `current` unless it is the list sent last.
+    private func publish(_ current: [DeviceDescriptor]) {
+        let changed = state.withLock { state in
+            guard state.last != current else { return false }
+            state.last = current
+            return true
+        }
+        if changed { changes.send(current) }
     }
 
     // MARK: DeviceBackend
@@ -61,7 +90,7 @@ public final class AndroidPhysicalBackend: DeviceBackend {
 
     public func devices() async throws -> [DeviceDescriptor] {
         guard server.isAvailable else { return [] }
-        let tracked = try await server.devices().filter { !$0.isEmulator }
+        let tracked = listed(try await server.devices())
         return await descriptors(for: tracked)
     }
 
@@ -75,35 +104,34 @@ public final class AndroidPhysicalBackend: DeviceBackend {
         state.withLock { state in
             guard state.trackTask == nil else { return }
             state.trackTask = Task { [weak self] in
-                var last: [DeviceDescriptor]?
                 while !Task.isCancelled {
                     guard let self else { return }
                     guard self.server.isAvailable else {
-                        if last != [] {
-                            self.changes.send([])
-                            last = []
-                        }
+                        self.publish([])
                         try? await Task.sleep(for: .seconds(5))
                         continue
                     }
                     do {
                         for try await tracked in self.server.trackDevices() {
                             guard !Task.isCancelled else { return }
-                            let physical = tracked.filter { !$0.isEmulator }
-                            let current = await self.descriptors(for: physical)
-                            if current != last {
-                                self.changes.send(current)
-                                last = current
-                            }
+                            let current = await self.descriptors(for: self.listed(tracked))
+                            self.publish(current)
                         }
                     } catch {
                         // ADB server restarted or closed; wait briefly and reconnect.
-                        if last != nil, last != [] {
-                            self.changes.send([])
-                            last = []
-                        }
+                        if self.state.withLock({ $0.last != nil }) { self.publish([]) }
                         try? await Task.sleep(for: .seconds(2))
                     }
+                }
+            }
+            // A limited list can change without any device coming or going (a phone enrolled
+            // or unenrolled): list again now and then.
+            guard onlySerials != nil else { return }
+            state.relistTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard let self, !Task.isCancelled else { return }
+                    if let current = try? await self.devices() { self.publish(current) }
                 }
             }
         }

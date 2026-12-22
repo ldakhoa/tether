@@ -259,6 +259,7 @@ mod tests {
             "android-35/google_apis_playstore",
             "android-36/android-tv",
             "android-37;other/default",
+            "android-36.1/android-tv",
         ] {
             let folder = temp.path().join("system-images").join(image).join(arch);
             fs::create_dir_all(&folder).unwrap();
@@ -267,6 +268,26 @@ mod tests {
         assert_eq!(
             sdk.phone_image().unwrap(),
             format!("system-images;android-35;google_apis;{arch}")
+        );
+        let minor = temp
+            .path()
+            .join("system-images/android-36.1/default")
+            .join(arch);
+        fs::create_dir_all(&minor).unwrap();
+        fs::write(minor.join("system.img"), "").unwrap();
+        assert_eq!(
+            sdk.phone_image().unwrap(),
+            format!("system-images;android-36.1;default;{arch}")
+        );
+        let whole = temp
+            .path()
+            .join("system-images/android-36/default")
+            .join(arch);
+        fs::create_dir_all(&whole).unwrap();
+        fs::write(whole.join("system.img"), "").unwrap();
+        assert_eq!(
+            sdk.phone_image().unwrap(),
+            format!("system-images;android-36.1;default;{arch}")
         );
     }
 

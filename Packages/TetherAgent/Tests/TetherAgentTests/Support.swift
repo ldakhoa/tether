@@ -5,6 +5,7 @@ import TetherAgent
 import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
+import TetherHubLink
 
 // MARK: JSON
 
@@ -262,6 +263,8 @@ final class Fixture: Sendable {
     let handoff: ScriptedHandoff
     let recording: FakeRecordingService
     let server: TetherAgentServer
+    /// What a fleet link of this fixture lets agents reach.
+    var fleetAgents: HubLink.Agents { .init(server: server, state: folder) }
 
     init(
         approvals: [ScriptedApprovals.Answer] = [.decide(.deny)],
@@ -269,6 +272,7 @@ final class Fixture: Sendable {
         approvalTimeout: Duration = .seconds(120),
         options: (inout TetherAgentServer.Options) -> Void = { _ in },
         registryBackends: (FakeBackend) -> [any DeviceBackend] = { [$0] },
+        offer: DeviceOffer = .everything,
         rollingBuffer: (any RollingBufferService)? = nil
     ) {
         // Short, private, and never the app's socket.
@@ -276,7 +280,7 @@ final class Fixture: Sendable {
         folder = URL(filePath: "/tmp/tether-swift-\(tag)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         socketURL = folder.appending(path: "mcp.sock")
-        registry = DeviceRegistry(backends: registryBackends(backend))
+        registry = DeviceRegistry(backends: registryBackends(backend), offer: offer)
         self.approvals = ScriptedApprovals(approvals)
         self.handoff = ScriptedHandoff(handoff)
         recording = FakeRecordingService(folder: folder.appending(path: "Recordings"))

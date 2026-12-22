@@ -14,6 +14,35 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func filesAndPortsOfAHeldDeviceNeedAgentAccess() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let hub = ["--hub", "https://fleet.example.com"]
+        func extras(_ flags: String...) throws -> HubLink.HoldExtras {
+            try DaemonOptions.parse(hub + ["--fleet-agent-access"] + flags, environment: env).fleetHoldExtras
+        }
+        #expect(try extras() == [])
+        #expect(try extras("--fleet-agent-files") == .files)
+        #expect(try extras("--fleet-agent-ports") == .ports)
+        #expect(try extras("--fleet-agent-ports", "--fleet-agent-files") == [.files, .ports])
+        for flag in ["--fleet-agent-files", "--fleet-agent-ports"] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + [flag], environment: env) }
+        }
+    }
+
+    @Test func screenPreviewsAreOffAndNeedAHubThatPeopleUse() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let hub = ["--hub", "https://fleet.example.com"]
+        #expect(try !DaemonOptions.parse(hub, environment: env).screenPreviews)
+        #expect(try DaemonOptions.parse(hub + ["--screen-previews"], environment: env).screenPreviews)
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(["--screen-previews"], environment: env) }
+        #expect(throws: DaemonOptionError.self) {
+            try DaemonOptions.parse(hub + ["--fleet-agent-access", "--fleet-agents-only", "--screen-previews"], environment: env)
+        }
+        #expect(throws: DaemonOptionError.self) {
+            try DaemonOptions.parse(hub + ["--screen-previews", "--watching", "off"], environment: env)
+        }
+    }
+
     @Test func avdIdleExitRequiresExplicitAutomationHost() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
         let host = hub + ["--fleet-agents-only", "--android-only"]
@@ -232,5 +261,44 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         let joined = fresh.next(.connected(hostID: "studio-mac", hostName: "Studio Mac"))
         #expect(joined?.1 == "Joined the fleet hub at https://fleet.example.com as Studio Mac. \(DaemonHub.consent)")
         #expect(joined?.2 == ["hub": "https://fleet.example.com", "host_id": "studio-mac", "host_name": "Studio Mac"])
+    }
+
+    @Test func aBaselinePinNeedsItsPoolAndNamesExactlyOneVersion() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let worker = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only",
+                      "--fleet-simulator", "phone@runtime"]
+        let pool = ["--fleet-worker-pool", "/tmp/private pool"]
+        let pin = ["--fleet-baseline-pin", "shop@2#" + String(repeating: "a", count: 64)]
+        let options = try DaemonOptions.parse(worker + pool + pin, environment: env)
+        #expect(options.fleetBaselinePin == pin[1])
+        #expect(!options.fleetPrepare)
+        for bad in [worker + pin, worker + pool + pin + pin, worker + pool + ["--fleet-baseline-pin", "shop@2"],
+                    worker + pool + ["--fleet-baseline-pin", "shop"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(bad, environment: env) }
+        }
+    }
+
+    @Test(arguments: ["--fleet-simulator", "--fleet-emulator"])
+    func aPreparedDeviceStaysOnThisMac(provider: String) throws {
+        let prepare = [
+            "--fleet-prepare", "--detached", "--state-dir", "/tmp/private state", "--fleet-worker-pool", "/tmp/private pool",
+            "--fleet-baseline-pin", "shop@1#" + String(repeating: "a", count: 64), provider, "phone@runtime",
+        ]
+        let options = try DaemonOptions.parse(prepare, environment: [:])
+        #expect(options.fleetPrepare)
+        #expect(options.hub == nil)
+        #expect(!options.realDevices)
+        #expect(!options.web)
+        for extra in [["--web"], ["--device-sessions"], ["--fleet-worker-warm"], ["--fleet-worker-idle", "10s"],
+                      ["--hub", "https://fleet.example.com"], ["--fleet-agents-only"], ["--demo"]] {
+            #expect(throws: DaemonOptionError.self) {
+                try DaemonOptions.parse(prepare + extra, environment: ["TETHER_HUB_TOKEN": "thub_host_test"])
+            }
+        }
+        for missing in ["--fleet-prepare", "--detached"] {
+            #expect(throws: DaemonOptionError.self) {
+                try DaemonOptions.parse(prepare.filter { $0 != missing }, environment: [:])
+            }
+        }
     }
 }

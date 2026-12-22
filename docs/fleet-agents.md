@@ -72,11 +72,14 @@ args = ["mcp", "--hub", "https://fleet.example.com"]
 env_vars = ["TETHER_HUB_API_TOKEN"]
 ```
 
+To replace a token without restarting the client, keep it in a file only you can read and set
+`TETHER_HUB_API_TOKEN_FILE` to its path instead.
+
 To let the agent control devices, use a device control token and add switches to `args`:
 
 | Switch | The agent can |
 | --- | --- |
-| `--allow-devices` | Read the screen's elements, tap, type and run flows on a device it holds |
+| `--allow-devices` | Read the screen's elements, tap, type, open a link, end an app, rotate and run flows on a device it holds. Opening a link needs the Mac's approval, and ending an app works only on one a person installed |
 | `--allow-screenshots` | See the screen as an image, which goes to its model provider |
 | `--allow-installs` | Ask to install a build from the library |
 | `--share-live` | Give teammates a link to watch |
@@ -102,12 +105,124 @@ tether-fleet flow run tests/mobile --build "$build" --parallel 2 --queue-seconds
 | 1 | The app failed a check |
 | 2 | The run could not be done: no free device, a refused token, a refused install, no connection |
 
-Treat 2 as a problem with the fleet, not the app.
+Treat 2 as a problem with the fleet, not the app. The other commands tell a refusal (10) from a
+fleet without a free device (11): see [Exit statuses](fleet-cli.md#exit-statuses).
+
+### One action per command, on Linux CI
+
+`tether-fleet device` holds a device for the length of a job, so each step is one shell command.
+It runs on Linux and macOS runners and needs only the hub's address and a device control token.
+
+```yaml
+# GitHub Actions, on ubuntu-latest
+env:
+  TETHER_HUB_URL: https://fleet.example.com
+  TETHER_HUB_API_TOKEN: ${{ secrets.TETHER_HUB_API_TOKEN }}
+  # One name per job (at most 40 characters): jobs on one runner must not share it.
+  TETHER_FLEET_DEVICE: ci-android-${{ github.run_id }}-${{ strategy.job-index }}
+steps:
+  - run: tether-fleet device connect "$TETHER_FLEET_DEVICE" --platform android --wait 120 --lease-seconds 600 --keep --max-lease-seconds 1800 --allow-screenshots
+  - run: tether-fleet device launch com.example.lakeside
+  - run: tether-fleet device tap "Sign In"
+  - run: printf '%s' "$LAKESIDE_PASSWORD" | tether-fleet device type --stdin
+    env:
+      LAKESIDE_PASSWORD: ${{ secrets.LAKESIDE_PASSWORD }}
+  - run: tether-fleet device flow tests/mobile/booking.yaml
+  - run: tether-fleet device screenshot booking.png
+  - if: always()
+    run: tether-fleet device disconnect "$TETHER_FLEET_DEVICE"
+```
+
+Text given to `device type` on the command line shows in the process list; `--stdin` and
+`--file PATH` keep a password out of it. The cleanup step names the job's own hold: on a
+self-hosted runner every job of one user shares the folder of holds, and
+`tether-fleet device disconnect --all` would release the other jobs' devices too.
+`device disconnect` also stops an action that hangs, and returns once the name is free. The exit
+statuses are in [Fleet from the command line](fleet-cli.md#exit-statuses); 8 means the hold
+ended or an action's outcome is unknown: check the device rather than repeat it.
+
+### Say what a job is for
+
+If the hub's operator set up [a rule for who gets a device](fleet-admission.md), a job can tell it
+more, for example to go ahead of nightly runs:
+
+```sh
+tether-fleet flow run tests/mobile --build "$build" --meta job=release
+tether-fleet device connect "$TETHER_FLEET_DEVICE" --platform android --wait 120 --meta job=release
+```
+
+An agent passes the same as `metadata` when it connects to a device. Never put a secret there. A
+claim may take up to 90 seconds longer while the rule decides.
+
+## Exploratory runs in CI
+
+An agent can judge a scenario that is hard to write down, such as "a new visitor can book a cabin
+without reading the help". Use it sparingly: a [flow](flows.md) is the better check for anything
+you can write down, because it does the same thing every time, costs nothing to run and names the
+step that failed. An agent's verdict can differ between runs.
+
+The job needs `tether-fleet`, your own agent client signed in with your own subscription, a
+[device control token](#2-create-a-token) and a Mac that [lets agents in](#1-let-agents-use-a-mac).
+The screens the agent reads go to the provider of its model, including anything a test account
+shows there, so use made-up data.
+
+Write the scenario with a fixed ending, for example in `scenario.md`:
+
+```text
+Connect to a free iOS simulator of the fleet. Open Lakeside and book one night in any cabin as a
+new visitor. When you are done, or cannot go on, end your answer with exactly one line:
+VERDICT: PASS or VERDICT: FAIL, after a line saying why.
+```
+
+This script runs the agent and turns its last line into the job's result. `AGENT_COMMAND` is your
+client's command for a single non-interactive answer that reads the prompt from standard input,
+set up with the [fleet MCP server](#3-connect-an-agent) and `--allow-devices`. A missing verdict,
+two verdicts or a failed client all fail the job.
+
+```sh
+#!/bin/sh
+# exploratory.sh
+set -u
+: "${AGENT_COMMAND:?set AGENT_COMMAND}"
+mkdir -p exploratory
+$AGENT_COMMAND <scenario.md >exploratory/transcript.txt 2>&1
+status=$?
+if [ "$status" -ne 0 ]; then
+  echo "the agent ended with status $status" >&2
+  exit 1
+fi
+if [ "$(grep -Ec '^VERDICT: (PASS|FAIL)$' exploratory/transcript.txt)" -ne 1 ]; then
+  echo "the answer needs exactly one VERDICT line" >&2
+  exit 1
+fi
+grep -qx 'VERDICT: PASS' exploratory/transcript.txt
+```
+
+Give the step a time limit, keep the transcript as evidence even when the job fails, and do not
+put the job on pull requests from forks:
+
+```yaml
+      - name: Exploratory run
+        timeout-minutes: 15
+        env:
+          TETHER_HUB_API_TOKEN: ${{ secrets.TETHER_HUB_API_TOKEN }}
+          AGENT_COMMAND: ${{ vars.AGENT_COMMAND }}
+        run: sh exploratory.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exploratory
+          path: exploratory
+```
 
 ## When it doesn't work
 
 | What you see | What to check |
 | --- | --- |
+| A sentence of your own team, such as "Nightly jobs run between 18:00 and 09:00." | The hub's operator refuses this claim by [a rule of their own](fleet-admission.md). Trying again gives the same answer until the rule allows it. |
+| "This hub could not decide on the request. Try again, or ask its operator." | The operator's rule failed. The operator finds the reason with `tether-hub logs --event admission.failed`. |
+| "This token may hold and wait for … at once" | The token is at its `max_held`. The answer lists what it holds: release one or use it. |
+| "This hub gives agents only devices on Macs that serve agents alone" | The operator turned on `agents-only-macs`. Choose a device that is not listed under `excluded`. |
 | "the hub did not accept the token (HTTP 401)" | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
 | "the token is not allowed to do this (HTTP 403)" | A read-only or build-write token was used to control devices, or a device control token to upload builds or record runs. A device request with a device control token that was revoked or has expired gets this answer too: create a new one. |
 | No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet-device-control.md#restrict-device-control-by-pool) leaves this token out. |

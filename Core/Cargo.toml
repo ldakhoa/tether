@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/tether-android-host",
     "crates/tether-cli",
+    "crates/tether-components",
     "crates/tether-core",
     "crates/tether-fleet",
     "crates/tether-fleet-client",
@@ -15,6 +17,7 @@ members = [
     "crates/tether-remote",
     "crates/tether-remote-ffi",
     "crates/tether-remote-wasm",
+    "crates/tether-service",
     "crates/uniffi-bindgen-swift",
 ]
 

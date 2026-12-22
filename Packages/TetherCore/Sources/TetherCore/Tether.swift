@@ -153,4 +153,7 @@ public struct TetherIdentity: Sendable, Hashable {
         if isRelease { return 48637 }
         return 48638
     }
+
+    /// Every port of this Mac that this build listens on when its features are on.
+    public var remotePorts: [UInt16] { [remoteBrowserPort, remoteBrowserSecurePort, remoteCompanionPort] }
 }

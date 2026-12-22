@@ -232,10 +232,24 @@ final class DeviceListModel {
     func apply(_ devices: [DeviceDescriptor]) {
         isApplying = true
         defer { isApplying = false }
+        // Only simulators and emulators can be deleted from under a review. A physical device
+        // that drops off the list is more often a loose cable, and what the person has marked on
+        // it stays until they close it.
+        let listed = Set(devices.map(\.id))
+        if hasLoaded, onDevicesVanished != nil {
+            for device in self.devices where device.kind != .physical {
+                // Keep the last confirmed identity across a console-only listing.
+                if missingDevices[device.id] == nil { missingDevices[device.id] = device }
+            }
+        }
         self.devices = devices
+        forgetListedVanished(devices)
+        let checking = Set(vanishedChecks.values.flatMap(\.ids))
+        let missing = missingDevices.values.filter { !checking.contains($0.id) && !listed.contains($0.id) }
         noteUse(of: devices)
         sections = DeviceSection.sections(for: listedDevices)
         hasLoaded = true
+        if !missing.isEmpty { confirmVanished(missing) }
         if let name = pendingSelectionName {
             // Wait for the named device: backends list their devices at different times, and
             // picking another one meanwhile would open a session on it.
@@ -477,9 +491,80 @@ final class DeviceListModel {
         perform(on: id, failure: "Could not rename the device") { try await $0.renameDevice(id, to: name) }
     }
 
+    @ObservationIgnored var onDeviceDeleted: (@MainActor @Sendable (DeviceID) -> Void)?
+    /// Called with the simulators and emulators that two listings in a row no longer show,
+    /// however they went: deleted from the sidebar or by an agent, or removed in Simulator.
+    /// Physical devices are never reported, since a cable that is pulled and plugged back is
+    /// not a device that is gone.
+    @ObservationIgnored var onDevicesVanished: (@MainActor @Sendable (Set<DeviceID>) -> Void)?
+    /// A confirmation under way: its task, and the devices it still takes for missing.
+    private struct VanishedCheck {
+        var task: Task<Void, Never>
+        var ids: Set<DeviceID>
+    }
+    @ObservationIgnored private var vanishedChecks: [UInt: VanishedCheck] = [:]
+    /// Keep the original backend and identity until the device returns or its removal is
+    /// confirmed. An unavailable confirmation is retried on the next inventory update.
+    @ObservationIgnored private var missingDevices: [DeviceID: DeviceDescriptor] = [:]
+    @ObservationIgnored private var vanishedCheckCount: UInt = 0
+
+    /// A list can come up short while one backend is slow or fails, and the registry merges
+    /// what each backend last said. So a device counts as gone only if every list since the short
+    /// one lacked it too, and so does a listing that starts after that list, which cannot be the
+    /// one it came from. A list that shows the device again (`apply`) takes it out of the checks
+    /// still waiting, so a draft opened after it came back is safe too.
+    private func confirmVanished(_ missing: [DeviceDescriptor]) {
+        guard onDevicesVanished != nil else { return }
+        let registry = registry
+        vanishedCheckCount += 1
+        let key = vanishedCheckCount
+        vanishedChecks[key] = VanishedCheck(
+            task: Task { [weak self] in
+                let confirmed = await registry.confirmedMissing(missing)
+                guard let self, let check = self.vanishedChecks.removeValue(forKey: key) else { return }
+                let gone = check.ids.intersection(confirmed)
+                for id in gone { self.missingDevices[id] = nil }
+                if !gone.isEmpty { self.onDevicesVanished?(gone) }
+            },
+            ids: Set(missing.map(\.id))
+        )
+    }
+
+    /// A replacement can be visible before a single short list arrives. A reused
+    /// name must not carry the old device's frozen screens or element references.
+    private func forgetListedVanished(_ listed: [DeviceDescriptor]) {
+        var replaced: Set<DeviceID> = []
+        for device in listed {
+            guard let old = missingDevices.removeValue(forKey: device.id) else { continue }
+            if old.kind != device.kind || old.backendID != device.backendID {
+                replaced.insert(device.id)
+            } else if let current = device.emulatorGeneration {
+                // A formerly unidentified guest cannot prove it was this one.
+                if old.emulatorGeneration != current { replaced.insert(device.id) }
+            } else if old.emulatorGeneration != nil {
+                missingDevices[device.id] = old
+            }
+        }
+        if !replaced.isEmpty { onDevicesVanished?(replaced) }
+        guard !vanishedChecks.isEmpty else { return }
+        let listedIDs = Set(listed.map(\.id))
+        for key in vanishedChecks.keys { vanishedChecks[key]?.ids.subtract(listedIDs) }
+    }
+
+    /// How many listings that confirm a device is gone are still under way. For tests.
+    var openVanishedChecks: Int { vanishedChecks.count }
+
+    /// Waits for the listings that confirm whether a device is gone. For tests.
+    func finishVanishedChecks() async {
+        for check in vanishedChecks.values.map(\.task) { await check.value }
+    }
+
     func delete(_ id: DeviceID) {
         setSlimChoice(nil, for: id)
-        perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
+        perform(on: id, failure: "Could not delete the device") { [onDeviceDeleted] registry in
+            try await registry.deleteDevice(id)
+            await onDeviceDeleted?(id)
+        }
     }
 
     /// Whether the context menu offers Show in Finder: for Android emulators, whose AVD folder

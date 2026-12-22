@@ -13,39 +13,64 @@ use tether_reach::{Answer, Outcome, Query, Target as TouchTarget};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 
-use super::super::{Body, Shared, error, full, secure};
+use tether_hub_link::refusal::Code;
+
+use super::super::{Body, NOT_JSON, Shared, full, other_type, secure};
 use super::{Circuit, Target, revoked};
 use crate::ConnectionPermit;
 use crate::fleet::{AgentLease, CircuitError, KeptLease};
 use crate::inspections::MacTurn;
 
-type Failure = (StatusCode, &'static str);
+/// A refusal: its status, why, and the sentence.
+type Failure = (StatusCode, Code, &'static str);
 type Payload = (&'static str, Vec<u8>);
 
 #[cfg(test)]
 mod tests;
 
-const LOST: Failure = (StatusCode::BAD_GATEWAY, "The device connection ended.");
-const INVALID: Failure = (StatusCode::BAD_GATEWAY, "Invalid device response.");
-const DENIED: Failure = (StatusCode::FORBIDDEN, "Device access ended.");
+const LOST: Failure = (
+    StatusCode::BAD_GATEWAY,
+    Code::BadGateway,
+    "The device connection ended.",
+);
+const INVALID: Failure = (
+    StatusCode::BAD_GATEWAY,
+    Code::BadGateway,
+    "Invalid device response.",
+);
+const DENIED: Failure = (
+    StatusCode::FORBIDDEN,
+    Code::TokenRevoked,
+    "Device access ended.",
+);
 const OVERLOADED: Failure = (
     StatusCode::CONFLICT,
+    Code::HostPressure,
     "The Mac is over its CPU or memory limit.",
 );
 const BUSY: Failure = (
     StatusCode::SERVICE_UNAVAILABLE,
+    Code::HubBusy,
     "No inspection slot is available.",
 );
 const RELEASING: Failure = (
     StatusCode::SERVICE_UNAVAILABLE,
+    Code::DeviceReleasing,
     "The device is still being let go after its last use.",
 );
 const TIMEOUT: Failure = (
     StatusCode::GATEWAY_TIMEOUT,
+    Code::GatewayTimeout,
     "The device did not answer in time.",
 );
-const UNAVAILABLE: Failure = (
+const IN_USE: Failure = (
     StatusCode::CONFLICT,
+    Code::DeviceBusy,
+    "Choose a free, booted virtual device.",
+);
+const NOT_BOOTED: Failure = (
+    StatusCode::CONFLICT,
+    Code::NotBooted,
     "Choose a free, booted virtual device.",
 );
 const MIB: usize = 1024 * 1024;
@@ -64,28 +89,48 @@ impl Read {
             ("ui-tree", None) => Ok(Self::Tree),
             ("screenshot" | "ui-tree", _) => Err((
                 StatusCode::BAD_REQUEST,
+                Code::BadRequest,
                 "Only screenshots accept format=png or format=jpeg.",
             )),
-            _ => Err((StatusCode::NOT_FOUND, "No such device operation.")),
+            _ => Err((
+                StatusCode::NOT_FOUND,
+                Code::NotFound,
+                "No such device operation.",
+            )),
         }
     }
 
     async fn reach(request: http::Request<Incoming>) -> Result<Self, Failure> {
         let invalid = (
             StatusCode::BAD_REQUEST,
+            Code::BadRequest,
             "Provide 1 to 64 touch targets with a role, a label or identifier, and a frame.",
         );
         if request.uri().query().is_some() {
             return Err(invalid);
         }
+        if other_type(&request) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Code::UnsupportedMediaType,
+                NOT_JSON,
+            ));
+        }
         let body = Limited::new(request.into_body(), tether_reach::BODY_LIMIT).collect();
         let bytes = timeout(Duration::from_secs(10), body)
             .await
-            .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "The request body timed out."))?
+            .map_err(|_| {
+                (
+                    StatusCode::REQUEST_TIMEOUT,
+                    Code::RequestTimeout,
+                    "The request body timed out.",
+                )
+            })?
             .map_err(|error| {
                 if error.is::<LengthLimitError>() {
                     (
                         StatusCode::PAYLOAD_TOO_LARGE,
+                        Code::TooLarge,
                         "The reach request exceeds 64 KiB.",
                     )
                 } else {
@@ -132,6 +177,7 @@ impl Read {
                         if count == 0 {
                             return Err((
                                 StatusCode::PAYLOAD_TOO_LARGE,
+                                Code::TooLarge,
                                 "A touch target exceeds the device request limit.",
                             ));
                         }
@@ -171,6 +217,7 @@ impl Read {
             }
             (_, Reply::Failed { .. }) => Err((
                 StatusCode::BAD_GATEWAY,
+                Code::BadGateway,
                 "The Mac could not read the device.",
             )),
             _ => Err(INVALID),
@@ -352,7 +399,7 @@ async fn inspect<'l>(
     let requests = operation.requests()?;
     let circuit = lease.open().await.map_err(|reason| match reason {
         CircuitError::Busy => BUSY,
-        CircuitError::Unavailable => UNAVAILABLE,
+        CircuitError::Unavailable => IN_USE,
         CircuitError::Overloaded => OVERLOADED,
         CircuitError::TimedOut => TIMEOUT,
         _ => LOST,
@@ -360,7 +407,7 @@ async fn inspect<'l>(
     let mut host = Circuit::new(circuit.socket);
     match receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)? {
         Reply::Ready => {}
-        Reply::Failed { .. } | Reply::Waiting { .. } => return Err(UNAVAILABLE),
+        Reply::Failed { .. } | Reply::Waiting { .. } => return Err(IN_USE),
         _ => return Err(INVALID),
     }
     // From here on the Mac has connected the device, and every way out ends that session.
@@ -424,7 +471,7 @@ async fn inspect<'l>(
 }
 
 /// How long a client refused for want of an inspection turn should wait before asking again.
-const BUSY_RETRY_AFTER: u32 = 2;
+const BUSY_RETRY_AFTER: u64 = 2;
 
 pub(super) async fn read(
     shared: &Arc<Shared>,
@@ -433,14 +480,9 @@ pub(super) async fn read(
     action: String,
     request: http::Request<Incoming>,
 ) -> Response<Body> {
-    let refuse = |(status, message): Failure| {
-        let mut response = error(shared, status, message);
-        if status == StatusCode::SERVICE_UNAVAILABLE {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, BUSY_RETRY_AFTER.into());
-        }
-        response
+    let refuse = |(status, code, message): Failure| {
+        let after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some(BUSY_RETRY_AFTER);
+        super::refuse(shared, status, code, message, after)
     };
     let parsed = if action == "reach" && request.method() == Method::POST {
         Read::reach(request).await
@@ -456,8 +498,11 @@ pub(super) async fn read(
     if shared.agent_releasing(&target.host, &target.device) {
         return refuse(RELEASING);
     }
-    if target.summary["busy"] != false || target.summary["state"] != "booted" {
-        return refuse(UNAVAILABLE);
+    if target.summary["state"] != "booted" {
+        return refuse(NOT_BOOTED);
+    }
+    if target.summary["busy"] != false {
+        return refuse(IN_USE);
     }
     // A turn of this device's Mac: Macs that have stopped answering keep one turn each and none
     // of the hub's.
@@ -468,7 +513,7 @@ pub(super) async fn read(
     {
         Ok(lease) => lease,
         Err(CircuitError::Overloaded) => return refuse(OVERLOADED),
-        Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
+        Err(CircuitError::Busy) => return refuse(IN_USE),
         Err(_) => return refuse(LOST),
     };
     let limit = match &operation {

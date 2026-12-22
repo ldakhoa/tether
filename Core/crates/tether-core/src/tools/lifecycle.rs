@@ -131,6 +131,9 @@ pub(super) async fn restart(
         let device = host.registry.resolve(Some(&id)).await?;
         check_restart(&device)?;
         check_slim_choice(&device, slim)?;
+        if device.kind == DeviceKind::Simulator {
+            host.registry.check_boot_as(&id, slim).await?;
+        }
         let name = &device.name;
         host.registry.shutdown(&id).await.map_err(|error| {
             failed(

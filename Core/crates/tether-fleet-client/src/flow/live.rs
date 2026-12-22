@@ -39,7 +39,7 @@ impl Config {
         let token = token.filter(|value| value.len() <= 4096)?;
         crate::remote_connect::authorization(token).ok()?;
         Some(Self {
-            dialer: Dialer::new(HubAddress::parse(raw).ok()?).ok()?,
+            dialer: Dialer::for_fleet(HubAddress::parse(raw).ok()?).ok()?,
             token: token.into(),
             run: run.map(str::to_owned),
             ci,

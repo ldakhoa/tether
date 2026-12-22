@@ -13,6 +13,8 @@ final class FleetModel {
     private let preferences: UserDefaults?
     private(set) var isEnabled: Bool
     private(set) var allowsAgents = false
+    /// What agents may use of this Mac for a device they hold, while they are allowed at all.
+    private(set) var holdExtras: HubLink.HoldExtras = []
     private(set) var usbDevices: [FleetUSBDevices.Choice] = []
     @ObservationIgnored private var usb: FleetUSBDevices?
     private(set) var origin: String?
@@ -86,6 +88,7 @@ final class FleetModel {
         isEnabled = enabled
         if !enabled {
             allowsAgents = false
+            holdExtras = []
             resetUSB()
         }
         preferences?.set(enabled, forKey: Preferences.remoteFleetEnabled)
@@ -174,11 +177,18 @@ final class FleetModel {
         guard isEnabled, allowed != allowsAgents, !allowed || !sharesUSB else { return }
         if allowed { resetUSB() }
         allowsAgents = allowed
-        link?.setAllowsAgents(allowed)
+        if !allowed { holdExtras = [] }
+        link?.setAllowsAgents(allowed, extras: holdExtras)
+    }
+
+    func setHoldExtra(_ extra: HubLink.HoldExtras, allowed: Bool) {
+        guard allowsAgents, allowed != holdExtras.isSuperset(of: extra) else { return }
+        if allowed { holdExtras.formUnion(extra) } else { holdExtras.subtract(extra) }
+        link?.setAllowsAgents(true, extras: holdExtras)
     }
 
     func start() {
-        link?.setAllowsAgents(allowsAgents)
+        link?.setAllowsAgents(allowsAgents, extras: holdExtras)
         link?.start()
     }
 
@@ -188,6 +198,7 @@ final class FleetModel {
 
     func stop() async {
         allowsAgents = false
+        holdExtras = []
         usb?.reset()
         usb = nil
         usbDevices = []

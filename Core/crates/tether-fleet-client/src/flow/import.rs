@@ -1,11 +1,15 @@
 mod code;
 mod commands;
 mod files;
+mod promote;
+mod repair;
+mod stage;
+pub(super) use promote::Promotion;
 #[cfg(test)]
 mod tests;
 mod variables;
 mod yaml;
-pub(super) use yaml::step_range;
+pub(super) use yaml::{ExpectLines, expect_lines, step_lines, step_range};
 
 use super::{Bindings, Flow, Step, format::MAX_STEPS};
 use crate::spec::Parsed;
@@ -39,6 +43,16 @@ struct Outcome {
     report: Value,
     yaml: Option<String>,
     retained: bool,
+    action: Action,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Preview,
+    Deferred,
+    Unchanged,
+    Written,
 }
 
 fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
@@ -54,6 +68,24 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
     if parsed.values("out").len() > 1 || parsed.value("device").is_some() {
         return Err("Import is offline. Specify at most one --out and no device.".into());
     }
+    let resume = parsed.has("resume");
+    let preview = parsed.has("preview");
+    let overwrite = parsed.has("overwrite");
+    if (preview && overwrite)
+        || ((preview || overwrite) && (resume || parsed.value("limit").is_some()))
+    {
+        return Err("Use --preview or --overwrite separately from --resume and --limit.".into());
+    }
+    let limit = match parsed.value("limit") {
+        None if parsed.value("repair-agent").is_some() => 1,
+        None => 500,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=500).contains(n) && parsed.values("limit").len() == 1)
+            .ok_or("Specify --limit once from 1 to 500.")?,
+    };
+    let repair = repair::Agent::parse(parsed)?;
     let env = Environment::cli(parsed.values("env"))?;
     let paths = files::discover(&parsed.positionals[1..], parsed.value("out"), format)?;
     let mut outcomes = Vec::new();
@@ -70,7 +102,9 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
         }
         outcomes.push(outcome);
     }
-    files::publish(&mut outcomes, parsed.has("overwrite"))?;
+    if !preview {
+        files::publish(&mut outcomes, overwrite, resume, limit, repair.as_ref())?;
+    }
     Ok(outcomes)
 }
 
@@ -90,7 +124,8 @@ pub(super) fn run(parsed: &Parsed, as_json: bool) -> i32 {
     let mut failed = false;
     for outcome in outcomes {
         let paths = outcome.paths;
-        let complete = outcome.report["complete"] == true;
+        let complete = outcome.report["complete"] == true && outcome.action != Action::Deferred;
+        let available = matches!(outcome.action, Action::Written | Action::Unchanged);
         failed |= !complete;
         let mut gaps = Vec::new();
         for item in outcome.report["items"].as_array().unwrap() {
@@ -105,17 +140,41 @@ pub(super) fn run(parsed: &Parsed, as_json: bool) -> i32 {
             "The old flow file remains in place. flow run still replays that older version.",
         );
         if as_json {
-            summaries.push(json!({"source":paths.source,"flow":complete.then_some(paths.flow),"report":paths.report,
+            summaries.push(json!({"source":paths.source,"flow":(complete && available).then_some(paths.flow),"report":available.then_some(paths.report),
+                "action":outcome.action,"assertions":outcome.report["assertions"],
                 "complete":complete,"gaps":gaps,"warning":warning}));
         } else {
+            if outcome.action == Action::Deferred {
+                println!("{}: deferred by --limit", paths.source.display());
+                continue;
+            }
+            if outcome.action == Action::Preview {
+                let result = if complete {
+                    "convertible".to_owned()
+                } else {
+                    format!("gaps: {}", gaps.join(", "))
+                };
+                println!(
+                    "{}: preview, {result} (source assertions {}, converted {})",
+                    paths.source.display(),
+                    outcome.report["assertions"]["source"],
+                    outcome.report["assertions"]["converted"]
+                );
+                continue;
+            }
             let result = if complete {
                 paths.flow.display().to_string()
             } else {
                 format!("gaps: {}", gaps.join(", "))
             };
             println!(
-                "{}: {result} (report: {})",
+                "{}: {}{result} (report: {})",
                 paths.source.display(),
+                if outcome.action == Action::Unchanged {
+                    "unchanged, "
+                } else {
+                    ""
+                },
                 paths.report.display()
             );
             if let Some(warning) = warning {
@@ -132,6 +191,7 @@ pub(super) fn run(parsed: &Parsed, as_json: bool) -> i32 {
 #[derive(Default)]
 struct Converter {
     documents: HashMap<PathBuf, Rc<Document>>,
+    revisions: Vec<Option<String>>,
     files: Vec<PathBuf>,
     stack: Vec<PathBuf>,
     via: Vec<Value>,
@@ -211,7 +271,7 @@ impl Converter {
                 }
             }
         }
-        let report = json!({"version":1,"source":{"format":FORMAT,"files":self.files},"complete":!self.gaps,
+        let report = json!({"version":1,"source":{"format":FORMAT,"files":self.files,"revisions":self.revisions},"complete":!self.gaps,
             "assertions":{"source":self.assertions,"converted":self.converted},"items":self.items});
         Outcome {
             paths,
@@ -219,6 +279,7 @@ impl Converter {
             report,
             yaml,
             retained: false,
+            action: Action::Preview,
         }
     }
 
@@ -312,7 +373,13 @@ impl Converter {
             return Ok(doc.clone());
         }
         self.files.push(path.to_owned());
-        let source = files::read(path).ok_or(1usize)?;
+        let source = files::read(path);
+        self.revisions.push(
+            source
+                .as_deref()
+                .map(|text| files::checksum(text.as_bytes())),
+        );
+        let source = source.ok_or(1usize)?;
         self.source_bytes += source.len();
         if self.source_bytes > 8 * 1024 * 1024 {
             return Err(1);

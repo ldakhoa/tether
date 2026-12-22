@@ -24,17 +24,20 @@ libc.workspace = true
 ring = "=0.17.14"
 serde.workspace = true
 serde_json.workspace = true
+tether-components = { path = "../tether-components" }
 tether-core = { workspace = true }
 tether-fleet-client = { path = "../tether-fleet-client" }
 tether-hub = { path = "../tether-hub" }
 tether-hub-link = { path = "../tether-hub-link" }
 tether-mcp = { path = "../tether-mcp" }
+tether-service = { path = "../tether-service" }
 tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 tether-core = { workspace = true, features = ["testing"] }
+tempfile = "=3.27.0"
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 
 [lints]

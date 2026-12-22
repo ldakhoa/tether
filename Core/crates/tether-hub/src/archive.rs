@@ -24,6 +24,9 @@ pub(crate) struct Metadata {
     pub process_name: Option<String>,
     pub version: Option<String>,
     pub number: Option<String>,
+    /// The ABI folders of an APK's native libraries, comma separated. Empty for an APK
+    /// without native code, and `None` for an iOS build.
+    pub abis: Option<String>,
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -35,6 +38,10 @@ const BAD_PATH: &str = "The archive contains an unsafe path.";
 const BAD_TYPE: &str = "The archive contains a link or special file.";
 const TOO_LARGE: &str = "The archive unpacks beyond the build size limit.";
 const APP_ROOT: &str = "The archive must contain one .app folder at the top level.";
+const DEVICE_BUILD: &str =
+    "An .ipa is a device build. Build for an iOS simulator instead and upload the .app.zip.";
+const BUNDLE: &str = "An .aab cannot be installed. Upload the APK instead.";
+const BAD_NAME: &str = "Upload a simulator .app.zip, .tar.gz or .tgz, or an Android .apk.";
 
 pub(crate) fn prepare(
     source: &Path,
@@ -49,8 +56,14 @@ fn prepare_file(source: &Path, filename: &str, output: &Path, limit: u64) -> Res
     let filename = filename.to_ascii_lowercase();
     let apk = filename.ends_with(".apk");
     let tar = filename.ends_with(".tgz") || filename.ends_with(".tar.gz");
+    if filename.ends_with(".ipa") {
+        return Err(DEVICE_BUILD.into());
+    }
+    if filename.ends_with(".aab") {
+        return Err(BUNDLE.into());
+    }
     if !apk && !tar && !filename.ends_with(".app.zip") {
-        return Err("Upload a simulator .app.zip, .tar.gz or .tgz, or an Android .apk.".into());
+        return Err(BAD_NAME.into());
     }
     let mut source = File::open(source)?;
     let size = source.metadata()?.len();
@@ -92,7 +105,8 @@ fn prepare_file(source: &Path, filename: &str, output: &Path, limit: u64) -> Res
         ipa.finish()?.flush()?;
         ios::metadata(&contents.manifest, &app, output)?
     } else {
-        let metadata = android::metadata(&contents.manifest, &contents.resources)?;
+        let mut metadata = android::metadata(&contents.manifest, &contents.resources)?;
+        metadata.abis = Some(abis(&contents.paths));
         source.rewind()?;
         if io::copy(&mut source.take(size), &mut output)? != size {
             return Err("The APK is incomplete.".into());
@@ -122,6 +136,24 @@ fn prepare_file(source: &Path, filename: &str, output: &Path, limit: u64) -> Res
         }
     }
     Ok(metadata)
+}
+
+/// The names between `lib/` and a shared library, which is how Android picks what to install.
+fn abis(paths: &BTreeMap<String, bool>) -> String {
+    let found: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .filter(|(_, directory)| !**directory)
+        .filter_map(|(path, _)| {
+            let (abi, library) = path.strip_prefix("lib/")?.split_once('/')?;
+            let plain = abi.len() <= 32
+                && abi
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
+            (plain && !library.contains('/') && library.ends_with(".so")).then_some(abi)
+        })
+        .take(16)
+        .collect();
+    found.into_iter().collect::<Vec<_>>().join(",")
 }
 
 fn text(value: &str) -> Option<String> {

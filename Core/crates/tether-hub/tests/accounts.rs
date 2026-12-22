@@ -226,6 +226,7 @@ async fn only_admins_can_end_or_transfer_another_members_exact_session() {
         device.id = format!("device-{index}");
         device.session = Some(tether_hub_link::SessionSummary {
             installation: None,
+            installation_event: None,
             id: Some(format!("hold-{index}")),
             state: if index == 4 { "waiting" } else { "held" }.into(),
             holder: holder.into(),
@@ -1911,5 +1912,307 @@ async fn the_join_pages_link_check_uses_nothing_up() {
     assert_eq!(
         action(&fleet, "", probe).await.status,
         StatusCode::FORBIDDEN
+    );
+}
+
+async fn upload_logo(fleet: &Fleet, cookie: &str, mime: &str, body: Vec<u8>) -> Answer {
+    fleet
+        .send(
+            "POST",
+            "/api/account/logo",
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", cookie),
+                ("content-type", mime),
+            ],
+            body,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_it() {
+    let mut fleet = Fleet::start("logo").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let png = include_bytes!("../web/fleet-icon.png").to_vec();
+    let settings = fleet.get("/api/account", &admin).await.json();
+    assert!(settings["logo"].is_null());
+    let name = json!({"action":"workspace","name":"Example team"});
+    assert_eq!(action(&fleet, &admin, name).await.status, StatusCode::OK);
+    let changed = upload_logo(&fleet, &admin, "image/png", png.clone()).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
+    let path = changed.json()["logo"].as_str().unwrap().to_owned();
+    assert!(path.starts_with("/api/account/logo/"));
+    let shown = fleet.get(&path, &viewer).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.header("content-type"), Some("image/png".into()));
+    assert_eq!(shown.header("cache-control"), Some("no-store".into()));
+    assert!(shown.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(fleet.get(&path, "").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        upload_logo(&fleet, "", "image/png", png.clone())
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        upload_logo(&fleet, &viewer, "image/png", png.clone())
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action(&fleet, &viewer, json!({"action":"remove_logo"}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let other = Fleet::start("another-logo").await;
+    let other_admin = cookie(action(&other, "", setup()).await);
+    assert_eq!(
+        fleet.get(&path, &other_admin).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        other.get(&path, &other_admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(other.get("/api/account", &other_admin).await.json()["logo"].is_null());
+    let raw = json!({"action":"set_logo", "png":"unverified", "version":"custom"});
+    assert_eq!(
+        action(&fleet, &admin, raw).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let different_origin = fleet
+        .send(
+            "POST",
+            "/api/account/logo",
+            &[
+                ("origin", "https://another.example"),
+                ("cookie", &admin),
+                ("content-type", "image/png"),
+            ],
+            png.clone(),
+        )
+        .await;
+    assert_eq!(different_origin.status, StatusCode::FORBIDDEN);
+    for (mime, body) in [
+        ("image/png", Vec::new()),
+        ("image/png", png[..30].to_vec()),
+        ("image/jpeg", png.clone()),
+        ("image/svg+xml", b"<svg/>".to_vec()),
+        ("image/jpeg", vec![0xff, 0xd8, 0xff, 0xd9]),
+    ] {
+        assert_eq!(
+            upload_logo(&fleet, &admin, mime, body).await.status,
+            StatusCode::BAD_REQUEST,
+            "{mime}"
+        );
+    }
+    assert_eq!(
+        upload_logo(&fleet, &admin, "image/png", vec![0u8; 2 * 1024 * 1024 + 1])
+            .await
+            .status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    fleet.restart().await;
+    for person in [&admin, &viewer] {
+        let account = fleet.get("/api/account", person).await.json();
+        assert_eq!(account["logo"], path);
+        assert_eq!(account["workspace"], "Example team");
+        let devices = fleet.get("/api/fleet", person).await.json();
+        assert_eq!(devices["logo"], path);
+        assert_eq!(fleet.get(&path, person).await.body, shown.body);
+    }
+    // A JPEG at the exact upload limit is accepted. Fill the image with
+    // legal comment segments and make sure none survive conversion.
+    let photo = image::RgbImage::from_pixel(240, 120, image::Rgb([40, 120, 220]));
+    let mut file = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut file, image::ImageFormat::Jpeg).unwrap();
+    let jpeg = file.into_inner();
+    let mut upload = jpeg[..2].to_vec();
+    let mut remaining = 2 * 1024 * 1024 - jpeg.len();
+    while remaining > 0 {
+        let bytes = if remaining > 65004 { 65000 } else { remaining };
+        upload.extend_from_slice(&[0xff, 0xfe]);
+        upload.extend_from_slice(&((bytes - 2) as u16).to_be_bytes());
+        upload.resize(upload.len() + bytes - 4, b'x');
+        remaining -= bytes;
+    }
+    upload.extend_from_slice(&jpeg[2..]);
+    assert_eq!(upload.len(), 2 * 1024 * 1024);
+    let changed = upload_logo(&fleet, &admin, "image/jpeg", upload).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
+    let replacement = changed.json()["logo"].as_str().unwrap().to_owned();
+    assert_ne!(replacement, path);
+    assert_eq!(
+        fleet.get(&path, &viewer).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let icon = fleet.get(&replacement, &viewer).await;
+    assert_eq!(icon.status, StatusCode::OK);
+    let bitmap = image::load_from_memory_with_format(&icon.body, image::ImageFormat::Png).unwrap();
+    assert_eq!((bitmap.width(), bitmap.height()), (96, 48));
+    assert!(icon.body.len() < 4096);
+    assert_eq!(
+        other.get(&replacement, &other_admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        action(&fleet, &admin, json!({"action":"remove_logo"}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert!(fleet.get("/api/account", &admin).await.json()["logo"].is_null());
+    assert_eq!(
+        fleet.get(&replacement, &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[path = "accounts/capture.rs"]
+mod capture;
+#[path = "accounts/mail.rs"]
+mod mail;
+#[path = "accounts/refusals.rs"]
+mod refusals;
+
+#[tokio::test]
+async fn a_token_changes_its_owners_favorites_and_views_and_nothing_else_of_the_account() {
+    let fleet = Fleet::start("account-token-personal").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let page = PageServer::start("studio").await;
+    let mac = fleet.add_mac("Studio Mac");
+    let _connection = fleet
+        .connect(&mac, &page, StandIn::new("Test iPhone"))
+        .await;
+    let listed = async |cookie: &str| fleet.get("/api/fleet", cookie).await.json();
+    support::eventually("a device is listed", async || {
+        !listed(&viewer).await["hosts"][0]["devices"][0].is_null()
+    })
+    .await;
+    let device = listed(&viewer).await["hosts"][0]["devices"][0]["id"].clone();
+    let other = listed(&admin).await["member_id"].clone();
+    let create = async |cookie: &str, name: &str, devices: bool, host: bool| {
+        let body = json!({"action":"token", "name":name, "days":7, "host":host,
+            "write":false, "devices":devices});
+        action(&fleet, cookie, body).await.json()
+    };
+    let view = create(&viewer, "Script", false, false).await;
+    let token = view["token"].as_str().unwrap();
+    // A script names no origin and holds no cookie.
+    let scripted = async |token: &str, body: Value| {
+        fleet
+            .send(
+                "POST",
+                "/api/account",
+                &[
+                    ("authorization", &format!("Bearer {token}")),
+                    ("content-type", "application/json"),
+                ],
+                body.to_string(),
+            )
+            .await
+    };
+
+    let favorite = |enabled: bool| json!({"action":"favorite", "host":"studio-mac", "device":device, "enabled":enabled});
+    assert_eq!(scripted(token, favorite(true)).await.status, StatusCode::OK);
+    assert_eq!(
+        listed(&viewer).await["hosts"][0]["devices"][0]["favorite"],
+        true
+    );
+    assert_eq!(
+        listed(&admin).await["hosts"][0]["devices"][0]["favorite"],
+        false
+    );
+    let mut devices = serde_json::Map::new();
+    devices.insert("studio-mac".into(), json!([device]));
+    let many = json!({"action":"set_favorites", "devices":devices, "enabled":false});
+    assert_eq!(scripted(token, many.clone()).await.status, StatusCode::OK);
+    assert_eq!(
+        listed(&viewer).await["hosts"][0]["devices"][0]["favorite"],
+        false
+    );
+
+    let filters = json!({"words":"Phone", "version":""});
+    let save = json!({"action":"save_device_view", "name":"Phones", "filters":filters});
+    let saved = scripted(token, save.clone()).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let id = saved.json()["id"].clone();
+    assert_eq!(listed(&viewer).await["device_views"][0]["id"], id);
+
+    // Naming somebody else reaches nothing of theirs.
+    for mut body in [
+        save.clone(),
+        many.clone(),
+        json!({"action":"delete_device_view", "id":id}),
+    ] {
+        body["member"] = other.clone();
+        assert_eq!(scripted(token, body).await.status, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(listed(&admin).await["device_views"], json!([]));
+    let delete = json!({"action":"delete_device_view", "id":id});
+    assert_eq!(scripted(token, delete).await.status, StatusCode::OK);
+    assert_eq!(listed(&viewer).await["device_views"], json!([]));
+
+    // Every other action of the account address, from an administrator's token too.
+    let admins = create(&admin, "Admin script", false, false).await;
+    let admins = admins["token"].as_str().unwrap();
+    let password = "new password";
+    let others = [
+        json!({"action":"setup", "name":"A", "email":"a@example.com", "password":password}),
+        json!({"action":"sign_in", "email":"a@example.com", "password":password}),
+        json!({"action":"accept", "name":"A", "secret":"none", "password":password}),
+        json!({"action":"password", "current":PASSWORD, "password":password}),
+        json!({"action":"sign_out_others", "current":PASSWORD}),
+        json!({"action":"profile", "name":"Changed"}),
+        json!({"action":"manual_capture", "member":other, "enabled":true}),
+        json!({"action":"set_visibility", "member":other, "devices":devices, "hidden":true}),
+        json!({"action":"device", "host":"studio-mac", "device":device, "name":"X", "hidden":true}),
+        json!({"action":"workspace", "name":"Changed"}),
+        json!({"action":"remove_logo"}),
+        json!({"action":"disconnect_grace", "seconds":60}),
+        json!({"action":"reset_disconnect_grace"}),
+        json!({"action":"invite", "role":"admin", "email":"b@example.com"}),
+        json!({"action":"revoke_invitation", "id":"none"}),
+        json!({"action":"revoke_reset", "id":"none"}),
+        json!({"action":"reset", "id":other}),
+        json!({"action":"role", "id":other, "role":"viewer"}),
+        json!({"action":"remove", "id":other}),
+        json!({"action":"token", "name":"More", "days":7, "host":true, "write":true}),
+        json!({"action":"revoke", "id":"none"}),
+    ];
+    for body in others {
+        for token in [token, admins] {
+            let answer = scripted(token, body.clone()).await;
+            assert_eq!(
+                answer.status,
+                StatusCode::FORBIDDEN,
+                "{body}: {}",
+                answer.text()
+            );
+        }
+    }
+
+    // Only a token that can read, and only while it works.
+    let host = create(&admin, "Office Mac", false, true).await;
+    let host = host["token"].as_str().unwrap();
+    assert_eq!(
+        scripted(host, favorite(true)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let tokens = fleet.get("/api/account", &viewer).await.json()["tokens"].clone();
+    let revoke = json!({"action":"revoke", "id":tokens[0]["id"]});
+    assert_eq!(action(&fleet, &viewer, revoke).await.status, StatusCode::OK);
+    assert_eq!(
+        scripted(token, favorite(true)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        listed(&viewer).await["hosts"][0]["devices"][0]["favorite"],
+        false
     );
 }

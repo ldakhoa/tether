@@ -56,6 +56,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let namedApplications = Mutex<[Int32: TimeInterval]>([:])
     /// The process of the app this session launched last, and when it asked for the launch.
     private let lastLaunch = Mutex<(pid: Int32, at: TimeInterval)?>(nil)
+    /// The app launched with the offline notice, if any (`SimulatorOfflineNotice`).
+    let offlineNoticeState = OfflineNoticeState()
     /// The last process found drawn over the app this session launched (see `coversLaunch`), and
     /// when, in seconds since 1970.
     private let lastCover = Mutex<(pid: Int32, at: TimeInterval)?>(nil)
@@ -726,6 +728,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             try await typeThroughPasteboard(text)
             return
         }
+        try await typeKeys(text, strokes)
+    }
+
+    private func typeKeys(_ text: String, _ strokes: [Keystroke]) async throws {
         try checkOpen()
         let platform = device.platform
         let turnedOffNow = platform == .iOS || platform == .iPadOS || platform == .visionOS
@@ -737,6 +743,39 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             }
         } else {
             try await type(strokes, checkPasswordSheet: turnedOffNow)
+        }
+    }
+
+    /// Typing over the route a run asked for. `.direct` needs the operator's list, like the
+    /// automatic route for other scripts, and then sends every character that way. `.keys` never
+    /// leaves the keyboard, so text the US layout cannot make is refused.
+    public func typeText(_ text: String, route: TypingRoute) async throws {
+        guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
+        switch route {
+        case .keys:
+            guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
+                throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")
+            }
+            try await typeKeys(text, strokes)
+        case .direct:
+            guard device.platform == .iOS || device.platform == .iPadOS else {
+                throw DeviceError.unsupported("direct typing outside an iOS or iPadOS simulator")
+            }
+            guard let policy = directTyping else { throw DeviceError.operationFailed(DirectTyping.notListed) }
+            try checkOpen()
+            try Task.checkCancellation()
+            guard let app = try? await foregroundApp(), let pid = app.processID, policy.allows(app) else {
+                try Task.checkCancellation()
+                throw DeviceError.operationFailed(DirectTyping.notListed)
+            }
+            let web = policy.webBundles.contains(app.bundleID)
+            _ = await GuestPreparation.passwordAutoFill.prepare(guest)
+            try checkOpen()
+            try Task.checkCancellation()
+            let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID,
+                                                          processID: pid, web: web)
+            try Task.checkCancellation()
+            try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
         }
     }
 

@@ -32,13 +32,13 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
             .components(separatedBy: .controlCharacters).joined(separator: " ").prefix(320))
     }
 
-    func link(server: RemoteControlServer, sharing: HostSessions, agents: TetherAgentServer) throws -> HubLink {
+    func link(server: RemoteControlServer, sharing: HostSessions, agents: HubLink.Agents) throws -> HubLink {
         try sharing.link(server: server, hub: origin, token: token, agents: agents)
     }
 }
 
 protocol FleetLink: Sendable {
-    func setAllowsAgents(_ allowed: Bool)
+    func setAllowsAgents(_ allowed: Bool, extras: HubLink.HoldExtras)
     func statusUpdates() -> AsyncStream<HubLinkStatus>
     func events() -> AsyncStream<HubLinkEvent>
     func start()
@@ -149,6 +149,10 @@ actor FleetHost: AgentDeviceHolds {
         }
     }
 
+    func capacity() async -> MacCapacityReport? {
+        await connection?.sessions.capacityReport()
+    }
+
     func endStart(deviceID: String) async {
         await connection?.sessions.endStart(deviceID)
     }
@@ -217,7 +221,9 @@ struct FleetHosting: Sendable {
                 toolRunner: AgentToolRunner(server: server, fleetRegistry: registry), sessions: sessions
             )
             do {
-                let link = try enrollment.link(server: remote.loaded(), sharing: sharing, agents: server)
+                let link = try enrollment.link(
+                    server: remote.loaded(), sharing: sharing, agents: .init(server: server, state: state, devicePorts: HostPorts())
+                )
                 return FleetConnection(service: remote, link: link, sessions: sessions, usb: usb)
             } catch {
                 await sessions.endAll()

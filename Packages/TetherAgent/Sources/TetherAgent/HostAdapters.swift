@@ -11,6 +11,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
     private let jevScope: @Sendable () -> JevScope
     private let jevAPIKey: @Sendable () async throws -> String?
     private let inputObserver: AgentInputObserver?
+    private let holds: (any AgentDeviceHolds)?
     /// The adapter of each device's current session, so the core and the app drive one session.
     private let sessions = Mutex<[String: SessionAdapter]>([:])
     /// The simulators agents made as temporary, so a Tether that crashed deletes them at its next
@@ -23,7 +24,8 @@ final class RegistryDeviceHost: FfiDeviceHost {
         registry: DeviceRegistry, gate: (any ScreenGate)? = nil,
         temporary: TemporarySimulatorRecord = .standard,
         jevScope: @escaping @Sendable () -> JevScope = { .off },
-        jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil
+        jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil,
+        holds: (any AgentDeviceHolds)? = nil
     ) {
         self.registry = registry
         self.gate = gate
@@ -31,6 +33,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
         self.jevAPIKey = jevAPIKey
         self.temporary = temporary
         self.inputObserver = inputObserver
+        self.holds = holds
+    }
+
+    func capacity() async -> FfiMacCapacity? {
+        await FfiMacCapacity(holds?.capacity() ?? registry.capacity.report())
     }
 
     func devices(refresh: Bool) async throws -> [FfiDevice] {
@@ -75,8 +82,18 @@ final class RegistryDeviceHost: FfiDeviceHost {
     /// as the Mac app's Restart as Slim does; an agent's restart never sets it.
     func bootAs(deviceId: String, slim: Bool?, remember: Bool) async throws {
         let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
-        let options = slim.map { BootOptions(slimChoice: $0, remembersSlimChoice: remember) } ?? before ?? BootOptions()
-        try await bridging { try await registry.boot(DeviceID(deviceId), options: options) }
+        try await bridging {
+            let id = DeviceID(deviceId)
+            var options = slim.map { BootOptions(slimChoice: $0, remembersSlimChoice: remember) } ?? before ?? BootOptions()
+            // It ran with a tier this Mac no longer accepts: it starts as this Mac starts one.
+            if slim == nil, (try? await registry.checkStart(id, options: options)) == nil { options = BootOptions() }
+            try await registry.boot(id, options: options)
+        }
+    }
+
+    func checkBootAs(deviceId: String, slim: Bool?) async throws {
+        guard let slim else { return }
+        try await bridging { try await registry.checkStart(DeviceID(deviceId), options: BootOptions(slimChoice: slim)) }
     }
 
     func simulatorRuntimes() async throws -> [FfiSimulatorRuntimeCache] {
@@ -87,19 +104,35 @@ final class RegistryDeviceHost: FfiDeviceHost {
         FfiSimulatorRuntimeCache(try await bridging { try await registry.buildSharedCache(runtimeID: runtimeId) })
     }
 
-    func openSession(deviceId: String) async throws {
-        let session = try await bridging { try await registry.session(for: DeviceID(deviceId)) }
-        sessions.withLock { sessions in
-            if sessions[deviceId]?.session !== session {
-                sessions[deviceId] = SessionAdapter(
-                    session, gate: gate, jevScope: jevScope, jevAPIKey: jevAPIKey, inputObserver: inputObserver
-                )
-            }
-        }
+    private final class ReviewRegistration: FfiReviewRegistration {
+        let check: @Sendable () -> Bool
+        init(_ check: @escaping @Sendable () -> Bool) { self.check = check }
+        func current() -> Bool { check() }
     }
 
-    func session(deviceId: String) -> (any FfiSessionHost)? {
-        sessions.withLock { $0[deviceId] }
+    func reviewRegistration(deviceId: String, registration: String) async -> FfiReviewCheck? {
+        guard let check = await registry.reviewCheck(for: DeviceID(deviceId), registration: registration) else { return nil }
+        return FfiReviewCheck(registration: ReviewRegistration(check))
+    }
+
+    func openSession(
+        deviceId: String, expectedEmulatorGeneration: String? = nil, reviewRegistration: String? = nil
+    ) async throws -> FfiOpenedSession {
+        let session = try await bridging {
+            try await registry.session(
+                for: DeviceID(deviceId), expectedEmulatorGeneration: expectedEmulatorGeneration,
+                reviewRegistration: reviewRegistration
+            )
+        }
+        let opened = sessions.withLock { sessions -> SessionAdapter in
+            if let existing = sessions[deviceId], existing.session === session { return existing }
+            let adapter = SessionAdapter(
+                session, gate: gate, jevScope: jevScope, jevAPIKey: jevAPIKey, inputObserver: inputObserver
+            )
+            sessions[deviceId] = adapter
+            return adapter
+        }
+        return FfiOpenedSession(session: opened)
     }
 
     func createSimulator(name: String, model: String, osVersion: String?, temporary isTemporary: Bool) async throws -> FfiDevice {

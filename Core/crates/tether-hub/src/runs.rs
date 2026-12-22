@@ -272,7 +272,33 @@ fn failed_checks(step: &Value, index: usize) -> Option<Value> {
         if !seen.insert((group, entry)) || item["before"] != before {
             return None;
         }
-        result.push(json!({"group":group,"entry":entry,"before":before,"numeric":item["numeric"].as_bool()?}));
+        let mut check = json!({"group":group,"entry":entry,"before":before,"numeric":item["numeric"].as_bool()?});
+        // The flow file's line, from a client that knows it. An older client sends none.
+        if let Some(line) = item["line"]
+            .as_u64()
+            .filter(|line| (1..=1_000_000).contains(line))
+        {
+            check["line"] = json!(line);
+        }
+        result.push(check);
+    }
+    Some(Value::Array(result))
+}
+
+/// Line ranges of the flow file to delete to accept a failed check. At most 16, each from a
+/// first line to a later or equal last line.
+fn remove_lines(step: &Value) -> Option<Value> {
+    let ranges = step["removeLines"]
+        .as_array()
+        .filter(|items| (1..=16).contains(&items.len()))?;
+    let mut result = Vec::new();
+    for range in ranges {
+        let pair = range.as_array().filter(|pair| pair.len() == 2)?;
+        let (first, last) = (pair[0].as_u64()?, pair[1].as_u64()?);
+        if !(1..=1_000_000).contains(&first) || last < first || last > 1_000_000 {
+            return None;
+        }
+        result.push(json!([first, last]));
     }
     Some(Value::Array(result))
 }
@@ -312,6 +338,9 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
             && let Some(checks) = failed_checks(step, index)
         {
             row["expectations"] = checks;
+            if let Some(lines) = remove_lines(step) {
+                row["removeLines"] = lines;
+            }
         }
         results.push(row);
     }
@@ -631,7 +660,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
     let limit = query["limit"]
         .as_str()
         .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(50)
+        .unwrap_or(crate::RUN_PAGE_SIZE)
         .clamp(1, 100);
     let before = query.get("before").map(id).transpose()?;
     let after = query.get("after").map(id).transpose()?;
@@ -787,6 +816,49 @@ pub fn detail(database: &Connection, run: &str) -> Result<Value> {
 mod reporting_tests {
     use super::*;
     use crate::{accounts::Role, history::History};
+
+    #[test]
+    fn a_failed_check_keeps_its_file_lines_within_limits_and_an_older_report_needs_none() {
+        let check = json!({"group":"appear","entry":1,"before":false,"numeric":false});
+        let mut step = json!({
+            "index":0,"name":"tap","status":"failed","effect":"failed","durationMs":1,
+            "expectations":[check], "removeLines":[[4, 6], [9, 9]],
+        });
+        step["expectations"][0]["line"] = json!(5);
+        let report = |step: &Value| {
+            steps(&json!({"status":"failed","failureKind":"product","steps":[step]}))
+                .unwrap()
+                .remove(0)
+        };
+        let row = report(&step);
+        assert_eq!(row["expectations"][0]["line"], 5);
+        assert_eq!(row["removeLines"], json!([[4, 6], [9, 9]]));
+
+        for lines in [
+            json!([[6, 4]]),
+            json!([[0, 4]]),
+            json!([[1, 1_000_001]]),
+            json!([[1, 2, 3]]),
+            Value::Array(vec![json!([1, 1]); 17]),
+            json!([["1", "2"]]),
+        ] {
+            let mut bad = step.clone();
+            bad["removeLines"] = lines;
+            let row = report(&bad);
+            assert!(row.get("removeLines").is_none(), "{row}");
+            assert!(row.get("expectations").is_some());
+        }
+        step["expectations"][0]["line"] = json!(0);
+        assert!(report(&step)["expectations"][0].get("line").is_none());
+
+        let old = json!({
+            "index":0,"name":"tap","status":"failed","effect":"failed","durationMs":1,
+            "expectations":[check],
+        });
+        let row = report(&old);
+        assert_eq!(row["expectations"], json!([check]));
+        assert!(row.get("removeLines").is_none());
+    }
 
     #[test]
     fn heartbeat_is_negotiated_owner_bound_and_survives_restart() {

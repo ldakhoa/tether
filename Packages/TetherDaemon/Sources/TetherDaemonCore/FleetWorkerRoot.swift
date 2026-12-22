@@ -33,6 +33,10 @@ final class FleetWorkerRoot: Sendable {
             throw DaemonOptionError(message: "Worker state must remain private, owned by this user and in its original location.")
         }
         let other = simulator ? "FleetAVDs" : "FleetDevices"
+        // A copy of a saved device lives only while a worker makes its own from it.
+        guard fstatat(descriptor, FleetSimulatorSeed.component, &current, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT else {
+            throw DaemonOptionError(message: "A killed worker left copied device files. Run tether-fleet worker recover before restarting.")
+        }
         guard fstatat(descriptor, other, &current, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT else {
             throw DaemonOptionError(message: "Cannot exclude existing \(other) state. Use a separate worker directory.")
         }

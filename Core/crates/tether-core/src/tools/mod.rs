@@ -13,12 +13,14 @@ pub mod call;
 pub mod camera;
 pub mod catalog;
 pub mod clipboard;
+pub mod defaults;
 pub mod device_control;
 pub mod device_list;
 pub mod emulator_events;
 pub mod exec;
 mod gesture;
 pub mod language;
+pub mod lease_operation;
 mod left_running;
 mod lifecycle;
 pub mod locks;
@@ -319,6 +321,17 @@ impl ToolHost {
         }
     }
 
+    /// Forget the device's live screens, including a draft still open in the Mac app.
+    pub fn retire_device_refs(&self, device_id: &str) {
+        self.ax_refs.retire(device_id);
+    }
+
+    /// Called synchronously when a virtual device leaves the host's registry.
+    pub fn retire_device(&self, device_id: &str) {
+        self.reviews.withdraw_device(device_id);
+        self.retire_device_refs(device_id);
+    }
+
     /// Gives a Mac review draft anchors for the frozen screen. Only the screen the person
     /// submits with elements becomes the local agents' next diff baseline.
     pub fn snapshot_review_elements(
@@ -330,7 +343,7 @@ impl ToolHost {
             self.ax_refs
                 .review(device_id, &crate::ax_refs::RefOwner::Agents, tree);
         let elements = review::anchors(snapshot);
-        self.reviews.stage_screen(device_id, draft, &elements);
+        draft.stage(&self.reviews, &elements);
         elements
     }
 }

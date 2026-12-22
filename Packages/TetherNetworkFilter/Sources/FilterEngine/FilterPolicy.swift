@@ -1,20 +1,8 @@
 import Foundation
 import Network
+import SimulatorOwner
 import Synchronization
 import TetherNetworkFilter
-
-struct ProcessIdentity: Equatable, Sendable {
-    let pid: pid_t
-    let parent: pid_t
-    let user: uid_t
-    let birth: UInt64
-    let name: String
-}
-
-struct SimulatorRoot: Equatable, Sendable {
-    let device: UUID
-    let process: ProcessIdentity
-}
 
 struct FilterClient: Hashable, Sendable {
     let id = UUID()
@@ -110,22 +98,11 @@ final class FilterPolicy: Sendable {
     }
 
     func blocks(pid: pid_t, user: uid_t, process: (pid_t) -> ProcessIdentity?) -> Bool {
-        guard pid > 1, hasLease(for: user) else { return false }
-        var current = pid
-        var childBirth = UInt64.max
-        for _ in 0..<64 {
-            guard let entry = process(current), entry.pid == current, entry.user == user,
-                  entry.birth > 0, entry.birth <= childBirth else { return false }
-            if entry.name == "launchd_sim" {
-                return state.withLock { state in
-                    let instant = now()
-                    return state.leases.values.contains { $0.root.process == entry && $0.deadline > instant }
-                }
-            }
-            guard entry.parent > 1, entry.parent != current else { return false }
-            childBirth = entry.birth
-            current = entry.parent
+        guard pid > 1, hasLease(for: user),
+              let root = SimulatorProcesses.root(above: pid, user: user, process: process) else { return false }
+        return state.withLock { state in
+            let instant = now()
+            return state.leases.values.contains { $0.root.process == root && $0.deadline > instant }
         }
-        return false
     }
 }

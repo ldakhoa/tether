@@ -8,9 +8,12 @@ public struct PhysicalBackendOptions: Sendable {
     /// List simulators too (devicectl sees them), to exercise the devicectl paths without a
     /// phone. Off in the app.
     public var includeSimulators: Bool
-    /// When set, list only the devices with these hardware UDIDs (any case) and leave every
-    /// other device alone: for tests that must not reach the person's own devices.
-    public var onlyUDIDs: Set<String>?
+    /// When set, list only the devices with these hardware UDIDs (uppercase) and leave every
+    /// other device alone: for tests that must not reach the person's own devices, and for a
+    /// Mac that offers only its enrolled lab phones. Read at every listing, so a list that
+    /// changes while the backend runs applies from the next one.
+    public var onlyUDIDs: Set<String>? { listedUDIDs() }
+    private let listedUDIDs: @Sendable () -> Set<String>?
     /// When the XCUITest driver may be built, installed and started on a device. Starting it on
     /// a physical device installs a test runner there, so the app should ask first.
     public var driverPolicy: DriverPolicy
@@ -25,8 +28,16 @@ public struct PhysicalBackendOptions: Sendable {
     /// Whether opening a device on USB may show the macOS camera prompt, which the live stream
     /// needs answered once. Off for tools that run unattended.
     public var asksForCameraAccess: Bool
+    /// Told each time what controls a device starts on it: the test runner answers, or the
+    /// device's own input service opened.
+    public var driverStarted: @Sendable (DeviceID, DriverBackend) -> Void
     /// Extra environment for every `xcrun` call, e.g. `DEVELOPER_DIR`.
     public var environment: [String: String]
+
+    /// What input goes through on a real device.
+    public enum DriverBackend: String, Sendable {
+        case xctest, hid
+    }
 
     public enum DriverPolicy: Sendable {
         /// Never: input and the UI tree throw `.unsupported`.
@@ -69,20 +80,28 @@ public struct PhysicalBackendOptions: Sendable {
     public init(
         includeSimulators: Bool = false,
         onlyUDIDs: Set<String>? = nil,
+        listedUDIDs: (@Sendable () -> Set<String>)? = nil,
         driverPolicy: DriverPolicy = .simulatorsOnly,
         driverConfiguration: @escaping @Sendable () -> DriverConfiguration = { .fromEnvironment() },
         pollInterval: Duration = .seconds(30),
         mirror: MirrorPolicy = .automatic,
         asksForCameraAccess: Bool = false,
+        driverStarted: @escaping @Sendable (DeviceID, DriverBackend) -> Void = { _, _ in },
         environment: [String: String] = [:]
     ) {
         self.includeSimulators = includeSimulators
-        self.onlyUDIDs = onlyUDIDs.map { Set($0.map { $0.uppercased() }) }
+        if let listedUDIDs {
+            self.listedUDIDs = { Set(listedUDIDs().map { $0.uppercased() }) }
+        } else {
+            let fixed = onlyUDIDs.map { Set($0.map { $0.uppercased() }) }
+            self.listedUDIDs = { fixed }
+        }
         self.driverPolicy = driverPolicy
         self.driverConfiguration = driverConfiguration
         self.pollInterval = pollInterval
         self.mirror = mirror
         self.asksForCameraAccess = asksForCameraAccess
+        self.driverStarted = driverStarted
         self.environment = environment
     }
 }
@@ -282,10 +301,11 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     private func readRecords() async throws -> [PhysicalMapping.DeviceRecord] {
         let started = ContinuousClock.now
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
+        let only = options.onlyUDIDs
         var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
         for device in list.devices {
             guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
-            if let only = options.onlyUDIDs, !only.contains(record.udid?.uppercased() ?? "") { continue }
+            if let only, !only.contains(record.udid?.uppercased() ?? "") { continue }
             let id = record.descriptor.id
             state.withLock { state in
                 let previous = state.records[id]

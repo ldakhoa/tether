@@ -563,19 +563,26 @@ actor HostClientSession {
         }
         let link = self.link
         let server = self.server
+        let supportsReviewRegistration = version >= 16
         let offersAppUpload = version >= 9 && runner is any RemoteAppInstaller
         let connection = id
         let member = clientID.flatMap { server.sessionPerson(forClient: $0)?.memberID }
         Task {
-            var tools = await runner.tools().filter { server.offersToBrowser($0.name) }
+            var tools = await runner.tools().filter {
+                server.offersToBrowser($0.name) && ($0.name != "save_review" || supportsReviewRegistration)
+            }
             if let sessions = server.deviceSessions, !(await sessions.mayManageDevices(connection)) {
                 tools.removeAll { DeviceSessions.managementTools.contains($0.name) }
             } else if member != nil, server.deviceSessions != nil, tools.contains(where: { $0.name == "delete_simulator" }) {
                 tools.append(RemoteTool(name: DeviceSessions.deleteFree, title: "Delete Free Device"))
             }
+            let asking = await runner.askingTools()
             if server.simulatorNetwork != nil, tools.contains(where: { $0.name == "set_device_setting" }),
-               !(await runner.askingTools()).contains("set_device_setting") {
+               !asking.contains("set_device_setting") {
                 tools.append(RemoteTool(name: BrowserSimulatorNetwork.tool, title: "Simulator Network"))
+                if BrowserSimulatorNetwork.mayRestartApps(tools: tools, asking: asking) {
+                    tools.append(RemoteTool(name: BrowserSimulatorNetwork.appCapability, title: "Tell the App It Is Offline"))
+                }
             }
             if offersAppUpload { tools.append(RemoteTool(name: BrowserAppUpload.capability, title: "Add Apps")) }
             if member != nil, server.deviceSessions != nil, await runner.allowsAppLogs() {
@@ -606,6 +613,11 @@ actor HostClientSession {
         }
         guard argumentsJSON.utf8.count <= RemoteToolLimits.maxArgumentsBytes else {
             return refuse(.failed, "The arguments are larger than \(RemoteToolLimits.maxArgumentsBytes / 1024) KB.")
+        }
+        // Older pages cannot distinguish two guests with the same ID. Keep their
+        // read tools available, but require a fresh page before accepting a write.
+        if tool == "save_review", version < 16 {
+            return refuse(.unsupported, "Reload the browser page to submit a review.")
         }
         if tool == "flow_cancel" {
             struct Stop: Decodable { let requestId: UInt32 }
@@ -688,6 +700,8 @@ actor HostClientSession {
                           let session = await self?.sessions[deviceID], !Task.isCancelled else {
                         throw RemoteToolRefusal("Only the holder of a live simulator can change its network.")
                     }
+                    try BrowserSimulatorNetwork.checkMayRestartApp(
+                        call.argumentsJSON, tools: await runner.tools(), asking: await runner.askingTools())
                     let output = try await network.run(call, session: session, access: access, tools: permission)
                     result = .tool(RemoteToolLimits.reply(output))
                 } catch let refusal as RemoteToolRefusal {
@@ -783,7 +797,10 @@ actor HostClientSession {
                     throw RemoteToolRefusal("The tool or device name is not valid.")
                 }
                 let asks = await runner.askingTools().contains(tool)
-                let limit = RemoteToolLimits.limit(for: tool, asks: asks)
+                let limit = RemoteToolLimits.limit(for: tool, asks: asks, start: server.deviceSessions?.startLimit)
+                var limited = call
+                limited.limit = limit
+                let request = limited
                 // A restart or an erase turns the device on again: on a Mac that keeps sessions it
                 // waits for its turn to start, as a boot does.
                 let sessions = await Self.startsDevice(tool, deviceID, registry) ? server.deviceSessions : nil
@@ -811,8 +828,17 @@ actor HostClientSession {
                 let output: RemoteToolOutput
                 do {
                     output = try await withTimeout(limit, what: tool) {
-                        try await server.runBrowserTool(
-                            call, session: sessionID, work: work, on: runner,
+                        if tool == "save_review" {
+                            struct Target: Decodable { let device_registration: String }
+                            guard let target = try? JSONDecoder().decode(Target.self, from: Data(argumentsJSON.utf8)),
+                                  let current = await registry.reviewCheck(
+                                    for: DeviceID(deviceID), registration: target.device_registration
+                                  ), current() else {
+                                throw RemoteToolRefusal("The device changed. Start the review again.")
+                            }
+                        }
+                        return try await server.runBrowserTool(
+                            request, session: sessionID, work: work, on: runner,
                             deletingFree: deletingFree, captureAdmission: captureAdmission
                         )
                     }
@@ -929,6 +955,7 @@ actor HostClientSession {
     private func subscribeDevices() {
         guard deviceTask == nil else { return }
         let updates = registry.deviceUpdates()
+        let registered = isBrowser && version >= 16
         let registry = self.registry
         let link = self.link
         let server = self.server
@@ -958,9 +985,29 @@ actor HostClientSession {
                 case .devices(let list): devices = list
                 case .waits(let list): waits = list
                 }
-                guard let devices else { continue }
-                let ordered = await server.ordered(devices)
-                link.send(.devices(devices: ordered.map { RemoteDevice($0, waiting: waits[$0.id.rawValue]) }))
+                guard var devices else { continue }
+                if registered {
+                    // Even a queued wait update must not combine an old row with a new guest.
+                    let snapshot = await registry.reviewDevices()
+                    devices = snapshot.map(\.device)
+                    let ordered = await server.ordered(devices)
+                    // A new row has no old registration to invalidate. Check the list
+                    // too, and reconcile streams against the same list the page sees.
+                    guard await registry.devices() == devices, !Task.isCancelled,
+                          snapshot.allSatisfy({ $0.current() }) else { continue }
+                    let rows = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.device.id, $0) })
+                    let inventory = ordered.compactMap { device -> RegisteredRemoteDevice? in
+                        guard let row = rows[device.id], row.device == device else { return nil }
+                        return RegisteredRemoteDevice(
+                            device: RemoteDevice(row.device, waiting: waits[row.device.id.rawValue]),
+                            registrationId: row.registration
+                        )
+                    }
+                    link.send(.registeredDevices(devices: inventory))
+                } else {
+                    let ordered = await server.ordered(devices)
+                    link.send(.devices(devices: ordered.map { RemoteDevice($0, waiting: waits[$0.id.rawValue]) }))
+                }
                 if case .devices = change { await self?.devicesChanged(devices) }
             }
         }
@@ -974,32 +1021,49 @@ actor HostClientSession {
             let device = devices.first { $0.id.rawValue == deviceID }
             guard device?.isBooted != true else { continue }
             let reason = device.map { "\($0.name) is not running." } ?? "The device is no longer available."
-            await endStreams(of: deviceID, reason: reason)
-            sessions[deviceID] = nil
+            await retireClosedSession(deviceID, reason: reason)
         }
     }
 
-    /// The registry closed the device's session: Tether reopened it (as setting up or removing
-    /// control of a real device does) or it stopped. Its streams end, so the client starts a new
-    /// one with the capabilities the device has now: a page that kept a stream from before control
-    /// was set up would otherwise never send a touch. A stopped device is `devicesChanged`'s.
+    /// The registry can finish closing a session before a slow device list
+    /// reaches the page. Retire the picture even if the device is gone.
     private func sessionClosed(_ deviceID: String) async {
-        guard sessions[deviceID] != nil,
-              let device = await registry.devices().first(where: { $0.id.rawValue == deviceID }), device.isBooted
-        else { return }
+        guard sessions[deviceID] != nil else { return }
+        let reason: String
+        if let device = await registry.devices().first(where: { $0.id.rawValue == deviceID }) {
+            reason = device.isBooted
+                ? "Tether reopened its connection to \(device.name). Try again to show it."
+                : "\(device.name) is not running."
+        } else {
+            reason = "The device is no longer available."
+        }
+        await retireClosedSession(deviceID, reason: reason)
+    }
+
+    /// A close notification carries only an ID. A newer stream under that ID
+    /// may have opened before we processed the notification.
+    private func retireClosedSession(_ deviceID: String, reason: String) async {
+        guard let previous = sessions[deviceID],
+              await registry.registrationCheck(for: previous) == nil,
+              sessions[deviceID] === previous else { return }
         sessions[deviceID] = nil
-        await endStreams(of: deviceID, reason: "Tether reopened its connection to \(device.name). Try again to show it.")
+        await endStreams(of: deviceID, reason: reason)
     }
 
     /// Stops the device's streams and tells the client why.
     func endStreams(of deviceID: String, reason: String) async {
-        await logWatch.stop(deviceID: deviceID)
-        if microphone?.deviceID == deviceID { stopMicrophone() }
-        if let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
-        for (streamID, stream) in streams where stream.deviceID == deviceID {
-            await stream.stop()
+        // Detach the old streams before waiting. A replacement may start
+        // during either the log reader shutdown or an encoder's stop.
+        let ending = streams.filter { $0.value.deviceID == deviceID }
+        for streamID in ending.keys {
             streams[streamID] = nil
             forgetAccess(of: streamID)
+        }
+        if microphone?.deviceID == deviceID { stopMicrophone() }
+        if let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
+        await logWatch.stop(deviceID: deviceID)
+        for (streamID, stream) in ending {
+            await stream.stop()
             link.send(.streamEnded(streamId: streamID, reason: reason))
         }
     }
@@ -1054,6 +1118,7 @@ actor HostClientSession {
     private func startStream(requestID: UInt32, request: StreamRequest, grant: SessionAccessGrant?) async {
         do {
             guard !closed else { return }
+            guard server.allowsLiveView else { throw DeviceError.operationFailed("Live views are turned off on this Mac.") }
             guard grant?.isValid != false else { throw DeviceError.operationFailed("The device session ended.") }
             let codecs: [VideoCodec] = request.codecs.isEmpty ? [.h264] : request.codecs.filter {
                 $0 == .h264 || (version >= 5 && $0 == .mjpeg)
@@ -1102,7 +1167,9 @@ actor HostClientSession {
             }
             // Shutdown, a registry refresh or a reconnect may have retired this session
             // while the encoder was being prepared. Never publish a stream for it.
-            guard !closed, grant?.isValid != false, !session.remoteAccessEnded, sessions[request.deviceId] === session else {
+            guard let current = await registry.registrationCheck(for: session),
+                  !closed, grant?.isValid != false, !session.remoteAccessEnded,
+                  sessions[request.deviceId] === session, current() else {
                 await pipeline.stop()
                 throw DeviceError.operationFailed("The device's connection changed while starting the stream.")
             }
@@ -1122,8 +1189,15 @@ actor HostClientSession {
     private func deviceSession(_ deviceID: String) async throws -> any DeviceSession {
         let session = try await registry.session(for: DeviceID(deviceID))
         guard !session.remoteAccessEnded else { throw DeviceError.operationFailed("The Mac stopped sharing this device.") }
+        guard let current = await registry.registrationCheck(for: session), current(), !closed else {
+            throw DeviceError.operationFailed("The device's connection changed.")
+        }
         if let previous = sessions[deviceID], previous !== session {
+            sessions[deviceID] = nil
             await endStreams(of: deviceID, reason: "The device's connection was replaced.")
+            guard !closed, current(), !session.remoteAccessEnded else {
+                throw DeviceError.operationFailed("The device's connection changed.")
+            }
         }
         sessions[deviceID] = session
         return session

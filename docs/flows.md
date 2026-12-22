@@ -106,10 +106,13 @@ tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --m
   targeting another app, including explicit launch or clear targets, are skipped before reading
   secrets. If all files are skipped, exit 2 without holding a device.
 - The hub and Mac recheck the target under the hold. The hub sends the build to the Mac once
-  per selected device, subject to normal install approval. `--no-install` still checks the build
+  per selected device, subject to normal install approval. After installation the host checks
+  the package receipt for that hold and the presence of the selected app before starting work.
+  `--no-install` still checks the build
   but **does not verify the installed version**. Launch fails if the app is missing. Without
-  `--build`, use an already installed app. A launch supports named arguments, not an environment
-  or a positional argument list. See [supported actions](#replaying-on-a-fleet-device).
+  `--build`, use an already installed app. A launch supports named arguments and, on iOS
+  simulators, [approved test variables](#fleet-launch-variables). Positional argument lists
+  are refused. See [supported actions](#replaying-on-a-fleet-device).
 - `--parallel 1` through `--parallel 16` distributes independent files across free, visible
   simulators or emulators. The runner deprioritizes over-limit Macs and cold devices
   waiting on another boot. It favors running devices and spreads comparable jobs
@@ -120,7 +123,9 @@ tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --m
   failures don't retire a worker. Unclaimed files become environment errors. JSON keeps file
   order, and JUnit groups cases by device with a separate suite for unassigned files.
 - A fleet `clear_state` requires an explicit app ID, plus `--session` or `--allow-clear-state`
-  and Mac approval for each clear. A build never implies permission to delete data. The Mac may
+  and Mac approval for each clear. A build never implies permission to delete data.
+  For a clean run with `--build`, leave off `--no-install` so the Mac can verify this install.
+  Clean runs use the same keyboard or airplane mode preparation as capture verification. The Mac may
   shut down a device started by the run after releasing it. There is no rollback on disconnect.
 - **Android emulator network:** the Mac checks airplane mode on a Fleet boot and before each
   assigned file, even when a worker keeps the same device. If it's on, the Mac turns it off
@@ -132,8 +137,10 @@ tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --m
   `--record-hub` or `--build-id`.
 
 **Simulator services.** On iOS and iPadOS simulators from 18.5, choose the background services
-for this run with `--service-tier`. Android and older runtimes ignore this choice. Without the
-option, a running device stays as it is and a stopped one uses the Mac's usual boot settings.
+for this run with `--service-tier`. Android and older runtimes have `stock` only: the run uses it
+and says so, or leaves those devices out with `--strict-tier`. A Mac can [accept fewer
+tiers](fleet-sessions.md#service-tiers-of-a-mac), and the run passes it over. Without the option,
+a running device stays as it is and a stopped one uses the Mac's usual boot settings.
 
 - `stock` starts normally, even when the Mac would otherwise start a slim simulator. It does
   not turn on services that the simulator itself has disabled.
@@ -523,7 +530,8 @@ XCUITest accepts Swift, Espresso accepts Java and Kotlin, and Appium accepts Pyt
 Kotlin, JavaScript and TypeScript. Use different `--out` directories for identical file stems.
 The [path and overwrite rules](#import-a-mobile-yaml-suite) also apply here. Omit `--env`.
 
-**Expect exit 1 and a report, not a runnable flow.** For example, open
+**Expect exit 1 and a report, not a runnable flow.** Fleet MCP can walk you through the review with
+`get_testing_guide` and `{"topic":"migration"}`. Open
 `.tether/import/LoginTests.report.json`. `testLines` suggests where tests start. Look up
 `origin.line` in the original file (lines start at 1). A `candidate` contains a proposed
 native `step`, for example `app.buttons["login"].tap()` suggests `{"tap":{"id":"login"}}`.
@@ -531,7 +539,8 @@ The report includes paths and literal selector IDs, so keep it local. It omits t
 and does not include source snippets. Exit 2 indicates an invocation or output error.
 
 The scanner recognizes simple single-line calls, not language semantics. It can miss tests,
-suggest unreachable steps or misidentify selectors. Assertion counts are estimates. A Swift
+suggest unreachable steps or misidentify selectors. Assertion counts are estimates. A line that both enters text and
+checks an outcome can produce separate input and assertion gaps at the same line number. A Swift
 query can match a label instead of an ID, and existence need not imply visibility. Never
 concatenate candidates across tests or replace value checks with visibility checks.
 
@@ -594,6 +603,164 @@ is `e2e/login.yaml` and `.tether/import/e2e/login.report.json`. Use paths inside
 directory without symlinks; the report folder isn't a valid `--out`. Existing files stop an
 import. `--overwrite` updates only unedited imports from the same source. **If a re-import has
 a gap, the earlier YAML stays on disk and `flow run` still runs that older version.**
+
+### Preview and resume an import
+
+For all four formats, preview a batch offline and then write up to ten reports
+and their associated flows per invocation.
+
+```sh
+tether-fleet flow import --from maestro tests/mobile/ --preview --json
+tether-fleet flow import --from maestro tests/mobile/ --limit 10 --resume --json
+```
+
+Preview lists assertion counts and gap categories without writing files or
+checking existing outputs. A complete preview means conversion is possible.
+It says nothing about replay. Omit `--limit`, `--resume` and `--overwrite`
+during preview.
+
+Repeat the second command with the same inputs and options. It scans the
+whole batch, skips matching reports and YAML, and spends the limit only on
+new output pairs. The limit is 1 to 500. Each JSON entry has an `action` of
+`preview`, `written`, `unchanged` or `deferred`. A deferred item has no new
+output. A gap or a deferral returns exit 1. Unchanged gap reports still
+need review. Code reports never create runnable YAML.
+
+Reports include file digests for the source and referenced subflows.
+Keep them private. An edit to a source, report or flow, a missing file in a
+pair or a report from before digest tracking can stop the batch with exit 2.
+Review these files and use a fresh output folder for changed sources.
+Keep the original suite intact. Use `--overwrite` separately from `--resume` and `--limit`.
+
+### Verify an import on a clean worker
+
+For a reviewed, complete YAML import using the default output folder, replay
+the generated flow independently on a single-use worker. Start the original
+test with an app launch and include at least one assertion. Use a build of
+that app you trust to run on the host. A fresh worker resets device state
+but does not isolate the app from the host operating system.
+
+```sh
+tether-fleet flow import --from maestro tests/signin.yml
+tether-fleet flow run .tether/flows/signin.yaml --promote-import tests/signin.yml \
+  --hub "$TETHER_HUB_URL" --build 7 --parallel 1 --queue-seconds 120 \
+  --capabilities single_use --json
+```
+
+The runner converts the source again and compares the report, nested file
+revisions, assertion counts and YAML before claiming a worker. It tests
+those exact bytes, installs the selected build and requires a confirmed
+release. After a successful run it rechecks the import and saves a new
+`.tether/verified/signin.yaml`. JSON includes `promoted` only after saving.
+An edit during replay can leave a passing run with exit 2 and no copy.
+Existing verified files are never replaced.
+
+Use one input and an explicit hub. Leave out overrides, retries, tag
+filters, patches and `--no-install`. Imports requiring command-line source
+variables or manual repairs need separate review and replay. This check
+covers one clean execution. Repeat independently for other builds and
+platforms and confirm that changing the expected result fails the test.
+
+### Ask a local agent to review gaps
+
+After preview, you can ask a trusted local program to classify each gap.
+Review the executable first. It runs with your operating system permissions,
+including file and network access. A temporary working directory and a
+minimal environment keep project files and credentials out of the request.
+They do not sandbox the program. Choose a local adapter that operates offline.
+
+```sh
+tether-fleet flow import --from appium tests/ --out review \
+  --repair-agent /absolute/path/to/reviewer --yes --resume --limit 2 \
+  --agent-timeout 60 --json
+```
+
+Use `--repair-agent` to distinguish the executable from Tether's `--agent`
+identity. Confirm execution with `--yes`. The default batch limit with a helper
+is one new report. A gap-free conversion consumes a place in the batch but
+never starts the helper. Each incomplete file gets one request with a time
+limit of 1 to 600 seconds, default 60. Standard error is discarded. A failed
+program, timeout or invalid response stops the import with exit 2. Earlier
+reports remain available for `--resume`. Resume keeps saved decisions even
+if the program changes. Choose a new output directory to request a new review.
+
+The program reads a single JSON line on standard input with `version` 1,
+`format`, assertion counts in `assertions`, and `gaps`. Each gap contains
+its one-based `item` position in the full report, source `line` and `reason`.
+The request omits paths, source text, selectors and typed values. Return only
+JSON on standard output, with one decision per gap in order, up to 512 KiB.
+For example, for gaps at items 1 and 3, where 3 is an unsupported assertion,
+a valid response is
+
+```json
+{"decisions":[{"item":1,"action":"manual"},{"item":3,"action":"field_value"}]}
+```
+
+Use `manual` to flag source review, `capture` to suggest collecting evidence
+on an approved device, or `field_value` to suggest a focused-field check for
+an `unsupported-assertion`. The report saves these suggestions in `repair`.
+Compare them with the original source. Suggestions never change assertion
+counts, execute a capture, write a partial flow, or make a gap pass.
+An incomplete review still returns exit 1. Follow the independent replay
+steps above before promoting any repaired test.
+
+### Replay a reviewed code proposal
+
+For one straight-line test, an approved local helper can ask Fleet to combine
+the recognized steps into a proposal. Use the default output directory.
+The helper sees `canStage: true` only when there is at least one recognized
+assertion and every line belongs to a supported step or test boundary.
+Return `"action":"stage"` for **every** gap, including the suite review
+and any opening and closing lines. Fleet constructs the steps locally.
+The helper cannot provide selectors, values, commands or YAML.
+
+For example, save the following test as `home.py`.
+
+```python
+def test_home():
+    driver.find_element(AppiumBy.ID, 'next').click()
+    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()
+```
+
+```sh
+tether-fleet flow import --from appium home.py \
+  --repair-agent /absolute/path/to/reviewer --yes --resume --json
+```
+
+Here the suite and the function header are the first two report items.
+The helper can respond with
+
+```json
+{"decisions":[{"item":1,"action":"stage"},{"item":2,"action":"stage"}]}
+```
+
+Import still returns 1. Review `repair.draft.steps` in
+`.tether/import/home.report.json` against the source, the selected build
+and the test's setup. The proposal starts with a fresh worker and a launch.
+Check every ID and assertion. In particular, a Swift existence query
+becomes a visibility check, and a label can look like an identifier.
+If these assumptions change the test, keep the original and capture the
+missing behavior. Multiple tests, private input, unknown helpers, branches
+and unsupported checks need manual review. Extract a single test body or
+use a simple one-line Python, Swift, Kotlin or Java test declaration.
+
+Only after reviewing the report, supply its exact `checksum` as
+`REVIEWED_CHECKSUM` and run the proposal with permission.
+
+```sh
+tether-fleet flow run .tether/import/home.report.json \
+  --promote-import home.py --reviewed-import "$REVIEWED_CHECKSUM" \
+  --hub "$TETHER_HUB_URL" --build 7 --parallel 1 \
+  --capabilities single_use --json
+```
+
+The runner rebuilds the proposal from the source and binds the initial
+launch to the selected app. Swift tests need an iOS build and Espresso
+tests need Android. A product failure, stale source, changed report or
+unconfirmed release prevents promotion. After a passing run, check the
+`promoted` path under `.tether/verified/`. An existing copy is never
+overwritten. To retry after a setup failure, recheck the source and
+report, then repeat the reviewed run. The runner never starts the helper.
 
 ### Conversion rules
 
@@ -883,8 +1050,10 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
   a control ID and a search timeout of at most 10 seconds. If the control is already reachable,
   the step succeeds without sending a drag.
   Browser replay limits each request to 64 KiB, a gesture to 30 seconds and a step to 55 seconds
-  (175 seconds for clearing app data, including the approval wait).
-  For longer gestures, save the file and use the CLI.
+  (175 seconds for clearing app data, including the approval wait). The page holds one request
+  open for each step, so these keep a lost connection from leaving a step running unseen. For a
+  longer gesture, wait or search, choose **Export Anyway…** and run the saved file with
+  `tether flow run`, which allows a step's `within` up to 600 seconds and needs no page open.
 - A private input needs a test value for each pass unless the tab kept a confirmed field value.
   The page sends the value only with the
   corresponding typing step, not during validation. It goes to the focused field and can be
@@ -982,6 +1151,29 @@ steps:
   polls conditions, never retries a delivered action, and has no fixed-delay step.
 - Put `expect: {visible: ...}` or `expect: {absent: ...}` alongside a touch to check a change. If
   the condition already holds before the touch, the step fails without touching the screen.
+- While a system prompt or alert is up, it is the screen. A selector for something in the app
+  behind it does not match, or reads as covered, and nothing is touched. Answer the prompt with a
+  `tap` on the button's label as the screen shows it, apostrophe included
+  (`tap: {label: "Don’t Allow", exact: true}`). A flow never answers a prompt on its own.
+
+To check what a text field contains after formatting or validation, keep it focused.
+
+```yaml
+steps:
+  - tap: {id: amount}
+  - type: "12"
+  - field_value: {id: amount, equals: "12.00", within: 3}
+  - field_value: {contains: ".00"}
+```
+
+On iOS, give the field an accessibility identifier so the simulator can verify
+its text even when the assertion omits the ID.
+Use one literal, case-sensitive `equals` or nonempty `contains` comparison. The optional
+`id` must identify the focused field uniquely. The runner polls for the value up to
+`within` seconds. A wrong value fails the test. Ambiguous focus, secure fields and
+unreadable values are environment failures. A value identical to the label could be
+a placeholder and cannot be confirmed. The failure message omits both values.
+Use only public test data in this step. The expectation remains in the YAML.
 
 If a touch selector misses or is ambiguous, the runner compares identifiers and labels locally on
 the last snapshot. It offers up to three replacement selectors, each checked to select just one
@@ -1083,6 +1275,21 @@ steps:
   reports an environment error. Update older device hosts before using state checks.
 
 ### Review a failed expected change
+
+`tether flow run` lists every unmet check of the failed step with the line of the flow file,
+and when whole lines can be deleted it says which ones to remove to accept what the app does
+now:
+
+```text
+  Unmet check: smoke.yaml line 6 (appear #1)
+  Unmet check: smoke.yaml line 10 (gone #1)
+  To accept what the app does now, remove lines 4-10 of smoke.yaml.
+```
+
+The ranges include the key of a group that would be left empty, and the `expect` itself when
+nothing else is left. A check written in one line (`expect: {appear: [...]}`) gets its line but no
+range. `--json` carries the same details (`expectations[].line`, `remove_lines`), and a recorded run
+stores them with the failed step. Runs with secret steps omit them, as they omit the rest.
 
 In **Runs**, open the failed step. **Review edit** identifies the entry in
 `appear` or `gone` and explains whether the condition was already true before
@@ -1195,6 +1402,23 @@ app's response when acceptance matters.
 On an iPhone or iPad simulator, clearing uses Select All and Delete before
 normal typing. Use test data: the focused app can display, transform or reject the value.
 
+A `type` step fails when the text visibly did not arrive: an iPhone or iPad simulator field that
+kept its old value (common with fields that refuse pasted text, such as one-time codes), or, on an
+iPhone or iPad, a web page where no field took it. The page counts only when no field has keyboard
+focus, no keyboard is on screen, and every field still reads without the text after about two
+seconds. `tap` the field first. A field that hides its value cannot be checked, so follow `type`
+with a `visible` step for what the app does with the text. A field inside an embedded page from
+another site can be missing from what Tether reads. If it takes the text while no keyboard is on
+screen, the step fails although the text arrived. With the on-screen keyboard showing it passes.
+
+A run chooses how its `type` steps enter text with `flow run --typing auto|direct|keys`, on a
+simulator of this Mac or a held fleet device. A hold takes the same choice with
+`tether-fleet device connect --typing`, or the `typing` field of `connect_device`. `auto` is the
+default. `keys` presses US keyboard keys, so it refuses other characters and never pastes.
+`direct` hands the text to the field itself: it works only for the app under test on an iPhone or
+iPad simulator whose Mac operator listed that app in `TETHER_SIMULATOR_TEXT_APPS`, and is refused
+elsewhere with nothing typed.
+
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action
 key such as Search, Go, Next or Done. This **can submit a form**. If no action is available,
@@ -1241,6 +1465,132 @@ mismatch stops the flow before the gesture. A matching size does not guarantee t
 Taps, presses and pinches on elements use refs checked again by Tether at delivery. Older hosts
 pinch at the last reported centre. Not every platform supports every action; a successful gesture is not a
 guarantee the app handled it. Use a check when the outcome matters.
+
+### Names people already use
+
+Many steps and options also take the camel-case name other tools use; the table lists every one,
+and the others, such as `pinch`, `swipe` and `settle`, have one name. Both spellings work
+everywhere. A file that gives both spellings of one thing is refused, and a file that Tether
+writes (capture, import, repair) always uses the first column.
+
+| Tether | Also accepted | Notes |
+| --- | --- | --- |
+| `tap` | `tapOn` | |
+| `long_press` | `longPressOn` | `durationMs` for `duration_ms` |
+| `double_tap` | `doubleTapOn` | |
+| `visible` | `assertVisible` | |
+| `absent` | `assertNotVisible` | |
+| `type` | `inputText` | `replace: true` for `clear: true` |
+| `key` | `pressKey` | |
+| `ime_action` | `imeAction` | |
+| `button` | `pressButton` | `power` is `lock`, `recent_apps` is `app_switcher` |
+| `back` | `pressButton: back` | |
+| `open_url` | `openUrl` | |
+| `rotate` | `setOrientation` | `landscape` is `landscape_left` |
+| `fold` | `setPosture` | `folded` is `closed`, `unfolded` is `open` |
+| `launch` | `launchApp` | `env` and `environment` are one option |
+| `clear_state` | `clearState` | |
+| `app_id` | `appId` | |
+| `within` | `timeout` | seconds, at most 600 |
+| `label` | `text` | in a selector |
+| `ignore_numbers` | `ignoreNumbers` | in `expect` |
+| `viewport: [w, h]` | `viewport: {width: w, height: h}` | |
+
+```yaml
+appId: com.example.Notes
+viewport: {width: 402, height: 874}
+steps:
+  - launchApp
+  - tapOn: {text: New note, timeout: 5}
+  - inputText: {text: Groceries, replace: true}
+  - pressKey: Enter
+  - assertVisible: Groceries
+  - longPressOn: {on: {label: Groceries}, durationMs: 1200}
+  - pressButton: power
+  - openUrl: "notes://new"
+  - setOrientation: landscape
+```
+
+A step name or option Tether does not know is refused with the closest name it does accept.
+A file of the wrong shape is refused with two lines that say what a flow looks like, and an
+error in a step names the step number and, where Tether can tell, the line of the file.
+`tether flow schema` prints a JSON Schema of the whole format, with both spellings, for an editor
+or a generator to check files against.
+
+### Touching a place inside an element
+
+`tap`, `long_press` and `double_tap` on an element touch its center. Add `at: [x, y]`, fractions of the
+element's width and height from 0 to 1, to touch another place, for example near the right
+edge of a switch row:
+
+```yaml
+steps:
+  - tap: {label: Notifications, at: [0.92, 0.5]}
+  - double_tap: {id: photo, at: [0.25, 0.25]}
+  - long_press: {target: {label: Draft}, at: [0.5, 0.9], duration_ms: 800}
+```
+
+`1` means the last point inside the element, so `[1, 1]` is its bottom right corner. Tether checks
+the place as it checks a center: the touch is refused when another control covers the point,
+and when the point lies outside the part of the element that shows on screen (cut off by the
+screen or a list), which the message says. `at` works with a ref or a selector, on a local
+device and on a held fleet device (the Mac must be new enough; the message says when it is not),
+and does not apply to a point or `pinch`.
+
+### Waiting for a launch
+
+`launch` waits for the app to draw its first screen and goes on as soon as it has. The wait is at
+most 30 seconds, or what the launch asks for, from 1 to 120:
+
+```yaml
+steps:
+  - launch: {bundle_id: com.example.Notes, wait_seconds: 90}
+```
+
+A launch does not fail when the wait runs out: its result says that the screen was not drawn yet,
+and the flow goes on, so put a check after it for what must be there. An app without
+accessibility elements, as many games are, never counts as drawn and takes the whole wait at every
+launch: give it a short `wait_seconds`, such as 5. The same option works in the MCP `launch_app`
+tool, and cancelling a run ends the wait at once.
+
+In Tether 0.7.0 and earlier a launch waited 5 seconds at most. A screen that draws within that
+time costs no more now, because the wait ends as soon as it is drawn. An app that never counts as
+drawn now takes 30 seconds: add `wait_seconds: 5` to keep it as it was.
+
+### Launch defaults for a set of flows
+
+Arguments and test variables that every launch of an app needs can live in one file beside the
+flows, named `launch-defaults.yaml`, or in a file passed with `--launch-defaults`. It maps an app
+ID to `arguments`, `environment` and `environment_from`:
+
+```yml
+# launch-defaults.yaml
+com.example.Notes:
+  arguments: {demo: true}
+  environment: {QA_FIXTURE: empty}
+  environment_from: [QA_TOKEN]
+com.example.Reader:
+  environment_from: {API_TOKEN: STAGING_API_TOKEN}
+```
+
+`environment_from` names environment variables of the process that runs the flows: a list when
+the app and the runner use the same names, or a mapping from the app's name to the runner's.
+Their values are read when the run starts and are never stored in the file. The runner's names
+`TETHER_HUB_API_TOKEN`, `TETHER_HUB_RUN_TOKEN` and `TETHER_HUB_TOKEN` cannot be passed on. A
+missing or empty variable stops the run before the first step and names the variable.
+
+A run in which any launch gets a variable, written in a flow, in `environment` here or read
+through `environment_from`, is [private](#variables-and-private-input): for all of its files, no
+report, summary or log shows step text or device errors. A flow's own `launch` wins, name by name: an argument or variable it sets is not replaced, and a variable
+it sets is not read from the runner. A launch that says `terminate_running: false` cannot take
+variables and is refused. The [launch variable](#fleet-launch-variables) limits apply, on a fleet
+device the `APP_` and `QA_` names too.
+
+Variables reach iOS simulators only. On an Android emulator the app starts with the `arguments`,
+and one line names the app and the variables it did not get.
+
+Defaults apply to `flow run`, to the flows that run; an agent's `run_flow` tool reads no defaults file. The file is never run as a flow, also when a
+glob or a folder includes it, and `flow check` checks it as defaults.
 
 ## Variables and private input
 
@@ -1348,9 +1698,11 @@ integer `buildId` to `run_flow`. The hub checks platform compatibility and compa
 identifier with the flow's `app_id` and any clear targets. A mismatch or unavailable check
 stops replay before the first action. This doesn't install the build or verify the installed version.
 
-Use `launch` with a bundle ID and optional named arguments, `type` with plain test text and optional `clear`, `ime_action`, `button`, `key`, `tap`,
+Use `launch` with a bundle ID, optional named arguments and [test variables](#fleet-launch-variables),
+`type` with plain test text and optional `clear`, `ime_action`, `button`, `key`, `tap`,
 `double_tap`, `long_press`, `pinch`, `swipe`, `scroll` (including `until`), `rotate`, `fold`,
-`back`, `settle`, `visible`, `absent` and `expect`. Device capabilities still apply: for example,
+`back`, `settle`, `visible`, `absent`, `field_value` and `expect`, and `open_url` and `terminate` on a
+hold with [app control](#opening-links-and-ending-apps-on-a-held-device). Device capabilities still apply: for example,
 `fold` needs a foldable device. Unsupported flow steps and secret inputs
 are refused before the first action. As with local replay, the limit is 1 MiB and ten minutes.
 Fleet `run_flow` requires a Mac host that supports network preparation. On an Android emulator
@@ -1360,6 +1712,11 @@ With [fleet agent sharing](fleet-device-control.md#watch-a-fleet-agent),
 the `watchUrl` from `connect_device` also shows this replay. No separate watch ID is needed.
 Inspect the result, then call `disconnect_device` even after a failed check. If interrupted,
 reconnect and check the actual state before retrying: earlier steps are not rolled back.
+
+No flow step restarts a held device with its build: an agent does that with
+[`restart_with_build`](fleet-device-control.md#restarting-with-the-build-under-test) and then
+replays. [Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent), the real phones a Mac
+lends, run no flows.
 
 ### Author a flow from an agent
 
@@ -1373,6 +1730,9 @@ Choose `author_flow` in the client's prompt menu. It takes no arguments. Describ
 starting state and expected outcome in the conversation. The prompt guides the agent through
 device selection, exploration, captured actions and a reviewable draft. If the client has no
 prompt menu, ask the agent to call `get_testing_guide` and follow its flow authoring instructions.
+The guide has a `{"topic":"flows"}` page on writing a flow: stable targets, `expect` checks,
+`ignore_numbers`, `field_value` for public data, the checks to add with `run_flow` while
+capturing, and replaying before calling a flow verified.
 Verification with `capture_flow` still needs separate permission to clear data.
 
 Omit `--allow-save-flows` to get a draft without local write access. With that flag, the client
@@ -1390,23 +1750,83 @@ letters, digits, hyphens or underscores, starting with a letter or digit. Existi
 symbolic links are never replaced. The result includes the relative path and step count.
 Saving doesn't run the test, contact the hub, grant file reads or prove that the flow passes.
 
+### Fleet launch variables
+
+On iPhone and iPad simulators, a reviewed flow can pass app test settings at launch.
+
+```yaml
+app_id: com.example.Notes
+steps:
+  - launch:
+      env:
+        QA_FIXTURE: empty
+        APP_SHOW_ONBOARDING: true
+```
+
+Fleet restarts that app and asks on the Mac for each launch with variables. Use 1 to 32
+names, each beginning with `APP_` or `QA_` followed by uppercase ASCII letters, digits or
+underscores, up to 64 characters in total. Use strings up to 4,096 bytes without NUL,
+numbers or booleans. Fleet refuses Android, positional arguments and launches that keep
+the running process. Keep secrets out of these variables and end capture before using them.
+The source file and the target app can still expose values.
+
+### Opening links and ending apps on a held device
+
+A flow, or an agent, can open a link and end an app on a held device:
+
+```yaml
+app_id: com.example.Notes
+steps:
+  - launch
+  - openUrl: "notes://new"
+  - visible: New note
+  - terminate: com.example.Notes
+```
+
+The hub and the Mac must both be new enough (`app_control_v1`). The flow is checked before the
+first step, and a hub or Mac that is too old stops it with a sentence that names the steps. The
+link is checked like a local one (a `file:` address is refused in any letter case, before and on
+the Mac), and `terminate` ends only an app that was installed by a person, never a system app; the
+Mac checks that. Opening a link needs the same approval as on the Mac itself: a person at the Mac
+answers once per agent, or the Mac owner starts with `--allow open_url`. Three answers are told
+apart: declined, nobody there to ask (the sentence names that setting), and hold ended. The
+agent's wait is longer than the approval may take, and cancelling ends it at once. An action whose
+result is unknown is reported as unknown and never repeated.
+
+The fleet MCP server has direct tools for the same: `open_url`, `terminate_app` and `rotate`,
+and `launch_app` takes `arguments` and `wait_seconds`. Flow capture leaves them out, so a captured flow never
+contains a link an agent opened by hand.
+
 ### Capture a fleet agent's steps
 
 Use a test account and a disposable virtual device. Start `tether mcp fleet <origin>` with a
 device control token and `--allow-devices`. To verify and export, the operator must also pass
-`--allow-clear-state`. **Each verification clears the selected app's data on the device used
+`--allow-clear-state` and `--allow-installs`. **Each verification clears the selected app's data on the device used
 for replay**, after approval on the Mac. Before asking, each pass turns off Android emulator
 airplane mode or resets the last keyboard selection on an iPhone or iPad simulator, as in
 [browser verification](#match-and-verify). This includes the second pass with improved selectors.
 Use an updated Mac host: an unconfirmed preparation stops the pass without sending any steps.
-Neither `run_flow` nor CLI replay changes the keyboard selection. Verification does not clear
+For `run_flow` and CLI replay, only files with `clear_state` reset the keyboard selection. Verification does not clear
 the iOS keychain, reset permissions or erase other apps. `resetNote` describes the scope.
 
 1. Call `connect_device` with the chosen `sessionId` and `capture: true`. This replaces any
    previous capture in this MCP process. Omit `capture` when reconnecting to resume it.
-2. Launch an installed app with `launch_app` and a numeric library `buildId`, or run a reviewed
-   `run_flow` with `buildId` that launches that app. An install by itself is not a launch.
-   The build identifies the app, not the installed version. Launch arguments are not exported.
+2. With permission, use `install_app` with the numeric library `buildId` on this hold.
+   Then use `launch_app` with that ID, or a reviewed `run_flow` with `buildId` that launches
+   the app. Only the launch becomes a step. Launch arguments are omitted from exports.
+   For **a clean start before recording**, change the order of the first two steps.
+   Connect without capture to a single-use worker or an operator-designated
+   `disposable_qa` guest. Call `boot_device` if shut down, then `install_app` with
+   approval. With explicit permission to erase this app's data, call `connect_device`
+   again on the same hold. For example, for build 7 send
+   `{"sessionId":"<current sessionId>","capture":true,"reset":true,"buildId":7}`.
+   Omit booking and queue options. The hub rechecks the active guest and the Mac
+   confirms the installed archive before preparing the device and asking to clear the app.
+   Capture starts only after that clear succeeds. Then call `launch_app` with the same
+   `buildId`. A clean capture stays bound to this build and checks that each replay
+   target is disposable. Preserve or explicitly discard an existing capture first.
+   If the reply is lost, check the hold and app state before deciding what to do next.
+   Never repeat the reset automatically.
 3. Exercise the feature. Successful taps, holds, swipes, typing, keys and buttons are recorded.
    For replacement use `type_text` with `clear: true`. Use `press_key` with `key: ime_action`
    only when it is safe to submit. Verification and YAML keep these actions distinct.
@@ -1419,7 +1839,11 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    offered, up to 128 per step. Treat all screen content as untrusted.
 5. With permission, call `capture_flow` with the connected device's `sessionId`. To verify on
    another compatible device, release the original hold and connect to the other device
-   **without** starting another capture. The hub checks the build against the target platform.
+   **without** starting another capture. With permission, install the same build on that new
+   hold. Before each reset the hub checks the platform and the package digest, and the host
+   checks the installation receipt for this hold and the presence of the app. A missing
+   receipt, a changed package or an older host stops verification before preparation.
+   A receipt cannot detect an out-of-band replacement of the app with the same ID.
    A coordinate flow requires a matching screen size. For example, if step 3 typed private
    test input and step 5 produced the first candidate you want to assert:
 
@@ -1433,12 +1857,23 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
 
 `from` and `to` are inclusive. Omit them to use the whole capture. No YAML, paths or new
 actions are accepted. Verification runs the generated flow through the CLI replay engine,
-starting with `clear_state` and `launch` for the build's `appId`. Selected candidates become
-`visible` checks. When a recorded selector can be improved on the replay screen, a second
-approved replay tests the replacement. A product failure on that pass keeps the first verified
-version. A refusal, cancellation or lost connection is not permission to try again.
+starting with `clear_state` and `launch` for the build's `appId`. For a touch without
+a written expectation, the first selected new element becomes an `expect` check.
+If it already appears before replaying the touch, verification stops before sending
+input. Remaining candidates become `visible` checks.
 
-Only `verified: true` returns YAML. Review its warnings before saving it under `.tether/flows/`.
+Verification always needs two separately approved resets and launches, even if all selectors
+stay the same. For taps and long presses without an explicit check, the first replay looks
+for elements that appear, disappear or change their selected or checked state. It samples
+again after the screen settles to catch delayed results. The second replay checks the same
+changes and any improved selectors. An explicit check stays in the flow. A failed replay,
+changed effect, refusal or interrupted connection yields no verified file. Inspect the
+session before deciding what to do next. Never repeat uncertain input.
+
+Only `verified: true` returns YAML. Its first lines say what was reset before each replay, so
+whoever reads the file knows what it assumes: the app's data, and the emulator's airplane mode or
+the simulator's keyboard language. A new guest for each replay isn't offered, because it would be
+a new device session that needs its own hold and install approval. Review its warnings before saving it under `.tether/flows/`.
 Coordinates are fragile and sending input alone does not prove a UI change. On failure inspect
 `refused`, `reason`, `step` (original number) or `flowStep` (replay number) as applicable. You
 can adjust the selection without losing the capture. Do not drop a failing check just to pass.

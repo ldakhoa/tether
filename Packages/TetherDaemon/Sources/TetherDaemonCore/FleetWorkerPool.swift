@@ -15,6 +15,8 @@ final class FleetWorkerPool: Sendable {
     let number: Int
     private let root: URL
     private let originalPool: FileHandle
+    private let warmSlots: [FileHandle]
+    private let restrictions: Restrictions
     private let slot: FileHandle
     private let marker: FileHandle
 
@@ -27,6 +29,73 @@ final class FleetWorkerPool: Sendable {
             throw DaemonOptionError(message: "Fleet pool directories must be private and owned by this user.")
         }
         return handle
+    }
+
+    /// A reserved slot can serve one platform or stay free for cold workers.
+    /// These rules only gate new work. Retirement relies on the ownership record.
+    private struct Restrictions: Equatable {
+        let simulator: Bool?
+        let onDemandOnly: Bool
+
+        init(_ slot: FileHandle) throws {
+            func marked(_ name: String) throws -> Bool {
+                var info = stat()
+                if fstatat(slot.fileDescriptor, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                    if errno == ENOENT { return false }
+                    throw DaemonOptionError(message: "Cannot check Fleet worker slot restrictions.")
+                }
+                _ = try FleetWorkerPool.openDirectory(slot.fileDescriptor, name)
+                return true
+            }
+            let ios = try marked(".tether-ios-only")
+            let android = try marked(".tether-android-only")
+            guard !ios || !android else {
+                throw DaemonOptionError(message: "A Fleet slot cannot be reserved for both platforms.")
+            }
+            simulator = ios || android ? ios : nil
+            onDemandOnly = try marked(".tether-on-demand")
+        }
+
+        func admits(simulator: Bool, warm: Bool) -> Bool {
+            (self.simulator == nil || self.simulator == simulator) && !(warm && onDemandOnly)
+        }
+
+        // Use the least flexible compatible slot first, keeping general
+        // capacity for work that cannot run in a reserved slot.
+        var priority: Int { (onDemandOnly ? 2 : 0) + (simulator != nil ? 1 : 0) }
+    }
+
+    // Any entry closes admission. Never follow a link or treat an unreadable
+    // directory as permission to provision a new guest.
+    private static func draining(_ pool: FileHandle) throws -> Bool {
+        var info = stat()
+        if fstatat(pool.fileDescriptor, ".tether-drain", &info, AT_SYMLINK_NOFOLLOW) == 0 { return true }
+        guard errno == ENOENT else {
+            throw DaemonOptionError(message: "Cannot inspect the Fleet worker drain marker.")
+        }
+        return false
+    }
+
+    static func draining(at root: URL) throws -> Bool {
+        try draining(openDirectory(AT_FDCWD, root.path))
+    }
+
+    func draining() throws -> Bool {
+        try Self.draining(originalPool)
+    }
+
+    private static func checkAdmission(_ pool: FileHandle) throws {
+        if try draining(pool) {
+            throw DaemonOptionError(message: "The Fleet worker pool is draining.")
+        }
+    }
+
+    func verifyAdmission() throws {
+        try verify()
+        try Self.checkAdmission(originalPool)
+        guard try Restrictions(slot) == restrictions else {
+            throw DaemonOptionError(message: "Fleet slot restrictions changed. Stop the pool before reconfiguring it.")
+        }
     }
 
     private static func identity(_ handle: FileHandle) throws -> String {
@@ -81,14 +150,15 @@ final class FleetWorkerPool: Sendable {
         }
     }
 
-    init(_ root: URL, state: URL) throws {
+    init(_ root: URL, state: URL, simulator: Bool = false, warm: Bool = false) throws {
         self.root = root
         self.state = state
         let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
         let pool = try Self.openDirectory(AT_FDCWD, root.path)
         originalPool = pool
+        warmSlots = try Self.warmBootSlots(in: pool)
         // A previous generation may occupy a higher slot than the first free one.
-        var candidates: [(Int, FileHandle)] = []
+        var candidates: [(number: Int, handle: FileHandle, rules: Restrictions)] = []
         for index in 1...16 {
             let name = String(index)
             var info = stat()
@@ -98,9 +168,13 @@ final class FleetWorkerPool: Sendable {
             }
             let candidate = try Self.openDirectory(pool.fileDescriptor, name)
             try Self.checkPriorReservation(state: stateDirectory, slot: candidate, name: name)
-            candidates.append((index, candidate))
+            let rules = try Restrictions(candidate)
+            if rules.admits(simulator: simulator, warm: warm) {
+                candidates.append((index, candidate, rules))
+            }
         }
-        for (index, candidate) in candidates {
+        candidates.sort { $0.rules.priority > $1.rules.priority }
+        for (index, candidate, rules) in candidates {
             let name = String(index)
             // Keep an independent live lock even if the marker gets removed.
             guard flock(candidate.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
@@ -117,12 +191,17 @@ final class FleetWorkerPool: Sendable {
             guard errno == ENOENT else {
                 throw DaemonOptionError(message: "Cannot inspect Fleet worker capacity.")
             }
+            try Self.checkAdmission(pool)
+            guard try Restrictions(candidate) == rules else {
+                throw DaemonOptionError(message: "Fleet slot restrictions changed during admission.")
+            }
             // A crash before publication must never strand an anonymous
             // occupancy marker. No provider can start from a staging directory.
             let staging = ".tether-preparing-" + generation
             guard mkdirat(fd, staging, 0o700) == 0 else {
                 throw DaemonOptionError(message: "Cannot prepare Fleet worker capacity.")
             }
+            restrictions = rules
             number = index
             slot = candidate
             marker = try Self.openDirectory(fd, staging)
@@ -142,7 +221,7 @@ final class FleetWorkerPool: Sendable {
             retained = true
             return
         }
-        throw DaemonOptionError(message: "No free Fleet worker slot. Check capacity and unconfirmed cleanup.")
+        throw DaemonOptionError(message: "No free Fleet worker slot. Check capacity, slot restrictions and unconfirmed cleanup.")
     }
 
     deinit {
@@ -158,6 +237,9 @@ final class FleetWorkerPool: Sendable {
 
     private func verify(in pool: FileHandle) throws {
         defer { withExtendedLifetime(pool) {} }
+        guard try Self.identity(originalPool) == Self.identity(pool) else {
+            throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
+        }
         let current = try Self.openDirectory(pool.fileDescriptor, String(number))
         let occupant = try Self.openDirectory(current.fileDescriptor, Self.marker)
         let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
@@ -171,13 +253,13 @@ final class FleetWorkerPool: Sendable {
     /// A child can inherit a duplicate between fork and exec. Explicitly
     /// unlock the open file description on release, including failed checks
     /// and cancellation, without waiting for the child's last close.
-    final class PressureLock: Sendable {
+    final class DirectoryLock: Sendable {
         private let held: Mutex<FileHandle?>
 
         init?(acquiring handle: FileHandle) throws {
             guard flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
                 if errno == EWOULDBLOCK { return nil }
-                throw DaemonOptionError(message: "Cannot lock the Fleet worker pool for pressure cleanup.")
+                throw DaemonOptionError(message: "Cannot lock a Fleet worker directory.")
             }
             held = Mutex(handle)
         }
@@ -189,7 +271,7 @@ final class FleetWorkerPool: Sendable {
                 let unlocked = flock(current.fileDescriptor, LOCK_UN) == 0
                 try current.close()
                 guard unlocked else {
-                    throw DaemonOptionError(message: "Cannot unlock the Fleet worker pool after pressure cleanup.")
+                    throw DaemonOptionError(message: "Cannot unlock a Fleet worker directory.")
                 }
             }
         }
@@ -197,13 +279,63 @@ final class FleetWorkerPool: Sendable {
         deinit { try? close() }
     }
 
+    /// An optional second set of private directories limits simultaneous
+    /// background boots. These locks never stand in for guest occupancy.
+    private static func warmBootSlots(in pool: FileHandle) throws -> [FileHandle] {
+        let path = ".tether-warm-boots"
+        var info = stat()
+        if fstatat(pool.fileDescriptor, path, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return [] }
+            throw DaemonOptionError(message: "Cannot check the warm boot limit.")
+        }
+        let directory = try openDirectory(pool.fileDescriptor, path)
+        var slots: [FileHandle] = []
+        for index in 1...16 {
+            let name = String(index)
+            if fstatat(directory.fileDescriptor, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                throw DaemonOptionError(message: "Cannot check a warm boot slot.")
+            }
+            slots.append(try openDirectory(directory.fileDescriptor, name))
+        }
+        guard !slots.isEmpty else {
+            throw DaemonOptionError(message: "Create at least one private numbered directory in .tether-warm-boots.")
+        }
+        return slots
+    }
+
+    func acquireWarmBoot(timeout: Duration = .seconds(120)) async throws -> DirectoryLock? {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let expected = try warmSlots.map(Self.identity)
+        repeat {
+            try Task.checkCancellation()
+            try verifyAdmission()
+            let candidates = try Self.warmBootSlots(in: originalPool)
+            guard try candidates.map(Self.identity) == expected else {
+                throw DaemonOptionError(message: "The warm boot limit changed. Stop the pool before reconfiguring it.")
+            }
+            if candidates.isEmpty { return nil }
+            for candidate in candidates {
+                if let lock = try DirectoryLock(acquiring: candidate) {
+                    try Task.checkCancellation()
+                    try verifyAdmission()
+                    return lock
+                }
+            }
+            guard ContinuousClock.now < deadline else {
+                throw DaemonOptionError(message: "Timed out waiting for a Fleet warm boot slot.")
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        } while true
+    }
+
     /// Only one worker at a time may reclaim capacity under pressure.
     /// Take a fresh descriptor independent of the slot reservation.
-    func tryPressureLock() throws -> PressureLock? {
-        try released.withLockIfAvailable { done -> PressureLock? in
+    func tryPressureLock() throws -> DirectoryLock? {
+        try released.withLockIfAvailable { done -> DirectoryLock? in
             guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
             let pool = try Self.openDirectory(originalPool.fileDescriptor, ".")
-            let lock = try PressureLock(acquiring: pool)
+            let lock = try DirectoryLock(acquiring: pool)
             // A moved slot can still have every original inode in its record.
             // Verify this descriptor's slot and check the pool's name as well.
             try verify(in: pool)

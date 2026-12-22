@@ -17,6 +17,9 @@
 #
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/cargo-target.sh
+source "$here/lib/cargo-target.sh"
 
 if [ "${1:-}" = "--inside-lock" ]; then
     shift
@@ -53,9 +56,6 @@ if [ "$#" -eq 0 ]; then
     exit 64
 fi
 
-here="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=lib/cargo-target.sh
-source "$here/lib/cargo-target.sh"
 if [[ "${1##*/}" == cargo && "${2:-}" == clean && "${CARGO_TARGET_DIR%/}" == "$TETHER_SHARED_TARGET" ]]; then
     echo "Refusing to clean the shared Tether Cargo cache." >&2
     exit 64

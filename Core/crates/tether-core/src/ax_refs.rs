@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::model::{Point, Rect, UiElement};
+use crate::review::store::StagedScreen;
+use crate::review::{ElementAnchor, ReviewStore};
 use crate::ui::{checked_state, format, is_interactive, role_key};
 
 mod page;
@@ -28,10 +30,83 @@ pub(crate) enum RefOwner {
 
 /// Every device's refs, by owner.
 #[derive(Default)]
-pub(crate) struct RefStore(Mutex<HashMap<String, DeviceRefs>>);
+pub(crate) struct RefStore(Mutex<Devices>);
+
+// Also bound the cache when a device disappears outside the host, without a delete call.
+const MAX_DEVICES: usize = 64;
+
+#[derive(Default)]
+struct Devices {
+    entries: HashMap<String, DeviceRefs>,
+    // A single watermark covers every removed ID. If any comes back, none of its old
+    // refs can ever name a new element. No per-device tombstones are needed.
+    retired: u64,
+    clock: u64,
+}
+
+impl Devices {
+    fn device(&mut self, id: &str) -> &mut DeviceRefs {
+        if self.entries.len() >= MAX_DEVICES
+            && !self.entries.contains_key(id)
+            && let Some(victim) = self.eviction_victim()
+        {
+            self.remove(&victim);
+        }
+        self.clock += 1;
+        let device = self
+            .entries
+            .entry(id.to_owned())
+            .or_insert_with(|| DeviceRefs {
+                issued: self.retired,
+                ..DeviceRefs::default()
+            });
+        device.last_use = self.clock;
+        device
+    }
+
+    /// The device to forget when the cache is full: the least recently used one nobody is
+    /// relying on. If every device is in use, the least recently used of them, so the bound holds.
+    fn eviction_victim(&self) -> Option<String> {
+        let oldest = |entries: &mut dyn Iterator<Item = (&String, &DeviceRefs)>| {
+            entries
+                .min_by_key(|(_, device)| device.last_use)
+                .map(|(id, _)| id.clone())
+        };
+        oldest(&mut self.entries.iter().filter(|(_, device)| !device.in_use()))
+            .or_else(|| oldest(&mut self.entries.iter()))
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some(device) = self.entries.remove(id) {
+            self.retired = self.retired.max(device.last_issued());
+        }
+    }
+
+    // An expired call may still return numbered rows, but must never recreate a removed
+    // entry, or allow a number in that reply to be issued again.
+    fn detached<T>(&mut self, id: &str, read: impl FnOnce(&mut RefState) -> T) -> (T, RefState) {
+        let device = self.entries.get_mut(id);
+        let mut state = RefState {
+            issued: device
+                .as_deref()
+                .map_or(self.retired, DeviceRefs::last_issued),
+            ..RefState::default()
+        };
+        let result = read(&mut state);
+        if let Some(device) = device {
+            device.issued = state.issued;
+        } else {
+            self.retired = state.issued;
+        }
+        (result, state)
+    }
+}
 
 #[derive(Default)]
 struct DeviceRefs {
+    last_use: u64,
+    /// The shared review store may outlive both this device and its agent server.
+    mac_draft: Option<crate::review::store::StagedScreen>,
     /// A device reset invalidates even drafts that have not been submitted yet.
     lifetime: Arc<()>,
     /// The highest ref number reserved for a draft or issued by an owner whose state is gone.
@@ -40,6 +115,17 @@ struct DeviceRefs {
 }
 
 impl DeviceRefs {
+    /// Whether dropping this device would take something from someone who still holds it: a
+    /// draft open in the Mac app, a call in flight (it keeps a weak reference to the lifetime of
+    /// its refs) or an agent that holds the device under a lease.
+    fn in_use(&self) -> bool {
+        self.mac_draft.as_ref().is_some_and(StagedScreen::is_live)
+            || Arc::weak_count(&self.lifetime) > 0
+            || self.owners.iter().any(|(owner, state)| {
+                matches!(owner, RefOwner::Lease(_)) || Arc::weak_count(&state.lifetime) > 0
+            })
+    }
+
     fn last_issued(&self) -> u64 {
         self.owners
             .values()
@@ -89,11 +175,10 @@ impl RefStore {
 
     fn lifetime(&self, device_id: &str, owner: &RefOwner) -> Weak<()> {
         let mut devices = self.devices();
-        let device = devices.entry(device_id.to_owned()).or_default();
-        Arc::downgrade(&device.state(owner).lifetime)
+        Arc::downgrade(&devices.device(device_id).state(owner).lifetime)
     }
 
-    fn devices(&self) -> MutexGuard<'_, HashMap<String, DeviceRefs>> {
+    fn devices(&self) -> MutexGuard<'_, Devices> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -108,18 +193,19 @@ impl RefStore {
         tree: UiElement,
     ) -> (ReviewSnapshot, Snapshot) {
         let mut devices = self.devices();
-        let device = devices.entry(device_id.to_owned()).or_default();
-        let mut state = RefState {
-            issued: device.last_issued(),
-            ..RefState::default()
+        let lifetime = if expired() {
+            Weak::new()
+        } else {
+            Arc::downgrade(&devices.device(device_id).lifetime)
         };
-        let snapshot = state.snapshot(tree, SnapshotFilter::default());
-        device.issued = state.issued;
+        let (snapshot, state) = devices.detached(device_id, |state| {
+            state.snapshot(tree, SnapshotFilter::default())
+        });
         let review = ReviewSnapshot {
             store: Arc::downgrade(self),
             device_id: device_id.to_owned(),
             owner: owner.clone(),
-            lifetime: Arc::downgrade(&device.lifetime),
+            lifetime,
             state,
         };
         (review, snapshot)
@@ -127,10 +213,7 @@ impl RefStore {
 
     /// Retires every owner's refs on the device: its screen changed under all of them.
     pub(crate) fn retire(&self, device_id: &str) {
-        if let Some(device) = self.devices().get_mut(device_id) {
-            device.lifetime = Arc::default();
-            device.owners.values_mut().for_each(RefState::retire);
-        }
+        self.devices().remove(device_id);
     }
 
     /// Forgets everything `owner` read from the device, because the device's holder refused
@@ -140,6 +223,7 @@ impl RefStore {
     pub(crate) fn forget(&self, device_id: &str, owner: &RefOwner) {
         if let Some(state) = self
             .devices()
+            .entries
             .get_mut(device_id)
             .and_then(|device| device.owners.get_mut(owner))
         {
@@ -149,7 +233,7 @@ impl RefStore {
 
     /// Forgets everything `owner` read from any device, and the owner with it: its lease ended.
     pub(crate) fn forget_everywhere(&self, owner: &RefOwner) {
-        for device in self.devices().values_mut() {
+        for device in self.devices().entries.values_mut() {
             device.remove(owner);
         }
     }
@@ -166,11 +250,30 @@ pub(crate) struct ReviewSnapshot {
 }
 
 impl ReviewSnapshot {
+    /// Register under the same lock as retirement, so a late freeze cannot put the
+    /// draft back. The lock order is always refs, then drafts, never across disk I/O.
+    pub(crate) fn stage(self, reviews: &Arc<ReviewStore>, elements: &[ElementAnchor]) {
+        let Some(store) = self.store.upgrade() else {
+            return;
+        };
+        let mut devices = store.devices();
+        if self.lifetime.strong_count() == 0 {
+            return;
+        }
+        let id = self.device_id.clone();
+        let device = devices.device(&id);
+        device.mac_draft = reviews.stage_screen(id, self, elements);
+    }
+
     pub(crate) fn begin_submission(&self) -> Weak<()> {
-        self.store
-            .upgrade()
-            .map(|store| store.lifetime(&self.device_id, &self.owner))
-            .unwrap_or_default()
+        let Some(store) = self.store.upgrade() else {
+            return Weak::new();
+        };
+        let mut devices = store.devices();
+        if self.lifetime.strong_count() == 0 {
+            return Weak::new();
+        }
+        Arc::downgrade(&devices.device(&self.device_id).state(&self.owner).lifetime)
     }
 
     pub(crate) fn publish_submission(self, submission: Weak<()>) {
@@ -186,10 +289,7 @@ impl ReviewSnapshot {
         if expired() || self.lifetime.strong_count() == 0 {
             return;
         }
-        let state = devices
-            .entry(self.device_id)
-            .or_default()
-            .state(&self.owner);
+        let state = devices.device(&self.device_id).state(&self.owner);
         *state = RefState {
             lifetime: state.lifetime.clone(),
             issued: state.issued,
@@ -200,7 +300,7 @@ impl ReviewSnapshot {
 
 /// `owner`'s refs on every device, while the store is locked.
 pub(crate) struct Refs<'a> {
-    devices: MutexGuard<'a, HashMap<String, DeviceRefs>>,
+    devices: MutexGuard<'a, Devices>,
     owner: &'a RefOwner,
 }
 
@@ -215,23 +315,16 @@ impl Refs<'_> {
         if expired() {
             return None;
         }
-        Some(self.devices.get_mut(device_id)?.state(self.owner))
+        Some(self.devices.entries.get_mut(device_id)?.state(self.owner))
     }
 
     /// A quick call can still finish after another connection was refused. Give its reply
     /// fresh numbers, but leave no screen, live refs or tap hints for the next call.
     fn publish<T>(&mut self, device_id: &str, read: impl FnOnce(&mut RefState) -> T) -> T {
-        let device = self.devices.entry(device_id.to_owned()).or_default();
         if expired() {
-            let mut detached = RefState {
-                issued: device.last_issued(),
-                ..RefState::default()
-            };
-            let result = read(&mut detached);
-            device.issued = detached.issued;
-            return result;
+            return self.devices.detached(device_id, read).0;
         }
-        read(device.state(self.owner))
+        read(self.devices.device(device_id).state(self.owner))
     }
 
     pub(crate) fn snapshot(
@@ -546,13 +639,6 @@ impl RefState {
         )];
         lines.extend(elements.iter().map(RefElement::text));
         Some((tree, lines.join("\n")))
-    }
-
-    pub fn retire(&mut self) {
-        self.lifetime = Arc::default();
-        self.published = false;
-        self.live = None;
-        self.ids.clear();
     }
 
     /// Forgets every screen read so far. Refs keep their numbering, so one issued before never
@@ -1303,6 +1389,229 @@ mod tests {
         state
             .resolve(state.check(name)?, &tree)
             .map(|target| target.element.center())
+    }
+
+    fn test_host() -> Arc<crate::tools::ToolHost> {
+        use crate::device::DeviceRegistry;
+        use crate::host::{ApprovalDecision, FixedApprovals, NoObserver};
+        use crate::testing::FakeBackend;
+
+        let mut host = crate::tools::ToolHost::new(
+            DeviceRegistry::new(vec![Arc::new(FakeBackend::new())]),
+            Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+            Arc::new(NoObserver),
+        );
+        let root = std::env::temp_dir().join(format!("tether-reviews-{}", uuid::Uuid::new_v4()));
+        host.reviews = Arc::new(ReviewStore::new(root));
+        Arc::new(host)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn temporary_deletion_drops_every_owners_screen_and_the_mac_draft() {
+        use crate::host::AgentClient;
+        use crate::tools::ToolSession;
+
+        let host = test_host();
+        let refs = &host.ax_refs;
+        let tree = screen(vec![element("Button", "Live", 40.)]);
+        let local = RefOwner::Agents;
+        let kept = lock(refs, &local).snapshot("kept", tree.clone(), Default::default());
+        for n in 1..=256 {
+            let session = ToolSession::new(host.clone(), AgentClient::new("Test Agent"));
+            let args = json!({"name":"TetherTest-Temp", "model":"iPhone 17", "temporary":true});
+            session
+                .call("create_simulator", args.as_object().unwrap())
+                .await
+                .unwrap();
+            let id = format!("FAKE-CREATED-{n}");
+            for owner in [&local, &RefOwner::Person, &RefOwner::Lease("test".into())] {
+                lock(refs, owner).snapshot(&id, tree.clone(), Default::default());
+            }
+            host.snapshot_review_elements(&id, tree.clone());
+            assert_eq!(host.reviews.staged_screen_count(), 1);
+            if n % 2 == 0 {
+                let args = json!({"device":id});
+                session
+                    .call("delete_simulator", args.as_object().unwrap())
+                    .await
+                    .unwrap();
+                assert!(session.close().await.is_empty());
+            } else {
+                assert_eq!(session.close().await, [id]);
+            }
+            assert_eq!(host.reviews.staged_screen_count(), 0);
+            assert_eq!(refs.devices().entries.len(), 1);
+            assert!(
+                lock(refs, &local)
+                    .get("kept")
+                    .unwrap()
+                    .check(&kept.elements[0].reference)
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn pressure_bounds_unknown_disappearances_and_keeps_a_frequently_read_device() {
+        let host = test_host();
+        let refs = &host.ax_refs;
+        let owner = RefOwner::Agents;
+        let tree = screen(vec![element("Button", "Live", 40.)]);
+        let read = |id: &str| lock(refs, &owner).snapshot(id, tree.clone(), Default::default());
+        let old = read("gone");
+        let draft = host.snapshot_review_elements("gone", tree.clone());
+        let kept = read("kept");
+        for n in 0..(4 * MAX_DEVICES) {
+            let id = format!("temporary-{n}");
+            read(&id);
+            host.snapshot_review_elements(&id, tree.clone());
+            host.snapshot_review_elements("kept", tree.clone());
+            assert_eq!(refs.devices().entries.len(), (n + 3).min(MAX_DEVICES));
+            assert_eq!(host.reviews.staged_screen_count(), (n + 3).min(MAX_DEVICES));
+            assert_eq!(
+                kept.elements[0].reference,
+                read("kept").elements[0].reference
+            );
+        }
+        {
+            let devices = refs.devices();
+            assert!(!devices.entries.contains_key("gone"));
+            let kept = &devices.entries["kept"];
+            assert_eq!(kept.owners.len(), 1);
+            assert_eq!(kept.owners[&owner].last.as_ref().unwrap().len(), 1);
+        }
+        let fresh = read("gone");
+        let mut guard = lock(refs, &owner);
+        let state = guard.get("gone").unwrap();
+        for stale in [
+            &old.elements[0].reference,
+            draft[0].reference.as_ref().unwrap(),
+        ] {
+            assert_eq!(state.check(stale), Err(RefError::Stale));
+        }
+        state.check(&fresh.elements[0].reference).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_sweep_of_other_devices_keeps_the_ones_still_in_use() {
+        let host = test_host();
+        let refs = &host.ax_refs;
+        let owner = RefOwner::Agents;
+        let lease = RefOwner::Lease("hub".into());
+        let tree = screen(vec![element("Button", "Live", 40.)]);
+        let anchors = host.snapshot_review_elements("drafted", tree.clone());
+        lock(refs, &lease).snapshot("leased", tree.clone(), Default::default());
+        let sweep = |range: std::ops::Range<usize>| {
+            for n in range {
+                lock(refs, &owner).snapshot(
+                    &format!("sweep-{n}"),
+                    tree.clone(),
+                    Default::default(),
+                );
+                assert!(refs.devices().entries.len() <= MAX_DEVICES);
+            }
+        };
+        refs.during_call("busy", &owner, async {
+            lock(refs, &owner).snapshot("busy", tree.clone(), Default::default());
+            sweep(0..2 * MAX_DEVICES);
+            let devices = refs.devices();
+            for id in ["drafted", "leased", "busy"] {
+                assert!(devices.entries.contains_key(id), "{id} was evicted");
+            }
+        })
+        .await;
+        assert_eq!(host.reviews.staged_screen_count(), 1);
+
+        // Submitting the draft still publishes its refs.
+        let draft = json!({
+            "deviceId":"drafted","deviceName":"Test iPhone","deviceKind":"simulator",
+            "context":{"includeElements":true},
+            "screens":[{"size":{"width":300,"height":500},"elements":anchors}],
+        });
+        host.reviews
+            .save_review_json(&draft.to_string(), vec![])
+            .unwrap();
+        assert!(
+            lock(refs, &owner)
+                .get("drafted")
+                .unwrap()
+                .latest_screen()
+                .is_some()
+        );
+
+        // A submitted draft and a finished call are evicted like any other device, and the
+        // numbers they issued are never given out again. A lease keeps its device.
+        let issued = refs.devices().entries["drafted"].last_issued();
+        sweep(2 * MAX_DEVICES..4 * MAX_DEVICES);
+        assert!(!refs.devices().entries.contains_key("drafted"));
+        assert!(refs.devices().entries.contains_key("leased"));
+        let again = lock(refs, &owner).snapshot("drafted", tree, Default::default());
+        assert!(again.elements[0].id > issued);
+        std::fs::remove_dir_all(host.reviews.root()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_results_cannot_recreate_a_retired_device_or_reissue_refs() {
+        let host = test_host();
+        let refs = &host.ax_refs;
+        let owner = RefOwner::Agents;
+        let tree = screen(vec![element("Button", "Live", 40.)]);
+        let (frozen, old) = refs.review("phone", &owner, tree.clone());
+        refs.during_call("phone", &owner, async {
+            refs.retire("phone");
+            let submission = frozen.begin_submission();
+            frozen.publish_submission(submission);
+            let late = lock(refs, &owner).snapshot("phone", tree.clone(), Default::default());
+            let (review, screen) = refs.review("phone", &owner, tree.clone());
+            review.publish();
+            assert!(refs.devices().entries.is_empty());
+            assert!(old.elements[0].id < late.elements[0].id);
+            assert!(late.elements[0].id < screen.elements[0].id);
+        })
+        .await;
+        let fresh = lock(refs, &owner).snapshot("phone", tree, Default::default());
+        assert_eq!(fresh.elements[0].id, 4);
+    }
+
+    #[test]
+    fn a_review_store_can_outlive_its_host_without_keeping_the_draft() {
+        let host = test_host();
+        let reviews = host.reviews.clone();
+        host.snapshot_review_elements("phone", screen(vec![element("Button", "Draft", 40.)]));
+        assert_eq!(reviews.staged_screen_count(), 1);
+        drop(host);
+        assert_eq!(reviews.staged_screen_count(), 0);
+    }
+
+    #[test]
+    fn closing_or_excluding_a_mac_draft_frees_the_tree_and_blocks_later_publication() {
+        let host = test_host();
+        let tree = screen(vec![element("Button", "Draft", 40.)]);
+        for excluded in [false, true] {
+            let anchors = host.snapshot_review_elements("phone", tree.clone());
+            let draft = json!({
+                "deviceId":"phone","deviceName":"Test iPhone","deviceKind":"simulator",
+                "context":{"includeElements":true},
+                "screens":[{"size":{"width":300,"height":500},"elements":anchors}],
+            });
+            if excluded {
+                let mut without = draft.clone();
+                without["context"]["includeElements"] = json!(false);
+                without["screens"][0]["elements"] = json!([]);
+                host.reviews
+                    .save_review_json(&without.to_string(), vec![])
+                    .unwrap();
+            } else {
+                host.reviews.discard_screen("phone");
+            }
+            assert_eq!(host.reviews.staged_screen_count(), 0);
+            host.reviews
+                .save_review_json(&draft.to_string(), vec![])
+                .unwrap();
+            let mut refs = lock(&host.ax_refs, &RefOwner::Agents);
+            assert!(refs.get("phone").unwrap().latest_screen().is_none());
+        }
+        std::fs::remove_dir_all(host.reviews.root()).unwrap();
     }
 
     #[test]

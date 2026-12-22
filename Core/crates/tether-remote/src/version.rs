@@ -40,7 +40,9 @@ use serde::{Deserialize, Serialize};
 /// - 14: binds takeover confirmation to one specific hold. Older peers can still display
 ///   sessions, but a device ID alone cannot identify the confirmed hold.
 /// - 15: a page can declare and stream passive previews without taking a free device.
-pub const PROTOCOL_VERSION: u16 = 15;
+/// - 16: sends the browser each device and its opaque registration together, so a
+///   replacement with the same device ID cannot inherit a review in progress.
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

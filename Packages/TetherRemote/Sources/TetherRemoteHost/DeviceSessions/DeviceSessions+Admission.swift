@@ -1,4 +1,5 @@
 import Foundation
+import TetherCore
 
 /// One reading of the Mac's load: the same numbers the Mac reports to a fleet hub.
 public struct SessionLoad: Hashable, Sendable {
@@ -11,6 +12,28 @@ public struct SessionLoad: Hashable, Sendable {
         self.cpuPercent = cpuPercent
         self.memoryPercent = memoryPercent
     }
+}
+
+/// The Mac's limits on what runs, for the sessions that let starts wait for their turn. The
+/// device registry counts the devices and takes a place for every start itself; the sessions ask
+/// it first, so that a start waits instead of failing.
+public struct SessionPlaces: Sendable {
+    /// Which limit a start of the device would reach now.
+    public var limit: @Sendable (_ deviceID: String) -> StartWaitReason? = { _ in nil }
+    /// Takes a place for a start until it is given back, or says which limit has none left.
+    public var take: @Sendable (_ deviceID: String, _ token: UUID) -> StartWaitReason? = { _, _ in nil }
+    public var giveBack: @Sendable (_ deviceID: String, _ token: UUID) -> Void = { _, _ in }
+    /// What the device counts in the agents' cap, in quarters of a device. Nil is the usual one,
+    /// and an Android emulator then counts as two.
+    public var weight: @Sendable (_ deviceID: String) -> Int? = { _ in nil }
+    /// What devices count, for a refusal over the agents' cap.
+    public var weightNote = "an Android emulator counts as two"
+    /// How many devices may start at the same time.
+    public var startsAtOnce = 1
+    /// What runs now and what each device counts, for the report of the Mac's capacity.
+    var report: (@Sendable () -> MacCapacityReport)?
+
+    public init() {}
 }
 
 /// What a Mac that keeps sessions checks before it hands out a free device or starts one.
@@ -45,6 +68,17 @@ public struct SessionAdmission: Sendable {
     /// The latest recent reading of the Mac's load; nil when there is none, and then nothing is
     /// refused for load.
     public var readings: @Sendable () -> SessionLoad?
+
+    /// The Mac's limits on what runs.
+    public var places = SessionPlaces()
+    /// The longest a start may take when a time is set for it; nil keeps the usual times.
+    public var startTimeout: TimeInterval?
+
+    /// A local start stops counting after this long, a Fleet start after `fleetStartLimit`. A
+    /// start with more time than usual gets that and a minute to end in.
+    var localStartLimit: TimeInterval { max(Self.startLapsesAfter, (startTimeout ?? 0) + 60) }
+    /// How long a hub may have to wait for a start here.
+    public var fleetStartLimit: TimeInterval { max(Self.fleetBootLapsesAfter, (startTimeout ?? 0) + 60) }
 
     /// Check local worker storage and pressure at the first grant, even
     /// when Fleet's load limit is disabled. Shared devices skip this check.

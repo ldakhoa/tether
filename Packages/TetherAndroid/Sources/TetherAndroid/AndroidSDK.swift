@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TetherCore
 
@@ -143,16 +144,30 @@ public struct AndroidSDK: Sendable, Hashable {
 
     // MARK: AVDs
 
-    /// Every AVD with a readable `<name>.ini`, sorted by name.
-    func avds(fileManager: FileManager = .default) -> [AVD] {
-        guard let entries = try? fileManager.contentsOfDirectory(at: avdHome, includingPropertiesForKeys: nil) else { return [] }
-        return entries.filter { $0.pathExtension == "ini" }
-            .compactMap { AVD.load(iniURL: $0, avdHome: avdHome, sdkRoot: root) }
+    /// Never publish a partial inventory on a read failure. A successful empty listing
+    /// tells the app that a device and any draft pinned to it have gone away.
+    func avds(
+        fileManager: FileManager = .default, missingHomeIsEmpty: Bool = true,
+        invalidPointer: (String) -> Void = { _ in }
+    ) throws -> [AVD] {
+        let entries: [URL]
+        do {
+            entries = try fileManager.contentsOfDirectory(at: avdHome, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile where missingHomeIsEmpty {
+            // A newly installed SDK may not have an AVD directory yet.
+            return []
+        }
+        return try entries.filter { $0.pathExtension == "ini" }
+            .compactMap { pointer in
+                let avd = try AVD.load(iniURL: pointer, avdHome: avdHome, sdkRoot: root, fileManager: fileManager)
+                if avd == nil { invalidPointer(pointer.lastPathComponent) }
+                return avd
+            }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     func avd(named name: String) -> AVD? {
-        AVD.load(iniURL: avdHome.appending(path: "\(name).ini"), avdHome: avdHome, sdkRoot: root)
+        try? AVD.load(iniURL: avdHome.appending(path: "\(name).ini"), avdHome: avdHome, sdkRoot: root)
     }
 
     // MARK: System images
@@ -194,6 +209,10 @@ public struct AndroidSDK: Sendable, Hashable {
 
     /// Live announcements take precedence over the console, which has no gRPC metadata.
     public static func runningEmulators(fileManager: FileManager = .default) -> [RunningEmulator] {
+        runningEmulators(fileManager: fileManager, requireAnnouncements: false)
+    }
+
+    static func runningEmulators(fileManager: FileManager = .default, requireAnnouncements: Bool) -> [RunningEmulator] {
         var result: [Int32: RunningEmulator] = [:]
         for directory in discoveryDirectories() {
             let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -205,9 +224,11 @@ public struct AndroidSDK: Sendable, Hashable {
                 result[emulator.processID] = emulator
             }
         }
-        return runningEmulators(
-            announced: Array(result.values), listeners: EmulatorListener.unadvertised(excluding: Set(result.keys)),
-            avdName: EmulatorConsole.avdName(port:))
+        let listeners = EmulatorListener.unadvertised(excluding: Set(result.keys))
+        // Console-only guests cannot prove which installation is running. A pinned
+        // request must not contact them to disambiguate a name.
+        if requireAnnouncements && !listeners.isEmpty { return [] }
+        return runningEmulators(announced: Array(result.values), listeners: listeners, avdName: EmulatorConsole.avdName(port:))
     }
 
     static func runningEmulators(
@@ -234,15 +255,39 @@ public struct AVD: Sendable, Hashable {
     /// Absolute folder of the system image the AVD runs, when it is installed.
     public var systemImageURL: URL?
 
-    static func load(iniURL: URL, avdHome: URL, sdkRoot: URL, fileManager: FileManager = .default) -> AVD? {
-        guard let text = try? String(contentsOf: iniURL, encoding: .utf8) else { return nil }
+    /// Stable across boot, shutdown and configuration edits. Recreating even the same
+    /// folder changes its identity. Keep filesystem identifiers out of saved reviews.
+    static func generation(of folder: URL) -> String? {
+        guard let metadata = try? FileManager.default.attributesOfItem(atPath: folder.resolvingSymlinksInPath().path),
+              metadata[.type] as? FileAttributeType == .typeDirectory,
+              let volume = metadata[.systemNumber] as? NSNumber,
+              let file = metadata[.systemFileNumber] as? NSNumber,
+              let created = metadata[.creationDate] as? Date else { return nil }
+        let key = "\(volume):\(file):\(created.timeIntervalSinceReferenceDate.bitPattern)"
+        return Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
+    }
+
+    /// A pointer we cannot read may still describe an installed device. A readable
+    /// but malformed or orphaned pointer must not hide the other emulators.
+    static func load(iniURL: URL, avdHome: URL, sdkRoot: URL, fileManager: FileManager = .default) throws -> AVD? {
+        let data = try Data(contentsOf: iniURL)
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
         let pointer = AndroidParsing.properties(text)
         let name = iniURL.deletingPathExtension().lastPathComponent
+        func directory(_ url: URL) throws -> URL? {
+            do {
+                let values = try fileManager.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
+                return values[.type] as? FileAttributeType == .typeDirectory ? url : nil
+            } catch CocoaError.fileReadNoSuchFile {
+                return nil
+            }
+        }
         var folder: URL?
-        if let path = pointer["path"], fileManager.fileExists(atPath: path) {
-            folder = URL(filePath: path, directoryHint: .isDirectory)
-        } else if let relative = pointer["path.rel"] {
-            folder = avdHome.deletingLastPathComponent().appending(path: relative, directoryHint: .isDirectory)
+        if let path = pointer["path"], !path.isEmpty {
+            folder = try directory(URL(filePath: path, directoryHint: .isDirectory))
+        }
+        if folder == nil, let relative = pointer["path.rel"], !relative.isEmpty {
+            folder = try directory(avdHome.deletingLastPathComponent().appending(path: relative, directoryHint: .isDirectory))
         }
         guard let folder else { return nil }
         let config = (try? String(contentsOf: folder.appending(path: "config.ini"), encoding: .utf8)).map(AndroidParsing.properties) ?? [:]
@@ -323,6 +368,8 @@ public struct SystemImage: Sendable, Hashable {
 public struct RunningEmulator: Sendable, Hashable {
     public var processID: Int32
     public var avdName: String
+    /// Only an announcement with an explicit directory can tie a running guest to the installed AVD.
+    var avdGeneration: String?
     public var consolePort: Int
     public var adbPort: Int
     public var grpcPort: Int?
@@ -352,6 +399,10 @@ public struct RunningEmulator: Sendable, Hashable {
         // Emulator 30+ writes `avd.id` as the filename-safe AVD ID (matching `<id>.ini`) and
         // `avd.name` as the human-readable display name (which may contain spaces). Always prefer
         // `avd.id`, then the `.avd` folder name from `avd.dir`, before falling back to `avd.name`.
+        avdGeneration = values["avd.dir"].flatMap { path in
+            guard path.hasPrefix("/") else { return nil }
+            return AVD.generation(of: URL(filePath: path, directoryHint: .isDirectory))
+        }
         let dirID: String? = values["avd.dir"].flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }

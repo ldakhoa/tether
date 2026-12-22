@@ -1,0 +1,296 @@
+//! Virtual devices the worker creates for a lease, written straight into its private AVD folder.
+//! Writing the two files `avdmanager` would write needs no Java on the machine.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::PathBuf;
+
+use crate::HostError;
+use crate::sdk::SystemImage;
+use crate::world::{AVD_PREFIX, TEST_AVD_PREFIX, World, is_worker_avd_name};
+
+/// A device model: the size and density of its screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    /// The name a lease asks for.
+    pub name: &'static str,
+    /// The emulator's own hardware profile id.
+    pub device: &'static str,
+    pub display_name: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub density: u32,
+    pub tablet: bool,
+}
+
+pub const PROFILES: [Profile; 4] = [
+    Profile {
+        name: "phone",
+        device: "pixel_5",
+        display_name: "Pixel 5",
+        width: 1080,
+        height: 2340,
+        density: 440,
+        tablet: false,
+    },
+    Profile {
+        name: "pixel-9",
+        device: "pixel_9",
+        display_name: "Pixel 9",
+        width: 1080,
+        height: 2424,
+        density: 420,
+        tablet: false,
+    },
+    Profile {
+        name: "small-phone",
+        device: "pixel",
+        display_name: "Pixel",
+        width: 720,
+        height: 1280,
+        density: 320,
+        tablet: false,
+    },
+    Profile {
+        name: "tablet",
+        device: "pixel_c",
+        display_name: "Pixel C",
+        width: 1600,
+        height: 2560,
+        density: 320,
+        tablet: true,
+    },
+];
+
+impl Profile {
+    pub fn named(name: &str) -> Result<Self, HostError> {
+        PROFILES
+            .iter()
+            .find(|profile| profile.name == name)
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<&str> = PROFILES.iter().map(|profile| profile.name).collect();
+                HostError::Setup(format!(
+                    "There is no device model named {name}. Choose one of: {}.",
+                    names.join(", ")
+                ))
+            })
+    }
+}
+
+/// How the emulator draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuMode {
+    /// The host's GPU (`-gpu host`).
+    Hardware,
+    /// The CPU (`-gpu swiftshader`, one of the modes `emulator -help-gpu` lists), for a machine
+    /// without a usable GPU.
+    Software,
+}
+
+impl GpuMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hardware => "hardware",
+            Self::Software => "software",
+        }
+    }
+
+    pub fn emulator_value(self) -> &'static str {
+        match self {
+            Self::Hardware => "host",
+            Self::Software => "swiftshader",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Option<Self>> {
+        match value {
+            "auto" => Some(None),
+            "hardware" => Some(Some(Self::Hardware)),
+            "software" => Some(Some(Self::Software)),
+            _ => None,
+        }
+    }
+
+    /// The mode for this machine: the GPU on macOS, the CPU on Linux, where a server's GPU
+    /// driver is the most common reason an emulator does not start. A start with the GPU that
+    /// fails is tried once more with the CPU.
+    pub fn automatic() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Hardware
+        } else {
+            Self::Software
+        }
+    }
+}
+
+/// What one virtual device is made of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvdSpec {
+    pub image: SystemImage,
+    pub profile: Profile,
+    pub memory_mb: u32,
+    pub cores: u32,
+    pub gpu: GpuMode,
+    /// Cuts the device off from every network, the host's loopback included. adb, the console
+    /// and gRPC still work: they do not go through the guest's network.
+    pub block_network: bool,
+}
+
+/// A virtual device the worker made, deleted again with [`World::delete_avd`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Avd {
+    pub name: String,
+    pub folder: PathBuf,
+}
+
+/// A new, unused name. `test` gives the `TetherTest-` form that test runs on a shared machine
+/// must use.
+pub fn new_name(test: bool) -> String {
+    let prefix = if test { TEST_AVD_PREFIX } else { AVD_PREFIX };
+    format!("{prefix}{}", uuid::Uuid::new_v4().hyphenated())
+}
+
+/// Writes the AVD's pointer file and its `config.ini` into the world's AVD folder.
+pub fn create(world: &World, name: &str, spec: &AvdSpec) -> Result<Avd, HostError> {
+    if !is_worker_avd_name(name) {
+        return Err(HostError::Setup(format!(
+            "{name} is not a name a worker gives a virtual device."
+        )));
+    }
+    let folder = world.avd_home().join(format!("{name}.avd"));
+    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let result = (|| {
+        write_new(&folder.join("config.ini"), &config(name, spec).into_bytes())?;
+        let pointer = format!(
+            "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{name}.avd\ntarget={}\n",
+            folder.display(),
+            spec.image.platform
+        );
+        write_new(
+            &world.avd_home().join(format!("{name}.ini")),
+            pointer.as_bytes(),
+        )
+    })();
+    if let Err(error) = result {
+        let _ = world.delete_avd(name);
+        return Err(error);
+    }
+    Ok(Avd {
+        name: name.to_owned(),
+        folder,
+    })
+}
+
+fn write_new(path: &std::path::Path, data: &[u8]) -> Result<(), HostError> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(data)?;
+    Ok(())
+}
+
+/// The `config.ini` of a device: no audio, no cameras, no SD card, no Play Store sign-in, and a
+/// hardware keyboard so that typed text reaches fields without the on-screen keyboard's help.
+pub fn config(name: &str, spec: &AvdSpec) -> String {
+    let image = &spec.image;
+    let cpu = if image.abi.starts_with("arm64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let lines = [
+        format!("AvdId={name}"),
+        format!("avd.ini.displayname={name}"),
+        format!("abi.type={}", image.abi),
+        format!("hw.cpu.arch={cpu}"),
+        format!("hw.cpu.ncore={}", spec.cores),
+        format!("hw.ramSize={}", spec.memory_mb),
+        "vm.heapSize=256".into(),
+        "disk.dataPartition.size=4G".into(),
+        format!("image.sysdir.1={}", image.relative_folder()),
+        format!("tag.id={}", image.tag),
+        format!(
+            "tag.display={}",
+            image.tag_display.as_deref().unwrap_or(&image.tag)
+        ),
+        format!("hw.device.name={}", spec.profile.device),
+        "hw.device.manufacturer=Google".into(),
+        format!("hw.lcd.width={}", spec.profile.width),
+        format!("hw.lcd.height={}", spec.profile.height),
+        format!("hw.lcd.density={}", spec.profile.density),
+        "hw.keyboard=yes".into(),
+        "hw.mainKeys=no".into(),
+        "hw.gpu.enabled=yes".into(),
+        format!("hw.gpu.mode={}", spec.gpu.emulator_value()),
+        "hw.audioInput=no".into(),
+        "hw.audioOutput=no".into(),
+        "hw.camera.back=none".into(),
+        "hw.camera.front=none".into(),
+        "hw.sdCard=no".into(),
+        "hw.accelerometer=yes".into(),
+        "hw.gps=yes".into(),
+        "hw.sensors.orientation=yes".into(),
+        "showDeviceFrame=no".into(),
+        "PlayStore.enabled=false".into(),
+        "fastboot.forceColdBoot=yes".into(),
+    ];
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::Sdk;
+
+    fn spec(sdk: &Sdk) -> AvdSpec {
+        AvdSpec {
+            image: sdk.image(Some("android-35"), "arm64-v8a").unwrap(),
+            profile: Profile::named("phone").unwrap(),
+            memory_mb: 2048,
+            cores: 2,
+            gpu: GpuMode::Software,
+            block_network: false,
+        }
+    }
+
+    #[test]
+    fn writes_a_device_the_emulator_can_start() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = crate::sdk::tests::fake_sdk(&folder.path().join("sdk"));
+        let (world, _) = World::open(&folder.path().join("world")).unwrap();
+        let name = new_name(true);
+        let avd = create(&world, &name, &spec(&sdk)).unwrap();
+        let config = fs::read_to_string(avd.folder.join("config.ini")).unwrap();
+        assert!(
+            config.contains("image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n")
+        );
+        assert!(config.contains("hw.lcd.density=440\n"));
+        assert!(config.contains("hw.gpu.mode=swiftshader\n"));
+        let pointer = fs::read_to_string(world.avd_home().join(format!("{name}.ini"))).unwrap();
+        assert!(pointer.contains(&format!("path.rel=avd/{name}.avd\n")));
+        assert!(pointer.contains("target=android-35\n"));
+        world.delete_avd(&name).unwrap();
+        assert!(!avd.folder.exists());
+    }
+
+    #[test]
+    fn refuses_a_name_a_worker_would_not_give() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = crate::sdk::tests::fake_sdk(&folder.path().join("sdk"));
+        let (world, _) = World::open(&folder.path().join("world")).unwrap();
+        for name in [
+            "Pixel_9_Pro_Fold",
+            "Fleet-CI-../escape",
+            "TetherTest-Android",
+        ] {
+            assert!(create(&world, name, &spec(&sdk)).is_err(), "{name}");
+        }
+        assert!(Profile::named("watch").is_err());
+    }
+}

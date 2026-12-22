@@ -11,7 +11,7 @@ use common::*;
 use serde_json::{Value, json};
 use tether_core::host::{ActivityOutcome, ApprovalDecision, ServerStatus};
 use tether_core::server::socket::scratch_socket_path;
-use tether_core::server::{AgentServer, SocketError};
+use tether_core::server::{AgentServer, CAPACITY_METHOD, SocketError};
 use tether_core::statefile::{HostState, ServerSwitch, host_state, read_state};
 use tether_core::testing::FakeBackend;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -155,6 +155,38 @@ impl Drop for Setup {
             let _ = std::fs::remove_dir_all(folder);
         }
     }
+}
+
+/// `tether status` reads the Mac's counts with a method that is no tool. A host that does not count
+/// answers as one that never heard of it, and so does any other unknown method.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mac_s_capacity_is_a_method_and_not_a_tool() {
+    let backend = Arc::new(FakeBackend::new());
+    let feed = Arc::new(Feed::default());
+    let (host, _home) = host(
+        ScriptedApprovals::new(vec![]),
+        feed.clone(),
+        backend.clone(),
+    );
+    let path = scratch_socket_path("cap");
+    let server = AgentServer::new(host, path.clone(), "1.2.3");
+    server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&path).await;
+
+    let silent = client.request(CAPACITY_METHOD, json!({})).await;
+    assert_eq!(silent["error"]["code"], -32601);
+    let counts = json!({"ios": {"running": 2, "limit": 3}});
+    *backend.capacity.lock().unwrap() = Some(counts.clone());
+    let answer = client.request(CAPACITY_METHOD, json!({})).await;
+    assert_eq!(answer["result"], counts);
+    let unknown = client.request("tether/other", json!({})).await;
+    assert_eq!(unknown["error"]["code"], -32601);
+
+    let tools = client.request("tools/list", json!({})).await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool["name"] != CAPACITY_METHOD));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

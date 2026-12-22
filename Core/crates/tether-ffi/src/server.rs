@@ -7,6 +7,7 @@ use std::time::Duration;
 use tether_core::build::XcodeBuilder;
 use tether_core::build_history::{BuildHistory, HistoryConfig};
 use tether_core::device::DeviceRegistry;
+use tether_core::review::ReviewStore;
 use tether_core::server::AgentServer;
 use tether_core::server::socket::SocketError;
 use tether_core::tools::{HostPaths, ToolHost};
@@ -18,7 +19,7 @@ use crate::hosts::*;
 use crate::lookin::{FfiLookinHost, LookinHostAdapter};
 use crate::network::{FfiNetworkHost, NetworkHostAdapter};
 use crate::prompts::{FfiPromptHost, PromptHostAdapter};
-use crate::review::{FfiReviewHost, ReviewHostAdapter, review_store_for_config};
+use crate::review::{FfiReviewHost, ReviewHostAdapter};
 use crate::types::{FfiUiNode, optional_path, ui_tree_from_nodes};
 use crate::webinspector::{FfiWebInspectorHost, WebInspectorHostAdapter};
 use crate::window::{FfiWindowHost, WindowHostAdapter};
@@ -51,10 +52,8 @@ pub struct FfiServerConfig {
     /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
     #[uniffi(default = None)]
     pub build_history_store: Option<String>,
-    /// Where visual reviews are stored, shared with the app's Review tab. `None`:
-    /// `~/Library/Application Support/dev.tether.Tether/Reviews`.
-    #[uniffi(default = None)]
-    pub reviews_folder: Option<String>,
+    /// The host chooses the review store for this build or standalone instance.
+    pub reviews_folder: String,
     /// Offer `run_goal` to the agents that have a model of their own (Settings ▸ Agents, or
     /// `tether serve --run-goal`). False by default; change it later with
     /// `set_run_goal_enabled`.
@@ -173,7 +172,7 @@ impl FfiAgentServer {
             history.store = store;
         }
         host.build_history = Some(BuildHistory::shared(history));
-        host.reviews = review_store_for_config(config.reviews_folder, &host.paths.home);
+        host.reviews = ReviewStore::shared(PathBuf::from(config.reviews_folder));
         host.goals.set_home(host.paths.home.clone());
         host.goals.set_config_path(Some(
             optional_path(config.run_goal_config)
@@ -215,6 +214,15 @@ impl FfiAgentServer {
 
     pub fn socket_path(&self) -> String {
         self.server.socket_path().to_string_lossy().into_owned()
+    }
+
+    /// The Mac deleted the device outside the agent's tool pipeline.
+    pub fn retire_device_refs(&self, device_id: String) {
+        self.server.host().retire_device_refs(&device_id);
+    }
+
+    pub fn retire_device(&self, device_id: String) {
+        self.server.host().retire_device(&device_id);
     }
 
     /// Freezes review anchors as a JSON array. The refs become live for the agents when
