@@ -10,8 +10,10 @@ import VideoToolbox
 ///
 /// Everything that touches the `AVAssetWriter` happens on this actor, one step at a time, so a
 /// picture arriving while the recording is being stopped is either written before the stop or
-/// ignored after it, never appended to a finished file. Picture arrival is timestamped on the
-/// task that receives it, before it waits for the actor, so a busy encoder does not shift time.
+/// ignored after it, never appended to a finished file.
+///
+/// A picture's time in the movie is the time the display drew it, not the time it got here, so it
+/// moves as evenly in the movie as it did on the device whatever the way and this Mac were doing.
 actor RecordingEngine {
     struct Configuration: Sendable {
         var outputURL: URL
@@ -34,6 +36,15 @@ actor RecordingEngine {
         }
     }
 
+    private struct Waiting {
+        /// Nobody draws over a frame's picture while someone has the frame.
+        var frame: DisplayFrame
+        /// When it was drawn, measured from `origin`.
+        var time: Duration
+        /// It is written then if nothing took its place.
+        var deadline: ContinuousClock.Instant
+    }
+
     private enum Phase {
         case recording
         case finishing
@@ -44,7 +55,11 @@ actor RecordingEngine {
     private let configuration: Configuration
     private let onFinish: @Sendable (Result<URL, DeviceError>) -> Void
     private let clock = ContinuousClock()
-    private let minimumInterval: Duration
+    /// How long a picture lasts at the highest frame rate.
+    private let interval: Duration
+    /// Pictures are no closer together than this. It is a little less than `interval`, or a display
+    /// that runs a hair faster than its nominal rate would lose a picture every so often.
+    private let shortestInterval: Duration
 
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
@@ -59,12 +74,17 @@ actor RecordingEngine {
     /// True until the first picture arrives when the display had none at the start.
     private var isWaitingForFirstPicture = false
     private var lastSequence: UInt64?
-    /// When the last picture was written, measured from `origin`.
+    /// Knows when the display drew its pictures.
+    private var frameClock = FrameClock()
+    /// The time of the last picture written, measured from `origin`.
     private var lastWritten: Duration?
     private var framesWritten = 0
-    /// The newest picture that could not be written yet, because it came too soon after the last
-    /// one or the encoder was busy. Its pixels are copied when it is written.
-    private var pending: IOSurface?
+    /// The newest picture when it is not written yet: another one was expected before the last one had
+    /// lasted its interval, or the encoder was busy.
+    private var waiting: Waiting?
+    /// When the newest picture was drawn, and how far apart the display's pictures usually are.
+    private var newest: Duration?
+    private var usualSpacing: Duration
     private var flushTask: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
     private var finishTask: Task<Result<URL, DeviceError>, Never>?
@@ -87,7 +107,9 @@ actor RecordingEngine {
         self.display = display
         self.configuration = configuration
         self.onFinish = onFinish
-        self.minimumInterval = .seconds(1) / Double(max(1, configuration.maximumFramesPerSecond))
+        self.interval = .seconds(1) / Double(max(1, configuration.maximumFramesPerSecond))
+        self.shortestInterval = interval * 0.997
+        self.usualSpacing = interval
         self.origin = clock.now
 
         let url = configuration.outputURL
@@ -120,10 +142,12 @@ actor RecordingEngine {
         guard writer.canAdd(input) else {
             throw DeviceError.operationFailed("Could not set up the video track for \(url.lastPathComponent).")
         }
+        // The writer's own choice, 600 a second, puts a picture up to a millisecond off its time. The
+        // sample times of a movie with an index have the same precision as the index.
+        let timeScale: CMTimeScale = configuration.writeIndex ? 1_000_000 : 60_000
+        input.mediaTimeScale = timeScale
+        writer.movieTimeScale = timeScale
         if configuration.writeIndex {
-            // Keep the movie's sample times at the same precision as the index.
-            input.mediaTimeScale = 1_000_000
-            writer.movieTimeScale = 1_000_000
             do {
                 index = try RecordingIndexWriter(videoURL: url)
             } catch {
@@ -205,21 +229,17 @@ actor RecordingEngine {
     func run() {
         guard consumer == nil, phase == .recording else { return }
         // Subscribe before reading the latest picture: whatever arrives in between is delivered
-        // on the stream.
-        let stream = display.frames()
+        // on the stream. Two pictures can come at once, so more than the newest is kept.
+        let stream = display.frames(keeping: 4)
         if let latest = display.latestFrame {
-            origin = clock.now
-            beginIndex()
-            lastSequence = latest.sequence
-            write(latest.surface, at: .zero)
+            begin(with: latest)
         } else {
             isWaitingForFirstPicture = true
         }
-        let clock = clock
         consumer = Task.detached(priority: .userInitiated) { [self] in
             for await frame in stream {
                 if Task.isCancelled { break }
-                await ingest(frame, at: clock.now)
+                await ingest(frame)
             }
             if !Task.isCancelled {
                 await displayEnded()
@@ -227,18 +247,34 @@ actor RecordingEngine {
         }
     }
 
-    /// Takes one picture from the display. `arrival` is when it was received.
-    func ingest(_ frame: DisplayFrame, at arrival: ContinuousClock.Instant) {
-        guard phase == .recording, frame.sequence != lastSequence else { return }
+    /// Starts the movie with `frame`, now, or when it was drawn if that was just before.
+    private func begin(with frame: DisplayFrame) {
+        isWaitingForFirstPicture = false
         lastSequence = frame.sequence
+        origin = clock.now
+        let time = time(of: frame)
+        if time < .zero, time > .zero - interval { origin += time }
+        beginIndex()
+        newest = .zero
+        write(frame, at: .zero)
+    }
+
+    /// Takes one picture from the display.
+    func ingest(_ frame: DisplayFrame) {
+        guard phase == .recording, frame.sequence != lastSequence else { return }
         if isWaitingForFirstPicture {
-            isWaitingForFirstPicture = false
-            origin = arrival
-            beginIndex()
-            write(frame.surface, at: .zero)
+            begin(with: frame)
             return
         }
-        submit(frame.surface, at: max(.zero, arrival - origin))
+        lastSequence = frame.sequence
+        submit(frame, at: max(.zero, time(of: frame)))
+    }
+
+    /// When the display drew `frame`, measured from `origin`. Only the frame's age is taken from its own
+    /// times: their clock stands still while the Mac sleeps, and the movie's does not.
+    private func time(of frame: DisplayFrame) -> Duration {
+        let drawn = frameClock.hostTime(of: frame)
+        return clock.now - origin - .seconds(HostClock.now - drawn)
     }
 
     private func beginIndex() {
@@ -275,57 +311,84 @@ actor RecordingEngine {
         _ = await finish(at: clock.now)
     }
 
-    /// Writes `surface` at `time` unless the last picture is too recent, in which case it waits.
-    private func submit(_ surface: IOSurface, at time: Duration) {
-        if let lastWritten, time - lastWritten < minimumInterval {
-            pending = surface
-            scheduleFlush(at: lastWritten + minimumInterval)
-            return
+    /// Writes a picture drawn at `time`, or lets it wait because a newer one may take its place.
+    ///
+    /// A picture that comes sooner after the last one than the highest frame rate allows gets the earliest
+    /// time it may have. When the display is faster than that rate, the picture to show from then on is the
+    /// last one drawn before it.
+    private func submit(_ frame: DisplayFrame, at time: Duration) {
+        if let newest { usualSpacing += (min(max(.zero, time - newest), interval) - usualSpacing) / 8 }
+        newest = time
+        if let waiting {
+            self.waiting = nil
+            // This one was drawn too late to take its place. (A simulator draws every picture into the
+            // same surface: there, the one that waited is gone.)
+            if time > nextTurn, waiting.frame.surface !== frame.surface {
+                write(waiting.frame, at: waiting.time)
+            }
         }
-        write(surface, at: time)
+        if time + usualSpacing < nextTurn {
+            wait(frame, drawnAt: time)
+        } else {
+            write(frame, at: time)
+        }
     }
 
-    private func scheduleFlush(at due: Duration) {
-        guard flushTask == nil, phase == .recording else { return }
-        let deadline = origin + due
+    /// The earliest time the next picture may have.
+    private var earliestTime: Duration { lastWritten.map { $0 + shortestInterval } ?? .zero }
+
+    /// A picture drawn until then is in time for the next one's place: the times of a display that does not
+    /// give any are never exact.
+    private var nextTurn: Duration { earliestTime + interval / 10 }
+
+    private func wait(_ frame: DisplayFrame, drawnAt time: Duration) {
+        waiting = Waiting(frame: frame, time: time, deadline: clock.now + interval * 2)
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
+        guard flushTask == nil, phase == .recording, let deadline = waiting?.deadline else { return }
         flushTask = Task { [weak self, clock] in
             try? await clock.sleep(until: deadline)
-            await self?.flushPending()
+            await self?.flush()
         }
     }
 
-    private func flushPending() {
+    private func flush() {
         flushTask = nil
-        guard phase == .recording, let surface = pending else { return }
-        pending = nil
-        let earliest = (lastWritten ?? .zero) + minimumInterval
-        submit(surface, at: max(clock.now - origin, earliest))
+        guard phase == .recording, let waiting else { return }
+        guard waiting.deadline <= clock.now else {
+            scheduleFlush()
+            return
+        }
+        self.waiting = nil
+        write(waiting.frame, at: waiting.time)
     }
 
-    /// Copies `surface` into a buffer and appends it at `time`. Holds the picture back when the
+    /// Copies the picture drawn at `time` into a buffer and appends it. Holds the picture back when the
     /// encoder is not ready and fails the recording when something is broken.
-    private func write(_ surface: IOSurface, at time: Duration) {
+    private func write(_ frame: DisplayFrame, at time: Duration) {
         guard phase == .recording || phase == .finishing else { return }
         guard writer.status == .writing else {
             fail(writer.error)
             return
         }
         guard input.isReadyForMoreMediaData else {
-            pending = surface
-            scheduleFlush(at: max(clock.now - origin, time) + minimumInterval)
+            wait(frame, drawnAt: time)
             return
         }
         do {
             let buffer = try makeBuffer()
             let stamp: SurfaceCopy.Stamp?
-            if let frame = configuration.frame {
-                stamp = try frame.composite(surface, into: buffer, captureStamp: index != nil)
+            if let compositor = configuration.frame {
+                stamp = try compositor.composite(frame.surface, into: buffer, captureStamp: index != nil)
             } else {
                 stamp = try SurfaceCopy.copy(
-                    surface, into: buffer, width: configuration.width, height: configuration.height, captureStamp: index != nil
+                    frame.surface, into: buffer, width: configuration.width, height: configuration.height,
+                    captureStamp: index != nil
                 )
             }
-            try append(buffer, at: time, stamp: stamp)
+            try append(buffer, at: max(time, earliestTime), stamp: stamp)
         } catch {
             fail(error)
         }
@@ -349,14 +412,13 @@ actor RecordingEngine {
 
     /// Appends `buffer` at `time`, which must be later than every earlier picture.
     private func append(_ buffer: CVPixelBuffer, at time: Duration, stamp: SurfaceCopy.Stamp?) throws {
-        if let lastWritten, time <= lastWritten { return }
         let pts = Self.cmTime(time)
         guard adaptor.append(buffer, withPresentationTime: pts) else {
             throw writer.error ?? DeviceError.operationFailed("The video encoder stopped accepting pictures.")
         }
         lastWritten = time
         framesWritten += 1
-        pending = nil
+        waiting = nil
         if let index, let indexTimebase, let stamp {
             do {
                 try index.appendFrame(
@@ -408,7 +470,7 @@ actor RecordingEngine {
         let url = configuration.outputURL
         var result: Result<URL, DeviceError>
 
-        if framesWritten == 0 && pending == nil {
+        if framesWritten == 0 && waiting == nil {
             // Nothing was ever shown: an empty movie cannot be finished.
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)
@@ -423,7 +485,7 @@ actor RecordingEngine {
         index = nil
         phase = .finished
         finalResult = result
-        pending = nil
+        waiting = nil
         onFinish(result)
         return result
     }
@@ -444,13 +506,12 @@ actor RecordingEngine {
             endTime = end
             return
         }
-        if let surface = pending {
-            pending = nil
+        if let waiting {
+            self.waiting = nil
             await waitForEncoder()
             if input.isReadyForMoreMediaData {
-                let time = (lastWritten ?? .zero) + minimumInterval
-                write(surface, at: time)
-                end = max(end, time)
+                write(waiting.frame, at: waiting.time)
+                end = max(end, lastWritten ?? .zero)
             }
         }
         endTime = end
@@ -474,7 +535,7 @@ actor RecordingEngine {
                 // that would last no time at all, or too little for the file to keep it: stopping a
                 // moment after the first picture would leave a movie without frames. So the last
                 // picture lasts at least one frame interval, as the picture of a still screen does.
-                end = max(end, lastWritten + minimumInterval)
+                end = max(end, lastWritten + interval)
             }
             writer.endSession(atSourceTime: Self.cmTime(end))
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
