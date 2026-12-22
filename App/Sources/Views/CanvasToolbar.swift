@@ -284,8 +284,8 @@ struct InspectorTabsToolbar: ToolbarContent {
 /// segmented control cannot make them narrower than 35 points at the toolbar's size: eight are
 /// then wider than the inspector, and it clips the first and last.
 struct InspectorTabPicker: View {
-    /// The cards' width: the inspector's, less their 12-point margins.
-    static let width: CGFloat = WindowLayout.inspectorWidth - 24
+    /// Match the cards inside the floating pane and their 12-point margins.
+    static let width: CGFloat = WindowLayout.inspectorWidth - 2 * (WindowLayout.paneInset + 12)
     /// A toolbar control's height.
     static let height: CGFloat = 36
     static let pillSize = CGSize(width: 24, height: 26)

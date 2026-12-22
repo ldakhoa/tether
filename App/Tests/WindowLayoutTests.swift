@@ -23,6 +23,13 @@ struct WindowLayoutTests {
         #expect(InspectorTabPicker.width <= WindowLayout.inspectorWidth)
     }
 
+    @Test @MainActor func inspectorTabsFitInsideTheFloatingPane() {
+        let contentWidth = WindowLayout.inspectorWidth - 2 * WindowLayout.paneInset
+        #expect(InspectorTabPicker.width == contentWidth - 24)
+        let roomForTabs = InspectorTabPicker.width - 2 * InspectorTabPicker.endInset
+        #expect(roomForTabs >= CGFloat(InspectorTab.allCases.count) * InspectorTabPicker.pillSize.width)
+    }
+
     @Test func canvasControlsOverflowInTheMeasuredOrder() {
         // Zoom, the frame toggle, compact and More Actions leave together, before Capture Keyboard.
         #expect(CanvasToolbarGroup.zoom.overflowRank == CanvasToolbarGroup.window.overflowRank)

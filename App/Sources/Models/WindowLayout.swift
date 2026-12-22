@@ -5,6 +5,8 @@ import CoreGraphics
 enum WindowLayout {
     static let sidebarWidth: CGFloat = 248
     static let inspectorWidth: CGFloat = 280
+    /// Kept inside the split columns so opening a pane costs no extra canvas space.
+    static let paneInset: CGFloat = 4
     /// The narrowest the canvas gets before the window stops shrinking. Device Hub lets it go
     /// down to a 15-point sliver, where its overflow (») button hangs over the inspector's small
     /// three-segment control. Tether's inspector tabs fill the inspector's width, so the canvas

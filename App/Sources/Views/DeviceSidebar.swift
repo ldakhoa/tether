@@ -109,7 +109,7 @@ struct DeviceSidebar: View {
                 SidebarOptionsMenu()
             }
         }
-        .themedSidebar()
+        .modifier(FloatingPane())
         .toolbar {
             ToolbarItem {
                 AddDeviceMenu(isCreating: $isCreating, creatingPlatform: $creatingPlatform)

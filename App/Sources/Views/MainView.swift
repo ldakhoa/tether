@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import TetherTheme
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -79,6 +80,35 @@ struct MainView: View {
         .background {
             WindowAccessor { LayoutLaunch.mainWindowDidAppear($0) }
         }
+    }
+}
+
+/// Leave the native split view in charge of column widths, toolbar items and collapse.
+struct FloatingPane: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        let inset = WindowLayout.paneInset
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        content
+            .scrollContentBackground(.hidden)
+            .clipShape(.rect(bottomLeadingRadius: 16, bottomTrailingRadius: 16))
+            .background {
+                // Extend only the material behind the toolbar. Scrolling rows stay below it.
+                Group {
+                    if theme.opaqueSidebar {
+                        shape.fill(.theme.sidebarBackground)
+                    } else {
+                        let tint = theme.isSystem ? nil : theme.color(.sidebarBackground).opacity(0.45)
+                        Color.clear.glassEffect(.regular.tint(tint), in: shape)
+                    }
+                }
+                .padding(.top, inset)
+                .ignoresSafeArea(.container, edges: .top)
+            }
+            .padding([.horizontal, .bottom], inset)
+            .background(.theme.windowBackground)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 }
 

@@ -36,6 +36,7 @@ struct InspectorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(FloatingPane())
     }
 
     private var noDevice: some View {
