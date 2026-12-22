@@ -187,6 +187,10 @@ final class Mirror {
             #expect(!spins)
         }
         guard let picture = presenter.takeDueFrame(at: time) else { return }
+        // What a frame waits for the window server ends as soon as that is of no more use.
+        if picture.skipped == 0, time > max(picture.time, picture.latest, handedOver.last?.time ?? 0) + 0.000_01 {
+            Issue.record("Frame \(picture.sequence) waited for too long")
+        }
         presenter.show(picture, at: time)
         #expect(layer.picture.contents as? IOSurface === picture.hold.surface)
         let taken = server.take(at: time)
@@ -390,12 +394,14 @@ struct FramePresenterTests {
         }
     }
 
-    @Test("Frames are handed over when they are due, but for those due around the deadline")
-    func waits() {
+    @Test("Frames are handed over when they are due, but for those due around the deadline, and hardly more of them when some are held up",
+          arguments: [(0.0, 0.000_6, 6.0...8.5), (0.015, 0.001_2, 8.0...10.5)])
+    func waits(_ heldUp: Double, _ before: TimeInterval, _ share: ClosedRange<Double>) {
         var waited = 0
+        var elsewhere = 0
         var frames = 0
         for phase in 0..<64 {
-            let stream = Stream(seconds: 13, seed: UInt64(phase)) { _ in 0 }
+            let stream = Stream(seconds: 13, seed: UInt64(phase)) { $0.unit() < heldUp ? 0.005 + 0.005 * $0.unit() : 0 }
             func handOvers(knowsDisplay: Bool) -> [(frame: Int, time: TimeInterval, taken: Int)] {
                 let mirror = Self.mirror(phase: Double(phase) / 64, seed: UInt64(phase), knowsDisplay: knowsDisplay)
                 mirror.play(stream)
@@ -409,13 +415,13 @@ struct FramePresenterTests {
                 guard with.time > without.time + 0.000_01 else { continue }
                 waited += 1
                 // From the first time that is too close to it until the frame before is taken.
-                #expect(place > -0.000_6)
-                #expect(place + with.time - without.time < 0.001_3)
+                if place < -before || place + with.time - without.time > 0.001_3 { elsewhere += 1 }
             }
         }
-        // As many as are due in those one and a half of its 16.7 milliseconds.
-        #expect(waited * 100 < frames * 9)
-        #expect(waited * 100 > frames * 5)
+        // As many as are due in those one and a half of its 16.7 milliseconds, or two.
+        #expect(share.contains(Double(waited) / Double(frames) * 100))
+        // One that is held up may come just when the window server falls asleep, and the next one waits for it.
+        #expect(elsewhere <= (heldUp > 0 ? 3 : 0))
     }
 
     @Test("The window server is kept awake while frames come shortly before its deadline, and at no other time",
