@@ -65,16 +65,18 @@ extension FakeDisplay {
     ///
     /// With `stampsFrames`, each frame carries the time it was drawn at as its `sourceTime`, as the
     /// video of a real device does. Without it the display cannot tell, as a simulator's cannot.
+    /// With `grain`, the picture is fine noise at a new place every frame instead of rows: it takes
+    /// all the bits an encoder is given, so a stream of it fills its target bitrate.
     public func startAnimating(
         framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1, stampsFrames: Bool = false,
-        burstFrames: Int = 0, burstEveryFrames: Int = 30
+        burstFrames: Int = 0, burstEveryFrames: Int = 30, grain: Bool = false
     ) {
         let rate = min(max(framesPerSecond.isFinite ? framesPerSecond : 60, 1), 1000)
         let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
         let animator = FakeDisplayAnimator(
             width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
             framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed,
-            burstFrames: burstFrames, burstEveryFrames: burstEveryFrames, still: pictureImage()
+            burstFrames: burstFrames, burstEveryFrames: burstEveryFrames, grain: grain, still: pictureImage()
         ) { [weak self] surface, drawnAt in
             guard let self else { return }
             let next = sequence.withLock { value -> UInt64 in
@@ -116,6 +118,11 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let jitterMicroseconds: Int
     private let burstFrames: Int
     private let burstEveryFrames: Int
+    private let grain: Bool
+    /// Rows of noise beyond a picture's height: how many places a grain picture can start at.
+    private static let grainRows = 1024
+    private let patternExtraRows: Int
+    private var grainPlaces = SplitMix64(seed: 11)
     /// The frame number the current stretch's burst starts at.
     private var burstStart = -1
     /// Frames withheld by the current burst, oldest first.
@@ -147,7 +154,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     init(
         width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
-        burstFrames: Int = 0, burstEveryFrames: Int = 30,
+        burstFrames: Int = 0, burstEveryFrames: Int = 30, grain: Bool = false,
         still: CGImage? = nil, publish: @escaping @Sendable (IOSurface, TimeInterval) -> Void
     ) {
         self.width = width
@@ -166,10 +173,14 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         self.barWidth = max(Int((Double(FakeDisplay.animationBarWidth) * scale).rounded()), 1)
         self.bandRows = min(Int((54 * scale).rounded()), height)
         self.scrolls = still == nil
-        let rows = height + periodRows
+        self.grain = grain
+        self.patternExtraRows = grain ? Self.grainRows : periodRows
+        let rows = height + patternExtraRows
         pattern = UnsafeMutableRawPointer.allocate(byteCount: stride * rows, alignment: 16384)
         pattern.initializeMemory(as: UInt8.self, repeating: 0, count: stride * rows)
-        if let still {
+        if grain {
+            drawGrain(rows: rows)
+        } else if let still {
             drawStill(still)
         } else {
             drawPattern(rows: rows)
@@ -255,11 +266,13 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         let base = surface.baseAddress
 
         // The rows: a window onto the prepared pattern, scrolled.
-        let scroll = scrolls ? (number * FakeDisplay.animationScrollStep) % periodRows : 0
+        let scroll =
+            grain ? Int(grainPlaces.next() % UInt64(Self.grainRows))
+            : scrolls ? (number * FakeDisplay.animationScrollStep) % periodRows : 0
         memcpy(base, pattern + scroll * stride, height * stride)
 
         // The light band at the top, which makes an upside-down picture obvious.
-        if scrolls {
+        if scrolls, !grain {
             var band: UInt32 = 0xFFF2_F2F2
             for row in 0..<bandRows { memset_pattern4(base + row * stride, &band, width * 4) }
         }
@@ -345,6 +358,24 @@ final class FakeDisplayAnimator: @unchecked Sendable {
             )
         else { return }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// Faint grey noise in squares of eight pixels: video compression cannot predict it, and stronger
+    /// or finer noise would make an encoder leave pictures out at the bitrate of a slow link.
+    private func drawGrain(rows: Int) {
+        var random = SplitMix64(seed: 7)
+        for row in 0..<rows {
+            let line = (pattern + row * stride).assumingMemoryBound(to: UInt32.self)
+            if row % 8 != 0 {
+                memcpy(line, pattern + (row - 1) * stride, stride)
+                continue
+            }
+            for column in Swift.stride(from: 0, to: width, by: 8) {
+                let grey = UInt32(116 + random.next() % 24)
+                let pixel = 0xFF00_0000 | grey << 16 | grey << 8 | grey
+                for next in column..<min(column + 8, width) { line[next] = pixel }
+            }
+        }
     }
 
     /// The rows pattern once: a gradient that repeats every period, with a light rounded row in

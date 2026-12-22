@@ -477,6 +477,7 @@ export function hostArguments(
       ...((source.jitter ?? 0) > 0 ? ['--jitter', String(source.jitter)] : []),
       ...((source.bursts ?? 0) > 0 ? ['--bursts', String(source.bursts)] : []),
       ...(source.animate && source.stamp ? ['--stamp'] : []),
+      ...(source.animate && source.grain ? ['--grain'] : []),
     ];
   return [
     ...devices, '--browser', String(port), '--no-bonjour', '--pair',
@@ -488,7 +489,7 @@ export function hostArguments(
 /** What the host serves: one simulator (and others to switch to), or the demo devices animating. */
 type HostSource =
   | { simulator: string; others?: string[] }
-  | { animate: number; jitter?: number; bursts?: number; stamp?: boolean };
+  | { animate: number; jitter?: number; bursts?: number; stamp?: boolean; grain?: boolean };
 
 /** The page folder every host of this run serves (`--web-root`), if not its own. */
 let hostWebRoot: string | undefined;
@@ -2447,7 +2448,7 @@ async function main(): Promise<void> {
     // `bursts` keeps the source even and holds the link instead (scripts/link.ts): frames a link
     // holds back reach the page together, which frames withheld at the source (`source-bursts`) do
     // not: the host sends only the newest picture it has.
-    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; bursts?: number; stamp?: boolean }; link?: LinkShape; drop?: boolean; note: string }> = {
+    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; bursts?: number; stamp?: boolean; grain?: boolean }; link?: LinkShape; drop?: boolean; note: string }> = {
       jitter: { source: { jitter: options.jitter }, note: `each frame delivered up to ${options.jitter} ms late` },
       'jitter-stamped': {
         source: { jitter: options.jitter, stamp: true },
@@ -2459,17 +2460,17 @@ async function main(): Promise<void> {
         note: `the link holds everything back for ${options.burstMs} ms twice a second, then delivers it at once; frames stamped with the time they were drawn`,
       },
       'thin-link': {
-        source: { stamp: true },
+        source: { stamp: true, grain: true },
         link: { megabitsPerSecond: LINK_MBPS, delayMs: LINK_DELAY_MS },
         note: `the link carries ${LINK_MBPS} Mb/s and adds ${LINK_DELAY_MS} ms`,
       },
       'stalling-link': {
-        source: { stamp: true },
+        source: { stamp: true, grain: true },
         link: { stallMs: LINK_STALL_MS, stallEveryMs: LINK_STALL_EVERY_MS, seed: 7 },
         note: `the link stops for ${LINK_STALL_MS} ms once every ${LINK_STALL_EVERY_MS / 1000} s, then delivers what it held`,
       },
       'dropped-link': {
-        source: { stamp: true },
+        source: { stamp: true, grain: true },
         link: {},
         drop: true,
         note: 'the connection is cut halfway through; the page connects again',

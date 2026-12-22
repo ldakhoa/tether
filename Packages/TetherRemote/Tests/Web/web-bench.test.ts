@@ -533,6 +533,8 @@ check('the host starts with --only for a simulator, never with --demo, and as be
   const stamped = hostArguments({ animate: 60, bursts: 3, stamp: true }, 1, 'c', 's', '/tmp/page');
   assert.deepEqual(stamped.slice(0, 6), ['--demo', '--animate', '60', '--bursts', '3', '--stamp']);
   assert.deepEqual(stamped.slice(-2), ['--web-root', '/tmp/page']);
+  assert.ok(hostArguments({ animate: 60, grain: true }, 1, 'c', 's').includes('--grain'));
+  assert.ok(!stamped.includes('--grain'));
   assert.ok(!hostArguments({ animate: 60 }, 1, 'c', 's').some((flag) => flag === '--stamp' || flag === '--web-root'));
 });
 

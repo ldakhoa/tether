@@ -31,6 +31,8 @@ let usage = """
       --stamp                with --animate, stamp each frame with the time it was drawn,
                              as a real device's video is; without it the host knows only
                              when a frame arrived, as with a simulator
+      --grain                with --animate, show fine noise that is new on every frame, which
+                             takes all the bitrate the stream is given, for measuring links
       --colour-patches <space>
                              with --demo, show colour patches on the fake iPhone, whose
                              display says its pictures are in this colour space: srgb or p3
@@ -72,6 +74,7 @@ struct Options {
     var jitterMilliseconds: Double = 0
     var burstFrames = 0
     var stampsFrames = false
+    var grain = false
     var colourPatches: ColourPatches?
     var only: [String] = []
     var pair = false
@@ -133,6 +136,7 @@ func parse(_ arguments: [String]) -> Options {
             guard let frames = Int(value(argument)), (1...4).contains(frames) else { fail("--bursts takes 1 to 4 frames") }
             options.burstFrames = frames
         case "--stamp": options.stampsFrames = true
+        case "--grain": options.grain = true
         case "--colour-patches":
             switch value(argument) {
             case "srgb": options.colourPatches = .sRGB
@@ -190,6 +194,7 @@ func parse(_ arguments: [String]) -> Options {
     if options.webRoot != nil, options.browserPort == nil { fail("--web-root needs --browser") }
     if options.burstFrames > 0, options.animateFPS == nil { fail("--bursts needs --animate") }
     if options.stampsFrames, options.animateFPS == nil { fail("--stamp needs --animate") }
+    if options.grain, options.animateFPS == nil { fail("--grain needs --animate") }
     if options.colourPatches != nil, !options.demo { fail("--colour-patches needs --demo") }
     return options
 }
@@ -324,7 +329,7 @@ enum ColourPatches {
 }
 
 func demoBackend(
-    animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: Bool = false, burstFrames: Int = 0,
+    animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: Bool = false, burstFrames: Int = 0, grain: Bool = false,
     colourPatches: ColourPatches? = nil
 ) -> FakeBackend {
     let duo = DeviceDescriptor(
@@ -365,7 +370,7 @@ func demoBackend(
         return session
     }
     backend.setAnimation(
-        framesPerSecond: animateFPS, jitterMilliseconds: jitterMilliseconds, stampsFrames: stampsFrames, burstFrames: burstFrames
+        framesPerSecond: animateFPS, jitterMilliseconds: jitterMilliseconds, stampsFrames: stampsFrames, burstFrames: burstFrames, grain: grain
     )
     return backend
 }
@@ -394,7 +399,7 @@ func run(_ options: Options) async {
 
     var backend: any DeviceBackend = options.demo ? demoBackend(
         animateFPS: options.animateFPS, jitterMilliseconds: options.jitterMilliseconds,
-        stampsFrames: options.stampsFrames, burstFrames: options.burstFrames, colourPatches: options.colourPatches
+        stampsFrames: options.stampsFrames, burstFrames: options.burstFrames, grain: options.grain, colourPatches: options.colourPatches
     ) : SimulatorBackend()
     if !options.only.isEmpty { backend = OnlyBackend(backend, allowed: options.only) }
     let registry = DeviceRegistry(backends: [backend])
