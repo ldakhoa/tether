@@ -57,12 +57,20 @@ const navigationIcons: Record<string, LucideIcon> = {
 
 type RailHandle = Rail.Handle<ReactNode>;
 
-function NavigationItem({ href, label, active, count, rail, enabled, compact }: Destination & { rail: RailHandle; enabled: boolean; compact: boolean }) {
+function NavigationItem({ href, label, active, count, rail, enabled, compact, openList }: Destination & {
+  rail: RailHandle; enabled: boolean; compact: boolean; openList?: FleetView['openList'];
+}) {
   const Symbol = navigationIcons[href] ?? Settings;
   const shortcut = enabled && pageKey(href);
   const { title, ...names } = navigationNames(label, compact);
   const link = (
-    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...names}>
+    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...names}
+      onClick={event => {
+        if (!openList || event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (!openList(href)) return;
+        event.preventDefault();
+        window.scrollTo(0, 0);
+      }}>
       <Symbol size={16} strokeWidth={1.85} aria-hidden /><span>{label}</span>
       {count !== undefined && <span className="ml-auto hidden text-xs tabular-nums opacity-70 md:block">{count}</span>}
     </a>
@@ -265,7 +273,8 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
       <div role="navigation" className={tabBar ? 'fleet-nav fleet-tabbar' : 'fleet-nav'}
         aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}
         style={tabBar ? { '--tabs': pages.length, '--active-tab': pages.findIndex(page => page.active) } as CSSProperties : undefined}>
-        {pages.map(link => <NavigationItem key={link.href} {...link} rail={handle} compact={compact} enabled={enabled} />)}
+        {pages.map(link => <NavigationItem key={link.href} {...link} rail={handle} compact={compact} enabled={enabled}
+          openList={tabBar ? model.openList : undefined} />)}
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
       <SidebarResize compact={compact} preview={preview} commit={commit} />

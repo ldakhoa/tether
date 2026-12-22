@@ -40,6 +40,7 @@ let buildLibrary = null;
 let runHistory = null;
 let dashboard = null;
 let dashboardFeatures = {};
+let previousHash = location.hash;
 
 const SVG = 'http://www.w3.org/2000/svg';
 /** What the page says when a request got no answer; the dashboard's banner says the rest. */
@@ -1085,7 +1086,7 @@ function publishDashboard() {
       create: manage(host, null), rescan: rescanControl(fleet, host),
     })) : [],
     range, ranges: RANGES.map(option => ({ value: option.id, label: option.label })),
-    setRange, refresh, leave: () => document.getElementById('leave').click(),
+    setRange, refresh, openList, leave: () => document.getElementById('leave').click(),
   });
 }
 
@@ -1390,7 +1391,18 @@ function showSections() {
   return showResources;
 }
 
+/** Switching from a report or a filtered list clears its query without reloading the shell. */
+function openList(href) {
+  if (!joined || !lastFleet?.accounts || location.pathname !== '/' || !location.search ||
+      (href !== '/#builds' && href !== '/#runs')) return false;
+  history.pushState(null, '', href);
+  readFinding();
+  showView();
+  return true;
+}
+
 function showView() {
+  previousHash = location.hash;
   const showResources = showSections();
   const builds = !document.getElementById('builds').hidden;
   const runs = !document.getElementById('runs').hidden;
@@ -1502,14 +1514,11 @@ document.getElementById('leave').addEventListener('click', async () => {
 });
 
 if (typeof addEventListener === 'function') {
-  let previousHash = location.hash;
   addEventListener('hashchange', () => {
     if (previousHash === location.hash) return;
-    previousHash = location.hash;
     showView();
   });
   addEventListener('popstate', () => {
-    previousHash = location.hash;
     readFinding();
     showView();
     if (lastFleet && !dashboard && !macsView.hidden) render(lastFleet);

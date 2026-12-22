@@ -1938,6 +1938,36 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
   assert.equal(calls.length, 4);
 });
 
+test('opening a list from a filtered tab keeps the dashboard and adds a clean history entry', async () => {
+  const page = fleetPage(undefined, '?status=failed', '#runs');
+  await settle();
+  const pushed: string[] = [];
+  page.context.history.pushState = (state: unknown, title: string, href: string) => {
+    pushed.push(href);
+    page.context.history.replaceState(state, title, href);
+    page.location.hash = href.slice(href.indexOf('#'));
+  };
+  const view = dashboard(page);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  const open = view.workspace().openList;
+  assert.ok(open);
+  assert.equal(open('/?build=128#builds'), false);
+  assert.equal(open('/account'), false);
+  assert.equal(open('#macs'), false);
+  assert.equal(open('/#builds'), true);
+  assert.equal(view.workspace().view, 'builds');
+  assert.equal(page.location.search, '');
+  assert.equal(open('/#runs'), false);
+  page.location.search = '?build=128';
+  assert.equal(open('/#runs'), true);
+  assert.equal(view.workspace().view, 'runs');
+  page.location.search = '?status=failed';
+  page.render(mixedFleet({ accounts: false }));
+  assert.equal(open('/#builds'), false);
+  assert.deepEqual(pushed, ['/#builds', '/#runs']);
+  assert.deepEqual(page.posted, []);
+});
+
 test('run navigation remembers the list only in the current account history and rejects stale opens', async () => {
   const id = '00000000-0000-4000-8000-00000000a001';
   const page = fleetPage(address => address.startsWith('/api/v1/runs') ? { status: 200, body: address.includes('?')

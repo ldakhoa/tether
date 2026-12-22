@@ -155,6 +155,7 @@ export interface DeviceViews {
 
 export interface FleetView {
   view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions' | 'search';
+  openList?: (href: string) => boolean;
   sessions: { rows: ActiveSession[]; selected: string | null; grace: string };
   runs: RunResults | null;
   library: BuildLibrary | null;
