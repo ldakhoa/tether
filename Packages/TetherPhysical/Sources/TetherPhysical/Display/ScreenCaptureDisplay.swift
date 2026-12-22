@@ -124,6 +124,8 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
 
     public struct Statistics: Sendable, Hashable {
         public var frames: UInt64
+        /// Frames the device sent that macOS gave up before they came here.
+        public var dropped: UInt64
         public var framesPerSecond: Double
         public var pixelSize: CGSize
         /// From the frame's presentation time to its arrival here.
@@ -135,6 +137,8 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
     private struct State {
         var info: DisplayInfo
         var sequence: UInt64 = 0
+        var dropped: UInt64 = 0
+        var droppedLogged: ContinuousClock.Instant?
         var arrivals: [ContinuousClock.Instant] = []
         var latencies: [Double] = []
         var colorPrimaries: String?
@@ -270,19 +274,12 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
         }
     }
 
-    public func frames() -> AsyncStream<DisplayFrame> {
-        let upstream = broadcaster.stream()
+    public func frames() -> AsyncStream<DisplayFrame> { frames(keeping: 1) }
+
+    /// Captures while someone has the stream. The frames come straight from the capture's own queue.
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
         retain()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let forward = Task {
-                for await frame in upstream { continuation.yield(frame) }
-                continuation.finish()
-            }
-            continuation.onTermination = { [weak self] _ in
-                forward.cancel()
-                self?.release()
-            }
-        }
+        return broadcaster.stream(keeping: count) { [weak self] in self?.release() }
     }
 
     /// Starts capture and waits for the first frame, for screenshots and measurements.
@@ -320,6 +317,7 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
             let latency = state.latencies.isEmpty ? nil : state.latencies.reduce(0, +) / Double(state.latencies.count)
             return Statistics(
                 frames: state.sequence,
+                dropped: state.dropped,
                 framesPerSecond: fps,
                 pixelSize: state.info.pixelSize,
                 averageLatency: latency.map { .milliseconds(Int64($0 * 1000)) },
@@ -396,6 +394,20 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
         broadcaster.send(frame)
     }
 
+    /// Says in the log why the mirror has gaps, at most every ten seconds.
+    fileprivate func dropped(_ sampleBuffer: CMSampleBuffer) {
+        let reason = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil) as? String
+        let total = state.withLock { state -> UInt64? in
+            state.dropped += 1
+            let now = ContinuousClock.now
+            if let logged = state.droppedLogged, now - logged < .seconds(10) { return nil }
+            state.droppedLogged = now
+            return state.dropped
+        }
+        guard let total else { return }
+        Self.logger.notice("\(total, privacy: .public) frame(s) of the USB mirror dropped so far, the last one for \(reason ?? "no reason given", privacy: .public)")
+    }
+
     /// The `CGColorSpace` name for a frame's colour primaries attachment.
     static func colorSpaceName(primaries: String) -> String {
         if primaries == (kCVImageBufferColorPrimaries_P3_D65 as String) { return CGColorSpace.displayP3 as String }
@@ -407,5 +419,9 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
 extension ScreenCaptureDisplay: AVCaptureVideoDataOutputSampleBufferDelegate {
     public func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         received(sampleBuffer)
+    }
+
+    public func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        dropped(sampleBuffer)
     }
 }

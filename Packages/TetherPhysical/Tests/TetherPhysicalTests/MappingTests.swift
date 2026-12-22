@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import IOSurface
+import Synchronization
 import TetherCore
 import Testing
 
@@ -245,6 +246,45 @@ struct DisplayMappingTests {
         display.setLiveStream(false)
         display.publish(image, video: false)
         #expect(display.latestFrame?.surface === image)
+    }
+
+    /// Of two pictures that the connection delivers together, a mirror that only got the newer one
+    /// would show the older one for twice as long.
+    @Test func everyPictureOfABurstReachesAMirrorInItsOwnColours() async throws {
+        let displayP3 = CGColorSpace.displayP3 as String
+        let info = DisplayInfo(pixelSize: CGSize(width: 16, height: 16), scale: 1, colorSpaceName: displayP3)
+        let display = PollingDisplay(info: info) { throw CancellationError() }
+        let pictures = try (0..<3).map { _ in try #require(IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4])) }
+        var mirror = display.frames(keeping: 3).makeAsyncIterator()
+        var preview = display.frames().makeAsyncIterator()
+        for picture in pictures { display.publish(picture, video: true) }
+        for picture in pictures {
+            let frame = try #require(await mirror.next())
+            #expect(frame.surface === picture)
+            #expect(frame.surface.isShownAsDrawn(colorSpaceName: displayP3))
+        }
+        #expect(await preview.next()?.surface === pictures[2])
+    }
+
+    @Test func screenshotsAreTakenOnlyWhileSomeoneWatches() async throws {
+        let taken = Mutex(0)
+        let context = try #require(CGContext(data: nil, width: 4, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let display = PollingDisplay(info: DisplayInfo(pixelSize: CGSize(width: 4, height: 8), scale: 1), interval: .milliseconds(1)) {
+            taken.withLock { $0 += 1 }
+            return image
+        }
+        #expect(taken.withLock { $0 } == 0)
+        let mirror = Task { for await _ in display.frames() {} }
+        while taken.withLock({ $0 }) < 3 { try await Task.sleep(for: .milliseconds(1)) }
+        mirror.cancel()
+        await mirror.value
+        // One may still be under way.
+        try await Task.sleep(for: .milliseconds(50))
+        let before = taken.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(taken.withLock { $0 } == before)
     }
 
     @Test func captureColorSpaces() {

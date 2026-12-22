@@ -32,6 +32,9 @@ struct SurfaceTests {
         #expect(try surface(primaries: "ITU_R_709_2").isShownAsDrawn(colorSpaceName: nil))
         #expect(try !surface(primaries: "P3_D65").isShownAsDrawn(colorSpaceName: nil))
         #expect(try !surface(bytesPerRow: 72, primaries: "ITU_R_709_2").isShownAsDrawn(colorSpaceName: nil))
+        let decoded = try surface()
+        decoded.setColorSpace(named: displayP3)
+        #expect(decoded.isShownAsDrawn(colorSpaceName: displayP3))
     }
 
     @Test("A frame's surface is in use for as long as someone has the frame, wherever it waits")

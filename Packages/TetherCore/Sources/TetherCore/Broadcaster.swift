@@ -50,9 +50,12 @@ public final class Broadcaster<Element: Sendable>: Sendable {
         }
     }
 
-    /// - Parameter count: How many of the newest values wait for a `latestOnly` subscriber that is not
-    ///   keeping up.
-    public func stream(keeping count: Int = 1) -> AsyncStream<Element> {
+    /// - Parameters:
+    ///   - count: How many of the newest values wait for a `latestOnly` subscriber that is not keeping
+    ///     up.
+    ///   - onEnd: Called once, when the subscriber stops listening or there is nothing more to come:
+    ///     for a source that only works while someone listens.
+    public func stream(keeping count: Int = 1, onEnd: (@Sendable () -> Void)? = nil) -> AsyncStream<Element> {
         let policy: AsyncStream<Element>.Continuation.BufferingPolicy =
             switch delivery {
             case .everyValue: .unbounded
@@ -60,6 +63,11 @@ public final class Broadcaster<Element: Sendable>: Sendable {
             }
         let id = UUID()
         let (stream, continuation) = AsyncStream<Element>.makeStream(bufferingPolicy: policy)
+        // Before anyone else can end it, which `finish()` can as soon as it is among the others.
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLock { _ = $0.continuations.removeValue(forKey: id) }
+            onEnd?()
+        }
         let finished = state.withLock { state -> Bool in
             guard !state.isFinished else { return true }
             // Within the lock: a value sent meanwhile is newer and has to come after it.
@@ -67,13 +75,7 @@ public final class Broadcaster<Element: Sendable>: Sendable {
             state.continuations[id] = continuation
             return false
         }
-        if finished {
-            continuation.finish()
-            return stream
-        }
-        continuation.onTermination = { [weak self] _ in
-            self?.state.withLock { _ = $0.continuations.removeValue(forKey: id) }
-        }
+        if finished { continuation.finish() }
         return stream
     }
 

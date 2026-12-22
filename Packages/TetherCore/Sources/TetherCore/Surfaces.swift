@@ -18,10 +18,17 @@ extension IOSurface {
             .bytesPerRow: (width * 4 + rowAlignment - 1) / rowAlignment * rowAlignment,
             .pixelFormat: pixelFormat,
         ]) else { return nil }
-        if let list = CGColorSpace(name: colorSpaceName.map { $0 as CFString } ?? CGColorSpace.sRGB)?.copyPropertyList() {
-            IOSurfaceSetValue(unsafeBitCast(surface, to: IOSurfaceRef.self), kIOSurfaceColorSpace, list)
-        }
+        surface.setColorSpace(named: colorSpaceName)
         return surface
+    }
+
+    /// Says on the surface what its pixels are encoded in. For whoever draws into it: a surface out of a
+    /// decoder's pool often says nothing, and would have to be copied to be shown in its own colours.
+    ///
+    /// - Parameter name: The name of a `CGColorSpace`. Nil is sRGB, as in `DisplayInfo`.
+    public func setColorSpace(named name: String?) {
+        guard let list = CGColorSpace(name: name.map { $0 as CFString } ?? CGColorSpace.sRGB)?.copyPropertyList() else { return }
+        IOSurfaceSetValue(unsafeBitCast(self, to: IOSurfaceRef.self), kIOSurfaceColorSpace, list)
     }
 
     private static var rowAlignment: Int { 64 }

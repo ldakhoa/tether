@@ -74,19 +74,11 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         state.withLock { $0.liveStream = active }
     }
 
-    public func frames() -> AsyncStream<DisplayFrame> {
-        let upstream = broadcaster.stream()
+    public func frames() -> AsyncStream<DisplayFrame> { frames(keeping: 1) }
+
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
         subscribe()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let forward = Task {
-                for await frame in upstream { continuation.yield(frame) }
-                continuation.finish()
-            }
-            continuation.onTermination = { [weak self] _ in
-                forward.cancel()
-                self?.unsubscribe()
-            }
-        }
+        return broadcaster.stream(keeping: count) { [weak self] in self?.unsubscribe() }
     }
 
     /// Takes one screenshot now and publishes it, whether or not anyone is subscribed.
@@ -113,6 +105,8 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
             if video { state.lastVideo = .now }
             state.sequence += 1
             state.lastError = nil
+            // Neither a decoder's pictures nor the ones drawn here say it themselves.
+            if !surface.isShownAsDrawn(colorSpaceName: info.colorSpaceName) { surface.setColorSpace(named: info.colorSpaceName) }
             state.frameTimes.append(.now)
             if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
             let frame = DisplayFrame(
