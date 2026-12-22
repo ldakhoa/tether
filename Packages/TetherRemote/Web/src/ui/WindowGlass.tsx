@@ -27,11 +27,11 @@ export function GlassControls({ children, className }: { children: ReactNode; cl
   );
 }
 
-// This preference is local to the tab. A paired browser always starts with
-// its usual controls. The demo opts in so the two versions can be compared.
+// Glass is off by default and stays local to the tab. Only the standalone
+// demo accepts an explicit opt-in from its URL.
 export function useWindowGlass(theme: { themeId: string; mode: ThemeMode }) {
   const [requested, setRequested] = useState(() =>
-    import.meta.env.MODE === 'demo' && new URLSearchParams(location.search).get('glass') !== 'off');
+    import.meta.env.MODE === 'demo' && new URLSearchParams(location.search).get('glass') === 'on');
   const [flat] = useState(() => matchMedia(flatDisplay));
   const [reduced, setReduced] = useState(flat.matches);
   const [unavailable, setUnavailable] = useState(() =>

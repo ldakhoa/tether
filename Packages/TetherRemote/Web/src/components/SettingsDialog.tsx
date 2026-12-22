@@ -247,6 +247,7 @@ export function SettingsDialog({
 
         <div className="flex flex-col min-w-0 flex-1">
           <div
+            key={shownPane}
             id={panelId}
             role="tabpanel"
             aria-labelledby={tabId(shownPane)}

@@ -60,9 +60,9 @@ Macs under one origin keep apart.
 ## Liquid Glass
 
 In **Settings → Appearance**, turn on **Liquid Glass** to try glass controls in the current
-browser tab. Paired browsers start with the usual controls. This setting leaves the device's
-appearance alone. The browser respects Reduce Motion and uses the usual controls for reduced
-transparency, increased contrast, forced colours or an unavailable graphics worker.
+browser tab. Glass is off by default in both the paired client and the demo. The device's
+appearance stays the same. The browser respects Reduce Motion and uses the usual controls
+for reduced transparency, increased contrast, forced colours or an unavailable graphics worker.
 
 The toolbars use the window background. The sliders, switches and segmented controls in
 Display and Accessibility use the React components from [Liquid Glass](https://github.com/unzoid/liquid-glass).
@@ -225,7 +225,7 @@ works as usual afterwards:
 
 | Parameter | Starts with |
 | --- | --- |
-| `?glass=off` | Start with the usual browser controls. The demo otherwise tries Liquid Glass. |
+| `?glass=on` | Start this demo tab with Liquid Glass enabled. |
 | `?theme=light`, `?theme=dark` | The page's own look. Without it the page follows `prefers-color-scheme`. |
 | `?appearance=light`, `?appearance=dark` | The devices' appearance, apart from the page's. Without it they take `?theme`, and without either they follow the visitor's preference as it changes. |
 | `?tab=<id>` | The inspector open on that tab, by its id in `src/components/ToolsPanel.tsx` (`settings`, `info`, `apps`, `logs`, `actions`, `accessibility`, `webviews`, `network`, `agent`). A tab the selected device does not offer falls back to the page's usual first tab. |

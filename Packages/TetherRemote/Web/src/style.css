@@ -7,6 +7,13 @@
    semantic tokens aligned with TetherTheme, Tailwind CSS v4 utilities, and Base UI primitives.
    Zero runtime <style> injection, zero inline style attributes, 100% compatible with style-src 'self'. */
 
+/* Glass controls can mount before the renderer loads. An unplaced canvas
+   would otherwise add 300 × 150 pixels to a pane for the first frame. */
+[data-lg-canvas] {
+  width: 0;
+  height: 0;
+}
+
 @theme {
   --color-canvas: var(--canvas-background);
   --color-window: var(--window-background);
@@ -874,33 +881,37 @@
     display: none;
   }
 
-  .sidebar {
-    position: relative;
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    width: var(--sidebar-width);
-    min-height: 0;
-    background: var(--sidebar-background);
-    border-right: 1px solid var(--separator);
-  }
-
+  .sidebar,
   .inspector {
     position: relative;
     display: flex;
     flex: none;
     flex-direction: column;
+    min-height: 0;
+    border: 0.5px solid var(--glass-border);
+    border-radius: 16px;
+    background: var(--sidebar-background);
+    box-shadow: var(--glass-highlight), 0 4px 16px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.24));
+  }
+
+  .sidebar {
+    width: var(--sidebar-width);
+  }
+
+  .window[data-compact="false"] .sidebar {
+    margin: 8px 0 8px 8px;
+  }
+
+  .inspector {
     width: var(--inspector-width);
     min-width: 0;
-    min-height: 0;
-    border-left: 1px solid var(--separator);
-    background: var(--sidebar-background);
+    margin: 8px 8px 8px 0;
   }
 
   .resize-handle {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: 16px;
+    bottom: 16px;
     z-index: 6;
     width: 7px;
     cursor: col-resize;
@@ -1939,11 +1950,12 @@
 
   .settings-layout {
     display: flex;
-    min-height: 340px;
-    max-height: calc(100vh - 64px);
+    /* Keep the tabs and Done button still as the pane or search results change. */
+    height: min(600px, calc(100dvh - 64px));
   }
 
   .settings-layout > :last-child {
+    min-height: 0;
     padding: 20px 20px 16px;
   }
 
@@ -1953,6 +1965,7 @@
     flex-direction: column;
     gap: 2px;
     width: 168px;
+    overflow-y: auto;
     padding: 16px 10px;
     border-right: 0.5px solid var(--separator);
     background: var(--sidebar-background);
@@ -1988,17 +2001,16 @@
     gap: 12px;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
   }
 
   /* Settings ▸ Appearance, laid out as the Mac's pane (TetherTheme's ThemeSettingsView): the
      appearance choice under its heading, then the "Theme" heading with a search field over a
      grid of theme cards. */
-  /* Tall enough that the window keeps its size while a search narrows the grid. */
   .appearance-pane {
     display: flex;
     flex-direction: column;
     gap: 22px;
-    min-height: min(640px, calc(100vh - 210px));
   }
 
   .appearance-section {
@@ -2458,8 +2470,7 @@
   .inspector {
     width: auto !important;
     height: min(46%, 430px);
-    border-top: 1px solid var(--separator);
-    border-left: 0;
+    margin: 0 8px 8px;
   }
 
   /* A linked build adds a second toolbar. Reserve enough room for the screen
@@ -2506,9 +2517,8 @@
   .window { flex-direction: row; }
   .window .inspector {
     width: min(45vw, 300px) !important;
-    height: 100%;
-    border-top: none;
-    border-left: 1px solid var(--separator);
+    height: auto;
+    margin: 8px 8px 8px 0;
   }
 }
 

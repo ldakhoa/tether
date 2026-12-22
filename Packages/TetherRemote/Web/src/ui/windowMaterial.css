@@ -96,12 +96,6 @@
 [data-window-material] [data-lg-entered].capsule button[aria-pressed="true"] {
   box-shadow: var(--glass-sheen), 0 1px 3px rgb(0 0 0 / .11);
 }
-/* Offscreen controls have no placement until they come into view. A
-   browser's default 300 × 150 canvas must not make the panel scroll. */
-[data-window-material] [data-lg-canvas] {
-  width: 0;
-  height: 0;
-}
 /* The transparent edge of a lens can extend beyond the visible control.
    Keep that artwork out of the horizontal scroll area of the inspector. */
 [data-window-material] [data-lg-scene] .mac-card,
