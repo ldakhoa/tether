@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { commandsInUnit, final, firewallTable, Scrubber, Steps, until } from './steps.mjs'
+
+const quiet = options => {
+    const lines = []
+    return { lines, steps: new Steps({ say: line => lines.push(line), ...options }) }
+}
+
+test('a failed step skips only what needs it, and the run counts as failed', async () => {
+    const { lines, steps } = quiet()
+    assert.equal(await steps.run('hub', 'the hub answers', {}, () => 'on 1'), true)
+    assert.equal(await steps.run('unit', 'the unit starts', {}, () => { throw new Error('no\nbus') }), false)
+    assert.equal(await steps.run('stop', 'the unit stops', { needs: ['hub', 'unit'] }, () => assert.fail()), false)
+    assert.equal(await steps.run('list', 'the list is right', { needs: ['hub'] }, () => {}), true)
+    assert.deepEqual(steps.results.map(result => result.state), ['ok', 'FAIL', 'skip', 'ok'])
+    assert.match(lines[1], /^FAIL {2}unit: .*\n {6}no\n {6}bus$/)
+    assert.match(lines[2], /needs unit$/)
+    assert.ok(steps.failed)
+})
+
+test('steps after the deadline are skipped and a closer look may fail', async () => {
+    let now = 0
+    const { lines, steps } = quiet({ deadline: 10, now: () => now })
+    await steps.run('a', 'first', { onFailure: () => { throw new Error('gone') } }, () => { now = 10; throw new Error('x') })
+    assert.match(lines[1], /looking closer failed: gone/)
+    await steps.run('b', 'second', {}, () => assert.fail())
+    assert.match(lines[2], /the time for this check is over/)
+})
+
+test('the summary keeps one line for each step and takes secrets out', async () => {
+    const { steps } = quiet()
+    const scrubber = new Scrubber()
+    scrubber.add('a secret word')
+    await steps.run('a', 'one | two', {}, () => 'said a secret word\nand more')
+    const row = steps.summary('Check', text => scrubber.clean(text)).split('\n')[4]
+    assert.equal(row, '| ok | a: one \\| two | 0 s | said <secret> |')
+})
+
+test('tokens are taken out whether or not they are known', () => {
+    const scrubber = new Scrubber()
+    const token = 'A-_9'.repeat(10) + 'abc'
+    scrubber.add('correct horse')
+    assert.equal(scrubber.clean(`x correct horse thub_host_${token} "${token}"`), 'x <secret> <secret> "<secret>"')
+    assert.equal(scrubber.clean('grpc.token=abc/def\nport=1'), 'grpc.token=<secret>\nport=1')
+    const digest = 'a'.repeat(64)
+    assert.equal(scrubber.clean(digest), digest)
+    assert.throws(() => scrubber.add('short'), /this short/)
+})
+
+test('waiting ends with the last reason, or at once when it is final', async () => {
+    let asked = 0
+    assert.equal(await until('a number', 1, () => ++asked > 2 && asked, 1), 3)
+    await assert.rejects(until('the slot', 0, () => { throw new Error('still starting') }, 1), /Waited 0 s for the slot: still starting/)
+    await assert.rejects(until('the slot', 60, () => { throw final('parked') }, 1), /^Error: parked$/)
+})
+
+test('reads the commands of a unit and leaves the instruction to save it', () => {
+    const unit = '# A unit. As root:\n#   useradd --system x\n#   save this as /etc/systemd/system/x.service\n' +
+        '#   systemctl enable --now x\n# Create:\n#   sudo -u x x init\n[Unit]\nDescription=x\n'
+    assert.deepEqual(commandsInUnit(unit), ['useradd --system x', 'systemctl enable --now x', 'sudo -u x x init'])
+})
+
+test('the firewall table of the guide takes the port of a hub on the same machine', () => {
+    const guide = readFileSync(new URL('../../../docs/fleet-configuration.md', import.meta.url), 'utf8')
+    const table = firewallTable(guide, [48640])
+    assert.match(table, /^table inet tether_fleet \{\n/)
+    assert.match(table, /tcp dport \{ 5600-5681, 8600-8780, 48640 \} accept/)
+    assert.match(table, /\n {4}reject\n {2}\}\n\}$/)
+    assert.throws(() => firewallTable('nothing here'), /no table/)
+})

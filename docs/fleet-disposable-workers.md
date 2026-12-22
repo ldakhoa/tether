@@ -375,6 +375,31 @@ What differs from a Mac:
 - An agent that asks to shut the device down while it is still starting is refused, and can release
   the lease instead.
 
+### An Intel or AMD Linux machine
+
+On an x86_64 processor the emulators run x86_64 images, so the baseline names
+`system-images/android-35/google_apis/x86_64/`. Everything else is as above.
+
+- **Your app needs x86_64 code, or none.** The device list says `abi_x86_64`. A build whose native
+  libraries are for ARM alone is refused before it is installed, with a sentence that names the
+  processor it was built for. Build the libraries for both (`arm64-v8a` and `x86_64`), or book such a
+  build a device on a Mac or an ARM machine with `--capabilities single_use,abi_arm64`.
+- **Virtualization has to be on.** `tether-fleet doctor android --serve` says whether `/dev/kvm` opens.
+  On your own hardware switch on VT-x or AMD-V in the firmware. A rented virtual machine needs nested
+  virtualization, which many plans leave out.
+- **Emulators draw in software.** The list says `gpu_software`. That needs no graphics card and costs
+  processor time instead: count two processor threads for each slot, and leave some for the rest.
+- **Plan memory and disk by the slot.** An emulator is given 2 GB for Android and takes more for
+  itself; `android_gb`, 4 by default, is what the supervisor counts for it. Set `reserve_gb` to what the
+  machine's other work needs, and `free_disk_gb`, 30 by default, to what has to stay free. The
+  supervisor starts nothing that would cross them, and `worker status` says why.
+- **Let one start at a time** (`"boots": 1`). A start uses every processor thread it gets, and two at
+  once take longer than one after the other.
+
+In a checkout of Tether, `Scripts/fixtures/fleet-linux-worker/run.sh` tries all of it on a machine you
+can spare: a hub, two slots, a CI job, a killed worker and, with `system`, the hardened units and the
+firewall table. Its first lines say what it needs and what it changes.
+
 ## Limit simultaneous disposable workers
 
 On one Mac, run participating workers under the same dedicated account.

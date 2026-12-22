@@ -650,6 +650,10 @@ table inet tether_fleet {
 }
 ```
 
+  When the hub runs on the same machine and the workers reach it on the loopback, add its port to
+  the line of `tcp dport` (`48640` unless you changed it). Without it, workers stay connected until
+  the hub restarts and cannot come back.
+
 - Where somebody holds a shell on the devices of a Linux machine and must not reach the next
   device, run one emulator on that machine, or one machine per tenant.
 - To keep guests off your internal network too, put the machine in a network of its own. A rule by

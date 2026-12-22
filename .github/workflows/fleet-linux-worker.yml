@@ -1,0 +1,130 @@
+# The disposable Android workers of a Linux machine, on a real one: a hub, the supervisor and the
+# client with real emulators, as user units and as hardened system units. The check itself is
+# Scripts/fixtures/fleet-linux-worker/run.sh, which also runs on your own Linux machine.
+name: Fleet Linux worker
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Core/crates/tether-android-host/**"
+      - "Core/crates/tether-fleet/src/workers/**"
+      - "Core/crates/tether-service/**"
+      - "Core/crates/tether-hub/src/http/devices/explain.rs"
+      - "Core/crates/tether-hub/src/http/devices/waiting.rs"
+      - "Core/crates/tether-hub/src/init.rs"
+      - "Core/crates/tether-hub/src/init/**"
+      - "Core/crates/tether-hub/src/prompt.rs"
+      - "Core/crates/tether-hub/src/service.rs"
+      - "Core/crates/tether-hub-link/src/system.rs"
+      - ".github/actions/fleet-flow/**"
+      - "Scripts/fixtures/fleet-linux-worker/**"
+      - ".github/workflows/fleet-linux-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-linux-worker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      # Each part shows something of its own, also when the other one fails.
+      fail-fast: false
+      matrix:
+        include:
+          - part: account
+            name: User units, a CI job and recovery
+          - part: system
+            name: System units and what an app reaches
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      JOBS: "4"
+    steps:
+      - name: Require a hosted x64 runner with KVM
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends acl jq nftables zip
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          sudo loginctl enable-linger "$(id -un)"
+          df -h / && free -m && nproc && systemctl --version | head -n 1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start the download of the API 35 emulator image
+        run: |
+          nohup "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' \
+            'system-images;android-35;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log" 2>&1 &
+          echo "SDK_DOWNLOAD=$!" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Test the check's own parts
+        run: node --test Scripts/fixtures/fleet-linux-worker/steps.test.mjs
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: fleet-linux-worker-${{ matrix.part }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            fleet-linux-worker-${{ matrix.part }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Build the hub, the workers and the client
+        working-directory: Core
+        run: |
+          cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+          if [ "$PART" = system ]; then
+            cargo test --locked -j 4 --no-run -p tether-android-host --test live
+          fi
+        env:
+          PART: ${{ matrix.part }}
+      - name: Wait for the emulator image
+        timeout-minutes: 10
+        run: |
+          while kill -0 "$SDK_DOWNLOAD" 2>/dev/null; do sleep 2; done
+          tail -n 5 "$RUNNER_TEMP/sdk.log"
+          test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/source.properties"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/emulator/emulator" -version | head -n 1
+      - name: Make room for two emulators
+        run: |
+          # The runner's image brings compilers for Android that nothing here uses.
+          sudo rm -rf "$ANDROID_HOME/ndk"
+          df -h /
+      - name: Check the workers
+        env:
+          PART: ${{ matrix.part }}
+          CHECK_OUT: ${{ runner.temp }}/fleet-linux-worker
+          CHECK_MINUTES: "24"
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          Scripts/fixtures/fleet-linux-worker/run.sh "$PART"
+      - name: Keep the logs, without tokens
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-linux-worker-${{ matrix.part }}
+          path: ${{ runner.temp }}/fleet-linux-worker
+          if-no-files-found: warn
+          retention-days: 7
