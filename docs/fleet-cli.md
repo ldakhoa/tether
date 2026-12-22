@@ -1570,7 +1570,9 @@ tether-fleet device disconnect phone
 `devices explain`), or the one given by `--session` and `--revision`, books it and attaches it.
 It prefers a free booted device; a busy one is taken only with a wait, from `--wait SECONDS` or
 from the hub's `queue-wait`, and `--boot`
-boots it if it is shut down. To attach a reservation you made with `bookings create`, pass
+boots it if it is shut down. When the device it waits for goes away, as a single-use device does
+once its holder releases it, `connect` waits for the next one that fits for the rest of that time;
+with `--session` it ends. To attach a reservation you made with `bookings create`, pass
 `--booking ID --session ID --revision REV`. When the device is held, `connect` prints its name,
 session, booking and time left, and returns. `--lease-seconds` is the time to ask for, up to the
 hub's longest booking (`lease-max`, one hour unless its operator changed it, 12 hours at most).

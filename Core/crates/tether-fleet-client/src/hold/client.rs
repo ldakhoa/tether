@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
@@ -693,7 +693,7 @@ fn stop_connecting(record: &Record) -> Result<Answer, Problem> {
 }
 
 fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while store.alive(name) {
         if start.elapsed() >= limit {
             return false;
@@ -1477,7 +1477,7 @@ fn connect(
     if physical {
         client = client.with_real_devices();
     }
-    let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
+    let (target, mut booking_id, existing) = if let Some(booking) = parsed.value("booking") {
         let (Some(session), Some(revision)) = (parsed.value("session"), parsed.value("revision"))
         else {
             return Err(usage(
@@ -1534,12 +1534,11 @@ fn connect(
     let wait = queue_wait(asked_wait, &target);
     let ceiling = target["maxLeaseSeconds"].as_u64().unwrap_or(USUAL_CEILING);
     let (lease, max) = lengths(lease, max, keep, physical, ceiling)?;
-    let text = |key: &str| target[key].as_str().map(clean);
-    let config = Config {
+    let mut config = Config {
         name: name.clone(),
         origin,
-        session_id: target["sessionId"].as_str().unwrap_or_default().to_owned(),
-        revision: target["revision"].as_str().unwrap_or_default().to_owned(),
+        session_id: String::new(),
+        revision: String::new(),
         booking_id: booking_id.clone(),
         existing_booking: existing,
         run_id: parsed.value("run").map(str::to_owned),
@@ -1551,8 +1550,8 @@ fn connect(
         boot: parsed.has("boot"),
         keep,
         idle_seconds: idle,
-        idle_limit_seconds: target["idleTimeoutSeconds"].as_u64(),
-        start_seconds: target["startSeconds"].as_u64(),
+        idle_limit_seconds: None,
+        start_seconds: None,
         bind_pid,
         permissions,
         typing: match parsed.value("typing") {
@@ -1560,18 +1559,33 @@ fn connect(
             Some(route @ ("direct" | "keys")) => Some(route.to_owned()),
             Some(_) => return Err(usage("Use --typing auto, direct or keys.")),
         },
-        device: text("displayName").or_else(|| text("name")),
-        platform: text("platform").map(|platform| match target["osVersion"].as_str() {
-            Some(os) => format!("{platform} {}", clean(os)),
-            None => platform,
-        }),
-        host: text("host"),
-        host_system: text("hostSystem"),
+        device: None,
+        platform: None,
+        host: None,
+        host_system: None,
     };
+    aim(&mut config, &target);
     if !crate::fleet_mcp::devices::valid_session(&config.session_id) {
         return Err(usage("Check the session ID and revision."));
     }
-    let ready = start_holder(&config, token).map_err(|problem| {
+    // Asked for one device by its session, or for a phone, the request ends with that device.
+    let any_will_do = parsed.value("session").is_none() && !physical;
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    let mut started = start_holder(&config, token);
+    while any_will_do
+        && let Err(problem) = &started
+        && went_away(problem)
+        && Instant::now() < deadline
+    {
+        eprintln!("The device this request waited for is gone. Waiting for another one.");
+        let (target, left) = another(&client, parsed, deadline)?;
+        aim(&mut config, &target);
+        config.wait_seconds = left;
+        booking_id = Some(crate::library::booking_id());
+        config.booking_id.clone_from(&booking_id);
+        started = start_holder(&config, token);
+    }
+    let ready = started.map_err(|problem| {
         let recover = match &booking_id {
             Some(id) if !existing => {
                 format!(" Booking {id} was cancelled if the hub made it.")
@@ -1694,6 +1708,52 @@ fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
         ));
     }
     Ok(permissions)
+}
+
+/// Names the device of a listing in what the holder is asked for.
+fn aim(config: &mut Config, target: &Value) {
+    let text = |key: &str| target[key].as_str().map(clean);
+    config.session_id = target["sessionId"].as_str().unwrap_or_default().to_owned();
+    config.revision = target["revision"].as_str().unwrap_or_default().to_owned();
+    config.idle_limit_seconds = target["idleTimeoutSeconds"].as_u64();
+    config.start_seconds = target["startSeconds"].as_u64();
+    config.device = text("displayName").or_else(|| text("name"));
+    config.platform = text("platform").map(|platform| match target["osVersion"].as_str() {
+        Some(os) => format!("{platform} {}", clean(os)),
+        None => platform,
+    });
+    config.host = text("host");
+    config.host_system = text("hostSystem");
+}
+
+/// Whether a request ended because its device or the device's Mac left. A single-use device
+/// always does when its holder releases it.
+fn went_away(problem: &Problem) -> bool {
+    problem.is(Code::StaleRevision) || problem.is(Code::HostOffline)
+}
+
+/// The next device for a request whose device went away, and the seconds it may still wait. The
+/// one that follows a single-use device is listed only once it has started.
+fn another(
+    client: &HttpClient,
+    parsed: &Parsed,
+    deadline: Instant,
+) -> Result<(Value, u64), Problem> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+        if left == 0 {
+            return Err(Problem::new(
+                Code::QueueExpired,
+                "No device was free in time.",
+            ));
+        }
+        // The hub may still list the device that went away for a moment.
+        std::thread::sleep(Duration::from_secs(1));
+        match select(client, parsed, Some(left)) {
+            Err(problem) if problem.is(Code::NoSuchDevice) => {}
+            found => return found.map(|target| (target, left)),
+        }
+    }
 }
 
 /// How long to queue for the device of `row`: what `--wait` says, else what its hub has a

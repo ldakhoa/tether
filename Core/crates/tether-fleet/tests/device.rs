@@ -59,6 +59,9 @@ struct Hub {
     closed: usize,
     bookings: std::collections::HashMap<String, Booking>,
     busy: bool,
+    /// The device listed first is single-use and held: a booking of it ends when its holder
+    /// releases it, and this many listings then have no device before the next one is there.
+    single_use: Option<usize>,
     unauthorized: usize,
     /// How far the hub's clock is from this machine's, in seconds.
     skew: i64,
@@ -240,7 +243,12 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
         let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
         match (method.as_str(), parts.as_slice()) {
             ("GET", ["api", "v1", "devices"]) => {
-                if let (true, Some(code)) = (real, hub.error) {
+                if let Some(left @ 1..) = hub.single_use
+                    && !hub.creates.is_empty()
+                {
+                    hub.single_use = Some(left - 1);
+                    (200, json!({"items":[]}))
+                } else if let (true, Some(code)) = (real, hub.error) {
                     (code, json!({"error":"No device pools."}))
                 } else if real && hub.lab {
                     (200, phones(&hub))
@@ -277,7 +285,13 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                     },
                 );
                 hub.creates.push(body);
-                (200, receipt(&hub, id))
+                let mut receipt = receipt(&hub, id);
+                if hub.single_use.is_some() && hub.creates.len() == 1 {
+                    receipt["status"] = json!("unavailable");
+                    receipt["code"] = json!("stale_revision");
+                    hub.busy = false;
+                }
+                (200, receipt)
             }
             ("GET", ["api", "v1", "bookings", id]) => match hub.error {
                 Some(code) => (code, json!({"error":"nope"})),
@@ -1711,6 +1725,55 @@ fn a_signal_disconnects_first_and_busy_devices_need_wait() {
     hub.lock().unwrap().busy = true;
     let busy = machine.expect(&["device", "connect", "other", "--platform", "ios"], 11);
     assert!(busy.contains("--wait"), "{busy}");
+}
+
+#[test]
+fn a_request_that_waits_for_a_single_use_device_gets_the_one_after_it() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let first = ["device", "connect", "job", "--platform", "ios", "--wait"];
+    let gone = |empty| {
+        let mut hub = hub.lock().unwrap();
+        (hub.busy, hub.single_use) = (true, Some(empty));
+        hub.creates.clear();
+    };
+    gone(1);
+    let text = machine.expect(&[&first[..], &["60"]].concat(), 0);
+    assert!(text.contains("Waiting for another one."), "{text}");
+    assert!(text.contains("Holding Test iPhone"), "{text}");
+    {
+        let hub = hub.lock().unwrap();
+        let waits: Vec<_> = (hub.creates.iter())
+            .map(|body| body["waitSeconds"].as_u64().unwrap())
+            .collect();
+        assert_eq!((waits.len(), waits[0]), (2, 60));
+        assert!(
+            (1..60).contains(&waits[1]),
+            "the same wait goes on: {waits:?}"
+        );
+    }
+    machine.expect(&["device", "disconnect", "job"], 0);
+
+    // No other device comes within the wait.
+    gone(1000);
+    let late = machine.expect(&[&first[..], &["3"]].concat(), 11);
+    assert!(late.contains("No device was free in time."), "{late}");
+
+    // One device by its session is not exchanged for another.
+    gone(0);
+    let (id, revision) = (session('A'), revision());
+    let pinned = [
+        "device",
+        "connect",
+        "job",
+        "--session",
+        &id,
+        "--revision",
+        &revision,
+    ];
+    let ended = machine.expect(&[&pinned[..], &["--wait", "60"]].concat(), 10);
+    assert!(ended.contains("became unavailable"), "{ended}");
+    assert_eq!(hub.lock().unwrap().creates.len(), 1);
 }
 
 #[test]

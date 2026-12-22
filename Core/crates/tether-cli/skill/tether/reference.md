@@ -1076,7 +1076,7 @@ tether-fleet device disconnect ci
 
 - Select like `tether-fleet flow run` (`--device`, `--platform`, `--model`, `--require`), or pass a
   reservation with `--booking ID --session ID --revision REV`. `--wait SECONDS` queues for a busy
-  device. Permissions are fixed at connect: `--allow-screenshots`, `--allow-installs` (the Mac
+  device, and for the next one when a single-use device goes away. Permissions are fixed at connect: `--allow-screenshots`, `--allow-installs` (the Mac
   still approves), `--allow-clear-state` for flows that clear app data, `--allow-recordings`,
   `--allow-files FOLDER` (`device files ...`) and `--allow-ports` (`device reverse 8081`,
   `device forward 9000`, `device ports`, `device reverse --close 8081`).
