@@ -105,7 +105,7 @@ pub(super) fn offer(root: &Path) {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn only_literal_absolute_sdk_paths_can_be_written() {
@@ -134,6 +134,13 @@ mod tests {
         let link = home.path().join(".bashrc");
         let lines = exports(Path::new("/Android SDK")).unwrap();
         fs::write(&profile, "export EXISTING=yes").unwrap();
+        // Exercise both permission cases regardless of the runner's umask.
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(
+            append(&profile, &lines).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&profile, &link).unwrap();
         assert!(append(&link, &lines).is_err());
         fs::remove_file(&link).unwrap();

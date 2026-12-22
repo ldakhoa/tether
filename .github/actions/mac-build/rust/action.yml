@@ -4,6 +4,9 @@ inputs:
   toolchain:
     description: Architecture, Xcode build, Rust toolchain and profile
     required: true
+  fleet:
+    description: Cache the separate Fleet Debug checkout
+    default: 'false'
   web:
     description: Prepare wasm-bindgen for jobs that build the browser client
     default: 'true'
@@ -38,13 +41,41 @@ runs:
           Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
         fi
 
-    # Cargo validates changes to the workspace itself. Never mix Fleet's debug
-    # libraries with the release libraries used by the app and standalone build.
+    # An exact hit cannot be refreshed. Invalidate it when compiler flags or
+    # dependency settings change, but let Cargo recheck ordinary source edits.
+    - name: Identify Cargo build inputs
+      id: cargo
+      shell: bash
+      run: |
+        set -euo pipefail
+        digest=$({
+          git ls-tree -r -z HEAD -- .cargo Core/.cargo Core/Cargo.lock Core/Cargo.toml \
+            Core/crates/*/Cargo.toml Scripts/build-core.sh Scripts/build-remote-core.sh \
+            Scripts/lib/cargo-target.sh Scripts/lib/rust-bindings.sh Scripts/lib/workspace-rustc.sh
+          printf '%s\0' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+            "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+        } | shasum -a 256 | cut -d ' ' -f 1)
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+    # The cache action reads path again during post-job cleanup. A nested
+    # composite input can be empty then, saving just the registry. Keep the
+    # two target paths independent of action inputs at save time.
     - uses: actions/cache@v6
+      if: inputs.fleet != 'true'
       with:
         path: |
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           Core/target
-        key: cargo-${{ inputs.toolchain }}-${{ hashFiles('Core/Cargo.lock') }}
+        key: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
+
+    - uses: actions/cache@v6
+      if: inputs.fleet == 'true'
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ runner.temp }}/fleet/Core/target
+        key: cargo-v2-${{ inputs.toolchain }}-fleet-debug-${{ steps.cargo.outputs.digest }}

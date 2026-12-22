@@ -1,21 +1,8 @@
 name: Fleet host
 
-# Test both command-line tools, the hub and browser clients against demo hosts.
-# swift.yml owns package tests, including the packages behind a fleet's Mac.
-
+# PRs call this workflow for the Linux tests. Their Mac work runs in swift.yml.
 on:
-  pull_request:
-    paths:
-      - "Core/**"
-      - "Fleet/**"
-      - "Packages/**"
-      - "!Packages/*/Tests/**"
-      - "!Core/crates/*/tests/**"
-      - "Tools/panel-preview/**"
-      - ".github/actions/mac-build/**"
-      - "Scripts/**"
-      - "Makefile"
-      - ".github/workflows/fleet-host.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -34,8 +21,23 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  fixtures:
+    name: Fleet fixtures on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - run: python3 -B Scripts/ci/fleet_checks.py linux
+
   demo:
     name: Packages and demo fleet
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 75
     steps:
@@ -43,15 +45,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mac-build
-      - name: Test the Fleet verification tools
-        run: |
-          /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
-          /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
-      # One make invocation builds the phony CLI prerequisites only once.
-      - name: Run both CLIs, the hub and MCP clients against demo hosts
-        run: make standalone-cli standalone-web fleet-cli test-flow-fleet
-      - name: Print crash reports
-        if: failure()
-        run: |
-          sleep 20 # macOS writes a report some seconds after the process ends
-          Scripts/print-crash-reports.py
+        id: build
+        with:
+          rust: defer
+      - uses: ./.github/actions/mac-build/fleet
+        with:
+          checks: both
+          toolchain: ${{ steps.build.outputs.key }}

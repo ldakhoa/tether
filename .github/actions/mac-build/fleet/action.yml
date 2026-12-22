@@ -1,0 +1,55 @@
+name: Test the Fleet host on macOS
+description: Keep the Debug host and native Rust checks separate from the app's Release inputs.
+inputs:
+  checks:
+    description: Run the demo, native Rust checks, or both
+    required: true
+  toolchain:
+    description: Mac build key for this runner
+    required: true
+runs:
+  using: composite
+  steps:
+    # The standalone and app checks may have populated Core/build, the Swift
+    # bindings, and Cargo's Release cache. Use a clean tree at the same commit.
+    - name: Prepare the Debug checkout
+      shell: bash
+      run: git worktree add --detach "$RUNNER_TEMP/fleet" HEAD
+
+    - uses: ./.github/actions/mac-build/rust
+      id: setup
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        fleet: 'true'
+        web: ${{ inputs.checks != 'rust' }}
+
+    - name: Check stuck process reports with macOS sample
+      if: inputs.checks != 'rust'
+      working-directory: ${{ runner.temp }}/fleet
+      shell: bash
+      run: /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
+
+    - name: Run both CLIs, the hub and MCP clients against demo hosts
+      if: inputs.checks != 'rust'
+      working-directory: ${{ runner.temp }}/fleet
+      shell: bash
+      run: |
+        unset TETHER_CI_BINDINGS
+        time make standalone-cli standalone-web fleet-cli DEBUG=1
+        time Scripts/heavy.sh python3 -B Scripts/ci/fleet_checks.py mac
+
+    - name: Check native Rust code
+      if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.checks != 'demo' }}
+      working-directory: ${{ runner.temp }}/fleet
+      shell: bash
+      run: |
+        rustup component add clippy rustfmt
+        time python3 -B Scripts/ci/native_rust.py
+        df -h .
+
+    - name: Print crash reports
+      if: failure()
+      shell: bash
+      run: |
+        sleep 20 # macOS writes a report some seconds after the process ends
+        Scripts/print-crash-reports.py

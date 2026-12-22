@@ -335,9 +335,11 @@ impl Context {
 
 pub fn try_connect(path: &Path) -> Option<UnixStream> {
     let stream = UnixStream::connect(path).ok()?;
-    let on: libc::c_int = 1;
+    // The helper ignores SIGPIPE at startup. Apple also supports suppressing it per socket.
+    #[cfg(target_vendor = "apple")]
     // SAFETY: setsockopt on a valid fd with a correctly sized int option.
     unsafe {
+        let on: libc::c_int = 1;
         libc::setsockopt(
             stream.as_raw_fd(),
             libc::SOL_SOCKET,

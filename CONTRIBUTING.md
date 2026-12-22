@@ -164,20 +164,41 @@ JavaScript with no build step and no third-party requests).
 
 ## Sending a change
 
-The Core workflow runs `Scripts/check.sh` on every pull request and on pushes that touch its
-listed paths. The Swift workflow checks the app and packages on separate Macs. On pull requests,
-an app-only change runs the app tests, and an edit to package tests runs that package. A change
-to Swift sources also tests packages that depend on them and the app. Changes to Rust sources
-follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
-`main` and manual Swift runs test the app and every package.
+On a pull request the Core workflow runs the full `Scripts/check.sh` on Linux. The Swift
+workflow selects the required checks and requests at most one Mac. Portable Fleet fixtures
+run on Linux alongside the Mac checks. Changes confined to those fixtures, the middleware,
+the Fleet action or the Core workflow need only Linux.
 
-Fleet host runs the demo integration tests with Debug libraries. On pull requests the Swift
-workflow also schedules the standalone Release build and first start for changes to its inputs.
-The standalone workflow remains available for manual runs. When at least two checks need the
-Release bindings, one Mac prepares the Rust libraries, helpers, generated Swift and browser
-assets. The others download a one-day artifact from the same run and verify the compiler,
-inputs and file contents. To retry after the artifact expires, rerun the whole Swift workflow.
-A single check prepares its own bindings. Cargo caches stay separate by toolchain and profile.
+If GitHub reports that it could not assign a hosted runner to the PR's `macOS checks` job
+and no step started, a workflow on the default branch retries just that job. It waits one
+minute before the first retry and two before the second, then stops. It skips closed or
+superseded PRs, manual cancellations and build or test failures.
+
+An app-only change runs app tests. A package test change runs that package. When only
+package tests need the Mac, SwiftPM checks their manifests and dependencies. If every
+package uses only regular, executable and test targets, the job skips Release bindings.
+If the dependency graph is incomplete, the job prepares the bindings.
+
+A change to Swift sources also tests dependent packages and the app. Changes to Rust sources
+follow both bindings into their Swift consumers. Shared build inputs select the full Swift
+suite. Packages run one at a time and share a temporary SwiftPM build directory.
+
+On a full PR run, packages run before the standalone Release build, first start and app tests.
+They share the verified Release bindings. A package failure still lets the other checks run.
+The Cargo cache key includes the toolchain, profile, build settings and dependency manifests.
+
+Fleet builds its Debug host in a separate checkout on the same Mac. It checks locks, process
+reports and XML reports, and runs the demo integration tests. Changes limited to the Fleet
+CLI's Rust integration tests skip the demo. Native Rust checks keep Clippy on
+all targets, exercise Apple-specific crates and test changed crates and their dependents.
+Only unchanged suites listed in `Scripts/ci/native_rust.py` can rely on Linux alone. An unknown
+diff or a change to the workspace manifests selects all native checks.
+
+On pushes to `main` and manual Swift runs, the app and packages still use separate Macs.
+A preparation job shares a verified one-day artifact with both. After it expires, rerun the
+whole workflow. The Core workflow runs the full Mac check on manual runs and pushes to
+`main` that touch its listed paths. Fleet host and standalone also support manual runs.
+The optional `ios-simulator` label requests a separate Mac for simulator tests.
 
 The iOS Simulator workflow runs live backend and session tests nightly and on manual dispatch
 using a disposable iPhone simulator.

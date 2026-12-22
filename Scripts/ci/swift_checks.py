@@ -1,4 +1,4 @@
-"""Select Swift checks for a PR's merge commit. Pushes and manual runs verify everything."""
+"""Select Mac checks for a PR's merge commit. Pushes and manual runs verify everything."""
 
 import json
 import os
@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+
+import fleet_checks
 
 
 def changed_files():
@@ -32,12 +35,18 @@ def select(files):
             "Project.swift", "Tuist.swift", "mise.toml", ".package.resolved"
         ):
             app = True
+        elif fleet_checks.fixture_test(path):
+            continue  # Fleet host exercises these tests.
         elif path.startswith(("docs/", ".github/ISSUE_TEMPLATE/", ".claude/")) or (
             "/" not in path and path.endswith(".md")
         ):
             continue
+        elif path == ".github/workflows/core.yml" or path.startswith((
+            ".github/actions/fleet-flow/", "Tools/tether-middleware/",
+        )):
+            continue  # The Core workflow checks these without building Swift.
         elif re.fullmatch(r"Core/crates/[^/]+/tests/.+", path):
-            continue  # Rust integration tests run in Core.
+            continue  # Rust integration tests run in Core and, for the Fleet CLI, on its Mac.
         elif path.startswith("Core/crates/tether-cli/skill/"):
             app = True  # The app bundles the agent guide.
         elif re.fullmatch(r"Core/crates/[^/]+/src/.+", path):
@@ -64,6 +73,8 @@ def standalone(files):
     if not files:
         return True
     for path in files:
+        if fleet_checks.fixture_test(path):
+            continue
         if re.fullmatch(r"(Packages/[^/]+/Tests|Core/crates/[^/]+/tests)/.+", path):
             continue
         if path.startswith((
@@ -91,20 +102,64 @@ def plan(event, files):
     return jobs, sources, tests
 
 
+def mac_jobs(event, files, checks):
+    """Share one Mac per PR. Keep the separate package and app jobs for main and dispatch."""
+    if event != "pull_request":
+        return [dict(name=check["name"], app=check["target"] == "test-app",
+                     packages=check["target"] == "test-packages", standalone=False, fleet="none")
+                for check in checks]
+    fleet = fleet_checks.mac_checks(event, files)
+    if not checks and fleet == "none":
+        return []
+    targets = {check["target"] for check in checks}
+    return [dict(name="macOS checks", app="test-app" in targets, standalone="standalone" in targets,
+                 packages="test-packages" in targets, fleet=fleet)]
+
+
+def manifest(directory):
+    """Ask SwiftPM on the Mac for targets and paths, including those computed in Swift."""
+    return json.loads(subprocess.check_output(
+        ["Scripts/heavy.sh", "swift", "package", "--package-path", str(directory), "dump-package"],
+        timeout=60,
+    ))
+
+
+def local_dependencies(package):
+    root = Path("Packages").resolve()
+    for item in package["dependencies"]:
+        (dependency,) = item["fileSystem"]
+        path = Path(dependency["path"]).resolve()
+        if path.parent != root:
+            raise ValueError("Unexpected Swift package path")
+        yield path.name
+
+
 def dependencies():
-    """Ask SwiftPM on the Mac for local paths, including ones constructed in Swift code."""
-    graph = {}
-    for manifest in sorted(Path("Packages").glob("*/Package.swift")):
-        directory = manifest.parent
-        data = subprocess.check_output(
-            ["Scripts/heavy.sh", "swift", "package", "--package-path", str(directory), "dump-package"],
-            timeout=60,
-        )
-        graph[directory.name] = {
-            Path(item["fileSystem"][0]["path"]).name
-            for item in json.loads(data)["dependencies"] if "fileSystem" in item
-        }
-    return graph
+    return {path.parent.name: set(local_dependencies(manifest(path.parent)))
+            for path in sorted(Path("Packages").glob("*/Package.swift"))}
+
+
+def tests_need_bindings(tests):
+    """For test-only PRs, follow dependencies from the selected suites to binary targets."""
+    if not tests:
+        return True
+    pending = set(tests)
+    visited = set()
+    try:
+        while pending:
+            name = pending.pop()
+            if not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
+                return True
+            package = manifest(Path("Packages", name))
+            targets = package["targets"]
+            if not targets or any(t["type"] not in ("regular", "executable", "test") for t in targets):
+                return True
+            visited.add(name)
+            pending.update(set(local_dependencies(package)) - visited)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("::warning::Cannot verify Swift package dependencies. Preparing Release bindings.")
+        return True
+    return False
 
 
 def affected(sources, tests):
@@ -128,15 +183,17 @@ def affected(sources, tests):
 
 
 def run_packages(packages):
-    # The workflow has already restored or built both bindings. Keep the Makefile's
-    # serial suites, watchdog and warnings-as-errors for each selected package.
-    failed = []
-    for name in packages or [""]:
-        if name and not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
-            raise ValueError("unexpected package name")
-        result = subprocess.run(["make", "-o", "bindings", "test-packages", f"PACKAGE={name}"])
-        if result.returncode:
-            failed.append(name or "full suite")
+    # Share compiler outputs only within this checkout and this serial invocation.
+    # Each manifest still runs its own test bundle and Makefile watchdog.
+    with tempfile.TemporaryDirectory(prefix="tether-swift-") as scratch:
+        env = dict(os.environ, TETHER_CI_SWIFT_SCRATCH=scratch)
+        failed = []
+        for name in packages or [""]:
+            if name and not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
+                raise ValueError("unexpected package name")
+            result = subprocess.run(["make", "-o", "bindings", "test-packages", f"PACKAGE={name}"], env=env)
+            if result.returncode:
+                failed.append(name or "full suite")
     if failed:
         sys.exit("Failed Swift packages: " + ", ".join(failed))
 
@@ -144,10 +201,18 @@ def run_packages(packages):
 if __name__ == "__main__":
     if sys.argv[1:] == ["test-packages"]:
         run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
-    else:
-        files = changed_files() if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else []
-        jobs, sources, tests = plan(os.environ["GITHUB_EVENT_NAME"], files)
+    elif sys.argv[1:] == ["check-bindings"]:
+        required = tests_need_bindings(os.environ["TESTS"].split())
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"required={str(required).lower()}", file=output)
+    else:
+        event = os.environ["GITHUB_EVENT_NAME"]
+        files = changed_files() if event == "pull_request" else []
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            checks, sources, tests = plan(event, files)
+            jobs = mac_jobs(event, files, checks)
+            fixtures = event == "pull_request" and fleet_checks.host_required(files)
+            print(f"fixtures={str(fixtures).lower()}", file=output)
             print(f"run={'true' if jobs else 'false'}", file=output)
             print(f"share={'true' if len(jobs) > 1 else 'false'}", file=output)
             print("matrix=" + json.dumps({"include": jobs}), file=output)
