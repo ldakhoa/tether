@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import * as benchModule from '../../Web/src/lib/bench.ts';
 import {
   UsageError, describeSwitching, findSimulator, hostArguments, parseLiveCounts, parseOptions, parseStatisticsLine,
-  simulatorRefusal, summariseContent, summariseHost, SIMULATOR_SCENARIOS,
+  simulatorRefusal, summariseContent, summariseHost, turns, LINK_SCENARIOS, SIMULATOR_SCENARIOS,
 } from '../../Web/scripts/bench.ts';
 import type { SwitchingSample } from '../../Web/scripts/bench.ts';
 import { holdWindows, seeded, startLink } from '../../Web/scripts/link.ts';
@@ -646,6 +646,20 @@ check('the host\'s window takes the median of the gap medians, the longest gap a
   assert.equal(window.targetMbpsFirst, 12);
   assert.equal(window.targetMbpsLast, 6);
   assert.equal(window.targetMbpsMin, 6);
+  assert.deepEqual(window.targetMbps, [12, 9, 6]);
+  assert.equal(window.targetTurns, 0);
+});
+
+check('a bitrate target that saws up and down turns often; one that settles does not', () => {
+  assert.equal(turns([8, 10, 7.5, 9.4, 7, 8.8, 6.6]), 5);
+  assert.equal(turns([12, 9, 6.75, 6.75, 7, 7, 7]), 1);
+  assert.equal(turns([5]), 0);
+  assert.equal(turns([]), 0);
+});
+
+check('the poor-link scenarios run only when named', () => {
+  assert.ok(!parseOptions([]).scenarios.some((name) => (LINK_SCENARIOS as readonly string[]).includes(name)));
+  assert.deepEqual(parseOptions(['--scenarios', 'thin-link,dropped-link']).scenarios, ['thin-link', 'dropped-link']);
 });
 
 check('the content page\'s own animation frames are summarised for the scenario\'s mode and window', () => {
@@ -705,13 +719,15 @@ check('the shaped link holds once in every stretch, at a repeatable place inside
 });
 
 /** Runs `body` with the port of a server that sends back what it gets, then ends the server. */
-async function withEcho(body: (port: number) => Promise<void>): Promise<void> {
+async function withEcho(
+  body: (port: number) => Promise<void>, answer: (socket: Socket, chunk: Buffer) => void = (socket, chunk) => socket.write(chunk),
+): Promise<void> {
   const open = new Set<Socket>();
   const server = listen((socket) => {
     open.add(socket);
     socket.on('error', () => {});
     socket.on('close', () => open.delete(socket));
-    socket.on('data', (chunk) => socket.write(chunk));
+    socket.on('data', (chunk) => answer(socket, chunk));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   try {
@@ -784,6 +800,51 @@ check('the shaped link keeps the order of what it holds back and what follows', 
     assert.ok(link.holds > 0);
   },
 )));
+
+check('the shaped link cuts its connections when told to, and takes new ones after', () => withEcho((port) => withLink(
+  port, {}, async (link, open) => {
+    const ping = async (socket: Socket) => {
+      const echoed = new Promise<string>((done) => socket.once('data', (chunk) => done(chunk.toString())));
+      socket.write('ping');
+      return await echoed;
+    };
+    const first = await open();
+    // An answer shows that the link has accepted the connection; "connect" alone does not.
+    assert.equal(await ping(first), 'ping');
+    const cut = new Promise<void>((done) => first.once('close', () => done()));
+    link.drop();
+    await cut;
+    assert.equal(link.drops, 1);
+    assert.equal(await ping(await open()), 'ping');
+  },
+)));
+
+check('the shaped link delivers all it holds after the host has closed the connection', () => withEcho((port) => withLink(
+  port, { megabitsPerSecond: 40, delayMs: 20 }, async (_link, open) => {
+    const socket = await open();
+    let received = 0;
+    socket.on('data', (chunk) => { received += chunk.length; });
+    const closed = new Promise<void>((done) => socket.once('close', () => done()));
+    socket.write('page');
+    await closed;
+    assert.equal(received, 300_000);
+  },
+), (socket) => socket.end(Buffer.alloc(300_000, 1))));
+
+check('a full shaped link leaves the rest with the host, instead of taking all it is given', async () => {
+  let host: Socket | undefined;
+  await withEcho((port) => withLink(port, { megabitsPerSecond: 1 }, async (_link, open) => {
+    const socket = await open();
+    const first = new Promise<void>((done) => socket.once('data', () => done()));
+    socket.write('page');
+    await first;
+    await new Promise((done) => setTimeout(done, 100));
+    assert.ok((host?.writableLength ?? 0) > 10_000_000, `${host?.writableLength} bytes wait in the host`);
+  }), (socket) => {
+    host = socket;
+    socket.write(Buffer.alloc(16_000_000, 1));
+  });
+});
 
 check('closing the shaped link ends connections that wait, hold bytes or were only just made', () => withEcho(async (port) => {
   await withLink(port, { delayMs: 60_000 }, async (link, open) => {

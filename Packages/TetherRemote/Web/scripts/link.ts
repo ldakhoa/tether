@@ -7,6 +7,8 @@
 //   generator, nothing reaches the page for `holdMs`, then everything held arrives at once, as a
 //   Wi-Fi link delivers after a moment of contention.
 // - Bandwidth (`megabitsPerSecond`): bytes leave no faster than this, queueing behind each other.
+//   The link holds a limited amount (`LINK_BUFFER_BYTES`) and then stops reading, as a full link
+//   does: what the host sends beyond that waits in the host, which can then see it.
 // - Delay (`delayMs`): every byte arrives this much later, in order.
 // - Stalls (`stallMs`, `stallEveryMs`): like bursts, but long, as a link that stops for a moment.
 // - A dropped connection (`dropAfterMs`): every connection open at that moment is cut once.
@@ -16,6 +18,9 @@
 
 import { createConnection, createServer } from 'node:net';
 import type { Server } from 'node:net';
+
+/** The most bytes from the host a connection holds before it stops reading more. */
+const LINK_BUFFER_BYTES = 128 * 1024;
 
 export interface LinkShape {
   holdMs?: number;
@@ -34,6 +39,8 @@ export interface Link {
   holds: number;
   heldMs: number;
   drops: number;
+  /** Cuts every connection the link has accepted, once, as `dropAfterMs` does at its time. */
+  drop(): void;
   close(): Promise<void>;
 }
 
@@ -78,7 +85,7 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
   /** Ends each open connection: both of its sockets, its timer and what it still holds. */
   const connections = new Set<() => void>();
   let closed = false;
-  const link: Link = { port: 0, holds: 0, heldMs: 0, drops: 0, close: async () => {} };
+  const link: Link = { port: 0, holds: 0, heldMs: 0, drops: 0, drop: () => {}, close: async () => {} };
 
   /** The end of the hold that covers `t`, or `t` itself. */
   const releaseAt = (t: number): number => {
@@ -103,15 +110,20 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
     let free = 0;
     let lastHold = -1;
     const queue: Array<{ at: number; chunk: Buffer }> = [];
+    let queuedBytes = 0;
+    let hostEnded = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const drain = () => {
       timer = undefined;
       const now = performance.now() - started;
       while (queue.length && queue[0].at <= now + 0.5) {
-        if (!client.destroyed) client.write(queue.shift()!.chunk);
-        else queue.shift();
+        const { chunk } = queue.shift()!;
+        queuedBytes -= chunk.length;
+        if (!client.destroyed) client.write(chunk);
       }
+      if (queuedBytes < LINK_BUFFER_BYTES) upstream.resume();
       if (queue.length) timer = setTimeout(drain, Math.max(0, queue[0].at - now));
+      else if (hostEnded) client.end();
     };
     upstream.on('data', (chunk: Buffer) => {
       const now = performance.now() - started;
@@ -132,7 +144,14 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
       }
       if (queue.length) at = Math.max(at, queue[queue.length - 1].at);
       queue.push({ at, chunk });
+      queuedBytes += chunk.length;
+      if (queuedBytes >= LINK_BUFFER_BYTES) upstream.pause();
       if (!timer) drain();
+    });
+    // The host closes a connection when it has sent everything: what the link holds still arrives.
+    upstream.on('close', () => {
+      hostEnded = true;
+      if (!queue.length) client.end();
     });
     const end = () => {
       connections.delete(end);
@@ -146,18 +165,16 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
     client.on('error', end);
     upstream.on('error', end);
     client.on('close', end);
-    upstream.on('close', end);
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = server.address();
   link.port = typeof address === 'object' && address ? address.port : 0;
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
-  if (shape.dropAfterMs !== undefined) {
-    dropTimer = setTimeout(() => {
-      link.drops += 1;
-      for (const end of [...connections]) end();
-    }, shape.dropAfterMs);
-  }
+  link.drop = () => {
+    link.drops += 1;
+    for (const end of [...connections]) end();
+  };
+  if (shape.dropAfterMs !== undefined) dropTimer = setTimeout(link.drop, shape.dropAfterMs);
   link.close = async () => {
     closed = true;
     if (dropTimer) clearTimeout(dropTimer);

@@ -51,8 +51,14 @@ const WEB_ROOT = join(REMOTE_PACKAGE, 'Sources/TetherRemoteHost/Web');
 
 /** The scenarios against the demo host. */
 export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter', 'jitter-stamped', 'bursts'] as const;
-/** The demo scenarios that need a host of their own, delivering unevenly. */
-const UNEVEN_SCENARIOS = ['jitter', 'jitter-stamped', 'bursts'] as const;
+/**
+ * Poor links between the host and the page (scripts/link.ts), each on a host of its own: a thin
+ * link, one that stops now and then, and one that drops the connection once. Long and about the
+ * link rather than the picture, so they run only when named in `--scenarios`.
+ */
+export const LINK_SCENARIOS = ['thin-link', 'stalling-link', 'dropped-link'] as const;
+/** The demo scenarios that need a host of their own. */
+const UNEVEN_SCENARIOS = ['jitter', 'jitter-stamped', 'bursts', ...LINK_SCENARIOS] as const;
 /** The scenarios against a real simulator (`--simulator`). */
 export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 'sim-detail', 'sim-detail-text', 'sim-duo-fold'] as const;
 /**
@@ -61,9 +67,14 @@ export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 
  * and against two simulators. Long, so they run only when named in `--scenarios`.
  */
 export const SWITCHING_SCENARIOS = ['switching', 'sim-switching'] as const;
+/** The thin link's rate and added delay, and the stalling link's stalls. */
+const LINK_MBPS = 8;
+const LINK_DELAY_MS = 20;
+const LINK_STALL_MS = 600;
+const LINK_STALL_EVERY_MS = 5_000;
 /** The scenarios against the standalone daemon (`--standalone`). */
 export const STANDALONE_SCENARIOS = ['standalone-drag'] as const;
-const SCENARIOS = [...DEMO_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS, ...SWITCHING_SCENARIOS] as const;
+const SCENARIOS = [...DEMO_SCENARIOS, ...LINK_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS, ...SWITCHING_SCENARIOS] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Only simulators with this name prefix are ever driven (see Scripts/with-simulator.sh). */
@@ -90,7 +101,9 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --drag-rate <n>      pointer moves a second in the scenarios that drag (default 90, between
                        the 60 and 120 a person's dragging produces on a 60 Hz and a 120 Hz display)
   --scenarios <list>   comma-separated subset of ${DEMO_SCENARIOS.join(', ')} against the demo
-                       host (default: all), or of ${SIMULATOR_SCENARIOS.join(', ')} with
+                       host (default: all; ${LINK_SCENARIOS.join(', ')} only when named:
+                       ${LINK_MBPS} Mb/s with ${LINK_DELAY_MS} ms more delay, ${LINK_STALL_MS} ms stalls every
+                       ${LINK_STALL_EVERY_MS / 1000} s, the connection cut halfway), or of ${SIMULATOR_SCENARIOS.join(', ')} with
                        --simulator (default: all; sim-duo-fold needs an iPhone Duo)
   --switches <n>       rounds of switching in ${SWITCHING_SCENARIOS.join(' and ')} (default 12)
   --hidden-seconds <s> how long the page stays hidden and frozen behind a second page in those
@@ -979,6 +992,10 @@ export interface HostWindow {
   encodeWorstMs?: number | null;
   /** The encoder's target bitrate at the first and the last second of the window, and the lowest, in Mb/s. */
   targetMbpsFirst?: number | null;
+  /** The target at the end of each second, in Mb/s. */
+  targetMbps?: number[];
+  /** How often the target turned from rising to falling or back: a target that settles turns little. */
+  targetTurns?: number;
   targetMbpsLast?: number | null;
   targetMbpsMin?: number | null;
   source: number;
@@ -990,6 +1007,19 @@ export interface HostWindow {
   replaced: number;
   mbps: number;
   keyframes: number;
+}
+
+/** How often a series turns from rising to falling or back; steps that keep it level do not count. */
+export function turns(series: number[]): number {
+  let count = 0;
+  let direction = 0;
+  for (let i = 1; i < series.length; i += 1) {
+    const step = Math.sign(series[i] - series[i - 1]);
+    if (step === 0) continue;
+    if (direction !== 0 && step !== direction) count += 1;
+    direction = step;
+  }
+  return count;
 }
 
 /** What the host's statistics lines say about the seconds that lie wholly inside a window. */
@@ -1014,6 +1044,8 @@ export function summariseHost(lines: HostSecond[], fromMs: number, toMs: number)
     targetMbpsFirst: targets.length ? targets[0] : null,
     targetMbpsLast: targets.length ? targets[targets.length - 1] : null,
     targetMbpsMin: targets.length ? Math.min(...targets) : null,
+    targetMbps: targets,
+    targetTurns: turns(targets),
     source: mean((l) => l.source),
     encoded: mean((l) => l.encoded),
     sent: mean((l) => l.sent),
@@ -1914,6 +1946,7 @@ export const ROWS: Array<Row | string> = [
   { label: 'target bitrate, first second', unit: ' Mb/s', digits: 2, path: host('targetMbpsFirst') },
   { label: 'target bitrate, last second', unit: ' Mb/s', digits: 2, path: host('targetMbpsLast') },
   { label: 'target bitrate, lowest', unit: ' Mb/s', digits: 2, path: host('targetMbpsMin') },
+  { label: 'target bitrate, turns', digits: 0, path: host('targetTurns') },
   { label: 'display gap, median', unit: ' ms', digits: 2, path: host('gapMedianMs') },
   { label: 'display gap, longest', unit: ' ms', digits: 1, path: host('gapMaxMs') },
   { label: 'display to encoded, median', unit: ' ms', digits: 1, path: host('encodeMedianMs') },
@@ -2400,7 +2433,7 @@ async function main(): Promise<void> {
     // `bursts` keeps the source even and holds the link instead (scripts/link.ts): frames a link
     // holds back reach the page together, which frames withheld at the source would not (the
     // host sends only the newest picture it has).
-    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; stamp?: boolean }; link?: LinkShape; note: string }> = {
+    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; stamp?: boolean }; link?: LinkShape; drop?: boolean; note: string }> = {
       jitter: { source: { jitter: options.jitter }, note: `each frame delivered up to ${options.jitter} ms late` },
       'jitter-stamped': {
         source: { jitter: options.jitter, stamp: true },
@@ -2410,6 +2443,22 @@ async function main(): Promise<void> {
         source: { stamp: true },
         link: { holdMs: options.burstMs, everyMs: 500, seed: 7 },
         note: `the link holds everything back for ${options.burstMs} ms twice a second, then delivers it at once; frames stamped with the time they were drawn`,
+      },
+      'thin-link': {
+        source: { stamp: true },
+        link: { megabitsPerSecond: LINK_MBPS, delayMs: LINK_DELAY_MS },
+        note: `the link carries ${LINK_MBPS} Mb/s and adds ${LINK_DELAY_MS} ms`,
+      },
+      'stalling-link': {
+        source: { stamp: true },
+        link: { stallMs: LINK_STALL_MS, stallEveryMs: LINK_STALL_EVERY_MS, seed: 7 },
+        note: `the link stops for ${LINK_STALL_MS} ms once every ${LINK_STALL_EVERY_MS / 1000} s, then delivers what it held`,
+      },
+      'dropped-link': {
+        source: { stamp: true },
+        link: {},
+        drop: true,
+        note: 'the connection is cut halfway through; the page connects again',
       },
     };
     for (const name of UNEVEN_SCENARIOS) {
@@ -2423,8 +2472,16 @@ async function main(): Promise<void> {
       await selectDevice(page, 'FAKE-IPHONE');
       await waitForLive(page);
       await sleep(options.warmup * 1000);
-      const result = await idle({ page, host, options, animate: options.animate, chrome }, name);
+      const context: Context = { page, host, options, animate: options.animate, chrome };
+      const result = uneven[name].drop && link
+        ? await measure(context, name, async () => {
+          await sleep(options.seconds * 500);
+          link.drop();
+          await sleep(options.seconds * 500);
+        })
+        : await idle(context, name);
       result.notes = [...(result.notes ?? []), uneven[name].note];
+      if (link?.drops) result.notes.push(`the link cut the connection ${link.drops} time${link.drops === 1 ? '' : 's'}`);
       if (link) result.notes.push(`the link held back ${link.holds} times, ${Math.round(link.heldMs)} ms in all`);
       results.push(result);
       await page.close();
