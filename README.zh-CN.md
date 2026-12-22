@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether-one-take.mp4">
+  <a href="https://tethercli.space/media/tether-one-take-1080p.mp4">
     <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="观看 Tether 演示（1 分 20 秒）"><br>
     <b>▶ 观看 Tether 演示（1 分 20 秒）</b>
   </a>

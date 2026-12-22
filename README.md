@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether-one-take.mp4">
+  <a href="https://tethercli.space/media/tether-one-take-1080p.mp4">
     <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="Watch the Tether demo (1:20)"><br>
     <b>▶ Watch the Tether demo (1:20)</b>
   </a>
