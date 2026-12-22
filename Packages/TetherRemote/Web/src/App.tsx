@@ -3418,6 +3418,7 @@ function RemoteApp() {
             mediaInputRef={mediaInputRef}
             installApps={(files, folders) => installApps(liveDevice?.id ?? null, files, folders)}
             stageRef={stageRef}
+            frameDevice={selectedDevice}
             frameButtons={(
               <SideButtons
                 store={sideButtonStore}

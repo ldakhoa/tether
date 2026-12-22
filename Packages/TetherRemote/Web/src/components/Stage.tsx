@@ -74,7 +74,7 @@ interface StageProps {
   /** Frozen-screen SVG annotation overlay rendered when `mode === 'review'`. */
   reviewOverlay?: ReactNode;
   /** The device drawn, so its body and buttons take its model's metal colour. */
-  frameDevice?: DeviceHint | null;
+  frameDevice: DeviceHint | null;
 }
 
 function GridOverlay({
