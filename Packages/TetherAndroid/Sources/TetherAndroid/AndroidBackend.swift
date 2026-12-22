@@ -525,6 +525,19 @@ public final class AndroidBackend: DeviceBackend {
         return await hasFinishedBooting(emulator, connection: &connection)
     }
 
+    /// True once it finished booting and its home screen is in front, so an app can start. For the
+    /// emulators in the sandbox only: turns their Bluetooth off with the same command, seconds
+    /// before the crash that would open a dialog.
+    static func showsHome(_ emulator: RunningEmulator) async -> Bool {
+        var connection: (any AdbTransport)?
+        defer { connection?.close() }
+        guard await hasFinishedBooting(emulator, connection: &connection), let connection,
+            let answer = try? await connection.shell(
+                "\(EmulatorIsolation.turnBluetoothOff); \(AndroidParsing.homeQuestion)", timeout: .seconds(15))
+        else { return false }
+        return AndroidParsing.homeShows(answer.output)
+    }
+
     static func hasFinishedBooting(_ emulator: RunningEmulator, connection: inout (any AdbTransport)?) async -> Bool {
         if connection == nil, let key = try? AdbKey.load() {
             connection = try? await AdbConnection.connect(port: emulator.adbPort, key: key, timeout: .seconds(3))

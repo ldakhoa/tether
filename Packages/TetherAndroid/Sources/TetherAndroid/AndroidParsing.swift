@@ -164,6 +164,25 @@ public enum AndroidParsing {
         return nil
     }
 
+    /// Asks an emulator that says it finished booting for what `homeShows` reads.
+    static let homeQuestion =
+        "echo set_up=$(settings get global device_provisioned); "
+        + "echo home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN "
+        + "-c android.intent.category.HOME | tail -n 1); dumpsys window | grep mCurrentFocus"
+
+    /// Whether a booted device shows its home screen, from the answer to `homeQuestion`.
+    /// `sys.boot_completed` comes seconds earlier: Android then still unlocks the user behind a
+    /// stand-in home screen, sets the device up and starts the real one. Until that is up, an app
+    /// does not start or is covered by it, and keys go astray.
+    static func homeShows(_ text: String) -> Bool {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard !lines.contains("set_up=0"),
+            let home = lines.first(where: { $0.hasPrefix("home=") })?.dropFirst("home=".count).split(separator: "/"),
+            home.count == 2, !home[1].hasSuffix(".FallbackHome")
+        else { return false }
+        return lines.contains { $0.contains("mCurrentFocus=") && foregroundPackage($0) == String(home[0]) }
+    }
+
     /// Whether the on-screen keyboard is up, from `dumpsys input_method` lines such as
     /// "mInputShown=true" and "mImeWindowVis=0x3" (bit 1 is the keyboard being visible). `nil`
     /// when the output says nothing about it, which is how an Android build that words it

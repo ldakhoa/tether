@@ -740,6 +740,11 @@ simulator boots never name one although the home screen is up. Once
 accessibility has answered that no app is in front, the check also passes when
 something on the screen answers an accessibility hit test.
 
+An Android emulator is offered once its real home screen is in front. Android
+says it finished booting some seconds before that, on a busy machine more than
+twenty, while it still unlocks its user and sets the device up. An app started
+in that time does not come up or ends behind the home screen.
+
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command
 needs a new worker, with a new device ID. Wait for the daemon's retirement message
@@ -905,7 +910,11 @@ not offered, or is stopped. See
 [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 What follows from this:
 
-- The emulator has a temporary folder of its own and no Bluetooth.
+- The emulator has a temporary folder of its own.
+- It has no Bluetooth. The emulated radio is a program the sandbox keeps it from,
+  and Android's Bluetooth app crashes without one, with a dialog in front of the
+  app under test. So the worker disables that app before it offers the device:
+  Bluetooth stays off, whoever turns it on.
 - Restarting Android ends the emulator, and with it the lease.
 - The emulator does not announce itself to an adb server. `tether-fleet run`
   tells the one it uses. For adb commands of your own, start the adb server after

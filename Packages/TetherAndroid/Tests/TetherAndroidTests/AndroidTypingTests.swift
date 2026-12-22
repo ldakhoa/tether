@@ -13,6 +13,9 @@ struct AndroidTypingTests {
         #expect(try headless.route(for: "hello") == .emulatorKeys)
         #expect(try headless.route(for: "Xin chào 👋") == .pasteHelper)
         #expect(try headless.route(for: String(repeating: "é", count: 40_000)) == .emulatorClipboard)
+        // More than its keyboard takes in one burst, and more than `input` types in a few seconds.
+        #expect(try headless.route(for: "someone@example.com") == .input)
+        #expect(try headless.route(for: String(repeating: "a", count: 300)) == .emulatorClipboard)
         var keyboardless = headless
         keyboardless.injectsKeys = true
         #expect(try keyboardless.route(for: String(repeating: "a", count: 300)) == .emulatorClipboard)
@@ -21,6 +24,7 @@ struct AndroidTypingTests {
     @Test func anEmulatorWithAWindowTypesAndNeverUsesItsClipboard() throws {
         #expect(try windowed.route(for: "hello") == .emulatorKeys)
         #expect(try windowed.route(for: "two\nlines") == .input)
+        #expect(try windowed.route(for: String(repeating: "a", count: 300)) == .input)
         var keyboardless = windowed
         keyboardless.injectsKeys = true
         // Long text that a headless one would paste is typed.

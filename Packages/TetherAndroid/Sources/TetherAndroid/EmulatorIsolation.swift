@@ -41,6 +41,14 @@ struct EmulatorIsolation: Equatable, Sendable {
 
     // MARK: Guest
 
+    /// Turns off the app behind the guest's Bluetooth. Its radio is a program of its own that the
+    /// emulator reaches over this Mac's loopback, which the sandbox closes. Without it that app
+    /// crashes at each start, whether Bluetooth is on or not, and at the second crash Android opens
+    /// a dialog that takes the keys of the app under test.
+    static let turnBluetoothOff =
+        "radio=$(cmd package query-services --brief -a android.bluetooth.IBluetooth | grep -m 1 /); "
+        + "[ -n \"$radio\" ] && pm disable-user --user 0 ${radio%%/*} >/dev/null 2>&1"
+
     private static let closed = "closed"
     private static let asksForAKey = "asks for a key"
 

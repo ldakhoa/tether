@@ -59,6 +59,14 @@ pub fn sandboxed(emulator: &Path, own: &[u16]) -> (std::path::PathBuf, Vec<Strin
     )
 }
 
+/// Turns off the app behind the guest's Bluetooth, for a [`sandboxed`] emulator. Its radio is a
+/// program of its own that the emulator reaches over the machine's loopback. Without it that app
+/// crashes at each start, whether Bluetooth is on or not, and at the second crash Android opens a
+/// dialog that takes the keys of the app under test. A guest without such an app is left alone.
+pub const TURN_BLUETOOTH_OFF: &str = "radio=$(cmd package query-services --brief \
+     -a android.bluetooth.IBluetooth | grep -m 1 /); \
+     [ -n \"$radio\" ] && pm disable-user --user 0 ${radio%%/*} >/dev/null 2>&1";
+
 fn profile(own: &[u16]) -> String {
     let mut profile = String::from(
         "(version 1)(allow default)(deny network-outbound (remote ip \"localhost:*\"))",
@@ -193,6 +201,34 @@ mod tests {
         let machine = script(Isolation::Machine);
         assert!(!machine.contains("OUTPUT"));
         assert_eq!(machine.matches("dport 5555").count(), 2);
+    }
+
+    #[test]
+    fn turns_off_the_app_behind_bluetooth_and_no_other() {
+        let folder = tempfile::tempdir().unwrap();
+        let disabled = |services: &str| {
+            let calls = folder.path().join("calls");
+            let _ = std::fs::remove_file(&calls);
+            let script = format!(
+                "cmd() {{ printf '{services}'; }}; pm() {{ echo \"$*\" > '{}'; }}; \
+                 {TURN_BLUETOOTH_OFF}; echo next",
+                calls.display()
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, b"next\n");
+            std::fs::read_to_string(calls).unwrap_or_default()
+        };
+        assert_eq!(
+            disabled(
+                "1 services found:\\n  Service #0:\\n    priority=0 match=0x108000\\n    \
+                 com.example.radio/com.android.bluetooth.btservice.AdapterService\\n"
+            ),
+            "disable-user --user 0 com.example.radio\n"
+        );
+        assert_eq!(disabled("No services found\\n"), "");
     }
 
     #[test]

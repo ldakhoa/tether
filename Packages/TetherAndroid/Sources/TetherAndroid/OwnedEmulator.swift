@@ -41,6 +41,8 @@ public final class DedicatedEmulator: Sendable {
     /// The emulator's own temporary folder. The daemon that joins the Wi-Fi of all emulators it
     /// finds looks for them there, and workers are not each other's neighbours.
     private let temporary: URL
+    /// Two workers that start at the same time are not to choose the same ports.
+    private let portLock: EmulatorPortLock
 
     /// A negative filter for ordinary backends, never proof of ownership.
     /// SDK discovery can include live guests from other AVD homes.
@@ -77,10 +79,16 @@ public final class DedicatedEmulator: Sendable {
             throw DeviceError.operationFailed("Another process is using this Fleet AVD.")
         }
         let consoles = name.hasPrefix("TetherTest-") ? AndroidToolPorts.workerConsoles : AndroidToolPorts.consoles
+        var lock: EmulatorPortLock?
         let ports = try AndroidBackend.LaunchPorts.select(
             consoles: Array(stride(from: consoles.lowerBound, through: consoles.upperBound, by: 2)), grpcBase: nil,
             occupied: Set(running.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } }),
-            available: LoopbackSocket.canBind(port:), usable: { EmulatorIsolation.ports(console: $0).isFree })
+            available: LoopbackSocket.canBind(port:), usable: { console in
+                guard EmulatorIsolation.ports(console: console).isFree else { return false }
+                lock = EmulatorPortLock(console: console)
+                return lock != nil
+            })
+        guard let lock else { throw DeviceError.operationFailed("No emulator port could be kept.") }
         let isolation = EmulatorIsolation.ports(console: ports.console)
         let temporary = FileManager.default.temporaryDirectory.appending(
             path: "tether-fleet-" + name.suffix(8), directoryHint: .isDirectory)
@@ -100,6 +108,7 @@ public final class DedicatedEmulator: Sendable {
         self.device = device
         self.avd = avd
         self.temporary = temporary
+        self.portLock = lock
         self.owner = OwnedEmulator(name: name, process: process, ports: ports, isolation: isolation)
         // Port selection and discovery can take time. Recheck the worker's
         // files immediately before handing its home to the emulator.
@@ -177,7 +186,7 @@ public final class DedicatedEmulator: Sendable {
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if let row = try Self.announcement(owner), (try? owner.verify(row)) != nil,
-               await AndroidBackend.hasFinishedBooting(row) {
+               await AndroidBackend.showsHome(row) {
                 try owner.verify(row)
                 // Before the device is offered to anyone.
                 guard try await EmulatorIsolation.close(row) else {

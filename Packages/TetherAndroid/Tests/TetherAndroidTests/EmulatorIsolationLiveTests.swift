@@ -66,6 +66,10 @@ struct EmulatorIsolationLiveTests {
             }
         }
         for host in ["127.0.0.1", "::1"] { #expect(try await !answers(session, host, 5555), "\(host)") }
+        // Android's own apps crash when they miss something of the Mac, with a dialog that takes
+        // the keys of the app under test for a moment.
+        let crashes = try await session.adb.shell("logcat -d -b events | grep am_crash", timeout: .seconds(10))
+        #expect(crashes.output.isEmpty)
     }
 
     private func element(

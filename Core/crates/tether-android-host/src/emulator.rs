@@ -243,8 +243,8 @@ impl Emulator {
     }
 
     /// Waits until the emulator has announced itself and proven its ports, registers it with
-    /// the worker's adb server, and waits until Android says it finished booting and the screen
-    /// shows something.
+    /// the worker's adb server, and waits until Android says it finished booting, its home screen
+    /// is in front and the screen shows something.
     pub async fn wait_for_boot(
         &mut self,
         adb: &Adb,
@@ -306,13 +306,14 @@ impl Emulator {
                         )
                         .await
                         .is_ok_and(|output| output.output().trim() == "1");
-                    if booted && screen_draws(adb, &serial).await {
-                        break;
-                    }
-                    missing = if booted {
+                    missing = if !booted {
+                        "Android has not finished booting"
+                    } else if let Err(missing) = home_shows(adb, &serial).await {
+                        missing
+                    } else if !screen_draws(adb, &serial).await {
                         "its screen shows nothing"
                     } else {
-                        "Android has not finished booting"
+                        break;
                     };
                 }
                 Some(_) => missing = "adb cannot use it yet",
@@ -576,6 +577,31 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
     .collect()
 }
 
+/// Whether the booted guest shows its home screen. In the sandbox its Bluetooth is turned off
+/// with the same command, seconds before the crash that would open a dialog.
+async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
+    match adb
+        .shell(
+            serial,
+            &home_question(cfg!(target_os = "macos")),
+            Duration::from_secs(15),
+        )
+        .await
+    {
+        Ok(output) => crate::parse::home_shows(&output.output()),
+        Err(_) => Err("Android does not say what it shows"),
+    }
+}
+
+fn home_question(sandboxed: bool) -> String {
+    let home = crate::parse::HOME_QUESTION;
+    if sandboxed {
+        format!("{}; {home}", isolation::TURN_BLUETOOTH_OFF)
+    } else {
+        home.to_owned()
+    }
+}
+
 /// Whether the screen shows more than one colour: a booted system that has not drawn yet sends
 /// a black picture.
 async fn screen_draws(adb: &Adb, serial: &str) -> bool {
@@ -628,6 +654,12 @@ pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    #[test]
+    fn only_a_sandboxed_guest_loses_its_bluetooth() {
+        assert!(home_question(true).starts_with(isolation::TURN_BLUETOOTH_OFF));
+        assert_eq!(home_question(false), crate::parse::HOME_QUESTION);
+    }
 
     /// An SDK whose `emulator/emulator` is a script: it fails unless the worker's marker for its
     /// AVD is already on disk, announces itself like the emulator does, and then keeps running

@@ -4,6 +4,17 @@ import TetherCore
 @testable import TetherAndroid
 
 struct OwnedEmulatorTests {
+    @Test func aConsolePortIsKeptFromTheNextEmulatorThatStarts() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var first = EmulatorPortLock(console: 5600, folder: folder)
+        #expect(first != nil)
+        #expect(EmulatorPortLock(console: 5600, folder: folder) == nil)
+        #expect(EmulatorPortLock(console: 5602, folder: folder) != nil)
+        first = nil
+        #expect(EmulatorPortLock(console: 5600, folder: folder) != nil)
+    }
+
     @Test func privateWorkerFilesAreNotDeveloperDevices() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
@@ -90,6 +101,29 @@ struct OwnedEmulatorTests {
         #expect(EmulatorIsolation.isClosed(output: "asks for a key\r\n"))
         #expect(!EmulatorIsolation.isClosed(output: ""))
         #expect(!EmulatorIsolation.isClosed(output: "iptables: No chain/target/match by that name.\n"))
+    }
+
+    @Test func theAppBehindBluetoothIsTurnedOffAndNoOther() throws {
+        func disabled(_ services: String) throws -> String {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(filePath: "/bin/sh")
+            process.arguments = [
+                "-c",
+                "cmd() { printf '\(services)'; }; pm() { echo \"$*\" >&3; }; "
+                    + "exec 3>&1; \(EmulatorIsolation.turnBluetoothOff); echo next",
+            ]
+            process.standardOutput = output
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }
+        let service = "    com.example.radio/com.android.bluetooth.btservice.AdapterService"
+        #expect(
+            try disabled("1 services found:\\n  Service #0:\\n    match=0x108000\\n\(service)\\n")
+                == "disable-user --user 0 com.example.radio\nnext\n")
+        #expect(try disabled("No services found\\n") == "next\n")
     }
 
     @Test func validatesEveryEndpointAndTheWorkerProcess() throws {

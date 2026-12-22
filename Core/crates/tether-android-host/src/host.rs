@@ -1053,14 +1053,20 @@ impl DeviceBackend for AndroidHost {
         })
     }
 
+    /// A device that runs already stays as it is: a worker hands out devices it has started, and
+    /// their holder may still ask for a boot.
     async fn boot(&self, id: &str) -> DeviceResult<()> {
+        if !self.crashed(id) && self.verify_running(id).is_ok() {
+            return Ok(());
+        }
         self.power_on(id).await?;
         Ok(())
     }
 
     /// Every start here is one without a saved state.
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        self.boot(id).await
+        self.power_on(id).await?;
+        Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
@@ -1257,6 +1263,53 @@ mod tests {
         host.release(&id).await.unwrap();
         assert_eq!(host.state(), HostState::Empty);
         assert!(host.inner.world.worker_avds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_device_that_runs_already_needs_no_boot() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+        let prepared = match &*host.inner.phase() {
+            Phase::Prepared(prepared) => prepared.clone(),
+            _ => panic!("not prepared"),
+        };
+        let emulator = Emulator::launch(
+            &host.inner.world,
+            host.sdk(),
+            &prepared.avd,
+            &prepared.spec,
+            crate::emulator::tests::ports(),
+            &StartOptions::default(),
+        )
+        .await
+        .unwrap();
+        crate::emulator::tests::announced(&emulator).await;
+        let process = emulator.verify().unwrap();
+        let (session, _adb) =
+            crate::session::tests::session_with(|_| crate::fake_adb::Reply::ok(""), None, None)
+                .await;
+        host.inner.set(Phase::Running(Box::new(Held {
+            lease: Lease {
+                id: id.clone(),
+                image: String::new(),
+                profile: "phone",
+                gpu: GpuMode::Software,
+                os_version: "15".into(),
+                renderer: None,
+                isolation: emulator.isolation(),
+            },
+            session: Arc::new(session),
+            descriptor: prepared.row(DeviceState::Booted),
+            emulator,
+            prepared: Some(prepared),
+        })));
+        host.boot(&id).await.unwrap();
+        assert!(process.is_alive());
+        let error = host.cold_boot(&id).await.unwrap_err().to_string();
+        assert!(error.contains("is not stopped"), "{error}");
+        host.power_off(&id).await.unwrap();
+        assert_eq!(host.state(), HostState::Prepared { id });
     }
 
     #[tokio::test]

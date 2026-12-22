@@ -10,6 +10,8 @@
 //! - `TETHER_LIVE_BLOCK_NETWORK=1`: lease with the network cut off.
 //! - `TETHER_LIVE_ABANDON=1`: end this process by SIGKILL while the emulator runs, as a crash
 //!   would. The next run in the same folder must stop that emulator and delete its device.
+//! - `TETHER_LIVE_EVIDENCE`: a folder for the screenshot, and for the device's log when a step
+//!   fails.
 //! - `TETHER_LIVE_OUTSIDE`: `<IPv4 address>:<port>` outside this machine, for the check of the
 //!   guest's network; skipped when not set.
 
@@ -129,7 +131,16 @@ async fn a_leased_emulator_runs_lakeside() {
             .status();
         unreachable!("killed");
     }
-    let outcome = drive(host.clone(), &lease.id, block_network).await;
+    let mut outcome = drive(host.clone(), &lease.id, block_network).await;
+    // Android's own apps crash when they miss something of the machine, with a dialog that takes
+    // the keys of the app under test for a moment.
+    let crashes = shell(&host, "logcat -d -b events | grep am_crash").await;
+    if outcome.is_ok() && !crashes.trim().is_empty() {
+        outcome = Err(format!("an app crashed: {crashes}"));
+    }
+    if outcome.is_err() {
+        shown(&host).await;
+    }
 
     let stopping = Instant::now();
     let released = host.release(&lease.id).await;
@@ -147,6 +158,23 @@ async fn a_leased_emulator_runs_lakeside() {
     );
     outcome.unwrap();
     released.unwrap();
+}
+
+/// What the device showed when a step failed. Its whole log goes to the evidence folder.
+async fn shown(host: &AndroidHost) {
+    if let Ok(folder) = std::env::var("TETHER_LIVE_EVIDENCE") {
+        let text = shell(host, "logcat -d -b all -v threadtime").await;
+        let _ = std::fs::write(PathBuf::from(folder).join("logcat.txt"), text);
+    }
+    for question in [
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen|isKeyguardShowing'",
+        "dumpsys power | grep -E 'mWakefulness=|mScreenOffTimeoutSetting'",
+        "logcat -d -t 4000 | grep -E 'ANR in|FATAL|lakeside|ActivityTaskManager' | tail -40",
+        "uiautomator dump /data/local/tmp/shown.xml; grep -oE ' (text|package)=\"[^\"]+\"' \
+         /data/local/tmp/shown.xml | sort -u",
+    ] {
+        log(format!("shown: {}", shell(host, question).await));
+    }
 }
 
 /// Where an emulator of this world can announce itself.
@@ -325,19 +353,15 @@ async fn more_tools(session: &ToolSession, device: &Value) -> Result<(), String>
     .await?;
     call(session, "tap", with(json!({"label": "Email"}))).await?;
     call(session, "type_text", with(json!({"text": "first"}))).await?;
-    call(
-        session,
-        "type_text",
-        with(json!({"text": "second", "clear": true})),
-    )
-    .await?;
-    tree_with(session, device, "the text that replaced the first", |ui| {
-        ui.contains("second") && !ui.contains("first")
-    })
-    .await?;
+    // This kind of worker does not replace text, and says so before it touches the field.
+    let replaced = with(json!({"text": "second", "clear": true}));
+    match call(session, "type_text", replaced).await {
+        Err(refusal) if refusal.contains("does not support replacing") => {}
+        other => return Err(format!("replacing text: {other:?}")),
+    }
     call(session, "press_key", with(json!({"key": "a"}))).await?;
     tree_with(session, device, "the key that was pressed", |ui| {
-        ui.contains("seconda")
+        ui.contains("firsta")
     })
     .await?;
     call(session, "toggle_keyboard", with(json!({}))).await.ok();
