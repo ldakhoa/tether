@@ -198,10 +198,45 @@ struct RTPReorderBufferTests {
         _ = buffer.insert(packet(1), at: 0)
         _ = buffer.insert(packet(3), at: 0)
         let events6 = sequences(buffer.insert(packet(30_000), at: 0))
-        #expect(events6 == [-1, 30_000])
+        // Packet 3, which was waiting for packet 2, goes with everything after it.
+        #expect(events6 == [-(30_000 - 2), 30_000])
+        #expect(buffer.counters.lost == 30_000 - 2)
         #expect(buffer.counters.resynchronized == 1)
         let events7 = sequences(buffer.insert(packet(30_001), at: 0))
         #expect(events7 == [30_001])
+    }
+
+    @Test func aJumpWhileNothingWaitsIsALossToo() {
+        var buffer = RTPReorderBuffer()
+        buffer.capacity = 100
+        _ = buffer.insert(packet(1), at: 0)
+        let events = sequences(buffer.insert(packet(5000), at: 0))
+        #expect(events == [-4998, 5000])
+        #expect(buffer.counters.lost == 4998)
+    }
+
+    /// The first packet after the gap starts a picture and looks whole, but builds on ones that never
+    /// arrived.
+    @Test func aPictureRightAfterAJumpIsNotDecodedUnlessItIsFresh() {
+        var receiver = DeviceStreamReceiver(sender: StreamSamples.sender, receiver: 9, profile: .standard,
+                                            tiles: 1, features: StreamFeatureList(""))
+        func shown(_ sequence: UInt16, _ time: UInt32, _ units: [Data], at now: Double) -> Int {
+            units.enumerated().reduce(0) { count, item in
+                let datagram = StillScreenTests.datagram(sequence &+ UInt16(item.offset), time: time, item.element,
+                                                         marker: item.offset == units.count - 1)
+                return count + datagram.withUnsafeBytes { receiver.receive($0, at: now) }.count
+            }
+        }
+        let sets = [Data([64, 1, 9]), Data([66, 1, 8]), Data([68, 1, 7])]
+        let opening = shown(1, 1000, sets + [StreamSamples.slice(19)], at: 0)
+        #expect(opening == 1)
+        #expect(!receiver.needsRefresh)
+        let dependent = shown(20_000, 9000, [StreamSamples.slice(1)], at: 1)
+        #expect(dependent == 0)
+        #expect(receiver.needsRefresh)
+        let fresh = shown(20_001, 9400, sets + [StreamSamples.slice(19)], at: 1.1)
+        #expect(fresh == 1)
+        #expect(!receiver.needsRefresh)
     }
 
     @Test func neverHoldsMoreThanItsCapacity() {

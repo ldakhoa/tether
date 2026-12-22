@@ -74,6 +74,8 @@ struct DeviceStreamReceiver {
     private var latestFramePackets = 0
     private var lastArrival = 0.0
     private var overdue = OverduePictures()
+    /// The last picture that decoded and could not be drawn, and since when.
+    private var undrawn: (timestamp: UInt32, since: Double)?
     private var window = Window()
     private(set) var statistics: DeviceStreamStatistics
     /// Called with each RTP packet as it arrives, before reordering (for `--record`).
@@ -86,6 +88,9 @@ struct DeviceStreamReceiver {
     /// How long the stream may pause in the middle of a frame before the frame is given up. When
     /// the end of the last frame before a still screen is lost, no later packet reveals the gap.
     var frameTimeout = 0.3
+    /// How long a picture that could not be drawn waits for the next one to take its place, before a
+    /// fresh one is asked for.
+    var undrawnTimeout = 0.1
 
     init(sender: UInt32, receiver: UInt32, profile: DeviceStreamProfile, tiles: Int? = nil, features: StreamFeatureList? = nil) {
         self.sender = sender
@@ -136,6 +141,14 @@ struct DeviceStreamReceiver {
     mutating func tick(at time: Double) -> (frames: [StreamFrame], feedback: [[UInt32]]) {
         let frames = assemble(buffer.poll(at: time))
         if assembler.isFrameOpen, time >= lastArrival + frameTimeout { assembler.abandonFrame() }
+        if let undrawn {
+            if undrawn.timestamp != latestTimestamp {
+                self.undrawn = nil
+            } else if time >= undrawn.since + undrawnTimeout {
+                self.undrawn = nil
+                assembler.decoderFailed()
+            }
+        }
         var feedback: [[UInt32]] = []
         switch refresh.update(needed: assembler.needsRefresh, at: time) {
         case .pictureLoss: feedback.append(RTCPFeedback.pictureLoss(receiver: receiver, sender: sender))
@@ -185,6 +198,12 @@ struct DeviceStreamReceiver {
     /// broken, so wait for a picture that needs no earlier one.
     mutating func framesDropped() {
         assembler.decoderFailed()
+    }
+
+    /// `frame` decoded, and there was no surface to draw it into. The next picture makes up for it;
+    /// when none follows, the screen is still, and only a fresh picture can show it as it is.
+    mutating func unseen(_ frame: StreamFrame, at time: Double) {
+        undrawn = (frame.timestamp, time)
     }
 
     private mutating func assemble(_ events: [RTPReorderBuffer.Event]) -> [StreamFrame] {

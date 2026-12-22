@@ -111,15 +111,14 @@ struct RTPReorderBuffer {
             return []
         }
         if number - next > Int64(capacity) {
-            // Too far ahead to be reordering: start over from here.
+            // Too far ahead to be reordering: start over from here. Whatever the numbers between stood
+            // for, the pictures before this packet are not the ones it builds on.
             counters.resynchronized += 1
-            let skipped = waiting.count
             waiting.removeAll()
-            self.next = number
+            let missing = Int(number - next)
+            lose(next...(number - 1))
             highest = number
-            var events: [Event] = skipped > 0 ? [.lost(count: skipped)] : []
-            events += deliver(packet, number: number, at: time)
-            return events
+            return [.lost(count: missing)] + deliver(packet, number: number, at: time)
         }
         if let highest, number < highest { counters.reordered += 1 }
         highest = max(highest ?? number, number)
@@ -131,6 +130,12 @@ struct RTPReorderBuffer {
     /// Declares packets lost whose time is up. Call it when `deadline` passes.
     mutating func poll(at time: Double) -> [Event] {
         drain(at: time)
+    }
+
+    private mutating func lose(_ numbers: ClosedRange<Int64>) {
+        counters.lost += numbers.count
+        givenUp.append(numbers)
+        if givenUp.count > 64 { givenUp.removeFirst() }
     }
 
     private mutating func deliver(_ packet: RTPPacket, number: Int64, at time: Double) -> [Event] {
@@ -157,9 +162,7 @@ struct RTPReorderBuffer {
                 missing += 1
                 expected += 1
             }
-            counters.lost += missing
-            givenUp.append((expected - Int64(missing))...(expected - 1))
-            if givenUp.count > 64 { givenUp.removeFirst() }
+            lose((expected - Int64(missing))...(expected - 1))
             events.append(.lost(count: missing))
             next = expected
         }

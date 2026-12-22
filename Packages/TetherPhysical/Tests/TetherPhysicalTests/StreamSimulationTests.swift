@@ -13,6 +13,7 @@ struct StreamSimulationTests {
     /// The picture every stream starts with, and the one the receiver asks for when it opens: on a
     /// still screen the first may have been sent before anyone listened.
     static let openingKeyFrames = 2
+    static let openingRefreshRequests = 1
 
     static func encoder(_ screen: PanelResolution, _ profile: DeviceStreamProfile, megabits: Double) throws -> SyntheticEncoder {
         try #require(SyntheticEncoder(width: screen.width, height: screen.height, tiles: profile.defaultTiles,
@@ -35,7 +36,7 @@ struct StreamSimulationTests {
         #expect(result.wrongPictures == 0)
         #expect(result.decodeFailures == 0)
         #expect(result.shownFromBrokenChain == 0)
-        #expect(result.refreshRequests == 1)
+        #expect(result.refreshRequests == Self.openingRefreshRequests)
         #expect(result.acknowledgements == result.framesShown)
         let statistics = try #require(result.statistics)
         #expect(statistics.packetsLost == 0)
@@ -60,8 +61,8 @@ struct StreamSimulationTests {
         #expect(result.wrongPictures == 0)
         #expect(result.decodeFailures == 0)
         #expect(result.framesShown > 0)
-        #expect(result.refreshRequests > 1)
-        #expect(result.keyFramesSent > 1)
+        #expect(result.refreshRequests > Self.openingRefreshRequests)
+        #expect(result.keyFramesSent > Self.openingKeyFrames)
         let statistics = try #require(result.statistics)
         #expect(statistics.packetsLost > 0)
         #expect(statistics.framesWithheld > 0)
@@ -493,6 +494,34 @@ struct StillScreenTests {
         #expect(stream.gaps.max() ?? 0 > 2000)
     }
 
+    /// A picture that decoded with no surface free to draw it into: the next one takes its place, and
+    /// when the screen stopped moving with it, a fresh one is asked for.
+    @Test(arguments: [false, true])
+    func aPictureThatCouldNotBeDrawnIsMadeUpFor(anotherFollows: Bool) throws {
+        var receiver = DeviceStreamReceiver(sender: StreamSamples.sender, receiver: 9, profile: .remoteDesktop,
+                                            tiles: 1, features: StreamFeatureList(""))
+        func receive(_ sequence: UInt16, type: UInt8, at time: Double) throws -> StreamFrame {
+            let data = Self.datagram(sequence, time: UInt32(sequence) * 400, StreamSamples.slice(type))
+            return try #require(data.withUnsafeBytes { receiver.receive($0, at: time) }.first)
+        }
+        let first = try receive(1, type: 19, at: 0)
+        _ = receiver.decoded(first, success: true, shown: true, milliseconds: 2, at: 0)
+        _ = receiver.tick(at: 0)
+        let second = try receive(2, type: 1, at: 0.02)
+        _ = receiver.decoded(second, success: true, shown: false, milliseconds: 2, at: 0.02)
+        receiver.unseen(second, at: 0.02)
+        _ = receiver.tick(at: 0.03)
+        #expect(!receiver.needsRefresh)
+        if anotherFollows {
+            let third = try receive(3, type: 1, at: 0.04)
+            _ = receiver.decoded(third, success: true, shown: true, milliseconds: 2, at: 0.04)
+        }
+        let requests = receiver.refresh.sent
+        for step in 5..<20 { _ = receiver.tick(at: Double(step) / 100) }
+        #expect(receiver.needsRefresh == !anotherFollows)
+        #expect((receiver.refresh.sent > requests) == !anotherFollows)
+    }
+
     /// Repeats and stragglers of the picture on screen are nothing new to wait for.
     @Test
     func aRepeatOfTheLastPictureStartsNoWait() {
@@ -577,8 +606,9 @@ struct DeviceStreamAnswerTests {
     }
 }
 
-/// The receiver's real socket and threads against the synthetic device over loopback UDP, in real
-/// time. Loose bounds: the machine may be busy.
+/// The receiver's real socket, threads and decoder against the synthetic device over loopback UDP, in
+/// real time. How many pictures arrive, and when, depends on how busy the Mac is: that is measured on
+/// the simulated clock above, and here only something that hangs or shows a wrong picture fails.
 @Suite(.serialized)
 struct LiveLoopbackStreamTests {
     @Test(arguments: DeviceStreamProfile.allCases)
@@ -586,26 +616,28 @@ struct LiveLoopbackStreamTests {
         let simulation = LiveStreamSimulation(profile: profile, width: 752, height: 1334, megabits: 4, seconds: 2)
         let report = await simulation.run()
         #expect(report.answer?.profile == profile)
-        #expect(report.framesSent > 60)
-        #expect(report.framesShown > 30)
+        #expect(report.framesSent > StreamSimulationTests.openingKeyFrames)
+        // More than the fresh pictures alone: those in between were decoded too.
+        #expect(report.framesShown > report.keyFramesSent)
         #expect(report.wrongPictures == 0)
-        #expect(report.acknowledgements > 30)
+        #expect(report.acknowledgements > 0)
         let statistics = try #require(report.statistics)
-        #expect(statistics.packetsLost == 0)
         #expect(statistics.decodeFailures == 0)
     }
 
     @Test
     func aBurstOfLossRecoversWithAFreshPicture() async throws {
-        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 3)
-        simulation.conditions.bursts = [1.0...1.2]
+        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 4)
+        simulation.conditions.bursts = [1.0...1.5]
         let report = await simulation.run()
         #expect(report.packetsDropped > 0)
         #expect(report.wrongPictures == 0)
-        #expect(report.refreshRequests > 0)
-        #expect(report.keyFramesSent > 1)
-        let recovery = try #require(report.burstRecoveries.first)
-        #expect(recovery < 1)
+        #expect(report.refreshRequests > StreamSimulationTests.openingRefreshRequests)
+        // The first picture and one after the loss. On a busy Mac the first can be late enough to answer
+        // the request the receiver opens with as well.
+        #expect(report.keyFramesSent >= StreamSimulationTests.openingKeyFrames)
+        // Pictures come again before the run is over.
+        #expect(report.burstRecoveries.count == 1)
     }
 }
 

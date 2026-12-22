@@ -296,6 +296,7 @@ struct DeviceStreamConnection: Sendable {
                                               milliseconds: done.milliseconds, at: done.time) {
                     socket.send(ack)
                 }
+                if done.unseen { receiver.unseen(done.frame, at: done.time) }
                 if done.shown {
                     health.picture(at: .now)
                     if receiver.waitingSince != nil { health.packet(at: .now) }
@@ -381,6 +382,8 @@ private struct DecodeShared {
         let frame: StreamFrame
         let success: Bool
         let shown: Bool
+        /// It was to be shown, and no surface was free to draw it into.
+        let unseen: Bool
         let milliseconds: Double
         let cpu: Double
         let time: Double
@@ -468,7 +471,8 @@ private final class DecodeWorker: @unchecked Sendable {
             shared.withLock { state in
                 if !decoded { state.broken = true }
                 if let output { state.colorPrimaries = output.colorPrimaries }
-                state.done.append(.init(frame: frame, success: decoded, shown: shown, milliseconds: milliseconds, cpu: cpu, time: ready))
+                state.done.append(.init(frame: frame, success: decoded, shown: shown, unseen: decoded && display && output == nil,
+                                        milliseconds: milliseconds, cpu: cpu, time: ready))
             }
             var byte: UInt8 = 1
             _ = write(wake, &byte, 1)
