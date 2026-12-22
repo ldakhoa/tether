@@ -609,7 +609,7 @@ actor StreamPipeline {
         encoder = nil
         if codec == .h264 {
             do {
-                if let rested, rested.sourceSize == size, rested.encoder.fps == fps(for: size), rested.encoder.wideGamut == VideoEncoder.isWideGamut(display.info),
+                if let rested, rested.sourceSize == size, rested.encoder.fps == fps(for: size), rested.encoder.colours == .init(of: display.info),
                    !rested.encoder.lowLatency || VideoEncoder.lowLatencyWorks(width: rested.encoder.width, height: rested.encoder.height) {
                     rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
                     encoder = rested.encoder
@@ -642,7 +642,7 @@ actor StreamPipeline {
         return try VideoEncoder(
             width: encoded.width, height: encoded.height, fps: fps(for: size), bitrate: Int(bitrate.bitrateBps()),
             lowLatency: lowLatency ?? VideoEncoder.lowLatencyWorks(width: encoded.width, height: encoded.height),
-            wideGamut: VideoEncoder.isWideGamut(display.info),
+            colours: .init(of: display.info),
             liveCounts: liveCounts,
             lost: { [weak self] loss in
                 switch loss.kind {
@@ -1020,7 +1020,7 @@ actor StreamPipeline {
             let otherRate = encoder.map { $0.fps != fps(for: frame.pixelSize) } ?? false
             // A display can find out what its pictures are encoded in only with the first of them, and
             // the encoder names it in its parameter sets.
-            let otherColour = encoder.map { $0.wideGamut != VideoEncoder.isWideGamut(display.info) } ?? false
+            let otherColour = encoder.map { $0.colours != .init(of: display.info) } ?? false
             if frame.pixelSize != sourceSize || otherRate || otherColour || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 // A new encoder begins with a keyframe that carries its parameter sets, which is

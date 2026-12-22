@@ -422,17 +422,22 @@ or `?codec=mjpeg` overrides the saved choice when opening the page.
 
 ### Colour
 
-The host does not convert colours: it says in each H.264 stream's SPS (its VUI) what the
-pictures are. A display that is Display P3, as an iPhone or iPad on USB is, is sent with Display
-P3 primaries; every other display (simulators, Android emulators, the demo devices) with BT.709
-primaries, which are sRGB's. Both use the BT.709 transfer function and Y'CbCr matrix, and
-browsers draw that transfer function as sRGB's. The page draws sRGB pictures on the page's own
-canvas, an sRGB one. Pictures in Display P3 go to a Display P3 canvas beside it, made when the
-first one arrives and the screen shows more than sRGB (`(color-gamut: p3)`); on an sRGB screen,
-or in a browser without Display P3 canvases, the browser maps them to sRGB on the page's canvas.
-When the window moves between two such screens, the page asks for a Display P3 picture again.
-The page's canvas never becomes Display P3, because such a canvas changes some sRGB colours on
-the way back out by a few levels, which would change screenshots and the Magnifier's hex code.
+The host says in each H.264 stream's SPS (its VUI) what the pictures are, and sends Display P3 and
+sRGB ones as they were drawn. A display that is Display P3, as an iPhone or iPad on USB is, is sent
+with Display P3 primaries; every other display with BT.709 primaries, which are sRGB's. Simulators,
+Android emulators and the demo devices are sRGB. The pictures of a display in any other space, such
+as BT.2020, are converted to BT.709. What a surface says of its own colours does not count (a
+simulator's says Display P3, whatever is in it): each Display P3 or sRGB picture is given to the
+encoder named as the stream says. A picture named otherwise, or not at all, goes through a
+conversion of the encoder's own. That takes time, and a picture that names other colours comes out
+less sharp and in other colours. Both kinds of stream use the BT.709 transfer function and Y'CbCr
+matrix, and browsers draw that transfer function as sRGB's. The page draws sRGB pictures on the
+page's own canvas, an sRGB one. Pictures in Display P3 go to a Display P3 canvas beside it, made
+when the first one arrives and the screen shows more than sRGB (`(color-gamut: p3)`); on an sRGB
+screen, or in a browser without Display P3 canvases, the browser maps them to sRGB on the page's
+canvas. When the window moves between two such screens, the page asks for a Display P3 picture again.
+The page's canvas never becomes Display P3, because such a canvas changes some sRGB colours on the
+way back out by a few levels, which would change screenshots and the Magnifier's hex code.
 
 WebCodecs reads the colour from the stream. The page's WebAssembly decoder turns Y'CbCr into
 R'G'B' and leaves the primaries as they are; the page reads them from the SPS
