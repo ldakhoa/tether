@@ -1,41 +1,24 @@
 // Keep the Mac's navigation, capture and rotation controls below the mirror.
-// Link, audio and review share a capsule beside the device when there is room.
 
-import { Mic, MicOff, Trash2 } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Mic, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { pageMicrophone } from '../lib/microphone.ts';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import { SESSION_RECORD, SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
-  Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Orientation, Posture,
+  Device, DeviceCapabilities, FoldableState, HardwareButton, Orientation, Posture,
 } from '../types.ts';
 import { MacContextMenu, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
-import type { SpeakerControl } from '../lib/sound.ts';
-import { SpeakerButton } from './Speaker.tsx';
 import { McpPill } from './McpPill.tsx';
 
-function MicrophoneButton({ streamId, side }: { streamId?: number; side: 'top' | 'left' }) {
-  const streams = useSyncExternalStore(pageMicrophone.available.subscribe, pageMicrophone.available.getSnapshot);
-  const status = useSyncExternalStore(pageMicrophone.status.subscribe, pageMicrophone.status.getSnapshot);
-  if (!streamId || !streams.has(streamId)) return null;
-  const label = status === 'live' ? 'Stop Sharing Microphone' : status === 'waiting' ? 'Cancel Microphone Sharing' : 'Share Microphone with Device';
-  const Glyph = status === 'off' ? MicOff : Mic;
-  return <MacTooltip label={label} side={side}>
-    <button type="button" id="button-microphone" className="capsule-button" aria-label={label}
-      aria-pressed={status === 'live'} data-microphone={status} onClick={() => void pageMicrophone.toggle(streamId)}>
-      <Glyph className="icon w-4 h-4" aria-hidden />
-    </button>
-  </MacTooltip>;
-}
-
 interface ToolbarProps {
-  utilities?: React.ReactNode;
+  microphoneStatus: 'off' | 'waiting' | 'live';
   device: Device | null;
   connected: boolean;
   capabilities: DeviceCapabilities | undefined;
@@ -66,73 +49,6 @@ interface ToolbarProps {
   agents?: AgentStore | null;
   /** Opens the inspector's Agent tab. */
   onShowAgentActivity?: () => void;
-}
-
-interface DeviceUtilitiesProps {
-  mirrorStatus: MirrorStatus;
-  connected: boolean;
-  position: { bottom: string; left: string } | null;
-  microphoneStream?: number;
-  /** Opens the Open URL box; absent when the host cannot open links. */
-  onOpenURL?: () => void;
-  /** The speaker for the selected device's sound; absent when there is nothing to hear. */
-  speaker?: { control: SpeakerControl | null; onClick: () => void } | null;
-  /** Visual review button (shown when the host offers `save_review`). */
-  canReview?: boolean;
-  reviewing?: boolean;
-  onToggleReview?: () => void;
-}
-
-export function DeviceUtilities({
-  position,
-  connected,
-  mirrorStatus,
-  onOpenURL,
-  speaker = null,
-  microphoneStream,
-  canReview = false,
-  reviewing = false,
-  onToggleReview,
-}: DeviceUtilitiesProps) {
-  const side = position ? 'left' : 'top';
-  return (
-    <div className="capsule device-utilities" role="group" aria-label="Device tools"
-      data-docked={position ? 'true' : undefined} style={position ?? undefined}>
-      {onOpenURL && (
-        <MacTooltip label="Open URL…" shortcut={SHORTCUTS.openURL.symbols} side={side}>
-          <button
-            id="button-open-url"
-            type="button"
-            className="capsule-button"
-            aria-label="Open URL"
-            aria-keyshortcuts="Meta+Control+U"
-            disabled={!connected}
-            onClick={onOpenURL}
-          >
-            <Icon name="link" className="icon w-4 h-4" />
-          </button>
-        </MacTooltip>
-      )}
-
-      {speaker?.control && <SpeakerButton side={side} control={speaker.control} onClick={speaker.onClick} />}
-      <MicrophoneButton streamId={microphoneStream} side={side} />
-      {canReview && onToggleReview && (
-        <MacTooltip label={reviewing ? 'Exit Review' : 'Review Screen'} side={side}>
-          <button
-            id="button-review"
-            type="button"
-            className={`capsule-button ${reviewing ? 'bg-accent text-white' : ''}`}
-            aria-label={reviewing ? 'Exit Review' : 'Review Screen'}
-            aria-pressed={reviewing}
-            disabled={!reviewing && !(connected && mirrorStatus === 'live')}
-            onClick={onToggleReview}
-          >
-            <Icon name="review" className="icon w-4 h-4" />
-          </button>
-        </MacTooltip>
-      )}
-    </div>
-  );
 }
 
 const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipIcon: string }[] = [
@@ -174,7 +90,7 @@ export function Toolbar({
   onPressButton,
   onGoBack,
   onScreenshot,
-  utilities,
+  microphoneStatus,
   onToggleRecording,
   onDiscardRecording,
   onRotateLeft,
@@ -196,6 +112,7 @@ export function Toolbar({
     ? posture.unsupportedReason ?? 'This device can’t be folded from here.'
     : '';
   const displayedAngle = pendingAngle ?? postureAngle(posture);
+  const microphoneLabel = microphoneStatus === 'live' ? 'Stop Sharing Microphone' : 'Cancel Microphone Sharing';
   const angleLabel = displayedAngle !== undefined ? `${Math.round(displayedAngle)}°` : '–';
 
   return (
@@ -315,9 +232,23 @@ export function Toolbar({
             </button>
           </MacTooltip>
         )}
-      </div>
 
-      {utilities}
+        {/* Starting microphone sharing belongs to More Actions. Stopping stays one click away. */}
+        {microphoneStatus !== 'off' && (
+          <MacTooltip label={microphoneLabel} side="top">
+            <button
+              type="button"
+              id="button-microphone"
+              className="capsule-button"
+              aria-label={microphoneLabel}
+              data-microphone={microphoneStatus}
+              onClick={() => pageMicrophone.stop()}
+            >
+              <Mic className="icon w-4 h-4" aria-hidden />
+            </button>
+          </MacTooltip>
+        )}
+      </div>
 
       {/* Wrap the view controls and MCP together so the agent button never sits on its own. */}
       <div className="device-view-controls">

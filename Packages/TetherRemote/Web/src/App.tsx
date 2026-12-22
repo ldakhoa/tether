@@ -2,7 +2,7 @@
 // mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
 
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
@@ -119,8 +119,8 @@ import type {
 } from './lib/review.ts';
 import { Titlebar } from './components/Titlebar.tsx';
 import type { DevicesLayout } from './components/Titlebar.tsx';
-import { deviceToolPosition } from './lib/deviceTools.ts';
-import { DeviceUtilities, Toolbar } from './components/Toolbar.tsx';
+import { deviceTools } from './lib/deviceTools.ts';
+import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
@@ -470,10 +470,8 @@ function RemoteApp() {
   const runRowActionRef = useRef<(device: Device, action: RowAction) => void>(() => {});
   const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
-  const [mirrorRoom, setMirrorRoom] = useState({ width: 0, height: 0, stageHeight: 0 });
-  const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string; scrolling: boolean; bodyWidth?: number }>({
+  const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
     rect: null,
-    scrolling: false,
     radius: '',
   });
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
@@ -623,14 +621,10 @@ function RemoteApp() {
     // The frozen screenshot and SVG share the flat display, even when the live shell is folded.
     const projected = mirror.isModel3D && stageModeRef.current !== 'review';
     const nextRect = mirror.status === 'live' ? (projected ? mirror.screenBounds : mirror.frame) : null;
-    const bodyWidth = projected || !nextRect ? undefined : mirror.bodyWidth;
     const nextRadius = projected ? '0px' : mirror.screenRadius;
-    const scrolling = stageRef.current?.dataset.zoomed === 'true';
     setScreenGeometry((prev) => {
       if (
-        prev.scrolling === scrolling
-        && prev.bodyWidth === bodyWidth
-        && prev.radius === nextRadius
+        prev.radius === nextRadius
         && prev.rect?.x === nextRect?.x
         && prev.rect?.y === nextRect?.y
         && prev.rect?.width === nextRect?.width
@@ -638,7 +632,7 @@ function RemoteApp() {
       ) {
         return prev;
       }
-      return { rect: nextRect ? { ...nextRect } : null, radius: nextRadius, scrolling, bodyWidth };
+      return { rect: nextRect ? { ...nextRect } : null, radius: nextRadius };
     });
 
     const picture = active && mirror.status === 'live' && mirror.touchTarget ? mirror.frame : null;
@@ -1137,19 +1131,7 @@ function RemoteApp() {
         }
       }, 1000);
 
-      const resizeObserver = new ResizeObserver(() => {
-        layoutHighlight();
-        const stage = stageRef.current;
-        const pane = stage?.parentElement;
-        if (!stage || !pane) return;
-        // Base the breakpoint on the pane. Measuring the space left after
-        // docking the tools would make them jump back and forth at the cutoff.
-        const width = pane.clientWidth;
-        const height = pane.clientHeight;
-        const stageHeight = stage.clientHeight;
-        setMirrorRoom((prev) => prev.width === width && prev.height === height && prev.stageHeight === stageHeight
-          ? prev : { width, height, stageHeight });
-      });
+      const resizeObserver = new ResizeObserver(() => layoutHighlight());
       if (stageRef.current) resizeObserver.observe(stageRef.current);
 
       const onPageHide = () => connection.leave();
@@ -1264,6 +1246,8 @@ function RemoteApp() {
   // Keep microphone ownership tied to the stream and session, including when
   // a new session reuses the same stream ID.
   const microphoneStream = captureKey ? mirrorView.info?.streamId : undefined;
+  const microphoneStreams = useSyncExternalStore(pageMicrophone.available.subscribe, pageMicrophone.available.getSnapshot);
+  const microphoneStatus = useSyncExternalStore(pageMicrophone.status.subscribe, pageMicrophone.status.getSnapshot);
   useLayoutEffect(() => () => pageMicrophone.stop(), [microphoneStream, captureKey]);
   useLayoutEffect(() => {
     if (captureSession && captureKey !== captureSession) setCaptureSession(null);
@@ -3001,24 +2985,21 @@ function RemoteApp() {
 
   // Someone else's device takes no action from this page, and its picture never starts.
   const deviceConnected = connected && (!selectedDevice || mayShow(sessionsSnapshot.byDevice.get(selectedDevice.id)));
-  const utilities = (
-    <DeviceUtilities
-      position={single && !inspectorShown ? deviceToolPosition(
-        mirrorRoom, screenGeometry.scrolling ? undefined : screenGeometry.rect?.width, showsFrame, screenGeometry.bodyWidth,
-      ) : null}
-      connected={deviceConnected}
-      mirrorStatus={mirrorView.status}
-      microphoneStream={microphoneStream}
-      speaker={speaker}
-      onOpenURL={canOpenURL ? showOpenURL : undefined}
-      canReview={selectedDevice?.state === 'booted' && canReview}
-      reviewing={reviewingCurrentScreen}
-      onToggleReview={() => (reviewActive ? endReview() : startReview())}
-    />
-  );
+  const menuTools = !gridActive && selectedDevice?.state === 'booted' ? deviceTools({
+    connected: deviceConnected,
+    live: mirrorView.status === 'live',
+    held: selectedHeld,
+    openURL: canOpenURL ? showOpenURL : undefined,
+    speaker,
+    shareMicrophone: microphoneStatus === 'off' && microphoneStream && microphoneStreams.has(microphoneStream)
+      ? () => void pageMicrophone.toggle(microphoneStream)
+      : undefined,
+    reviewing: reviewingCurrentScreen,
+    review: canReview ? () => (reviewActive ? endReview() : startReview()) : undefined,
+  }) : [];
   const toolbar = (
     <Toolbar
-      utilities={utilities}
+      microphoneStatus={microphoneStatus}
       device={selectedDevice}
       connected={deviceConnected}
       capabilities={activeCapabilities}
@@ -3050,6 +3031,7 @@ function RemoteApp() {
   return (
     <MacTooltipProvider>
       <DeviceGlyphLight className="visually-hidden" />
+      {speaker.control && <span className="visually-hidden" role="status">{speaker.announcement}</span>}
 
       <div
         id="window"
@@ -3087,6 +3069,7 @@ function RemoteApp() {
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
           <Titlebar
+            menuTools={menuTools}
             repeatVolume={fleet && !canvasActive}
             held={gridActive ? null : selectedHeld}
             gridActive={gridActive}
