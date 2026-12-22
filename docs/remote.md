@@ -187,12 +187,10 @@ browsers until the server stops or five attempts fail.
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.
 - The Design Tools' Magnifier and an orientation picker.
-- **Home**, screenshot, recording and rotation sit below the device with stream
-  status and MCP. In a wide window, **Open URL**, sound, microphone and screen
-  review sit together beside the right edge of the device. Opening the Inspector
-  moves these controls below the mirror. They also stay below it in smaller windows
-  and in Canvas.
-- **Open URL** (the link button or ⌃⌘U): a custom scheme, a universal link or an
+- In the title bar, open **More Actions** (…) for **Open URL**, browser sound, microphone
+  sharing and **Review Screen**. The menu follows the selected device, including in Canvas.
+  Home, screenshot, recording and rotation stay below the picture.
+- Use **Open URL** (More Actions or ⌃⌘U) for a custom scheme, a universal link or an
   Android intent URL, opened in whatever app the device chooses. It opens without a question on the
   Mac, since the person in the browser typed it, and shows in the activity list.
 - **Toggle Software Keyboard** (More Actions, or ⌘K) on an iPhone or iPad simulator: a simulator
@@ -311,16 +309,15 @@ host sends none until whoever runs it turns it on, with **Let Browsers Hear Devi
 app's Settings ▸ Remote or `tether serve --device-sound`. With it off, Tether records nothing and
 macOS asks for no permission.
 
-The speaker button turns the sound on or off for that browser, which remembers
-the choice. Browsers play nothing before a click, so a page opened with the sound on waits for the
-first click or key press anywhere on it. The button says its state in words as well, in its
-tooltip and to screen readers: off, on, waiting for a click, that the device has no sound and why,
-that the host sends none, that only the person using the device hears it, and that the Mac lacks
-the permission below. One device plays at a time, the selected one, also when the page shows
-several. In a hidden tab the page plays nothing, but keeps listening, so the Mac stays silent while
-you look at another tab. On a host that keeps sessions, listening follows a device you already
-hold. Your sound preference stays on when a session ends. Changing layouts or unlocking audio
-cannot reopen the device.
+Choose **More Actions ▸ Turn Sound On** to hear the selected device in this browser.
+The browser remembers your choice. To change the device's own volume, use the inspector.
+If the page opens with sound enabled, playback waits for the first click or key press.
+Choose **Sound Unavailable** for an explanation. Screen readers announce changes to playback.
+Only the selected device plays, even when the page shows several. In a hidden tab the page
+keeps listening without playing sound, so the Mac stays silent while you look at another tab.
+On a host that keeps sessions, listening follows a device you already hold. Your sound
+preference stays on when a session ends. Changing layouts or unlocking audio cannot reopen
+the device.
 
 | Device | Sound in the page |
 | --- | --- |
@@ -350,7 +347,7 @@ cannot reopen the device.
 The sound travels in the same encrypted connection as the picture: Opus at 96 kbit/s, 48 kHz
 stereo, in packets of 20 ms that carry the host's clock as frames do. macOS encodes it and the
 browser decodes it with WebCodecs; a browser without WebCodecs, or a page opened over plain HTTP
-anywhere but `localhost`, gets no sound and the button says so. The page plays each packet about
+anywhere but `localhost`, shows **Sound Unavailable**. The page plays each packet about
 60 ms after it arrives, drops a packet that took much longer on its way than the others, and drops
 what waits beyond 160 ms, so the sound catches up instead of drifting behind the picture. On the
 host each browser has a queue of four packets that is sent only while the connection has little
@@ -363,11 +360,12 @@ nothing new; `tether serve` says when it starts whether sound is on.
 
 To test a voice feature, enable **Settings ▸ Remote ▸ Allow Browser Microphones** on the Mac or
 start `tether serve --browser-microphone`. This is off by default and independent of the speaker.
-Use HTTPS or localhost. Open one supported device, click **Share Microphone with Device** under
-the mirror, then allow microphone access in your browser. The app on the device needs its own
-microphone permission. Any app on that device with access to its microphone can hear the input.
+Use HTTPS or localhost. Open one supported device, choose **More Actions ▸ Share Microphone
+with Device** and allow microphone access in your browser. The app on the device needs its
+own microphone permission. Any app on that device with access to its microphone can hear the input.
 
-The button turns red when sharing. Click again to stop. Hiding the tab, closing or replacing the
+A microphone button appears beside the recording controls while you grant access. Click it to
+cancel. It turns red when sharing starts. Click it to stop. Hiding the tab, closing or replacing the
 mirror, changing device, losing control or disconnecting stops sharing. It never starts again on
 its own. Only one browser can send to a device at a time, and on a fleet it must be the holder.
 The canvas, grid, watch-only pages, physical devices and the iPhone companion do not offer it.

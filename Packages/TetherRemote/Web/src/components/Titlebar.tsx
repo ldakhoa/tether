@@ -1,7 +1,8 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Take Offline, Design Tools,
 // Device Frame (where the bar is narrow, Zoom and Take Offline are in More Actions),
-// More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
+// More Actions (Open URL, browser sound, microphone, review, Type Text, Hide Keyboard, Copy Screen,
+// Inspect Views, Show Touches, the System items,
 // Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Settings), and
 // the Right Inspector toggle.
 
@@ -45,6 +46,7 @@ import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import { supportsButton } from '../lib/frameButtons.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
+import type { DeviceTool } from '../lib/deviceTools.ts';
 import type { OfflineControl } from '../lib/offline.ts';
 import { describeSystem } from '../lib/devices.ts';
 import { titleBarLayout } from '../lib/titleBar.ts';
@@ -174,6 +176,7 @@ function useOverflow(
 export type DevicesLayout = 'canvas' | 'grid';
 
 interface TitlebarProps {
+  menuTools: readonly DeviceTool[];
   /**
    * Why this person may not act on the device shown (`heldReason`): someone else holds it. What
    * acts on it is switched off with this reason; what only looks stays.
@@ -265,6 +268,7 @@ interface TitlebarProps {
 }
 
 export function Titlebar({
+  menuTools,
   held = null,
   repeatVolume,
   gridActive,
@@ -555,6 +559,10 @@ export function Titlebar({
             )}
           >
             {held && device && <MacMenuNote>{held}</MacMenuNote>}
+            {menuTools.map(({ id, icon, ...item }) => (
+              <MacMenuItem key={id} icon={<Icon name={icon} className="icon w-3.5 h-3.5" />} {...item} />
+            ))}
+            {menuTools.length > 0 && <MacMenuSeparator />}
             {frameInMenu && <MacMenuCheckboxItem label="Show Device Frame" checked={showsFrame}
               disabled={!device} onCheckedChange={onToggleFrame} />}
             {zoomInMenu && (

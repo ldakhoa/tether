@@ -54,6 +54,7 @@ export function MacMenuItem({
   label,
   closeOnClick = true,
   shortcut,
+  keyShortcuts,
   disabled,
   destructive,
   reason,
@@ -63,8 +64,9 @@ export function MacMenuItem({
   label: string;
   closeOnClick?: boolean;
   shortcut?: string;
+  keyShortcuts?: string;
   disabled?: boolean;
-  /** Why it is switched off, as its tooltip and its description. */
+  /** Describes the command's current state or why it is disabled. */
   reason?: string;
   /** Erases something: drawn in the error colour, as a Mac menu draws a destructive item. */
   destructive?: boolean;
@@ -74,6 +76,7 @@ export function MacMenuItem({
     <Menu.Item
       closeOnClick={closeOnClick}
       disabled={disabled}
+      aria-keyshortcuts={keyShortcuts}
       title={reason}
       aria-description={reason}
       onClick={onClick}

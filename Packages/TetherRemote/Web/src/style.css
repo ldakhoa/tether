@@ -1410,26 +1410,6 @@
     column-gap: inherit;
   }
 
-  .device-utilities:empty {
-    display: none;
-  }
-
-  /* A single group stays mounted as the pane changes size, so a resize
-     preserves keyboard focus and does not interrupt a microphone stream. */
-  main > #stage:has(~ #toolbar:not([hidden]) > .device-utilities[data-docked]:not(:empty)) {
-    margin-inline: 64px;
-  }
-
-  main > #toolbar:has(> .device-utilities[data-docked]) {
-    overflow: visible;
-  }
-
-  main > #toolbar > .device-utilities[data-docked] {
-    position: absolute;
-    flex-direction: column;
-    translate: 0 50%;
-  }
-
   #button-capture-keyboard[data-routing="true"][aria-pressed="false"] {
     color: var(--accent-text);
   }

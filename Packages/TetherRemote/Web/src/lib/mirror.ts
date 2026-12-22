@@ -442,11 +442,6 @@ export class Mirror {
     return this.#streamId;
   }
 
-  /** Width of the flat frame, including the bezel, in stage CSS pixels. */
-  get bodyWidth(): number | undefined {
-    return this.#bodyRect?.width;
-  }
-
   get frame(): Rect | null {
     return this.#screenRect;
   }
