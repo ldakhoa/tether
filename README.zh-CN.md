@@ -72,7 +72,7 @@ brew install --cask ldakhoa/tether/tether
 
 通过 Fleet，团队可以共享多台 Mac 上的 iOS 和 Android 模拟器。你可以直接在浏览器中试用新构建的应用，也可以让 Fleet 为编程智能体或 CI 任务分配下一台空闲设备。
 
-[![Fleet 控制台按 Mac 分组显示设备及其空闲或占用状态](https://tethercli.space/fleet/devices.webp)](https://fleet-demo.tethercli.space/)
+[![Fleet 控制台按 Mac 分组显示设备及其空闲或占用状态](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
 
 **[体验 Fleet 演示](https://fleet-demo.tethercli.space/)** · [了解 Fleet](https://tethercli.space/fleet/) · [Fleet 文档](https://tethercli.space/fleet/docs/)
 

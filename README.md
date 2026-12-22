@@ -74,7 +74,7 @@ Median time over 20 warm taps on an iPhone 17 simulator. Each measurement includ
 
 Share the iOS simulators and Android emulators on your team’s Macs. Open a build in your browser for review, or let Fleet find the next available device for a coding agent or CI job.
 
-[![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices.webp)](https://fleet-demo.tethercli.space/)
+[![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
 
 **[Try the Fleet demo](https://fleet-demo.tethercli.space/)** · [How Fleet works](https://tethercli.space/fleet/) · [Fleet docs](https://tethercli.space/fleet/docs/)
 

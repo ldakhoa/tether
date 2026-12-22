@@ -72,7 +72,7 @@ iPhone 17 シミュレータでウォームアップ後に 20 回測定した中
 
 チームの複数の Mac で動く iOS シミュレータと Android エミュレータを共有できます。ブラウザでビルドを試せます。エージェントや CI ジョブには Fleet が空きデバイスを割り当てます。
 
-[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices.webp)](https://fleet-demo.tethercli.space/)
+[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
 
 **[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
 
