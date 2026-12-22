@@ -1447,16 +1447,7 @@ public final class FakeDisplay: DeviceDisplay {
 
     /// A BGRA surface that Core Animation and the video encoder accept.
     static func makeSurface(width: Int, height: Int) -> IOSurface {
-        guard
-            let surface = IOSurface(properties: [
-                .width: width,
-                .height: height,
-                .bytesPerElement: 4,
-                // Core Animation shows nothing for a surface whose rows are not aligned.
-                .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4),
-                .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
-            ])
-        else {
+        guard let surface = IOSurface.picture(width: width, height: height) else {
             preconditionFailure("Could not allocate a \(width)x\(height) IOSurface")
         }
         return surface
@@ -1466,6 +1457,10 @@ public final class FakeDisplay: DeviceDisplay {
 
     public func frames() -> AsyncStream<DisplayFrame> {
         broadcaster.stream()
+    }
+
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
+        broadcaster.stream(keeping: count)
     }
 
     public var standInFrame: DisplayFrame? {

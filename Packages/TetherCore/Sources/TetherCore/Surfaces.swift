@@ -1,0 +1,105 @@
+import CoreGraphics
+import Foundation
+import IOSurface
+
+extension IOSurface {
+    /// A surface for a picture of 32 bits a pixel that Core Animation can show as it is. It shows
+    /// nothing for one whose rows are not aligned, and every colour too saturated on a wide-gamut screen
+    /// for one that does not say what its pixels are encoded in.
+    ///
+    /// - Parameter colorSpaceName: The name of a `CGColorSpace`. Nil is sRGB, as in `DisplayInfo`.
+    public static func picture(
+        width: Int, height: Int, pixelFormat: UInt32 = 0x4247_5241 /* BGRA */, colorSpaceName: String? = nil
+    ) -> IOSurface? {
+        guard let surface = IOSurface(properties: [
+            .width: width,
+            .height: height,
+            .bytesPerElement: 4,
+            .bytesPerRow: (width * 4 + rowAlignment - 1) / rowAlignment * rowAlignment,
+            .pixelFormat: pixelFormat,
+        ]) else { return nil }
+        if let list = CGColorSpace(name: colorSpaceName.map { $0 as CFString } ?? CGColorSpace.sRGB)?.copyPropertyList() {
+            IOSurfaceSetValue(unsafeBitCast(surface, to: IOSurfaceRef.self), kIOSurfaceColorSpace, list)
+        }
+        return surface
+    }
+
+    private static var rowAlignment: Int { 64 }
+
+    /// Whether Core Animation shows the picture, and in the colours the display means. When it does not, it
+    /// does show a copy in a surface made by `picture(width:height:pixelFormat:colorSpaceName:)`.
+    ///
+    /// Simulators' surfaces say Display P3 although their pixels are sRGB (see
+    /// `SimulatorMapping.colorSpaceName`). They are shared with other readers and must keep saying so.
+    ///
+    /// - Parameter colorSpaceName: What the display says its pixels are encoded in. Nil is sRGB.
+    public func isShownAsDrawn(colorSpaceName: String?) -> Bool {
+        guard planeCount == 0, bytesPerElement == 4 else { return true }
+        guard bytesPerRow % Self.rowAlignment == 0 else { return false }
+        let surface = unsafeBitCast(self, to: IOSurfaceRef.self)
+        if let primaries = IOSurfaceCopyValue(surface, "IOSurfaceColorPrimaries" as CFString) as? String {
+            return colorSpaceName != nil || primaries == "ITU_R_709_2"
+        }
+        return IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil || IOSurfaceCopyValue(surface, "IOSurfaceICCProfile" as CFString) != nil
+    }
+}
+
+/// Marks a surface as in use for as long as this lives, as Core Animation and VideoToolbox do for
+/// theirs. A `SurfaceRing`, and the pools of the system's own decoders and capture sessions, pass over
+/// a surface that is in use.
+public final class SurfaceHold: @unchecked Sendable {
+    public let surface: IOSurface
+
+    public init(_ surface: IOSurface) {
+        self.surface = surface
+        surface.incrementUseCount()
+    }
+
+    deinit { surface.decrementUseCount() }
+}
+
+/// The surfaces a source draws its pictures into, one after the other.
+///
+/// A picture may be on screen, wait for its time or be in an encoder when the next one comes. Then its
+/// surface is in use, and the ring passes over it: a picture never changes while someone shows it.
+public struct SurfaceRing {
+    /// So many are used in turn even when they are free: someone may be reading the newest picture for
+    /// a moment without saying so.
+    private static let fewest = 3
+    /// More pictures than are in use at once. When they all are, someone has stopped letting go of them.
+    private static let most = 8
+
+    private struct Format: Equatable {
+        var width: Int
+        var height: Int
+        var pixelFormat: UInt32
+        var colorSpaceName: String?
+    }
+
+    private var format: Format?
+    /// The one drawn into last is at the end.
+    private var surfaces: [IOSurface] = []
+
+    public init() {}
+
+    /// The surface to draw the next picture into. Nil when all are in use, or when there is no memory for
+    /// one: then that picture cannot be shown.
+    public mutating func next(
+        width: Int, height: Int, pixelFormat: UInt32 = 0x4247_5241 /* BGRA */, colorSpaceName: String? = nil
+    ) -> IOSurface? {
+        let format = Format(width: width, height: height, pixelFormat: pixelFormat, colorSpaceName: colorSpaceName)
+        if format != self.format {
+            self.format = format
+            surfaces.removeAll()
+        }
+        if surfaces.count >= Self.fewest, let index = surfaces.firstIndex(where: { !$0.isInUse }) {
+            surfaces.append(surfaces.remove(at: index))
+            return surfaces.last
+        }
+        guard surfaces.count < Self.most,
+              let surface = IOSurface.picture(width: width, height: height, pixelFormat: pixelFormat, colorSpaceName: colorSpaceName)
+        else { return nil }
+        surfaces.append(surface)
+        return surface
+    }
+}

@@ -406,6 +406,17 @@ import TetherCoreTesting
         for await value in stream { received.append(value) }
         #expect(received == [1, 2])
     }
+
+    @Test func aSubscriberThatIsBusyGetsAsManyOfTheNewestAsItAskedFor() async {
+        let frames = Broadcaster<Int>(delivery: .latestOnly, replaysLatest: true)
+        frames.send(0)
+        let two = frames.stream(keeping: 2)
+        let one = frames.stream()
+        for frame in 1...3 { frames.send(frame) }
+        frames.finish()
+        #expect(await two.reduce(into: []) { $0.append($1) } == [2, 3])
+        #expect(await one.reduce(into: []) { $0.append($1) } == [3])
+    }
 }
 
 /// A session with one finger and a display, and nothing else overridden.
