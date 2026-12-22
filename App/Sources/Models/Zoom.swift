@@ -28,7 +28,8 @@ enum ZoomLevels {
     static func zoomIn(from scale: CGFloat, stoppingAt exact: CGFloat? = nil) -> CGFloat? {
         guard scale > 0, scale < maximum else { return nil }
         let next = min(scale * step, maximum)
-        if let exact, exact > scale * same, exact < next { return exact }
+        // Also when the step would end just short of it, as it would look the same and the next one would pass it.
+        if let exact, exact > scale * same, exact < next * same { return exact }
         return next
     }
 
@@ -36,7 +37,7 @@ enum ZoomLevels {
     static func zoomOut(from scale: CGFloat, stoppingAt exact: CGFloat? = nil) -> CGFloat? {
         guard scale.isFinite, scale > minimum else { return nil }
         let next = max(scale / step, minimum)
-        if let exact, exact < scale / same, exact > next { return exact }
+        if let exact, exact < scale / same, exact > next / same { return exact }
         return next
     }
 }

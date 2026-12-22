@@ -113,6 +113,9 @@ struct ZoomTests {
         #expect(ZoomLevels.zoomIn(from: 1.5, stoppingAt: 1.5) == 1.875)
         #expect(ZoomLevels.zoomOut(from: 1.6, stoppingAt: 1.5) == 1.5)
         #expect(ZoomLevels.zoomOut(from: 1.5, stoppingAt: 1.5) == 1.2)
+        // Also when the step would end just short of it.
+        #expect(ZoomLevels.zoomIn(from: 1.19375, stoppingAt: 1.5) == 1.5)
+        #expect(ZoomLevels.zoomOut(from: 1.885, stoppingAt: 1.5) == 1.5)
         // Not when it is no step at all, or further away than one.
         #expect(ZoomLevels.zoomIn(from: 1.4921875, stoppingAt: 1.5) == 1.865234375)
         #expect(ZoomLevels.zoomIn(from: 1, stoppingAt: 1.5) == 1.25)
