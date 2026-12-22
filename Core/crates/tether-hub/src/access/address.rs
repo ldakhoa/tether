@@ -82,7 +82,7 @@ pub(super) fn choose(
         Ok(address)
     } else if shared {
         Err(SHARED)
-    } else if !crate::webhooks::public(address) {
+    } else if !crate::public_https::public(address) {
         Err(NEVER)
     } else if options.public {
         Ok(address)

@@ -1893,8 +1893,14 @@ async fn config(shared: &Shared, id: &str, member: &Member, video_link: &str) ->
                 "fleetMaxRecordingBytes".into(),
                 json!(library::recording_limit(shared)),
             );
+            // Only the hub can advertise account-backed actions, `POST /api/hosts/<id>/qa` and
+            // `/capture`. Without accounts it has none, whatever the Mac's own settings say.
+            settings.remove("fleetQA");
+            settings.remove("fleetCapture");
             settings.remove("fleetMember");
             if shared.fleet().has_accounts() {
+                settings.insert("fleetQA".into(), true.into());
+                settings.insert("fleetCapture".into(), true.into());
                 settings.insert(
                     "fleetMember".into(),
                     serde_json::Value::String(member.id.clone()),

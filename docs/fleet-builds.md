@@ -2,7 +2,23 @@
 
 Upload builds to the hub of a [fleet](fleet.md), test them on devices and review the results.
 
-In **Builds**, choose **Upload Build**. For iOS, put one simulator `.app` at the root of a
+In **Builds**, choose **Upload Build** and drop one file into the dialog or browse for it.
+Select the app and review status, or let the hub match the app by identifier. To override the
+version or build number shown in the library, expand **Version and build number**. Choose
+**Upload** to send the file.
+
+To import a build from a link, choose **From URL**, paste a direct HTTPS download
+link, and choose **Import**. The hub fetches the file without your browser’s cookies.
+Use a public DNS name on port 443 and a link that works without signing in. A temporary
+signed link is fine. The hub follows up to three HTTPS redirects. It applies the same
+size limits and package checks as a file upload. **Stop waiting** leaves the import
+unconfirmed. Check **Builds** before trying again.
+
+An iOS download link ending in `.zip` or `.app` must return a ZIP with one simulator
+`.app` at its root. If the link shows the contents of a folder, zip that folder first.
+You can also link directly to a `.tar.gz`, `.tgz` or `.apk` file.
+
+For iOS, put one simulator `.app` at the root of a
 `.app.zip`, `.tar.gz` or `.tgz` archive. A device `.ipa` won't work. For Android choose an `.apk`,
 not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the
 simulator app for transfer to the Mac and preserves the original APK. These checks do not verify
@@ -37,8 +53,12 @@ Read [Back up and restore](fleet-operations.md#back-up-and-restore) before recon
 
 ## Finding and testing builds
 
-Builds are grouped by version. On a wider screen, **Find an app** appears for more than six apps;
-on a narrow screen, open the app menu. Search by label or version and filter by review status. Editing
+Builds are grouped by version. On a wider screen, drag the right edge of **Apps** to resize
+the column. Double-click the divider to reset it. You can also focus the divider and use the
+arrow keys to resize or **Enter** to reset. The browser remembers the width. **Find an app**
+appears for more than six apps. On a narrow screen, open the app menu.
+
+Search by label or version and filter by review status. Editing
 the version or build number only changes how the build is displayed. Clear it to restore the
 file's value. A review marked **Done** must be reopened before another install. For notifications,
 see [Review webhooks](review-hooks.md).
@@ -51,10 +71,17 @@ Choose **Test** to try a build:
 2. Choose a device. Search by the fleet name, original name or model, or filter by system
    version. The list follows changes to device availability while you choose. On the hub's
    built-in fallback page, **Test** goes straight to the list of compatible devices.
-3. On the device page, choose **Install Build**. The Mac must allow browser installs and still
-   asks for approval. Opening or reloading the link does not install anything. Once the build
-   and device match, reloading returns to the same review. Switching devices removes the build
-   from the address.
+3. On the device page, choose **Open**, then **Install Build** when the device is ready.
+   On hubs with **Start QA**, use that button to review the Mac, device and build before
+   taking the device. Confirm to start it if needed and request installation. If offered,
+   clearing the app's data applies only to this installation and starts unchecked. After
+   installation, choose **Launch** to open the app.
+
+The Mac must allow browser installs and still asks for approval.
+
+Opening or reloading a build link does not take a device, install an app or clear data. Choose
+**Resume Session** to return to an existing session. Switching devices removes the build from
+the address.
 
 Open the build in **Builds** or choose **Build Review** beside the device to see the same
 discussion. **Comments** shows the oldest first. Anyone on the team, including a Viewer, can
@@ -108,6 +135,8 @@ printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
     https://fleet.example.com/api/v1/builds
 ```
 
+For a remote build, send one multipart text field named `url` in place of the
+`file` part. Keep signed URLs out of logs and shell history.
 The JSON result includes `id` and `app_id`. Optional form fields are `app_id`, `status`,
 `version_name`, `build_number`, `label` and `comment`. API tokens can read `/api/v1/fleet`,
 `/api/v1/apps`, `/api/v1/builds` and `/api/v1/runs`. A write token can also post to `/api/v1/comments`

@@ -25,6 +25,7 @@ use crate::accounts::{Role, Team};
 use crate::library::{self, Actor, Asset, Error, Result, denied, id, invalid, missing, setting};
 use crate::runs;
 
+mod import;
 mod video;
 
 const MIB: u64 = 1024 * 1024;
@@ -268,7 +269,22 @@ async fn execute(
         permit = Some(turn);
         tokio::time::timeout(
             crate::uploads::UPLOAD_TIME,
-            multipart(request, &folder, limit),
+            async {
+                let mut input = multipart(request, &folder, limit).await?;
+                if route == "builds" && let Some(url) = input.fields.as_object_mut().and_then(|fields| fields.remove("url")) {
+                    if input.upload.is_some() {
+                        return Err(invalid("Choose either a build file or a URL."));
+                    }
+                    // A pending transfer ends on revocation just like a download.
+                    let cancel = revoked(&shared, &headers)?;
+                    input.upload = Some(tokio::select! {
+                        biased;
+                        () = cancel => return Err(unauthorized()),
+                        result = import::download(url.as_str().unwrap_or_default(), &folder, limit) => result?,
+                    });
+                }
+                Ok::<_, Error>(input)
+            },
         )
         .await
         .map_err(|_| {
@@ -728,6 +744,36 @@ async fn upload_screenshot(
     Ok(json_response(&shared, StatusCode::OK, json!({"ok":true})))
 }
 
+/// Both file uploads and fetched builds use the same byte and free-space limits.
+async fn receive(
+    chunks: impl Stream<Item = Result<Bytes>>,
+    name: String,
+    folder: &Path,
+    limit: u64,
+) -> Result<Upload> {
+    tokio::pin!(chunks);
+    let (file, path) = NamedTempFile::new_in(folder)?.into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    let mut bytes = 0;
+    let mut checkpoint = 0;
+    while let Some(chunk) = chunks.try_next().await? {
+        bytes += chunk.len() as u64;
+        if bytes > limit {
+            return Err(too_large());
+        }
+        if bytes >= checkpoint {
+            check_space(folder, chunk.len() as u64)?;
+            checkpoint = bytes + 8 * MIB;
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    if bytes == 0 {
+        return Err(invalid("That file is empty."));
+    }
+    Ok(Upload { path, name, limit })
+}
+
 async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Result<Input> {
     let boundary = multer::parse_boundary(
         header_text(request.headers(), &header::CONTENT_TYPE).unwrap_or(""),
@@ -764,26 +810,7 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
             if upload.is_some() || name.len() > 512 {
                 return Err(invalid("Choose a single file with a shorter name."));
             }
-            let (file, path) = NamedTempFile::new_in(folder)?.into_parts();
-            let mut file = tokio::fs::File::from_std(file);
-            let mut bytes = 0;
-            let mut checkpoint = 0;
-            while let Some(chunk) = field.chunk().await? {
-                bytes += chunk.len() as u64;
-                if bytes > limit {
-                    return Err(too_large());
-                }
-                if bytes >= checkpoint {
-                    check_space(folder, chunk.len() as u64)?;
-                    checkpoint = bytes + 8 * MIB;
-                }
-                file.write_all(&chunk).await?;
-            }
-            file.flush().await?;
-            if bytes == 0 {
-                return Err(invalid("That file is empty."));
-            }
-            upload = Some(Upload { path, name, limit });
+            upload = Some(receive(field.map_err(Error::from), name, folder, limit).await?);
         } else {
             let key = field
                 .name()

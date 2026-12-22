@@ -56,7 +56,7 @@ brew install --cask ldakhoa/tether/tether
 - **重复执行测试。** 在 CI 中用 `tether` CLI 构建应用、按标签点击并保存截图。
 - **查看远程构建。** 在浏览器中操作云端 Mac 上的设备，无需在本地重新构建应用。
 
-<details>
+<details open>
 <summary>确认一次点击需要多长时间？</summary>
 
 在 iPhone 17 模拟器上预热后测量 20 次点击，取耗时中位数。每次测量都包含确认应用响应的时间。[查看测试环境、Android 结果和智能体任务耗时](docs/benchmarks.md)。

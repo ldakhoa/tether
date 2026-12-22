@@ -129,7 +129,7 @@ impl Client {
     ) -> Result<Self, &'static str> {
         let tls = match &reach.tls {
             Some(tls) => tls.clone(),
-            None => crate::webhooks::connector()
+            None => crate::public_https::connector()
                 .map_err(|_| "Cannot read this machine's trusted certificates.")?,
         };
         Ok(Self {

@@ -26,6 +26,7 @@ interface ReplayProps {
   network?: ReplayNetwork;
   simulatorKeyboard: boolean;
   stop: RefObject<AbortController | null>;
+  authorize?: () => Promise<boolean>;
   onStart: () => void;
   onFinish: (verification?: Verification) => void;
   onEdit: (index?: number, suggestedId?: string) => void;
@@ -94,7 +95,7 @@ function SkippedTaps({ capture, excluded, keep, onChange }: {
   </div>;
 }
 
-export function ReplayFlow({ mode, connection, screen, capture, selection, launch, clear, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onReviewChecks, onExport }: ReplayProps) {
+export function ReplayFlow({ authorize, mode, connection, screen, capture, selection, launch, clear, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onReviewChecks, onExport }: ReplayProps) {
   const [status, setStatus] = useState<'ready' | 'running' | 'passed' | 'failed' | 'stopped'>('ready');
   const [progress, setProgress] = useState<Progress>({ index: 0, phase: 'checking' });
   const [results, setResults] = useState<Map<number, StepResult>>(new Map());
@@ -145,6 +146,7 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
 
   async function start() {
     if (stop.current || document.hidden || !ready) return;
+    if (authorize && (!await authorize() || stop.current || document.hidden || !fields.current)) return;
     const inputs = capture.fields.forReplay(steps);
     for (const field of fields.current!.querySelectorAll<HTMLInputElement>('input[type=password]')) {
       if (!field.value) return;

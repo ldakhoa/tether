@@ -99,7 +99,7 @@ export function TestBuild({ picker }: { picker: BuildPicker }) {
         </>}
       </div>
       <p className="shrink-0 border-t border-separator px-4 py-3 text-xs text-secondary">
-        Confirm installation on the device page. The Mac still asks for approval.
+        Review the build and device before starting QA. The Mac still asks for approval.
       </p>
     </div>
   </dialog>;

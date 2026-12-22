@@ -118,6 +118,24 @@ test('the page is the hub’s copy only when config.json says so', async (t) => 
   ]);
 });
 
+test('QA and capture require explicit support for a signed-in Fleet member', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const page = 'https://fleet.example.com/h/studio/';
+  const base = { hostId: 'mac', fleetHub: true, fleetMember: 'alex' };
+  const read = async (extra: object) => {
+    globalThis.fetch = async () => Response.json({ ...base, ...extra });
+    const { fleetQA, fleetCapture } = await loadConfig(page);
+    return [fleetQA, fleetCapture];
+  };
+  assert.deepEqual(await read({}), [undefined, undefined]);
+  assert.deepEqual(await read({ fleetCapture: 'yes', fleetQA: 1 }), [undefined, undefined]);
+  assert.deepEqual(await read({ fleetHub: false, fleetQA: true, fleetCapture: true }), [undefined, undefined]);
+  assert.deepEqual(await read({ fleetMember: '', fleetQA: true, fleetCapture: true }), [undefined, undefined]);
+  assert.deepEqual(await read({ fleetQA: true }), [true, undefined]);
+  assert.deepEqual(await read({ fleetCapture: true }), [undefined, true]);
+});
+
 test('fleet stream limits use only known link classes and validated size overrides', async (context) => {
   const page = 'https://fleet.example.com/h/studio/';
   let body: Record<string, unknown> = {};

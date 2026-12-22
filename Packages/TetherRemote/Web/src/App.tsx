@@ -73,6 +73,8 @@ import type { EraseKind, RowAction, SystemActionName } from './lib/deviceActions
 import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowURL, sessionWindowURL, takeLinkedDevice, windowFeatures, withoutDeviceLink } from './lib/deviceLink.ts';
 import { appInstallRefusal } from './lib/appUpload.ts';
 import { buildMatches, buildRefusal } from './lib/fleetBuild.ts';
+import { buildSelection } from './lib/fleetIntent.ts';
+import { StartQA } from './components/StartQA.tsx';
 import { FleetBuildBar, useFleetBuild } from './components/FleetBuild.tsx';
 import { EraseDeviceDialog, NameDeviceDialog } from './components/DeviceRowDialogs.tsx';
 import { createdSimulatorId } from './lib/newSimulator.ts';
@@ -89,6 +91,7 @@ import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
 import { AppInstallLayer, useAppInstall } from './components/AppInstall.tsx';
 import { RecordingLayer, useSessionRecording } from './components/SessionRecording.tsx';
+import { useManualCapture } from './components/useManualCapture.ts';
 import { FlowCaptureLayer } from './components/FlowCapture.tsx';
 import type { FrameSource } from './lib/flowPictures.ts';
 import type { StageMode } from './components/Stage.tsx';
@@ -235,6 +238,7 @@ const SHORT_LAYOUT = SHORT_WINDOW;
 
 const management = globalThis.location ? linkedManagement(location) : null;
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
+const buildLink = globalThis.location && fleetRoute(location.pathname) && new URLSearchParams(location.search).has('build');
 const initialSession = globalThis.location ? linkedSession(location) : null;
 /** The device this window was opened for with Open in New Window, read once as the page loads. */
 const linkedDevice = management ? null : takeLinkedDevice();
@@ -392,6 +396,7 @@ function RemoteApp() {
     message: 'Connecting to Tether…',
   });
   const [hostName, setHostName] = useState('Tether');
+  const [reviewHost, setReviewHost] = useState<string | null>(null);
   /** The connected Mac's identifier, once the page knows it: the canvas is kept per Mac. */
   const [hostId, setHostId] = useState<string | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -710,6 +715,7 @@ function RemoteApp() {
   const shownRegistrationRef = useRef<string | null>(null);
   const onSelectedRegistrationChangeRef = useRef<() => void>(() => {});
 
+  const awaitingChoice = useRef(buildLink);
   const syncMirror = useCallback((list = devicesRef.current, chosenId = selectedIdRef.current) => {
     const connection = connectionRef.current;
     const mirror = mainMirrorRef.current;
@@ -752,6 +758,7 @@ function RemoteApp() {
         mirror.restoreEnded(device.id, ended);
         return;
       }
+      if (awaitingChoice.current) return;
       const intent = pageSessions.view(device.id);
       if (intent === 'idle') {
         if (mirror.deviceId) mirror.stop(true);
@@ -976,7 +983,8 @@ function RemoteApp() {
 
       const credentials = new Credentials(protocol.generateIdentity);
       const connection = new Connection(protocol, credentials);
-      connection.resumeTarget = initialSession;
+      // A build review can name an existing hold, but opening it must not resume that hold.
+      connection.resumeTarget = buildLink && initialSession !== 'invalid' ? null : initialSession;
       connectionRef.current = connection;
       const agents = new AgentStore(connection);
       setAgentStore(agents);
@@ -1163,12 +1171,14 @@ function RemoteApp() {
             const hold = chosen ? pageSessions.book.session(chosen) : undefined;
             const resumed = resume && resume !== 'invalid' && resume.deviceId === chosen
               && hold?.holder.kind === 'you' && hold.waitingUntilMs === undefined;
+            // A build link can resume only through an explicit click and the host's exact check.
+            if (resumed) awaitingChoice.current = false;
             // A fresh device link is an explicit choice once. A resume has
             // already passed the host's exact session check. A stored ID
             // alone is never permission to open a device on a managed Mac.
             if (chosen && list.some(d => d.id === chosen) && !canvasActiveRef.current && !gridActiveRef.current
                 && !pageSessions.endedStreams.getSnapshot().has(chosen)
-                && (resumed || (!initialSession && firstLink === chosen))) {
+                && !awaitingChoice.current && (resumed || (!initialSession && firstLink === chosen))) {
               pageSessions.open(chosen);
             } else if (!managed && !canvasActiveRef.current && !gridActiveRef.current
                 && !linkedDevice && !initialSession && !list.some(d => d.id === chosen)) {
@@ -1190,6 +1200,7 @@ function RemoteApp() {
         pageMicrophone.status.subscribe(() => mirror.setSharingMicrophone(pageMicrophone.status.getSnapshot() !== 'off')),
         connection.on('disconnected', () => {
           setSessionLinks(null);
+          setReviewHost(null);
           toolsSession += 1;
           setCaptureSession(null);
           input.cancelAll();
@@ -1270,10 +1281,17 @@ function RemoteApp() {
     () => devices.find((device) => device.id === selectedId) ?? null,
     [devices, selectedId],
   );
-  // A free tile left by an automatic layout has an Open button, no action target.
-  const unopened = visibleDevice && !sessionsSnapshot.byDevice.has(visibleDevice.id)
-    && !pageSessions.endedStreams.getSnapshot().has(visibleDevice.id) && pageSessions.view(visibleDevice.id) === 'idle' ? visibleDevice : null;
-  const selectedDevice = unopened ? null : visibleDevice;
+  const hostConfig = connectionRef.current?.config;
+  const fleet = hostConfig?.fleetHub === true && fleetRoute(location.pathname);
+  const qaMember = fleet && hostConfig.fleetQA && hostConfig.fleetMember;
+  const fleetBuildId = fleet && connected && devicesReady ? linkedBuildId : null;
+  const buildTarget = fleetBuildId !== null && !gridActive && !canvasActive ? linkedDevice : null;
+  const idle = !!visibleDevice && !sessionsSnapshot.byDevice.has(visibleDevice.id)
+    && !pageSessions.endedStreams.getSnapshot().has(visibleDevice.id) && pageSessions.view(visibleDevice.id) === 'idle';
+  // Only review metadata and the confirmation dialog can see a passive build target.
+  const { unopened, selectedDevice, reviewDevice } = buildSelection(
+    visibleDevice, idle, buildTarget, awaitingChoice.current,
+  );
   const selectedDeviceRef = useRef(selectedDevice);
   selectedDeviceRef.current = selectedDevice;
 
@@ -1285,6 +1303,7 @@ function RemoteApp() {
   useEffect(() => syncMirror(), [sessionsSnapshot, takingOverDevices, syncMirror]);
   useEffect(() => {
     if (!connected || !devicesReady || ((gridActive || canvasActive) && !canvasReady)) return;
+    if (awaitingChoice.current && !gridActive && !canvasActive) return;
     pageSessions.show(shownDevices({
       view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
       selectedId: selectedDevice?.id ?? null,
@@ -1300,7 +1319,6 @@ function RemoteApp() {
   // Why this person may not act on the selected device: someone else holds it.
   const selectedHeld = selectedDevice
     ? heldReason(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id)) : null;
-  const fleet = connectionRef.current?.config?.fleetHub === true && fleetRoute(location.pathname);
   const holder = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : null;
   const control = deviceControlState({
     connected,
@@ -1344,11 +1362,21 @@ function RemoteApp() {
   useLayoutEffect(() => {
     if (captureSession && captureKey !== captureSession) setCaptureSession(null);
   }, [captureKey, captureSession]);
-  const fleetBuildId = fleet && connected && devicesReady ? linkedBuildId : null;
-  const buildId = !gridActive && selectedDevice?.id === linkedDevice ? fleetBuildId : null;
+  const autoDevice = fleet && captureKey && !captureSession && holder?.holder.kind === 'you'
+    && holder.waitingUntilMs === undefined ? liveDevice?.id : undefined;
+  const autoControl = autoDevice && pageSessions.controlKey(autoDevice);
+  const eligible = useCallback(() => !!autoDevice && !!autoControl && connectionRef.current?.isConnected === true
+    && pageSessions.controlKey(autoDevice) === autoControl, [autoDevice, autoControl]);
+  const recovering = ['connecting', 'waiting'].includes(connectionState.name)
+    || (connected && (!devicesReady || !sessionLinks || (!!holder && holder.holder.kind === 'you'
+      && !!selectedId && sessionLinks.has(selectedId) && !captureKey && !ended && !canvasActive && !gridActive)));
+  const automatic = useManualCapture(hostConfig?.fleetCapture ? hostConfig.fleetMember : undefined, autoDevice,
+    autoDevice ? sessionLinks?.get(autoDevice) : undefined, recovering, eligible);
+  const buildId = reviewDevice ? fleetBuildId : null;
   const buildDetails = useFleetBuild(buildId);
   const build = buildDetails.build;
-  const sharedBuild = build && selectedDevice && buildMatches(build, selectedDevice) ? build.id : null;
+  const matchingBuild = build && reviewDevice && buildMatches(build, reviewDevice) ? build.id : null;
+  const sharedBuild = selectedDevice ? matchingBuild : null;
   const [reviewEnded, setReviewEnded] = useState(false);
   const endSharedBuildReview = useCallback(() => setReviewEnded(true), []);
   useSessionCleanup(connectionRef.current, sharedBuild === null ? undefined : selectedDevice?.id, endSharedBuildReview);
@@ -1362,9 +1390,9 @@ function RemoteApp() {
     if (linkedDevice && (selectedId !== linkedDevice || gridActive || canvasActive)) {
       address = withoutDeviceLink(address) ?? address;
     } else if (linkedDevice && linkedBuildId && (reviewEnded || build || buildDetails.error)) {
-      address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : sharedBuild) ?? address;
+      address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : matchingBuild) ?? address;
     }
-    if (sessionLinks && !gridActive && !canvasActive && selectedId) {
+    if (!awaitingChoice.current && sessionLinks && !gridActive && !canvasActive && selectedId) {
       const previous = connection.resumeTarget;
       const sessionId = sessionLinks.get(selectedId);
       const target = previous && previous !== 'invalid' && previous.deviceId === selectedId ? previous
@@ -1378,9 +1406,15 @@ function RemoteApp() {
     if (address !== location.href) {
       try { history.replaceState(history.state, '', address); } catch {}
     }
-  }, [fleet, connected, devicesReady, build, buildDetails.error, sharedBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId]);
-  const installRefusal = build && selectedDevice ? buildRefusal(build, selectedDevice) ?? selectedHeld
+  }, [fleet, connected, devicesReady, build, buildDetails.error, matchingBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId, openRevision]);
+  const installBlocked = reviewDevice ? heldReason(reviewDevice.name, sessionsSnapshot.byDevice.get(reviewDevice.id))
     ?? appInstallRefusal(connectionRef.current?.protocolVersion ?? 0, toolNameSet) : null;
+  const installRefusal = build && reviewDevice ? buildRefusal(build, reviewDevice) ?? installBlocked : null;
+  const qaSession = reviewDevice ? sessionLinks?.get(reviewDevice.id) ?? null : null;
+  const resumeOnly = awaitingChoice.current && initialSession && initialSession !== 'invalid'
+    && initialSession.deviceId === reviewDevice?.id
+    ? reviewWindowURL(location.href, initialSession.deviceId, null) : null;
+  const qaRefusal = matchingBuild !== null && build?.status_label !== 'Done' ? installBlocked : installRefusal;
   const fleetTarget = build && !installRefusal ? liveDevice : null;
   const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
     ? mirrorView.capabilities
@@ -1468,6 +1502,7 @@ function RemoteApp() {
   // A hidden Single mirror can still remember the end of this device.
   // Clear only that mirror on a deliberate return from Canvas or Grid.
   const openSingle = useCallback((id: string) => {
+    awaitingChoice.current = false;
     pageSessions.leave();
     pageSessions.open(id);
     const mirror = mainMirrorRef.current;
@@ -1864,7 +1899,10 @@ function RemoteApp() {
     } else if (unopened && devicesReady && !canvasActive) {
       device = unopened;
       title = device.name;
-      button = { label: 'Open', action: () => selectDevice(unopened.id) };
+      if (resumeOnly) text = 'Resume this session to return to the device.';
+      else if (reviewDevice && qaMember) {
+        if (build && !qaRefusal) text = 'Choose Start QA to review the build and device.';
+      } else button = { label: 'Open', action: () => selectDevice(unopened.id) };
     } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
       title = 'Device Unavailable';
       text = 'The linked device is no longer listed on this Mac. Choose another device in the sidebar or wait for it to return.';
@@ -1953,7 +1991,7 @@ function RemoteApp() {
   }, [
     fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, unopened, canvasActive, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
-    sessionsSnapshot, sessionNow, endedHere,
+    sessionsSnapshot, sessionNow, endedHere, reviewDevice, qaMember, qaRefusal, resumeOnly, build,
   ]);
 
   const toggleTools = useCallback(() => {
@@ -3258,7 +3296,7 @@ function RemoteApp() {
             showsFrame={showsFrame}
             onToggleFrame={toggleFrame}
             showTouches={showTouches}
-            onCaptureFlow={captureKey && !captureSession ? () => setCaptureSession(captureKey) : undefined}
+            onCaptureFlow={captureKey && !captureSession && !automatic ? () => setCaptureSession(captureKey) : undefined}
             onToggleShowTouches={toggleShowTouches}
             onImportMedia={mediaDeviceId && (connectionRef.current?.protocolVersion ?? 0) >= 5
               ? () => mediaInputRef.current?.click()
@@ -3312,8 +3350,8 @@ function RemoteApp() {
             browserRecording.discard();
             appInstall.cancelFleet();
           }} />
-          {captureSession && captureSession === captureKey && mirrorView.info && liveDevice && connectionRef.current && (
-            <FlowCaptureLayer key={captureSession} connection={connectionRef.current} frame={captureFrame}
+          {((captureSession && captureSession === captureKey) || automatic) && mirrorView.info && liveDevice && connectionRef.current && (
+            <FlowCaptureLayer key={captureSession ?? automatic?.draft.id} automatic={automatic ?? undefined} connection={connectionRef.current} frame={captureFrame}
               network={offline.replayNetwork}
               kept={sessionsSnapshot.kept}
               keyboardDevice={liveDevice.kind === 'emulator' && liveDevice.platform === 'android' ? 'android'
@@ -3324,15 +3362,31 @@ function RemoteApp() {
               canMatch={toolNameSet.has('describe_ui')} canReplay={toolNameSet.has('flow_step')
                 && (liveDevice.kind === 'simulator' || liveDevice.kind === 'emulator') && liveDevice.state === 'booted'}
               build={buildId === null ? null : { bundleId: sharedBuild !== null ? build?.bundle_id : null }}
-              onClose={() => setCaptureSession(null)} />
+              onClose={automatic?.close ?? (() => setCaptureSession(null))} />
           )}
           {fleetBuildId !== null && (
             <FleetBuildBar
               id={fleetBuildId}
               details={buildId === null ? null : buildDetails}
-              refusal={installRefusal}
-              device={sharedBuild !== null && selectedDevice ? { hostName, name: selectedDevice.name } : null}
-              showReview={() => {
+              refusal={resumeOnly ? null : qaMember ? qaRefusal : installRefusal}
+              qa={resumeOnly ? <a className="push-button" href={resumeOnly} onClick={event => {
+                if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                event.preventDefault();
+                const connection = connectionRef.current;
+                if (!connection?.isConnected || !initialSession || initialSession === 'invalid') return;
+                // Keep the review in this tab. The reconnect can only resume the named session.
+                connection.resumeTarget = initialSession;
+                connection.start();
+              }}>Resume Session</a>
+                : qaMember && sessionLinks && connectionRef.current && build && matchingBuild && !qaRefusal && reviewDevice
+                && !appInstall.busy && !ended && !takingOverDevices.has(reviewDevice.id)
+                && (!initialSession || (initialSession !== 'invalid' && qaSession === initialSession.sessionId))
+                ? <StartQA key={JSON.stringify([qaMember, hostName, reviewDevice.id, reviewDevice.registrationId, reviewDevice.name, build.id])}
+                    connection={connectionRef.current} member={qaMember} device={reviewDevice} onHostName={setReviewHost}
+                    build={build} session={qaSession} ready={!!captureKey} attach={() => selectDevice(reviewDevice.id)} />
+                : qaMember || !fleetTarget ? null : undefined}
+              device={matchingBuild !== null && reviewDevice ? { hostName: qaMember ? reviewHost : hostName, name: reviewDevice.name } : null}
+              showReview={sharedBuild === null ? undefined : () => {
                 setReviewEnded(false);
                 setToolsOpen(true);
                 setToolsTabRequest({ id: 'build-review' });

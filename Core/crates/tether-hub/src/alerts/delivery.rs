@@ -23,7 +23,8 @@ use tokio_rustls::TlsConnector;
 use super::{Channel, Config, Destination};
 use crate::fleet::{Shared, now};
 use crate::journal::{Detail, Event};
-use crate::webhooks::{LIFETIME, Outcome, RETRIES, TIMEOUT, allowed, exchange, signature};
+use crate::public_https::allowed;
+use crate::webhooks::{LIFETIME, Outcome, RETRIES, TIMEOUT, exchange, signature};
 
 /// A connection to a destination.
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -50,7 +51,7 @@ pub(crate) struct Internet {
 impl Internet {
     pub(crate) fn new() -> Result<Self, rustls::Error> {
         Ok(Self {
-            tls: crate::webhooks::connector()?,
+            tls: crate::public_https::connector()?,
         })
     }
 }

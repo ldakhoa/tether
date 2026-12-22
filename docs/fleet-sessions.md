@@ -18,17 +18,20 @@ leaving the page or ending a session.
 
 ## Opening a device
 
-Select your name at the bottom of the sidebar or the account icon on mobile to open
-**Settings** or **Keyboard shortcuts**. Press **?** to see shortcuts when single-key
+Select your name at the top left, or the logo when the sidebar is collapsed.
+The menu shows your workspace and role and lets you open **Settings** or
+**Keyboard shortcuts**. Press **?** to see shortcuts when single-key
 shortcuts are enabled. Under **Settings → Profile → Theme**, choose **System** (the default),
 **Light** or **Dark**. System follows your operating system. The choice applies to Fleet
 and Watch in this browser, including other tabs on the same origin. The device browser
 page keeps its own appearance. If storage is blocked, the change lasts for this page only.
 
-Choose **Devices** in
-the sidebar, or in the navigation bar on a narrow screen. Use the button at the top or ⌘B
-(Ctrl+B) to switch between icons and full labels. Drag the sidebar’s right edge or focus
-it and press ← or → to resize it. Double-click the edge or press Enter to reset the width.
+Choose **Devices** in the sidebar or in the tab bar at the bottom of a narrow screen.
+Select a group heading to collapse or expand its device list. Use the button at the top or ⌘B
+(Ctrl+B) to switch between icons and full labels. Drag the sidebar’s right edge to resize
+it. Drag farther left to show only icons, then pull the edge right to restore the saved
+width. You can also focus the edge and press ← or →. Double-click the expanded edge
+or press Enter to reset the width.
 The browser remembers your choices. On an older web root
 without `dashboard/ui.js` and `dashboard/ui.css`, the hub uses its built-in page with tabs instead.
 
@@ -50,7 +53,9 @@ you; cannot be started now (the Mac is over its load limit on memory), or cannot
 is over the limit on its processor); or unavailable, with the Mac's reason. A device waiting for its
 turn to start also says why. Elsewhere a device says only its state.
 
-Open goes to the page at `/h/<id>/?device=<id>`. When the browser has not paired with that Mac yet, the fleet page
+Choose **Open** or tap the device row with the right chevron on a phone. The star and
+actions menu work separately. The device opens at `/h/<id>/?device=<id>`.
+When the browser has not paired with that Mac yet, the fleet page
 first asks the Mac for a pairing code through the hub and adds it to the address
 (`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
 pairing for each Mac.

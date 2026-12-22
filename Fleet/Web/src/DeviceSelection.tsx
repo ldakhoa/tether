@@ -154,7 +154,7 @@ export function useDeviceSelection(fleet: FleetView) {
       <ListChecks size={15} aria-hidden />{selection ? 'Done' : 'Select'}
     </Button>,
     bar: selection && <div role="group" aria-label="Selected devices" aria-busy={pending}
-      className="sticky bottom-3 z-[5] mx-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-popover p-1.5 text-xs shadow-lg sm:p-2">
+      className="fleet-bottom-action sticky bottom-3 z-[5] mx-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-popover p-1.5 text-xs shadow-lg sm:p-2">
       <div className="flex items-center gap-1 sm:pr-2">
         {checkbox(devices, 'Select all matching devices')}
         <span role="status" className="tabular-nums">{pending ? 'Saving…' : `${selected.length} selected`}</span>

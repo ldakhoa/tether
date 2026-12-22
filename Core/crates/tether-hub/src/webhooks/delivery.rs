@@ -1,5 +1,4 @@
 use std::fmt::Write;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,15 +8,13 @@ use http_body_util::Full;
 use hyper_util::rt::TokioIo;
 use ring::hmac;
 use rusqlite::{Connection, OptionalExtension, params};
-use rustls::ClientConfig;
-use rustls::pki_types::ServerName;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpStream, lookup_host};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsConnector;
 
 use crate::fleet::{Shared, now};
+use crate::public_https;
 
 #[cfg(test)]
 mod tests;
@@ -149,65 +146,18 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
     }
 }
 
-pub(crate) fn connector() -> Result<TlsConnector, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
-}
-
-/// Whether the address is one that anybody on the internet can be reached at.
-pub(crate) fn public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_documentation()
-                && !matches!(
-                    ip.octets(),
-                    [0 | 224..=255, ..]
-                        | [100, 64..=127, ..]
-                        | [192, 0, 0, _]
-                        | [192, 88, 99, _]
-                        | [198, 18..=19, ..]
-                )
-        }
-        IpAddr::V6(ip) => {
-            matches!(ip.segments()[0], 0x2000..=0x3fff)
-                && !matches!(
-                    ip.segments(),
-                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
-                )
-        }
-    }
-}
-
-/// Whether a destination at `addresses` may be reached: only public addresses, unless the operator
-/// marked it `"private": true`.
-pub(crate) fn allowed(private: bool, addresses: &[SocketAddr]) -> bool {
-    private || addresses.iter().all(|address| public(address.ip()))
-}
-
 async fn post(tls: &TlsConnector, delivery: &Delivery) -> Option<Outcome> {
     let (host, path) = super::destination(&delivery.url)?;
-    let name = ServerName::try_from(host.to_owned()).ok()?;
-    let addresses: Vec<_> = lookup_host((format!("{host}.").as_str(), 443))
-        .await
-        .ok()?
-        .collect();
-    if !allowed(delivery.private, &addresses) {
-        crate::log_error(
-            "A review webhook is on a private address; add \"private\": true to it in review-hooks.json if that is intended.",
-        );
-        return Some(Outcome::Discard);
-    }
-    let socket = TcpStream::connect(addresses.as_slice()).await.ok()?;
-    let stream = tls.connect(name, socket).await.ok()?;
+    let stream = match public_https::connect(tls, host, delivery.private).await {
+        Ok(stream) => stream,
+        Err(public_https::Failure::Blocked) => {
+            crate::log_error(
+                "A review webhook is on a private address; add \"private\": true to it in review-hooks.json if that is intended.",
+            );
+            return Some(Outcome::Discard);
+        }
+        Err(public_https::Failure::Unavailable) => return None,
+    };
     exchange(stream, request(delivery, host, path, now()).ok()?).await
 }
 

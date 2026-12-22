@@ -46,6 +46,7 @@ mod notices;
 pub mod operations;
 pub mod origin;
 mod page;
+mod public_https;
 mod runs;
 pub mod secrets;
 pub mod service;

@@ -240,7 +240,7 @@ fn destinations_reject_ambiguous_urls_and_nonpublic_addresses() {
         "2001:db8::1",
         "ff02::1",
     ] {
-        assert!(!public(address.parse().unwrap()), "{address}");
+        assert!(!public_https::public(address.parse().unwrap()), "{address}");
     }
 }
 
@@ -248,11 +248,11 @@ fn destinations_reject_ambiguous_urls_and_nonpublic_addresses() {
 fn a_private_address_is_reached_only_by_a_destination_marked_private() {
     let inside = ["192.168.1.20:443".parse().unwrap()];
     let outside = ["198.51.99.1:443".parse().unwrap()];
-    assert!(!allowed(false, &inside));
-    assert!(allowed(true, &inside));
-    assert!(allowed(false, &outside));
+    assert!(!public_https::allowed(false, &inside));
+    assert!(public_https::allowed(true, &inside));
+    assert!(public_https::allowed(false, &outside));
     // One private address among public ones is enough to refuse an unmarked destination.
-    assert!(!allowed(false, &[inside[0], outside[0]]));
+    assert!(!public_https::allowed(false, &[inside[0], outside[0]]));
 
     let mut database = database();
     review(&database, "Rejected");

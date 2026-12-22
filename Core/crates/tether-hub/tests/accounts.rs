@@ -1025,10 +1025,14 @@ async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
         .connect(&token, &page, StandIn::new("Test iPhone"))
         .await;
     let config = "/h/studio-mac/config.json";
+    let told = fleet.get(config, &tester).await.json();
     assert_ne!(
         fleet.get(config, &admin).await.json()["fleetMember"],
-        fleet.get(config, &tester).await.json()["fleetMember"]
+        told["fleetMember"]
     );
+    // This hub answers both, so the page may offer them.
+    assert_eq!(told["fleetQA"], true);
+    assert_eq!(told["fleetCapture"], true);
     let mut socket = fleet
         .socket("/h/studio-mac/ws", Some(&tester), None)
         .await
