@@ -218,7 +218,7 @@ export interface MirrorOptions {
   keepsEnded?: () => boolean;
   /**
    * Whether a gesture is under way, which ends with the stream it began on. The page then does not
-   * ask for the stream again only to draw it sharper.
+   * ask for the stream again because of its size or its frame rate.
    */
   inUse?: () => boolean;
   /** Older hosts can only open a device. Recheck the original choice before each restart. */
@@ -1104,25 +1104,34 @@ export class Mirror {
   }
 
   /**
-   * Asks for the stream at the size it is shown at once nothing has moved for a while. Not while
-   * the device is in use, not on the canvas, where every device would start again at once, and not
-   * for a foldable, whose stream is sized for both its screens.
+   * Whether the stream is asked for at the size it is shown at once nothing has moved for a while.
+   * Not on the canvas, where every device would start again at once, and not for a foldable, whose
+   * stream is sized for both its screens.
    */
+  #sharpens(): boolean {
+    return this.#stage.id === 'stage' && !this.posture;
+  }
+
+  /** Waits until nothing has moved for a while and the device is not in use. */
   #scheduleSharpening(): void {
-    if (this.#stage.id !== 'stage' || this.posture) return;
+    if (!this.#sharpens()) return;
     this.#resizeTimer = setTimeout(() => {
       if (this.#isBusy()) this.#scheduleSharpening();
       else this.#checkSize({ settled: true });
     }, SHARPEN_DELAY_MS);
   }
 
+  /** Whether something goes on with the stream that would end with it: a gesture, or a flow. */
+  #isUnderWay(): boolean {
+    return isStreamHeld(this.deviceId) || Boolean(this.#inUse?.());
+  }
+
   /**
-   * Whether a new stream would get in the way: its first picture takes a moment, which the answer
-   * to a touch would wait for, and what goes on with the old stream ends with it.
+   * Whether a new stream would get in the way at all: its first picture takes a moment as well,
+   * which the answer to the next touch would wait for.
    */
   #isBusy(): boolean {
-    return performance.now() - this.#inputAt < SHARPEN_DELAY_MS
-      || isStreamHeld(this.deviceId) || Boolean(this.#inUse?.());
+    return performance.now() - this.#inputAt < SHARPEN_DELAY_MS || this.#isUnderWay();
   }
 
   #checkSize({ restore = false, previousQuality, settled = false }: {
@@ -1155,23 +1164,33 @@ export class Mirror {
     // A new frame rate keeps the size asked for before.
     const next = resized ?? (this.#streamFps !== this.#targetFps() ? this.#requestedLongSide : null);
     if (next === null || !this.deviceId) return;
+    // Another display's rate comes with the exact size where there is one to wait for.
+    const onlyRate = resized === null && !restore;
+    if (onlyRate && !settled && this.#sharpens()) return;
+    // An exact size and another rate wait until the device is not in use. A size far from the one
+    // shown waits only for what a new stream would cut off.
+    const mustWait = () => !restore && (settled || onlyRate ? this.#isBusy() : this.#isUnderWay());
+    if (mustWait()) {
+      this.#scheduleResize();
+      return;
+    }
     // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
     if (resized !== null) this.#sizedForBothScreens = bothScreens;
     const preference = this.info.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
     const codecs = streamCodecs(preference, this.#connection.protocolVersion);
-    const restart = this.#replaceStream(next, codecs, previousQuality, settled);
-    if (settled) noteRestart(this.deviceId, restart);
+    noteRestart(this.deviceId, this.#replaceStream(next, codecs, previousQuality, mustWait));
   }
 
   #targetFps() {
     // The software decoder has no time for more than 60. A page that falls back to it while it
-    // shows a faster stream asks again at the next layout.
+    // shows a faster stream asks again at the next layout, but not before a gesture or a flow is
+    // over: until then it leaves out the pictures it has no time for.
     const most = this.#useSoftware ? Math.min(this.#maxFps, 60) : this.#maxFps;
     return this.#quality && !this.#recording ? this.#quality.fps(most) : most;
   }
 
   async #replaceStream(
-    maxLongSide: number, codecs: VideoCodec[], previousQuality?: number, settled = false,
+    maxLongSide: number, codecs: VideoCodec[], previousQuality?: number, mustWait = () => false,
   ): Promise<void> {
     const deviceId = this.deviceId;
     if (!deviceId || codecs.length === 0 || !this.#canRestart(deviceId)) return;
@@ -1182,7 +1201,7 @@ export class Mirror {
       const options = { deviceId, maxFps, maxLongSide, codecs, ...(this.#passiveRestart() && { previewOnly: true }) };
       await this.#connection.startStream(options, resize.signal, (info) => {
         if (resize.signal.aborted) return false;
-        if (settled && this.#isBusy()) {
+        if (mustWait()) {
           // Used again while the host prepared the new stream: it goes on with the one it has.
           this.#scheduleResize();
           return false;

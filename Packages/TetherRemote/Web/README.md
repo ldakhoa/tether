@@ -446,10 +446,11 @@ the fake iPhone, for checking all of this.
 The page asks for a picture as large as the device is drawn in device pixels, up to 3,200 on the
 longer side, which every current phone and tablet screen fits, and the host never enlarges one.
 While a window or a zoom changes, a stream is kept that is at most 15% too small or 25% too large;
-once nothing has moved for a second and a half, the page asks for exactly the size shown. It waits
-with that while a finger is down or a flow is recorded or replayed (`streamHold.ts`), which a new
-stream would cut off. On the canvas and for a foldable it does not ask, as there one zoom or one
-fold would restart many streams.
+once nothing has moved for a second and a half, the page asks for exactly the size shown. On the
+canvas and for a foldable it does not, as there one zoom or one fold would restart many streams.
+Another size comes with a new stream, which would cut off a gesture and end a flow that is recorded
+or replayed (`streamHold.ts`), so the page asks once they are over; for the exact size it also waits
+until the device has not been used for a moment.
 
 The host gives a picture even sides. When that makes it a pixel or two larger or smaller than its
 screen, the page draws it at its own size, on whole pixels of the display (`picturePlace` in
@@ -472,13 +473,16 @@ grey text is not.
 
 The page counts its animation frames for a moment as it opens, and again when its window has moved
 to another display, and asks for as many pictures a second as the display shows, from 60 to 120
-(`displayRate.ts`). A grid's small pictures ask for fewer, and a page that decodes in software for
-no more than 60. JPEG pictures stay at 60 too. The host starts every stream at 60 or less. It goes
-above only when the device says when it drew each picture and those times show a steady faster rate,
-so the stream of a device that draws 60 keeps its detail for a viewer who could see 120. An emulator
-stamps its pictures as a device does. A simulator, whose pictures carry no such times, stays at 60,
-and so does a picture that at the faster rate would need more than H.264 level 5.2, which a browser
-may refuse to decode (`SourceRate` and `VideoEncoder.rateWithinLevel`).
+(`displayRate.ts`). A new rate comes with a new stream too, so it waits as the exact size does, and
+comes together with it. A grid's small pictures ask for fewer, and a page that decodes in software
+for no more than 60. JPEG pictures stay at 60 too.
+
+The host starts every stream at 60 or less. It goes above only when the device says when it drew each
+picture and those times show a steady faster rate, so the stream of a device that draws 60 keeps its
+detail for a viewer who could see 120. An emulator stamps its pictures as a device does. A simulator,
+whose pictures carry no such times, stays at 60, and so does a picture that at the faster rate would
+need more than H.264 level 5.2, which a browser may refuse to decode (`SourceRate` and
+`VideoEncoder.rateWithinLevel`).
 
 Headless Chrome refreshes 60 times a second. To measure a faster stream, run the benchmark with
 `--animate 120 --scenarios jitter-stamped` and, as `--chrome`, a script that starts Chrome with

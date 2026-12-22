@@ -3,8 +3,15 @@
 // Browsers do not say. The page counts its animation frames for a moment as it opens, and again
 // each time its window has moved to another display.
 
+import { onPixelRatioChange } from './displayChanges.ts';
+
 /** Gaps between animation frames that make one measurement: a quarter of a second at 120 Hz. */
 const GAPS = 30;
+/**
+ * Enough of them for a display with another pixel ratio: a third of a second at 60 Hz, which is over
+ * when the stream is asked for at that display's size (`RESIZE_DELAY_MS` in mirror.ts).
+ */
+const QUICK_GAPS = 18;
 /** What a stream runs at unless the display shows more. */
 const USUAL_FPS = 60;
 /** The most the host sends. */
@@ -50,16 +57,22 @@ function displayKey(): string {
 
 /** Measures the display now, and each one the window moves to. Returns a function that stops. */
 export function followDisplayRate(): () => void {
-  measureDisplayRate();
-  const timer = setInterval(measureDisplayRate, LOOK_MS);
-  return () => clearInterval(timer);
+  measureDisplayRate(GAPS);
+  const timer = setInterval(() => measureDisplayRate(GAPS), LOOK_MS);
+  // A display with another pixel ratio is known at once, and its rate then in time for the stream
+  // that is asked for at its size.
+  const stop = onPixelRatioChange(() => measureDisplayRate(QUICK_GAPS));
+  return () => {
+    clearInterval(timer);
+    stop();
+  };
 }
 
 /**
- * Counts animation frames for a moment on a display not measured yet. Does nothing while the page
- * is hidden: it has none.
+ * Counts animation frames on a display not measured yet, until there are `count` gaps between them.
+ * Does nothing while the page is hidden: it has none.
  */
-function measureDisplayRate(): void {
+function measureDisplayRate(count: number): void {
   if (measuring || document.visibilityState !== 'visible') return;
   const display = displayKey();
   if (display === measuredDisplay) return;
@@ -73,7 +86,7 @@ function measureDisplayRate(): void {
     }
     if (last !== null) gaps.push(now - last);
     last = now;
-    if (gaps.length < GAPS) {
+    if (gaps.length < count) {
       requestAnimationFrame(step);
       return;
     }

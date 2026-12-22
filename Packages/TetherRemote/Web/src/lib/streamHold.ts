@@ -1,6 +1,6 @@
 // What goes on with a device's stream and would be cut off by a new one: a flow being recorded or
-// replayed. The page asks for a stream again on its own once nothing has moved for a while, only
-// to draw it sharper (mirror.ts); these keep it from doing so.
+// replayed. The page asks for a stream again on its own, for another size or another frame rate
+// (mirror.ts); these keep it from doing so.
 
 const holds = new Map<string, number>();
 const restarts = new Map<string, Promise<unknown>>();

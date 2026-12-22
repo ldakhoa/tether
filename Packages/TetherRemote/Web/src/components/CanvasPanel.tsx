@@ -734,6 +734,7 @@ const CanvasDevice = memo(function CanvasDevice({
       canvas,
       codecPreference,
       keepsEnded: () => pageSessions.keepsSessions,
+      inUse: () => Boolean(input?.isTouching),
       canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
       onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
       modelCanvas: modelCanvasRef.current,

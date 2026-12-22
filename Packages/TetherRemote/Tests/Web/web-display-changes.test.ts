@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { displayFps, followDisplayRate } from '../../Web/src/lib/displayRate.ts';
 import { Mirror } from '../../Web/src/lib/mirror.ts';
+import { holdStream } from '../../Web/src/lib/streamHold.ts';
 
 /** A page whose window can move to another display, with one mirror on it. */
 class Page {
   display = { width: 1920, height: 1080, availLeft: 0, availTop: 0, hz: 60 };
   pixelRatio = 1;
   wideGamut = false;
+  /** Whether a finger is on the device's screen. */
+  touching = false;
   now = 1_000;
   requests: Array<{ maxFps: number; maxLongSide: number }> = [];
   sent: Array<{ type: string }> = [];
@@ -85,6 +88,16 @@ class Page {
     }
   }
 
+  /** Lets `ms` go by, for the display, the page's timers and what the host answers alike. */
+  async pass(t: TestContext, ms: number) {
+    const refresh = 1000 / this.display.hz;
+    for (let passed = 0; passed < ms; passed += refresh) {
+      this.refresh(1);
+      t.mock.timers.tick(refresh);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
   /** What the browser tells queries that match `media` no more, or now do. */
   mediaChanged(media: string) {
     for (const query of this.queries.filter((query) => query.media === media)) {
@@ -92,7 +105,7 @@ class Page {
     }
   }
 
-  mirror(): Mirror {
+  mirror(stageId?: string): Mirror {
     const connection = {
       protocolVersion: 5, config: {},
       on: () => () => {},
@@ -115,9 +128,10 @@ class Page {
       connection: connection as never,
       protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
       canvas: { getContext: () => context, style: {}, hidden: true, width: 0, height: 0 } as never,
-      stage: { dataset: {}, clientWidth: 600, clientHeight: 800 } as never,
+      stage: { id: stageId, dataset: {}, clientWidth: 600, clientHeight: 800 } as never,
       codecPreference: 'h264',
       followsDisplayRate: true,
+      inUse: () => this.touching,
     });
   }
 
@@ -129,9 +143,16 @@ class Page {
     });
   }
 
+  /** Moves the window to a display with another refresh rate, and lets the page measure it. */
+  move(t: TestContext, hz: number) {
+    this.display = { ...this.display, availLeft: this.display.availLeft + 1920, hz };
+    t.mock.timers.tick(2000);
+    this.refresh(40);
+  }
+
   /** Starts a mirror and shows its first picture. */
-  async live(primaries?: string): Promise<Mirror> {
-    const mirror = this.mirror();
+  async live(primaries?: string, stageId?: string): Promise<Mirror> {
+    const mirror = this.mirror(stageId);
     await mirror.show('DEV-1');
     this.keyframe();
     this.decoder!.show(primaries);
@@ -173,6 +194,116 @@ test('a stream follows the refresh rate of the display its window moves to', asy
   }
 });
 
+test('a new refresh rate waits until nothing goes on with the stream', async (t) => {
+  // A tile of the canvas, and the page's own stage, which asks for the exact size as well.
+  for (const stageId of ['tile', 'stage']) {
+    const page = new Page(t);
+    page.display.availLeft = stageId === 'stage' ? -1920 : -3840;
+    const stop = followDisplayRate();
+    page.refresh(40);
+    const mirror = await page.live(undefined, stageId);
+    try {
+      t.mock.timers.tick(3000);
+      const before = page.requests.length;
+      const rate = displayFps();
+      assert.equal(page.requests.at(-1)!.maxFps, rate);
+      const other = rate === 60 ? 120 : 60;
+
+      // A flow is being recorded, which the host would end with the stream.
+      const release = holdStream('DEV-1');
+      page.move(t, other);
+      assert.equal(displayFps(), other);
+      t.mock.timers.tick(10_000);
+      assert.equal(page.requests.length, before, `${stageId}: a held stream was replaced`);
+      // And then a finger is down.
+      mirror.inputSent();
+      release();
+      t.mock.timers.tick(1000);
+      assert.equal(page.requests.length, before, `${stageId}: a gesture was cut off`);
+
+      page.refresh(300);
+      t.mock.timers.tick(3000);
+      assert.deepEqual(page.requests.slice(before).map(({ maxFps }) => maxFps), [other], stageId);
+    } finally {
+      mirror.destroy();
+      stop();
+      t.mock.reset();
+      t.mock.timers.reset();
+    }
+  }
+});
+
+test('a display with another pixel ratio is measured in time for the stream asked for at its size', async (t) => {
+  const page = new Page(t);
+  page.display = { ...page.display, availLeft: 9000 };
+  const stop = followDisplayRate();
+  page.refresh(40);
+  assert.equal(displayFps(), 60);
+  const mirror = await page.live(undefined, 'stage');
+  try {
+    await page.pass(t, 3000);
+    // To a sharper and quicker display, and back.
+    for (const [ratio, hz] of [[2, 120], [1, 60]] as const) {
+      const before = page.requests.length;
+      const old = page.pixelRatio;
+      page.display = { ...page.display, availLeft: page.display.availLeft + 1920, hz };
+      page.pixelRatio = ratio;
+      page.mediaChanged(`(resolution: ${old}dppx)`);
+      await page.pass(t, 3000);
+      assert.deepEqual(page.requests.slice(before).map(({ maxFps }) => maxFps), [hz]);
+      // The new stream's first picture, without which the page asks for nothing else.
+      page.keyframe();
+      page.decoder!.show();
+      page.refresh(3);
+    }
+  } finally {
+    mirror.destroy();
+    stop();
+  }
+  assert.ok(page.queries.every(({ listeners }) => listeners.size === 0), 'a page that is gone listens to nothing');
+});
+
+test('another size waits for a flow and for a gesture, but not until the device is not in use', async (t) => {
+  const page = new Page(t);
+  const mirror = await page.live(undefined, 'stage');
+  const sharper = () => {
+    const old = page.pixelRatio;
+    page.pixelRatio += 1;
+    page.mediaChanged(`(resolution: ${old}dppx)`);
+  };
+  const next = () => {
+    page.keyframe();
+    page.decoder!.show();
+    page.refresh(3);
+  };
+  try {
+    await page.pass(t, 3000);
+    let before = page.requests.length;
+    const release = holdStream('DEV-1');
+    sharper();
+    await page.pass(t, 10_000);
+    assert.equal(page.requests.length, before, 'a flow was cut off');
+    page.touching = true;
+    release();
+    await page.pass(t, 10_000);
+    assert.equal(page.requests.length, before, 'a gesture was cut off');
+    page.touching = false;
+    await page.pass(t, 500);
+    assert.equal(page.requests.length, before + 1);
+    next();
+
+    before = page.requests.length;
+    sharper();
+    for (let tap = 0; tap < 5; tap += 1) {
+      mirror.inputSent();
+      await page.pass(t, 100);
+    }
+    assert.equal(page.requests.length, before + 1, 'a device used again and again kept a picture of the wrong size');
+  } finally {
+    mirror.destroy();
+  }
+});
+
 test('the software decoder gets no more than 60 pictures a second, also when a page falls back to it', async (t) => {
   const page = new Page(t);
   page.display.hz = 120;
@@ -184,9 +315,14 @@ test('the software decoder gets no more than 60 pictures a second, also when a p
   try {
     t.mock.timers.tick(SETTLED_MS);
     assert.equal(page.requests.at(-1)!.maxFps, 120);
+    // A flow goes on with the stream it began on, with fewer of its pictures shown.
+    const release = holdStream('DEV-1');
     page.keyframe();
     page.decoder!.fail();
     assert.equal(mirror.softwareDecoding, true);
+    t.mock.timers.tick(10_000);
+    assert.equal(page.requests.at(-1)!.maxFps, 120);
+    release();
     t.mock.timers.tick(SETTLED_MS);
     assert.equal(page.requests.at(-1)!.maxFps, 60);
     const settled = page.requests.length;
