@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { filterSessions, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
+import { filterSessions, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -1092,6 +1092,13 @@ test('a shared run distinguishes environment failures and presents suggestions w
   assert.equal(view.workspace().runs, null);
 });
 
+test('the timeline distinguishes waiting for a measurement from a zero-duration step', () => {
+  for (const status of ['pending', 'not-run', 'running', 'skipped']) assert.equal(runDuration({ status, durationMs: 0 }), '');
+  assert.equal(runDuration({ status: 'running', durationMs: 2350 }), '2.4 s');
+  assert.equal(runDuration({ status: 'passed', durationMs: 0 }), '0 ms');
+  assert.equal(runDuration({ status: 'failed' }), '');
+});
+
 test('live links on a run are local and follow the running flow on each device', async () => {
   const first = '00000000-0000-4000-8000-00000000a001';
   const second = '00000000-0000-4000-8000-00000000a002';
@@ -1102,7 +1109,7 @@ test('live links on a run are local and follow the running flow on each device',
       { id: 'https://example.com/other', sessionId: 'three', slot: 2 }],
     flows: [
       { idx: 0, name: 'Ready', status: 'passed', device: { sessionId: 'one' } },
-      { idx: 1, name: 'Login', status: 'running', device: { sessionId: 'one', deviceName: 'Test phone' } },
+      { idx: 1, name: 'Login', status: 'running', device: { sessionId: 'one', deviceName: 'Test phone', platform: 'android' } },
       { idx: 2, name: 'Search', status: 'running', device: { sessionId: 'two', deviceName: 'Test tablet' } },
     ],
   } } : { status: 401, body: {} }, '?run=active');
@@ -1118,7 +1125,7 @@ test('live links on a run are local and follow the running flow on each device',
   const result = dashboard(page).workspace().runs;
   assert.ok(result && 'run' in result);
   assert.deepEqual(JSON.parse(JSON.stringify(result.run.live)), [
-    { href: `/watch#${first}`, name: 'Test phone', flow: 'Login' },
+    { href: `/watch#${first}`, name: 'Test phone', platform: 'android', flow: 'Login' },
     { href: `/watch#${second}`, name: 'Test tablet', flow: 'Search' },
   ]);
   assert.deepEqual(page.posted, []);
@@ -1722,7 +1729,7 @@ async function liveRunPage() {
   });
   const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), page.context);
-  const view = dashboard(page);
+  const view = dashboard(page, false, false, true);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1742,6 +1749,39 @@ async function liveRunPage() {
   };
   return { items, page, list, timers, tick, view, hide, viewport, respond: (code: number) => { status = code; } };
 }
+
+test('run filters keep the current rows visible but inactive until the new list or an error arrives', async () => {
+  const { items, page, list, tick, view, respond } = await liveRunPage();
+  const id = '328ab384-d108-46dc-88c0-713b7ec800ab';
+  items.push({ id, status: 'failed' });
+  await tick(15000);
+  const old = list();
+  const status = page.element('run-status') as FakeNode & { onchange(): void };
+  for (const value of ['running', 'passed']) {
+    status.value = value;
+    status.onchange();
+    assert.equal(list().filtering, true);
+    assert.equal(list().items, old.items);
+    assert.equal(old.open!(`/?run=${id}#runs`), true);
+    assert.equal(page.location.search.includes('run='), false);
+    await assert.rejects(old.preview!(id, new AbortController().signal), /no longer available/);
+  }
+  items.length = 0;
+  await tick(200);
+  assert.equal(list().filtering, undefined);
+  assert.equal(list().items.length, 0);
+  assert.equal(page.asked.some(path => path.includes('status=running')), false);
+  assert.ok(page.asked.at(-1)?.includes('status=passed'));
+  status.value = 'failed';
+  status.onchange();
+  respond(503);
+  await tick(200);
+  assert.equal(view.workspace().runs, null);
+  respond(200);
+  items.push({ id, status: 'failed' });
+  await tick(5000);
+  assert.equal(list().items[0].id, id);
+});
 
 test('live history discovers new CI runs after idle periods, pauses in hidden tabs and respects manual pause', async () => {
   const { items, page, list, timers, tick, hide } = await liveRunPage();
@@ -2241,10 +2281,10 @@ function groupsOf(page: ReturnType<typeof fleetPage>): Array<[string, string[]]>
   });
 }
 
-function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false, search = false) {
+function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false, search = false, pendingRunFilters = false) {
   const history: Dashboard[] = [];
   page.context.connectFleetDashboard((snapshot: Dashboard) => history.push(snapshot), {
-    buildReview: sharedBuilds, buildPicker: sharedBuilds, search,
+    buildReview: sharedBuilds, buildPicker: sharedBuilds, search, pendingRunFilters,
   });
   return {
     latest: () => history.at(-1)!,
@@ -2503,6 +2543,48 @@ test('a Viewer comment link hands one review to the shared inspector without fet
   assert.deepEqual(page.asked.filter(path => path.startsWith('/api/v1/')), ['/api/v1/builds/23']);
   await page.context.refresh();
   assert.equal(view.latest().view, 'welcome');
+});
+
+test('build filters keep the list in place and accept another choice while results are pending', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  await settle();
+  const initial = view.workspace().library;
+  assert.ok(initial && 'items' in initial && initial.items?.length === 1 && initial.preview);
+  const filter = page.context.document.getElementById('review-filter');
+  const pending = new Map<string, (items: unknown[]) => void>();
+  page.context.fetch = (url: string) => new Promise(resolve => {
+    const query = new URL(url, 'https://example.com');
+    assert.equal(query.pathname, '/api/v1/builds');
+    assert.equal(query.searchParams.get('app_id'), '4');
+    pending.set(query.searchParams.get('status')!, items => resolve({ ok: true, json: async () => ({ items, total: items.length }) }));
+  });
+  for (const value of ['Backlog', 'Done']) {
+    filter.value = value;
+    filter.onchange();
+    const loading = view.workspace().library;
+    assert.ok(loading && 'items' in loading && loading.loading);
+    assert.equal(loading.items, initial.items);
+    assert.equal(page.element('library-message').className, 'sr-only');
+    assert.equal(page.context.document.getElementById('releases').inert, false);
+    assert.ok(pending.has(value));
+  }
+  await assert.rejects(initial.preview(23, new AbortController().signal), /no longer available/);
+  pending.get('Done')!([]);
+  await settle();
+  const latest = view.workspace().library;
+  assert.ok(latest && 'items' in latest && !latest.loading && latest.items?.length === 0);
+  assert.equal(latest.empty, 'No builds match these filters.');
+  pending.get('Backlog')!([sampleBuild]);
+  await settle();
+  assert.equal(view.workspace().library, latest);
 });
 
 test('the app breadcrumb selects its catalog and lets the user change apps', async () => {

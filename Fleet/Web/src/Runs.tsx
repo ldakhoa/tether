@@ -2,7 +2,8 @@ import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, Download, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
+import { Box, ChevronRight, CircleCheck, CircleDashed, CircleX, ClipboardCopy, Clock3, Download, ExternalLink, Eye, GitBranch, GitCommitHorizontal, ListChecks, LoaderCircle, Play, TriangleAlert } from 'lucide-react';
+import { DeviceGlyphShape } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
 import { memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { Choice, FilterShortcuts } from './Filters.tsx';
@@ -10,7 +11,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runDuration, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -19,7 +20,7 @@ function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'
   const label = outcomeLabel(result);
   const state = cause === 'product' ? 'failed' : cause ?? result.status;
   const Symbol = state === 'environment' || state === 'flaky' ? TriangleAlert : state === 'failed' ? CircleX
-    : state === 'passed' ? CircleCheck : CircleDashed;
+    : state === 'passed' ? CircleCheck : state === 'running' ? LoaderCircle : CircleDashed;
   return (
     <Badge className="fleet-outcome" data-state={state}>
       <Symbol size={14} strokeWidth={2} aria-hidden />{label}
@@ -85,6 +86,82 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
       </div>}
     </article>
   );
+}
+
+function RunHeading({ run }: { run: RunDetails }) {
+  const { build, ci } = run;
+  const source = run.isCi ? ci?.provider || 'CI' : 'Local';
+  const started = new Date(run.createdAt * 1000);
+  const version = [build?.versionName, build?.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
+  return <div className="run-heading">
+    <div className="min-w-0 wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="text-lg font-semibold tracking-tight">{build?.appName || `${source} run`}
+          {version && <span className="ml-2 text-sm font-normal text-secondary">{version}</span>}
+        </h2>
+        <Outcome result={run} />
+      </div>
+      <div className="run-origin">
+        {ci?.branch && <a aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>
+          <GitBranch size={14} aria-hidden />{ci.branch}
+        </a>}
+        {ci?.commit && <a className="font-mono" aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>
+          <GitCommitHorizontal size={15} aria-hidden />{ci.commit.slice(0, 10)}
+        </a>}
+        <time dateTime={Number.isFinite(started.getTime()) ? started.toISOString() : undefined} title={started.toLocaleString()}>
+          <Clock3 size={13} aria-hidden />{started.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+        </time>
+      </div>
+      {run.errorMessage && <p className="mt-2 whitespace-pre-wrap text-error">{run.errorMessage}</p>}
+    </div>
+    {!!run.live?.length && <div className="run-watch">
+      {run.live.map(device => <div key={device.href} className="flex min-w-0 items-center gap-2.5">
+        <div className="fleet-device-tile shrink-0" data-state="booted">
+          <DeviceGlyphShape kind={/ipad|tablet/i.test(device.name) ? 'tablet' : device.platform === 'android' ? 'android' : 'phone'} />
+        </div>
+        <div className="min-w-0 flex-1 wrap-anywhere">
+          <div className="font-medium">{device.name}</div>
+          <div className="text-xs text-secondary">{device.flow || 'Waiting for a flow'}</div>
+        </div>
+        <a className={buttonVariants({ size: 'sm' })} href={device.href} aria-label={`Watch ${device.name}`} target="_blank" rel="noopener noreferrer">
+          <Eye size={14} aria-hidden />Watch
+        </a>
+      </div>)}
+    </div>}
+  </div>;
+}
+
+function RunInfo({ run }: { run: RunDetails }) {
+  const { build, ci, serviceTier, deviceReset } = run;
+  return <aside className="run-info" aria-label="Run information">
+    <h3>Run information</h3>
+    <dl>
+      <dt>Source</dt><dd>{run.isCi ? ci?.provider || 'CI' : 'Local'}</dd>
+      {run.createdBy && <><dt>Requested by</dt><dd>{run.createdBy}</dd></>}
+      {run.finishedAt != null && <><dt>Duration</dt><dd>{run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000)}</dd></>}
+    </dl>
+    {(build || ci?.jobUrl) && <div className="run-links">
+      {build && <>
+        <a href={`/?build=${build.id}#builds`}><Box size={14} aria-hidden />Open Build</a>
+        <a href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Runs for This Build</a>
+      </>}
+      {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
+        <ExternalLink size={14} aria-hidden />Open CI Job
+      </a>}
+    </div>}
+    {(serviceTier || !!deviceReset?.devices.length) && <>
+      <h3>Environment</h3>
+      {serviceTier && <dl>
+        <dt>Services</dt><dd>{serviceTier.name}</dd>
+        {!!serviceTier.keep.length && <><dt>Keep</dt><dd>{serviceTier.keep.join(', ')}</dd></>}
+      </dl>}
+      {deviceReset?.devices.map((device, index) => <div key={index} className="run-setup">
+        <div className="font-medium">{device.deviceName || device.deviceId}{device.cold && <span className="font-normal text-secondary"> · Cold start</span>}</div>
+        {!!device.runReset.done.length && <p className="text-secondary">Reset: {device.runReset.done.join(', ')}</p>}
+        {!!device.runReset.failed.length && <p className="text-error">Reset failed: {device.runReset.failed.join(', ')}</p>}
+      </div>)}
+    </>}
+  </aside>;
 }
 
 function Snippet({ text, action, filename, description }: { text: string; action: string; filename?: string; description?: string }) {
@@ -263,9 +340,9 @@ function Screen({ preview, name }: Pick<RunFlow, 'preview' | 'name'>) {
     {'note' in preview ? preview.note : 'The screenshot is no longer available.'}
   </p>;
   return <a href={preview.src} target="_blank" rel="noreferrer noopener"
-    className="mt-3 inline-flex max-w-full flex-col items-start gap-1.5 rounded-md text-xs text-accent-text hover:underline">
+    className="run-screen">
     <img src={preview.src} alt={`${preview.label} for ${name}`} loading="lazy" decoding="async"
-      className="max-h-52 max-w-full rounded-md border border-separator object-contain" onError={() => setUnavailable(true)} />
+      className="max-h-40 max-w-full rounded-md border border-separator object-contain" onError={() => setUnavailable(true)} />
     <span className="flex items-center gap-1">{preview.label}<ExternalLink size={12} aria-hidden /></span>
   </a>;
 }
@@ -273,7 +350,7 @@ function Screen({ preview, name }: Pick<RunFlow, 'preview' | 'name'>) {
 function jumpToFailure(target: string) {
   const row = document.getElementById(target);
   if (!row) return;
-  const details = row.closest('details');
+  const details = row.closest('details') ?? row.querySelector('details');
   if (details) details.open = true;
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'center' });
@@ -284,71 +361,85 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
   const shortcuts = useContext(FilterShortcuts);
   const play = flow.movie?.play;
   const [expanded, setExpanded] = useState<boolean | null>(null);
-  const subtitle = [flow.file, device?.deviceName || device?.deviceId, device?.platform,
-    flow.durationMs != null && elapsed(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
-  return (
-    <article id={`flow-${flow.idx}`} data-run-flow={flow.idx} tabIndex={-1} className="fleet-card min-w-0 px-4 py-3 wrap-anywhere focus:ring-2 focus:ring-ring">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-[13px] font-semibold">{flow.idx + 1}. {flow.name}</h3>
-        <Outcome result={flow} />
+  const platform = device?.platform === 'ios' ? 'iOS' : device?.platform === 'android' ? 'Android' : device?.platform;
+  const subtitle = [flow.file, device?.deviceName || device?.deviceId, platform, flow.skipReason,
+    steps.length > 0 && `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`].filter(Boolean).join(' · ');
+  const hasContent = !!(steps.length || flow.failureMessage || flow.attempts?.length || play || flow.movie?.note || preview || failure);
+  const heading = <h3 className="run-flow-heading">
+    {hasContent && <ChevronRight className="run-chevron" size={14} aria-hidden />}
+    <span className="run-flow-title">
+      <span className="font-medium">{flow.idx + 1}. {flow.name}</span>
+      {subtitle && <span className="block text-xs font-normal text-secondary">{subtitle}</span>}
+    </span>
+    <Outcome result={flow} />
+    <span className="text-xs font-normal text-secondary tabular-nums">{runDuration(flow)}</span>
+  </h3>;
+  return <article id={`flow-${flow.idx}`} data-run-flow={flow.idx} tabIndex={-1} className="run-flow">
+    {!hasContent ? heading : <details open={expanded ?? (flow.status === 'running' || flow.status === 'failed' || !!flow.failureMessage || !!failure)}
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{heading}</summary>
+      <div className="run-flow-body">
+        {flow.attempts && <div className="mb-2 text-xs">
+          <ol aria-label="Attempts" className="movie-attempts flex flex-wrap gap-x-4 gap-y-1.5 tabular-nums">
+            {flow.attempts.map((attempt, index) => <li key={index}>
+              <span className="text-secondary">Attempt {index + 1} · </span>
+              {attempt.outcome === 'passed' ? 'Passed' : attempt.outcome === 'environment' ? 'Environment problem' : `Failed at step ${attempt.steps}`}
+              <span className="text-secondary"> · {elapsed(attempt.durationMs)}</span>
+              {play && attempt.steps > 0 && <Tooltip label={`View attempt ${index + 1} in video`}>
+                <Button size="icon-sm" variant="ghost" aria-label={`View attempt ${index + 1} in video`}
+                  onClick={() => play({ attempt: index, step: 0 }, shortcuts)}><Play size={12} aria-hidden /></Button>
+              </Tooltip>}
+            </li>)}
+          </ol>
+          <p className="mt-2 text-secondary">{flow.flaky && 'Passed on retry but counted as failed. '}Showing the first failure.</p>
+        </div>}
+        {flow.failureMessage && !steps.some(step => step.message === flow.failureMessage) &&
+          <p className="mb-2 whitespace-pre-wrap font-medium">{flow.failureMessage}</p>}
+        <div className="run-evidence">
+          {steps.length > 0 && <ol className="run-steps" aria-label={`Steps for ${flow.name}`}>{steps.map((step, index) =>
+            <li key={index} id={`flow-${flow.idx}-step-${index}`} tabIndex={-1} data-step-status={step.status}
+              onKeyDown={event => {
+                if (play && event.target === event.currentTarget && event.key === 'Enter' && !event.repeat && !event.nativeEvent.isComposing
+                  && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                  event.preventDefault();
+                  play({ attempt: 0, step: index }, shortcuts);
+                }
+              }}>
+              <div>
+                <div className="run-step-heading">
+                  <span className="mr-auto min-w-0 font-medium">{step.name}</span>
+                  {play && <Button variant="ghost" size={step.status === 'failed' ? 'sm' : 'icon-sm'}
+                    title={`View step ${index + 1} in video`} aria-label={`View step ${index + 1} in video · ${step.name}`}
+                    onClick={() => play({ attempt: 0, step: index }, shortcuts)}>
+                    <Play size={12} aria-hidden />{step.status === 'failed' && 'View in video'}
+                  </Button>}
+                  <Outcome result={step} />
+                  <span className="run-duration">{runDuration(step)}</span>
+                </div>
+                {(step.evidence || step.reachNote) && <p className="text-xs text-secondary">{[step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>}
+                {step.message && <p className="mt-1 whitespace-pre-wrap">{step.message}</p>}
+                {step.status === 'failed' && step.expectations?.map(check =>
+                  <ReviewCheck key={`${check.group}:${check.entry}:${check.numeric}`} steps={steps.slice(0, index + 1)} check={check} />)}
+                {!!step.suggestions?.length && <Selectors steps={steps} index={index} />}
+              </div>
+            </li>)}
+          </ol>}
+          {preview && <Screen preview={preview} name={flow.name} />}
+        </div>
+        {(play || flow.movie?.note || failure || previous || next) && <div className="run-tools">
+          {play && <Button variant="outline" size="sm" onClick={() => play(undefined, shortcuts)}>
+            <Play size={12} aria-hidden />Play Video
+          </Button>}
+          {flow.movie?.note && <p className="text-xs text-secondary">{flow.movie.note}</p>}
+          {failure && <CopyLink kind="failure" name={`${flow.idx + 1}. ${flow.name}`} url={new URL(failure, location.origin).href} />}
+          {previous && <Button variant="outline" size="sm" onClick={() => jumpToFailure(previous)}>Previous failure</Button>}
+          {next && <Button variant="outline" size="sm" onClick={() => jumpToFailure(next)}>Next failure</Button>}
+        </div>}
       </div>
-      {subtitle && <p className="mt-1 text-xs text-secondary">{subtitle}</p>}
-      {flow.attempts && <div className="mt-3 text-xs">
-        <ol aria-label="Attempts" className="movie-attempts flex flex-wrap gap-x-4 gap-y-1.5 tabular-nums">
-          {flow.attempts.map((attempt, index) => <li key={index}>
-            <span className="text-secondary">Attempt {index + 1} · </span>
-            {attempt.outcome === 'passed' ? 'Passed' : attempt.outcome === 'environment' ? 'Environment problem' : `Failed at step ${attempt.steps}`}
-            <span className="text-secondary"> · {elapsed(attempt.durationMs)}</span>
-            {play && attempt.steps > 0 && <Tooltip label={`View attempt ${index + 1} in video`}>
-              <Button size="icon-sm" variant="ghost" aria-label={`View attempt ${index + 1} in video`}
-                onClick={() => play({ attempt: index, step: 0 }, shortcuts)}><Play size={12} aria-hidden /></Button>
-            </Tooltip>}
-          </li>)}
-        </ol>
-        <p className="mt-2 text-secondary">{flow.flaky && 'Passed on retry but counted as failed. '}Showing the first failure.</p>
-      </div>}
-      {flow.failureMessage && <p className="mt-2 whitespace-pre-wrap font-medium">{flow.failureMessage}</p>}
-      {play && <Button variant="outline" size="sm" className="mt-2" onClick={() => play(undefined, shortcuts)}>
-        <Play size={12} aria-hidden />Play Video
-      </Button>}
-      {flow.movie?.note && <p className="mt-2 text-xs text-secondary">{flow.movie.note}</p>}
-      {preview && <Screen preview={preview} name={flow.name} />}
-      {steps.length > 0 && <details open={expanded ?? flow.status === 'failed'} className="mt-2"
-        onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary className="text-xs font-medium text-accent-text">{steps.length} {steps.length === 1 ? 'step' : 'steps'}</summary>
-        <ol>{steps.map((step, index) => <li key={index} id={`flow-${flow.idx}-step-${index}`} tabIndex={-1} className="rounded-md focus:ring-2 focus:ring-ring"
-          onKeyDown={event => {
-            if (play && event.target === event.currentTarget && event.key === 'Enter' && !event.repeat && !event.nativeEvent.isComposing
-              && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-              event.preventDefault();
-              play({ attempt: 0, step: index }, shortcuts);
-            }
-          }}>
-          <div>
-            <div className="flex flex-wrap items-center gap-1.5"><span className="mr-auto font-medium">{step.name}</span>
-              {play && <Button variant="ghost" size={step.status === 'failed' ? 'sm' : 'icon-sm'}
-                title={`View step ${index + 1} in video`} aria-label={`View step ${index + 1} in video · ${step.name}`}
-                onClick={() => play({ attempt: 0, step: index }, shortcuts)}>
-                <Play size={12} aria-hidden />{step.status === 'failed' && 'View in video'}
-              </Button>}
-              <Outcome result={step} />
-            </div>
-            <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
-            {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
-            {step.status === 'failed' && step.expectations?.map(check =>
-              <ReviewCheck key={`${check.group}:${check.entry}:${check.numeric}`} steps={steps.slice(0, index + 1)} check={check} />)}
-            {!!step.suggestions?.length && <Selectors steps={steps} index={index} />}
-          </div>
-        </li>)}</ol>
-      </details>}
-      {(failure || previous || next) && <div className="mt-3 flex flex-wrap items-center gap-2">
-        {failure && <CopyLink kind="failure" name={`${flow.idx + 1}. ${flow.name}`} url={new URL(failure, location.origin).href} />}
-        {previous && <Button variant="outline" size="sm" onClick={() => jumpToFailure(previous)}>Previous failure</Button>}
-        {next && <Button variant="outline" size="sm" onClick={() => jumpToFailure(next)}>Next failure</Button>}
-      </div>}
-    </article>
-  );
+    </details>}
+  </article>;
 }
+
 
 function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
   const [filter, setFilter] = useState<string | null>(null);
@@ -389,56 +480,56 @@ function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
     document.addEventListener('keydown', handle);
     return () => document.removeEventListener('keydown', handle);
   }, []);
-  return <div ref={report} className="flex flex-col gap-3">
-    <Summary run={run} expanded />
-    {failures.length > 0 && <div role="group" aria-label="Jump to first failure by cause" className="flex flex-wrap items-center gap-2">
-      <span className="text-xs text-secondary">Jump to</span>
-      {causes.map(({ value, label, first, count }) => <Button key={value} variant="outline" size="sm" title={first.label}
-        onClick={() => {
-          if (cause && cause !== value) flushSync(() => setFilter(value));
-          jumpToFailure(first.target);
-        }}>{label} <span className="text-secondary tabular-nums">{count}</span></Button>)}
-    </div>}
-    {!!run.live?.length && <div className="fleet-card divide-y divide-separator px-4">
-      {run.live.map(device => <div key={device.href} className="flex items-center gap-3 py-3">
-        <Smartphone size={18} className="shrink-0 text-secondary" aria-hidden />
-        <div className="min-w-0 flex-1 wrap-anywhere">
-          <div className="font-medium">{device.name}</div>
-          <div className="text-xs text-secondary">{device.flow ? `Running ${device.flow}` : 'Waiting for a flow'}</div>
+  const patch = selectorPatchLink(run);
+  const running = run.flows.filter(flow => flow.status === 'running').length;
+  const counts = [
+    running && `${running} running`, run.passed && `${run.passed} passed`,
+    run.failed && `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`,
+    run.skipped && `${run.skipped} skipped`,
+  ].filter(Boolean);
+  return <div ref={report} className="run-report">
+    <RunHeading run={run} />
+    <div className="run-layout">
+      <div className="run-flows">
+        <div className="run-flow-bar">
+          <h2 className="flex items-baseline gap-2 text-sm font-semibold">Flows
+            <span role="status" className="rounded-md bg-muted px-1.5 text-xs font-normal text-secondary tabular-nums">
+              {filter !== null && failures.length > 0 ? `${visible.length} of ${run.flows.length}` : run.total}
+            </span>
+          </h2>
+          {!!counts.length && <span className="text-xs text-secondary tabular-nums">{counts.join(' · ')}</span>}
+          {movie?.play && <Button variant="outline" size="sm" onClick={() => movie.play?.(undefined, shortcuts)}>
+            <Play size={12} aria-hidden />Play suite video
+          </Button>}
+          {failures.length > 0 && <label className="ml-auto flex items-center gap-2 text-xs">Failures only
+            <Switch aria-label="Failures only" checked={filter !== null} onCheckedChange={checked => setFilter(checked ? '' : null)} />
+          </label>}
         </div>
-        <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={device.href} aria-label={`Watch ${device.name}`} target="_blank" rel="noopener noreferrer">
-          <Eye size={13} aria-hidden /> Watch
-        </a>
-      </div>)}
-    </div>}
-    {run.deviceReset?.devices.map((device, index) => {
-      const done = device.runReset.done.join(', ');
-      const failed = device.runReset.failed.join(', ');
-      return <p key={index} className="text-xs text-secondary wrap-anywhere">
-        {[device.deviceName || device.deviceId, device.cold && 'Cold start', done && `Reset: ${done}`, failed && `Failed: ${failed}`].filter(Boolean).join(' · ')}
-      </p>;
-    })}
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <h2 className="mr-auto text-base font-semibold">Flows <span role="status" className="text-xs font-normal text-secondary tabular-nums">
-        {filter !== null && failures.length > 0 && `${visible.length} of ${run.flows.length}`}
-      </span></h2>
-      {movie?.play && <Button variant="outline" size="sm" onClick={() => movie.play?.(undefined, shortcuts)}>
-        <Play size={12} aria-hidden />Play suite video
-      </Button>}
-      {failures.length > 0 && <div className="flex items-center gap-2 text-xs">Failures only
-        <Switch aria-label="Failures only" checked={filter !== null} onCheckedChange={checked => setFilter(checked ? '' : null)} />
-      </div>}
-      {filter !== null && causes.length > 1 && <Choice className="w-full sm:w-auto" ariaLabel="Filter failed flows by cause" value={cause}
-        options={[{ value: '', label: 'All causes' }, ...causes]} onValueChange={setFilter} />}
+        {failures.length > 0 && <div role="group" aria-label="Jump to first failure by cause" className="run-jumps">
+          <span className="text-xs text-secondary">Jump to</span>
+          {causes.map(({ value, label, first, count }) => <Button key={value} variant="outline" size="sm" title={first.label}
+            onClick={() => {
+              if (cause && cause !== value) flushSync(() => setFilter(value));
+              jumpToFailure(first.target);
+            }}>{label} <span className="text-secondary tabular-nums">{count}</span></Button>)}
+          {filter !== null && causes.length > 1 && <Choice className="w-full sm:w-auto" ariaLabel="Filter failed flows by cause" value={cause}
+            options={[{ value: '', label: 'All causes' }, ...causes]} onValueChange={setFilter} />}
+          {patch && <a href={patch} className="ml-auto text-xs font-medium text-accent-text hover:underline">Review selector patch</a>}
+        </div>}
+        {movie?.note && <p role="status" className="mb-2 text-xs text-secondary">{movie.note}</p>}
+        {!visible.length && <p role="status" className="py-4 text-secondary">No flows reported yet.</p>}
+        <div className="run-timeline">
+          {visible.map(flow => {
+            const position = positions.get(flow.idx);
+            return <Timeline key={flow.idx} flow={flow === suite ? { ...flow, movie: null } : flow}
+              failure={position === undefined ? undefined : runLink(run.id, flow.idx, firstFailedStep(flow))}
+              previous={position === undefined ? undefined : failures[position - 1]?.target}
+              next={position === undefined ? undefined : failures[position + 1]?.target} />;
+          })}
+        </div>
+      </div>
+      <RunInfo run={run} />
     </div>
-    {movie?.note && <p role="status" className="text-xs text-secondary">{movie.note}</p>}
-    {visible.map(flow => {
-      const position = positions.get(flow.idx);
-      return <Timeline key={flow.idx} flow={flow === suite ? { ...flow, movie: null } : flow}
-        failure={position === undefined ? undefined : runLink(run.id, flow.idx, firstFailedStep(flow))}
-        previous={position === undefined ? undefined : failures[position - 1]?.target}
-        next={position === undefined ? undefined : failures[position + 1]?.target} />;
-    })}
   </div>;
 }
 
@@ -512,8 +603,8 @@ function Listing({ results }: { results: RunList }) {
   const index = results.items.findIndex(run => run.id === selected);
   const run = results.items[index];
   const url = run && `/?run=${encodeURIComponent(run.id)}#runs`;
-  if (selected && !run) select(null);
-  return <div ref={list} className="fleet-run-list flex flex-col" onClick={event => {
+  if (selected && (!run || results.filtering)) select(null);
+  return <div ref={list} inert={results.filtering} aria-busy={results.filtering} className="fleet-filter-results fleet-run-list flex flex-col" onClick={event => {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const href = (event.target as Element).closest('a')?.getAttribute('href');
     if (href && results.open?.(href)) event.preventDefault();

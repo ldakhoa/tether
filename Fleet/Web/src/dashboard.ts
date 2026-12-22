@@ -298,13 +298,14 @@ export interface RunFlow extends Outcome {
 }
 
 export interface RunDetails extends RunSummary {
-  live?: Array<{ href: string; name: string; flow: string | null }>;
+  live?: Array<{ href: string; name: string; platform?: string; flow: string | null }>;
   deviceReset?: { devices: Array<Device & { cold: boolean; runReset: { done: string[]; failed: string[] } }> };
   flows: RunFlow[];
 }
 
 export interface RunList {
   items: RunSummary[];
+  filtering?: boolean;
   live?: boolean;
   toggle?: (enabled: boolean) => void;
   updates?: (() => void) | null;
@@ -452,6 +453,13 @@ export function outcomeLabel(result: Outcome): string {
   if (status === 'not-run') return 'Not run';
   if (status === 'aborted') return 'Cancelled';
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+/** Zero is a placeholder until execution starts, but a measured result for a fast step. */
+export function runDuration({ status, durationMs }: Pick<RunFlow, 'status' | 'durationMs'>) {
+  if (durationMs == null || status === 'pending' || status === 'not-run' || status === 'skipped'
+    || (status === 'running' && durationMs === 0)) return '';
+  return elapsed(durationMs);
 }
 
 export function elapsed(milliseconds: number | null | undefined): string {

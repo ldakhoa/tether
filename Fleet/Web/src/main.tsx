@@ -41,7 +41,7 @@ import { pathLink } from './routeLinks.ts';
 import { keepDialogOpeners } from './dialogFocus.ts';
 
 type Draw = (model: Dashboard) => void;
-declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean; search: boolean }): void;
+declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean; search: boolean; pendingRunFilters: boolean }): void;
 declare function connectSettingsDashboard(draw: Draw, features: { profile: boolean; invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean }): void;
 
 // Every request below tells the pages, in one place, when the hub does not answer.
@@ -566,6 +566,6 @@ if (shell) {
   }
   const draw: Draw = model => current.set(model);
   if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
-  else connectFleetDashboard(draw, { buildReview: true, buildPicker: true, search: true });
+  else connectFleetDashboard(draw, { buildReview: true, buildPicker: true, search: true, pendingRunFilters: true });
   createRoot(shell).render(<DashboardApp />);
 }

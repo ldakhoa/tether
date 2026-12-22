@@ -600,7 +600,7 @@ buildLibrary = (() => {
     const app = selected;
     async function preview(id, signal) {
       const available = () => !signal.aborted && owner === member && app === selected && location.hash === '#builds'
-        && snapshot?.preview === preview && snapshot.items?.some(item => item.id === id);
+        && snapshot?.preview === preview && !snapshot.loading && snapshot.items?.some(item => item.id === id);
       if (!Number.isSafeInteger(id) || id <= 0 || !available()) throw new Error('This build is no longer available.');
       const result = await api(`builds/${id}/preview`, 'GET', undefined, signal);
       if (!available() || result?.build?.id !== id || result.build.app_id !== app) throw new Error('This build is no longer available.');
@@ -618,8 +618,8 @@ buildLibrary = (() => {
     }
     snapshot = { ...snapshot, loading: false, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
       empty: search.value || filter.value ? 'No builds match these filters.' : 'No builds yet.',
-      previous: page > 0 ? () => { page--; load(); } : null,
-      next: page + 1 < pagesCount ? () => { page++; load(); } : null };
+      previous: page > 0 ? () => { page--; loadResults(); } : null,
+      next: page + 1 < pagesCount ? () => { page++; loadResults(); } : null };
     if (dashboard) return publishDashboard();
     const list = get('build-list');
     const pages = get('build-pages');
@@ -763,18 +763,21 @@ buildLibrary = (() => {
     load();
   }
 
-  async function load({ switching = false } = {}) {
+  function loadResults() {
+    return load({ resultsOnly: true });
+  }
+
+  async function load({ switching = false, resultsOnly = false } = {}) {
     clearTimeout(debounce);
     testing = null;
     const serial = ++generation;
     const query = new URLSearchParams(location.search);
     const buildId = query.get('build');
     const detail = /^[1-9]\d*$/.test(buildId) && Number.isSafeInteger(Number(buildId));
-    // On an app switch the sidebar already has the app list. Keep the last
-    // release panel in place, locked to its original title, until both can
-    // change together. Only the latest request may unlock or replace it.
-    const swap = switching && !!dashboard && !detail && !!snapshot?.apps;
-    get('releases').inert = swap;
+    // Keep the last results on screen until the next set is ready. Only an
+    // app switch needs to lock the title, Manage App and filter controls too.
+    const swap = (switching || resultsOnly) && !!dashboard && !detail && !!snapshot?.apps && selected != null;
+    get('releases').inert = swap && switching;
     if (detail || snapshot?.review) snapshot = null;
     else if (snapshot) snapshot = { ...snapshot, selected, loading: true, items: swap ? snapshot.items : null };
     publishDashboard();
@@ -825,7 +828,7 @@ buildLibrary = (() => {
         get('build-pages').replaceChildren();
         const builds = await api(`builds?${params}`);
         if (serial === generation) {
-          if (swap) get('app-title').textContent = apps.find(app => app.id === selected).name;
+          if (swap && switching) get('app-title').textContent = apps.find(app => app.id === selected).name;
           feedback('');
           releases(builds);
           return true;
@@ -846,8 +849,8 @@ buildLibrary = (() => {
   }
 
   get('reload-library').onclick = load;
-  search.oninput = () => { generation++; page = 0; clearTimeout(debounce); debounce = setTimeout(load, 200); };
-  filter.onchange = () => { page = 0; load(); };
+  search.oninput = () => { generation++; page = 0; clearTimeout(debounce); debounce = setTimeout(loadResults, 200); };
+  filter.onchange = () => { page = 0; loadResults(); };
 
   function show(visible, fleet) {
     generation++;

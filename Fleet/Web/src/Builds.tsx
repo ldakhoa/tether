@@ -129,7 +129,7 @@ function Releases({ catalog }: { catalog: Catalog }) {
   const ordered = [...versions.values()].flat();
   const index = ordered.findIndex(item => item.id === selected);
   const current = ordered[index];
-  return <div className={`mt-3 grid min-w-0${catalog.loading ? ' opacity-50 transition-opacity delay-150 duration-100 motion-reduce:duration-0' : ''}`}>
+  return <div inert={catalog.loading} aria-busy={catalog.loading} className="fleet-filter-results mt-3 grid min-w-0">
     {[...versions].map(([version, items], index) => <details key={version} open={index === 0} className="fleet-group group min-w-0">
       <summary className="fleet-heading">
         <ChevronRight size={14} className="shrink-0 text-secondary group-open:rotate-90" aria-hidden />
