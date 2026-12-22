@@ -100,7 +100,7 @@ runHistory = (() => {
       const current = matching.find(flow => flow.status === 'running');
       const source = (current || matching.at(-1))?.device;
       return { href: `/watch#${device.id}`, name: source?.deviceName || source?.deviceId || `Device ${device.slot + 1}`,
-        flow: current?.name || null };
+        platform: source?.platform, flow: current?.name || null };
     });
   }
 
@@ -298,7 +298,7 @@ runHistory = (() => {
     const owner = member;
     async function preview(id, signal) {
       const available = () => !signal.aborted && owner === member && location.hash === '#runs'
-        && snapshot?.preview === preview && result.items.some(item => item.id === id);
+        && snapshot?.preview === preview && !snapshot.filtering && result.items.some(item => item.id === id);
       if (!available() || !validRun(id)) throw new Error('This run is no longer available.');
       const details = await buildLibrary.api(`runs/${id}`, 'GET', undefined, signal);
       if (!available() || details?.id !== id || !Array.isArray(details.flows)) throw new Error('This run is no longer available.');
@@ -308,7 +308,7 @@ runHistory = (() => {
       const match = /^\/\?run=([\da-f-]+)(?:&case=[1-9]\d{0,2}(?:&step=[1-9]\d{0,4})?)?#runs$/i.exec(href);
       if (!match || !validRun(match[1])) return false;
       const id = match[1];
-      if (owner !== member || location.hash !== '#runs' || snapshot?.open !== open ||
+      if (owner !== member || location.hash !== '#runs' || snapshot?.open !== open || snapshot.filtering ||
           !result.items.some(item => item.id === id)) return true;
       const params = new URLSearchParams(location.search);
       const list = new URLSearchParams();
@@ -334,13 +334,15 @@ runHistory = (() => {
     if (result.older) pages.append(link('Older', result.older));
   }
 
-  function syncAddress() {
+  function syncAddress(filtering = false) {
     if (address !== location.search) {
       closeVideo?.();
       address = location.search;
       retry = 0;
       previous = '';
-      snapshot = null;
+      // Only a dashboard that makes stale rows inert can keep them during the debounce.
+      snapshot = filtering && dashboardFeatures.pendingRunFilters && snapshot?.items
+        ? { ...snapshot, filtering: true, updates: null, restore: null } : null;
       expanded.clear();
       content.replaceChildren();
       pages.replaceChildren();
@@ -416,7 +418,7 @@ runHistory = (() => {
       request = null;
       const transient = error instanceof TypeError || error.name === 'HubUnreachable' || error.status === 429 || error.status >= 500;
       schedule(transient ? Math.min(60000, 5000 * 2 ** retry++) : 0, run);
-      if (!transient) {
+      if (!transient || snapshot?.filtering) {
         snapshot = null;
         previous = '';
         content.replaceChildren();
@@ -439,7 +441,7 @@ runHistory = (() => {
       else query.delete(key);
     }
     history.replaceState(null, '', `/${query.size ? `?${query}` : ''}#runs`);
-    syncAddress();
+    syncAddress(true);
     timer = setTimeout(load, 200);
   }
 

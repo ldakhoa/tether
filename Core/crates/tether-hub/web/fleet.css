@@ -55,6 +55,12 @@ h2 { font-size: 17px; margin: 0; }
 #fleet-shell:empty, #fleet-overview:empty, #resource-controls:empty, #build-controls:empty, #run-controls:empty { display: none; }
 [hidden] { display: none !important; }
 
+/* These fragments select pages, not scroll targets. Apply this before the
+   dashboard mounts so WebKit leaves the page heading in view on direct links. */
+main > :is(#macs, #sessions, #builds, #runs, #resources, #profile, #team, #tokens, #hooks, #defaults) {
+  scroll-margin-block-start: 100svh;
+}
+
 nav { display: flex; gap: 4px; }
 nav a {
   color: var(--secondary); text-decoration: none; font-size: 14px;
@@ -233,6 +239,12 @@ h3 { font-size: 15px; margin: 0; }
 .status.waits { color: var(--busy); }
 .note.over { color: var(--overloaded); }
 a { color: var(--accent); }
+.workspace-logo, .logo-actions { display: flex; align-items: center; gap: 12px; }
+.workspace-logo { margin: 14px 0; }
+.workspace-logo img, #workspace-logo { object-fit: contain; flex: none; border-radius: 8px; }
+#workspace-logo { align-self: center; }
+.logo-actions { flex-wrap: wrap; gap: 6px; }
+.workspace-logo .detail { margin: 4px 0 0; }
 .account header, .account main { max-width: 690px; }
 .account nav { margin-left: auto; }
 .account form { display: grid; gap: 12px; align-items: end; margin: 12px 0 4px; }
@@ -258,6 +270,41 @@ button.primary:disabled { opacity: .6; }
 .account dialog { max-width: min(480px, 95vw); background: var(--card); color: var(--text); border: 1px solid var(--separator); border-radius: 12px; padding: 20px; }
 .account dialog::backdrop { background: #0005; }
 .account dialog input { width: 100%; margin: 0 0 16px; }
+.account .capture-switch {
+  padding: 0; border: 0; color: inherit; background: none; font: inherit; width: 100%;
+}
+.account label.email-option, .account .capture-switch {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 32px; cursor: pointer;
+}
+.account #reset-link .email-option { margin: 12px 0; }
+.account #reset-link-impact { overflow-wrap: anywhere; }
+.account #reset-link .actions { justify-content: flex-end; }
+.account .email-option > input { width: auto; margin: 0; }
+@media (forced-colors: none) {
+  .account :is(.email-option > input, .capture-switch > span) {
+    appearance: none; width: 32px; height: 18px; flex: none; cursor: pointer;
+    border: 0; border-radius: 99px; padding: 2px;
+    background: color-mix(in srgb, var(--secondary) 60%, transparent);
+  }
+  .account :is(.email-option > input, .capture-switch > span)::before {
+    content: ""; display: block; width: 14px; height: 14px; background: white;
+    border-radius: 50%; box-shadow: 0 1px 2px #0002;
+  }
+  .account :is(.email-option > input:checked, .capture-switch[aria-checked="true"] > span) { background: var(--primary, var(--accent)); }
+  .account :is(.email-option > input:checked, .capture-switch[aria-checked="true"] > span)::before { transform: translateX(14px); }
+}
+@media (forced-colors: active) {
+  .capture-switch > span::before { content: "Off"; }
+  .capture-switch[aria-checked="true"] > span::before { content: "On"; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.email-option > input, .capture-switch > span) { transition: background-color 150ms; }
+  :is(.email-option > input, .capture-switch > span)::before { transition: transform 150ms; }
+}
+@media (pointer: coarse) {
+  .account label.email-option, .account .capture-switch { min-height: 44px; }
+}
 .account #access { max-width: 400px; margin: 24px auto; }
 .account #access .detail { margin-top: 0; }
 .actions { display: flex; gap: 8px; flex-shrink: 0; }
@@ -320,6 +367,104 @@ nav, #builds .actions { flex-wrap: wrap; }
 #library-dialog::backdrop { background: #0005; }
 #library-dialog .actions { justify-content: end; }
 #library-dialog p, #build-summary p { margin: 6px 0; }
+.build-source {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  position: relative;
+  isolation: isolate;
+  justify-self: start;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--separator);
+}
+.build-source::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px 50% 3px 3px;
+  border-radius: inherit;
+  background: var(--highlight, var(--card));
+  border: 1px solid var(--input, var(--separator));
+  box-shadow: 0 1px 3px #0002;
+}
+.build-source:has(button:last-child[aria-pressed="true"])::before { transform: translateX(100%); }
+@media (prefers-reduced-motion: no-preference) {
+  .build-source::before { transition: transform var(--control-motion, 230ms cubic-bezier(.2,.8,.22,1)); }
+}
+@media (forced-colors: active) {
+  .build-source button[aria-pressed="true"] { outline: 1px solid Highlight; }
+}
+#library-fields .build-source button {
+  min-width: 68px;
+  padding: 4px 14px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  box-shadow: none;
+}
+#library-fields .build-source button:is(:hover, [aria-pressed="true"]) { color: var(--text); }
+/* Both panels size the same track, including when the hint wraps or text is enlarged. */
+#library-fields > :is(.build-drop, .build-url) { grid-area: 2 / 1; min-width: 0; }
+#library-fields > :is(.build-drop, .build-url)[inert] { visibility: hidden; }
+.build-url { display: grid; align-content: center; gap: 6px; }
+#library-form:has(.build-source) #library-submit { width: 6.5em; }
+#library-fields .build-url input { color: var(--text); }
+#library-fields .build-drop {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 104px;
+  padding: 12px;
+  gap: 3px;
+  border: 1px dashed color-mix(in srgb, var(--secondary) 48%, transparent);
+  border-radius: 10px;
+  color: var(--secondary);
+  background: color-mix(in srgb, var(--background) 44%, transparent);
+  text-align: center;
+  cursor: pointer;
+}
+#library-fields .build-drop:where(:hover, :focus-within, [data-dragging]) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+#library-fields .build-drop:has(:focus-visible), #library-fields .build-drop[data-dragging] {
+  border-style: solid;
+  border-color: var(--ring, var(--accent));
+}
+#library-fields .build-drop input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
+.build-drop svg { margin-bottom: 4px; }
+.build-caption { font-weight: 500; color: var(--text); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.build-browse { color: var(--accent); }
+.build-properties { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.build-properties label { align-content: start; }
+.build-overrides summary { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 12px; color: var(--secondary); cursor: pointer; }
+.build-overrides summary::-webkit-details-marker { display: none; }
+.build-overrides summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  margin-inline: 1px 2px;
+}
+.build-overrides[open] summary::before { transform: rotate(135deg); }
+.build-overrides summary:hover, .build-overrides[open] summary { color: var(--text); }
+.build-overrides[open] .build-properties { margin: 8px 0; }
+@media (max-width: 420px) {
+  .build-properties { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+@media (pointer: coarse) {
+  .build-overrides summary, .build-source button { min-height: 44px; }
+  #library-fields .build-url input { min-height: 44px; font-size: 16px; }
+}
 #comment-list article { border-top: 1px solid var(--separator); padding: 10px 0; }
 #comment-list article:target { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 #comment-list article p { white-space: pre-wrap; margin: 6px 0; }

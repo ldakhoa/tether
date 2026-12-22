@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { filterSessions, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
+import { filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -604,6 +604,22 @@ test('a reading over several minutes names its span', async () => {
   assert.equal(stepReading(undefined, 'End', 0), undefined);
 });
 
+test('Resources includes current Mac cards and refreshes disconnected hosts without a device action', async () => {
+  const fleet = mixedFleet({ hosts: [mac('Lab', {}), mac('Studio', { connected: false })] });
+  const page = fleetPage(address => address.startsWith('/api/resources')
+    ? { status: 200, body: resources() } : { status: 200, body: fleet });
+  await settle();
+  const view = dashboard(page);
+  page.location.hash = '#resources';
+  page.showView();
+  await settle();
+  assert.equal(view.workspace().view, 'resources');
+  assert.deepEqual(view.workspace().hosts.map(host => [host.name, host.connected]), [['Lab', true], ['Studio', false]]);
+  page.render({ ...fleet, hosts: [mac('Lab', { connected: false })] });
+  assert.deepEqual(view.workspace().hosts.map(host => [host.name, host.connected]), [['Lab', false]]);
+  assert.ok(page.asked.every(path => !path.includes('/pairing') && !path.startsWith('/h/')));
+});
+
 test('the page shows the Macs or the Resources view by its address', async () => {
   const page = fleetPage((address) => address.startsWith('/api/resources')
     ? { status: 200, body: resources() }
@@ -658,6 +674,7 @@ async function uploadingBuild() {
   const requests: RequestStub[] = [];
   let size = 524288000;
   class RequestStub {
+    source: FormDataEntryValue | null = null;
     upload = {
       onprogress(_event: { lengthComputable: boolean; loaded: number; total: number }) {},
       onload() {},
@@ -669,7 +686,11 @@ async function uploadingBuild() {
     onabort() {}
     ontimeout() {}
     open(method: string, path: string) { assert.deepEqual([method, path], ['POST', '/api/v1/builds']); }
-    send(body: FormData) { assert.equal(body.get('label'), 'nightly'); requests.push(this); }
+    send(body: FormData) {
+      assert.equal(body.get('label'), 'nightly');
+      this.source = body.has('url') ? body.get('url') : null;
+      requests.push(this);
+    }
     abort() { this.onabort(); }
   }
   page.context.FormData = class {
@@ -684,6 +705,91 @@ async function uploadingBuild() {
   control('upload-build').onclick();
   return { page, control, submit, requests, fleet, links, resize: (next: number) => { size = next; } };
 }
+
+test('build links are explicit, mutually exclusive with files and kept out of progress and history', async () => {
+  const { page, control, requests, submit, links } = await uploadingBuild();
+  const fields = control('library-fields');
+  const [file, url] = byClass(fields, 'build-source-choice');
+  const [drop] = byClass(fields, 'build-drop');
+  const [remote] = byClass(fields, 'build-url');
+  assert.equal(file.getAttribute('aria-pressed'), 'true');
+  url.listeners.get('click')!({});
+  assert.equal(control('library-submit').textContent, 'Import');
+  assert.equal(drop.children.at(-1)?.disabled, true);
+  assert.equal(remote.children[0].children[0].disabled, false);
+  assert.equal(requests.length, 0);
+
+  let value = '';
+  let both = false;
+  page.context.URL = URL;
+  page.context.FormData = class extends FormData {
+    constructor() {
+      super();
+      this.set('label', 'nightly');
+      this.set('url', value);
+      if (both) this.set('file', new Blob(['file']));
+    }
+  };
+  for (value of ['bad link', 'https://localhost/test.zip', 'http://files.example.org/demo.zip',
+    'https://files.example.org/demo.app/', 'https://files.example.org/demo.ipa']) {
+    await submit();
+    assert.equal(control('library-feedback').className, 'detail failure');
+    assert.equal(requests.length, 0);
+  }
+  value = 'https://files.example.org/Notes.app?test=a%2Bb';
+  both = true;
+  await submit();
+  assert.equal(requests.length, 0);
+  both = false;
+  const waiting = submit();
+  assert.equal(requests[0].source, value);
+  assert.equal(control('build-filename').textContent, 'files.example.org');
+  assert.equal(control('library-cancel').textContent, 'Stop waiting');
+  control('library-cancel').onclick();
+  await waiting;
+  assert.match(control('library-feedback').textContent, /Check Builds before retrying/);
+  assert.deepEqual(links, []);
+  assert.equal(requests.length, 1);
+  const confirmed = submit();
+  requests[1].onload();
+  await confirmed;
+  assert.deepEqual(links, ['/?build=23#builds']);
+  assert.equal(fields.children.length, 0);
+});
+
+test('dropping a build updates the picker without submitting or replacing it on an ambiguous drop', async () => {
+  const { control, requests } = await uploadingBuild();
+  const fields = control('library-fields');
+  const area = fields.children.find((node: FakeNode) => node.className === 'build-drop');
+  const picker = area.children.find((node: FakeNode) => node.type === 'file');
+  const caption = area.children.find((node: FakeNode) => node.className === 'build-caption');
+  assert.equal(focus.active, picker);
+  assert.equal(picker.required, true);
+  assert.match(texts(area).join(' '), /500 MiB/);
+  const first = { name: 'Test <1>.apk', size: 2048 };
+  const second = { name: 'Notes.app.zip', size: 4096 };
+  const drop = (...files: (typeof first)[]) => {
+    let prevented = false;
+    area.ondrop({ preventDefault() { prevented = true; }, dataTransfer: { files } });
+    assert.equal(prevented, true);
+  };
+  drop(first);
+  assert.equal(caption.textContent, first.name);
+  assert.match(texts(area).join(' '), /2 KB/);
+  for (const invalid of [[], [first, second]]) {
+    drop(...invalid);
+    assert.match(control('library-feedback').textContent, /one build file/);
+    assert.deepEqual(picker.files, [first]);
+  }
+  picker.files = [second];
+  picker.onchange();
+  assert.equal(caption.textContent, second.name);
+  assert.equal(control('library-feedback').textContent, '');
+  fields.disabled = true;
+  drop(first);
+  assert.deepEqual(picker.files, [second]);
+  assert.equal(requests.length, 0);
+});
 
 test('build upload checks the hub limit, cancels once and waits for a confirmed build before navigating', async () => {
   const { control, submit, requests, resize, links } = await uploadingBuild();
@@ -986,6 +1092,26 @@ test('a shared run distinguishes environment failures and presents suggestions w
   assert.equal(view.workspace().runs, null);
 });
 
+test('the run preview links to the first failure, otherwise the step currently running', () => {
+  const flow = { idx: 0, name: 'Booking', status: 'running', steps: [
+    { status: 'passed', name: 'launch', durationMs: 80 },
+    { status: 'running', name: 'tap', durationMs: 0 },
+  ] };
+  assert.equal(previewStep(flow), 1);
+  assert.equal(previewStep({ ...flow, status: 'aborted' }), undefined);
+  assert.equal(previewStep({ ...flow, steps: [] }), undefined);
+  assert.equal(previewStep({ ...flow, steps: undefined }), undefined);
+  flow.steps[0].status = 'failed';
+  assert.equal(previewStep(flow), 0);
+});
+
+test('the timeline distinguishes waiting for a measurement from a zero-duration step', () => {
+  for (const status of ['pending', 'not-run', 'running', 'skipped']) assert.equal(runDuration({ status, durationMs: 0 }), '');
+  assert.equal(runDuration({ status: 'running', durationMs: 2350 }), '2.4 s');
+  assert.equal(runDuration({ status: 'passed', durationMs: 0 }), '0 ms');
+  assert.equal(runDuration({ status: 'failed' }), '');
+});
+
 test('live links on a run are local and follow the running flow on each device', async () => {
   const first = '00000000-0000-4000-8000-00000000a001';
   const second = '00000000-0000-4000-8000-00000000a002';
@@ -996,7 +1122,7 @@ test('live links on a run are local and follow the running flow on each device',
       { id: 'https://example.com/other', sessionId: 'three', slot: 2 }],
     flows: [
       { idx: 0, name: 'Ready', status: 'passed', device: { sessionId: 'one' } },
-      { idx: 1, name: 'Login', status: 'running', device: { sessionId: 'one', deviceName: 'Test phone' } },
+      { idx: 1, name: 'Login', status: 'running', device: { sessionId: 'one', deviceName: 'Test phone', platform: 'android' } },
       { idx: 2, name: 'Search', status: 'running', device: { sessionId: 'two', deviceName: 'Test tablet' } },
     ],
   } } : { status: 401, body: {} }, '?run=active');
@@ -1012,7 +1138,7 @@ test('live links on a run are local and follow the running flow on each device',
   const result = dashboard(page).workspace().runs;
   assert.ok(result && 'run' in result);
   assert.deepEqual(JSON.parse(JSON.stringify(result.run.live)), [
-    { href: `/watch#${first}`, name: 'Test phone', flow: 'Login' },
+    { href: `/watch#${first}`, name: 'Test phone', platform: 'android', flow: 'Login' },
     { href: `/watch#${second}`, name: 'Test tablet', flow: 'Search' },
   ]);
   assert.deepEqual(page.posted, []);
@@ -1616,7 +1742,7 @@ async function liveRunPage() {
   });
   const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), page.context);
-  const view = dashboard(page);
+  const view = dashboard(page, false, false, true);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1636,6 +1762,39 @@ async function liveRunPage() {
   };
   return { items, page, list, timers, tick, view, hide, viewport, respond: (code: number) => { status = code; } };
 }
+
+test('run filters keep the current rows visible but inactive until the new list or an error arrives', async () => {
+  const { items, page, list, tick, view, respond } = await liveRunPage();
+  const id = '328ab384-d108-46dc-88c0-713b7ec800ab';
+  items.push({ id, status: 'failed' });
+  await tick(15000);
+  const old = list();
+  const status = page.element('run-status') as FakeNode & { onchange(): void };
+  for (const value of ['running', 'passed']) {
+    status.value = value;
+    status.onchange();
+    assert.equal(list().filtering, true);
+    assert.equal(list().items, old.items);
+    assert.equal(old.open!(`/?run=${id}#runs`), true);
+    assert.equal(page.location.search.includes('run='), false);
+    await assert.rejects(old.preview!(id, new AbortController().signal), /no longer available/);
+  }
+  items.length = 0;
+  await tick(200);
+  assert.equal(list().filtering, undefined);
+  assert.equal(list().items.length, 0);
+  assert.equal(page.asked.some(path => path.includes('status=running')), false);
+  assert.ok(page.asked.at(-1)?.includes('status=passed'));
+  status.value = 'failed';
+  status.onchange();
+  respond(503);
+  await tick(200);
+  assert.equal(view.workspace().runs, null);
+  respond(200);
+  items.push({ id, status: 'failed' });
+  await tick(5000);
+  assert.equal(list().items[0].id, id);
+});
 
 test('live history discovers new CI runs after idle periods, pauses in hidden tabs and respects manual pause', async () => {
   const { items, page, list, timers, tick, hide } = await liveRunPage();
@@ -1790,6 +1949,40 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
   await assert.rejects(stale);
   await assert.rejects(preview(id, new AbortController().signal));
   assert.equal(calls.length, 4);
+});
+
+test('opening a list from a filtered tab keeps the dashboard and adds a clean history entry', async () => {
+  const page = fleetPage(undefined, '?status=failed', '#runs');
+  await settle();
+  const pushed: string[] = [];
+  page.context.history.pushState = (state: unknown, title: string, href: string) => {
+    pushed.push(href);
+    page.context.history.replaceState(state, title, href);
+    page.location.hash = href.slice(href.indexOf('#'));
+  };
+  const view = dashboard(page);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  const open = view.workspace().openList;
+  assert.ok(open);
+  assert.equal(open('/?build=128#builds'), false);
+  assert.equal(open('/account'), false);
+  assert.equal(open('#macs'), false);
+  assert.equal(open('/#builds'), true);
+  assert.equal(view.workspace().view, 'builds');
+  assert.equal(page.location.search, '');
+  // A repeated click on the current page is handled without another history entry or load.
+  const current = view.workspace();
+  assert.equal(open('/#builds'), true);
+  assert.equal(view.workspace(), current);
+  assert.equal(open('/#runs'), false);
+  page.location.search = '?build=128';
+  assert.equal(open('/#runs'), true);
+  assert.equal(view.workspace().view, 'runs');
+  page.location.search = '?status=failed';
+  page.render(mixedFleet({ accounts: false }));
+  assert.equal(open('/#builds'), false);
+  assert.deepEqual(pushed, ['/#builds', '/#runs']);
+  assert.deepEqual(page.posted, []);
 });
 
 test('run navigation remembers the list only in the current account history and rejects stale opens', async () => {
@@ -2135,10 +2328,10 @@ function groupsOf(page: ReturnType<typeof fleetPage>): Array<[string, string[]]>
   });
 }
 
-function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
+function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false, search = false, pendingRunFilters = false) {
   const history: Dashboard[] = [];
   page.context.connectFleetDashboard((snapshot: Dashboard) => history.push(snapshot), {
-    buildReview: sharedBuilds, buildPicker: sharedBuilds,
+    buildReview: sharedBuilds, buildPicker: sharedBuilds, search, pendingRunFilters,
   });
   return {
     latest: () => history.at(-1)!,
@@ -2259,6 +2452,29 @@ test('saved device views reopen live filters, keep names private and ignore old 
   assert.equal(page.posted.length, 1);
 });
 
+test('workspace search is opt-in for the dashboard and never opens a device on arrival or refresh', async () => {
+  const page = fleetPage(undefined, '', '#search');
+  await settle();
+  const old = dashboard(page);
+  page.render(mixedFleet({ accounts: false }));
+  assert.equal(old.workspace().view, 'macs');
+  const view = dashboard(page, false, true);
+  assert.equal(view.workspace().view, 'search');
+  assert.equal(page.element('macs').hidden, true);
+  assert.equal(view.workspace().searchCatalog, undefined);
+  const result = view.workspace().searchDevices?.('pixel')?.[0];
+  assert.ok(result);
+  page.render(mixedFleet({ accounts: false, page: false }));
+  assert.equal(view.workspace().view, 'search');
+  assert.equal(view.workspace().canOpen, false);
+  await result.open();
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  assert.deepEqual(page.posted, []);
+  page.location.hash = '#macs';
+  page.showView();
+  assert.equal(view.workspace().view, 'macs');
+});
+
 test('command search spans device filters, matches all terms and never pairs on a stale result', async () => {
   const page = fleetPage();
   await settle();
@@ -2376,6 +2592,138 @@ test('a Viewer comment link hands one review to the shared inspector without fet
   assert.equal(view.latest().view, 'welcome');
 });
 
+test('build filters keep the list in place and accept another choice while results are pending', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  await settle();
+  const initial = view.workspace().library;
+  assert.ok(initial && 'items' in initial && initial.items?.length === 1 && initial.preview);
+  const filter = page.context.document.getElementById('review-filter');
+  const pending = new Map<string, (items: unknown[]) => void>();
+  page.context.fetch = (url: string) => new Promise(resolve => {
+    const query = new URL(url, 'https://example.com');
+    assert.equal(query.pathname, '/api/v1/builds');
+    assert.equal(query.searchParams.get('app_id'), '4');
+    pending.set(query.searchParams.get('status')!, items => resolve({ ok: true, json: async () => ({ items, total: items.length }) }));
+  });
+  for (const value of ['Backlog', 'Done']) {
+    filter.value = value;
+    filter.onchange();
+    const loading = view.workspace().library;
+    assert.ok(loading && 'items' in loading && loading.loading);
+    assert.equal(loading.items, initial.items);
+    assert.equal(page.element('library-message').className, 'sr-only');
+    assert.equal(page.context.document.getElementById('releases').inert, false);
+    assert.ok(pending.has(value));
+  }
+  await assert.rejects(initial.preview(23, new AbortController().signal), /no longer available/);
+  pending.get('Done')!([]);
+  await settle();
+  const latest = view.workspace().library;
+  assert.ok(latest && 'items' in latest && !latest.loading && latest.items?.length === 0);
+  assert.equal(latest.empty, 'No builds match these filters.');
+  pending.get('Backlog')!([sampleBuild]);
+  await settle();
+  assert.equal(view.workspace().library, latest);
+});
+
+test('returning to Builds keeps the catalog still while rechecking apps and releases', async () => {
+  const apps = [{ id: 4, name: 'Notes' }];
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: apps };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  const viewer = mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' });
+  page.render(viewer);
+  await settle();
+  const catalog = view.workspace().library;
+  assert.ok(catalog && 'items' in catalog && catalog.items?.length === 1 && catalog.preview);
+  page.location.hash = '#sessions';
+  page.showView();
+  let finish: () => void;
+  page.context.fetch = async (url: string) => {
+    if (url === '/api/v1/apps') return { ok: true, json: async () => apps };
+    assert.match(url, /builds\?app_id=4/);
+    return new Promise(resolve => {
+      finish = () => resolve({ ok: true, json: async () => ({ items: [], total: 0 }) });
+    });
+  };
+  page.location.hash = '#builds';
+  page.showView();
+  const busy = () => {
+    const loading = view.workspace().library;
+    assert.ok(loading && 'items' in loading && loading.loading);
+    assert.equal(loading.items, catalog.items);
+    assert.equal(page.element('library-message').className, 'sr-only');
+  };
+  busy();
+  await settle();
+  busy();
+  await assert.rejects(catalog.preview(23, new AbortController().signal), /no longer available/);
+  finish!();
+  await settle();
+  const updated = view.workspace().library;
+  assert.ok(updated && 'items' in updated && !updated.loading && updated.items?.length === 0);
+  apps.length = 0;
+  page.showView();
+  await settle();
+  const empty = view.workspace().library;
+  assert.ok(empty && 'apps' in empty && !empty.loading && !empty.apps.length && !empty.items);
+  page.render({ ...viewer, member_id: 'two' });
+  assert.equal(view.workspace().library, null);
+});
+
+test('switching tabs during an app change cannot restore builds under the wrong app', async () => {
+  const apps = [{ id: 4, name: 'Notes' }, { id: 5, name: 'Calendar' }];
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: apps };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const notes = view.workspace().library;
+  assert.ok(notes && 'apps' in notes && notes.items?.length === 1);
+  const pending: (() => void)[] = [];
+  page.context.fetch = async (url: string) => {
+    if (url === '/api/v1/apps') return { ok: true, json: async () => apps };
+    assert.match(url, /builds\?app_id=5/);
+    return new Promise(resolve => pending.push(() => resolve({ ok: true, json: async () => ({ items: [], total: 0 }) })));
+  };
+  notes.selectApp(5);
+  page.location.hash = '#sessions';
+  page.showView();
+  page.location.hash = '#builds';
+  page.showView();
+  await settle();
+  const calendar = view.workspace().library;
+  assert.ok(calendar && 'apps' in calendar && calendar.selected === 5);
+  assert.equal(page.element('app-title').textContent, 'Calendar');
+  assert.equal(calendar.items, null);
+  assert.equal(pending.length, 2);
+  pending[1]();
+  await settle();
+  const loaded = view.workspace().library;
+  assert.ok(loaded && 'items' in loaded && !loaded.loading && loaded.items?.length === 0);
+  pending[0]();
+  await settle();
+  assert.equal(view.workspace().library, loaded);
+});
+
 test('the app breadcrumb selects its catalog and lets the user change apps', async () => {
   const page = fleetPage(address => {
     if (address.endsWith('/apps')) return { status: 200, body: [{ id: 3, name: 'Other' }, { id: 4, name: 'Notes' }] };
@@ -2390,8 +2738,19 @@ test('the app breadcrumb selects its catalog and lets the user change apps', asy
   const library = view.workspace().library;
   assert.ok(library && 'apps' in library);
   assert.equal(library.selected, 4);
+  const previousRequests = page.asked.length;
+  library.selectApp(4);
+  assert.equal(page.asked.length, previousRequests);
   library.selectApp(3);
+  const pending = view.workspace().library;
+  assert.ok(pending && 'apps' in pending && pending.loading);
+  assert.equal(pending.selected, 3);
+  assert.equal(pending.items, library.items);
+  assert.equal(page.element('app-title').textContent, 'Notes');
+  assert.equal(page.element('library-message').className, 'sr-only');
   await settle();
+  assert.equal(page.element('app-title').textContent, 'Other');
+  assert.equal(page.asked.length, previousRequests + 1);
   assert.equal(page.location.search, '?app=3');
   assert.match(page.asked.at(-1)!, /app_id=3/);
 });

@@ -65,7 +65,7 @@ buildLibrary = (() => {
   };
   for (const status of reviews) filter.append(option(status, status));
 
-  function field(name, label, value = '', choices) {
+  function field(name, label, value = '', choices, parent = fields) {
     const wrapper = element('label', '', label);
     const control = element(choices ? 'select' : 'input');
     control.name = name;
@@ -77,7 +77,7 @@ buildLibrary = (() => {
     }
     control.value = value ?? '';
     wrapper.append(control);
-    fields.append(wrapper);
+    parent.append(wrapper);
     return control;
   }
 
@@ -106,10 +106,25 @@ buildLibrary = (() => {
     cancel.textContent = 'Cancel';
   }
 
+  const linkHint = 'Enter a direct HTTPS link to a build on a public host.';
+  function buildURL(value) {
+    let url;
+    try { url = new URL(value); } catch { throw new Error(linkHint); }
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
+      !/\.[a-z]+$/.test(url.hostname) || /\.(localhost|local|internal|arpa)$/.test(url.hostname) ||
+      url.href.length > 8192) throw new Error(linkHint);
+    if (url.pathname.endsWith('/')) throw new Error('Link to a file. For an .app folder, zip it first.');
+    if (/\.ipa$/i.test(url.pathname)) throw new Error('Use a ZIP containing a simulator .app. Device .ipa files won’t work.');
+    return url;
+  }
+
   function uploadBuild(form) {
+    if (form.has('url') && form.has('file')) throw new Error('Choose either a build file or a URL.');
+    const link = form.has('url') ? buildURL(form.get('url')) : null;
     const file = form.get('file');
-    if (!file?.size) throw new Error('Choose a nonempty build file.');
-    if (maxBuildBytes && file.size > maxBuildBytes) {
+    if (link) form.set('url', link.href);
+    else if (!file?.size) throw new Error('Choose a nonempty build file.');
+    if (!link && maxBuildBytes && file.size > maxBuildBytes) {
       throw new Error(`This file exceeds the hub’s limit of ${uploadSize(maxBuildBytes)}. Choose a smaller build.`);
     }
     return new Promise((resolve, reject) => {
@@ -118,7 +133,7 @@ buildLibrary = (() => {
       request.responseType = 'json';
       request.timeout = 21 * 60 * 1000;
       transfer = request;
-      let sent = false;
+      let sent = !!link;
       const uncertain = 'Check Builds before retrying. The hub may have saved this build.';
       const checking = () => {
         if (request !== transfer || sent) return;
@@ -157,21 +172,28 @@ buildLibrary = (() => {
       };
       fields.disabled = true;
       get('library-scroll').hidden = get('library-submit').hidden = true;
-      get('build-filename').textContent = file.name;
+      get('build-filename').textContent = link ? link.hostname : file.name;
       get('build-filename').hidden = false;
-      cancel.textContent = 'Cancel upload';
+      cancel.textContent = link ? 'Stop waiting' : 'Cancel upload';
       get('build-transfer').hidden = false;
       progress.removeAttribute('value');
       percent.textContent = '';
-      feedback(`Uploading ${uploadSize(file.size)}…`, false, 'library-feedback');
+      feedback(link ? 'The hub is downloading and checking the build. It may finish if you stop waiting.'
+        : `Uploading ${uploadSize(file.size)}…`, false, 'library-feedback');
       cancel.focus();
       request.send(form);
     });
   }
 
-  cancel.onclick = () => transfer ? transfer.abort() : dialog.close();
+  function closeDialog() {
+    // Remove signed links synchronously, including when another account takes over.
+    fields.replaceChildren();
+    dialog.close();
+  }
+  cancel.onclick = () => transfer ? transfer.abort() : closeDialog();
   dialog.oncancel = event => {
     if (get('library-submit').disabled) event.preventDefault();
+    else fields.replaceChildren();
     transfer?.abort();
   };
   get('library-form').onsubmit = async event => {
@@ -180,8 +202,8 @@ buildLibrary = (() => {
     const operation = submit;
     const form = new FormData(event.currentTarget);
     get('library-submit').disabled = true;
-    cancel.disabled = !form.has('file');
-    if (!form.has('file')) feedback('Saving…', false, 'library-feedback');
+    cancel.disabled = !form.has('file') && !form.has('url');
+    if (cancel.disabled) feedback('Saving…', false, 'library-feedback');
     try {
       const result = await operation(form);
       if (submit !== operation) return;
@@ -189,7 +211,7 @@ buildLibrary = (() => {
         feedback('Upload cancelled. Your file and settings are still here.', false, 'library-feedback');
         return;
       }
-      dialog.close();
+      closeDialog();
       if (result?.removed) {
         if (current?.id !== result.removed || get('builds').hidden) return;
         page = 0;
@@ -213,30 +235,136 @@ buildLibrary = (() => {
     }
   };
 
+  function buildSource() {
+    // Keep the native file input as the single source for the picker, drop target and FormData.
+    const area = element('label', 'build-drop');
+    const file = element('input');
+    file.type = 'file';
+    file.name = 'file';
+    file.accept = '.zip,.tar.gz,.tgz,.apk';
+    file.required = true;
+    file.setAttribute('aria-label', 'Simulator app or Android package');
+    file.setAttribute('aria-describedby', 'build-formats');
+    const icon = svg('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true });
+    const path = svg('path');
+    icon.append(path);
+    const caption = element('span', 'build-caption');
+    const info = element('span', 'detail');
+    info.id = 'build-formats';
+    const limit = maxBuildBytes ? ` · Up to ${uploadSize(maxBuildBytes)}` : '';
+    function describe() {
+      const selected = file.files?.[0];
+      if (selected) {
+        path.setAttribute('d', 'M6 3h8l4 4v14H6z M14 3v5h4 M9 14l2 2 4-5');
+        caption.textContent = selected.name;
+        caption.dir = 'auto';
+        info.textContent = `${bytes(selected.size)} · `;
+        info.append(element('span', 'build-browse', 'Change file'));
+      } else {
+        path.setAttribute('d', 'M12 15V3m-5 5 5-5 5 5 M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3');
+        caption.textContent = 'Drop a build here or ';
+        caption.append(element('span', 'build-browse', 'browse'));
+        info.textContent = `.app.zip, .tar.gz, .tgz or .apk${limit}`;
+      }
+    }
+    file.onchange = () => {
+      feedback('', false, 'library-feedback');
+      describe();
+    };
+    area.ondragover = event => {
+      event.preventDefault();
+      if (!fields.disabled) area.setAttribute('data-dragging', '');
+    };
+    area.ondragleave = () => area.removeAttribute('data-dragging');
+    area.ondrop = event => {
+      event.preventDefault();
+      area.removeAttribute('data-dragging');
+      if (fields.disabled) return;
+      const files = event.dataTransfer.files;
+      if (files.length !== 1) {
+        feedback('Drop one build file at a time.', true, 'library-feedback');
+        return;
+      }
+      file.files = files;
+      file.onchange();
+    };
+    file.oninvalid = event => {
+      event.preventDefault();
+      feedback('Choose a build file to upload.', true, 'library-feedback');
+      file.focus();
+    };
+    describe();
+    area.append(icon, caption, info, file);
+    const choices = element('div', 'build-source');
+    choices.setAttribute('role', 'group');
+    choices.setAttribute('aria-label', 'Build source');
+    const fromFile = button('File', true, () => choose(false));
+    const fromURL = button('From URL', true, () => choose(true));
+    fromFile.className = fromURL.className = 'build-source-choice';
+    choices.append(fromFile, fromURL);
+    const remote = element('div', 'build-url');
+    const url = field('url', 'Build URL', '', null, remote);
+    url.type = 'url';
+    url.maxLength = 8192;
+    url.spellcheck = false;
+    url.autocapitalize = 'none';
+    url.placeholder = 'https://example.com/Notes.app.zip';
+    url.setAttribute('aria-describedby', 'build-url-hint');
+    const hint = element('span', 'detail', `Use a direct HTTPS link to a ZIP with one simulator .app or an APK${limit}.`);
+    hint.id = 'build-url-hint';
+    remote.append(hint);
+    url.oninput = () => feedback('', false, 'library-feedback');
+    url.oninvalid = event => {
+      event.preventDefault();
+      feedback(linkHint, true, 'library-feedback');
+      url.focus();
+    };
+    // Only the active source can validate or enter FormData. Keep the other
+    // draft for switching back, then discard signed links on dismissal.
+    function choose(link) {
+      area.inert = file.disabled = link;
+      remote.inert = url.disabled = !link;
+      url.required = link;
+      file.required = !link;
+      fromFile.setAttribute('aria-pressed', String(!link));
+      fromURL.setAttribute('aria-pressed', String(link));
+      get('library-submit').textContent = link ? 'Import' : 'Upload';
+      feedback('', false, 'library-feedback');
+      (link ? url : file).focus();
+    }
+    fields.append(choices, area, remote);
+    choose(false);
+  }
+
   function editBuild(build) {
     present(build ? 'Edit Build' : 'Upload Build', build ? 'Save' : 'Upload', async form => {
       if (!build) return uploadBuild(form);
       await api(`builds/${build.id}`, 'PATCH', Object.fromEntries(form));
       return { review: !!current };
     });
+    const properties = build ? fields : element('div', 'build-properties');
     if (!build) {
-      const file = field('file', 'Simulator app or Android package');
-      file.type = 'file';
-      file.accept = '.zip,.tar.gz,.tgz,.apk';
-      file.required = true;
-      const limit = maxBuildBytes ? ` Up to ${uploadSize(maxBuildBytes)}.` : '';
-      fields.append(element('div', 'detail', `Choose or drop a .app.zip, .tar.gz, .tgz or .apk file.${limit}`));
-      field('app_id', 'App', selected ?? '', [['', 'Match by identifier'], ...apps.filter(app => !app.unassigned).map(app => [app.id, app.name])]);
+      buildSource();
+      fields.append(properties);
+      field('app_id', 'App', selected ?? '', [['', 'Match by identifier'], ...apps.filter(app => !app.unassigned).map(app => [app.id, app.name])], properties);
     }
-    field(build ? 'status_label' : 'status', 'Review', build?.status_label, [['', 'Not set'], ...reviews.map(status => [status, status])]);
+    field(build ? 'status_label' : 'status', 'Review', build?.status_label, [['', 'Not set'], ...reviews.map(status => [status, status])], properties);
     field(build ? 'version_label' : 'label', 'Label', build?.version_label).placeholder = 'Branch or environment';
+    const overrides = build ? fields : element('details', 'build-overrides');
+    if (!build) {
+      overrides.append(element('summary', '', 'Version and build number'));
+      fields.append(overrides);
+    }
+    const versions = element('div', 'build-properties');
+    overrides.append(versions);
     for (const [key, label] of [['version_name', 'Version'], ['build_number', 'Build number']]) {
       const original = build?.binary[key];
-      const input = field(key, label, build?.[key] !== original ? build?.[key] : '');
+      const input = field(key, label, build?.[key] !== original ? build?.[key] : '', undefined, versions);
       input.placeholder = original || 'Use the file’s value';
       if (original) input.parentElement.append(element('span', 'detail', `In the file: ${original}`));
     }
-    fields.append(element('p', 'detail', 'Overrides only affect the library. Clear a value to use the file’s version or build number.'));
+    overrides.append(element('p', 'detail', 'Changes apply only to this library. Leave blank to use the values from the file.'));
   }
 
   get('upload-build').onclick = () => editBuild(null);
@@ -359,6 +487,7 @@ buildLibrary = (() => {
           const { status, available, sessionId } = buildDevice(device, host, fleet);
           return {
             key: JSON.stringify([host.id, device.id]), name: device.name, platform: device.platform, host: host.name, available,
+            model: device.model, state: device.state, factor: formFactor(device),
             detail: deviceDetail(host, device), status, waiting: startText(device, host, fleet.member_id),
             favorite: !!device.favorite, toggleFavorite: null, edit: null,
             open: async () => {
@@ -471,7 +600,7 @@ buildLibrary = (() => {
     const app = selected;
     async function preview(id, signal) {
       const available = () => !signal.aborted && owner === member && app === selected && location.hash === '#builds'
-        && snapshot?.preview === preview && snapshot.items?.some(item => item.id === id);
+        && snapshot?.preview === preview && !snapshot.loading && snapshot.items?.some(item => item.id === id);
       if (!Number.isSafeInteger(id) || id <= 0 || !available()) throw new Error('This build is no longer available.');
       const result = await api(`builds/${id}/preview`, 'GET', undefined, signal);
       if (!available() || result?.build?.id !== id || result.build.app_id !== app) throw new Error('This build is no longer available.');
@@ -487,10 +616,10 @@ buildLibrary = (() => {
       return { title, status, detail, deletion, original, name: build.name, bundle: build.bundle_id, recordings, total,
         comments: comments.map(note => ({ ...note, posted: date(note.createdAt) })) };
     }
-    snapshot = { ...snapshot, loading: false, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
+    snapshot = { ...snapshot, loading: false, items: items.map(buildRow), itemsFor: app, page: page + 1, pages: pagesCount, preview,
       empty: search.value || filter.value ? 'No builds match these filters.' : 'No builds yet.',
-      previous: page > 0 ? () => { page--; load(); } : null,
-      next: page + 1 < pagesCount ? () => { page++; load(); } : null };
+      previous: page > 0 ? () => { page--; loadResults(); } : null,
+      next: page + 1 < pagesCount ? () => { page++; loadResults(); } : null };
     if (dashboard) return publishDashboard();
     const list = get('build-list');
     const pages = get('build-pages');
@@ -517,18 +646,22 @@ buildLibrary = (() => {
   }
 
   function selectApp(id) {
+    if (!apps.some(app => app.id === id)) return;
+    if (id === selected && snapshot?.items && !snapshot.loading && !page && !search.value && !filter.value) return;
     selected = id;
     if (new URLSearchParams(location.search).has('app')) history.replaceState(null, '', `/?app=${id}#builds`);
     search.value = filter.value = '';
     page = 0;
-    load();
+    load({ switching: true });
   }
 
-  function drawApps() {
+  function drawApps(keepResults = false) {
     const list = get('app-list');
     list.replaceChildren();
     if (!apps.some(app => app.id === selected)) selected = apps[0]?.id ?? null;
-    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp, items: null };
+    const keep = keepResults && selected != null && selected === snapshot?.itemsFor;
+    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp,
+      ...(keep ? { items: snapshot.items, itemsFor: selected, loading: true } : { items: null }) };
     get('app-title').textContent = apps.find(app => app.id === selected)?.name ?? '';
     if (!dashboard) for (const app of apps) {
       const control = button(app.name, true, () => selectApp(app.id));
@@ -632,15 +765,28 @@ buildLibrary = (() => {
     load();
   }
 
-  async function load() {
+  function loadResults() {
+    return load({ resultsOnly: true });
+  }
+
+  async function load({ switching = false, resultsOnly = false } = {}) {
     clearTimeout(debounce);
     testing = null;
     const serial = ++generation;
     const query = new URLSearchParams(location.search);
     const buildId = query.get('build');
+    const app = query.get('app');
     const detail = /^[1-9]\d*$/.test(buildId) && Number.isSafeInteger(Number(buildId));
+    // Keep the last results on screen until the next set is ready. Only an
+    // app switch needs to lock the title, Manage App and filter controls too.
+    const swap = (switching || resultsOnly) && !!dashboard && !detail && !!snapshot?.apps && selected != null;
+    // The selected app changes immediately, but its rows arrive later. Only reuse
+    // the last complete list when returning to the app those rows belong to.
+    const refreshing = !swap && !!dashboard && !detail && !!snapshot?.items && selected === snapshot.itemsFor
+      && (!app || app === String(selected));
+    get('releases').inert = (swap && switching) || (!swap && !detail && !!snapshot?.items && !refreshing);
     if (detail || snapshot?.review) snapshot = null;
-    else if (snapshot) snapshot = { ...snapshot, selected, items: null };
+    else if (snapshot) snapshot = { ...snapshot, selected, loading: true, items: swap || refreshing ? snapshot.items : null };
     publishDashboard();
     if (String(current?.id) !== buildId) {
       commentForm.reset();
@@ -652,11 +798,7 @@ buildLibrary = (() => {
     get('library-title').textContent = detail ? 'Review' : 'Builds';
     get('add-app').hidden = get('upload-build').hidden = detail || !editable;
     feedback('Loading…');
-    // What is drawn is from before; the page says so instead of reading it as an empty library.
-    if (snapshot && !snapshot.review) {
-      snapshot = { ...snapshot, loading: true };
-      publishDashboard();
-    }
+    if (swap || refreshing) get('library-message').className = 'sr-only';
     try {
       if (detail) {
         const [build, notes, movies] = await Promise.all([api(`builds/${buildId}`),
@@ -679,18 +821,20 @@ buildLibrary = (() => {
         }
         feedback('');
       } else {
-        const result = await api('apps');
-        if (serial !== generation) return;
-        apps = result;
-        const app = query.get('app');
-        if (app && apps.some(item => String(item.id) === app)) selected = Number(app);
-        drawApps();
-        if (!selected) return;
+        if (!swap) {
+          const result = await api('apps');
+          if (serial !== generation) return;
+          apps = result;
+          if (app && apps.some(item => String(item.id) === app)) selected = Number(app);
+          drawApps(refreshing);
+          if (!selected) return;
+        }
         const params = new URLSearchParams({ app_id: selected, limit: 100, page, q: search.value, status: filter.value });
         get('build-list').replaceChildren();
         get('build-pages').replaceChildren();
         const builds = await api(`builds?${params}`);
         if (serial === generation) {
+          if (swap && switching) get('app-title').textContent = apps.find(app => app.id === selected).name;
           feedback('');
           releases(builds);
           return true;
@@ -698,18 +842,21 @@ buildLibrary = (() => {
       }
     } catch (error) {
       if (serial !== generation) return;
-      if (snapshot && !snapshot.review) {
+      if (swap || refreshing) drawApps();
+      else if (snapshot && !snapshot.review) {
         snapshot = { ...snapshot, loading: false };
         publishDashboard();
       }
       feedback(error.message, true);
       if (detail) get('library-message').append(' ', button('All Builds', true, () => navigate(null)));
+    } finally {
+      if (serial === generation) get('releases').inert = false;
     }
   }
 
   get('reload-library').onclick = load;
-  search.oninput = () => { generation++; page = 0; clearTimeout(debounce); debounce = setTimeout(load, 200); };
-  filter.onchange = () => { page = 0; load(); };
+  search.oninput = () => { generation++; page = 0; clearTimeout(debounce); debounce = setTimeout(loadResults, 200); };
+  filter.onchange = () => { page = 0; loadResults(); };
 
   function show(visible, fleet) {
     generation++;
@@ -720,7 +867,7 @@ buildLibrary = (() => {
       submit = null;
       transfer?.abort();
       resetControls();
-      if (dialog.open) dialog.close();
+      if (dialog.open) closeDialog();
     }
     if (member !== fleet?.member_id || role !== fleet?.role || !fleet) {
       member = fleet?.member_id;

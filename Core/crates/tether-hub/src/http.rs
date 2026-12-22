@@ -1444,6 +1444,10 @@ async fn config(shared: &Shared, id: &str, member: &Member, video_link: &str) ->
             // share no protocol version it can say which of the two to update.
             settings.insert("fleetHub".into(), serde_json::Value::Bool(true));
             settings.insert("fleetVideoLink".into(), json!(video_link));
+            // Only the hub can advertise account-backed actions. A Mac's own
+            // settings must not turn on services this hub does not provide.
+            settings.remove("fleetQA");
+            settings.remove("fleetCapture");
             settings.remove("fleetMember");
             if shared.fleet().has_accounts() {
                 settings.insert(

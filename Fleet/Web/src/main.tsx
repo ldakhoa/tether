@@ -1,8 +1,11 @@
 import './style.css';
+import { DeviceGlyphLight } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
 import { initializeTheme } from './theme.ts';
+import { Tooltip as Rail } from '@base-ui/react/tooltip';
+import type { CSSProperties, ReactNode } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import {
-  Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, Keyboard, KeyRound, ListChecks, LogOut, Radio,
+  Activity, ArrowLeft, Boxes, ChevronDown, ChevronRight, Keyboard, KeyRound, ListChecks, LogOut, Radio,
   MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, Star, UserRound, UsersRound, Webhook, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -14,14 +17,16 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
-import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
+import { Choice, FilterShortcuts, FilterTabs, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
+import { SidebarResize } from './SidebarResize.tsx';
 import { Keys, ShortcutGuide } from './ShortcutGuide.tsx';
 import { pageKey } from './shortcuts.ts';
 import { commands, destinations, navigationNames, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
-import { Overview, WaitingSessions } from './Overview.tsx';
+import { MacResources, Overview, WaitingSessions } from './Overview.tsx';
 import { SessionReminder, Sessions } from './Sessions.tsx';
+import { WorkspaceSearch } from './WorkspaceSearch.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
 import { Builds } from './Builds.tsx';
@@ -36,7 +41,7 @@ import { pathLink } from './routeLinks.ts';
 import { keepDialogOpeners } from './dialogFocus.ts';
 
 type Draw = (model: Dashboard) => void;
-declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
+declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean; search: boolean; pendingRunFilters: boolean }): void;
 declare function connectSettingsDashboard(draw: Draw, features: { profile: boolean; invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean }): void;
 
 // Every request below tells the pages, in one place, when the hub does not answer.
@@ -50,14 +55,28 @@ const navigationIcons: Record<string, LucideIcon> = {
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
 };
 
-function NavigationItem({ href, label, active, count, compact }: Destination & { compact: boolean }) {
+type RailHandle = Rail.Handle<ReactNode>;
+
+function NavigationItem({ href, label, active, count, rail, enabled, compact, openList }: Destination & {
+  rail: RailHandle; enabled: boolean; compact: boolean; openList?: FleetView['openList'];
+}) {
   const Symbol = navigationIcons[href] ?? Settings;
-  return (
-    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...navigationNames(label, compact)}>
+  const shortcut = enabled && pageKey(href);
+  const { title, ...names } = navigationNames(label, compact);
+  const link = (
+    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...names}
+      onClick={event => {
+        if (event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (openList?.(href)) event.preventDefault();
+        if (href.includes('#')) window.scrollTo(0, 0);
+      }}>
       <Symbol size={16} strokeWidth={1.85} aria-hidden /><span>{label}</span>
       {count !== undefined && <span className="ml-auto hidden text-xs tabular-nums opacity-70 md:block">{count}</span>}
     </a>
   );
+
+  return <Rail.Trigger handle={rail} disabled={!compact} delay={0} closeDelay={90} render={link}
+    payload={<><span>{title ?? label}</span>{shortcut && <Keys keys={['G', shortcut]} />}</>} />;
 }
 
 function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
@@ -77,18 +96,28 @@ function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
     return () => popup.close();
   }, []);
   useLayoutEffect(() => {
-    dialog.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+    const row = dialog.current?.querySelector<HTMLElement>('[aria-selected=true]');
+    if (!row) return;
+    row.scrollIntoView({ block: 'nearest' });
+    const list = row.closest<HTMLElement>('[role=listbox]')!;
+    const position = () => {
+      list.style.setProperty('--row-y', row.offsetTop + 'px');
+      list.style.setProperty('--row-height', row.offsetHeight + 'px');
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [selected, query]);
   function go(index: number) {
     if (index < 0) return;
     onDismiss();
     matches[index].run();
   }
-  return createPortal(<dialog ref={dialog} aria-label="Jump to" className="w-[min(720px,92vw)] border border-border p-0 text-foreground"
+  return createPortal(<dialog ref={dialog} aria-label="Jump to" className="command-menu w-[min(720px,92vw)] p-0 text-foreground"
     onCancel={onDismiss} onClick={event => { if (event.target === event.currentTarget) onDismiss(); }}>
-    <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-      <Search size={16} className="text-muted-foreground" aria-hidden />
-      <Input aria-label="Search commands" placeholder="Search or run a command…" role="combobox" aria-expanded="true" aria-autocomplete="list"
+    <div className="command-field flex items-center gap-2">
+      <Input aria-label="Search commands" placeholder="Type a command or search…" role="combobox" aria-expanded="true" aria-autocomplete="list"
         aria-controls="jump-results" aria-activedescendant={selected < 0 ? undefined : `jump-${selected}`} autoComplete="off"
         className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" value={query}
         onChange={event => { setQuery(event.target.value); select(null); }} onKeyDown={event => {
@@ -102,59 +131,109 @@ function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
             select(matches[(next + matches.length) % matches.length].key);
           }
         }} />
-      <Button size="sm" variant="outline" aria-label="Close" onClick={onDismiss}>Esc</Button>
+      <Button size="icon-sm" variant="ghost" aria-label={query ? 'Clear search' : 'Close'}
+        onClick={() => {
+          if (!query) return onDismiss();
+          setQuery('');
+          select(null);
+          dialog.current?.querySelector('input')?.focus();
+        }}><X size={15} aria-hidden /></Button>
     </div>
-    <div id="jump-results" role="listbox" aria-label="Commands" className="max-h-[min(400px,55dvh)] overflow-auto p-1.5">
+    <div id="jump-results" role="listbox" aria-label="Commands" className="relative max-h-[min(400px,55dvh)] overflow-auto px-1.5 pb-1.5">
+      {selected >= 0 && <div className="command-highlight" aria-hidden />}
       {matches.map(({ key, label, icon, group, detail }, index) => {
         const Symbol = navigationIcons[icon] ?? Settings;
         const shortcut = pageKey(key);
         return <div key={key} role="presentation">
-          {group !== matches[index - 1]?.group && <div aria-hidden className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">{group}</div>}
+          {group !== matches[index - 1]?.group && <div aria-hidden className="px-3 py-2 text-xs font-medium text-muted-foreground">{group}</div>}
           <div role="option" id={`jump-${index}`} aria-selected={index === selected}
-            className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 aria-selected:bg-accent"
+            className="relative flex min-h-[42px] cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2"
             onPointerMove={event => { if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) select(key); }} onClick={() => go(index)}>
-            <span className="sr-only">{group}: </span><Symbol size={15} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className="sr-only">{group}: </span><Symbol size={15} className={index === selected ? "shrink-0" : "shrink-0 text-muted-foreground"} aria-hidden />
             <span className="min-w-0 wrap-anywhere">{label}</span>
             {enabled && (shortcut || key === 'keyboard') && <span className="ml-auto"><Keys keys={shortcut ? ['G', shortcut] : ['?']} /></span>}
             {detail && <span className="ml-auto max-w-1/2 text-right text-xs wrap-anywhere text-muted-foreground">{detail}</span>}
           </div>
         </div>;
       })}
+      {selected < 0 && <p className="px-4 py-4 text-muted-foreground" role="status">{matches.length ? 'Choose a result to continue' : 'No matching commands'}</p>}
     </div>
-    {selected < 0 && <p className="px-4 pb-4 text-muted-foreground" role="status">{matches.length ? 'Choose a result to continue' : 'No matching commands'}</p>}
   </dialog>, document.body);
+}
+
+const wideLayout = matchMedia('(min-width: 768px)');
+function subscribeLayout(notify: () => void) {
+  wideLayout.addEventListener('change', notify);
+  return () => wideLayout.removeEventListener('change', notify);
 }
 
 function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; enabled: boolean; toggle: (value: boolean) => void }) {
   const links = destinations(model);
-  const settings = links.find(link => link.href === '/account');
+  const wide = useSyncExternalStore(subscribeLayout, () => wideLayout.matches);
+  const tabBar = !wide;
+  const pages = links.filter(link => link.href !== '/account' && !(tabBar && link.href === '/'));
   const [searching, setSearching] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  function openSearch() {
+    if (model.view === 'search') document.getElementById('workspace-query')?.focus();
+    else location.assign('/#search');
+  }
   const [help, setHelp] = useState(false);
   const showShortcuts = useCallback(() => setHelp(true), []);
-  const [compact, setCompact] = useState(() => {
+  const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('tether.fleet.compact') === 'true'; } catch { return false; }
   });
+  const [dragCollapsed, setDragCollapsed] = useState<boolean | null>(null);
+  const compact = wide && (dragCollapsed ?? collapsed);
+  const sidebar = useRef<HTMLElement>(null);
+  const collapse = useCallback(() => {
+    sidebar.current?.setAttribute('data-sliding', '');
+    setCollapsed(current => !current);
+  }, []);
+  function preview(next: boolean | null) {
+    if ((next ?? collapsed) !== compact) sidebar.current?.setAttribute('data-sliding', '');
+    setDragCollapsed(next);
+  }
+  function commit(next: boolean) {
+    if (next !== compact) sidebar.current?.setAttribute('data-sliding', '');
+    setDragCollapsed(null);
+    setCollapsed(next);
+  }
+  useLayoutEffect(() => {
+    if (!wide) sidebar.current?.removeAttribute('data-sliding');
+    const timer = setTimeout(() => sidebar.current?.removeAttribute('data-sliding'), 550);
+    return () => clearTimeout(timer);
+  }, [compact, wide]);
   useEffect(() => {
-    try { localStorage.setItem('tether.fleet.compact', String(compact)); } catch {}
-  }, [compact]);
+    try { localStorage.setItem('tether.fleet.compact', String(collapsed)); } catch {}
+  }, [collapsed]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)
-        || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="alertdialog"]')) return;
-      if (event.key.toLowerCase() === 'k') {
+        || document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) return;
+      const dialog = document.querySelector('dialog[open]');
+      if (event.key.toLowerCase() === 'f') {
+        const local = (dialog ?? document).querySelector<HTMLInputElement>('#workspace-query, [data-list-search="main"][aria-keyshortcuts]');
+        if (!local?.getClientRects().length) return;
+        event.preventDefault();
+        local.focus();
+        local.select();
+      } else if (dialog) return;
+      else if (event.key.toLowerCase() === 'k') {
         event.preventDefault();
         if (!event.repeat) setSearching(true);
-      } else if (event.key.toLowerCase() === 'b' && matchMedia('(min-width: 768px)').matches) {
+      } else if (event.key.toLowerCase() === 'b' && wideLayout.matches) {
         event.preventDefault();
-        if (!event.repeat) setCompact(current => !current);
+        if (!event.repeat) collapse();
       }
     };
     addEventListener('keydown', shortcut);
     return () => removeEventListener('keydown', shortcut);
-  }, []);
+  }, [collapse]);
+  const [handle] = useState(() => Rail.createHandle<ReactNode>());
   const label = compact ? 'Expand Sidebar' : 'Collapse Sidebar';
   return (
-    <aside aria-label="Fleet" data-compact={compact} className="flex h-full min-w-0 flex-col gap-3">
+    <aside ref={sidebar} aria-label="Fleet" data-compact={compact} className="flex h-full min-w-0 flex-col gap-3">
       <button type="button" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-10 focus:rounded-lg focus:bg-popover focus:p-2"
         onClick={() => {
           const main = document.querySelector('main');
@@ -162,70 +241,79 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
           main.tabIndex = -1;
           main.focus({ preventScroll: true });
         }}>Skip to content</button>
-      <div className="fleet-title flex min-w-0 items-center gap-1 px-1">
-        <img className="fleet-brand shrink-0" src="/fleet-icon.png" width={24} height={24} alt="" />
-        <div className="fleet-brand ml-1 min-w-0 flex-1">
-          <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
+      {model.view !== 'settings' && <h1 className="sr-only">{model.title}</h1>}
+      <div className="fleet-title flex min-w-0 items-center gap-1">
+        <AccountMenu model={model} enabled={enabled} showShortcuts={showShortcuts} rail={handle} compact={compact} onOpenChange={setAccountOpen} />
+        <Rail.Trigger handle={handle} delay={compact ? 0 : 400} closeDelay={90} payload={<><span>Search</span>{enabled && <kbd>/</kbd>}</>}
+          render={<Button variant="ghost" size="icon" className="fleet-jump" aria-label="Search" aria-current={model.view === 'search' ? 'page' : undefined}
+            aria-keyshortcuts={enabled ? '/' : undefined} onClick={openSearch}><Search size={15} aria-hidden /></Button>} />
+        <div className="fleet-toggle hidden md:block">
+          <Rail.Trigger handle={handle} delay={compact ? 0 : 400} closeDelay={90} payload={<><span>{label}</span><kbd>{navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}</kbd></>}
+            render={<Button variant="ghost" size="icon-sm" aria-label={label} aria-expanded={!compact}
+              onClick={collapse}><PanelLeft size={16} aria-hidden /></Button>} />
         </div>
-        <Tooltip label={<>Keyboard shortcuts{enabled && <kbd>?</kbd>}</>} side="bottom">
-          <Button variant="ghost" size="icon" className="md:size-7" aria-label="Keyboard shortcuts"
-            aria-keyshortcuts={enabled ? '?' : undefined} onClick={showShortcuts}><Keyboard size={16} aria-hidden /></Button>
-        </Tooltip>
-        <Tooltip label={<>Jump to<kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd></>} side="bottom">
-          <Button variant="ghost" size="icon" className="md:size-7" aria-label="Jump to"
-            aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
-        </Tooltip>
-        <div className="hidden md:block">
-          <Tooltip label={<>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}</kbd></>} side="right">
-            <Button variant="ghost" size="icon-sm" aria-label={label} aria-expanded={!compact}
-              onClick={() => setCompact(current => !current)}><PanelLeft size={16} aria-hidden /></Button>
-          </Tooltip>
-        </div>
-        {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
+      <Rail.Root handle={handle} disabled={searching || help || accountOpen} disableHoverablePopup>
+        {({ payload }) => (
+          <Rail.Portal>
+            <Rail.Positioner side={compact ? 'right' : 'bottom'} sideOffset={compact ? 10 : 6} className="fleet-rail-tip pointer-events-none z-50">
+              <Rail.Popup className="fleet-rail-popup overflow-hidden rounded-lg border border-border bg-popover text-xs font-medium whitespace-nowrap text-foreground shadow-lg">
+                <Rail.Viewport className="relative">
+                  <span className="rail-label flex h-[30px] min-w-[108px] items-center justify-between gap-3 px-2.5">{payload}</span>
+                </Rail.Viewport>
+              </Rail.Popup>
+            </Rail.Positioner>
+          </Rail.Portal>
+        )}
+      </Rail.Root>
       {searching && <JumpTo model={model} onDismiss={() => setSearching(false)} enabled={enabled} showShortcuts={showShortcuts} />}
-      <ShortcutGuide links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
+      <ShortcutGuide search={openSearch} links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
         close={() => setHelp(false)} enabled={enabled} toggle={toggle} />
-      <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
-        {links.filter(link => link !== settings).map(link => <NavigationItem key={link.href} {...link} compact={compact} />)}
+      <div role="navigation" className={tabBar ? 'fleet-nav fleet-tabbar' : 'fleet-nav'}
+        aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}
+        style={tabBar ? { '--tabs': pages.length, '--active-tab': pages.findIndex(page => page.active) } as CSSProperties : undefined}>
+        {pages.map(link => <NavigationItem key={link.href} {...link} rail={handle} compact={compact} enabled={enabled}
+          openList={model.view === 'settings' ? undefined : model.openList} />)}
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
-      <div className="mt-auto hidden min-w-0 flex-col gap-2 md:flex">
-        {settings && <NavigationItem {...settings} compact={compact} />}
-        <div className="flex min-w-0 border-t border-border pt-2">
-          {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} compact={compact} />}
-        </div>
-      </div>
+      <SidebarResize compact={compact} preview={preview} commit={commit} />
     </aside>
   );
 }
 
-function AccountMenu({ model, mobile = false, compact = false }: { model: FleetView; mobile?: boolean; compact?: boolean }) {
-  return <DropdownMenu modal={false}>
-    <DropdownMenuTrigger render={<Button variant="ghost" size={mobile ? 'icon' : 'default'}
-      className={mobile ? '' : 'fleet-account h-auto w-full px-1.5 py-1.5 text-foreground'}
-      aria-label={mobile ? 'Account menu' : compact ? `Account menu for ${model.member}` : undefined} />}>
-      {mobile ? <CircleUserRound size={19} aria-hidden /> : <><Identity model={model} /><ChevronDown size={14} aria-hidden /></>}
+function AccountMenu({ model, enabled, showShortcuts, rail, compact, onOpenChange }: {
+  model: FleetView | SettingsView; enabled: boolean; showShortcuts: () => void; rail: RailHandle; compact: boolean; onOpenChange: (open: boolean) => void;
+}) {
+  const accounts = model.view === 'settings' || model.accounts;
+  const member = model.member?.trim() || 'Account';
+  const workspace = model.view === 'settings' ? model.workspace : model.title;
+  return <DropdownMenu modal={false} onOpenChange={onOpenChange}>
+    <DropdownMenuTrigger render={<Rail.Trigger handle={rail} disabled={!compact} delay={0} closeDelay={90}
+      payload={<bdi className="max-w-52 truncate">{member}</bdi>}
+      render={<Button variant="ghost" className="fleet-account" aria-label={`Account menu for ${member}`} />} />}>
+      <img className="fleet-brand size-5 shrink-0 rounded-[5px] object-contain" src={model.logo || '/fleet-icon.png'}
+        width={20} height={20} alt="" />
+      <bdi className="fleet-member truncate">{member}</bdi>
+      <ChevronDown size={12} className="text-muted-foreground" aria-hidden />
     </DropdownMenuTrigger>
-    <DropdownMenuContent side={mobile ? 'bottom' : 'top'} align={mobile ? 'end' : 'start'}>
-      <div className="mb-1 truncate border-b border-border px-2 py-1.5 text-xs text-muted-foreground">{model.member}</div>
-      {model.accounts && <DropdownMenuItem onClick={() => location.assign('/account')}><Settings size={14} aria-hidden />Settings…</DropdownMenuItem>}
-      <DropdownMenuItem onClick={model.leave}><LogOut size={14} aria-hidden />{model.accounts ? 'Sign Out' : 'Leave Fleet'}</DropdownMenuItem>
+    <DropdownMenuContent align="start">
+      <div className="fleet-account-info mb-1 flex items-center gap-2.5 border-b border-border px-2 py-2.5">
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ring/10 text-xs font-semibold text-accent-text" aria-hidden>
+          {Array.from(member)[0].toUpperCase()}
+        </span>
+        <div className="min-w-0 wrap-anywhere">
+          <bdi className="block text-[13px] font-medium">{member}</bdi>
+          <div className="text-xs text-muted-foreground">{workspace && <><bdi>{workspace}</bdi> · </>}{roleName(model.role)}</div>
+        </div>
+      </div>
+      {model.view !== 'settings' && model.accounts && <DropdownMenuItem onClick={() => location.assign('/account')}><Settings size={14} aria-hidden />Settings…</DropdownMenuItem>}
+      <DropdownMenuItem onClick={showShortcuts} aria-keyshortcuts={enabled ? '?' : undefined}>
+        <Keyboard size={14} aria-hidden />Keyboard shortcuts
+        {enabled && <span className="ml-auto" aria-hidden><Keys keys={['?']} /></span>}
+      </DropdownMenuItem>
+      {model.leave && <DropdownMenuItem onClick={model.leave}><LogOut size={14} aria-hidden />{accounts ? 'Sign Out' : 'Leave Fleet'}</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
-}
-
-function Identity({ model }: { model: FleetView | SettingsView }) {
-  return (
-    <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ring/5 text-xs font-semibold text-accent-text" aria-hidden>
-        {Array.from(model.member.trim())[0]?.toUpperCase() || 'T'}
-      </span>
-      <span className="fleet-member min-w-0"><span className="block truncate font-medium">{model.member}</span>
-        <span className="block text-[11px] text-secondary">{roleName(model.role)}</span>
-      </span>
-    </span>
-  );
 }
 
 function useFilter(field: string) {
@@ -246,16 +334,19 @@ function useFilter(field: string) {
 function Filter({ field, label, all }: { field: string; label: string; all?: string }) {
   const { control, value, update } = useFilter(field);
   if (control instanceof HTMLInputElement) {
-    return <SearchField className={field === 'run-context' ? 'basis-72' : 'basis-44'} shortcut={field !== 'run-context'}
+    return <SearchField className={field === 'run-context' ? 'basis-64 md:max-w-xs' : 'ml-auto'}
+      compact={field !== 'run-context'} shortcut={field !== 'run-context'}
       value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
   }
   const options = Array.from(control.options, option => ({ value: option.value, label: option.value ? option.label : all || option.label, disabled: option.disabled }));
+  if (field === 'run-status' || field === 'review-filter') {
+    return <FilterTabs value={value} ariaLabel={label} options={options} onValueChange={update} />;
+  }
   return <Choice value={value} ariaLabel={label} options={options} onValueChange={update} />;
 }
 
 const runFilters = [
   { field: 'run-source', label: 'Source', all: 'All sources' },
-  { field: 'run-status', label: 'Run status', all: 'All statuses' },
   { field: 'run-cause', label: 'Run failure cause', all: 'Any run cause' },
   { field: 'flow-cause', label: 'Flow failure cause', all: 'Any flow cause' },
   { field: 'run-patch', label: 'Selector patches', all: 'Any patch status' },
@@ -282,17 +373,15 @@ function RunFilters() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={6} className="z-50">
-          <Popover.Popup className="w-72 max-w-[92vw] max-h-[var(--available-height)] overflow-y-auto rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg outline-none">
-            <div className="mb-2 flex items-center justify-between">
-              <Popover.Title className="text-sm font-medium">Filter runs</Popover.Title>
+          <Popover.Popup className="fleet-filter-menu grid max-h-[var(--available-height)] w-80 max-w-[92vw] gap-0.5 overflow-y-auto rounded-xl border border-input bg-popover p-1 text-xs text-popover-foreground shadow-lg outline-none">
+            <div className="flex items-center justify-between">
+              <Popover.Title className="text-[13px] font-medium">Filter runs</Popover.Title>
               <Popover.Close render={<Button variant="ghost" size="icon-sm" aria-label="Close filters" />}><X size={14} aria-hidden /></Popover.Close>
             </div>
-            <div className="grid gap-1.5">
-              {fields.map(item => <div key={item.field} className="grid gap-1">
-                <span className="text-xs text-secondary">{item.label}</span>
-                <Filter {...item} />
-              </div>)}
-            </div>
+            {fields.map(item => <label key={item.field} className="items-center gap-2">
+              {item.label}
+              <Filter {...item} />
+            </label>)}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -321,41 +410,51 @@ function Workspace({ fleet }: { fleet: FleetView }) {
       recoverListFocus(previous);
     }
   });
+  if (fleet.view === 'search') return createPortal(<WorkspaceSearch key={JSON.stringify([fleet.memberId, fleet.role, fleet.accounts])} fleet={fleet} />, document.querySelector('main')!);
   if (fleet.view === 'sessions') return createPortal(<Sessions fleet={fleet} />, document.getElementById('fleet-sessions')!);
   if (fleet.view === 'macs') return createPortal(<Overview key={fleet.memberId} fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {
     return createPortal(<>
-      <h2 className="text-lg font-semibold tracking-tight">Resources</h2>
-      <div role="group" aria-label="Time range" className="inline-flex rounded-lg border border-border bg-muted p-0.5">
-        {fleet.ranges.map(option => <Button key={option.value} size="sm" variant="ghost" aria-pressed={option.value === fleet.range}
-          className="aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs" disabled={option.disabled}
+      <MacResources fleet={fleet} />
+      <h2 className="text-[13px] font-medium">Usage history</h2>
+      <div role="group" aria-label="Time range" className="fleet-tabs">
+        {fleet.ranges.map(option => <Button key={option.value} size="sm" variant="tab" aria-pressed={option.value === fleet.range}
+          disabled={option.disabled}
           onClick={() => fleet.setRange(option.value)}>{option.label}</Button>)}
       </div>
     </>, document.getElementById('resource-controls')!);
   }
   const runs = fleet.view === 'runs';
+  const reload = document.getElementById(runs ? 'refresh-runs' : 'reload-library') as HTMLButtonElement;
+  const refresh = createPortal(<Tooltip label={runs ? 'Refresh Runs' : 'Refresh Builds'}>
+    <Button variant="outline" size="icon" className="fleet-refresh" aria-label="Refresh" onClick={() => reload.click()}>
+      <RefreshCw size={15} aria-hidden />
+    </Button>
+  </Tooltip>, reload.parentElement!);
   const filters = createPortal(
-    <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="flex flex-wrap items-center gap-2">
+    <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="fleet-list-tools flex flex-wrap items-center gap-2">
       {runs ? <>
+        <Filter field="run-status" label="Run status" all="All runs" />
         <Filter field="flow-name" label="Find a flow" />
         {document.getElementById('run-context') && <Filter field="run-context" label="Find runs by branch, commit, app, author or ID" />}
         <RunFilters key={fleet.runs && 'run' in fleet.runs ? 'detail' : 'list'} />
       </> : <>
+        <Filter field="review-filter" label="Review status" all="All builds" />
         <Filter field="release-search" label="Find a build" />
-        <Filter field="review-filter" label="Review status" all="All statuses" />
       </>}
     </div>, document.getElementById(runs ? 'run-controls' : 'build-controls')!,
   );
   if (!runs) {
     const waiting = document.getElementById('fleet-waiting');
     return <>
+      {refresh}
       {filters}
       {waiting && fleet.waiting.length > 0 && createPortal(<div className="mb-4"><WaitingSessions fleet={fleet} /></div>, waiting)}
       <Builds library={fleet.library} />
       {fleet.picker && createPortal(<TestBuild key={fleet.picker.id} picker={fleet.picker} />, document.getElementById('builds')!)}
     </>;
   }
-  return <>{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
+  return <>{refresh}{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
 }
 
 function DisconnectGrace({ policy }: { policy: NonNullable<SettingsView['grace']> }) {
@@ -420,6 +519,18 @@ function Invitations({ items }: { items: NonNullable<SettingsView['invitations']
   </li>), list);
 }
 
+function SettingsHeading({ model }: { model: SettingsView }) {
+  const root = document.getElementById('settings-heading');
+  const page = model.tabs.find(tab => tab.active);
+  return root && createPortal(<div className="fleet-page-header">
+    <a href="/" className="inline-flex min-h-11 items-center gap-1 text-accent-text md:hidden">
+      <ArrowLeft size={14} aria-hidden />Fleet
+    </a>
+    <span className="hidden text-secondary md:inline">{model.title}</span>
+    {page && <><ChevronRight size={13} aria-hidden className="text-secondary" /><h1>{page.label}</h1></>}
+  </div>, root);
+}
+
 function DashboardApp() {
   const model = useSyncExternalStore(current.subscribe, current.getSnapshot);
   const [enabled, setEnabled] = useState(() => {
@@ -441,8 +552,10 @@ function DashboardApp() {
     <HubBanner />
   </section>;
   return <TooltipProvider delay={400}>
+    <DeviceGlyphLight className="sr-only" />
     <Sidebar model={model} enabled={enabled} toggle={toggle} />
     <HubBanner />
+    {model.view === 'settings' && <SettingsHeading model={model} />}
     {model.view === 'settings' && model.profile && <Profile key={model.profile.id} settings={model.profile} />}
     {model.view === 'settings' && model.grace && <DisconnectGrace key={`${model.grace.seconds}:${model.grace.custom}`} policy={model.grace} />}
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
@@ -469,6 +582,6 @@ if (shell) {
   }
   const draw: Draw = model => current.set(model);
   if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
-  else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });
+  else connectFleetDashboard(draw, { buildReview: true, buildPicker: true, search: true, pendingRunFilters: true });
   createRoot(shell).render(<DashboardApp />);
 }

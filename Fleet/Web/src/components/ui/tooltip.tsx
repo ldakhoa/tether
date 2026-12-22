@@ -14,7 +14,7 @@ export function Tooltip({ children, label, side = 'bottom' }: {
     <TooltipPrimitive.Trigger render={children} />
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner side={side} sideOffset={6} className="pointer-events-none z-50">
-        <TooltipPrimitive.Popup data-slot="tooltip-content" className="flex max-w-xs items-center gap-2 rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-md">
+        <TooltipPrimitive.Popup data-slot="tooltip-content" className="flex max-w-xs items-center gap-2">
           {label}
         </TooltipPrimitive.Popup>
       </TooltipPrimitive.Positioner>

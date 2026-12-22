@@ -4,22 +4,26 @@ import { cn } from '@fleet/lib/utils';
 import { hubControlHints, useHubReachable } from '../../hubHooks.ts';
 
 export const buttonVariants = cva(
-  'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-medium whitespace-nowrap no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-disabled:cursor-not-allowed aria-disabled:opacity-45 [&_svg]:shrink-0',
+  'fleet-button inline-flex shrink-0 items-center justify-center gap-1.5 border text-xs font-medium whitespace-nowrap no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-disabled:cursor-not-allowed aria-disabled:opacity-45 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-primary-hover',
-        outline: 'border-input bg-card text-foreground shadow-xs hover:bg-accent',
-        ghost: 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent',
-        link: 'border-transparent text-foreground hover:underline underline-offset-4',
+        tab: 'fleet-tab rounded-full border-transparent',
+        default: 'rounded-full border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-primary-hover',
+        outline: 'rounded-full border-border bg-muted text-foreground shadow-xs hover:bg-accent',
+        ghost: 'rounded-lg border-transparent text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent',
+        link: 'rounded-lg border-transparent text-foreground hover:underline underline-offset-4',
       },
       size: {
-        default: 'h-8 px-3',
+        default: 'h-7 px-2.5',
         sm: 'h-7 px-2.5',
-        icon: 'size-8',
-        'icon-sm': 'size-7',
+        icon: 'size-7 rounded-lg',
+        'icon-sm': 'size-7 rounded-lg',
       },
     },
+    compoundVariants: [
+      { variant: 'outline', size: ['icon', 'icon-sm'], className: 'border-transparent bg-transparent text-muted-foreground shadow-none hover:bg-accent hover:text-foreground' },
+    ],
     defaultVariants: { variant: 'default', size: 'default' },
   },
 );

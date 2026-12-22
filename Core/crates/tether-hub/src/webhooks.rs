@@ -32,7 +32,7 @@ pub(crate) fn configure(
         return Err(invalid_config());
     }
     let connector = (!urls.is_empty())
-        .then(delivery::connector)
+        .then(crate::public_https::connector)
         .transpose()
         .map_err(|_| StartError::Config("Could not set up TLS for review webhooks.".into()))?;
     approve(&mut history.database(), &urls).map_err(|_| invalid_config())?;
@@ -55,20 +55,8 @@ fn approve(database: &mut Connection, urls: &[String]) -> rusqlite::Result<()> {
 fn destination(url: &str) -> Option<(&str, &str)> {
     let address = url.strip_prefix("https://")?;
     let (host, path) = address.split_at(address.find('/')?);
-    let domain = host.rsplit_once('.')?.1;
     if url.len() > 2048
-        || host.len() > 253
-        || matches!(domain, "localhost" | "local" | "internal" | "arpa")
-        || !domain.bytes().all(|byte| byte.is_ascii_lowercase())
-        || host.split('.').any(|label| {
-            label.is_empty()
-                || label.len() > 63
-                || label.starts_with('-')
-                || label.ends_with('-')
-                || !label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        })
+        || !crate::public_https::domain(host)
         || path.contains("//")
         || path.split('/').any(|part| matches!(part, "." | ".."))
         || !path
