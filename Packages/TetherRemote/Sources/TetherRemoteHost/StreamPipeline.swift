@@ -40,6 +40,8 @@ actor StreamPipeline {
     private var postureRead: UInt64 = 0
     private var publishedPostureRead: UInt64 = 0
     private var lastOrientation: RemoteOrientation?
+    /// The format the viewer was last told.
+    private var lastFormat: StreamInfo?
     private var displayRevision: UInt32 = 1
     private var foldable3D: Foldable3DAnimator?
     // The replacement stream's reply and the old model's last frame must reach the socket in order.
@@ -198,6 +200,7 @@ actor StreamPipeline {
         try makeEncoder(for: size)
         let info = info()
         lastOrientation = info.orientation
+        lastFormat = info
         return info
     }
 
@@ -351,7 +354,7 @@ actor StreamPipeline {
             try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
             let info = info()
             lastOrientation = info.orientation
-            link.send(.streamFormat(info))
+            sendFormat(info)
             return true
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: error.localizedDescription))
@@ -575,6 +578,23 @@ actor StreamPipeline {
         )
     }
 
+    /// Tells the viewer the stream's pictures change. A browser takes this on a foldable for a switch
+    /// of screens, and shows nothing until the new screen's first picture.
+    private func sendFormat(_ info: StreamInfo) {
+        lastFormat = info
+        link.send(.streamFormat(info))
+    }
+
+    /// Whether the viewer was told of this format already. A turn of the device alone reaches it as
+    /// `orientationChanged`.
+    private func viewerKnows(_ info: StreamInfo) -> Bool {
+        guard let known = lastFormat else { return false }
+        return info == StreamInfo(
+            streamId: known.streamId, deviceId: known.deviceId, codec: known.codec, width: known.width, height: known.height,
+            pointWidth: known.pointWidth, pointHeight: known.pointHeight, orientation: info.orientation, capabilities: known.capabilities
+        )
+    }
+
     private func makeEncoder(for size: CGSize) throws {
         let rested = restingEncoder
         restingEncoder = nil
@@ -780,7 +800,7 @@ actor StreamPipeline {
         restingEncoder = nil
         codec = .mjpeg
         mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
-        link.send(.streamFormat(info()))
+        sendFormat(info())
         statisticsLog?("stream \(streamID): moved to JPEG: \(Self.describe(reason))")
         return true
     }
@@ -998,7 +1018,10 @@ actor StreamPipeline {
             let otherRate = encoder.map { $0.fps != fps(for: frame.pixelSize) } ?? false
             if frame.pixelSize != sourceSize || otherRate || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
-                link.send(.streamFormat(info()))
+                // A new encoder begins with a keyframe that carries its parameter sets, which is
+                // all a viewer needs when it gives the same kind of pictures as the last one.
+                let format = info()
+                if !viewerKnows(format) { sendFormat(format) }
             }
             force = forceKeyframe
             forceKeyframe = false

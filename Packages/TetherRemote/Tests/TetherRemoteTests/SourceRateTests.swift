@@ -71,8 +71,9 @@ import Testing
         #expect(VideoEncoder.rateWithinLevel(30, width: 3200, height: 2000) == 30)
     }
 
-    /// Pictures a second a viewer that asked for `maxFps` gets of a device that draws 120.
-    private func received(maxFps: UInt8, stamped: Bool) async throws -> Double {
+    /// Pictures a second a viewer that asked for `maxFps` gets of a device that draws 120, and the
+    /// formats it is told of after the first.
+    private func received(maxFps: UInt8, stamped: Bool) async throws -> (rate: Double, formats: [StreamInfo]) {
         let loop = try await Loopback()
         defer { loop.server.stop() }
         let client = try await loop.pairCore()
@@ -85,23 +86,28 @@ import Testing
         display.startAnimating(framesPerSecond: 120, stampsFrames: stamped)
         defer { display.stopAnimating() }
         var times: [UInt64] = []
+        var formats: [StreamInfo] = []
         for await event in stream.events {
             if case .frame(let frame) = event { times.append(frame.captureTimeUs) }
+            if case .format(let format) = event { formats.append(format) }
             if times.count == 260 { break }
         }
         // Leaving out the start, while the stream finds the rate.
         let steady = times.suffix(160)
-        return Double(steady.count - 1) / (Double(steady.last! - steady.first!) / 1_000_000)
+        return (Double(steady.count - 1) / (Double(steady.last! - steady.first!) / 1_000_000), formats)
     }
 
     @Test func aFasterDeviceReachesAViewerThatAskedForItAtItsRate() async throws {
+        let received = try await received(maxFps: 120, stamped: true)
         // A busy Mac may lose some.
-        #expect(try await received(maxFps: 120, stamped: true) > 95)
+        #expect(received.rate > 95)
+        // The rate alone changed: a browser would take a format for a foldable's switch of screens.
+        #expect(received.formats.isEmpty)
     }
 
     @Test(arguments: [(60, true), (120, false)])
     func everyOtherStreamStaysAt60(maxFps: UInt8, stamped: Bool) async throws {
-        #expect(try await received(maxFps: maxFps, stamped: stamped) < 66)
+        #expect(try await received(maxFps: maxFps, stamped: stamped).rate < 66)
     }
 }
 #endif
