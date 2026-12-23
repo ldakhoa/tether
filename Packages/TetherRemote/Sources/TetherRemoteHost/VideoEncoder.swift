@@ -18,6 +18,8 @@ struct EncodedFrame: Sendable {
     var captureMicros: UInt64
     /// When the picture reached the stream, before any pacing wait.
     var arrivedMicros: UInt64
+    /// The `tag` the picture was given in `VideoEncoder.encode`.
+    var tag: UInt64 = 0
 }
 
 /// A picture the encoder gave no frame for.
@@ -254,7 +256,8 @@ final class VideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
     }
 
-    /// Encodes `surface`. `tag` comes back in the `EncoderLoss` if the picture gives no frame.
+    /// Encodes `surface`. `tag` comes back in the `EncodedFrame`, or in the `EncoderLoss` if the
+    /// picture gives no frame.
     ///
     /// Throws `EncodeFailure` when the encoder could not take the picture, and `DeviceError` when
     /// the display's surface could not be read.
@@ -267,7 +270,8 @@ final class VideoEncoder: @unchecked Sendable {
             ?? (lowLatency ? Self.simulatedLowLatencyLoss.withLock({ $0 })?(width, height, forceKeyframe) : nil) {
             let lost = self.lost
             let report = EncoderLoss(kind: loss, tag: tag, needsKeyframe: forceKeyframe)
-            DispatchQueue.global().async { lost?(report) }
+            let deliver = Self.simulatedLossReport.withLock { $0 } ?? { report in DispatchQueue.global().async(execute: report) }
+            deliver { lost?(report) }
             return
         }
         let begun = ContinuousClock.now
@@ -317,10 +321,11 @@ final class VideoEncoder: @unchecked Sendable {
                 return
             }
             // A frame that cannot be read is still a reference for the frames after it.
-            guard let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+            guard var frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
                 lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: true))
                 return
             }
+            frame.tag = tag
             // An encoder's first picture takes several times as long as those after it.
             if let self, gaveFrame.exchange(true, ordering: .relaxed) {
                 let time = ContinuousClock.now - begun
@@ -342,6 +347,10 @@ final class VideoEncoder: @unchecked Sendable {
     /// it gives no frame, as a real encoder's rate control or a failing encoder would. Nil (the
     /// default) encodes every picture.
     static let simulatedLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
+
+    /// For tests: delivers the report of a simulated loss, as late as the test likes. Nil (the
+    /// default) reports each at once, on a queue of the system's.
+    static let simulatedLossReport = Mutex<(@Sendable (_ report: @escaping @Sendable () -> Void) -> Void)?>(nil)
 
     /// For tests: as `simulatedLoss`, for low-latency encoders only, as an encoder that gives no
     /// frame in low-latency mode at some sizes does. Checked after `simulatedLoss`.

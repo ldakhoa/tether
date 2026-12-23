@@ -92,10 +92,13 @@ actor StreamPipeline {
     private var sharpeningsLeft = 0
     /// When to stop waiting for the encoder and the link to have room for it.
     private var sharpenUntil = ContinuousClock.now
-    /// The `pictureTag` of the last picture encoded only to sharpen it.
-    private var sharpeningTag: UInt64?
     /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
     private var pictureTag: UInt64 = 0
+    /// The `pictureTag` of the last picture that was not encoded only to sharpen it: all after it
+    /// show the same.
+    private var changedTag: UInt64 = 0
+    /// The highest `pictureTag` a frame came out for, noted on the encoder's callback thread.
+    private let tagOut = Atomic<UInt64>(0)
     /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
     private var encoderFirstTag: UInt64 = 1
     /// Frames that came out of an encoder, whether or not they were sent: H.264 frames counted on
@@ -690,9 +693,11 @@ actor StreamPipeline {
             failureStreak = 0
             silence = nil
         }
-        // The viewer already has this picture, less sharp: the loss costs that one try and says
-        // nothing about the next.
-        if loss.kind == .dropped, !loss.needsKeyframe, loss.tag == sharpeningTag { return }
+        // The viewer already has this picture, from another time it was encoded: the loss costs that
+        // one try and says nothing about the next. While none of them has come out, the loss of any is
+        // the loss of the picture: one that is still on its way may be lost too.
+        if loss.kind == .dropped, !loss.needsKeyframe, loss.tag >= changedTag,
+           tagOut.load(ordering: .relaxed) >= changedTag { return }
         lossStreak += 1
         if loss.needsKeyframe { forceKeyframe = true }
         if case .failed(let status) = loss.kind {
@@ -715,7 +720,7 @@ actor StreamPipeline {
         } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
             replaceSilentEncoder()
             return
-        } else if !loss.needsKeyframe, loss.tag != pictureTag {
+        } else if !loss.needsKeyframe, loss.tag < changedTag {
             // A newer picture follows.
             return
         }
@@ -898,6 +903,7 @@ actor StreamPipeline {
     }
 
     private nonisolated func send(_ frame: EncodedFrame) {
+        tagOut.max(frame.tag, ordering: .relaxed)
         framesOut.add(1, ordering: .relaxed)
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
@@ -1062,7 +1068,10 @@ actor StreamPipeline {
                 ))
             } else {
                 pictureTag &+= 1
-                if sharpening { sharpeningTag = pictureTag } else { sharpenWhenStill() }
+                if !sharpening {
+                    changedTag = pictureTag
+                    sharpenWhenStill()
+                }
                 try encoder?.encode(
                     frame.surface, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros, forceKeyframe: force, tag: pictureTag
                 )
