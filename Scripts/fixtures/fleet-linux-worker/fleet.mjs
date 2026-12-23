@@ -234,6 +234,15 @@ export class Fleet {
         }, 2000)
     }
 
+    /// The ABIs of the workers' devices, their own first, as the hub lists them.
+    async abis() {
+        const { items } = await this.json(this.client(['devices', 'list', '--platform', 'android', '--capabilities', 'single_use', '--json'],
+            { env: { TETHER_HUB_URL: this.origin } }))
+        const found = [...new Set(items.map(item => (item.traits?.abi ?? []).join(' or ')))]
+        if (found.length !== 1 || !found[0]) throw new Error(`the devices name these ABIs: ${JSON.stringify(found)}`)
+        return found[0]
+    }
+
     /// The slot whose device the hold `name` has. Each slot joined the hub as `slot-<number>`.
     async slotOf(name) {
         const { host } = await this.json(this.client(['device', 'status', name, '--json']))

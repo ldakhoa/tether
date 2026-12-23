@@ -55,7 +55,8 @@ try {
     await parts[part](fleet, steps, {
         slots: Number(process.env.CHECK_SLOTS || 2), abi, port: LINUX ? 48640 : await freePort(),
         apk: needFile('CHECK_APK'), foreignApk: needFile('CHECK_FOREIGN_APK'),
-        foreignAbi: abi === 'x86_64' ? 'arm64-v8a' : 'x86_64', liveTest: process.env.CHECK_LIVE_TEST,
+        // An x86_64 image may translate arm64 code, and none of API 35 runs 32-bit ARM code.
+        foreignAbi: 'armeabi-v7a', liveTest: process.env.CHECK_LIVE_TEST,
     })
 } catch (error) {
     await steps.run('check', 'the check itself runs to its end', {}, () => { throw error })

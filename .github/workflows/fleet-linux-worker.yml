@@ -57,8 +57,16 @@ jobs:
           test "$RUNNER_ARCH" = X64
           test -c /dev/kvm
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends acl jq nftables zip
-          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          sudo apt-get install -y --no-install-recommends jq nftables zip
+          # An access list set by hand would last until the first virtual machine starts: the kernel
+          # then announces /dev/kvm again and udev resets it. A rule stays, for this account alone.
+          printf 'KERNEL=="kvm", OWNER="%s", GROUP="kvm", MODE="0660"\n' "$(id -un)" |
+            sudo tee /etc/udev/rules.d/99-fleet-check-kvm.rules
+          sudo udevadm control --reload
+          for _ in 1 2; do
+            sudo udevadm trigger --action=change --name-match=kvm && sudo udevadm settle
+          done
+          ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
           sudo loginctl enable-linger "$(id -un)"
           df -h / && free -m && nproc && systemctl --version | head -n 1

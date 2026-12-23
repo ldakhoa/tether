@@ -130,9 +130,11 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         for (const word of [fleet.folder, process.env.HOME, hostname(), userInfo().username]) {
             assert.ok(!stdout.includes(word), 'the list names a path, an account or this machine')
         }
-        const wanted = LINUX ? [...abi === 'x86_64' ? ['linux-x86_64', 'abi_x86_64'] : ['linux-arm64', 'abi_arm64'], 'gpu_software'] : ['abi_arm64']
+        const wanted = LINUX ? [abi === 'x86_64' ? 'linux-x86_64' : 'linux-arm64', 'gpu_software'] : ['abi_arm64']
         for (const word of wanted) assert.ok(stdout.includes(word), `the list does not say ${word}`)
-        return wanted.join(', ')
+        const abis = await fleet.abis()
+        assert.ok(abis.startsWith(abi), abis)
+        return `${wanted.join(', ')}; runs ${abis}`
     })
 
     // --- What a customer does ---

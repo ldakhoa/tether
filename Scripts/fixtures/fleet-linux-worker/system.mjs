@@ -10,7 +10,7 @@ import { EMAIL, healthy } from './account.mjs'
 import * as customer from './customer.mjs'
 import { APP, capture } from './fleet.mjs'
 import { measure } from './machine.mjs'
-import { commandsInUnit, firewallTable, until } from './steps.mjs'
+import { commandsInUnit, emulatorHelper, firewallTable, until } from './steps.mjs'
 
 const HUB = 'tether-hub.service'
 const WORKERS = 'tether-fleet-workers.service'
@@ -197,11 +197,11 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
         await fleet.root(['systemctl', 'stop', WORKERS], { seconds: 600 })
         const { Result, ActiveState } = await show(WORKERS, 'Result', 'ActiveState')
         assert.deepEqual([Result, ActiveState], ['success', 'inactive'])
-        const left = await fleet.run(['ps', '-o', 'pid=,args=', '-ww', '-u', 'tether-fleet'], { status: null })
-        assert.equal(left.stdout.trim(), '')
+        const note = await nothingRuns(fleet, 'tether-fleet')
         for (let slot = 1; slot <= slots; slot++) {
             assert.ok(!await fleet.exists(join(fleet.state, `slots/${slot}/daemon/FleetWorld`)), `slot ${slot} left its FleetWorld`)
         }
+        return note
     })
     await run('blocked', 'a device leased without a network is kept off by the emulator itself', { needs: ['stopped'] }, async () => {
         assert.ok(liveTest, 'the live test was not built')
@@ -231,11 +231,25 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
             await fleet.root(['rm', join(UNITS, unit)])
         }
         await fleet.root(['systemctl', 'daemon-reload'])
-        for (const name of ['tether-fleet', 'tether-hub']) {
-            assert.equal((await fleet.run(['ps', '-o', 'pid=', '-u', name], { status: null })).stdout.trim(), '', `a process of ${name}`)
-        }
+        const notes = []
+        for (const name of ['tether-fleet', 'tether-hub']) notes.push(`${name}: ${await nothingRuns(fleet, name)}`)
         assert.ok(await fleet.exists(fleet.pool) && await fleet.exists('/var/lib/tether-hub/hub.json'))
+        return notes.join('\n')
     })
+}
+
+/// No emulator, worker or adb server of the account is left at once, and the emulator program's
+/// own helpers are gone within the 20 seconds its watchdog takes at most.
+async function nothingRuns(fleet, account) {
+    const began = Date.now()
+    const left = async () => (await fleet.run(['ps', '-o', 'args=', '-ww', '-u', account], { status: null }))
+        .stdout.split('\n').map(line => line.trim()).filter(Boolean)
+    const helpers = await left()
+    const others = helpers.filter(line => !emulatorHelper(line))
+    assert.deepEqual(others, [], `a process of ${account} is left`)
+    if (!helpers.length) return 'no process is left'
+    await until(`the emulator's helpers to end (${helpers.join('; ')})`, 25, async () => !(await left()).length, 250)
+    return `no process is left; ${helpers.length} helpers of the emulator ended ${((Date.now() - began) / 1000).toFixed(1)} s later:\n${helpers.join('\n')}`
 }
 
 /// From the app's own user on a leased device: the neighbour's ports, the machine's, and its own
@@ -302,7 +316,7 @@ export async function reach(fleet, steps, { slots, port }) {
         assert.ok(found['10.0.2.2:9999'], `the probe does not see an open port:\n${words(found)}`)
         return `${words(found)}\nclosed again after ${Math.round((Date.now() - began) / 1000)} s`
     })
-    await run('reach-firewall', 'with the firewall table the machine refuses it even without those rules, and leases go on', { needs: ['reach-probe'] }, async () => {
+    await run('reach-firewall', 'with the firewall table the machine itself refuses its loopback without those rules, and leases go on', { needs: ['reach-probe'] }, async () => {
         const table = join(fleet.folder, 'fleet.nft')
         writeFileSync(table, firewallTable(readFileSync(GUIDE, 'utf8'), [port]) + '\n')
         await fleet.root(['nft', '-f', table])
@@ -316,7 +330,8 @@ export async function reach(fleet, steps, { slots, port }) {
         await fleet.device('one', ['elements'])
         await fleet.device('one', ['flow', join(fleet.folder, 'sign-in.yaml')])
         await fleet.ready(slots - 1, 60)
-        return `${words(found)}\na flow still passes`
+        // The table lets the workers' account reach every emulator's ports, as the worker has to.
+        return `${words(found)}\na flow still passes; the emulators' own ports are the business of the rules in Android`
     })
     for (const server of listeners) server.close()
 }

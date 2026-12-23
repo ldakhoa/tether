@@ -398,11 +398,12 @@ On an x86_64 processor the emulators run x86_64 images, so the baseline names
 - **Emulators draw in software.** The list says `gpu_software`. That needs no graphics card and costs
   processor time instead: count two processor threads for each slot, and leave some for the rest.
 - **Plan memory and disk by the slot.** An emulator is given 2 GB for Android and takes more for
-  itself; `android_gb`, 4 by default, is what the supervisor counts for it. Set `reserve_gb` to what the
+  itself, about 3.4 GB in all once it runs, with 1 to 1.5 GB on disk before an app is installed.
+  `android_gb`, 4 by default, is what the supervisor counts for it. Set `reserve_gb` to what the
   machine's other work needs, and `free_disk_gb`, 30 by default, to what has to stay free. The
   supervisor starts nothing that would cross them, and `worker status` says why.
 - **Let one start at a time** (`"boots": 1`). A start uses every processor thread it gets, and two at
-  once take longer than one after the other.
+  once take longer than one after the other. With four threads each takes about 40 seconds.
 
 In a checkout of Tether, `Scripts/fixtures/fleet-linux-worker/run.sh` tries all of it on a machine you
 can spare: a hub, two slots, a CI job, a killed worker and, with `system`, the hardened units and the

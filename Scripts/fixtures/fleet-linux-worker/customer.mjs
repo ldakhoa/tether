@@ -110,11 +110,13 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         const { id } = await fleet.json(fleet.client(['builds', 'upload', foreignApk, '--json'], { token: fleet.writer }))
         const refused = await fleet.device(name, ['install', String(id)], { status: null })
         assert.notEqual(refused.status, 0, 'the build was installed')
-        assert.ok(refused.text.includes(foreignAbi), `the refusal does not name ${foreignAbi}: ${refused.text}`)
+        const sentence = `native code for ${foreignAbi} only, and this device needs ${await fleet.abis()}.`
+        assert.ok(refused.text.includes(sentence), `the refusal does not say "${sentence}": ${refused.text}`)
         return `exit ${refused.status}: ${refused.text.trim()}`
     })
     await steps.run('not-allowed', 'an action the operator did not allow is refused with a sentence', { needs: ['clean'] }, async () => {
         const refused = await fleet.device(name, ['open', 'https://example.com'], { status: 7 })
+        assert.match(refused.text, /`limits\.approve` of the workers file/)
         return refused.text
     })
 }

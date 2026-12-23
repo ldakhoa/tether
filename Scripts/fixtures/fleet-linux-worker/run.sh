@@ -43,7 +43,7 @@ system=$(uname -s)
 [[ $(id -u) != 0 ]] || fail 'Run this as yourself, not as root.'
 [[ -n ${ANDROID_HOME:-} && -x $ANDROID_HOME/emulator/emulator && -x $ANDROID_HOME/platform-tools/adb ]] ||
   fail 'ANDROID_HOME does not name an Android SDK with an emulator and platform-tools.'
-case "$(uname -m)" in x86_64) abi=x86_64 foreign=arm64-v8a ;; arm64|aarch64) abi=arm64-v8a foreign=x86_64 ;; *) fail 'This processor runs no emulator.' ;; esac
+case "$(uname -m)" in x86_64) abi=x86_64 ;; arm64|aarch64) abi=arm64-v8a ;; *) fail 'This processor runs no emulator.' ;; esac
 [[ -d $ANDROID_HOME/system-images/android-35/google_apis/$abi ]] ||
   fail "Install the image system-images;android-35;google_apis;$abi first."
 for tool in node python3 jq zip; do command -v "$tool" >/dev/null || fail "$tool is missing."; done
@@ -125,7 +125,8 @@ if [[ -z ${CHECK_APK:-} ]]; then
   CHECK_APK=$work/app/LakesideDemo.apk
 fi
 if [[ -z ${CHECK_FOREIGN_APK:-} ]]; then
-  # The same app with a library for the other processor alone.
+  # The same app with a library for 32-bit ARM alone, which no image of API 35 runs.
+  foreign=armeabi-v7a
   tools=$(ls -1d "$pinned"/build-tools/*/ | sort -V | tail -n 1)
   mkdir -p "$work/foreign/lib/$foreign"
   echo 'not a program' > "$work/foreign/lib/$foreign/libexample.so"
