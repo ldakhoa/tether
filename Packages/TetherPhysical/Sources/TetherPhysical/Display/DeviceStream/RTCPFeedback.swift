@@ -108,13 +108,23 @@ enum RTCPFeedback {
 /// That count and the packets expected by sequence number differ by a constant in a stream without such a
 /// loss: the sender may have counted from before the first packet that came here. So only a difference
 /// larger than the smallest one seen means anything, and only in a pause: a report can overtake packets.
+///
+/// The first packet after a request shows whether it was right: its number brings the gap to light. A
+/// sender that counts something else as well would be asked for a picture with every report on a still
+/// screen, so its count is no longer believed after a few answers without a gap.
 struct TailLoss: Equatable, Sendable {
     /// How long after a report nothing may have come before its count is believed.
     var patience = 0.2
+    /// How many answers in a row may show that nothing was missing.
+    var mostUnfounded = 3
 
     /// The smallest difference since the last request.
     private var usual: UInt32?
-    private var suspected: (difference: UInt32, since: Double)?
+    private var suspected: (difference: UInt32, expected: Int64, since: Double)?
+    /// The last request, until its answer comes: how many packets were missing after which ones, and
+    /// the usual difference before it.
+    private var asked: (missing: UInt32, expected: Int64, usual: UInt32)?
+    private var unfounded = 0
 
     /// When the packets a report spoke of count as lost, unless something comes before.
     var deadline: Double? { suspected.map { $0.since + patience } }
@@ -128,20 +138,34 @@ struct TailLoss: Equatable, Sendable {
         // Both numbers wrap, and so does what lies between them.
         let difference = count &- UInt32(truncatingIfNeeded: expected)
         suspected = nil
-        if let usual, Int32(bitPattern: difference &- usual) > 0 {
-            suspected = (difference, time)
+        let growth = usual.map { Int32(bitPattern: difference &- $0) } ?? 0
+        if growth > 0 {
+            if unfounded < mostUnfounded { suspected = (difference, expected, time) }
         } else {
             usual = difference
+            if growth < 0 { unfounded = 0 }
         }
     }
 
     /// A packet came: there is no pause, and the packet's number shows what is missing before it.
-    mutating func packet() { suspected = nil }
+    /// `expected` counts it.
+    mutating func packet(expected: Int64) {
+        suspected = nil
+        guard let asked, expected > asked.expected else { return }
+        self.asked = nil
+        if expected - asked.expected > Int64(asked.missing) {
+            usual = asked.usual
+            unfounded = 0
+        } else {
+            unfounded += 1
+        }
+    }
 
     /// Whether packets have just turned out to be lost. True once for each report at most.
     mutating func isDue(at time: Double) -> Bool {
-        guard let suspected, time >= suspected.since + patience else { return false }
-        usual = suspected.difference
+        guard let suspected, let usual, time >= suspected.since + patience else { return false }
+        asked = (suspected.difference &- usual, suspected.expected, usual)
+        self.usual = suspected.difference
         self.suspected = nil
         return true
     }

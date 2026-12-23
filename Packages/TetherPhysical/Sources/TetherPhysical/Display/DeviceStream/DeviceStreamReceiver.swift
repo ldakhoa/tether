@@ -132,7 +132,6 @@ struct DeviceStreamReceiver {
             return []
         }
         guard let packet = RTPPacket(bytes), packet.source == sender else { return [] }
-        tailLoss.packet()
         let ignored = buffer.counters.duplicates + buffer.counters.late
         let events = buffer.insert(packet, at: time)
         // Repeats and packets that came too late to use do not count as received in the report.
@@ -142,6 +141,7 @@ struct DeviceStreamReceiver {
             overdue.packet(of: packet.timestamp, at: time)
             lastArrival = time
         }
+        tailLoss.packet(expected: reception.expected)
         window.bytes += packet.payload.count
         return assemble(events)
     }

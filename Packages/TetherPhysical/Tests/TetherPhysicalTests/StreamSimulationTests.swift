@@ -700,7 +700,7 @@ struct StillScreenTests {
         loss.report(count: 12, expected: 10, at: 1)
         #expect(loss.deadline == 1.2)
         #expect(!isDue(1.19))
-        loss.packet()
+        loss.packet(expected: 11)
         #expect(!isDue(1.3))
         loss.report(count: 14, expected: 12, at: 2)
         loss.report(count: 15, expected: 12, at: 2.1)
@@ -711,6 +711,33 @@ struct StillScreenTests {
         #expect(isDue(4.2))
         #expect(!isDue(5))
         #expect(loss.deadline == nil)
+    }
+
+    /// A sender that counts its reports as well as its packets, on a still screen: its answers show no gap.
+    @Test
+    func aCountOfMoreThanPacketsIsSoonIgnored() {
+        var loss = TailLoss()
+        var sent: UInt32 = 100
+        var came: Int64 = 100
+        var requests = 0
+        func second(_ time: Double, lost: UInt32 = 0, counted: UInt32 = 0) {
+            sent += lost + counted
+            loss.report(count: sent, expected: came, at: time)
+            guard loss.isDue(at: time + 0.5) else { return }
+            requests += 1
+            // A picture of four packets, whose numbers show the ones lost before it.
+            sent += 4
+            came += 4 + Int64(lost)
+            loss.packet(expected: came - 3)
+        }
+        for time in 0..<60 { second(Double(time), counted: 1) }
+        #expect(requests == 3)
+
+        // Losses that do show are asked about however many there are.
+        loss = TailLoss()
+        (sent, came, requests) = (100, 100, 0)
+        for time in 0..<60 { second(Double(time), lost: time > 0 ? 2 : 0) }
+        #expect(requests == 59)
     }
 
     @Test
