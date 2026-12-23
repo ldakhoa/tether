@@ -206,16 +206,23 @@ each key. Manual entry never saves the passcode. The device decides whether to u
 keypad closes when it does. If the device doesn't accept keys, requires the first unlock after
 a restart, or uses a passcode with letters, unlock it on the device itself.
 
-To save a numeric passcode, choose **Remember Passcode…** before typing any digits. Enter it
-twice and confirm with Touch ID. Saving does not test the passcode. Choose **Unlock with Touch ID**
-to send it once. Start with an empty passcode field on the device. Tether cannot see digits
-already entered there and never retries automatically.
+To remember a code, start with an empty passcode field on the device. Check **Remember
+Passcode** before typing and choose 4 or 6 digits. Use the same number pad once. Tether
+sends the code at the selected length and saves it only after the device reports an unlock.
+If it stays locked, check the device and enter the code again. Tether never retries on its
+own. iOS reports lock state, so Tether cannot distinguish a simultaneous Face ID unlock.
+For other lengths leave the checkbox off and enter the code manually.
 
-This option requires a team-signed Mac app, Secure Enclave and enrolled Touch ID. The Mac's
-Keychain stores an encrypted copy for this device, separate from Settings → Automation.
-Agents cannot use this copy. Each use requires Touch ID. Choose **Forget Passcode** in the
-same keypad to remove it. If you change the fingerprints enrolled on the Mac, forget the
-old copy and save it again.
+Choose **Unlock with Touch ID** to use the saved copy once. This requires a team-signed Mac
+app, Secure Enclave and enrolled Touch ID. The Mac’s Keychain stores an encrypted copy for
+this device, separate from Settings → Automation. Choose **Forget Passcode** in the keypad
+to remove it. If you change the enrolled fingerprints, forget the old copy and save it again.
+
+An agent can request an unlock with `request_user` or `tether unlock --device "Test iPhone"`.
+The Mac banner offers **Unlock…** for the matching locked mirror. A verified remembered entry
+finishes that request. For manual entry, choose **I’m Done** when finished. Agents cannot
+read the code or use this copy without Touch ID. Existing Automation permissions and its
+separately saved passcodes still apply.
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until

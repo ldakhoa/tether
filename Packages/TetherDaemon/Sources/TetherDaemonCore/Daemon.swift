@@ -149,6 +149,12 @@ public enum Daemon {
         }
     }
 
+    private static func nextTerminalLine() async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: readLine()) }
+        }
+    }
+
     private static func serve(
         _ options: DaemonOptions, state: URL, baseline: FleetBaseline?, output: DaemonOutput, stops: AsyncStream<Void>,
         stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
@@ -291,7 +297,12 @@ public enum Daemon {
         await registry.start()
         async let inventory = registry.refresh()
 
-        let handoff = DaemonHandoff(interactive: interactive, output: output) { id in
+        // Isolate credentials across standalone profiles without putting paths in Keychain labels.
+        let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let localUnlock = interactive && !options.demo && !options.androidOnly && options.hub == nil
+            && !options.sessionPair && SecurityCodeSignatureReader().runningSigningKind().isStable
+            ? TerminalUnlock(registry: registry, store: MirrorPasscode(standaloneProfile: profile), output: output) : nil
+        let handoff = DaemonHandoff(interactive: interactive, output: output, unlock: localUnlock?.run) { id in
             await registry.devices().first { $0.id == id }?.name
         }
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
@@ -330,13 +341,13 @@ public enum Daemon {
         let sessions = sharing?.sessions
         if let lab { await sessions?.setAgentMayHoldRealDevice(lab.mayHold) }
 
-        // Isolate credentials across standalone profiles without putting paths in Keychain labels.
-        let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let jevKeys = options.demo || options.hub != nil ? JevAPIKeyStore(temporary: MemorySecureStore())
             : JevAPIKeyStore(service: Tether.bundleIdentifier + ".standalone.jev." + profile)
         let browser = await DaemonBrowser(
             options: options, registry: registry, state: state, recency: recency,
-            approvals: approvals, sessions: sessions, settings: settings, jevKeys: jevKeys
+            approvals: approvals, sessions: sessions, settings: settings, jevKeys: jevKeys,
+            unlock: options.hub == nil && !options.androidOnly && !options.demo && !options.sessionPair
+                ? BrowserUnlock(registry: registry, person: handoff) : nil
         )
         let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
             await browser.hasConnectedBrowser
@@ -604,16 +615,10 @@ public enum Daemon {
         }
 
         let input: Task<Void, Never>? = interactive ? Task {
-            let (lines, writer) = AsyncStream<String>.makeStream()
-            Thread.detachNewThread {
-                while let line = readLine() {
-                    let command = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if case .terminated = writer.yield(command) { break }
-                    if command == "quit" { break }
-                }
-                writer.finish()
-            }
-            for await command in lines {
+            // Read one command at a time. A local unlock can borrow the terminal
+            // for a hidden read without racing the command reader.
+            while let line = await nextTerminalLine() {
+                let command = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if command == "quit" {
                     stop.finish()
                     break

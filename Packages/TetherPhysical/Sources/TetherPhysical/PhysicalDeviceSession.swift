@@ -967,7 +967,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     var isScreenAvailable: Bool { (screenStates.latest ?? .available) == .available }
 
     /// Asks the device for the state of its screen now. Nil when it cannot say.
-    func readScreenState() async -> DeviceScreenState? {
+    public func readScreenState() async -> DeviceScreenState? {
         tellsScreenState ? await refreshScreenState(timeout: .seconds(5)) : nil
     }
 
@@ -1343,6 +1343,22 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
 
     public var supportsLockScreenKeypad: Bool {
         hidKeyboard && PhysicalMapping.liveInputCapabilities(features: record.features).contains(.hardwareButtons)
+    }
+
+    /// Recheck this live session after the final key. Display availability alone can
+    /// also mean there has never been a lock reading.
+    public func confirmsUnlock() async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            try Task.checkCancellation()
+            let lock = try await readLockState()
+            guard state.withLock({ !$0.invalidated && $0.screenStateSubscribers > 0 }),
+                  lock.unlockedSinceBoot == true, let required = lock.passcodeRequired
+            else { throw DeviceError.operationFailed("The device could not confirm the unlock.") }
+            if !required { return true }
+            try await Task.sleep(for: .milliseconds(250))
+        } while ContinuousClock.now < deadline
+        return false
     }
 
     public func sendLockScreenInput(_ input: LockScreenInput) async throws {

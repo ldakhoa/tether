@@ -12,6 +12,11 @@ import { nameProblem } from './newSimulator.ts';
 import { canErase, canRestart } from './powerCycle.ts';
 import { parseJSON } from './tools.ts';
 
+export function canRequestUnlock(device: Device | null, tools: ReadonlySet<string>): boolean {
+  return tools.has('request_unlock') && device?.kind === 'physical' && device.state === 'booted'
+    && (device.platform === 'ios' || device.platform === 'ipadOs');
+}
+
 export const BOOT_TOOL = 'boot_device';
 export const SYSTEM_ACTION_TOOL = 'system_action';
 export const SET_SETTING_TOOL = 'set_device_setting';

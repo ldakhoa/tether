@@ -170,6 +170,9 @@ Call `request_user` with `message` (one sentence: what they should do, such as "
 purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
 `other`). It waits until they say it is done, however long that takes. After "done", read the
 screen again (section 4) before you go on. If they decline, or nobody is there, stop and ask how to continue.
+For a locked device, use `tether unlock --device "Test iPhone"` or `request_user` with the
+target device and reason `device_locked`. Only the person can use the mirror’s Touch ID copy.
+Never ask for the passcode or put it in a message, command or tool argument.
 `handle_alert` leaves personal prompts to the person. When `get_alert` says only they can answer, call `request_user`.
 Request visual feedback with `request_review` (`message`, `device`). To edit saved annotations, pass the `editToken` from `list_reviews` or `get_review` JSON as `edit_token` with `review_id` in `save_review`. Reopen a changed review first. Call `resolve_note` (`review_id`, `note`, `summary`) once fixed. A fresh crop checks who holds the original device. Use `capture_after: false` for no live read or `needs_user: true` for help. Offline, omit the device filter or use the exact saved ID.
 

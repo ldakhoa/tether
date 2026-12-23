@@ -1,18 +1,20 @@
 import AppKit
-import CryptoKit
 import SwiftUI
 import Foundation
 import Testing
 import TetherCore
+import TetherPhysical
 @testable import Tether
 
 struct MirrorPasscodeTests {
-    @MainActor @Test func formFitsTheUnlockPopover() throws {
-        let form = RememberPasscodeForm(busy: false, save: { _ in }, cancel: {})
+    @MainActor @Test func controlsFitTheUnlockPopover() throws {
+        var draft = MirrorPasscode.Draft()
+        draft.enabled = true
+        let form = RememberPasscodeControls(draft: .constant(draft))
         let host = NSHostingView(rootView: form.frame(width: 220).padding(16))
         let size = host.fittingSize
         #expect(size.width == 252)
-        #expect(size.height > 100)
+        #expect(size.height > 60)
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -24,11 +26,53 @@ struct MirrorPasscodeTests {
         }
     }
 
-    @Test func requiresMatchingNumericEntries() {
-        #expect(MirrorPasscode.validated("0123", confirmation: "0123") != nil)
-        #expect(MirrorPasscode.validated("0123", confirmation: "0124") == nil)
-        #expect(MirrorPasscode.validated("１２３４", confirmation: "１２３４") == nil)
-        #expect(MirrorPasscode.validated("", confirmation: "") == nil)
+    @Test func onlyNamedLockRequestsOfferTheLocalKeypad() {
+        var request = HandoffRequest(deviceID: "a", reason: .deviceLocked, message: "Unlock")
+        #expect(request.offersMirrorUnlock(for: "a"))
+        #expect(!request.offersMirrorUnlock(for: "b"))
+        request.reason = .authentication
+        #expect(!request.offersMirrorUnlock(for: "a"))
+        request.reason = .deviceLocked
+        request.deviceID = nil
+        #expect(!request.offersMirrorUnlock(for: "a"))
+    }
+
+    @MainActor @Test func rejectedAttemptIsDiscardedAndOnlyTheNextVerifiedCodeIsSaved() async throws {
+        var draft = MirrorPasscode.Draft()
+        _ = draft.append(1)
+        #expect(draft.count == 0)
+        draft.enabled = true
+        draft.length = 4
+        var saved: [Passcode] = []
+        for digit in [0, 1, 2] { _ = draft.append(digit) }
+        draft.delete()
+        _ = draft.append(3)
+        let firstAttempt = draft.append(4)
+        let first = try #require(firstAttempt)
+        #expect(first == Passcode("0134"))
+        let rejected = try await MirrorPasscode.rememberAfterUnlock(first, verify: { false }, save: { saved.append($0) })
+        #expect(!rejected && saved.isEmpty)
+        #expect(draft.count == 0)
+        draft.length = 6
+        for digit in [0, 1, 2, 3, 4] { _ = draft.append(digit) }
+        let secondAttempt = draft.append(5)
+        let second = try #require(secondAttempt)
+        let accepted = try await MirrorPasscode.rememberAfterUnlock(second, verify: { true }, save: { saved.append($0) })
+        #expect(accepted && saved == [second])
+        #expect(second == Passcode("012345"))
+        _ = draft.append(9)
+        draft.enabled = false
+        #expect(draft.count == 0)
+    }
+
+    @MainActor @Test func unavailableLockStateNeverSaves() async throws {
+        let value = try #require(Passcode("0123"))
+        do {
+            _ = try await MirrorPasscode.rememberAfterUnlock(value) {
+                throw CancellationError()
+            } save: { _ in Issue.record("Unexpected save") }
+            Issue.record("Expected unavailable lock state")
+        } catch is CancellationError {}
     }
 
     @MainActor @Test func stopsImmediatelyOnFailureOrCancellation() async throws {
@@ -39,11 +83,11 @@ struct MirrorPasscodeTests {
         digits = []
         do {
             try await MirrorPasscode.enter(value) { digit in
-                if digit == 1 { throw MirrorPasscode.Failure.unavailable }
+                if digit == 1 { throw CancellationError() }
                 digits.append(digit)
             }
             Issue.record("Expected the input failure to stop entry")
-        } catch MirrorPasscode.Failure.unavailable {}
+        } catch is CancellationError {}
         #expect(digits == [0])
         let task = Task { @MainActor in
             try await MirrorPasscode.enter(value) { digits.append($0) }
@@ -54,17 +98,5 @@ struct MirrorPasscodeTests {
             Issue.record("Expected cancellation before the first key")
         } catch is CancellationError {}
         #expect(digits == [0])
-    }
-
-    @Test func sealedRecordRequiresItsKeyAndDevice() throws {
-        let key = P256.KeyAgreement.PrivateKey()
-        let value = try #require(Passcode("012345"))
-        let info = Data("test/device-a".utf8)
-        let record = try MirrorPasscode.Record(value, key: key.publicKey, wrappedKey: Data(), info: info)
-        let saved = try JSONEncoder().encode(record)
-        let restored = try JSONDecoder().decode(MirrorPasscode.Record.self, from: saved)
-        #expect(try restored.open(using: key, info: info) == value)
-        #expect(throws: (any Error).self) { try restored.open(using: key, info: Data("test/device-b".utf8)) }
-        #expect(throws: (any Error).self) { try restored.open(using: P256.KeyAgreement.PrivateKey(), info: info) }
     }
 }
