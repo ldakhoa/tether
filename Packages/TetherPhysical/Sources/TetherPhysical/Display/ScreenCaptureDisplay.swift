@@ -55,6 +55,8 @@ public enum ScreenCaptureSources {
         var udid: String?
         var coreDeviceID: String
         var name: String
+        /// How it is connected, as CoreDevice says it; nil when it is not connected in any way.
+        var transport: String?
     }
 
     /// Why no source is taken for a device. The raw values go into the log, so they name nobody.
@@ -73,10 +75,13 @@ public enum ScreenCaptureSources {
     /// CoreDevice identifier. When neither matches, the one source named like the device is taken, as
     /// macOS names a source after its device. A name proves little, though: people have two devices
     /// called "iPhone", and only one of them on the cable. So a name counts only when no other source
-    /// and none of the `others` has it, and never for a source with the identifier of one of them.
+    /// and no other device in `known`, the latest listing, has it, and never for a source with the
+    /// identifier of another device. Devices stay listed long after they are gone, though, and their
+    /// successors often have their names: another device with the name does no harm while it has no
+    /// connection at all and the wanted one is listed on the cable.
     static func match(
         _ sources: [(uniqueID: String, name: String)], udid: String, coreDeviceID: String? = nil, name: String?,
-        others: [KnownDevice] = []
+        known: [KnownDevice] = []
     ) throws(NoMatch) -> (index: Int, key: MatchKey) {
         let wanted = normalize(udid)
         if let index = sources.firstIndex(where: { normalize($0.uniqueID) == wanted }) { return (index, .udid) }
@@ -90,28 +95,35 @@ public enum ScreenCaptureSources {
         guard let index = named.first else { throw .notListed }
         guard named.count == 1 else { throw .severalSourcesNamed }
         // A device paired anew can be listed under its old identifier as well: that is no other device.
-        let others = others.filter { $0.udid.map(normalize) != wanted }
+        let isWanted = { (device: KnownDevice) in
+            device.udid.map(normalize) == wanted || coreDeviceID.map(normalize) == normalize(device.coreDeviceID)
+        }
+        let others = known.filter { !isWanted($0) }
         let identifier = normalize(sources[index].uniqueID)
         if others.contains(where: { $0.udid.map(normalize) == identifier || normalize($0.coreDeviceID) == identifier }) {
             throw .sourceOfAnotherDevice
         }
-        if others.contains(where: { shownName($0.name) == shown }) { throw .nameOfAnotherDevice }
+        let twins = others.filter { shownName($0.name) == shown }
+        if !twins.isEmpty {
+            let isOnCable = known.contains { isWanted($0) && PhysicalMapping.connectionKind($0.transport) == .usb }
+            guard isOnCable, twins.allSatisfy({ $0.transport == nil }) else { throw .nameOfAnotherDevice }
+        }
         return (index, .name)
     }
 
-    /// Looks for the device's source until `wait` has passed. What `sources` and `others` answer can
+    /// Looks for the device's source until `wait` has passed. What `sources` and `known` answer can
     /// change meanwhile, so both are asked anew at each look.
     ///
     /// - Returns: The source's unique ID and what it was matched by. Throws the last look's reason.
     static func find(
         udid: String, coreDeviceID: String?, name: String?, wait: Duration, every pause: Duration = .milliseconds(100),
-        sources: @Sendable () -> [(uniqueID: String, name: String)], others: @Sendable () -> [KnownDevice]
+        sources: @Sendable () -> [(uniqueID: String, name: String)], known: @Sendable () -> [KnownDevice]
     ) async throws(NoMatch) -> (uniqueID: String, key: MatchKey) {
         let start = ContinuousClock.now
         while true {
             let listed = sources()
             do {
-                let found = try match(listed, udid: udid, coreDeviceID: coreDeviceID, name: name, others: others())
+                let found = try match(listed, udid: udid, coreDeviceID: coreDeviceID, name: name, known: known())
                 return (listed[found.index].uniqueID, found.key)
             } catch {
                 guard ContinuousClock.now - start < wait, (try? await Task.sleep(for: pause)) != nil else { throw error }
@@ -259,10 +271,10 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
     /// - Parameters:
     ///   - asksForAccess: Whether to show the macOS camera prompt when the person has not
     ///     answered it yet. Without it, an unanswered prompt means screenshots.
-    ///   - others: The other real devices known at that moment, whose screens this must not open.
+    ///   - known: The real devices in the latest listing: the screens of the others must not be opened.
     static func open(
         udid: String, coreDeviceID: String?, name: String?, fallbackInfo: DisplayInfo, asksForAccess: Bool,
-        wait: Duration = .seconds(10), others: @Sendable () -> [ScreenCaptureSources.KnownDevice]
+        wait: Duration = .seconds(10), known: @Sendable () -> [ScreenCaptureSources.KnownDevice]
     ) async -> ScreenCaptureDisplay? {
         ScreenCaptureSources.enable()
         if ScreenCaptureSources.authorization == .notDetermined, asksForAccess {
@@ -283,7 +295,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
                     )
                 }
                 return screens.map { ($0.uniqueID, $0.name) }
-            }, others: others)
+            }, known: known)
             let display = try ScreenCaptureDisplay(uniqueID: found.uniqueID, fallbackInfo: fallbackInfo)
             logger.info(
                 "Live mirror opened after \(ContinuousClock.now - start, privacy: .public), matched by \(found.key.rawValue, privacy: .public) (\(ScreenCaptureSources.idShapes(udid: udid), privacy: .public))"

@@ -345,7 +345,7 @@ struct DisplayMappingTests {
         let udid = "00000000-0000A001"
         let sources = [(uniqueID: "unrelated-id", name: "Anna\u{2019}s iPhone")]
         func match(_ others: [Known]) throws -> ScreenCaptureSources.MatchKey {
-            let found = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: "core-1", name: "Anna's iPhone", others: others)
+            let found = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: "core-1", name: "Anna's iPhone", known: others)
             return found.key
         }
         // As a person reads them: the kind of apostrophe, the case and the spaces do not tell them apart.
@@ -359,8 +359,32 @@ struct DisplayMappingTests {
         #expect(try match([Known(udid: "000000000000a001", coreDeviceID: "core-0", name: "Anna's iPhone")]) == .name)
         // Its own identifier needs no name.
         let own = try ScreenCaptureSources.match([(uniqueID: "000000000000A001", name: "Anna's iPhone")], udid: udid, name: "Anna's iPhone",
-                                                 others: [Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPhone")])
+                                                 known: [Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPhone")])
         #expect(own.key == .udid)
+    }
+
+    /// A phone that was replaced stays listed, and the new one got its name with the backup.
+    @Test(arguments: [
+        ("wired", nil, true), ("wired", "localNetwork", false), ("wired", "wired", false), ("wired", "sameMachine", false),
+        ("localNetwork", nil, false), (nil, nil, false),
+    ] as [(String?, String?, Bool)])
+    func aNameCountsBesideADeviceThatIsNotConnected(wanted: String?, twin: String?, isTaken: Bool) throws {
+        typealias Known = ScreenCaptureSources.KnownDevice
+        let udid = "00000000-0000A001"
+        let known = [
+            Known(udid: udid, coreDeviceID: "core-1", name: "Test iPhone", transport: wanted),
+            Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Test iPhone", transport: twin),
+            Known(udid: "00000000-0000A003", coreDeviceID: "core-3", name: "Test iPhone"),
+        ]
+        let search = Result {
+            try ScreenCaptureSources.match([(uniqueID: "unrelated-id", name: "Test iPhone")], udid: udid, coreDeviceID: "core-1",
+                                           name: "Test iPhone", known: known)
+        }
+        if isTaken {
+            #expect(try search.get().key == .name)
+        } else {
+            #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) { try search.get() }
+        }
     }
 
     /// The other phone was renamed since it was listed, but its source has its identifier.
@@ -369,7 +393,7 @@ struct DisplayMappingTests {
         let other = ScreenCaptureSources.KnownDevice(udid: "00000000-0000A002", coreDeviceID: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", name: "Old name")
         #expect(throws: ScreenCaptureSources.NoMatch.sourceOfAnotherDevice) {
             try ScreenCaptureSources.match([(uniqueID: identifier.lowercased(), name: "Test iPhone")], udid: "00000000-0000A001",
-                                           name: "Test iPhone", others: [other])
+                                           name: "Test iPhone", known: [other])
         }
     }
 }

@@ -148,18 +148,25 @@ struct ConnectionSwitchTests {
     }
 
     /// A second phone with the name of the first is listed while the first one's screen is looked for.
-    /// The options leave it out, and still its screen is not taken for the first one's.
+    /// The options leave it out, and still its screen is not taken for the first one's. Once the second
+    /// is gone and the first listed on the cable, the name is enough, though both stay listed.
     @Test func aSourceIsMatchedAgainstTheDevicesKnownAtEachLook() async throws {
-        let twins = Mutex(false)
+        /// How the two are connected: the second is listed only once it is set.
+        let transports = Mutex<(first: String, second: String??)>(("wired", nil))
         let runner: DeviceCtl.Runner = { _, arguments, _, _ in
             let flag = try #require(arguments.firstIndex(of: "--json-output"))
-            var root = try #require(JSONSerialization.jsonObject(with: FakeDeviceCtl.listing(transport: "wired")) as? [String: Any])
+            var root = try #require(JSONSerialization.jsonObject(with: FakeDeviceCtl.listing(transport: transports.withLock { $0.first })) as? [String: Any])
             var result = try #require(root["result"] as? [String: Any])
             var devices = try #require(result["devices"] as? [[String: Any]])
-            if twins.withLock({ $0 }) {
+            if let second = transports.withLock({ $0.second }) {
                 let text = String(decoding: try JSONSerialization.data(withJSONObject: devices[0]), as: UTF8.self)
                     .replacingOccurrences(of: "00000000A001", with: "00000000A009")
-                devices.append(try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+                var twin = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+                twin["connectionProperties"] = nil
+                var properties = try #require(twin["properties"] as? [String: Any])
+                properties["connection"] = ["pairingState": "paired", "transportType": second].compactMapValues { $0 }
+                twin["properties"] = properties
+                devices.append(twin)
             }
             result["devices"] = devices
             root["result"] = result
@@ -170,7 +177,7 @@ struct ConnectionSwitchTests {
         let backend = PhysicalDeviceBackend(options: PhysicalBackendOptions(onlyUDIDs: [udid]), deviceCtl: DeviceCtl(runner: runner))
         let known = backend.knownDevices
         #expect(try await backend.devices().count == 1)
-        #expect(known.others(than: Self.phone).isEmpty)
+        #expect(known.all.map(\.transport) == ["wired"])
 
         // The source appears only after the second listing.
         let appeared = Mutex(false)
@@ -178,21 +185,31 @@ struct ConnectionSwitchTests {
             try await ScreenCaptureSources.find(
                 udid: udid, coreDeviceID: Fixture.phoneID, name: "Test iPhone", wait: .seconds(3), every: .milliseconds(10),
                 sources: { appeared.withLock { $0 } ? [(uniqueID: "unrelated-id", name: "Test iPhone")] : [] },
-                others: { known.others(than: Self.phone) })
+                known: { known.all })
         }
-        twins.withLock { $0 = true }
+        transports.withLock { $0.second = .some("wired") }
         #expect(try await backend.devices().count == 1)
-        #expect(known.others(than: Self.phone).map(\.name) == ["Test iPhone"])
+        #expect(known.all.map(\.name) == ["Test iPhone", "Test iPhone"])
         appeared.withLock { $0 = true }
         await #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) { try await search.value }
 
-        // And without it, by the name.
-        twins.withLock { $0 = false }
+        // The second is gone, but the first is not listed on the cable yet; the next listing has it.
+        transports.withLock { $0 = ("localNetwork", .some(nil)) }
         _ = try await backend.devices()
-        let found = try await ScreenCaptureSources.find(
-            udid: udid, coreDeviceID: Fixture.phoneID, name: "Test iPhone", wait: .zero,
-            sources: { [(uniqueID: "unrelated-id", name: "Test iPhone")] }, others: { known.others(than: Self.phone) })
-        #expect(found.key == .name)
+        let looks = Mutex(0)
+        let late = Task {
+            try await ScreenCaptureSources.find(
+                udid: udid, coreDeviceID: Fixture.phoneID, name: "Test iPhone", wait: .seconds(30), every: .milliseconds(10),
+                sources: {
+                    looks.withLock { $0 += 1 }
+                    return [(uniqueID: "unrelated-id", name: "Test iPhone")]
+                }, known: { known.all })
+        }
+        while looks.withLock({ $0 }) < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(known.all.map(\.transport) == ["localNetwork", nil])
+        transports.withLock { $0.first = "wired" }
+        _ = try await backend.devices()
+        #expect(try await late.value.key == .name)
     }
 
     /// Stands in for the USB screen-capture stream.

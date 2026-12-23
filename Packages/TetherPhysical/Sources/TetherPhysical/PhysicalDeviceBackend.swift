@@ -204,9 +204,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     final class KnownDevices: Sendable {
         private let listed = Mutex<[ScreenCaptureSources.KnownDevice]>([])
 
-        func others(than id: DeviceID) -> [ScreenCaptureSources.KnownDevice] {
-            listed.withLock { $0.filter { $0.coreDeviceID != id.rawValue } }
-        }
+        var all: [ScreenCaptureSources.KnownDevice] { listed.withLock { $0 } }
 
         fileprivate func set(_ devices: [ScreenCaptureSources.KnownDevice]) { listed.withLock { $0 = devices } }
     }
@@ -299,7 +297,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             guard let udid = record.udid else { return nil }
             return await ScreenCaptureDisplay.open(
                 udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name,
-                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess, others: { known.others(than: record.descriptor.id) }
+                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess, known: { known.all }
             )
         }
     }
@@ -355,7 +353,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
         let only = options.onlyUDIDs
         knownDevices.set(list.devices.compactMap { PhysicalMapping.record(for: $0) }.map {
-            ScreenCaptureSources.KnownDevice(udid: $0.udid, coreDeviceID: $0.descriptor.id.rawValue, name: $0.descriptor.name)
+            ScreenCaptureSources.KnownDevice(
+                udid: $0.udid, coreDeviceID: $0.descriptor.id.rawValue, name: $0.descriptor.name, transport: $0.transportType)
         })
         var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
         for device in list.devices {
