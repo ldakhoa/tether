@@ -48,8 +48,9 @@ extension FakeDisplay {
     /// picture of an app does not scroll on its own, and the bar alone tells the frames apart.
     ///
     /// Drawing is a copy of a prepared picture and a few filled spans, not a CoreGraphics
-    /// redraw, and frames go to a ring of surfaces so a consumer reading one is never drawn over
-    /// by the next. A strict timer paces them, anchored at the start so that it does not drift.
+    /// redraw, and a frame goes into a surface that nobody has a picture in, so a consumer that
+    /// keeps one is never drawn over by another. A strict timer paces them, anchored at the start
+    /// so that it does not drift.
     /// `render(touch:)` then only moves the touch indicator. Calling this again restarts the
     /// animation at the new rate.
     ///
@@ -126,7 +127,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     /// The frame number the current stretch's burst starts at.
     private var burstStart = -1
     /// Frames withheld by the current burst, oldest first.
-    private var withheld: [(surface: IOSurface, drawnAt: TimeInterval, drawnUptime: UInt64)] = []
+    private var withheld: [(hold: SurfaceHold, drawnAt: TimeInterval, drawnUptime: UInt64)] = []
     private var random: SplitMix64
     /// Takes a frame and when it was due, on `HostClock`.
     private let publish: @Sendable (IOSurface, TimeInterval) -> Void
@@ -138,8 +139,10 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     /// When frame 0 was drawn: frame times are counted from it.
     private var startedAt: TimeInterval = 0
     // Only the animation queue reads or replaces this frame.
-    private var pendingFrame: (surface: IOSurface, drawnAt: TimeInterval)?
+    private var pendingFrame: (hold: SurfaceHold, drawnAt: TimeInterval)?
     private let ring: [IOSurface]
+    /// The one of the ring that was drawn into last.
+    private var lastInRing = -1
     /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
     private let pattern: UnsafeMutableRawPointer
     private let stride: Int
@@ -162,7 +165,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         self.scale = scale
         self.intervalNanoseconds = max(Int((1e9 / framesPerSecond).rounded()), 1)
         self.jitterMicroseconds = max(jitterMicroseconds, 0)
-        // The ring must keep every withheld surface and the frame being drawn from being drawn over.
+        // A burst and the frame being drawn fit in the ring, so that they need no surfaces of their own.
         self.burstFrames = min(max(burstFrames, 0), Self.ringSize - 2)
         self.burstEveryFrames = max(burstEveryFrames, self.burstFrames + 2)
         self.random = SplitMix64(seed: seed)
@@ -251,8 +254,20 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private func publishPendingFrame() {
         guard let frame = pendingFrame else { return }
         pendingFrame = nil
-        publish(frame.surface, frame.drawnAt)
+        publish(frame.hold.surface, frame.drawnAt)
         counts.withLock { $0.frames += 1 }
+    }
+
+    /// A surface that nobody has a picture in. When every one of the ring is in use it is one of its own, which
+    /// goes with its picture.
+    private func freeSurface() -> IOSurface {
+        for step in 1...ring.count {
+            let index = (lastInRing + step) % ring.count
+            guard !ring[index].isInUse else { continue }
+            lastInRing = index
+            return ring[index]
+        }
+        return FakeDisplay.makeSurface(width: width, height: height)
     }
 
     private func drawNextFrame() {
@@ -261,7 +276,8 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         let started = DispatchTime.now().uptimeNanoseconds
         let number = frameNumber
         frameNumber += 1
-        let surface = ring[number % ring.count]
+        let surface = freeSurface()
+        let hold = SurfaceHold(surface)
         surface.lock(options: [], seed: nil)
         let base = surface.baseAddress
 
@@ -317,14 +333,14 @@ final class FakeDisplayAnimator: @unchecked Sendable {
                 burstStart = number - stretch + Int(random.next() % UInt64(burstEveryFrames - burstFrames))
             }
             if number >= burstStart, number < burstStart + burstFrames {
-                withheld.append((surface, drawnAt, finished))
+                withheld.append((hold, drawnAt, finished))
                 counts.withLock { $0.burstFrames += 1 }
                 return
             }
             if !withheld.isEmpty {
                 let longest = Int((finished - withheld[0].drawnUptime) / 1000)
                 for frame in withheld {
-                    publish(frame.surface, frame.drawnAt)
+                    publish(frame.hold.surface, frame.drawnAt)
                     counts.withLock { $0.frames += 1 }
                 }
                 withheld.removeAll()
@@ -333,7 +349,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         }
         // Keep the drawing timer free to fire while a finished frame waits for delivery.
         let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
-        pendingFrame = (surface, drawnAt)
+        pendingFrame = (hold, drawnAt)
         if delay == 0 {
             publishPendingFrame()
         } else {

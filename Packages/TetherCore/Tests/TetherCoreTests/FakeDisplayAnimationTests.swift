@@ -25,8 +25,7 @@ private func pixel(_ x: Int, _ y: Int, in frame: DisplayFrame) -> UInt32 {
     return (surface.baseAddress + y * surface.bytesPerRow).load(fromByteOffset: x * 4, as: UInt32.self)
 }
 
-/// A frame as read the moment it arrived: a surface is reused six frames later, so a frame is
-/// only worth reading while it is fresh.
+/// A frame as read the moment it arrived.
 private struct Received {
     var frame: DisplayFrame
     var barLeft: Int?
@@ -107,6 +106,32 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
             checked += 1
         }
         #expect(checked > 20)
+    }
+
+    @Test func nothingIsDrawnOverAFrameThatSomebodyKeeps() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 120)
+        // More than the animation has surfaces of its own.
+        let frames = await collect(from: display, seconds: 0.3)
+        display.stopAnimating()
+        #expect(frames.count > 12)
+        #expect(frames.map { barPosition(in: $0.frame.surface, row: 100) } == frames.map(\.barLeft))
+        #expect(Set(frames.map { ObjectIdentifier($0.frame.surface) }).count == frames.count)
+    }
+
+    @Test func surfacesThatNobodyKeepsAreDrawnIntoAgain() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 120)
+        var surfaces: Set<UInt32> = []
+        var frames = 0
+        for await frame in display.frames() {
+            surfaces.insert(IOSurfaceGetID(frame.surface))
+            frames += 1
+            if frames == 30 { break }
+        }
+        display.stopAnimating()
+        // The first is the display's picture before it moved.
+        #expect(surfaces.count <= 7)
     }
 
     @Test func consecutiveFramesDifferInTheirRows() async {
