@@ -196,8 +196,10 @@ struct StreamSimulation {
             for (offset, datagram) in datagrams.enumerated() {
                 let departure = frameTime + Double(offset) * 0.000_02
                 result.packetsSent += 1
+                let droppedBefore = link.dropped
                 let deliveries = link.send(datagram, at: departure)
-                if deliveries.isEmpty { pendingLosses.append(departure) }
+                // One that is only held back to come later is not lost.
+                if link.dropped > droppedBefore { pendingLosses.append(departure) }
                 for delivery in deliveries { queue.add(delivery.time, .datagram(delivery.datagram)) }
             }
             for delivery in link.flush() { queue.add(delivery.time, .datagram(delivery.datagram)) }

@@ -131,15 +131,14 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
                     let encodeMilliseconds = (HostClock.now - encodeStart) * 1000
                     let datagrams = packetizer.packets(pictures, timestamp: timestamp)
                     let sent = HostClock.now
-                    var dropped = 0
+                    let droppedBefore = link.dropped
                     for datagram in datagrams {
-                        let deliveries = link.send(datagram, at: sent - start)
-                        if deliveries.isEmpty { dropped += 1 }
-                        for delivery in deliveries { socket.send(delivery.datagram) }
+                        for delivery in link.send(datagram, at: sent - start) { socket.send(delivery.datagram) }
                         packets &+= 1
                         octets &+= UInt32(datagram.count - 12)
                     }
                     for delivery in link.flush() { socket.send(delivery.datagram) }
+                    let dropped = link.dropped - droppedBefore
                     report.update {
                         $0.framesSent += 1
                         if key { $0.keyFramesSent += 1 }

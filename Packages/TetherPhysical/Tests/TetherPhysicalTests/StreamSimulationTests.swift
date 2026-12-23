@@ -165,6 +165,8 @@ struct StreamSimulationTests {
         conditions.reorderDistance = 3
         let result = try Self.run(profile, conditions)
         #expect(result.packetsReordered > 0)
+        #expect(result.packetsDropped == 0)
+        #expect(result.recoveries.isEmpty)
         #expect(result.framesShown == result.framesSent)
         #expect(result.keyFramesSent == Self.openingKeyFrames)
         #expect(result.wrongPictures == 0)
@@ -747,6 +749,16 @@ struct LiveLoopbackStreamTests {
         #expect(report.acknowledgements > 0)
         let statistics = try #require(report.statistics)
         #expect(statistics.decodeFailures == 0)
+    }
+
+    /// A packet the link holds back comes later: it is not one the link lost.
+    @Test
+    func reorderedPacketsAreNotReportedAsDropped() async {
+        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 1)
+        simulation.conditions.reorderEvery = 3
+        let report = await simulation.run()
+        #expect(report.packetsSent > 3)
+        #expect(report.packetsDropped == 0)
     }
 
     @Test
