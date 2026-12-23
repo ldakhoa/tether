@@ -317,6 +317,38 @@ struct DisplayMappingTests {
         #expect(taken.withLock { $0 } == before)
     }
 
+    /// A viewer who leaves gives their stream up while Swift holds the lock of their task, and a picture
+    /// that wakes them needs that lock as well: neither may wait for the other.
+    @Test func viewersLeaveWhilePicturesArrive() async throws {
+        let display = PollingDisplay(info: DisplayInfo(pixelSize: CGSize(width: 16, height: 16), scale: 1)) {
+            try await Task.sleep(for: .seconds(3600))
+            throw CancellationError()
+        }
+        let surface = try #require(IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4]))
+        let picture = DisplayFrame(surface: surface, sequence: 1)
+        let isOver = Mutex(false)
+        let publisher = Thread { while !isOver.withLock({ $0 }) { display.publish(picture.surface, video: true) } }
+        publisher.start()
+        defer { isOver.withLock { $0 = true } }
+
+        let viewers = 5000
+        let left = Mutex(0)
+        Task {
+            for _ in 0..<viewers {
+                let seen = Mutex(0)
+                let viewer = Task { for await _ in display.frames() { seen.withLock { $0 += 1 } } }
+                while seen.withLock({ $0 }) < 2 { await Task.yield() }
+                viewer.cancel()
+                await viewer.value
+                left.withLock { $0 += 1 }
+            }
+        }
+        // Not awaited: it would never end if the two did wait for each other.
+        let start = ContinuousClock.now
+        while left.withLock({ $0 }) < viewers, ContinuousClock.now - start < .seconds(30) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(left.withLock { $0 } == viewers)
+    }
+
     @Test func captureColorSpaces() {
         #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_P3_D65 as String) == CGColorSpace.displayP3 as String)
         #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_ITU_R_2020 as String) == CGColorSpace.itur_2020 as String)
