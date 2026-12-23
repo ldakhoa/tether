@@ -28,6 +28,8 @@ struct FramePacer {
     /// The update that began the simulator's present tick, and whether the tick was encoded.
     private var tick: ContinuousClock.Instant?
     private var tickEncoded = false
+    /// A further update soon after it: the second of the tick, or the next tick come early.
+    private var second: ContinuousClock.Instant?
     /// How long after the first update of their tick the last second ones came.
     private var pairLags: [Duration] = []
     private var lastPair: ContinuousClock.Instant?
@@ -65,6 +67,10 @@ struct FramePacer {
     /// update comes, or when that is later than it has been in nearly all of the last ticks. A
     /// second update that comes after that goes with the next tick.
     ///
+    /// Ticks that come unevenly can be nearly as close together as the two updates of one. The next
+    /// update tells those apart: it comes one interval after the first of a pair, and two after the
+    /// first of two ticks. Uneven ticks have nothing to collect, and waiting would lose some.
+    ///
     /// `touched` says that the viewer is touching the simulator, or was a moment ago. Then both
     /// updates of a tick are encoded, a quarter of an interval apart or as long as the encoder
     /// needs for a picture (`encodeTime`), and the credit comes back half as fast again. That
@@ -85,16 +91,20 @@ struct FramePacer {
         // Two updates half an interval apart are one pair or two ticks. The longer reach while pairs
         // recur keeps the stream from changing its mind from tick to tick.
         guard let tick, now - tick < interval * (isPairing(at: now) ? 0.6 : 0.5) else {
+            if let tick, let second, second - tick <= interval / 3 || now - tick < interval * 1.5 {
+                pairLags.append(second - tick)
+                if pairLags.count > 24 { pairLags.removeFirst() }
+                if let lastPair, second - lastPair < window { pairingUntil = second + window }
+                lastPair = second
+            }
             tick = now
             tickEncoded = false
+            second = nil
             encodesBoth = quick && credit >= Self.reserve
             if !encodesBoth, isPairing(at: now) { collectUntil = now + partnerWait }
             return
         }
-        pairLags.append(now - tick)
-        if pairLags.count > 24 { pairLags.removeFirst() }
-        if let lastPair, now - lastPair < window { pairingUntil = now + window }
-        lastPair = now
+        if second == nil { second = now }
         if !(quick && encodesBoth), tickEncoded, isPairing(at: now) || credit < Self.reserve {
             collectUntil = tick + interval * 1.1
         }
@@ -140,6 +150,7 @@ struct FramePacer {
     mutating func reset() {
         lastEncode = nil
         tick = nil
+        second = nil
         pairLags = []
         lastPair = nil
         pairingUntil = nil

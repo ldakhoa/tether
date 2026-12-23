@@ -147,6 +147,22 @@ struct FramePacerTests {
         #expect(last.map { $0.at <= late + interval * 1.1 + 0.01 } == true)
     }
 
+    @Test func ticksThatComeUnevenlyAreNotTakenForPairs() {
+        // Sixty a second, some less than half an interval after the one before. Taken for the
+        // second update of its tick, the next one would replace it, and every tick would wait.
+        let arrivals = jittered(count: 3600, every: 1000.0 / 60, amplitude: 5)
+        #expect(zip(arrivals.dropFirst(), arrivals).count { $0 - $1 < 8 } > 20)
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true)
+        #expect(result.map(\.arrived) == arrivals)
+        #expect(result.allSatisfy { $0.at - $0.arrived < 2 })
+    }
+
+    @Test func pairsAtHalfTheStreamsRateShareOneEncode() {
+        let ticks = jittered(count: 300, every: 1000.0 / 30, amplitude: 0.5)
+        let result = encodes(fps: 60, arrivals: ticks.flatMap { [$0, $0 + 4] }, simulator: true)
+        #expect(result.filter { $0.at > 500 }.map(\.arrived) == ticks.map { $0 + 4 }.filter { $0 > 500 })
+    }
+
     @Test func whileTheViewerTouchesASimulatorEveryUpdateGoesAtOnce() {
         let arrivals = ticks(seconds: 30, lag: 4.5...6)
         let result = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 10_000...20_000)

@@ -1360,7 +1360,9 @@ the combined frame and gesture distributions. `--trace` saves the raw timeline a
 
 A simulator publishes an animation's tick and what the app changed in it as two updates, usually
 2 to 6 ms apart. On a 60 FPS H.264 simulator stream the host watches for such pairs, up to half a
-frame interval apart. After two of them within 200 ms it encodes each tick once: as soon as the
+frame interval apart. Two ticks that come unevenly can be nearly as close, so past a third of an
+interval two updates count as a pair only when the next one comes less than one and a half intervals
+after the first. After two pairs within 200 ms the host encodes each tick once: as soon as the
 tick's second update arrives, or when that is half a millisecond later than it came in 95% of
 the last 24 pairs. A second update after that goes with the next tick. Without this rule the extra
 updates use up the encoder's burst allowance, which a source at the stream's own rate never gives
