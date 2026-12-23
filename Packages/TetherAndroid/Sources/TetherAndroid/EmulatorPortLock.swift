@@ -20,5 +20,9 @@ final class EmulatorPortLock: Sendable {
         self.descriptor = descriptor
     }
 
-    deinit { Darwin.close(descriptor) }
+    deinit {
+        // Closing alone leaves it locked while a process that is being started still has a copy of the descriptor.
+        flock(descriptor, LOCK_UN)
+        Darwin.close(descriptor)
+    }
 }
