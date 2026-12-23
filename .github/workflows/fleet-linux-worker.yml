@@ -4,6 +4,8 @@
 name: Fleet Linux worker
 
 on:
+  push:
+    branches: [feature/fleet-linux-worker-check]
   pull_request:
     branches: [main]
     paths:
@@ -136,3 +138,40 @@ jobs:
           path: ${{ runner.temp }}/fleet-linux-worker
           if-no-files-found: warn
           retention-days: 7
+
+  windows-probe:
+    # Temporary: does a hosted Windows machine give WSL 2 a /dev/kvm?
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: What Windows offers
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object Name, VirtualizationFirmwareEnabled, VMMonitorModeExtensions | Format-List | Out-String)
+          (Get-CimInstance Win32_ComputerSystem | Select-Object HypervisorPresent, TotalPhysicalMemory | Format-List | Out-String)
+          foreach ($f in 'HypervisorPlatform','VirtualMachinePlatform','Microsoft-Hyper-V','Microsoft-Windows-Subsystem-Linux') {
+            $s = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+            "$f = $($s.State)"
+          }
+          $env:WSL_UTF8 = '1'
+          wsl --version
+          exit 0
+      - name: Android's own check on Windows
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not (Test-Path "$sdk\emulator\emulator.exe")) { "y" | & "$sdk\cmdline-tools\latest\bin\sdkmanager.bat" --install emulator | Select-Object -Last 3 }
+          & "$sdk\emulator\emulator.exe" -accel-check
+          exit 0
+      - name: WSL 2 with KVM
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:WSL_UTF8 = '1'
+          Set-Content -Path "$env:USERPROFILE\.wslconfig" -Value "[wsl2]`nnestedVirtualization=true"
+          wsl --set-default-version 2
+          wsl --install --no-launch --distribution Ubuntu-24.04
+          wsl --list --verbose
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'uname -a; ls -l /dev/kvm; grep -c -E "vmx|svm" /proc/cpuinfo; free -m; ps -p 1 -o comm='
+          exit 0
