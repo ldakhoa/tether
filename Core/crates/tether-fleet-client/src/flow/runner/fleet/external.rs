@@ -305,7 +305,9 @@ pub(super) fn fault(message: &str) -> Problem {
         super::UNREACHED => Code::HubUnreachable,
         super::REFUSED => Code::Conflict,
         super::INSTALL_DECLINED => Code::Declined,
-        super::INSTALL_NEEDS_APPROVAL => Code::NobodyHere,
+        super::INSTALL_NEEDS_APPROVAL | tether_hub_link::agent::INSTALL_NOT_ALLOWED => {
+            Code::NobodyHere
+        }
         super::INSTALL_NO_ROOM => Code::InsufficientDisk,
         LOST | super::BOOT_UNKNOWN => Code::OutcomeUnknown,
         super::CANCELLED => Code::Cancelled,

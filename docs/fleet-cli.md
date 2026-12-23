@@ -2081,7 +2081,7 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | 4 | Someone at the Mac declined the step. | `declined` |
 | 5 | Only `tether`: the running Tether does not have the tool. | |
 | 6 | Only `tether`: another Tether runs already. | |
-| 7 | Nobody at the Mac could approve the step. | `nobody_here` |
+| 7 | Nobody at the Mac could approve the step, or a worker's operator does not allow it. | `nobody_here` |
 | 8 | The hold has ended, or it ended during the action and its outcome is unknown: check the device rather than repeat the action. | `hold_ended`, `ended_by_operator`, `device_stopped`, `interrupted`, `outcome_unknown`, `cancelled` |
 | 9 | No device session on this machine has that name. | `no_session` |
 | 10 | Refused: the token, a device pool or a policy does not allow it, or it is not possible as asked. The same command is refused again, except with `session_busy`, `component_busy` and `component_in_use`. | every other code |

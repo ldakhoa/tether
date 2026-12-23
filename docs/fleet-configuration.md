@@ -727,6 +727,9 @@ image translates it; one that does not is marked `abi_x86_64`. A build with none
 refused before it is installed. Most
 [steps inside the held device](fleet-device-control.md#on-a-linux-worker) work.
 
+A step or an install that `--allow` does not name is refused too, because nobody is there to ask.
+The refusal names `limits.approve` of the workers file and ends the command with exit status 7.
+
 One worker process holds one emulator for one lease. It keeps everything in its own folder (mode
 0700): its own `ANDROID_AVD_HOME`, and its own adb server listening on a Unix socket in that folder,
 so the machine's other adb servers and devices are neither seen nor disturbed and no other user
