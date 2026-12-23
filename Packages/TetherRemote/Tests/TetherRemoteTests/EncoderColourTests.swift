@@ -111,11 +111,10 @@ struct EncoderColourTests {
     }
 
     private static func surface(width: Int, height: Int) throws -> IOSurface {
-        let properties: [CFString: Any] = [
-            kIOSurfaceWidth: width, kIOSurfaceHeight: height, kIOSurfaceBytesPerElement: 4,
-            kIOSurfaceBytesPerRow: width * 4, kIOSurfacePixelFormat: UInt32(0x4247_5241),
-        ]
-        return try #require(IOSurface(properties: properties as [IOSurfacePropertyKey: Any]))
+        try #require(IOSurface(properties: [
+            .width: width, .height: height, .bytesPerElement: 4,
+            .bytesPerRow: width * 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
     }
 
     /// The third picture of a stream: the first one is scaled into a new buffer, which can say the

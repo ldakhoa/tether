@@ -270,8 +270,11 @@ final class VideoEncoder: @unchecked Sendable {
             ?? (lowLatency ? Self.simulatedLowLatencyLoss.withLock({ $0 })?(width, height, forceKeyframe) : nil) {
             let lost = self.lost
             let report = EncoderLoss(kind: loss, tag: tag, needsKeyframe: forceKeyframe)
-            let deliver = Self.simulatedLossReport.withLock { $0 } ?? { report in DispatchQueue.global().async(execute: report) }
-            deliver { lost?(report) }
+            if let deliver = Self.simulatedLossReport.withLock({ $0 }) {
+                deliver { lost?(report) }
+            } else {
+                DispatchQueue.global().async { lost?(report) }
+            }
             return
         }
         let begun = ContinuousClock.now
