@@ -14,6 +14,14 @@ extension EncoderHookTests {
     struct TouchedSimulatorTests {
         private static let gap = 0.025
 
+        /// Waits until `time`. A sleep can take a virtual Mac several milliseconds longer than asked, so
+        /// the last few pass awake.
+        private func wait(until time: Double) async throws {
+            let sleep = time - CACurrentMediaTime() - 0.005
+            if sleep > 0 { try await Task.sleep(for: .seconds(sleep), tolerance: .zero) }
+            while CACurrentMediaTime() < time {}
+        }
+
         /// Publishes two pictures a tick, 40 ticks a second, and returns how many of them were
         /// encoded in the usual tick. Ticks that a busy Mac tore apart don't count, so it goes on
         /// until there are enough others.
@@ -39,10 +47,10 @@ extension EncoderHookTests {
                 let at = CACurrentMediaTime()
                 touch?()
                 publish()
-                try await Task.sleep(for: .milliseconds(3), tolerance: .zero)
+                try await wait(until: at + 0.003)
                 publish()
                 let second = CACurrentMediaTime()
-                try await Task.sleep(for: .seconds(max(0, Self.gap - (second - at))), tolerance: .zero)
+                try await wait(until: at + Self.gap)
                 ticks.append((at, second, CACurrentMediaTime()))
             }
             let times = given.withLock { $0 }
