@@ -31,7 +31,23 @@ fn png() -> Vec<u8> {
 }
 
 fn apk() -> Vec<u8> {
+    apk_with(&[])
+}
+
+/// An app with a native library for each of `abis`.
+fn apk_with(abis: &[&str]) -> Vec<u8> {
     let mut archive = ZipArchiveWriter::new(Vec::new());
+    for abi in abis {
+        let (mut entry, config) = archive
+            .new_file(format!("lib/{abi}/libnotes.so"))
+            .compression_method(CompressionMethod::STORE)
+            .start()
+            .unwrap();
+        let mut writer = config.wrap(&mut entry);
+        writer.write_all(b"\x7fELF").unwrap();
+        let (_, description) = writer.finish().unwrap();
+        entry.finish(description).unwrap();
+    }
     let (mut entry, config) = archive
         .new_file("AndroidManifest.xml")
         .compression_method(CompressionMethod::STORE)

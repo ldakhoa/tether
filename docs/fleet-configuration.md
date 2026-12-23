@@ -721,9 +721,10 @@ hands-on control needs a Mac, though pictures of a lease and its
 [Files and ports](fleet-files-and-ports.md) (and with ports the `forward` and `reverse` of that adb),
 [commands in the emulator](fleet-device-control.md#run-a-command-in-an-emulator), videos of a flow,
 folding, the on-screen keyboard switch and shutting the device down while it starts are refused or
-missing from its capabilities, so `--capabilities` never picks this host for them. It names its
-processor's native code: `abi_x86_64` on an x86-64 machine, and a build that only holds `arm64-v8a`
-code is refused there before it is installed. Most
+missing from its capabilities, so `--capabilities` never picks this host for them. `traits.abi` names
+the native code the device runs. On an x86-64 machine that is `x86_64`, and `arm64-v8a` too where the
+image translates it; one that does not is marked `abi_x86_64`. A build with none of that code is
+refused before it is installed. Most
 [steps inside the held device](fleet-device-control.md#on-a-linux-worker) work.
 
 One worker process holds one emulator for one lease. It keeps everything in its own folder (mode
