@@ -10,7 +10,7 @@
 //! the reserved ports and a token, no window, and the process itself listens on all three.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::HostError;
 use crate::adb::{Adb, private_environment};
 use crate::avd::{Avd, AvdSpec};
+use crate::check::{self, CheckLine};
 use crate::console::Console;
 use crate::grpc::Grpc;
 use crate::isolation::{self, Isolation};
@@ -234,9 +235,10 @@ impl Emulator {
 
     fn exited(&mut self) -> Option<String> {
         match self.child.try_wait() {
-            Ok(Some(status)) => Some(format!(
-                "The emulator stopped while starting ({status}): {}",
-                log_tail(&self.log)
+            Ok(Some(status)) => Some(stopped_while_starting(
+                &status.to_string(),
+                &check::acceleration_line(Path::new("/dev/kvm")),
+                &log_tail(&self.log),
             )),
             _ => None,
         }
@@ -593,6 +595,18 @@ async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
     }
 }
 
+/// Why an emulator ended before Android ran. Without hardware acceleration none starts, so that
+/// comes first, in the words of `doctor android --serve`: an account can lose `/dev/kvm` after a
+/// check that passed.
+fn stopped_while_starting(status: &str, acceleration: &CheckLine, log: &str) -> String {
+    let stopped = format!("The emulator stopped while starting ({status})");
+    if acceleration.status == check::Status::Fail {
+        format!("{stopped}. {} Its log says: {log}", acceleration.message)
+    } else {
+        format!("{stopped}: {log}")
+    }
+}
+
 fn home_question(sandboxed: bool) -> String {
     let home = crate::parse::HOME_QUESTION;
     if sandboxed {
@@ -910,6 +924,28 @@ exec -a "$0" {program} "$0" "$@"
         assert!(error.contains("no marker for"), "{error}");
         assert!(!error.contains(folder.path().to_str().unwrap()), "{error}");
         assert!(!error.contains("someone"), "{error}");
+    }
+
+    #[test]
+    fn a_start_without_hardware_acceleration_says_so_in_the_words_of_the_doctor() {
+        use crate::check::Status;
+        let refused =
+            "/dev/kvm is present but this user cannot open it. Add the user to the kvm group.";
+        let line = |status, message: &str| CheckLine::new("serve_acceleration", status, message);
+        assert_eq!(
+            stopped_while_starting(
+                "exit status: 1",
+                &line(Status::Fail, refused),
+                "ERROR | no."
+            ),
+            format!(
+                "The emulator stopped while starting (exit status: 1). {refused} Its log says: ERROR | no."
+            )
+        );
+        assert_eq!(
+            stopped_while_starting("exit status: 1", &line(Status::Ok, "It opens."), "PANIC: x"),
+            "The emulator stopped while starting (exit status: 1): PANIC: x"
+        );
     }
 
     #[test]
