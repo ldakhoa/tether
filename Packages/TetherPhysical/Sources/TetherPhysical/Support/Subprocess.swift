@@ -24,7 +24,7 @@ struct ProcessOutput: Sendable {
 
 /// A child process. Output is collected through pipe callbacks, exit is observed through the
 /// termination handler, and nothing ever blocks a thread of Swift's cooperative pool. Every
-/// instance registers itself with `ChildProcesses` until it exits, so a host can stop them all.
+/// instance is on record in `ChildProcesses` until it exits, so a host can stop them all.
 final class ChildProcess: @unchecked Sendable {
     // `Process` is configured before `start()` and only read afterwards; the mutable state that
     // callbacks touch lives in `state`.
@@ -32,6 +32,7 @@ final class ChildProcess: @unchecked Sendable {
     private let outputPipe = Pipe()
     private let errorPipe = Pipe()
     private let name: String
+    private let registry: ChildProcesses
 
     private struct State {
         var output = Data()
@@ -52,8 +53,10 @@ final class ChildProcess: @unchecked Sendable {
         arguments: [String],
         environment: [String: String]? = nil,
         outputLimit: Int = 64 * 1024 * 1024,
+        registry: ChildProcesses = .shared,
         onLine: (@Sendable (String) -> Void)? = nil
     ) {
+        self.registry = registry
         process.executableURL = executable
         process.arguments = arguments
         if let environment {
@@ -91,14 +94,15 @@ final class ChildProcess: @unchecked Sendable {
             self?.exited(status: process.terminationStatus)
         }
         do {
-            try process.run()
+            try registry.launch(self) {
+                try process.run()
+                state.withLock { $0.started = true }
+            }
         } catch {
             outputPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil
             throw DeviceError.operationFailed("Could not run \(name): \(error.localizedDescription)")
         }
-        state.withLock { $0.started = true }
-        ChildProcesses.shared.register(self)
     }
 
     /// Returns the exit status once the process has exited.
@@ -147,13 +151,10 @@ final class ChildProcess: @unchecked Sendable {
         _ = await waitForExit(timeout: grace)
     }
 
-    /// Synchronous last resort for process exit paths: SIGTERM, then SIGKILL.
-    func killNow() {
+    /// Sends `signal` if the process still runs.
+    func send(_ signal: Int32) {
         guard isRunning else { return }
-        let pid = process.processIdentifier
-        kill(pid, SIGTERM)
-        usleep(200_000)
-        if isRunning { kill(pid, SIGKILL) }
+        kill(process.processIdentifier, signal)
     }
 
     var standardOutput: Data { state.withLock { $0.output } }
@@ -197,7 +198,7 @@ final class ChildProcess: @unchecked Sendable {
             defer { state.waiters.removeAll() }
             return Array(state.waiters.values)
         }
-        ChildProcesses.shared.unregister(self)
+        registry.unregister(self)
         for waiter in waiters { waiter.resume(returning: status) }
     }
 
@@ -216,36 +217,69 @@ final class ChildProcess: @unchecked Sendable {
     }
 }
 
-/// Every child process this package started that is still running.
+/// Every child process this package started that is still running. macOS does not end a process
+/// with its parent, so a host that quits has to stop them: some, such as `devicectl … --stream`
+/// and the test runner's `xcodebuild`, run until they are told to stop.
 public final class ChildProcesses: Sendable {
     public static let shared = ChildProcesses()
 
-    private let running = Mutex<[ObjectIdentifier: ChildProcess]>([:])
+    private struct State {
+        var running: [ObjectIdentifier: ChildProcess] = [:]
+        /// Set once the host quits: a session that is still open would start the next command.
+        var closed = false
+    }
 
-    func register(_ process: ChildProcess) {
-        running.withLock { $0[ObjectIdentifier(process)] = process }
+    private struct Closed: LocalizedError {
+        var errorDescription: String? { "Tether is quitting." }
+    }
+
+    private let state = Mutex(State())
+
+    init() {}
+
+    /// Runs `start` and puts the process on record in one step, so that no child can start unseen
+    /// while the host stops them all.
+    func launch(_ process: ChildProcess, start: () throws -> Void) throws {
+        try state.withLock { state in
+            guard !state.closed else { throw Closed() }
+            try start()
+            state.running[ObjectIdentifier(process)] = process
+        }
     }
 
     func unregister(_ process: ChildProcess) {
-        running.withLock { _ = $0.removeValue(forKey: ObjectIdentifier(process)) }
+        state.withLock { _ = $0.running.removeValue(forKey: ObjectIdentifier(process)) }
     }
 
-    public var count: Int { running.withLock { $0.count } }
+    public var count: Int { state.withLock { $0.running.count } }
 
-    /// Stops every running child, waiting for each to exit.
-    public func stopAll() async {
-        let processes = running.withLock { Array($0.values) }
+    /// Lets no child start from now on, and returns those that run.
+    private func close() -> [ChildProcess] {
+        state.withLock { state in
+            state.closed = true
+            return Array(state.running.values)
+        }
+    }
+
+    /// For a host that is quitting: stops every running child, waiting for each to exit, and lets
+    /// no other start. They stop side by side: `devicectl` at once and `xcodebuild` in about a
+    /// second, because it ends the test runner on the device first. One that ignores SIGINT gets
+    /// SIGTERM after `grace`, and SIGKILL after another.
+    public func stopAll(grace: Duration = .seconds(2)) async {
         await withTaskGroup(of: Void.self) { group in
-            for process in processes {
-                group.addTask { await process.stop(grace: .seconds(2)) }
+            for process in close() {
+                group.addTask { await process.stop(grace: grace) }
             }
         }
     }
 
-    /// For `atexit` and signal handlers, where nothing can be awaited.
+    /// For the last moment before the host exits, where nothing can be awaited: SIGTERM, then
+    /// SIGKILL for a child that still runs after 0.2 seconds. Returns at once when there is none.
     public func killAllNow() {
-        let processes = running.withLock { Array($0.values) }
-        for process in processes { process.killNow() }
+        let processes = close()
+        for process in processes { process.send(SIGTERM) }
+        for _ in 0..<20 where processes.contains(where: \.isRunning) { usleep(10_000) }
+        for process in processes { process.send(SIGKILL) }
     }
 }
 

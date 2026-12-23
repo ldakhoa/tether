@@ -71,20 +71,28 @@ public enum Daemon {
         // Keep the signal handler installed across generations. Only a completed
         // retirement of a claimed worker can request another generation.
         let limit = options.fleetWorkerLimit ?? 1
-        for index in 0..<limit {
-            guard !shutdown.requested, !Task.isCancelled else { break }
-            if let pool = options.fleetWorkerPool, try FleetWorkerPool.draining(at: pool) {
-                output.emit("worker_drained", "Fleet worker pool is draining. No new guest will start.")
-                break
+        do {
+            for index in 0..<limit {
+                guard !shutdown.requested, !Task.isCancelled else { break }
+                if let pool = options.fleetWorkerPool, try FleetWorkerPool.draining(at: pool) {
+                    output.emit("worker_drained", "Fleet worker pool is draining. No new guest will start.")
+                    break
+                }
+                if dedicated { try workerRoot.verify(simulator: options.fleetSimulator != nil) }
+                if index > 0 {
+                    output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
+                }
+                guard try await serve(
+                    options, state: state, baseline: baseline, output: output, stops: stops, stop: stop, shutdown: shutdown
+                ) else { break }
             }
-            if dedicated { try workerRoot.verify(simulator: options.fleetSimulator != nil) }
-            if index > 0 {
-                output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
-            }
-            guard try await serve(
-                options, state: state, baseline: baseline, output: output, stops: stops, stop: stop, shutdown: shutdown
-            ) else { break }
+        } catch {
+            await ChildProcesses.shared.stopAll()
+            throw error
         }
+        // What was started for a real iPhone or iPad, its test runner for one, would outlive this
+        // process. Last, because ending the sessions and captures above may still need a command.
+        await ChildProcesses.shared.stopAll()
         output.emit("stopped", "Tether daemon stopped.")
     }
 

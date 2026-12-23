@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import TetherPhysical
 import TetherTheme
 
 @main
@@ -126,7 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let prepare = Self.prepareToQuit else { return .terminateNow }
         Self.prepareToQuit = nil
-        Self.afterPreparing(prepare) { NSApp.reply(toApplicationShouldTerminate: true) }
+        Self.afterPreparing(prepare) {
+            // A command for a real device that was still stopping when the time ran out.
+            ChildProcesses.shared.killAllNow()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
 
