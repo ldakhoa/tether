@@ -162,6 +162,23 @@ struct DeviceFidelityTests {
         #expect(!MirrorScalingFilter.choose(scale: 1.5 + 2 / 2868, displaySize: display, framebufferPixels: pixels, backingScale: 2).isPixelExact)
     }
 
+    /// Copying the pixels of such a picture would leave out whole rows of it.
+    @MainActor @Test func aPictureThatFitsOnlyOneSideIsResampled() {
+        let screen = CGSize(width: 1080 / 2.75, height: 2340 / 2.75)
+        let video = CGSize(width: 888, height: 1920)
+        let layers = DeviceFrameLayers()
+        layers.setBackingScale(2)
+        layers.setFramebufferPixelSize(video)
+        let shape = DeviceShapeCatalog.shape(for: Self.makeDevice("Pixel", "Pixel"), screenSize: screen)
+        func filter(where scale: CGFloat) -> MirrorScalingFilter {
+            layers.layout(MirrorGeometry(displaySize: screen, shape: shape, bounds: CGRect(x: 0, y: 0, width: 1400, height: 2000), zoom: .scale(scale)))
+            return layers.scalingFilter
+        }
+        // As wide as the video and four rows taller, and as tall and two columns narrower.
+        #expect(filter(where: video.width / 2 / screen.width) == .magnifying)
+        #expect(filter(where: video.height / 2 / screen.height) == .minifyingLightly)
+    }
+
     @MainActor @Test func applyingTheFilterSetsOnlyWhatChanged() {
         let layer = CALayer()
         MirrorScalingFilter.minifyingStrongly.apply(to: layer)

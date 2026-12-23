@@ -274,10 +274,10 @@ Every iPhone and iPad is drawn as its own model. [`DeviceCatalog.generated.swift
 
 The picture is a `PictureLayer` inside `screenLayer`, which clips it to the rounded opening over black. The body and the screen are placed on whole display pixels, and when the picture is drawn within half a pixel of its own size it is drawn at exactly its size, so the opening has no gap or seam at any zoom. `DeviceFrameLayers.scalingFilter` says how Core Animation should resample the picture for its current size, and each layout sets that on the layer with the picture's pixels:
 
-| Display pixels per device pixel | Filter |
+| Display pixels per device pixel, in the direction with fewer | Filter |
 | --- | --- |
-| Exactly 1 | `nearest`: every pixel copied unchanged |
-| Above 1 | `linear` |
+| Exactly 1 in both directions | `nearest`: every pixel copied unchanged |
+| Otherwise from 1 on | `linear` |
 | From ½ to 1 | `trilinear`, mipmap bias −0.25 |
 | Below ½ | `trilinear`, mipmap bias −0.5 |
 

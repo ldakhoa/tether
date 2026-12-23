@@ -458,10 +458,8 @@ final class MirrorNSView: NSView {
     // MARK: Layout
 
     private func reportPixelExactScale() {
-        let scale = display.map {
-            ZoomLevels.pixelExactScale(
-                deviceScale: $0.info.pixelSize.width / $0.info.pointSize.width, backingScale: window?.backingScaleFactor ?? 2
-            )
+        let scale = display.flatMap {
+            ZoomLevels.pixelExactScale(of: $0.info, backingScale: window?.backingScaleFactor ?? 2)
         }
         guard scale != reportedPixelExactScale else { return }
         reportedPixelExactScale = scale

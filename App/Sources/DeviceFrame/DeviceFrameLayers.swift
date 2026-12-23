@@ -196,9 +196,7 @@ final class DeviceFrameLayers {
         touchesLayer.frame = screenLayer.frame
 
         if let sourcePixels {
-            scalingFilter = snapped.screenBackingPixels == sourcePixels
-                ? .pixelExact
-                : MirrorScalingFilter.choose(pixelRatio: snapped.screenBackingPixels.width / sourcePixels.width)
+            scalingFilter = .choose(drawnPixels: snapped.screenBackingPixels, framebufferPixels: sourcePixels)
         } else {
             // Unknown framebuffer: assume the common case of a picture larger than the window.
             scalingFilter = s * backing >= 3 ? .magnifying : .minifyingStrongly

@@ -57,16 +57,18 @@ struct MirrorScalingFilter: Equatable, Sendable {
         {
             return pixelExact
         }
-        return choose(pixelRatio: min(drawnWidth / framebufferPixels.width, drawnHeight / framebufferPixels.height))
+        return choose(drawnPixels: CGSize(width: drawnWidth, height: drawnHeight), framebufferPixels: framebufferPixels)
     }
 
-    /// The filter for `pixelRatio` display pixels per framebuffer pixel (1 is 1:1). Only an exact
-    /// ratio of 1 copies pixels unchanged; a size a pixel or more off is resampled.
-    static func choose(pixelRatio: CGFloat) -> MirrorScalingFilter {
-        guard pixelRatio.isFinite, pixelRatio > 0 else { return minifyingStrongly }
-        if pixelRatio == 1 { return pixelExact }
-        if pixelRatio > 1 { return magnifying }
-        return pixelRatio < 0.5 ? minifyingStrongly : minifyingLightly
+    /// The filter for a framebuffer of `framebufferPixels` drawn over `drawnPixels` display pixels.
+    /// Only the same width and height copy pixels unchanged: a video can have slightly other
+    /// proportions than the screen it shows, and copying would then leave out or repeat whole rows.
+    static func choose(drawnPixels: CGSize, framebufferPixels: CGSize) -> MirrorScalingFilter {
+        if drawnPixels == framebufferPixels { return pixelExact }
+        let ratio = min(drawnPixels.width / framebufferPixels.width, drawnPixels.height / framebufferPixels.height)
+        guard ratio.isFinite, ratio > 0 else { return minifyingStrongly }
+        if ratio >= 1 { return magnifying }
+        return ratio < 0.5 ? minifyingStrongly : minifyingLightly
     }
 
     /// Sets the filters and bias on `layer` (only those that differ, so nothing redraws).

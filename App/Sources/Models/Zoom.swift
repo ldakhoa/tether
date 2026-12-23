@@ -1,4 +1,5 @@
 import CoreGraphics
+import TetherCore
 
 /// How big a window draws its device.
 enum ZoomMode: Equatable, Sendable {
@@ -22,6 +23,15 @@ enum ZoomLevels {
     static func pixelExactScale(deviceScale: CGFloat, backingScale: CGFloat) -> CGFloat {
         guard deviceScale.isFinite, deviceScale > 0, backingScale.isFinite, backingScale > 0 else { return 1 }
         return min(max(deviceScale / backingScale, minimum), maximum)
+    }
+
+    /// The scale at which the display's pictures are shown pixel for pixel. Nil when they have other
+    /// proportions than the display, as a video of it can: no scale then fits both sides.
+    static func pixelExactScale(of display: DisplayInfo, backingScale: CGFloat) -> CGFloat? {
+        let deviceScale = display.pixelSize.width / display.pointSize.width
+        let height = display.pointSize.height * deviceScale
+        guard abs(height - display.pixelSize.height) <= MirrorScalingFilter.pixelExactTolerance else { return nil }
+        return pixelExactScale(deviceScale: deviceScale, backingScale: backingScale)
     }
 
     /// - Parameter exact: `pixelExactScale` for the device and the display, if known.
