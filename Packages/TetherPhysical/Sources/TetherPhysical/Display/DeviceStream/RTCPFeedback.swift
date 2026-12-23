@@ -88,12 +88,62 @@ enum RTCPFeedback {
          (timestamp / 24) << 16, (packets << 16) | 0xea61]
     }
 
+    /// How many packets the sender has sent, according to its report.
+    static func packetCount(inSenderReport bytes: UnsafeRawBufferPointer) -> UInt32 {
+        bytes.loadUnaligned(fromByteOffset: 20, as: UInt32.self).bigEndian
+    }
+
     /// Whether `bytes` is an RTCP sender report from `sender`.
     static func isSenderReport(_ bytes: UnsafeRawBufferPointer, sender: UInt32) -> Bool {
         guard bytes.count >= 28, bytes[0] >> 6 == 2, bytes[1] == 200,
               bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self).bigEndian == sender else { return false }
         let length = Int(bytes.loadUnaligned(fromByteOffset: 2, as: UInt16.self).bigEndian)
         return length >= 6 && (length + 1) * 4 <= bytes.count
+    }
+}
+
+/// Notices that the last packets before a pause were all lost. No packet follows them to show the gap in
+/// the sequence numbers, but the sender goes on reporting how many it has sent.
+///
+/// That count and the packets expected by sequence number differ by a constant in a stream without such a
+/// loss: the sender may have counted from before the first packet that came here. So only a difference
+/// larger than the smallest one seen means anything, and only in a pause: a report can overtake packets.
+struct TailLoss: Equatable, Sendable {
+    /// How long after a report nothing may have come before its count is believed.
+    var patience = 0.2
+
+    /// The smallest difference since the last request.
+    private var usual: UInt32?
+    private var suspected: (difference: UInt32, since: Double)?
+
+    /// When the packets a report spoke of count as lost, unless something comes before.
+    var deadline: Double? { suspected.map { $0.since + patience } }
+
+    static func == (one: TailLoss, other: TailLoss) -> Bool {
+        one.usual == other.usual && one.deadline == other.deadline
+    }
+
+    /// The sender says it has sent `count` packets; `expected` have come or are known to be missing.
+    mutating func report(count: UInt32, expected: Int64, at time: Double) {
+        // Both numbers wrap, and so does what lies between them.
+        let difference = count &- UInt32(truncatingIfNeeded: expected)
+        suspected = nil
+        if let usual, Int32(bitPattern: difference &- usual) > 0 {
+            suspected = (difference, time)
+        } else {
+            usual = difference
+        }
+    }
+
+    /// A packet came: there is no pause, and the packet's number shows what is missing before it.
+    mutating func packet() { suspected = nil }
+
+    /// Whether packets have just turned out to be lost. True once for each report at most.
+    mutating func isDue(at time: Double) -> Bool {
+        guard let suspected, time >= suspected.since + patience else { return false }
+        usual = suspected.difference
+        self.suspected = nil
+        return true
     }
 }
 

@@ -158,6 +158,38 @@ struct StreamSimulationTests {
         #expect(result.shownFromBrokenChain == 0)
     }
 
+    /// Not one packet of the last picture before the screen stands still arrives. Only the sender's
+    /// reports, a second apart, tell that there was one.
+    @Test
+    func aPictureLostWholeBeforeAStillScreenIsAskedFor() throws {
+        var conditions = NetworkConditions()
+        conditions.bursts = [0.9999...1.01]
+        var simulation = StreamSimulation(profile: .standard, screen: Self.small, conditions: conditions)
+        simulation.seconds = 8
+        simulation.still = [1.01...8]
+        var source = try Self.encoder(Self.small, .standard, megabits: 2)
+        let result = simulation.run(&source, tiles: DeviceStreamProfile.standard.defaultTiles)
+        #expect(result.packetsDropped > 0)
+        #expect(result.recoveries.count == result.packetsDropped)
+        #expect(result.recoveries.max() ?? .infinity < 1.5)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.wrongPictures == 0)
+        #expect(result.downgrades == 0)
+        #expect(!result.ended)
+
+        // One request is enough, unless the answer has more packets than are waited for behind a gap:
+        // the gap then comes to light before the picture that closes it is complete.
+        for (keyBytes, most) in [(40_000, 1), (100_000, 2)] {
+            var noise = SyntheticNoise(tiles: 1, keyBytes: keyBytes, frameBytes: 4_000, generator: SeededGenerator(seed: 5))
+            simulation.decode = false
+            let counted = simulation.run(&noise, tiles: 1)
+            #expect(counted.packetsDropped > 0)
+            #expect(counted.recoveries.count == counted.packetsDropped)
+            #expect((1...most).contains(counted.refreshRequests - Self.openingRefreshRequests))
+            #expect(counted.keyFramesSent - Self.openingKeyFrames == counted.refreshRequests - Self.openingRefreshRequests)
+        }
+    }
+
     @Test(arguments: DeviceStreamProfile.decodable)
     func reorderingByThreePacketsLosesNothing(_ profile: DeviceStreamProfile) throws {
         var conditions = NetworkConditions()
@@ -552,8 +584,8 @@ struct StillScreenTests {
         return data + payload
     }
 
-    static func senderReport() -> Data {
-        let words: [UInt32] = [0x80c8_0006, StreamSamples.sender, 1, 0, 0, 0, 0]
+    static func senderReport(packets: UInt32 = 0) -> Data {
+        let words: [UInt32] = [0x80c8_0006, StreamSamples.sender, 1, 0, 0, packets, 0]
         return words.reduce(into: Data()) { data, word in withUnsafeBytes(of: word.bigEndian) { data.append(contentsOf: $0) } }
     }
 
@@ -604,6 +636,81 @@ struct StillScreenTests {
         #expect(stream.gaps.allSatisfy { $0 < 50 })
         #expect(stream.receiver.refresh.sent == requests)
         #expect(stream.receiver.statistics.framesShown == 300)
+    }
+
+    /// The sender's count is `offset` ahead of the packets that came here, before and after it wraps.
+    @Test(arguments: [0, 5, UInt32.max - 149, UInt32.max - 151])
+    func aLostTailIsAskedForOnce(offset: UInt32) {
+        var stream = Stream()
+        func reports(_ lost: UInt32) -> (Int, inout UInt16) -> [Data] {
+            { step, sequence in step % 100 == 50 ? [Self.senderReport(packets: offset &+ UInt32(sequence) &+ lost)] : [] }
+        }
+        stream.run(seconds: 3) { step, sequence in Stream.picture(step, &sequence) + reports(0)(step, &sequence) }
+        stream.run(seconds: 3, reports(0))
+        let requests = stream.receiver.refreshRequests
+        // The next picture, of two packets, never arrives.
+        stream.run(seconds: 1, reports(2))
+        #expect(stream.receiver.refreshRequests == requests + 1)
+        #expect(!stream.receiver.needsRefresh)
+        stream.run(seconds: 5, reports(2))
+        #expect(stream.receiver.refreshRequests == requests + 1)
+
+        // Later pictures show the gap themselves, and the next lost tail is noticed again.
+        // The answer to the request, a picture with its parameter sets, comes with the first of them.
+        stream.sequence &+= 2
+        stream.run(seconds: 1) { step, sequence in
+            guard step % 100 == 0 else { return [] }
+            return ([32, 33, 34, 19] as [UInt8]).map { kind -> Data in
+                defer { sequence &+= 1 }
+                return Self.datagram(sequence, time: UInt32(step) * 240 + 1000, StreamSamples.slice(kind), marker: kind == 19)
+            }
+        }
+        stream.run(seconds: 2, reports(0))
+        #expect(!stream.receiver.needsRefresh)
+        let later = stream.receiver.refreshRequests
+        stream.run(seconds: 1, reports(1))
+        #expect(stream.receiver.refreshRequests == later + 1)
+    }
+
+    /// A sender that counts something else entirely.
+    @Test
+    func aCountWithoutMeaningCostsLittle() {
+        var stream = Stream()
+        let counts: [UInt32] = [7, 4_000_000_000, 12, 90_000, 3, 2_000_000_000, 100, 500, 1_000_000, 2]
+        func report(_ step: Int) -> [Data] {
+            step % 100 == 50 ? [Self.senderReport(packets: counts[step / 100 % counts.count])] : []
+        }
+        stream.run(seconds: 10) { step, sequence in Stream.picture(step, &sequence) + report(step) }
+        let requests = stream.receiver.refreshRequests
+        #expect(requests == stream.receiver.refresh.sent)
+        for second in 1...10 {
+            stream.run(seconds: 1) { step, _ in report(step) }
+            #expect(stream.receiver.refreshRequests <= requests + second)
+        }
+        #expect(!stream.receiver.needsRefresh)
+        #expect(stream.verdicts.allSatisfy { $0 == .keep })
+    }
+
+    /// A report that overtakes the packets it counts, and one that another report corrects.
+    @Test
+    func aTailIsNotLostWhileAnythingComes() {
+        var loss = TailLoss()
+        func isDue(_ time: Double) -> Bool { loss.isDue(at: time) }
+        loss.report(count: 10, expected: 10, at: 0)
+        loss.report(count: 12, expected: 10, at: 1)
+        #expect(loss.deadline == 1.2)
+        #expect(!isDue(1.19))
+        loss.packet()
+        #expect(!isDue(1.3))
+        loss.report(count: 14, expected: 12, at: 2)
+        loss.report(count: 15, expected: 12, at: 2.1)
+        #expect(!isDue(2.2))
+        loss.report(count: 12, expected: 12, at: 2.25)
+        #expect(!isDue(3))
+        loss.report(count: 14, expected: 12, at: 4)
+        #expect(isDue(4.2))
+        #expect(!isDue(5))
+        #expect(loss.deadline == nil)
     }
 
     @Test

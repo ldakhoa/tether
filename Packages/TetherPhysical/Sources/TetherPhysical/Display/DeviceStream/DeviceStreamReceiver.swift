@@ -68,6 +68,9 @@ struct DeviceStreamReceiver {
     private(set) var assembler: StreamFrameAssembler
     private(set) var reception = ReceptionStatistics()
     private(set) var refresh = RefreshRequests()
+    private var tailLoss = TailLoss()
+    /// Requests for a fresh picture because the last packets before a pause were lost.
+    private var tailRequests = 0
     private var lastReport: Double?
     private var lastControl: Double?
     private var latestTimestamp: UInt32?
@@ -104,6 +107,9 @@ struct DeviceStreamReceiver {
     /// Whether the receiver waits for a picture that needs no earlier one.
     var needsRefresh: Bool { assembler.needsRefresh }
 
+    /// How often a fresh picture was asked for.
+    var refreshRequests: Int { refresh.sent + tailRequests }
+
     /// Since when a picture newer than the last one shown has been on its way: the arrival of its
     /// first packet. Nil while there is nothing new to show, however long that lasts.
     var waitingSince: Double? { overdue.since }
@@ -112,6 +118,7 @@ struct DeviceStreamReceiver {
     func nextDeadline(after time: Double) -> Double {
         var deadline = min((lastReport ?? time) + reportInterval, time + 0.1)
         if let lost = buffer.deadline { deadline = min(deadline, lost) }
+        if let lost = tailLoss.deadline { deadline = min(deadline, lost) }
         if latestTimestamp != nil { deadline = min(deadline, (lastControl ?? time) + controlInterval) }
         return deadline
     }
@@ -121,9 +128,11 @@ struct DeviceStreamReceiver {
         record?(bytes, time)
         if RTCPFeedback.isSenderReport(bytes, sender: sender) {
             reception.senderReport(bytes, at: time)
+            tailLoss.report(count: RTCPFeedback.packetCount(inSenderReport: bytes), expected: reception.expected, at: time)
             return []
         }
         guard let packet = RTPPacket(bytes), packet.source == sender else { return [] }
+        tailLoss.packet()
         let ignored = buffer.counters.duplicates + buffer.counters.late
         let events = buffer.insert(packet, at: time)
         // Repeats and packets that came too late to use do not count as received in the report.
@@ -154,6 +163,12 @@ struct DeviceStreamReceiver {
         case .pictureLoss: feedback.append(RTCPFeedback.pictureLoss(receiver: receiver, sender: sender))
         case let .fullIntra(sequence): feedback.append(RTCPFeedback.fullIntraRequest(receiver: receiver, sender: sender, sequence: sequence))
         case nil: break
+        }
+        // The pictures shown so far are right and stay on screen, so this is asked once and nothing waits
+        // for the answer. A frame that is still open is given up soon and asked for then.
+        if tailLoss.isDue(at: time), !assembler.needsRefresh, !assembler.isFrameOpen {
+            tailRequests += 1
+            feedback.append(RTCPFeedback.pictureLoss(receiver: receiver, sender: sender))
         }
         // Compared exactly as `nextDeadline` computes the times, so a tick at a deadline is never
         // a rounding error short of it (which would leave the deadline in the past forever).
@@ -233,7 +248,7 @@ struct DeviceStreamReceiver {
         statistics.framesDamaged = assembler.counters.damaged
         statistics.framesWithheld = assembler.counters.withheld
         statistics.framesShort = assembler.counters.short
-        statistics.refreshRequests = refresh.sent
+        statistics.refreshRequests = refreshRequests
         statistics.jitterMilliseconds = reception.jitter / ReceptionStatistics.clockRate * 1000
         guard let start = window.start else {
             window.start = time

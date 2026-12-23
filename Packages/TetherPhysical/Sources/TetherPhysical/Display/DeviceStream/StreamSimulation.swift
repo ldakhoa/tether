@@ -180,7 +180,8 @@ struct StreamSimulation {
             let clock = UInt32(truncatingIfNeeded: 90_000 + index * Int(24_000 / framesPerSecond))
             if frameTime >= nextReport {
                 nextReport += 1
-                queue.add(frameTime + conditions.latency, .datagram(Self.senderReport(from: sender, at: frameTime, clock: clock)))
+                queue.add(frameTime + conditions.latency, .datagram(Self.senderReport(
+                    from: sender, at: frameTime, clock: clock, packets: UInt32(truncatingIfNeeded: result.packetsSent))))
             }
             // A device asked for a fresh picture codes the screen again even when it is still.
             if !wantKey, still.contains(where: { $0.contains(frameTime) }) { continue }
@@ -210,14 +211,14 @@ struct StreamSimulation {
         advance(to: Double(frames) / framesPerSecond + 0.05)
         result.packetsDropped = link.dropped
         result.packetsReordered = receiver.buffer.counters.reordered
-        result.refreshRequests = receiver.refresh.sent
+        result.refreshRequests = receiver.refreshRequests
         result.statistics = receiver.statistics
         return result
     }
 
-    private static func senderReport(from sender: UInt32, at time: Double, clock: UInt32) -> Data {
+    private static func senderReport(from sender: UInt32, at time: Double, clock: UInt32, packets: UInt32) -> Data {
         let ntp = UInt64((time + 1) * 4_294_967_296)
-        let words: [UInt32] = [0x80c8_0006, sender, UInt32(ntp >> 32), UInt32(truncatingIfNeeded: ntp), clock, 0, 0]
+        let words: [UInt32] = [0x80c8_0006, sender, UInt32(ntp >> 32), UInt32(truncatingIfNeeded: ntp), clock, packets, 0]
         return words.reduce(into: Data()) { data, word in withUnsafeBytes(of: word.bigEndian) { data.append(contentsOf: $0) } }
     }
 
