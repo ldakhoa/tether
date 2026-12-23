@@ -190,10 +190,10 @@ struct StreamSimulationTests {
         }
     }
 
-    @Test(arguments: DeviceStreamProfile.decodable)
-    func reorderingByThreePacketsLosesNothing(_ profile: DeviceStreamProfile) throws {
+    @Test(arguments: DeviceStreamProfile.decodable, [3, 7])
+    func reorderingByThreePacketsLosesNothing(_ profile: DeviceStreamProfile, every: Int) throws {
         var conditions = NetworkConditions()
-        conditions.reorderEvery = 7
+        conditions.reorderEvery = every
         conditions.reorderDistance = 3
         let result = try Self.run(profile, conditions)
         #expect(result.packetsReordered > 0)
@@ -856,6 +856,24 @@ struct LiveLoopbackStreamTests {
         #expect(report.acknowledgements > 0)
         let statistics = try #require(report.statistics)
         #expect(statistics.decodeFailures == 0)
+    }
+
+    /// Each packet held back waits for the three behind it, also when one of those is held too.
+    @Test(arguments: [1, 2, 3, 7])
+    func aHeldPacketArrivesAfterTheThreeBehindIt(every: Int) {
+        var conditions = NetworkConditions()
+        conditions.reorderEvery = every
+        var link = ImpairedLink(conditions)
+        var arrived: [UInt8: UInt8] = [:]
+        for packet in UInt8(1)...40 {
+            for delivery in link.send(Data([packet]), at: Double(packet) / 1000) { arrived[delivery.datagram[0]] = packet }
+        }
+        for packet in UInt8(1)...37 {
+            #expect(arrived[packet] == (Int(packet) % every == 0 ? packet + 3 : packet))
+        }
+        let held = (UInt8(38)...40).filter { Int($0) % every == 0 }
+        #expect(link.flush().map(\.datagram) == held.map { Data([$0]) })
+        #expect(link.dropped == 0)
     }
 
     /// A packet the link holds back comes later: it is not one the link lost.

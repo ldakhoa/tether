@@ -412,8 +412,8 @@ struct ImpairedLink {
     let conditions: NetworkConditions
     private var generator: SeededGenerator
     private var busyUntil = 0.0
-    private var held: [Data] = []
-    private var sentSinceHold = 0
+    /// The packets held back, each with its place in the order they were sent.
+    private var held: [(count: Int, datagram: Data)] = []
     private var count = 0
     private(set) var dropped = 0
 
@@ -444,14 +444,13 @@ struct ImpairedLink {
         lastArrival = arrival
         var deliveries: [(time: Double, datagram: Data)] = []
         if conditions.reorderEvery > 0, count % conditions.reorderEvery == 0 {
-            held.append(datagram)
-            sentSinceHold = 0
+            held.append((count, datagram))
         } else {
             deliveries.append((arrival, datagram))
-            sentSinceHold += 1
-            if !held.isEmpty, sentSinceHold >= conditions.reorderDistance {
-                deliveries += flush()
-            }
+        }
+        while let first = held.first, count - first.count >= conditions.reorderDistance {
+            deliveries.append((arrival, first.datagram))
+            held.removeFirst()
         }
         if generator.chance(conditions.duplicate) { deliveries.append((arrival + 0.001, datagram)) }
         return deliveries
@@ -461,7 +460,7 @@ struct ImpairedLink {
     /// does not keep a packet until the next frame.
     mutating func flush() -> [(time: Double, datagram: Data)] {
         defer { held.removeAll() }
-        return held.map { (lastArrival, $0) }
+        return held.map { (lastArrival, $0.datagram) }
     }
 
     private var lastArrival = 0.0
