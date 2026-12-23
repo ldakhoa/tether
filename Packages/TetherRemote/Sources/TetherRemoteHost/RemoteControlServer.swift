@@ -751,6 +751,14 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
+    /// Whether a connected client streams the device, opens it or installs an app on it now.
+    public func isUsing(_ deviceID: DeviceID) async -> Bool {
+        for session in state.withLock({ Array($0.sessions.values) }) where await session.uses(deviceID.rawValue) {
+            return true
+        }
+        return false
+    }
+
     // MARK: Device list
 
     /// Sets the order clients are sent the devices in; nil (the default) keeps the registry's.

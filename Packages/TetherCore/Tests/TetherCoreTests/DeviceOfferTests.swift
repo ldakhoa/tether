@@ -240,5 +240,8 @@ import TetherCoreTesting
         let policy = SimulatorServicePolicy(keep: [.push])
         #expect(policy.applied(to: .init(.stock)) == .init(.stock))
         #expect(policy.applied(to: .init(.slim, keep: [.siri])) == .init(.slim, keep: [.push, .siri]))
+        // What this Mac always keeps wins over what a caller turns off.
+        #expect(policy.applied(to: .init(.lean, except: [.push, .photos]))
+            == .init(.lean, keep: [.push], except: [.photos]))
     }
 }

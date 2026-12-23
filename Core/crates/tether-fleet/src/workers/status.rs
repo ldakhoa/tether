@@ -95,6 +95,7 @@ pub fn build(input: Input<'_>) -> Value {
                 "baseline": record.baseline,
                 "platform": platform_name(record.platform),
                 "started": record.warm,
+                "creates": record.creates,
                 "since": record.since,
                 "reason": record.reason,
                 "stalled": input.running
@@ -123,12 +124,21 @@ pub fn build(input: Input<'_>) -> Value {
                     s.baseline.as_deref() == Some(id)
                         && matches!(
                             s.state,
-                            State::Provisioning | State::Starting | State::Ready | State::Held
+                            State::Provisioning
+                                | State::Open
+                                | State::Starting
+                                | State::Ready
+                                | State::Held
                         )
                 });
-            let (have, held, bookable) = mine.fold((0, 0, 0), |(have, held, bookable), s| {
-                (have + 1, held + usize::from(s.state == State::Held), bookable + usize::from(s.bookable()))
-            });
+            let mut have = 0;
+            let (mut held, mut open, mut bookable) = (0, 0, 0);
+            for slot in mine {
+                have += 1;
+                held += usize::from(slot.state == State::Held);
+                open += usize::from(slot.state == State::Open);
+                bookable += usize::from(slot.bookable());
+            }
             let started = match target.started() {
                 Started::Count(n) => json!({"mode": "count", "goal": n}),
                 Started::Learn { most } => {
@@ -139,6 +149,9 @@ pub fn build(input: Input<'_>) -> Value {
             json!({
                 "baseline": id,
                 "platform": platform_name(input.platforms.get(index).copied()),
+                "create": target.create.as_ref().map(|create| &create.rules),
+                "slots": target.slots,
+                "open": open,
                 "ready": target.ready,
                 "have": have,
                 "free": have - held,
@@ -186,6 +199,40 @@ fn ago(now: u64, since: u64) -> String {
         120..=7199 => format!("{} min", secs / 60),
         _ => format!("{} h", secs / 3600),
     }
+}
+
+/// Why a target starts nothing now, after its workers failed.
+fn trouble(target: &Value, now: u64) -> String {
+    if target["stopped"] == true {
+        "; stopped after 3 failures in a row".into()
+    } else if let Some(at) = target["retry_after"].as_u64()
+        && at > now
+    {
+        format!("; retrying in {}", ago(at, now))
+    } else {
+        String::new()
+    }
+}
+
+/// The line of a target whose workers make a device once a booking asks for one.
+fn creates(target: &Value, running: bool, now: u64) -> String {
+    let count = |field: &str| target[field].as_u64().unwrap_or(0);
+    let open = count("open");
+    let busy = count("have").saturating_sub(open + count("held"));
+    let mut line = format!(
+        "{}: {open} of {} slot(s) open to make a device, {} held",
+        target["baseline"].as_str().unwrap_or("?"),
+        count("slots"),
+        count("held")
+    );
+    if busy > 0 {
+        line.push_str(&format!(", {busy} starting or making one"));
+    }
+    let waiting = open.saturating_sub(count("bookable"));
+    if running && waiting > 0 {
+        line.push_str(&format!(" ({waiting} not reachable through the hub)"));
+    }
+    line + &trouble(target, now) + "."
 }
 
 pub fn render(status: &Value, now: u64) -> String {
@@ -239,6 +286,10 @@ pub fn render(status: &Value, now: u64) -> String {
         ));
     }
     for target in status["targets"].as_array().into_iter().flatten() {
+        if target["create"].is_object() {
+            out.push(creates(target, running, now));
+            continue;
+        }
         let started = &target["started"];
         let goal = if started["mode"] == "learn" {
             format!(
@@ -270,13 +321,7 @@ pub fn render(status: &Value, now: u64) -> String {
                 ", {missed} grant(s) in 24 hours found no started device"
             ));
         }
-        if target["stopped"] == true {
-            line.push_str("; stopped after 3 failures in a row");
-        } else if let Some(at) = target["retry_after"].as_u64()
-            && at > now
-        {
-            line.push_str(&format!("; retrying in {}", ago(at, now)));
-        }
+        line.push_str(&trouble(target, now));
         out.push(line + ".");
         if let Some(reason) = target["stale"].as_str()
             && let Ok(stale) = serde_json::from_value::<Stale>(reason.into())
@@ -304,6 +349,15 @@ pub fn render(status: &Value, now: u64) -> String {
             line.push_str(&format!(" ({reason})"));
         }
         match (state, slot["hub"].as_str()) {
+            ("open", Some("refused")) => {
+                line.push_str(", unreachable: the hub refused its worker (check the token)")
+            }
+            ("open", Some("failed")) => {
+                line.push_str(", unreachable: its worker cannot join the hub")
+            }
+            ("open", Some("connecting" | "reconnecting") | None) => {
+                line.push_str(", unreachable for now: its worker has not joined the hub")
+            }
             ("ready", Some("refused")) => {
                 line.push_str(", not bookable: the hub refused its worker (check the token)")
             }
@@ -334,6 +388,7 @@ pub fn render(status: &Value, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::learn::Phase;
+    use super::super::slots::HubLink;
     use super::*;
 
     #[test]
@@ -388,6 +443,70 @@ mod tests {
         assert!(!shown(State::Starting, None, 86_400_000, true));
         assert!(!shown(State::Held, Some(10_000), 86_400_000, true));
         assert!(!shown(State::Starting, Some(10_000), 86_400_000, false));
+    }
+
+    #[test]
+    fn a_slot_that_waits_to_make_a_device_is_shown_as_open() {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version": 1, "hub": "https://hub.example.com", "pool": "/Users/someone/pool",
+            "state": "/Users/someone/state", "tokens": "/Users/someone/tokens",
+            "targets": [{"create": {"platform": "ios", "models": ["*"], "os": ["26.*"]},
+                "slots": 2}]}))
+        .unwrap();
+        let slot = |state: State, hub: Option<HubLink>| SlotRecord {
+            state,
+            baseline: Some(file.targets[0].id().into()),
+            platform: Some(Platform::Ios),
+            creates: true,
+            hub,
+            ..SlotRecord::default()
+        };
+        let shown = |slots: &[SlotRecord]| {
+            let status = build(Input {
+                file: &file,
+                platforms: &[Platform::Ios],
+                slots,
+                targets: &BTreeMap::new(),
+                learned: &Learned::default(),
+                stale: &BTreeMap::new(),
+                readings: None,
+                running: true,
+                draining: false,
+                decision: None,
+                pid: None,
+                now: 1_000,
+            });
+            let text = render(&status, 1_000);
+            (status, text)
+        };
+        let (status, text) = shown(&[
+            slot(State::Open, Some(HubLink::Connected)),
+            slot(State::Open, Some(HubLink::Refused)),
+        ]);
+        assert_eq!(status["slots"][0]["state"], "open");
+        assert_eq!(status["slots"][0]["bookable"], true);
+        let target = &status["targets"][0];
+        assert_eq!(
+            (&target["open"], &target["bookable"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(target["create"]["os"], json!(["26.*"]));
+        assert!(
+            text.contains("2 of 2 slot(s) open to make a device, 0 held (1 not reachable"),
+            "{text}"
+        );
+        assert!(text.contains("Slot 2: open"), "{text}");
+        assert!(text.contains("the hub refused its worker"), "{text}");
+        let (_, text) = shown(&[
+            slot(State::Starting, Some(HubLink::Connected)),
+            slot(State::Held, Some(HubLink::Connected)),
+        ]);
+        assert!(
+            text.contains(
+                "0 of 2 slot(s) open to make a device, 1 held, 1 starting or making one."
+            ),
+            "{text}"
+        );
     }
 
     #[test]

@@ -42,6 +42,16 @@ struct SimulatorUtilityRunner {
         switch action {
         case "timezone":
             return try await timeZone(value)
+        case "timezone_read":
+            return try await presentTimeZone().zone ?? ""
+        case "biometric_enrolled":
+            guard SimulatorBiometric.allCases.contains(where: supports) else {
+                throw DeviceError.unsupported("Face ID and Touch ID")
+            }
+            guard let state = try await guest.notificationState(Self.enrollment) else {
+                throw DeviceError.operationFailed("The simulator does not say whether a face or finger is enrolled.")
+            }
+            return state == 1 ? "true" : "false"
         case "clear_app":
             let app = try await installedApp(bundleID)
             guard app.isDeveloperApp, !app.isSystemApp else {
@@ -72,13 +82,16 @@ struct SimulatorUtilityRunner {
         return app
     }
 
+    /// Both sensors share this state.
+    private static let enrollment = "com.apple.BiometricKit.enrollmentChanged"
+
     private func biometric(_ sensor: SimulatorBiometric, value: String?) async throws -> String {
         // Enrollment is shared by both sensors. Check the device type before changing it.
         guard supports(sensor) else { throw DeviceError.unsupported(sensor.name) }
         switch value {
         case "enroll", "unenroll":
             let enrolled = value == "enroll"
-            let name = "com.apple.BiometricKit.enrollmentChanged"
+            let name = Self.enrollment
             try await guest.spawn(
                 ["notifyutil", "-s", name, enrolled ? "1" : "0", "-p", name],
                 operation: "to change \(sensor.name) enrollment")
@@ -107,15 +120,24 @@ struct SimulatorUtilityRunner {
         let reset = zone == "reset"
         let command = reset ? ["unsetenv", "TZ"] : ["setenv", "TZ", zone]
         try await guest.spawn(["launchctl"] + command, operation: "to change the simulator's time zone")
-        let result = try await guest.simctl.run(["spawn", guest.udid, "launchctl", "getenv", "TZ"])
-        let actual = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        // launchctl exits 1 without output for a missing variable.
-        let missing = result.status == 1 && actual.isEmpty && SimulatorSession.meaningfulError(result.standardError) == nil
-        guard (result.succeeded && actual == (reset ? "" : zone)) || (reset && missing) else {
-            throw DeviceError.operationFailed("Could not verify the simulator's TZ setting. \(result.failureMessage)")
+        let (actual, answer) = try await presentTimeZone()
+        guard actual == (reset ? nil : zone) else {
+            throw DeviceError.operationFailed("Could not verify the simulator's TZ setting. \(answer.failureMessage)")
         }
         let effect = reset ? "follow the default time zone" : "use \(zone) until the simulator restarts"
         return "New simulator processes will \(effect). Relaunch running apps to pick up the change."
+    }
+
+    /// The zone new processes start with, or nil while they follow the default.
+    private func presentTimeZone() async throws -> (zone: String?, answer: ProcessOutput) {
+        let result = try await guest.simctl.run(["spawn", guest.udid, "launchctl", "getenv", "TZ"])
+        let zone = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        // launchctl exits 1 without output for a missing variable.
+        let missing = result.status == 1 && zone.isEmpty && SimulatorSession.meaningfulError(result.standardError) == nil
+        guard result.succeeded || missing else {
+            throw DeviceError.operationFailed("Could not read the simulator's TZ setting. \(result.failureMessage)")
+        }
+        return (zone.isEmpty ? nil : zone, result)
     }
 
     /// CoreSimulator stops the app and swaps in a fresh data container. The installed bundle,
@@ -165,9 +187,8 @@ struct SimulatorUtilityRunner {
     }
 
     private func runHelper(_ scope: SimulatorUtilityHelper.Scope, action: String) async throws -> String {
-        let binary = try await SimulatorUtilityHelper.ensureBuilt(
-            in: helperDirectory, developerDirectory: guest.simctl.developerDirectory, source: scope.source)
-        let result = try await guest.spawn([binary.path, guest.udid, action], timeout: .seconds(120), operation: "to run \(action)")
+        let result = try await SimulatorUtilityHelper.run(
+            scope, action: action, in: guest, directory: helperDirectory, operation: "to run \(action)")
         let json = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (try? JSONSerialization.jsonObject(with: result.standardOutputData)) != nil else {
             throw DeviceError.operationFailed("The simulator did not return a valid result for \(action).")

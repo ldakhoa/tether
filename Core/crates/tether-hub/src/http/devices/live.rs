@@ -12,15 +12,24 @@ use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
 use super::super::watch::{Hold, Publication};
 use super::{Circuit, Shared, outbound::Writer};
 
-#[derive(Default)]
 pub(super) struct Watch {
     feed: Option<(Publication, Interval)>,
     session: Session,
+    /// The hold keeps nothing (retention `none`), so nobody may watch it.
+    keeps_nothing: bool,
 }
 
 impl Watch {
+    pub(super) fn new(keeps_nothing: bool) -> Self {
+        Self {
+            feed: None,
+            session: Session::default(),
+            keeps_nothing,
+        }
+    }
+
     pub(super) fn end(&mut self) {
-        *self = Self::default();
+        *self = Self::new(self.keeps_nothing);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -35,6 +44,9 @@ impl Watch {
         permitted: impl Fn() -> bool + Copy + Unpin,
     ) -> io::Result<Option<Reply>> {
         let reply = match request.tool.as_str() {
+            SHARE | ACTIVITY if self.keeps_nothing => Reply::Failed {
+                message: tether_hub_link::agent::NOTHING_KEPT.into(),
+            },
             SHARE
                 if self.feed.is_none()
                     && (request.arguments.is_empty()

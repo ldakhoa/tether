@@ -44,7 +44,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), posture presets, hinge angles when the AVD has a sensor, and 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
-| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
+| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions & listing for one app, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions & listing for one app, status bar (Demo Mode), memory warning, media import, Unicode paste |
 | Simulated camera and microphone | Separate front and rear files, Mac camera, placeholder, preview mirroring, movie recording and PCM WAV input for supported capture APIs | No | No | No |
 | Enroll and simulate biometrics | Face ID or Touch ID on supported models | No | Fingerprint touch | No |
 | Change time zone | New processes until reboot | No | Yes | Yes |
@@ -57,6 +57,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
 | [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse | No |
+| [Work inside a held fleet device](fleet-device-control.md#work-inside-the-held-device) (opt-in in the agent) | Apps, permissions, preferences, settings, events, logs and crash reports | No | The same, and commands in its shell (approved at the Mac) | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
 
 ## New system and Xcode releases
@@ -269,7 +270,9 @@ the gRPC port starts at the console port plus 3000 (usually 8554 for the first e
 `TETHER_ANDROID_GRPC_PORT` on the Mac to choose a different first port, from 1024 to 65535.
 If a port is busy, Tether tries the next one two numbers higher, up to 51 choices, without
 wrapping past 65535. This only affects new launches; Tether uses the port and authentication
-token a running emulator reports.
+token a running emulator reports. To open one port only, set
+[`android-grpc-port`](fleet-configuration.md#android-tools): Tether then uses that port or none, and one
+emulator runs at a time. The same section names the adb to use and the emulators' DNS servers.
 
 If the emulator closes its screen stream but keeps the gRPC connection open, Tether restarts
 the stream automatically. It switches to inline frames immediately if shared memory is refused.
@@ -411,5 +414,5 @@ compact window have no canvas.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are
   told which screen is in use. Folding needs Xcode 27 or later.
 
-In a fleet, enrolled real phones can be lent to agents and CI: see [Lab phones for agents and
-CI](fleet-lab-phones.md).
+In a fleet, enrolled real phones can be lent to agents and CI, which install signed builds there, run
+flows and record them: see [Lab phones for agents and CI](fleet-lab-phones.md).

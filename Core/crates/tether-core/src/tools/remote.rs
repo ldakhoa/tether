@@ -1382,16 +1382,19 @@ impl RemoteTools {
     /// install each have their limit: a person who takes long to answer leaves the install at
     /// least a minute, and one who answers soon all of [`FLEET_INSTALL_DEVICE_LIMIT`]. An install
     /// that meets its limit is cancelled. The second value says whether it may still go on.
+    /// `lab` is the lab's word on a real phone, as in [`ToolSession::pin_device`]. The caller
+    /// has the app recorded first ([`crate::lab::HeldPhones::installing`]).
     pub async fn install_fleet_build(
         &self,
         client: AgentClient,
         device_id: &str,
         lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        lab: Option<Arc<dyn crate::lab::HeldPhones>>,
         staged_path: &str,
         cancel: CancellationToken,
     ) -> (Result<ToolOutput, ToolFailure>, DeviceEnd) {
         let session = ToolSession::new(Arc::clone(&self.host), client)
-            .pin_virtual_device(device_id.to_owned(), lease)
+            .pin_device(device_id.to_owned(), lease, lab)
             .asks_within(FLEET_INSTALL_QUESTION_LIMIT);
         let stop_at = tokio::time::Instant::now() + FLEET_INSTALL_LIMIT - FLEET_INSTALL_STOP;
         let limit = async {
@@ -1458,6 +1461,28 @@ impl RemoteTools {
         let session = ToolSession::new(Arc::clone(&self.host), client)
             .pin_virtual_device(device_id.to_owned(), lease);
         with_cancellation(cancel, session.restart_with_build(staged_path, app)).await
+    }
+
+    /// Clears the data of `app` on a held lab phone by uninstalling it and installing
+    /// `staged_path` again, with one question to the person at the Mac: see
+    /// [`ToolSession::reinstall_build`]. It answers within [`FLEET_INSTALL_LIMIT`], and leaves
+    /// the two steps at least a minute after the question.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reinstall_fleet_build(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        lab: Arc<dyn crate::lab::HeldPhones>,
+        staged_path: &str,
+        app: &str,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, super::session::ReinstallFailure> {
+        let until = tokio::time::Instant::now() + FLEET_INSTALL_LIMIT - FLEET_INSTALL_STOP;
+        let session = ToolSession::new(Arc::clone(&self.host), client)
+            .pin_device(device_id.to_owned(), lease, Some(lab))
+            .asks_within(FLEET_INSTALL_QUESTION_LIMIT);
+        with_cancellation(cancel, session.reinstall_build(staged_path, app, until)).await
     }
 
     async fn install_staged(

@@ -51,7 +51,8 @@ struct DeviceSessionsLimitTests {
 
     @Test func everyReasonOfTheRegistryIsOneAStartCanWaitFor() {
         for limit in StartLimit.allCases where limit != .agents {
-            #expect(StartWaitReason(limit)?.isLimit == true)
+            // After a wait for memory a person's start goes ahead, after a limit it does not.
+            #expect(StartWaitReason(limit)?.isLimit == (limit != .pressure))
             #expect(SessionWording.startGaveUp(StartWaitReason(limit)!) == limit.refusal)
         }
     }
@@ -185,6 +186,9 @@ struct DeviceSessionsLimitTests {
         #expect(report.agents == .init(simulators: 1, emulators: 0, held: 4, limit: 8, fixed: 4))
         #expect(report.next(.simulator) == nil)
         #expect(report.next(.emulator) == .agents)
+        let short = MacCapacityReport(
+            places: report.places, weights: report.weights, agents: report.agents, isShortOfMemory: true)
+        #expect(short.next(.simulator) == .pressure)
         #expect(report.startSeconds == 360)
     }
 

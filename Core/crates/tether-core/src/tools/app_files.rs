@@ -503,7 +503,10 @@ pub async fn run(
             destination,
             max_chars,
         } => match executor.lease_file {
-            Some(file) => lease_pull(session, device, bundle_id, container, path, file).await,
+            Some(file) => {
+                let pulled = lease_pull(session, device, bundle_id, container, path, file).await;
+                lease_reason(session, bundle_id, container, path, pulled).await
+            }
             None => {
                 read(
                     host,
@@ -524,10 +527,15 @@ pub async fn run(
             path,
             source,
         } => {
-            write(
+            let written = write(
                 executor, session, device, bundle_id, container, path, source,
             )
-            .await
+            .await;
+            if executor.lease_file.is_some() {
+                lease_reason(session, bundle_id, container, path, written).await
+            } else {
+                written
+            }
         }
     }
 }
@@ -665,6 +673,41 @@ fn text_of(bytes: &[u8], max_chars: usize) -> (String, usize) {
     }
 }
 
+/// Why a hold's copy into or out of an app failed, where the device says so for certain: the app
+/// is not on it, or the path goes through a file. Otherwise `result` as it is.
+async fn lease_reason(
+    session: &dyn DeviceSession,
+    bundle_id: &str,
+    container: &AppContainer,
+    path: &str,
+    result: Result<ToolOutput, ToolFailure>,
+) -> Result<ToolOutput, ToolFailure> {
+    use super::lease_operation::{APP_NOT_ON_DEVICE, APP_PATH_THROUGH_FILE};
+    if !matches!(result, Err(ToolFailure::Failed(_))) {
+        return result;
+    }
+    // Every device has system apps, so an empty list says nothing.
+    if let Ok(apps) = session.installed_apps().await
+        && !apps.is_empty()
+        && !apps.iter().any(|app| app.bundle_id == bundle_id)
+    {
+        return Err(ToolFailure::Failed(APP_NOT_ON_DEVICE.into()));
+    }
+    for (end, _) in path.match_indices('/') {
+        match session
+            .app_file_info(bundle_id, container, &path[..end])
+            .await
+        {
+            Ok(Some(above)) if above.kind == FileKind::Folder => {}
+            Ok(Some(above)) if above.kind == FileKind::File => {
+                return Err(ToolFailure::Failed(APP_PATH_THROUGH_FILE.into()));
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
 /// A copy of an app file into a hold's file, which never takes more than the room the hold has
 /// left. The size is checked before and while copying, so a file that grows meanwhile is cut off
 /// one byte past the limit and refused.
@@ -677,9 +720,15 @@ async fn lease_pull(
     file: &super::lease_operation::LeaseFile,
 ) -> Result<ToolOutput, ToolFailure> {
     use super::lease_operation::{
-        ANDROID_COPY_BYTES, ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, NO_APP_FILE,
+        ANDROID_COPY_BYTES, ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, APP_PATH_IS_FOLDER, NO_APP_FILE,
     };
     let info = existing(session, device, bundle_id, container, path).await?;
+    if info
+        .as_ref()
+        .is_some_and(|info| info.kind == FileKind::Folder)
+    {
+        return Err(ToolFailure::Failed(APP_PATH_IS_FOLDER.into()));
+    }
     let Some(info) = info.filter(|info| info.kind == FileKind::File) else {
         return Err(ToolFailure::Failed(NO_APP_FILE.into()));
     };
@@ -991,6 +1040,11 @@ async fn write_staged(
     if let Some(old) = &old
         && old.kind == FileKind::Folder
     {
+        if executor.lease_file.is_some() {
+            return Err(ToolFailure::Failed(
+                super::lease_operation::APP_PATH_IS_FOLDER.into(),
+            ));
+        }
         return Err(ToolFailure::Failed(format!(
             "{path} is a folder in {} of {bundle_id}; a file cannot replace it. Nothing was changed.",
             container.phrase()

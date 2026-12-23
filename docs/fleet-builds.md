@@ -14,15 +14,15 @@ signed link is fine. The hub follows up to three HTTPS redirects. It applies the
 size limits and package checks as a file upload. **Stop waiting** leaves the import
 unconfirmed. Check **Builds** before trying again.
 
-An iOS download link ending in `.zip` or `.app` must return a ZIP with one simulator
-`.app` at its root. If the link shows the contents of a folder, zip that folder first.
-You can also link directly to a `.tar.gz`, `.tgz` or `.apk` file.
+An iOS download link ending in `.zip` or `.app` must return a ZIP with one `.app` at its root. If
+the link shows the contents of a folder, zip that folder first. You can also link directly to a
+`.tar.gz`, `.tgz` or `.apk` file. The form takes a signed `.ipa` only as a file.
 
-For iOS, put one simulator `.app` at the root of a
-`.app.zip`, `.tar.gz` or `.tgz` archive. A device `.ipa` won't work. For Android choose an `.apk`,
-not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the
-simulator app for transfer to the Mac and preserves the original APK. These checks do not verify
-a publisher's signature or make an untrusted app safe to run.
+For iOS, put one simulator `.app` at the root of a `.app.zip`, `.tar.gz` or `.tgz` archive. For
+Android choose an `.apk`, not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the iOS app for transfer to
+the Mac and preserves the original APK. These checks do not verify a publisher's signature or make
+an untrusted app safe to run. A build for real iPhones and iPads is a kind of its own: see
+[Builds for real devices](#builds-for-real-devices).
 
 An APK is accepted whatever native code it holds, and the build's answer lists its ABIs in `abis`.
 An emulator on a Mac with Apple silicon runs `arm64-v8a` only, so installing an APK whose native
@@ -34,6 +34,33 @@ The hub finds an app by its identifier for that platform, or adds it. An app can
 identifiers for iOS and Android. Choose **Manage App** to move a platform to another app, separate
 it into its own app, rename an app or delete it. Comments, recordings and run results stay with
 the build. **Deleting an app immediately deletes its builds and their associated material.**
+
+## Builds for real devices
+
+A [lab phone](fleet-lab-phones.md) runs builds made for real devices. Upload the signed `.ipa` that
+Xcode exports, or the signed `.app` in one of the archives above. The hub reads from the
+executable whether an iOS build is for a simulator or for a real device, shows it in `target`, and
+installs each only where it runs: a simulator build is refused for a phone and a device build for a
+simulator, before anything is sent, and the Mac checks again before it installs. A build with
+slices of both kinds is refused at upload.
+
+```sh
+tether-fleet builds upload Notes.ipa --label staging
+tether-fleet builds list --platform ios --target device
+tether-fleet builds latest --app-id 7 --platform ios --target device
+```
+
+Without `--target`, `builds latest --platform ios` gives the newest simulator build, as it always
+did. A list without it holds both kinds.
+
+- The app must be signed with a provisioning profile that contains the lab phones: a development,
+  ad hoc or enterprise profile. The hub refuses a device build without one. It keeps the app's own
+  files byte for byte, never signs or re-signs, and has no place for a certificate or key. From an
+  `.ipa` it keeps only the app itself.
+- Whether the profile has expired and contains the phone is checked on the phone's Mac before the
+  install. The refusal says which of the two it is and names nothing from the profile.
+- An app that declares a newer iOS than the phone runs (`minimum_os`) is refused before it is sent.
+- An APK serves emulators and Android phones. Its ABIs are compared with the phone's own.
 
 ## Who appears on a review
 
@@ -142,8 +169,8 @@ The JSON result includes `id` and `app_id`. Optional form fields are `app_id`, `
 `/api/v1/apps`, `/api/v1/builds` and `/api/v1/runs`. A write token can also post to `/api/v1/comments`
 with `build_id`, `body` and optionally one `attachment`. Don't mix tokens and browser cookies.
 
-Builds in the library are for simulators and emulators; lab phones take no installs yet ([Lab phones
-for agents and CI](fleet-lab-phones.md)).
+An iOS build for a [lab phone](fleet-lab-phones.md) is uploaded the same way, as a signed `.ipa`
+([Builds for real devices](#builds-for-real-devices)).
 
 ### A GitHub Actions job
 

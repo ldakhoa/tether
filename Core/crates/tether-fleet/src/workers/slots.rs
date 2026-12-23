@@ -12,6 +12,8 @@ pub enum State {
     #[default]
     Free,
     Provisioning,
+    /// Its worker waits without a device, to make one for a booking.
+    Open,
     Starting,
     Ready,
     Held,
@@ -120,6 +122,8 @@ pub struct SlotRecord {
     pub baseline: Option<String>,
     pub platform: Option<Platform>,
     pub warm: bool,
+    /// Its worker makes a device once a booking asks for one.
+    pub creates: bool,
     pub pid: Option<i32>,
     pub generation: Option<String>,
     pub device: Option<String>,
@@ -152,9 +156,19 @@ pub struct SlotRecord {
 }
 
 impl SlotRecord {
-    /// A started device whose worker the hub accepted, so someone can book it now.
+    /// A started device, or an open slot, whose worker the hub accepted, so someone can book it
+    /// now.
     pub fn bookable(&self) -> bool {
-        self.state == State::Ready && self.hub == Some(HubLink::Connected)
+        matches!(self.state, State::Ready | State::Open) && self.hub == Some(HubLink::Connected)
+    }
+
+    /// When the worker began to make its device: an open slot waits for a booking first.
+    pub fn making_since(&self) -> Option<u64> {
+        if self.creates {
+            self.seen.reserved.then_some(self.since)
+        } else {
+            self.spawned_at
+        }
     }
 
     /// Keeps `event` for the slot's next worker. The same event about the same device again only
@@ -202,6 +216,7 @@ pub struct Start<'a> {
     pub recipe: &'a str,
     pub platform: Platform,
     pub warm: bool,
+    pub creates: bool,
     pub boot: Option<&'a str>,
 }
 
@@ -245,7 +260,7 @@ pub fn drain_step(record: &SlotRecord, began: u64, grace: u64, now: u64) -> Drai
     if unstarted || now.saturating_sub(began) >= grace {
         return DrainStep::Stop;
     }
-    let releasable = record.state == State::Ready && record.seen.supervision;
+    let releasable = matches!(record.state, State::Ready | State::Open) && record.seen.supervision;
     if releasable
         && record
             .release_at
@@ -318,6 +333,7 @@ impl SlotRecord {
             recipe: Some(start.recipe.to_owned()),
             platform: Some(start.platform),
             warm: start.warm,
+            creates: start.creates,
             boot: start.boot.map(str::to_owned),
             spawned_at: Some(now),
             ios_storage,
@@ -351,6 +367,9 @@ impl SlotRecord {
                     b.is_ascii_hexdigit() || b == b'-'
                 });
                 self.pool_slot = token(fields.get("pool_slot"), 2, |b| b.is_ascii_digit());
+                if self.state == State::Open {
+                    self.set(State::Provisioning, now, None);
+                }
             }
             "provisioned" => {
                 self.seen.provisioned = true;
@@ -358,11 +377,24 @@ impl SlotRecord {
                     b.is_ascii_alphanumeric() || b == b'-'
                 });
                 self.provisioned_at = Some(now);
+                let began = self.making_since();
                 if !settled {
                     self.set(State::Starting, now, None);
                 }
-                let spawned = self.spawned_at?;
-                return Some(Note::Took(Phase::Provisioning, now.saturating_sub(spawned)));
+                return Some(Note::Took(Phase::Provisioning, now.saturating_sub(began?)));
+            }
+            // This worker has no device yet. What it makes later is for one booking alone, so it
+            // is never ready for anyone: it starts until that booking holds it.
+            "started" if self.creates => {
+                self.seen.started = true;
+                if self.state == State::Provisioning && !self.seen.reserved {
+                    self.set(State::Open, now, None);
+                }
+            }
+            "warmed" if self.creates => {
+                self.started_at = Some(now);
+                let provisioned = self.provisioned_at?;
+                return Some(Note::Took(Phase::Starting, now.saturating_sub(provisioned)));
             }
             "started" => {
                 self.seen.started = true;
@@ -430,6 +462,8 @@ impl SlotRecord {
                     _ => None,
                 }
             }
+            // Nothing was made, or what was begun is gone and the pool slot is given back.
+            "slot_closed" => self.seen.retired = true,
             "cleanup_unconfirmed" => self.seen.unconfirmed = true,
             "stopped" => self.seen.stopped = true,
             "error" => self.reason = Some("worker_error".into()),
@@ -532,6 +566,7 @@ mod tests {
                 recipe: "phone@1",
                 platform: Platform::Ios,
                 warm: true,
+                creates: false,
                 boot: None,
             },
             201_000,
@@ -575,6 +610,7 @@ mod tests {
                 recipe: "phone@1",
                 platform: Platform::Ios,
                 warm: true,
+                creates: false,
                 boot: None,
             },
             1_000,
@@ -612,6 +648,118 @@ mod tests {
             assert_eq!(rec.quiet, quiet, "{line}");
             assert_eq!(rec.state, State::Ready);
         }
+    }
+
+    /// A slot whose worker waits to make a device.
+    fn open() -> SlotRecord {
+        let mut rec = SlotRecord::default();
+        rec.spawn(
+            Start {
+                id: "create-ios-0a1b2c3d",
+                recipe: "create-ios-0a1b2c3d",
+                platform: Platform::Ios,
+                warm: false,
+                creates: true,
+                boot: None,
+            },
+            1_000,
+        );
+        let lines = [
+            r#"{"event":"supervision","version":"1"}"#,
+            r#"{"event":"started"}"#,
+        ];
+        assert_eq!(feed(&mut rec, &lines, 2_000), vec![]);
+        rec
+    }
+
+    const RESERVED: &str = r#"{"event":"pool_reserved","worker_generation":"00000000-0000-0000-0000-00000000A001","pool_slot":"2"}"#;
+    const PROVISIONED: &str =
+        r#"{"event":"provisioned","device":"00000000-0000-0000-0000-00000000A002"}"#;
+
+    #[test]
+    fn an_open_slot_waits_and_makes_a_device_that_is_ready_for_one_booking_alone() {
+        let mut rec = open();
+        assert_eq!(rec.state, State::Open);
+        assert!(!rec.bookable());
+        feed(&mut rec, &[r#"{"event":"hub_connected"}"#], 3_000);
+        assert!(rec.bookable());
+        // It waited an hour. That is no part of the time a device takes.
+        let hour = 3_600_000;
+        assert_eq!(feed(&mut rec, &[RESERVED], hour), vec![]);
+        assert_eq!((rec.state, rec.bookable()), (State::Provisioning, false));
+        assert_eq!(
+            feed(&mut rec, &[PROVISIONED], hour + 4_000),
+            vec![Note::Took(Phase::Provisioning, 4_000)]
+        );
+        assert_eq!(
+            feed(&mut rec, &[r#"{"event":"warmed"}"#], hour + 34_000),
+            vec![Note::Took(Phase::Starting, 30_000)]
+        );
+        assert_eq!((rec.state, rec.bookable()), (State::Starting, false));
+        feed(&mut rec, &[r#"{"event":"claimed"}"#], hour + 35_000);
+        assert_eq!(rec.state, State::Held);
+        let end = [r#"{"event":"retiring"}"#, r#"{"event":"retired"}"#];
+        feed(&mut rec, &end, hour + 60_000);
+        assert!(matches!(
+            rec.finish(Some(0), false, false, hour + 61_000),
+            Outcome::Freed {
+                used: true,
+                failed: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_open_slot_that_made_nothing_is_free_and_one_that_cannot_say_so_is_parked() {
+        let closed = r#"{"event":"slot_closed"}"#;
+        // Ended while it waited, while a supervisor followed it that cannot see how it ended.
+        let mut rec = open();
+        feed(&mut rec, &[closed], 5_000);
+        assert!(matches!(
+            rec.finish(None, false, true, 6_000),
+            Outcome::Freed { used: false, .. }
+        ));
+        // A cancelled booking: the place was taken and given back.
+        let mut rec = open();
+        feed(&mut rec, &[RESERVED, closed], 5_000);
+        assert!(matches!(
+            rec.finish(Some(0), false, false, 6_000),
+            Outcome::Freed {
+                used: false,
+                failed: false,
+                ..
+            }
+        ));
+        assert_eq!(rec.state, State::Free);
+        // Killed while it made one, and an end that says so while the pool still has its record.
+        let mut rec = open();
+        feed(&mut rec, &[RESERVED], 5_000);
+        assert_eq!(
+            rec.finish(Some(137), true, false, 6_000),
+            Outcome::Parked("occupancy_record_left")
+        );
+        let mut rec = open();
+        feed(&mut rec, &[RESERVED, PROVISIONED, closed], 5_000);
+        assert!(matches!(
+            rec.finish(Some(0), true, false, 6_000),
+            Outcome::Parked(_)
+        ));
+        let mut rec = open();
+        feed(&mut rec, &[RESERVED, PROVISIONED], 5_000);
+        assert_eq!(
+            rec.finish(Some(137), false, false, 6_000),
+            Outcome::Parked("exited_without_retirement")
+        );
+    }
+
+    #[test]
+    fn a_drain_asks_an_open_slot_to_close_and_lets_a_device_for_a_booking_be_finished() {
+        let mut rec = open();
+        assert_eq!(drain_step(&rec, 3_000, 60_000, 3_000), DrainStep::Release);
+        feed(&mut rec, &[RESERVED, PROVISIONED], 3_000);
+        assert_eq!(drain_step(&rec, 3_000, 60_000, 4_000), DrainStep::Wait);
+        assert_eq!(drain_step(&rec, 3_000, 60_000, 63_000), DrainStep::Stop);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tether_fleet_client::worker::installed::Installed;
 use tether_fleet_client::worker::{Platform, auto};
+use tether_hub_link::creation::Rules;
 
 pub const MAX_FILE: u64 = 64 * 1024;
 pub const MAX_SLOTS: u8 = 16;
@@ -112,11 +113,70 @@ pub struct Target {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
+    /// What this target's workers may make once a booking asks for it, in place of a baseline.
+    /// They wait without a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<Create>,
+    /// How many workers a `create` target has, waiting and in use together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u8>,
+    #[serde(default)]
     pub ready: u8,
     #[serde(default)]
     pub started: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most: Option<u8>,
+}
+
+/// An operator's rules for devices that are made on demand, with their one spelling.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "Rules", into = "Rules")]
+pub struct Create {
+    pub rules: Rules,
+    /// The rules as a worker's `--fleet-create` gets them.
+    pub text: String,
+    /// What the slots, the status and the counts call this target. Other rules make another
+    /// name, so a worker that waits with the old ones is no longer wanted.
+    name: String,
+}
+
+impl TryFrom<Rules> for Create {
+    type Error = String;
+
+    fn try_from(rules: Rules) -> Result<Self, String> {
+        rules.check()?;
+        let text = serde_json::to_string(&rules).map_err(|_| "create cannot be read.")?;
+        // The daemon reads no longer text.
+        Rules::parse(&text)?;
+        let digest = tether_service::digest(text.as_bytes());
+        let name = format!("create-{}-{}", rules.platform, &digest[..8]);
+        Ok(Self { rules, text, name })
+    }
+}
+
+impl From<Create> for Rules {
+    fn from(create: Create) -> Self {
+        create.rules
+    }
+}
+
+impl Create {
+    pub fn platform(&self) -> Platform {
+        if self.rules.is_android() {
+            Platform::Android
+        } else {
+            Platform::Ios
+        }
+    }
+}
+
+/// What one worker starts with.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A baseline as the workers file names it.
+    Baseline(&'a str),
+    /// The rules for a device that is made for a booking.
+    Create(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,8 +207,31 @@ impl Target {
         }
     }
 
+    /// How many workers this target wants: free ones for a baseline, all of them for `create`.
+    pub fn wanted(&self) -> u8 {
+        self.slots.unwrap_or(self.ready)
+    }
+
+    pub fn source(&self) -> Source<'_> {
+        match &self.create {
+            Some(create) => Source::Create(&create.text),
+            None => Source::Baseline(&self.baseline),
+        }
+    }
+
+    /// The baseline exactly as named, digest included, or the name of the `create` rules.
+    pub fn recipe(&self) -> &str {
+        match &self.create {
+            Some(create) => &create.name,
+            None => &self.baseline,
+        }
+    }
+
     /// The baseline's name and version, without the digest. Learned counts are kept by this.
     pub fn id(&self) -> &str {
+        if let Some(create) = &self.create {
+            return &create.name;
+        }
         self.baseline
             .split_once('#')
             .map_or(self.baseline.as_str(), |(id, _)| id)
@@ -376,6 +459,35 @@ impl WorkersFile {
                 target.model.is_some(),
                 target.os.is_some(),
             ];
+            if target.create.is_some() {
+                if !target.baseline.is_empty() || kind != [false; 3] {
+                    return Err(format!(
+                        "{at} has create, so it takes no baseline, platform, model or os. The rules \
+                         in create name them."
+                    ));
+                }
+                if target.ready != 0 || !target.started.is_null() || target.most.is_some() {
+                    return Err(format!(
+                        "{at} has create, so it takes slots and no ready, started or most: its \
+                         workers wait without a device."
+                    ));
+                }
+                if !target
+                    .slots
+                    .is_some_and(|slots| (1..=MAX_SLOTS).contains(&slots))
+                {
+                    return Err(format!("{at}.slots must be from 1 to 16."));
+                }
+                if self.targets[..index].iter().any(|t| t.id() == target.id()) {
+                    return Err(format!("{at} repeats a create. List the same rules once."));
+                }
+                continue;
+            }
+            if target.slots.is_some() {
+                return Err(format!(
+                    "{at}.slots goes with create. A baseline takes ready."
+                ));
+            }
             if kind == [false; 3] {
                 if target.baseline.is_empty() || target.baseline.len() > 160 {
                     return Err(format!("{at}.baseline needs a baseline such as phone@1."));
@@ -522,6 +634,15 @@ impl WorkersFile {
             Ok(())
         }
     }
+
+    /// The same for a target with `create`: only the daemon of a Mac makes devices on demand.
+    pub fn creates(&self) -> Result<(), &'static str> {
+        if self.own_worker() {
+            Err("has create, which needs the tether command of a Mac to make devices.")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 const OWN_PROGRAM: &str = "tether-fleet";
@@ -618,6 +739,48 @@ mod tests {
             json!([{"platform":"ios","model":"iPhone 17","ready":1}]),
             json!([{"model":"iPhone 17","os":"27.1","ready":1}]),
             json!([{"baseline":"shop@2","platform":"ios","model":"iPhone 17","os":"27.1","ready":1}]),
+        ] {
+            assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_target_can_name_what_its_workers_may_make() {
+        let phones = json!({"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]});
+        let ok = file(
+            json!([{"create": phones, "slots": 2}, {"baseline":"phone@1","ready":1}]),
+            json!({}),
+        )
+        .unwrap();
+        let target = &ok.targets[0];
+        assert_eq!((target.wanted(), ok.targets[1].wanted()), (2, 1));
+        assert_eq!(target.started(), Started::Count(0));
+        let Source::Create(text) = target.source() else {
+            panic!("{:?}", target.source());
+        };
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), phones);
+        assert!(target.id().starts_with("create-ios-") && target.id() == target.recipe());
+        assert!(!target.uses("phone@1"));
+        // Other rules are another target, so a worker with the old ones is not kept.
+        let other = json!({"platform":"ios","models":["apple/iphone-17*"],"os":["27.*"]});
+        let changed = file(json!([{"create": other, "slots": 2}]), json!({})).unwrap();
+        assert_ne!(changed.targets[0].id(), target.id());
+        // The file reads back as it was.
+        let again = serde_json::to_value(&ok).unwrap();
+        assert_eq!(again["targets"][0]["create"], phones);
+        for bad in [
+            json!([{"create": phones}]),
+            json!([{"create": phones, "slots": 0}]),
+            json!([{"create": phones, "slots": 17}]),
+            json!([{"create": phones, "slots": 1, "ready": 1}]),
+            json!([{"create": phones, "slots": 1, "started": 1}]),
+            json!([{"create": phones, "slots": 1, "baseline": "phone@1"}]),
+            json!([{"create": phones, "slots": 1, "platform": "ios"}]),
+            json!([{"create": phones, "slots": 1}, {"create": phones, "slots": 1}]),
+            json!([{"create": {"platform":"ios","models":["*"]}, "slots": 1}]),
+            json!([{"create": {"platform":"ios","models":["iPhone 17"],"os":["*"]}, "slots": 1}]),
+            json!([{"baseline":"phone@1", "slots": 1}]),
+            json!([{"baseline":"phone@1", "ready": 1, "slots": 1}]),
         ] {
             assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
         }

@@ -20,13 +20,18 @@ pub(super) fn get(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
         .into_iter()
         .map(|(facts, created, position)| {
             let host = fleet.hosts.iter().find(|record| record.id == facts.host);
-            json!({
-                "booking": facts.booking, "host_id": facts.host,
+            let mut item = json!({
+                "booking": facts.booking, "host_id": facts.mac(),
                 "host": host.map(|record| &record.name).or(facts.label.as_ref()),
-                "device_id": facts.device, "device": facts.name, "model": facts.model,
+                "device_id": facts.held(), "device": facts.name, "model": facts.model,
                 "platform": facts.platform, "run_id": facts.run, "created": created,
                 "position": position, "waiting_seconds": (at - created).max(0),
-            })
+                "label": facts.purpose,
+            });
+            if let Some(agent) = &facts.agent {
+                item["agentLabel"] = json!(agent);
+            }
+            item
         })
         .collect();
     let live = sessions::under_way(shared, &fleet, None);

@@ -1,5 +1,5 @@
-//! The lease channel of the connection that holds a device, which `device_files` and
-//! `device_ports` share. It is asked for on the first call and kept with the connection; a
+//! The lease channel of the connection that holds a device, which `device_files`, `device_ports`
+//! and `run_in_guest` share. It is asked for on the first call and kept with the connection; a
 //! channel that ended is replaced on the next call, never by retrying the call that saw it end.
 
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -45,9 +45,10 @@ pub(super) fn refused(error: ChannelError) -> CallToolResult {
         error => {
             let mut refusal: Refusal = match &error {
                 ChannelError::HubTooOld => Code::HubTooOld,
-                ChannelError::Unknown => Code::OutcomeUnknown,
+                ChannelError::Unknown | ChannelError::CommandUnknown => Code::OutcomeUnknown,
                 ChannelError::Interrupted => Code::ConnectionLost,
                 ChannelError::Local(_) => Code::Usage,
+                ChannelError::LocalPortInUse(_) => Code::LocalPortInUse,
                 error => super::sentence_code(&error.to_string()),
             }
             .into();

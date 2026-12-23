@@ -6,9 +6,13 @@ use std::sync::atomic::AtomicUsize;
 use tokio::io::DuplexStream;
 use tokio::sync::Semaphore;
 
+use super::super::markers::may_still_run;
 use super::super::server::End;
 use super::*;
 use crate::agent::{MAX_REPLY, MAX_REQUEST, RESTART_WITH_BUILD, Rebuilt, receive, send, serve};
+use crate::lab::LAB_UNFINISHED;
+
+const LAB_PHONE: &str = "lab-ios-0123abcd";
 
 /// An agent that works with each build until it is let go, and says how that ended.
 struct Builder {
@@ -17,6 +21,8 @@ struct Builder {
     end: Mutex<End>,
     cancelled: AtomicBool,
     device: Option<Arc<dyn LeaseDevice>>,
+    /// The build an app's data is cleared with.
+    kept: Mutex<Option<build::Staged>>,
 }
 
 impl Builder {
@@ -27,6 +33,7 @@ impl Builder {
             end: Mutex::new(End::Known),
             cancelled: AtomicBool::new(false),
             device,
+            kept: Mutex::default(),
         })
     }
 
@@ -64,10 +71,17 @@ impl DeviceAgent for Builder {
     async fn frame(&self) -> Option<Vec<u8>> {
         None
     }
-    async fn call(&self, _request: Request, _cancel: CancellationToken) -> Reply {
-        Reply::Done {
-            text: "Done.".into(),
+    async fn call(&self, request: Request, cancel: CancellationToken) -> Reply {
+        match self.kept_build(&request) {
+            Some(build) => self.work(&build, cancel).await,
+            None => Reply::Done {
+                text: "Done.".into(),
+            },
         }
+    }
+    fn kept_build(&self, request: &Request) -> Option<build::Staged> {
+        let kept = self.kept.lock().unwrap().clone();
+        kept.filter(|_| request.tool == "clear_app_data")
     }
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply {
         self.work(build, cancel).await
@@ -91,8 +105,12 @@ impl DeviceAgent for Builder {
 
 /// The hub's end of a circuit that holds "device" with `builder`.
 async fn hold(registry: &Arc<Registry>, builder: &Arc<Builder>) -> DuplexStream {
+    hold_on(registry, builder, "device").await
+}
+
+async fn hold_on(registry: &Arc<Registry>, builder: &Arc<Builder>, device: &str) -> DuplexStream {
     let agent = registry
-        .wrap("circuit".into(), "device".into(), builder.clone())
+        .wrap("circuit".into(), device.into(), builder.clone())
         .unwrap();
     let (mut hub, mac) = tokio::io::duplex(1 << 20);
     tokio::spawn(serve(mac, agent, true));
@@ -121,6 +139,7 @@ async fn send_build(hub: &mut DuplexStream, tool: &str) {
         id: 7,
         platform: build::Platform::Ios,
         bytes: bytes.len() as u64,
+        target: Default::default(),
     };
     send(hub, &head, 1024).await.unwrap();
     let digest = build::transfer(&mut bytes.as_slice(), hub, bytes.len() as u64)
@@ -328,4 +347,76 @@ async fn a_build_waits_its_turn_behind_an_operation_of_the_channel() {
     send_build(&mut hub, RESTART_WITH_BUILD).await;
     assert!(matches!(answer(&mut hub).await, Reply::Done { .. }));
     assert_eq!(builder.works.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_lab_phone_stays_closed_while_an_install_of_its_last_hold_may_go_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let registry = registry(folder.path());
+    let builder = Builder::new(None);
+    *builder.end.lock().unwrap() = End::Stopped;
+    let mut hub = hold_on(&registry, &builder, LAB_PHONE).await;
+    assert!(
+        registry.take_slot("circuit").is_none(),
+        "it takes no channel"
+    );
+    assert!(!may_still_run(folder.path(), LAB_PHONE, 0));
+    send_build(&mut hub, "install_app").await;
+    builder.working(1).await;
+    assert_eq!(running_markers(&registry), 1);
+    assert!(may_still_run(folder.path(), LAB_PHONE, 0));
+    assert!(!may_still_run(folder.path(), "lab-ios-0123abce", 0));
+    drop(hub);
+    // The install goes on past the time the release waits for it, then is cut off.
+    assert!(
+        until(CLEANUP_LIMIT + Duration::from_secs(3), || {
+            registry.is_quarantined(LAB_PHONE)
+        })
+        .await
+    );
+    builder.go.add_permits(1);
+    assert!(
+        until(Duration::from_secs(5), || {
+            builder.cancelled.load(Ordering::SeqCst)
+        })
+        .await
+    );
+    registry.wait_for_releases(Duration::from_secs(5)).await;
+    assert!(may_still_run(folder.path(), LAB_PHONE, 0));
+    // Nothing tells the operator to shut the phone down.
+    assert_eq!(
+        unavailable_reason(&registry, LAB_PHONE).as_deref(),
+        Some(LAB_UNFINISHED)
+    );
+}
+
+#[tokio::test]
+async fn clearing_an_app_with_its_build_is_marked_like_an_install() {
+    let folder = tempfile::tempdir().unwrap();
+    let registry = registry(folder.path());
+    let builder = Builder::new(None);
+    let mut hub = hold_on(&registry, &builder, LAB_PHONE).await;
+    let clear = serde_json::json!({
+        "tool": "clear_app_data", "arguments": {"bundle_id": "com.example.lakeside"},
+    });
+    // Without a build it is a call like any other.
+    send(&mut hub, &clear, MAX_REQUEST).await.unwrap();
+    assert!(matches!(answer(&mut hub).await, Reply::Done { .. }));
+    assert_eq!(builder.works.load(Ordering::SeqCst), 0);
+
+    let build = build::Staged::for_tests("a.ipa", b"build", build::Target::Device);
+    *builder.kept.lock().unwrap() = Some(build);
+    *builder.end.lock().unwrap() = End::TimedOut;
+    send(&mut hub, &clear, MAX_REQUEST).await.unwrap();
+    builder.working(1).await;
+    assert_eq!(running_markers(&registry), 1);
+    builder.go.add_permits(1);
+    assert!(matches!(answer(&mut hub).await, Reply::Done { .. }));
+    drop(hub);
+    registry.wait_for_releases(Duration::from_secs(5)).await;
+    assert!(may_still_run(folder.path(), LAB_PHONE, 0));
+    // The phone's operator made sure of it later.
+    assert!(!may_still_run(folder.path(), LAB_PHONE, i64::MAX));
+    assert_eq!(running_markers(&registry), 0);
+    assert_eq!(unavailable_reason(&registry, LAB_PHONE), None);
 }

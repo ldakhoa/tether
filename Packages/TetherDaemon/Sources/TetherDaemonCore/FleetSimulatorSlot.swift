@@ -11,6 +11,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     private let source: any DeviceBackend
     nonisolated let created: DeviceDescriptor
     private let deviceSet: FleetDeviceSet?
+    private let limits: FleetWorkerCapacity.Limits
     private let syncs: @Sendable () -> Bool
     // DeviceSessions checks admission synchronously outside this actor.
     // Only retire writes this flag, including when it must wait for work.
@@ -24,8 +25,9 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     private init(
         source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?,
-        syncs: @escaping @Sendable () -> Bool
+        limits: FleetWorkerCapacity.Limits, syncs: @escaping @Sendable () -> Bool
     ) {
+        self.limits = limits
         self.syncs = syncs
         self.deviceSet = deviceSet
         self.source = source
@@ -36,7 +38,8 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     static func create(
         on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
-        deviceSet: FleetDeviceSet? = nil, seed: FleetSimulatorSeed? = nil, beforeProvisioning: () throws -> Void = {},
+        deviceSet: FleetDeviceSet? = nil, seed: FleetSimulatorSeed? = nil,
+        limits: FleetWorkerCapacity.Limits = .standard, beforeProvisioning: () throws -> Void = {},
         syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
@@ -45,13 +48,13 @@ actor FleetSimulatorSlot: DeviceBackend {
               let runtime = catalog.runtimes.first(where: { $0.id == runtimeID }), runtime.supports(template) else {
             throw DeviceError.operationFailed("Choose an installed iOS runtime and a compatible iPhone or iPad.")
         }
-        let name = "Fleet-CI-" + UUID().uuidString
+        let name = FleetWorkerRoot.deviceName()
         let previous = try await source.devices()
         guard deviceSet == nil || previous.isEmpty else {
             throw DeviceError.operationFailed("The dedicated simulator set is no longer empty.")
         }
         try Task.checkCancellation()
-        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
+        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory, limits: limits) }
         try deviceSet?.requireEmptySet()
         try seed?.stage()
         do {
@@ -75,7 +78,7 @@ actor FleetSimulatorSlot: DeviceBackend {
             // Never attempt a compensating delete using an unverified provider response.
             throw DeviceError.operationFailed("Could not verify the new Fleet simulator \(name). Inspect the device set.")
         }
-        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet, syncs: syncs)
+        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet, limits: limits, syncs: syncs)
     }
 
     private func matches(_ device: DeviceDescriptor) -> Bool {
@@ -148,7 +151,7 @@ actor FleetSimulatorSlot: DeviceBackend {
         defer { operations -= 1 }
         try Task.checkCancellation()
         try verifyForClaim(warm: false)
-        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
+        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory, limits: limits) }
         try await source.boot(target, options: options)
         try Task.checkCancellation()
         try verifyForClaim(warm: false)

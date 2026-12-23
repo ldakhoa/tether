@@ -8,25 +8,15 @@
 //! and even then only the files of the skill's own names are replaced.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+pub use tether_fleet_client::skill::{FILES, FOLDER, MANIFEST};
+use tether_fleet_client::skill::{
+    State, digests, inspect, manifest_text, read_manifest, write_atomically,
+};
 
 use crate::commands::absolute;
 use crate::session::exit;
-
-/// The skill's files, by name inside its folder.
-pub const FILES: &[(&str, &str)] = &[
-    ("SKILL.md", include_str!("../skill/tether/SKILL.md")),
-    ("reference.md", include_str!("../skill/tether/reference.md")),
-];
-
-/// The folder name the skill lives in, which is also its `name`.
-pub const FOLDER: &str = "tether";
-
-/// What an install records, inside the skill's folder.
-pub const MANIFEST: &str = ".tether-skill.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
@@ -99,18 +89,6 @@ pub struct Request {
     pub force: bool,
 }
 
-/// What stands where the skill's folder would be.
-#[derive(Debug, PartialEq, Eq)]
-enum State {
-    Absent,
-    /// A folder an earlier install wrote, with the files its manifest names.
-    Ours(Vec<String>),
-    /// A folder with files no manifest of ours names; the files are listed.
-    Foreign(Vec<String>),
-    /// Something that is not an ordinary folder.
-    Blocked(String),
-}
-
 struct Failure {
     code: i32,
     message: String,
@@ -151,99 +129,9 @@ fn skill_folder(base: &Path, agent: Agent) -> PathBuf {
     base.join(agent.skills_folder()).join(FOLDER)
 }
 
-/// The names a manifest lists, or `None` when there is no usable manifest.
-fn read_manifest(folder: &Path) -> Option<Vec<String>> {
-    let text = fs::read_to_string(folder.join(MANIFEST)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let names = value.get("files")?.as_array()?;
-    names
-        .iter()
-        .map(|name| {
-            let name = name.as_str()?;
-            // A manifest is data on disk: only plain file names inside the folder count.
-            let plain = !name.is_empty()
-                && name != "."
-                && name != ".."
-                && !name.contains(['/', '\\'])
-                && name != MANIFEST;
-            plain.then(|| name.to_owned())
-        })
-        .collect()
-}
-
-fn inspect(folder: &Path) -> Result<State, Failure> {
-    let metadata = match fs::symlink_metadata(folder) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(State::Absent),
-        Err(error) => return Err(failed(format!("cannot look at {}: {error}", shown(folder)))),
-    };
-    if metadata.file_type().is_symlink() {
-        return Ok(State::Blocked(format!(
-            "{} is a symbolic link; remove it first",
-            shown(folder)
-        )));
-    }
-    if !metadata.is_dir() {
-        return Ok(State::Blocked(format!(
-            "{} is not a folder; remove it first",
-            shown(folder)
-        )));
-    }
-    let listed = read_manifest(folder);
-    let mut foreign = Vec::new();
-    let entries = fs::read_dir(folder)
-        .map_err(|error| failed(format!("cannot read {}: {error}", shown(folder))))?;
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| failed(format!("cannot read {}: {error}", shown(folder))))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = listed
-            .as_ref()
-            .is_some_and(|names| name == MANIFEST || names.contains(&name));
-        if !ours {
-            foreign.push(name);
-        }
-    }
-    foreign.sort();
-    if !foreign.is_empty() {
-        return Ok(State::Foreign(foreign));
-    }
-    Ok(State::Ours(listed.unwrap_or_default()))
-}
-
-/// Writes `content` to `folder/name` so a reader sees the old file or the new one, never half.
-fn write_atomically(folder: &Path, name: &str, content: &str) -> Result<(), String> {
-    let temporary = folder.join(format!(".{name}.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary, folder.join(name))
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!(
-            "cannot write {}: {error}",
-            shown(&folder.join(name))
-        ));
-    }
-    Ok(())
-}
-
-fn manifest_text() -> String {
-    let names: Vec<&str> = FILES.iter().map(|(name, _)| *name).collect();
-    let mut text = serde_json::to_string_pretty(&json!({
-        "installed_by": format!("tether {}", env!("CARGO_PKG_VERSION")),
-        "files": names,
-    }))
-    .unwrap_or_default();
-    text.push('\n');
-    text
-}
-
 fn install_one(agent: Agent, base: &Path, force: bool) -> Result<Vec<String>, Failure> {
     let folder = skill_folder(base, agent);
-    match inspect(&folder)? {
+    match inspect(&folder).map_err(failed)? {
         State::Blocked(reason) => return Err(failed(format!("{}: {reason}.", agent.label()))),
         State::Foreign(names) if !force => {
             return Err(failed(format!(
@@ -261,7 +149,9 @@ fn install_one(agent: Agent, base: &Path, force: bool) -> Result<Vec<String>, Fa
         .map_err(|error| failed(format!("cannot create {}: {error}", shown(&folder))))?;
     // The manifest goes first: if a write below fails, the files that did land are still
     // known to be ours.
-    write_atomically(&folder, MANIFEST, &manifest_text()).map_err(failed)?;
+    let installed_by = format!("tether {}", env!("CARGO_PKG_VERSION"));
+    let manifest = manifest_text(&installed_by, &digests(), &[]);
+    write_atomically(&folder, MANIFEST, &manifest).map_err(failed)?;
     let mut lines = vec![format!(
         "{}: installed the Tether skill in {}",
         agent.label(),
@@ -283,7 +173,7 @@ fn install_one(agent: Agent, base: &Path, force: bool) -> Result<Vec<String>, Fa
 
 fn uninstall_one(agent: Agent, base: &Path) -> Result<Vec<String>, Failure> {
     let folder = skill_folder(base, agent);
-    match inspect(&folder)? {
+    match inspect(&folder).map_err(failed)? {
         State::Absent => Ok(vec![format!(
             "{}: the Tether skill is not installed at {}",
             agent.label(),
@@ -291,7 +181,7 @@ fn uninstall_one(agent: Agent, base: &Path) -> Result<Vec<String>, Failure> {
         )]),
         State::Blocked(reason) => Err(failed(format!("{}: {reason}.", agent.label()))),
         State::Ours(_) | State::Foreign(_) => {
-            let Some(names) = read_manifest(&folder) else {
+            let Some(names) = read_manifest(&folder).map(|manifest| manifest.files) else {
                 return Err(failed(format!(
                     "{}: {} was not installed by `tether skill install`; left alone.",
                     agent.label(),
@@ -328,7 +218,7 @@ fn uninstall_one(agent: Agent, base: &Path) -> Result<Vec<String>, Failure> {
 
 fn path_line(agent: Agent, base: &Path) -> Result<String, Failure> {
     let folder = skill_folder(base, agent);
-    let status = match inspect(&folder)? {
+    let status = match inspect(&folder).map_err(failed)? {
         State::Absent => "not installed",
         State::Ours(names) if names.is_empty() => "not installed",
         State::Ours(_) => "installed",
@@ -491,7 +381,8 @@ mod tests {
         ] {
             fs::write(folder.join(MANIFEST), text).unwrap();
             let expected = expected.map(|v| v.into_iter().map(String::from).collect::<Vec<_>>());
-            assert_eq!(read_manifest(&folder), expected, "{text}");
+            let read = read_manifest(&folder).map(|manifest| manifest.files);
+            assert_eq!(read, expected, "{text}");
         }
         let _ = fs::remove_dir_all(&folder);
     }

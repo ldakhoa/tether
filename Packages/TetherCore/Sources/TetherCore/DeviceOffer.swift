@@ -86,7 +86,8 @@ public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
 
     /// The tier as this Mac runs it: with the features it always keeps.
     public func applied(to tier: SimulatorServiceTier) -> SimulatorServiceTier {
-        tier.name == .stock || keep.isEmpty ? tier : SimulatorServiceTier(tier.name, keep: tier.keep.union(keep))
+        tier.name == .stock || keep.isEmpty ? tier : SimulatorServiceTier(
+            tier.name, keep: tier.keep.union(keep), except: tier.except.subtracting(keep))
     }
 
     /// Refuses a tier the Mac does not accept, before anything starts.

@@ -166,6 +166,8 @@ fn a_refused_install_names_the_option_or_setting_that_allows_it() {
     assert!(approval.contains("approve the install in Tether"));
     let declined = install_problem(&failed(agent::INSTALL_DECLINED)).unwrap();
     assert!(declined.contains("declined"));
+    let full = install_problem(&failed(agent::INSUFFICIENT_DISK)).unwrap();
+    assert!(full.contains("disk space") && full.contains("did not install"));
     // An older Mac's general answer, or anything else, still says where installs are allowed.
     for other in [
         "Install failed. Check the build, device and approval on the Mac.",

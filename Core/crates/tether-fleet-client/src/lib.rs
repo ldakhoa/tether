@@ -15,8 +15,11 @@ macro_rules! diagnostic {
     };
 }
 
+pub mod caller;
+pub mod choosing;
 pub mod defaults;
 pub mod devices;
+mod events;
 pub mod fleet_mcp;
 pub mod flow;
 pub mod hold;
@@ -27,7 +30,9 @@ pub mod problem;
 pub mod remote_connect;
 pub mod render;
 pub mod session;
+pub mod skill;
 pub mod spec;
+pub mod steps;
 pub mod token;
 /// Baselines of a local worker pool. The daemon reads them too, so they live with the hub link.
 pub use tether_hub_link::baseline as worker;

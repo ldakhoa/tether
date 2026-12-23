@@ -124,9 +124,11 @@ pub fn low(readings: &Readings, file: &WorkersFile) -> Option<&'static str> {
     }
 }
 
-/// An unused device that answers a release request.
+/// An unused device, or an open slot, that answers a release request.
 fn unused(slot: &SlotRecord) -> bool {
-    slot.state == State::Ready && slot.seen.supervision && slot.release_at.is_none()
+    matches!(slot.state, State::Ready | State::Open)
+        && slot.seen.supervision
+        && slot.release_at.is_none()
 }
 
 impl View<'_> {
@@ -150,7 +152,7 @@ impl View<'_> {
             }
         };
         goal.saturating_sub(self.targets[index].idle_cooled)
-            .min(target.ready)
+            .min(target.wanted())
     }
 
     /// How many started devices count against `started_goal`: free ones for a fixed count, and
@@ -164,6 +166,53 @@ impl View<'_> {
             .count()
     }
 
+    /// How many started devices of a target should be ready to book, and how many are. For a
+    /// `create` target: how many slots it should have, and how many are open or were ordered from.
+    pub fn started_level(&self, index: usize) -> (usize, usize) {
+        let target = &self.file.targets[index];
+        if target.create.is_some() {
+            let there = self
+                .mine(index)
+                .filter(|slot| slot.state != State::Provisioning || slot.seen.reserved)
+                .count();
+            return (target.wanted().into(), there);
+        }
+        let learn = matches!(self.file.targets[index].started(), Started::Learn { .. });
+        let ready = self
+            .mine(index)
+            .filter(|slot| match slot.state {
+                State::Held => learn,
+                State::Ready => slot.warm,
+                _ => false,
+            })
+            .count();
+        (self.started_goal(index).into(), ready)
+    }
+
+    /// Why a target has fewer started devices than it should: its own state first, then `last`,
+    /// what the supervisor waits for.
+    pub fn short_of(&self, index: usize, last: &'static str) -> &'static str {
+        let state = &self.targets[index];
+        let coming = self.mine(index).any(|slot| match slot.state {
+            // What an open slot makes later is a booking's, and brings no other slot.
+            State::Provisioning if slot.creates => !slot.seen.reserved,
+            State::Provisioning | State::Starting => slot.warm,
+            _ => false,
+        });
+        if state.stopped {
+            "target_stopped"
+        } else if state.not_before > self.now {
+            "backoff"
+        } else if coming {
+            "starting"
+        } else if last == "all_ready" {
+            // Every place of the target is taken, by devices that are not started.
+            "unstarted_ready"
+        } else {
+            last
+        }
+    }
+
     /// The target this slot's device belongs to: same baseline and, when recorded, same recipe.
     fn target_of(&self, slot: &SlotRecord) -> Option<usize> {
         self.file.targets.iter().position(|target| {
@@ -171,7 +220,7 @@ impl View<'_> {
                 && slot
                     .recipe
                     .as_deref()
-                    .is_none_or(|recipe| recipe == target.baseline)
+                    .is_none_or(|recipe| recipe == target.recipe())
         })
     }
 
@@ -179,7 +228,7 @@ impl View<'_> {
         self.slots.iter().filter(move |slot| {
             matches!(
                 slot.state,
-                State::Provisioning | State::Starting | State::Ready | State::Held
+                State::Provisioning | State::Open | State::Starting | State::Ready | State::Held
             ) && self.target_of(slot) == Some(index)
         })
     }
@@ -192,7 +241,7 @@ impl View<'_> {
     }
 
     /// An unused device that no target wants any more: its baseline or recipe left the file,
-    /// or its target has more free devices than `ready`.
+    /// or its target has more free devices or open slots than it wants.
     fn surplus(&self) -> Option<u8> {
         let pick = |index: usize| {
             let goal = self.started_goal(index) as usize;
@@ -220,7 +269,7 @@ impl View<'_> {
             return Some(index as u8 + 1);
         }
         (0..self.file.targets.len())
-            .filter(|&index| self.free(index) > self.file.targets[index].ready as usize)
+            .filter(|&index| self.free(index) > usize::from(self.file.targets[index].wanted()))
             .find_map(pick)
     }
 
@@ -234,7 +283,7 @@ impl View<'_> {
             .iter()
             .zip(self.platforms)
             .filter(|(_, platform)| **platform == Platform::Android)
-            .map(|(target, _)| usize::from(target.ready))
+            .map(|(target, _)| usize::from(target.wanted()))
             .sum::<usize>();
         wanted
             .min(self.file.limits.android.into())
@@ -323,14 +372,16 @@ impl View<'_> {
         }
         // First every target gets `ready` devices in existence, so that none starves; then,
         // within the limits, each fills until `ready` of them are free. Within a pass the
-        // largest shortfall goes first, then the order in the file.
+        // largest shortfall goes first, then the order in the file. A `create` target has its
+        // slots and no more, whatever they do.
         let mut stopped = false;
         let mut wanted = Vec::new();
         for index in 0..self.file.targets.len() {
-            let ready = self.file.targets[index].ready as usize;
+            let target = &self.file.targets[index];
+            let ready = usize::from(target.wanted());
             let have = self.mine(index).count();
             let free = self.free(index);
-            if have >= ready && free >= ready {
+            if have >= ready && (free >= ready || target.create.is_some()) {
                 continue;
             }
             if self.targets[index].stopped {
@@ -374,18 +425,21 @@ impl View<'_> {
                 })
                 .sum::<f64>();
         let warm_now = occupied.iter().filter(|slot| slot.warm).count();
-        // Our workers that started but have not reserved their pool slot yet will take one.
+        // Our workers that started but have not reserved their pool slot yet will take one. An
+        // open slot does so once a booking asks for a device.
         let reserving = self
             .slots
             .iter()
-            .filter(|slot| slot.state == State::Provisioning && !slot.seen.reserved)
+            .filter(|slot| {
+                matches!(slot.state, State::Provisioning | State::Open) && !slot.seen.reserved
+            })
             .count();
         // The memory of what stays: the devices every target is owed, without extra ones or ones
         // about to go, and the slots only a person can free.
         let owed = limits.reserve_gb
             + (0..self.file.targets.len())
                 .map(|index| {
-                    let ready = self.file.targets[index].ready as usize;
+                    let ready = usize::from(self.file.targets[index].wanted());
                     self.mine(index).count().min(ready) as f64
                         * self.estimate_gb(self.platforms[index])
                 })
@@ -511,6 +565,7 @@ mod tests {
                 recipe: id,
                 platform,
                 warm,
+                creates: id.starts_with("create-"),
                 boot: None,
             },
             now,
@@ -572,7 +627,7 @@ mod tests {
             }
         }
 
-        fn decide(&self) -> Decision {
+        fn view(&self) -> View<'_> {
             View {
                 file: &self.file,
                 platforms: &self.platforms,
@@ -591,7 +646,10 @@ mod tests {
                 blocked: self.blocked,
                 pool_room: self.pool_room,
             }
-            .decide()
+        }
+
+        fn decide(&self) -> Decision {
+            self.view().decide()
         }
 
         /// Applies decisions until the planner waits, returning what it started.
@@ -604,8 +662,13 @@ mod tests {
                         let rec = &mut self.slots[slot as usize - 1];
                         put(rec, &id, self.platforms[target], warm, self.now);
                         rec.seen.supervision = true;
-                        rec.seen.reserved = true;
-                        rec.set(State::Ready, self.now, None);
+                        rec.seen.reserved = !rec.creates;
+                        let state = if rec.creates {
+                            State::Open
+                        } else {
+                            State::Ready
+                        };
+                        rec.set(state, self.now, None);
                         started.push((slot, target, warm));
                     }
                     other => return (started, other),
@@ -1081,6 +1144,126 @@ mod tests {
         );
     }
 
+    fn phones(os: &str, slots: u8) -> serde_json::Value {
+        json!({"create":{"platform":"ios","models":["*"],"os":[os]},"slots":slots})
+    }
+
+    #[test]
+    fn a_create_target_keeps_its_slots_and_starts_no_more_while_they_are_used() {
+        let mut world = World::new(
+            file(
+                json!({"total":4,"ios":4,"boots":1}),
+                json!([phones("26.*", 2)]),
+            ),
+            vec![Platform::Ios],
+        );
+        let (started, wait) = world.fill();
+        assert_eq!(started, vec![(1, 0, false), (2, 0, false)]);
+        let done = Decision::Wait {
+            why: "all_ready",
+            until: None,
+        };
+        assert_eq!(wait, done);
+        // One makes a device and another holds one: two slots are two slots.
+        world.slots[0].seen.reserved = true;
+        world.slots[0].set(State::Starting, 1, None);
+        world.slots[1].set(State::Held, 1, None);
+        assert_eq!(
+            world.decide(),
+            Decision::Wait {
+                why: "boots",
+                until: None
+            }
+        );
+        world.slots[0].set(State::Held, 1, None);
+        assert_eq!(world.decide(), done);
+        world.slots[0] = SlotRecord::default();
+        assert!(matches!(world.decide(), Decision::Spawn { slot: 1, .. }));
+    }
+
+    #[test]
+    fn a_create_target_is_below_its_number_while_a_slot_is_missing_and_not_while_one_is_used() {
+        let mut world = World::new(
+            file(
+                json!({"total":3,"ios":3,"boots":3}),
+                json!([phones("26.*", 3)]),
+            ),
+            vec![Platform::Ios],
+        );
+        assert_eq!(world.view().started_level(0), (3, 0));
+        world.fill();
+        assert_eq!(world.view().started_level(0), (3, 3));
+        // One makes a device, one is held: both slots do what they are for.
+        world.slots[0].seen.reserved = true;
+        world.slots[0].set(State::Provisioning, 1, None);
+        world.slots[1].set(State::Held, 1, None);
+        assert_eq!(world.view().started_level(0), (3, 3));
+        // Its device is being deleted, and then the next worker starts.
+        world.slots[1].set(State::Retiring, 1, None);
+        assert_eq!(world.view().started_level(0), (3, 2));
+        assert_eq!(world.view().short_of(0, "limit_memory"), "limit_memory");
+        let id = world.file.targets[0].id().to_owned();
+        put(&mut world.slots[1], &id, Platform::Ios, false, 1);
+        assert_eq!(world.view().started_level(0), (3, 2));
+        assert_eq!(world.view().short_of(0, "boots"), "starting");
+    }
+
+    #[test]
+    fn an_open_slot_counts_against_every_limit_before_it_holds_a_device() {
+        let targets = json!([phones("26.*", 2), {"baseline":"phone@1","ready":1}]);
+        for (limits, memory, why) in [
+            (json!({"total":2,"boots":2}), 64.0, "limit_total"),
+            (json!({"total":3,"ios":2,"boots":2}), 64.0, "limit_ios"),
+            (json!({"total":3,"boots":2}), 12.0, "limit_memory"),
+        ] {
+            let mut world = World::new(
+                file(limits, targets.clone()),
+                vec![Platform::Ios, Platform::Ios],
+            );
+            world.readings.memory_gb = Some(memory);
+            let (started, wait) = world.fill();
+            assert_eq!(started.len(), 2, "{why}");
+            assert_eq!(wait, Decision::Wait { why, until: None });
+        }
+        // Each open slot will take a place in the pool, which somebody else may use too.
+        let mut world = World::new(
+            file(json!({"total":3,"boots":2}), targets),
+            vec![Platform::Ios, Platform::Ios],
+        );
+        world.pool_room = both(2, 2);
+        let (started, wait) = world.fill();
+        assert_eq!(started.len(), 2);
+        assert_eq!(
+            wait,
+            Decision::Wait {
+                why: "pool_full",
+                until: None
+            }
+        );
+    }
+
+    #[test]
+    fn an_open_slot_with_rules_the_file_no_longer_has_is_given_back() {
+        let limits = json!({"total":2,"boots":2});
+        let mut world = World::new(
+            file(limits.clone(), json!([phones("26.*", 1)])),
+            vec![Platform::Ios],
+        );
+        world.fill();
+        world.file = file(limits, json!([phones("27.*", 1)]));
+        assert_eq!(
+            world.decide(),
+            Decision::Release {
+                slot: 1,
+                why: "surplus"
+            }
+        );
+        // One that makes or holds a device for a booking is left alone.
+        world.slots[0].seen.reserved = true;
+        world.slots[0].set(State::Held, 1, None);
+        assert!(matches!(world.decide(), Decision::Spawn { slot: 2, .. }));
+    }
+
     /// The same room for both platforms: no pool slot is kept for one of them.
     fn both(any: usize, started: usize) -> PoolRooms {
         let room = PoolRoom { any, started };
@@ -1127,6 +1310,39 @@ mod tests {
                 why: "memory_pressure"
             }
         );
+    }
+
+    #[test]
+    fn a_target_below_its_started_count_says_what_it_waits_for() {
+        let mut world = World::new(
+            file(
+                json!({"total":3,"boots":3}),
+                json!([{"baseline":"phone@1","ready":2,"started":2}]),
+            ),
+            vec![Platform::Ios],
+        );
+        assert_eq!(world.view().started_level(0), (2, 0));
+        assert_eq!(world.view().short_of(0, "limit_memory"), "limit_memory");
+        // One is ready, one is on its way, and a lease has a third.
+        let now = world.now;
+        for (index, state) in [State::Ready, State::Starting, State::Held]
+            .into_iter()
+            .enumerate()
+        {
+            put(&mut world.slots[index], "phone@1", Platform::Ios, true, now);
+            world.slots[index].set(state, now, None);
+        }
+        assert_eq!(world.view().started_level(0), (2, 1));
+        assert_eq!(world.view().short_of(0, "no_free_slot"), "starting");
+        // The other one is ready without being started: nothing more is on its way.
+        world.slots[1].warm = false;
+        world.slots[1].set(State::Ready, now, None);
+        assert_eq!(world.view().started_level(0), (2, 1));
+        assert_eq!(world.view().short_of(0, "all_ready"), "unstarted_ready");
+        world.targets[0].not_before = now + 1;
+        assert_eq!(world.view().short_of(0, "all_ready"), "backoff");
+        world.targets[0].stopped = true;
+        assert_eq!(world.view().short_of(0, "all_ready"), "target_stopped");
     }
 
     #[test]

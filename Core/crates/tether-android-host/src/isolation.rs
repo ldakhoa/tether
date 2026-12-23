@@ -50,7 +50,8 @@ impl Isolation {
 
 /// The program and the arguments before it that start `emulator` without a way to this machine's
 /// loopback, except to `own` ports, Metro and a name server. On macOS "localhost" covers every
-/// address of the machine itself, its address on the local network included.
+/// IPv4 address of the machine itself, its address on the local network included, and not every
+/// IPv6 way to write one (`::ffff:0.0.0.0`), so the emulator has no IPv6 except to those ports.
 pub fn sandboxed(emulator: &Path, own: &[u16]) -> (std::path::PathBuf, Vec<String>) {
     let program = emulator.to_string_lossy().into_owned();
     (
@@ -67,9 +68,11 @@ pub const TURN_BLUETOOTH_OFF: &str = "radio=$(cmd package query-services --brief
      -a android.bluetooth.IBluetooth | grep -m 1 /); \
      [ -n \"$radio\" ] && pm disable-user --user 0 ${radio%%/*} >/dev/null 2>&1";
 
+/// Both denials name their version: next to one for `ip6`, one for `ip` is not applied to IPv4.
 fn profile(own: &[u16]) -> String {
     let mut profile = String::from(
-        "(version 1)(allow default)(deny network-outbound (remote ip \"localhost:*\"))",
+        "(version 1)(allow default)(deny network-outbound (remote ip4 \"localhost:*\"))\
+         (deny network-outbound (remote ip6 \"*:*\"))",
     );
     for port in own.iter().chain(&[METRO_PORT, NAME_PORT]) {
         profile.push_str(&format!(
@@ -237,7 +240,8 @@ mod tests {
         assert_eq!(program, Path::new("/usr/bin/sandbox-exec"));
         assert_eq!(arguments.last().unwrap(), "/sdk/emulator/emulator");
         let profile = &arguments[1];
-        let denied = profile.find("(deny network-outbound (remote ip \"localhost:*\"))");
+        let denied = profile.find("(deny network-outbound (remote ip6 \"*:*\"))");
+        assert!(denied.is_some());
         for port in [9600, 8081, 53] {
             // The last rule that matches decides.
             assert!(
@@ -246,6 +250,46 @@ mod tests {
             );
         }
         assert_eq!(profile.matches("allow network-outbound").count(), 3);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_sandbox_refuses_every_way_to_write_this_machine() {
+        use std::net::{Ipv6Addr, TcpListener};
+
+        let open = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let [open, closed] = [&open, &closed].map(|listener| listener.local_addr().unwrap().port());
+        // The same ports over IPv6, for `::1`. Somebody else may hold one of them there.
+        let _six = [open, closed].map(|port| TcpListener::bind((Ipv6Addr::LOCALHOST, port)));
+        let reaches = |sandbox: bool, host: &str, port: u16| {
+            let connect = Path::new("/usr/bin/nc");
+            let (program, before) = if sandbox {
+                sandboxed(connect, &[open])
+            } else {
+                (connect.into(), vec![])
+            };
+            std::process::Command::new(program)
+                .args(before)
+                .args(["-z", "-w", "5", host, &port.to_string()])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        for host in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:0.0.0.0",
+        ] {
+            assert!(reaches(false, host, closed), "{host} without a sandbox");
+            assert!(!reaches(true, host, closed), "{host}");
+        }
+        for host in ["127.0.0.1", "::1"] {
+            assert!(reaches(true, host, open), "{host} on a port of its own");
+        }
     }
 
     #[tokio::test]

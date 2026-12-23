@@ -123,6 +123,8 @@ pub enum Action {
     RemoteBrowser(crate::remote_browser::Request),
     /// `tether simulator run`: a temporary simulator for one command.
     SimulatorRun(crate::simulator_run::Request),
+    /// `tether shutdown --all`: every running virtual device that this Tether started.
+    ShutdownAll(crate::shutdown_all::Request),
     /// `tether watch`: the live screen in this terminal.
     Watch(crate::watch::Request),
     /// `tether lab`: the operator's list of test phones, in the state folder, without the socket.

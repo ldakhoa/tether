@@ -9,6 +9,9 @@ public enum StartLimit: String, Sendable, CaseIterable, Codable {
     case running = "running_limit"
     case agents = "agent_limit"
     case memory = "memory_budget"
+    /// macOS is short of memory. Only a Mac whose starts take turns says so, and there a person's
+    /// start goes ahead after its wait.
+    case pressure = "low_memory"
 
     /// What a refused start reads: the reason a program can match, then a sentence.
     public var refusal: String {
@@ -18,6 +21,7 @@ public enum StartLimit: String, Sendable, CaseIterable, Codable {
         case .running: "This Mac already runs as many simulators and emulators as it allows."
         case .agents: "Agents already keep as many devices started on this Mac as it allows them."
         case .memory: "What runs on this Mac leaves too little of its memory for this device."
+        case .pressure: "This Mac is short of memory, so it starts no device now."
         }
         return "\(rawValue): \(what) Nothing was started. Try again when a device has stopped."
     }

@@ -8,6 +8,7 @@ import TetherCoreTesting
 private extension DeviceSessions {
     func session(on id: String) -> UUID? { holds[id]?.sessionID }
     func isMissing(_ id: String) -> Bool { holds[id]?.missing != nil }
+    func tellOfStalls(after limit: Duration) { stallLimit = limit }
 }
 
 /// What a Mac's sessions tell about a device that stopped, and what its holder reads.
@@ -184,6 +185,71 @@ struct DeviceReportsTests {
         let first = await later.next()
         #expect(first == .cleanupAbandoned(Self.phone))
         #expect(mac.told.count == 1)
+    }
+
+    /// Sessions that started `phone` for somebody, and shut it down when `stop` returns.
+    private static func startedPhone(
+        stop: @escaping @Sendable () async -> Void
+    ) async -> (sessions: DeviceSessions, reports: Shared<[DeviceReport]>, task: Task<Void, Never>) {
+        let sessions = DeviceSessions(clock: ManualSessionClock()) { _ in await stop() }
+        func list(running: Bool) async {
+            await sessions.update(devices: [
+                SessionDevice(id: phone, name: "Test iPhone", isRunning: running, isReal: false),
+            ])
+        }
+        let reports = Shared<[DeviceReport]>([])
+        let stream = await sessions.deviceReports()
+        let task = Task { for await report in stream { reports.withLock { $0.append(report) } } }
+        await list(running: false)
+        let person = UUID()
+        await sessions.connect(person, person: DeviceSessionsTests.ana, listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        #expect(await sessions.open(person, phone, for: .control) == nil)
+        await list(running: true)
+        return (sessions, reports, task)
+    }
+
+    /// Once the sessions end nobody follows the registry, which tells of every other stop.
+    @Test(.timeLimit(.minutes(1)))
+    func theStopsOfAMacThatQuitsAreToldToo() async throws {
+        let mac = await Self.startedPhone {}
+        await mac.sessions.endAll()
+        await mac.sessions.endReports()
+        // The stream ends after what it holds.
+        await mac.task.value
+        #expect(mac.reports.withLock { $0 } == [.stopped(Self.stop(.asked(.hold)), during: nil)])
+        var later = await mac.sessions.deviceReports().makeAsyncIterator()
+        #expect(await later.next() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStopTheRegistryToldOfIsNotToldAgainAtTheEnd() async throws {
+        let mac = await Self.startedPhone {}
+        await mac.sessions.stopBegins(Self.phone)
+        await mac.sessions.stopEnded(Self.phone, stopped: true)
+        await mac.sessions.take(.stopped(Self.stop(.asked(.hold)))) { _ in true }
+        await mac.sessions.reportUntoldStops()
+        await mac.sessions.endReports()
+        await mac.task.value
+        #expect(mac.reports.withLock { $0 } == [.stopped(Self.stop(.asked(.hold)), during: nil)])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aShutdownThatHangsIsToldOnceWhileItGoesOn() async throws {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let mac = await Self.startedPhone { for await _ in gate {} }
+        await mac.sessions.tellOfStalls(after: .milliseconds(20))
+        let ending = Task { await mac.sessions.endAll() }
+        try await HostSessionsTests.eventuallyAsync("the report") { !mac.reports.withLock { $0 }.isEmpty }
+        #expect(mac.reports.withLock { $0 } == [.cleanupStalled(Self.phone, .shutdown)])
+        open.finish()
+        await ending.value
+        await mac.sessions.endReports()
+        await mac.task.value
+        #expect(mac.reports.withLock { $0 } == [
+            .cleanupStalled(Self.phone, .shutdown), .stopped(Self.stop(.asked(.hold)), during: nil),
+        ])
     }
 }
 #endif

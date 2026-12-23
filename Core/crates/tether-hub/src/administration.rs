@@ -106,6 +106,10 @@ pub(crate) enum Action {
     Revoke,
     /// Makes an administrator token.
     Create,
+    /// The event history as it grows.
+    Follow,
+    /// The newest lines of the hub's own log.
+    Logs,
 }
 
 impl Action {
@@ -130,6 +134,8 @@ impl Action {
             (&Method::GET, ["tokens"]) => Self::Tokens,
             (&Method::POST, ["tokens", "revoke"]) => Self::Revoke,
             (&Method::POST, ["tokens"]) => Self::Create,
+            (&Method::GET, ["events", "stream"]) => Self::Follow,
+            (&Method::GET, ["logs"]) => Self::Logs,
             _ => return None,
         })
     }
@@ -150,7 +156,9 @@ impl Action {
             | Self::Tags(_)
             | Self::Tag(_)
             | Self::Tokens
-            | Self::Revoke => true,
+            | Self::Revoke
+            | Self::Follow
+            | Self::Logs => true,
             // A token never makes another, which would outlive it.
             Self::Create => false,
         }
@@ -174,6 +182,8 @@ impl Action {
             Self::Tokens => "tokens",
             Self::Revoke => "tokens-revoke",
             Self::Create => "token-create",
+            Self::Follow => "events",
+            Self::Logs => "logs",
         }
     }
 
@@ -228,7 +238,7 @@ pub(crate) fn admit(shared: &Shared, by: &By, action: &Action) -> Result<(), Ans
 }
 
 /// Whether `word` names a use of an administrator token that changes nothing: what [`Action`]
-/// only reads, and the two histories. The event history joins these for an hour; whatever is not
+/// only reads, and the usage history. The event history joins these for an hour; whatever is not
 /// named here has rows of its own.
 pub(crate) fn only_reads(word: &str) -> bool {
     matches!(
@@ -244,6 +254,7 @@ pub(crate) fn only_reads(word: &str) -> bool {
             | "tokens"
             | "events"
             | "usage"
+            | "logs"
     )
 }
 
@@ -306,6 +317,9 @@ pub(crate) async fn run(
         }
         Action::Revoke => tokens::revoke(shared, by, &body, text).await,
         Action::Create => tokens::create(shared, by, &body, text).await,
+        // Answered where they arrive over HTTP (`http::admin`): on the hub's own computer the
+        // whole history and the whole log are at hand.
+        Action::Follow | Action::Logs => refusal(StatusCode::NOT_FOUND, "Nothing here."),
     }
 }
 

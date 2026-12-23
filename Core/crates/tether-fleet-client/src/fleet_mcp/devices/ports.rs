@@ -1,6 +1,8 @@
 //! `device_ports`: connect ports of the held device with this machine, through the hub's lease
 //! channel. The tool is listed only with `--allow-ports`.
 
+use std::time::Duration;
+
 use rmcp::model::CallToolResult;
 use serde_json::{Map, Value, json};
 use tether_hub_link::dial::Dialer;
@@ -11,6 +13,9 @@ use super::channel::{self, refused, text};
 use super::{State, coded, failure};
 use crate::lease_channel::ChannelError;
 use crate::lease_channel::ports::{Direction, Rule};
+
+/// How long the hub may take to close the connection of a hold after the hold's channel.
+const CLOSING: Duration = Duration::from_secs(1);
 
 pub(super) fn schema() -> Value {
     json!({
@@ -71,6 +76,23 @@ pub(super) async fn call(
     {
         return Ok(failure(super::CONNECT_FIRST));
     }
+    // The rules end with the hold. A channel that just closed gives the hub a moment to say that
+    // the hold did too.
+    let wait = match &state.channel {
+        Some(open) if open.belongs_to(id) && open.channel.is_closed() => CLOSING,
+        _ => Duration::ZERO,
+    };
+    if let Some(connection) = state.current.as_mut()
+        && let Some(said) = connection.end_within(wait).await
+    {
+        state.current = None;
+        state.channel = None;
+        let why = said.unwrap_or_else(|| super::HUB_ENDED.into());
+        return Ok(coded(
+            &format!("The hold on this device ended, and every port rule with it. {why}"),
+            &Code::HoldEnded.into(),
+        ));
+    }
     let Some(device) = device else {
         // Only this side is asked, so a list opens no channel and works after one ended.
         let rules = match &state.channel {
@@ -127,6 +149,12 @@ pub(super) async fn call(
 
 #[cfg(test)]
 mod tests {
+    use tether_hub_link::WsByteStream;
+    use tether_hub_link::agent::{MAX_REPLY, Reply, send};
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
     use super::super::Devices;
     use super::*;
     use crate::spec::FleetDeviceAccess;
@@ -166,6 +194,73 @@ mod tests {
         let result = call(json!({"action":"reverse","devicePort":8081})).await;
         let answer = serde_json::to_string(&result.unwrap()).unwrap();
         assert!(answer.contains("Connect to this device first."), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_port_call_after_the_hold_ended_says_why() {
+        const ENDED: &str = "An administrator ended this session: Needed for a release.";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (id, revision) = ("A".repeat(43), "b".repeat(43));
+        for said in [Some(ENDED), None] {
+            let access = FleetDeviceAccess {
+                ports: true,
+                ..FleetDeviceAccess::default()
+            };
+            let devices = Devices::new(&origin, "token", false, access).unwrap();
+            let cancel = CancellationToken::new();
+            let call = async |tool: &str, arguments: Value| {
+                let arguments = arguments.as_object().unwrap().clone();
+                devices.call(tool, arguments, &cancel).await.unwrap()
+            };
+            let (end, ending) = oneshot::channel::<()>();
+            let hub = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let mut stream = WsByteStream::new(socket);
+                send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+                ending.await.unwrap();
+                if let Some(said) = said {
+                    let message = said.into();
+                    send(&mut stream, &Reply::Failed { message }, MAX_REPLY)
+                        .await
+                        .unwrap();
+                }
+            };
+            let client = async {
+                let held = json!({"sessionId":id,"revision":revision});
+                assert_ne!(call("connect_device", held).await.is_error, Some(true));
+                let list = json!({"sessionId":id,"action":"list"});
+                let open = call("device_ports", list.clone()).await;
+                assert_ne!(open.is_error, Some(true));
+                end.send(()).unwrap();
+                // The end takes a moment to arrive.
+                let ended = loop {
+                    let answer = call("device_ports", list.clone()).await;
+                    if answer.is_error == Some(true) {
+                        break answer;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                let content = ended.structured_content.unwrap();
+                assert_eq!(content["code"], "hold_ended", "{content}");
+                let why = content["error"].as_str().unwrap();
+                assert!(why.contains("every port rule with it"), "{why}");
+                assert!(
+                    why.contains(said.unwrap_or(super::super::HUB_ENDED)),
+                    "{why}"
+                );
+                let after = call("device_ports", list).await;
+                assert!(
+                    json!(after)
+                        .to_string()
+                        .contains("Connect to this device first.")
+                );
+            };
+            timeout(Duration::from_secs(10), async { tokio::join!(hub, client) })
+                .await
+                .unwrap();
+        }
     }
 
     #[test]

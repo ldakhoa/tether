@@ -13,6 +13,7 @@ struct BrowserVideoSettings: Sendable {
     }
 
     let sizes: Sizes
+    let iosFPS: Int?
     private(set) var androidFPS: Int?
     private(set) var iosBitrate: UInt32?
     private(set) var androidBitrate: UInt32?
@@ -33,7 +34,11 @@ struct BrowserVideoSettings: Sendable {
         }
         sizes = Sizes(all: size("MAX_SIZE"), ios: size("IOS_MAX_SIZE"), android: size("ANDROID_MAX_SIZE"),
                       lan: size("MAX_SIZE_LAN"), external: size("MAX_SIZE_EXTERNAL"))
-        androidFPS = value("ANDROID_FPS").flatMap(Int.init).flatMap { (1...60).contains($0) ? $0 : nil }
+        func fps(_ key: String) -> Int? {
+            value(key).flatMap(Int.init).flatMap { (1...60).contains($0) ? $0 : nil }
+        }
+        iosFPS = fps("IOS_FPS")
+        androidFPS = fps("ANDROID_FPS")
         iosBitrate = bitrate("IOS_H264_BITRATE")
         androidBitrate = bitrate("ANDROID_H264_BITRATE")
         jpegQuality = value("JPEG_QUALITY").flatMap(Double.init).flatMap { $0 > 0 && $0 <= 1 ? $0 : nil }
@@ -60,8 +65,12 @@ struct BrowserVideoSettings: Sendable {
     }
 
     func fps(_ requested: Int, on platform: DevicePlatform) -> Int {
-        guard platform == .android, let androidFPS else { return requested }
-        return min(requested, androidFPS)
+        let limit: Int? = switch platform {
+        case .android: androidFPS
+        case .iOS, .iPadOS: iosFPS
+        default: nil
+        }
+        return limit.map { min(requested, $0) } ?? requested
     }
 
     func bitrate(on platform: DevicePlatform) -> UInt32? {

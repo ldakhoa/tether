@@ -2,6 +2,8 @@
 
 use async_trait::async_trait;
 
+use crate::restore::HoldRestore;
+
 /// What a hold needs from the machine's device sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldRequest {
@@ -69,6 +71,16 @@ pub trait AgentHost: Send + Sync {
     async fn end_start(&self, device: String, owner: String);
 
     async fn release(&self, device: String, owner: String);
+
+    /// Whether every device of this machine is deleted when its hold ends, so that nothing has to
+    /// be put back.
+    fn single_use(&self) -> bool;
+
+    /// Asks to run `restore` when the hold of `owner` ends, before anyone else gets `device`, and
+    /// again until it says that everything is back. False when that cannot be promised, such as
+    /// when the hold is over: the device must not be changed then.
+    async fn restore_after_hold(&self, device: String, owner: String, restore: HoldRestore)
+    -> bool;
 
     async fn flow_video(&self, device: String, owner: String, request: VideoRequest)
     -> VideoAnswer;

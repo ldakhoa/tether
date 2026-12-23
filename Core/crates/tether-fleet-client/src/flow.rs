@@ -57,6 +57,11 @@ pub const TAG: Opt = Opt::value(
     "names",
     "Comma-separated tags the device must carry, all of them.",
 );
+pub const POOL: Opt = Opt::value(
+    "pool",
+    "name",
+    "Only devices on the Macs the hub's operator put in this group.",
+);
 
 pub const META: Opt = Opt::value(
     "meta",
@@ -72,12 +77,14 @@ pub fn meta(parsed: &Parsed) -> Result<serde_json::Map<String, serde_json::Value
 
 pub const OPTIONS: &[Opt] = &[
     META,
+    crate::caller::AGENT_LABEL,
     KIND,
     MODEL,
     MIN_OS,
     MAX_OS,
     CAPABILITIES,
     TAG,
+    POOL,
     Opt::value(
         "selector-patch",
         "file",
@@ -262,6 +269,17 @@ pub const OPTIONS: &[Opt] = &[
         "features",
         "Keep features such as push,photos with --service-tier lean or slim.",
     ),
+    Opt::value(
+        "except",
+        "features",
+        "Turn off these features too with --service-tier lean or slim, on Macs that can. Not with --keep.",
+    ),
+    Opt::value(
+        "baseline",
+        "name[@version]",
+        "Only disposable devices that start from this baseline, for a run with --hub.",
+    ),
+    crate::choosing::RETENTION,
     Opt::flag(
         "strict-tier",
         "Use only devices that can start with --service-tier lean or slim. Without it, one that has a single tier (Android, iOS before 18.5) runs with that one.",
@@ -353,11 +371,21 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let finishing = mode == Some("import") && parsed.value("finish-with").is_some();
     if mode != Some("run")
         && !finishing
-        && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES, TAG, META]
-            .iter()
-            .any(|field| parsed.value(field.long).is_some())
+        && [
+            KIND,
+            MODEL,
+            MIN_OS,
+            MAX_OS,
+            CAPABILITIES,
+            TAG,
+            POOL,
+            META,
+            crate::caller::AGENT_LABEL,
+        ]
+        .iter()
+        .any(|field| parsed.value(field.long).is_some())
     {
-        return Err("Fleet device filters and --meta require flow run".into());
+        return Err("Fleet device filters, --meta and --agent-label require flow run".into());
     }
     report::validate_summary(parsed)?;
     if let Some(count) = parsed.value("retries")
@@ -668,7 +696,8 @@ pub fn run(
                 || flow.steps.iter().any(|step| step.secret().is_some())
         });
     let reporting = if fleet.is_some() {
-        run_token.filter(|_| !parsed.has("no-record"))
+        // Nothing of a run with retention none reaches the hub.
+        run_token.filter(|_| !parsed.has("no-record") && parsed.value("retention").is_none())
     } else {
         hub_token
     };
@@ -691,6 +720,7 @@ pub fn run(
         if fleet.is_some()
             && run_token.is_none()
             && !parsed.has("no-record")
+            && parsed.value("retention").is_none()
             && parsed.value("record-hub").is_none()
         {
             diagnostic!(

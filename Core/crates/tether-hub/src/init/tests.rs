@@ -177,11 +177,16 @@ fn free_address() -> String {
 fn it_asks_shows_the_plan_and_sets_the_hub_up() {
     let bench = Bench::new();
     let answers = [
+        "4",                         // no such choice
+        "3",                         // a public address
+        "",                          // which has no default
         "fleet.example.com",         // not an origin
         "http://fleet.example.com",  // not over HTTPS
         "https://fleet.example.com", // the address
         "",                          // no HTTPS of its own
         "127.0.0.1:48641",           // where the proxy reaches it
+        "",                          // this Mac does not lend
+        "n",                         // no service
         "ana",                       // not an email
         EMAIL,
         "short",
@@ -189,8 +194,6 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
         "another password",
         PASSWORD,
         PASSWORD,
-        "",  // this Mac does not join
-        "n", // no service
         "yes",
     ];
     let ran = bench.run(&[], &answers);
@@ -221,6 +224,8 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
         "tether hub host add <name> --state-dir",
         "https://fleet.example.com/account",
         "tether-fleet doctor hub --listen 127.0.0.1:48641",
+        "The same as one command:",
+        "--listen 127.0.0.1:48641 --public-origin https://fleet.example.com --admin-email ana@example.com --admin-password-file <file> --yes",
     ] {
         assert!(out.contains(part), "{part}: {out}");
     }
@@ -243,14 +248,15 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
 #[test]
 fn stopping_at_any_question_leaves_nothing() {
     let answers = [
+        "3",
         "https://fleet.example.com",
         "",
         "",
+        "y",
+        "n",
         EMAIL,
         PASSWORD,
         PASSWORD,
-        "y",
-        "n",
         "y",
     ];
     for count in 0..answers.len() {
@@ -265,7 +271,7 @@ fn stopping_at_any_question_leaves_nothing() {
     }
     let bench = Bench::new();
     let mut declined = answers;
-    declined[8] = "n";
+    declined[9] = "n";
     assert_eq!(bench.run(&[], &declined).failure(), NOTHING);
     assert!(!bench.state().exists());
     bench.run(&[], &answers).done();
@@ -638,15 +644,17 @@ fn a_service_that_could_not_start_is_refused_before_anything_is_written() {
 #[test]
 fn https_of_its_own_asks_for_its_certificate_first_in_the_next_steps() {
     let bench = Bench::new();
-    // The address, an IP that is not private, the IP, the administrator, no join; a service is not offered yet.
+    // A public address, an IP that is not private, the IP, no lending, the administrator; a
+    // service is not offered yet.
     let answers = [
+        "3",
         "https://fleet.example.com",
         "192.0.2.4",
         "127.0.0.1",
+        "n",
         EMAIL,
         PASSWORD,
         PASSWORD,
-        "n",
         "y",
     ];
     let ran = bench.run(&[], &answers);
@@ -665,13 +673,44 @@ fn https_of_its_own_asks_for_its_certificate_first_in_the_next_steps() {
 }
 
 #[test]
+fn this_network_is_served_over_https_with_the_address_offered_in_brackets() {
+    let bench = Bench::new();
+    let answers = [
+        "2",
+        "127.0.0.1",
+        "", // the address offered
+        "n",
+        EMAIL,
+        PASSWORD,
+        PASSWORD,
+        "y",
+    ];
+    let ran = bench.run(&[], &answers);
+    ran.done();
+    assert_eq!(ran.unread, 0);
+    assert!(
+        ran.shown
+            .iter()
+            .any(|text| text.ends_with("on this network [https://127.0.0.1:8443]: ")),
+        "{:?}",
+        ran.shown
+    );
+    assert_eq!(bench.file()["https"], "127.0.0.1");
+    assert_eq!(bench.file()["public-origin"], "https://127.0.0.1:8443");
+}
+
+#[test]
 fn only_a_program_that_can_join_this_mac_offers_it() {
     let mut bench = Bench::new();
     bench.joins = false;
     let ran = bench.run(&["--join"], &[]);
     assert!(ran.failure().contains("tether hub init --join"));
-    let ran = bench.run(&[], &["", EMAIL, PASSWORD, PASSWORD, "n", "y"]);
+    let ran = bench.run(&[], &["", "n", EMAIL, PASSWORD, PASSWORD, "y"]);
     let out = ran.done();
     assert!(!out.contains("This Mac"), "{out}");
-    assert!(!ran.shown.iter().any(|text| text.contains("Join this Mac")));
+    assert!(
+        !ran.shown
+            .iter()
+            .any(|text| text.contains("lend its devices"))
+    );
 }

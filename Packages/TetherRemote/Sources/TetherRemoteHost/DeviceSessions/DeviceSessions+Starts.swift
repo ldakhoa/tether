@@ -11,7 +11,7 @@ public enum StartRequester: Sendable, Hashable {
 public enum StartWaitReason: String, Sendable, Hashable {
     /// Another device is starting on the Mac.
     case anotherStarting = "another_starting"
-    /// The Mac is critically short of memory.
+    /// The Mac is short of memory: its memory pressure is at the level its owner chose.
     case lowMemory = "low_memory"
     /// The Mac runs as many devices as it may, or its memory budget is used up. The raw values
     /// are those of `StartLimit`.
@@ -81,8 +81,8 @@ struct WaitingStart {
 
 /// Starting devices takes turns on a Mac that keeps sessions: one device starts at a time, or as
 /// many as the Mac allows, so the next boot waits for one of them; a person's start goes ahead of
-/// an agent's; and while memory is critically short (95% in use), a start waits for some to free
-/// up. A person's start waits at most a minute and then goes ahead anyway; an agent's waits at
+/// an agent's; and while macOS is short of memory (`SessionAdmission.pressureLimit`), a start waits
+/// for some to free up. A person's start waits at most a minute and then goes ahead anyway; an agent's waits at
 /// most 30 seconds and is then refused, so that a tool call never outlasts the agent's own time
 /// limit. A start also waits while one of the Mac's own limits on what runs has no place left. Those hold for everyone:
 /// when the wait is over a person's start is refused as well.
@@ -370,10 +370,7 @@ extension DeviceSessions {
             if starting.isEmpty, let limit = holding.compactMap(\.reason).first(where: \.isLimit) { return limit }
             return .anotherStarting
         }
-        if let load = admission.readings(), load.memoryPercent >= SessionAdmission.criticalMemoryPercent {
-            return .lowMemory
-        }
-        return nil
+        return admission.isShortOfMemory ? .lowMemory : nil
     }
 
     /// Forgets starts nobody said were over.
@@ -480,6 +477,6 @@ extension DeviceSessions {
             agents: .init(
                 simulators: kept.count - emulators, emulators: emulators, held: count(kept),
                 limit: admission.agentCap * 4, fixed: count(fixed)),
-            startSeconds: Int(startLimit.rounded(.up)))
+            startSeconds: Int(startLimit.rounded(.up)), isShortOfMemory: admission.isShortOfMemory)
     }
 }

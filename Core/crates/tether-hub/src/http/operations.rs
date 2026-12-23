@@ -1,18 +1,24 @@
-//! `GET /api/operations/events`, `/bookings`, `/usage` and `/attention`: the operational history
-//! and what needs someone now, for a signed-in administrator or an API token made for it
-//! (`"operations": true`, which only an administrator can create). Members, build tokens and
-//! device tokens are refused. Access is checked again on every request, so a revoked token or a
+//! `GET /api/operations/events` (and `/events/stream`), `/bookings`, `/usage` and `/attention`:
+//! the operational history and what needs someone now, for a signed-in administrator or an API
+//! token made for it (`"operations": true`, which only an administrator can create). Members,
+//! build tokens and device tokens are refused. Access is checked again on every request, so a revoked token or a
 //! former administrator is refused at once.
 //!
 //! An administrator token reads the events and the usage as well. With `format=text` both also
 //! come as the hub's own commands print them, for `tether-fleet admin`.
+//!
+//! `POST /api/operations/bookings/<id>/handover` and `/handover/revoke` are for a signed-in
+//! administrator alone.
 
 use std::collections::HashMap;
 
 use super::*;
 use crate::accounts::administrator;
+use crate::administration::By;
 use crate::journal::Options;
 use crate::operations::usage::{self, GroupBy};
+
+pub(super) mod stream;
 
 const REFUSED: &str =
     "Only administrators and tokens made to read the operational history can read this.";
@@ -21,7 +27,7 @@ fn authorized(
     shared: &Shared,
     request: &Request<Incoming>,
     protected: Result<(), &'static str>,
-) -> Result<(), Response<Body>> {
+) -> Result<stream::Listener, Response<Body>> {
     let headers = request.headers();
     if bearer(headers).is_some_and(|token| administrator::hash_of(token).is_some())
         && let Some(by) = admin::by_token(shared, headers, protected)
@@ -33,7 +39,7 @@ fn authorized(
             _ => return Err(error(shared, StatusCode::FORBIDDEN, REFUSED)),
         };
         crate::administration::used(shared, &by, read);
-        return Ok(());
+        return Ok(stream::Listener::Administrator(by));
     }
     if headers.contains_key(header::AUTHORIZATION) {
         shared.refresh();
@@ -47,11 +53,13 @@ fn authorized(
         if shared.fleet().team.operations_token(&hash).is_none() {
             return Err(error(shared, StatusCode::FORBIDDEN, REFUSED));
         }
-        return Ok(());
+        return Ok(stream::Listener::Operations(hash));
     }
     let user = member(shared, headers).ok_or_else(|| not_member(shared))?;
     match shared.fleet().team.actor(&user.key) {
-        Some(actor) if actor.role == accounts::Role::Admin => Ok(()),
+        Some(actor) if actor.role == accounts::Role::Admin => {
+            Ok(stream::Listener::Administrator(By::Person(user)))
+        }
         _ => Err(error(shared, StatusCode::FORBIDDEN, REFUSED)),
     }
 }
@@ -112,19 +120,25 @@ pub(super) async fn handle(
     request: Request<Incoming>,
     protected: Result<(), &'static str>,
 ) -> Response<Body> {
+    if request.method() == Method::POST
+        && request
+            .uri()
+            .path()
+            .starts_with(devices::ADMINISTERED_BOOKINGS)
+    {
+        return devices::administer_booking(&shared, request).await;
+    }
     if request.method() != Method::GET {
         return error(&shared, StatusCode::METHOD_NOT_ALLOWED, "Use GET.");
     }
-    if let Err(refused) = authorized(&shared, &request, protected) {
-        return refused;
-    }
+    let listener = match authorized(&shared, &request, protected) {
+        Ok(listener) => listener,
+        Err(refused) => return refused,
+    };
     match request.uri().path() {
         "/api/operations/events" => events(shared, &request).await,
-        "/api/operations/bookings" => json_response(
-            &shared,
-            StatusCode::OK,
-            crate::operations::bookings::overview(&shared),
-        ),
+        "/api/operations/events/stream" => stream::follow(shared, listener, &request).await,
+        "/api/operations/bookings" => bookings(&shared, &request),
         "/api/operations/attention" => json_response(
             &shared,
             StatusCode::OK,
@@ -132,6 +146,30 @@ pub(super) async fn handle(
         ),
         "/api/operations/usage" => usage(shared, &request).await,
         _ => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),
+    }
+}
+
+fn bookings(shared: &Shared, request: &Request<Incoming>) -> Response<Body> {
+    use crate::operations::bookings;
+    let Some(pairs) = query(request, &["format"]) else {
+        return error(shared, StatusCode::BAD_REQUEST, "Check the query.");
+    };
+    match format(shared, pairs.get("format").map(String::as_str)) {
+        Ok(Format::Csv) => {
+            let every = bookings::overview(shared, bookings::CSV_LIMIT);
+            csv_response(shared, bookings::csv(&every))
+        }
+        Ok(format) => {
+            let mut reply = bookings::overview(shared, bookings::OVERVIEW_LIMIT);
+            if format == Format::Text {
+                let mut body = Vec::new();
+                // Writing to memory does not fail.
+                let _ = bookings::write_overview(&json!({"bookings": reply}), &mut body);
+                reply["text"] = String::from_utf8_lossy(&body).into();
+            }
+            json_response(shared, StatusCode::OK, reply)
+        }
+        Err(refused) => refused,
     }
 }
 

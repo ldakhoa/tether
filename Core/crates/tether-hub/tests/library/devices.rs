@@ -27,12 +27,18 @@ mod administration;
 mod admission;
 #[path = "devices/away.rs"]
 mod away;
+#[path = "devices/choices.rs"]
+mod choices;
+#[path = "devices/creating.rs"]
+mod creating;
 #[path = "devices/evidence.rs"]
 mod evidence;
 #[path = "devices/launch_defaults.rs"]
 mod launch_defaults;
 #[path = "devices/overview.rs"]
 mod overview;
+#[path = "devices/phones.rs"]
+mod phones;
 #[path = "devices/previews.rs"]
 mod previews;
 #[path = "devices/refusals.rs"]
@@ -41,6 +47,8 @@ mod refusals;
 mod replacement;
 #[path = "devices/restart.rs"]
 mod restart;
+#[path = "devices/retention.rs"]
+mod retention;
 #[path = "devices/sessions.rs"]
 mod sessions;
 #[path = "devices/statement.rs"]
@@ -281,6 +289,7 @@ impl HostActions for TestMac {
             device: None,
             reason: Some(device.id()),
             count: None,
+            more: None,
         };
         let report = tether_hub_link::baseline::report::Report {
             device: Some(device),
@@ -309,6 +318,7 @@ impl HostActions for TestMac {
         Some(LeaseConfig {
             folder: self.lease_folder.clone()?,
             features: vec![Feature::Files],
+            keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
 

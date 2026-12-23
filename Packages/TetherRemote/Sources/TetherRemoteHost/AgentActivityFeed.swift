@@ -166,6 +166,17 @@ public final class AgentActivityFeed: Sendable {
         .keys.map(\.rawValue).sorted()
     }
 
+    /// When an agent last used the device, as far as the kept calls tell; `now` while a call on it
+    /// runs, or one that has not said which device it is for.
+    public func lastUse(of deviceID: DeviceID, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        var latest: ContinuousClock.Instant?
+        for entry in entries where entry.activity.deviceID == deviceID || entry.activity.deviceID == nil {
+            if entry.activity.outcome == .running { return now }
+            if entry.activity.deviceID != nil { latest = max(latest ?? entry.receivedAt, entry.receivedAt) }
+        }
+        return latest
+    }
+
     /// The server row: status, agents connected and the socket.
     var server: RemoteAgentServer {
         let status: RemoteAgentServerStatus = switch self.status {

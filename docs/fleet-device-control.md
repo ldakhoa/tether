@@ -6,8 +6,8 @@ workers](fleet-disposable-workers.md).
 
 ## Restrict device control by pool
 
-Real phones are lent separately, only from a Mac that enrolled them: see [Lab phones for agents and
-CI](fleet-lab-phones.md).
+Real phones are lent separately, only from a Mac that enrolled them, with builds, flows and
+recordings of their own: see [Lab phones for agents and CI](fleet-lab-phones.md).
 
 By default a device-control token can request any eligible virtual device.
 To separate CI and developer credentials, create a regular file named
@@ -40,8 +40,9 @@ devices it may hold and wait for at once. See
 claim with a rule of your own, see [Your own rule for who gets a device](fleet-admission.md).
 
 Optionally set `"allow"` on a Mac entry to the lease features its devices may offer:
-`"files"`, `"ports"` and `"adb"`. Without it a device offers what its Mac offers; `[]` offers
-none. A pool with a list must name `"ports"` to offer ports. See
+`"files"`, `"ports"`, `"adb"` and `"commands"`. Without it a device offers what its Mac offers;
+`[]` offers none. A pool with a list must name `"ports"` to offer ports and `"commands"` to let jobs
+[run commands in a disposable emulator](#run-a-command-in-an-emulator). See
 [Files and ports of a held device](fleet-files-and-ports.md).
 
 Optionally set `max_lease_seconds` to a positive integer (1–4294967295)
@@ -59,6 +60,30 @@ live Watch. Treat a missing reply as an unknown outcome. Never replay
 a dispatched action automatically. Check Mac ownership and cleanup
 before trying again. The cap cannot certify guest shutdown or stop an
 unrelated command running outside Fleet.
+
+### Name groups of Macs
+
+To let agents ask for "a device of the mobile Macs" instead of one Mac, give groups of Macs a name.
+The file is then an object: the rows from above as `pools`, and `names` with the Mac IDs of each
+group. A Mac can be in several.
+
+```json
+{
+  "pools": [
+    {"mac":"AAAAAAAAAAAAAAAAAAAAAA","mode":"shared","tokens":["DDDDDDDDDDDDDDDDDDDDDD"]},
+    {"mac":"CCCCCCCCCCCCCCCCCCCCCC","mode":"shared","tokens":["DDDDDDDDDDDDDDDDDDDDDD"]}
+  ],
+  "names": {"mobile": ["AAAAAAAAAAAAAAAAAAAAAA","CCCCCCCCCCCCCCCCCCCCCC"]}
+}
+```
+
+A name has 1 to 32 letters, digits, dots, hyphens or underscores and lists only Macs that have a
+row. It chooses among the Macs a token may use and never lets a token use another one. The tokens of
+those Macs see the names as `pools` of a device, and `--pool mobile` keeps the devices of that group.
+Bookings take it too. Like every change to this file, another name takes effect when the hub starts
+again, and a booking that waited then ends as `interrupted`.
+
+### Apply a change
 
 Restart the hub after changing the file. Invalid JSON, duplicate Macs, unknown
 fields, symbolic links or files over 64 KiB prevent startup. Omitted credentials,
@@ -94,6 +119,8 @@ the MCP client each opt in separately:
    offered by the CLI, not what the token itself permits. Add `--allow-files <folder>` to keep
    [files on the held device's Mac](fleet-files-and-ports.md), and `--allow-ports` to connect its
    [`localhost` ports](fleet-files-and-ports.md#the-device_ports-tool) with this machine.
+   `--allow-device-changes`, `--allow-logs` and `--allow-guest-commands` let it
+   [work inside the device](#work-inside-the-held-device).
 
 **Automation-only Mac.** On a dedicated Mac account, add `--fleet-agents-only`
 alongside `--fleet-agent-access` to either standalone command above. Use a separate
@@ -112,7 +139,8 @@ Keep it off when developers need to use Web Remote on this host.
 
 **Disposable worker capacity.** Before creating or booting an iOS or
 Android worker, the daemon checks for at least 4 GiB free on its state
-volume and refuses critical macOS memory pressure. Missing readings also
+volume (`--free-disk` sets another amount) and refuses critical macOS memory pressure
+(`--pressure` sets another level). Missing readings also
 stop the operation. The Mac repeats this check at the first grant,
 including on prebooted workers and with load limits off. At grant the
 Mac also rechecks the private storage identity, simulator pasteboard
@@ -129,6 +157,15 @@ pass its `sessionId` to `connect_device` and all subsequent device calls. When t
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
 disappear, its reported identity change or the Mac reconnect, a stale revision prevents
 a new claim. List devices again and review the new choice.
+
+To let the hub choose, leave `sessionId` out and pass `match` with what the device must be, such as
+`{"platform":"ios","osVersion":"26.0","require":"tag=ci","pool":"mobile"}`, and `waitSeconds` to
+wait for one. The answer names the device it got; use its `sessionId` from then on. `serviceTier`
+with `keep` or `except` takes only a device that can run so; call `boot_device` next, which starts it
+in that tier and restarts one that runs in another. `label` says what the hold is for in the lists of
+bookings. A booking made elsewhere, or [handed over](fleet-cli.md#hand-a-booking-over) with its secret
+as the server's token, is attached with `bookingId` alone. `match`, `serviceTier` and `label` need a
+hub with the feature `booking-match`.
 
 To wait for a pinned device, pass its revision and `waitSeconds` to MCP
 `connect_device`, up to the hub's [longest wait](fleet-configuration.md#how-long-a-request-waits).
@@ -290,6 +327,181 @@ result of any pending action before proceeding. A replacement with identical
 metadata and no reported gap is indistinguishable from the original.
 If the Mac reconnects, start a fresh request. Reservations belong to a single
 connection and do not survive a hub restart.
+
+### Work inside the held device
+
+A job often needs more than taps: to grant a permission, send a notification, read the log or look
+at a crash. It can do that inside the device it holds, on a simulator or an emulator, without a
+shell on the Mac. Each of the three kinds is off until you turn it on when you connect:
+
+| Switch | From the shell | The MCP tool |
+| --- | --- | --- |
+| `--allow-device-changes` | `device apps`, `foreground`, `uninstall`, `permissions`, `defaults`, `settings`, `language`, `timezone`, `location`, `status-bar`, `push`, `sms`, `incoming-call`, `keychain`, `biometric`, `memory-warning` | `device_app` and `device_state` |
+| `--allow-logs` | `device logs`, `crashes`, `crash` | `device_logs` |
+| `--allow-guest-commands` | `device shell`, for an Android emulator that is deleted with the hold | `run_in_guest` |
+
+```sh
+tether-fleet device connect ci --platform ios --allow-device-changes --allow-logs
+tether-fleet device permissions grant photos com.example.lakeside
+tether-fleet device location set 59.3293,18.0686
+tether-fleet device push com.example.lakeside --title "Cabin ready" --body "Check in from 3 pm."
+tether-fleet device logs --process Lakeside --last 60
+tether-fleet device crashes --app Lakeside --wait 30
+tether-fleet device crash --latest --app Lakeside
+```
+
+The commands take the same words as the `tether` commands for a device of your own Mac, and
+`tether-fleet device logs --help` shows the options of one of them. `defaults` and `permissions`
+always name one app. On an Android emulator, `device settings` reports the language and region.
+Changing them requires root access, so `device language` is available only on a simulator.
+
+With MCP the same switches go next to `--allow-devices`, and each tool takes an `action`:
+
+| Tool | Actions |
+| --- | --- |
+| `device_app` | `list`, `foreground`, `uninstall`, `permissions`, `grant_permission`, `revoke_permission`, `reset_permission`, `get_defaults`, `set_default`, `delete_default` |
+| `device_state` | `settings`, `set`, `language`, `time_zone`, `location`, `clear_location`, `route`, `status_bar`, `clear_status_bar`, `push`, `biometric`, `memory_warning`, `reset_keychain`, `ring_call`, `end_call`, `sms` |
+| `device_logs` | `read`, `crashes`, `crash` |
+
+**What the person at the Mac is asked.** Uninstalling an app, emptying the keychain and answering
+Face ID or Touch ID need a yes every time, as they do on the Mac itself, and `--allow` cannot answer
+for them. On a Mac with nobody at it they are refused and nothing is changed. The other steps ask
+nothing. A system app cannot be uninstalled.
+
+**What goes back.** Before a step changes the device, the Mac writes down the present value. When the
+hold ends, by release, at its time limit, by a takeover or because the connection was lost, the Mac
+puts back what the hold changed, and nobody gets the device before that is done:
+
+| Goes back | Stays |
+| --- | --- |
+| Settings, language and region, time zone, location, the status bar, app permissions, whether a face or finger is enrolled, a call that still rings | What belongs to an app: its preferences, its data, the keychain items it lost, notifications and messages that arrived, and an app you uninstalled |
+
+If the present value cannot be read, the step is refused, because it could not be undone. Putting
+back can take as long as a start of the device. Two things cannot go back exactly: a status
+bar override that was there before the hold is cleared, and a location someone set in the emulator's
+own window cannot be read, so the emulator returns to its usual place. On a reusable Android
+emulator the Mac checks for a fresh fix from GPS and the fused provider, where present,
+before the first change. It refuses the change if Location is off or the check fails.
+On this emulator the Mac briefly restarts Location to refresh the caches, even when no
+app is listening. It records the switch first and checks each requested fixed position
+before reporting success. If someone turns Location off in Android Settings without
+using a Fleet location step, it stays off. Turn it on in Settings before using these steps.
+After the hold, the Mac turns Location back on if needed and waits for fresh fixes at
+the restored position. If this fails, the Mac keeps the emulator unavailable and retries
+cleanup. This has been tested on Android 15 (API 35). If the simulator had no
+simulated location, the Mac sets a fixed point in Cupertino before clearing simulation. This
+replaces the last position that apps can read after the hold. A device of a
+[single-use worker](fleet-disposable-workers.md#disposable-workers) is deleted instead.
+
+**What you can read.** Logs and crash reports go back to the start of your hold, never before it.
+One answer holds at most 1000 log lines, 500 apps and one crash report, and says so when it was cut.
+Paths on the Mac and the name of its user are replaced by `~`, `<device>` or `<tmp>`. When a step
+fails you get a fixed sentence, never the text of the tool that failed. A crash report has an ID made
+for the hold.
+
+A step is refused while a flow capture is open, since the flow would not contain it. Reading is not.
+
+#### On a Linux worker
+
+An emulator of a [Linux machine](fleet-disposable-workers.md#workers-on-a-linux-machine) takes these
+steps too. It is deleted after the hold, so nothing has to go back.
+
+| Command | On a Linux worker |
+| --- | --- |
+| `device apps`, `foreground`, `settings`, `location`, `sms`, `incoming-call`, `logs` | Work |
+| `device permissions grant`, `revoke`, `reset` | Work |
+| `device permissions list`, `defaults`, `language`, `timezone`, `status-bar`, `push`, `biometric`, `keychain`, `memory-warning`, `crashes`, `crash` | Refused: this device does not have the step |
+| `device uninstall` | Refused: it needs a person's yes each time and nobody is there. The next lease begins with a clean device. |
+| `device shell` | Refused: the worker keeps its adb key to itself. Use an emulator on a Mac. |
+
+#### Run a command in an emulator
+
+An Android emulator is a virtual machine, so its shell may take any command. It acts in the guest and
+sees none of the Mac's files. Nothing can list what a command changes, so nothing could put it back.
+Only an emulator that is deleted when the hold ends takes commands: that of a
+[single-use worker](fleet-disposable-workers.md#disposable-workers) on a Mac, which
+`--capabilities single_use` asks for. Such an emulator is often still off, and `--boot` starts it.
+
+```sh
+tether-fleet device connect droid --platform android --capabilities single_use --boot --allow-guest-commands
+tether-fleet device shell -- getprop ro.build.version.sdk
+tether-fleet device shell -- sh -c 'ps -A | grep lakeside'
+tether-fleet device shell -- screencap -p > screen.png
+tether-fleet device shell --stdin --timeout 120 -- sh -c 'cat > /data/local/tmp/seed.sql' < seed.sql
+```
+
+- Everything after `--` is the command and its arguments, passed on as they are. For a pipe or a
+  variable, run `sh -c` with one text.
+- Both outputs arrive byte for byte and `device shell` ends with the command's own exit status.
+  Its own failures use [the statuses of `tether-fleet`](fleet-cli.md#exit-statuses), with a sentence
+  on standard error.
+- `--stdin` gives the command up to 8 MiB. `--timeout` is 1 to 600 seconds, 60 without it.
+- One command runs at a time in a hold. Control-C, a closed terminal, the time limit and the end of
+  the hold end it in the emulator too. When the connection is lost the outcome is unknown, and
+  nothing runs a command twice.
+- Interactive terminals are not offered. Name one command, and give it its input.
+- `run_in_guest` over MCP takes `command` (a list), `stdin` and `seconds`, and returns `exitStatus`,
+  `stdout` and `stderr`, at most 64 KiB of each with the middle left out. Output that is not text
+  arrives in base64. Use `device shell` for a whole file.
+
+The person at the Mac is asked at the first command of each hold, and a yes covers that hold only. A
+worker without a person allows commands in advance, by this name and never with `--allow all`:
+
+```sh
+tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-only \
+  --state-dir "$HOME/Library/Application Support/Tether/android-worker-1" \
+  --fleet-emulator phone@system-images/android-35/google_apis/arm64-v8a/ --allow run_in_guest
+```
+
+A pool with an `"allow"` list has to name `"commands"`. Simulators, phones, emulators of a Linux
+machine and emulators that stay on their Mac refuse commands. On those that stay, use the typed steps
+above, which go back after the hold.
+
+A command is refused before it starts while the Mac has less free space than its
+[`free-disk`](fleet-configuration.md#time-disk-and-pressure). One that already runs can still fill the
+emulator's own disk.
+
+When the hold ends the emulator is stopped and its folder deleted, with every process, file and
+account the commands left in it. [Fleet security](fleet-security.md#commands-inside-a-held-device)
+says what a command can reach.
+
+#### What you know from simctl and adb, and what to use here
+
+Commands are after `tether-fleet`.
+
+| You know | Here | Note |
+| --- | --- | --- |
+| `simctl list`, `adb devices` | `devices list` | Every device your token may hold. |
+| `simctl boot`, `shutdown` | `device boot`, `device shutdown` | |
+| `simctl install`, `adb install`, `pm install` | `device install BUILD_ID`, or `device files put` and `device files install` | Someone at the Mac approves it, unless its owner allowed it. |
+| `simctl uninstall`, `adb uninstall`, `pm uninstall` | `device uninstall BUNDLE_ID` | Approved at the Mac every time. |
+| `simctl listapps`, `pm list packages` | `device apps` | |
+| `simctl launch`, `am start` | `device launch BUNDLE_ID` | `--arg` and `--env` for arguments and variables. |
+| `simctl terminate`, `am force-stop` | `device terminate BUNDLE_ID` | |
+| `simctl openurl`, `am start -d` | `device open URL` | |
+| `simctl push` | `device push BUNDLE_ID PAYLOAD` | The app must be allowed to show notifications: `device permissions grant notifications BUNDLE_ID`. |
+| `simctl privacy`, `pm grant`, `pm revoke` | `device permissions` | Goes back after the hold. |
+| `simctl location`, `adb emu geo fix` | `device location` | Goes back after the hold. |
+| `simctl status_bar` | `device status-bar` | Goes back after the hold. |
+| `simctl ui`, `cmd uimode` | `device settings set appearance dark` | `device settings` lists the rest. |
+| `simctl spawn … defaults` | `device defaults BUNDLE_ID` | |
+| `simctl spawn … log`, `adb logcat` | `device logs` | The newest lines, not a stream. |
+| `simctl spawn` with another program | refused | The program would run on the Mac. See [why](fleet-security.md#commands-inside-a-held-device). |
+| `simctl io screenshot`, `screencap` | `device screenshot FILE` | |
+| `simctl io recordVideo`, `screenrecord` | `device record start`, `device record stop FILE` | |
+| `simctl addmedia` | `device files put FILE NAME`, then `device files add-media NAME` | |
+| `simctl keychain reset` | `device keychain reset` | Approved at the Mac every time. A root certificate cannot be added. |
+| `simctl get_app_container` | `device files pull-app` and `push-app` | You name a file in the app's folder. The folder's path on the Mac is not shown. |
+| `adb shell`, `am`, `pm` with anything else | `device shell -- COMMAND` | Only in an emulator that is [deleted with the hold](#run-a-command-in-an-emulator). |
+| `adb push`, `adb pull` | `device files put` and `get`, with `push-app` and `pull-app` | For other places in a disposable emulator, `device shell --stdin -- sh -c 'cat > PATH'` and `device shell -- cat PATH > FILE`. |
+| `adb forward`, `adb reverse` | `device forward`, `device reverse` | |
+| `adb emu sms send`, `adb emu gsm call` | `device sms`, `device incoming-call` | |
+| `adb reboot`, `simctl erase` | `device restart BUILD_ID` | Restarts with your build and an empty app. |
+| `simctl create`, `clone`, `delete`, `rename`, `runtime` | refused | A hold covers one device. Book another one, or use [device profiles](#device-profiles). |
+| `simctl pbcopy`, `pbpaste`, `pbsync` | refused | A simulator can share its clipboard with the Mac. Use `device type`. |
+
+A held device also refuses camera feeds and network capture, which use files, cameras or the traffic
+of the Mac, and emulator snapshots.
 
 ### Limits the hub sets
 
@@ -499,7 +711,8 @@ tether mcp fleet https://hub.example.com --allow-devices --allow-installs
 
 1. Use `list_builds` to identify a trusted build for the selected virtual device. Check the
    uploader and version with the person requesting the test. Use the numeric `id`, not the
-   app ID, version or build number. A review marked Done must be reopened first.
+   app ID, version or build number. A review marked Done must be reopened first. A build whose
+   `target` is `device` runs on [lab phones](fleet-lab-phones.md#install-a-build-on-a-phone) only.
 2. After connecting and booting, call `install_app` with `{"sessionId":"<sessionId>","buildId":42}`.
    No local file, URL or upload is accepted. The hub sends the library copy directly to the
    Mac (up to 500 MiB, two minutes for transfer). The Mac checks its SHA-256 transfer digest
@@ -574,7 +787,7 @@ its own hardware. `devices list --json`, `devices explain` and the MCP tools sho
 | `gpu` | `hardware`, `software` | Android: the renderer the running guest names. Simulators: `hardware` on a Mac with a Metal device. |
 | `form` | `phone`, `tablet`, `foldable`, `watch`, `tv`, `headset` | The device type, or the guest and its configured screen and hinge. |
 | `modelKey` | `apple/iphone-17-pro`, `google/pixel-9`, `generic/android-phone` | The model under one name on every Mac. |
-| `retention` | `discarded`, `kept` | `discarded` for a guest that is deleted after one lease. It says nothing else about the guest. |
+| `retention` | `discarded`, `kept` | `discarded` for a guest that is deleted after one lease. It says nothing else about the guest. To also have nothing of the lease stored, [book it with `--retention none`](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind). |
 
 ```sh
 tether-fleet devices explain --require 'form=foldable,gpu=hardware,retention=discarded' --json

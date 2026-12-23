@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 import TetherCore
 @testable import TetherAndroid
@@ -66,17 +67,63 @@ struct OwnedEmulatorTests {
         #expect(shared["HOME"] == home)
         #expect(shared["SECRET"] == "x")
         let temporary = URL(filePath: "/private/tmp/own")
-        let own = DedicatedEmulator.launchEnvironment(sdk: sdk, temporary: temporary, from: given)
+        let keys = URL(filePath: "/private/tmp/own/android")
+        let own = DedicatedEmulator.launchEnvironment(sdk: sdk, temporary: temporary, keys: keys, from: given)
         // No adb server is told of it, and no other emulator's Wi-Fi is found.
         #expect(own == [
             "HOME": home, "PATH": "/usr/bin", "ANDROID_AVD_HOME": "/private/avds", "ANDROID_SDK_ROOT": "/sdk",
             "TMPDIR": "/private/tmp/own", "ANDROID_ADB_SERVER_PORT": "1",
+            "ANDROID_EMULATOR_HOME": "/private/tmp/own/android", "ANDROID_USER_HOME": "/private/tmp/own/android",
         ])
         #expect(AndroidSDK.discoveryDirectories(environment: own).first?.path.hasPrefix(home + "/") == true)
         let moved = DedicatedEmulator.launchEnvironment(
-            sdk: sdk, temporary: temporary, from: ["ANDROID_SDK_HOME": "/keys"])
-        #expect(moved["ANDROID_USER_HOME"] == "/keys/.android")
-        #expect(AdbKey.defaultURL(environment: moved).path == "/keys/.android/adbkey")
+            sdk: sdk, temporary: temporary, keys: keys, from: ["ANDROID_SDK_HOME": "/keys"])
+        #expect(moved == own.filter { $0.key != "PATH" })
+        #expect(AdbKey.defaultURL(environment: ["ANDROID_SDK_HOME": "/keys"]).path == "/keys/.android/adbkey")
+        #expect(AdbKey.defaultURL(environment: own).path == "/private/tmp/own/android/adbkey")
+    }
+
+    /// What signs for one worker's emulator is worth nothing at another, nor at a device that
+    /// trusts this Mac's key.
+    @Test func eachWorkersEmulatorHasAnAdbKeyOfItsOwn() throws {
+        let names = (0..<2).map { _ in "Fleet-CI-" + UUID().uuidString }
+        defer { for name in names { try? FileManager.default.removeItem(at: WorkerAdbKey.folder(emulator: name)) } }
+        let token = Data(repeating: 7, count: 20)
+        // None before the emulator is started, and never this Mac's instead.
+        for name in names { #expect(EmulatorAdb.sign(token: token, for: DeviceID(name)) == nil) }
+        for name in names { try WorkerAdbKey.prepare(emulator: name, imageTag: "google_apis") }
+        func accepts(_ name: String, _ signature: Data) throws -> Bool {
+            let key = try #require(SecKeyCopyPublicKey(AdbKey.load(emulator: name).privateKey))
+            return SecKeyVerifySignature(
+                key, .rsaSignatureDigestPKCS1v15SHA1, token as CFData, signature as CFData, nil)
+        }
+        for name in names {
+            let signature = try #require(EmulatorAdb.sign(token: token, for: DeviceID(name)))
+            for other in names { #expect(try accepts(other, signature) == (other == name)) }
+            let mode = try FileManager.default.attributesOfItem(atPath: WorkerAdbKey.file(emulator: name).path)
+            #expect(mode[.posixPermissions] as? Int == 0o600)
+        }
+        #expect(EmulatorAdb.sign(token: Data(repeating: 7, count: 19), for: DeviceID(names[0])) == nil)
+        // A slot's next emulator does not get the key of the one before.
+        let first = try #require(EmulatorAdb.sign(token: token, for: DeviceID(names[0])))
+        try WorkerAdbKey.prepare(emulator: names[0], imageTag: nil)
+        #expect(try !accepts(names[0], first))
+    }
+
+    @Test func aPlayStoreImageKeepsTheKeyOfThisMac() throws {
+        let name = "Fleet-CI-" + UUID().uuidString
+        let shared = FileManager.default.temporaryDirectory.appending(path: "tether-key-" + UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: WorkerAdbKey.folder(emulator: name))
+            try? FileManager.default.removeItem(at: shared)
+        }
+        // This Mac has none yet: the emulator gets one that Tether knows.
+        try WorkerAdbKey.prepare(emulator: name, imageTag: "google_apis_playstore", shared: shared)
+        #expect(EmulatorAdb.sign(token: Data(count: 20), for: DeviceID(name)) != nil)
+        try WorkerAdbKey.newKey().write(to: shared, atomically: true, encoding: .utf8)
+        try WorkerAdbKey.prepare(emulator: name, imageTag: "google_apis_playstore", shared: shared)
+        #expect(try String(contentsOf: WorkerAdbKey.file(emulator: name), encoding: .utf8)
+            == String(contentsOf: shared, encoding: .utf8))
     }
 
     @Test func theSandboxOpensOnlyTheNamedPortsOfThisMac() throws {
@@ -86,13 +133,39 @@ struct OwnedEmulatorTests {
         #expect(Array(arguments.dropFirst(2)) == [
             "/sdk/emulator/emulator", "-avd", "x", "-modem-simulator-port", "9600", "-qemu", "-no-reboot",
         ])
-        let denied = try #require(isolation.profile.range(of: "(deny network-outbound (remote ip \"localhost:*\"))"))
+        let denied = try #require(isolation.profile.range(of: "(deny network-outbound (remote ip6 \"*:*\"))"))
         // The last rule that matches decides.
         let opened = isolation.profile[denied.upperBound...]
         #expect(opened.components(separatedBy: "(allow network-outbound").count == 5)
         for port in [9600, 9601, 8081, 53] { #expect(opened.contains("\"localhost:\(port)\"")) }
         for port in AndroidToolPorts.consoles.lowerBound...AndroidToolPorts.workerConsoles.upperBound + 1 {
             #expect(!opened.contains(":\(port)\""))
+        }
+    }
+
+    @Test func theSandboxRefusesEveryWayToWriteThisMac() async throws {
+        let listeners = try (0..<2).map { _ in try #require(Listener(port: 0)) }
+        defer { listeners.forEach { $0.stop() } }
+        let (open, closed) = (Int(listeners[0].port), Int(listeners[1].port))
+        let profile = EmulatorIsolation(modemPort: open, proxyPort: open).profile
+        func reaches(_ host: String, _ port: Int, sandbox: Bool) async throws -> Bool {
+            let connect = ["/usr/bin/nc", "-z", "-w", "5", host, String(port)]
+            let command = sandbox ? [EmulatorIsolation.sandbox.path, "-p", profile] + connect : connect
+            let process = Process()
+            process.executableURL = URL(filePath: command[0])
+            process.arguments = Array(command.dropFirst())
+            process.standardError = FileHandle.nullDevice
+            return try await withCheckedThrowingContinuation { ended in
+                process.terminationHandler = { ended.resume(returning: $0.terminationStatus == 0) }
+                do { try process.run() } catch { ended.resume(throwing: error) }
+            }
+        }
+        for host in ["127.0.0.1", "0.0.0.0", "::1", "::ffff:127.0.0.1", "::ffff:0.0.0.0"] {
+            #expect(try await reaches(host, closed, sandbox: false), "\(host) without a sandbox")
+            #expect(try await !reaches(host, closed, sandbox: true), "\(host)")
+        }
+        for host in ["127.0.0.1", "::1"] {
+            #expect(try await reaches(host, open, sandbox: true), "\(host) on a port of its own")
         }
     }
 

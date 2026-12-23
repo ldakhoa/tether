@@ -232,6 +232,7 @@ fn changed(before: Option<&[Summary]>, after: &[Summary], at: i64) -> Vec<HostEv
         // A hub takes a baseline's name and version here, for these events only.
         reason: Some(one.id()),
         count: None,
+        more: None,
     };
     let find = |rows: &[Summary], one: &Summary| {
         rows.iter()

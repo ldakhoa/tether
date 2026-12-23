@@ -69,8 +69,11 @@ async fn an_operation_may_outlast_the_stall_while_the_mac_says_it_works() {
     let file = folder.path().join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let (channel, device) = mac(folder.path(), Duration::from_millis(600));
-    let channel = channel.with_limits(Duration::from_millis(200), Duration::from_secs(5));
     channel.put(&file, "a.txt", false).await.unwrap();
+    // Start virtual time after the file transfer. Test the heartbeat and deadline
+    // with the in-memory channel, independently of scheduling delays on the runner.
+    tokio::time::pause();
+    let channel = channel.with_limits(Duration::from_millis(200), Duration::from_secs(5));
     channel
         .push_app("a.txt", "dev.tether.Lakeside", "Documents/a.txt")
         .await
@@ -84,8 +87,11 @@ async fn an_operation_past_its_limit_is_unknown() {
     let file = folder.path().join("a.txt");
     std::fs::write(&file, b"x").unwrap();
     let (channel, _device) = mac(folder.path(), Duration::from_secs(60));
-    let channel = channel.with_limits(Duration::from_millis(200), Duration::from_millis(400));
     channel.put(&file, "a.txt", false).await.unwrap();
+    // Start virtual time after the file transfer. Test the heartbeat and deadline
+    // with the in-memory channel, independently of scheduling delays on the runner.
+    tokio::time::pause();
+    let channel = channel.with_limits(Duration::from_millis(200), Duration::from_millis(400));
     assert!(matches!(
         channel.add_media("a.txt").await,
         Err(ChannelError::Unknown)
@@ -311,4 +317,5 @@ async fn a_cancelled_folder_get_leaves_nothing_beside_the_destination() {
     panic!("left behind: {:?}", left());
 }
 
+mod commands;
 mod ports;

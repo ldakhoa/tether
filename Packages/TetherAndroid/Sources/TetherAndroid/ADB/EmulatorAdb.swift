@@ -30,10 +30,10 @@ public enum EmulatorAdb {
         return information.pbi_ppid == UInt32(getpid())
     }
 
-    /// The daemon's `token` signed with this Mac's adb key, or nil when there is no usable key.
-    /// The token stands for a SHA-1 digest, and nothing of another length is signed.
-    public static func sign(token: Data) -> Data? {
+    /// The daemon's `token` signed with the adb key of the emulator `id`, or nil when there is no
+    /// usable key. The token stands for a SHA-1 digest, and nothing of another length is signed.
+    public static func sign(token: Data, for id: DeviceID) -> Data? {
         guard token.count == 20 else { return nil }
-        return try? AdbKey.load().sign(token: token)
+        return try? AdbKey.load(emulator: id.rawValue).sign(token: token)
     }
 }

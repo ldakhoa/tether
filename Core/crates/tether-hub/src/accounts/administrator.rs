@@ -8,7 +8,7 @@
 use serde_json::Value;
 use tether_hub_link::administration::MAX_TOKEN_DAYS;
 
-use super::{Error, OPERATIONS_HASH, Role, Team, Token, identifier, label};
+use super::{Error, OPERATIONS_HASH, Role, Scope, Team, Token, add_token, identifier, label};
 use crate::fleet::now;
 use crate::secrets;
 use crate::store::HostRecord;
@@ -132,6 +132,36 @@ impl Team {
             },
         };
         Ok(found.id.clone())
+    }
+
+    /// The id of the person `wanted` names by id or address.
+    pub(crate) fn member_named(&self, wanted: &str) -> Result<String, Error> {
+        (self.people.iter())
+            .find(|person| person.id == wanted || person.email.eq_ignore_ascii_case(wanted))
+            .map(|person| person.id.clone())
+            .ok_or(Error::Invalid(
+                "Nobody in the workspace has this id or address.",
+            ))
+    }
+
+    /// Makes a token of `person` for the hub's own computer, with the checks and limits of the
+    /// fleet page. Returns its id, its secret and when it ends.
+    pub(crate) fn add_token_for(
+        &mut self,
+        hosts: &mut Vec<HostRecord>,
+        person: &str,
+        name: &str,
+        days: Option<u32>,
+        scope: Scope,
+    ) -> Result<(String, String, Option<i64>), Error> {
+        let owner = (self.people.iter_mut())
+            .find(|owner| owner.id == person)
+            .ok_or(Error::Forbidden)?;
+        let (id, secret) = add_token(owner, hosts, name, days, scope)?;
+        let expires = (owner.tokens.iter())
+            .find(|token| token.id == id)
+            .and_then(|token| token.expires);
+        Ok((id, secret, expires))
     }
 
     /// Makes an administrator token for administrator `person`.

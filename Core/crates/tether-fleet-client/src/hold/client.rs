@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use tether_hub_link::choice::Match;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
 use tether_hub_link::system::HostSystem;
@@ -18,6 +19,8 @@ use super::holder::{Config, Permissions, USUAL_CEILING, process_alive, process_s
 use super::store::{Record, Store, name_rule, now, valid_name};
 use super::wire::{Answer, Call, exchange};
 use super::{VERSION, exit};
+use crate::caller;
+use crate::choosing;
 use crate::defaults::LEASE_SECONDS;
 use crate::http_client::HttpClient;
 use crate::problem::{Problem, printable, wants_json};
@@ -58,16 +61,39 @@ pub const OPTIONS: &[Opt] = &[
     crate::flow::MAX_OS,
     crate::flow::CAPABILITIES,
     crate::flow::TAG,
+    crate::flow::POOL,
+    crate::choosing::OS_VERSION,
+    crate::choosing::FORM,
+    crate::choosing::IMAGE,
+    crate::choosing::IMAGE_TAG,
+    crate::choosing::BASELINE,
+    crate::choosing::CREATE,
     Opt::value(
         "require",
         "key=value,...",
         "Hold only a device whose host meets these requirements.",
     ),
+    Opt::value(
+        "service-tier",
+        "stock|lean|slim",
+        "Start the device with this service tier once it is held (iOS/iPadOS 18.5+). One that runs in another tier restarts.",
+    ),
+    Opt::value(
+        "service-keep",
+        "features",
+        "Keep features such as push,photos with --service-tier lean or slim.",
+    ),
+    Opt::value(
+        "service-except",
+        "features",
+        "Turn off these features too with --service-tier lean or slim. Not with --service-keep.",
+    ),
+    crate::choosing::RETENTION,
     // Booking.
     Opt::value(
         "booking",
         "id",
-        "Attach an existing reservation; needs --session and --revision.",
+        "Attach an existing reservation, waiting as long as it still queues.",
     ),
     Opt::value(
         "wait",
@@ -91,9 +117,12 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "run",
         "id",
-        "Group the booking under a run ID from bookings new-id.",
+        "Group the booking under a run ID from bookings new-id. Else TETHER_FLEET_RUN, or in CI one made from the service's IDs.",
     ),
+    crate::caller::NO_RUN,
+    crate::caller::AGENT_LABEL,
     crate::flow::META,
+    crate::choosing::BOOKING_META,
     Opt::flag(
         "keep",
         "Renew the booking at half its time, up to --max-lease-seconds.",
@@ -134,6 +163,18 @@ pub const OPTIONS: &[Opt] = &[
         "Allow device forward and device reverse (simulators and emulators).",
     ),
     Opt::flag(
+        "allow-device-changes",
+        "Allow the commands that read and change apps, permissions, preferences and settings (simulators and emulators).",
+    ),
+    Opt::flag(
+        "allow-logs",
+        "Allow device logs, device crashes and device crash. They hold what the device's apps wrote.",
+    ),
+    Opt::flag(
+        "allow-guest-commands",
+        "Allow device shell, subject to Mac approval (emulators with --capabilities single_use).",
+    ),
+    Opt::flag(
         "share-live",
         "Share a live view of this hold with the team.",
     ),
@@ -155,7 +196,11 @@ pub const OPTIONS: &[Opt] = &[
         "identifier",
         "Tap the element with this accessibility identifier.",
     ),
-    Opt::value("label", "label", "Tap the element with this label."),
+    Opt::value(
+        "label",
+        "label",
+        "Tap the element with this label. With connect: how the booking shows in lists, up to 80 characters.",
+    ),
     Opt::value("x", "points", "Tap at this horizontal position."),
     Opt::value("y", "points", "Tap at this vertical position."),
     Opt::value(
@@ -191,18 +236,31 @@ pub const OPTIONS: &[Opt] = &[
         "How long a launch waits for the app to draw, 1–120.",
     ),
     Opt::flag("all", "Disconnect every device session."),
+    Opt::value(
+        "shell",
+        "sh|fish|powershell|json",
+        "How device env writes the variables. Default sh.",
+    ),
 ];
 
 pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on it, one command at a time
 
-  device connect NAME      [selection] [--wait S] [--boot] [--lease-seconds S] [--keep] [--meta KEY=VALUE] [permissions]
-                           Hold a device in the background under a local NAME
-  device connect NAME --booking ID --session ID --revision REV
-                           Attach a reservation made with bookings create
+  device connect NAME      [selection] [--wait S] [--boot] [--lease-seconds S] [--keep] [--label TEXT] [--meta KEY=VALUE] [--booking-meta KEY=VALUE] [permissions]
+                           Hold a device in the background under a local NAME. The hub chooses
+                           one that fits the selection, a booted one first
+  device connect NAME --service-tier lean|slim [--service-keep LIST | --service-except LIST]
+                           Restart the device with fewer services once it is held
+  device connect NAME --platform ios|android --retention none
+                           Only a device that is deleted afterwards; nothing of it is kept
+  device connect NAME --booking ID
+                           Attach a reservation made with bookings create, or one that was
+                           handed over, with its secret as the token
   device connect NAME --physical
                            Hold a real lab phone your token's pool names
   device list              Every device session on this machine
   device status [NAME]     Device, time left, last action and why it ended
+  device env [NAME]        Lines that set the held session's variables in a shell
+                           [--shell sh|fish|powershell|json]
   device disconnect [NAME] Release the device (--all for every session)
 
   device elements          The screen's elements, with refs such as @e3
@@ -237,9 +295,34 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
   device reverse | forward --close DEVICE_PORT
   device ports             The open port rules, and why one ended
 
+  Inside a held simulator or emulator (--allow-device-changes); each has its own --help:
+  device apps [--system] [--running]
+  device foreground
+  device uninstall BUNDLE_ID  Also on a held lab phone, with --allow-installs
+  device permissions list BUNDLE_ID | grant|revoke|reset SERVICE BUNDLE_ID
+  device defaults BUNDLE_ID [get [KEY] | set KEY VALUE | delete KEY]
+  device settings [set SETTING VALUE]
+  device language fr_CA
+  device timezone Asia/Singapore
+  device location set LATITUDE,LONGITUDE | route POINT POINT… | clear
+  device status-bar clean | set [options] | clear
+  device push BUNDLE_ID PAYLOAD.json
+  device keychain reset
+  device biometric face-id|touch-id enroll|unenroll|match|nonmatch
+  device memory-warning
+  device sms NUMBER TEXT
+  device incoming-call [end] NUMBER
+  device logs [--process NAME] [--text TEXT] [--last SECONDS]  (--allow-logs)
+  device crashes           Crash reports since the hold began (--allow-logs)
+  device crash ID | --latest  (--allow-logs)
+  device shell -- COMMAND [ARGUMENT…]
+                           One command inside an Android emulator that is deleted with its hold
+                           (--capabilities single_use --boot --allow-guest-commands)
+
 Actions act on --name NAME, else TETHER_FLEET_DEVICE, else the only device session.
 One action runs at a time. A command stopped with Control-C leaves its action running:
 device status shows its outcome, and device disconnect stops it and releases the device.
+Control-C on device shell ends its command, whose exit status is device shell's own.
 Exit status 8: the hold ended or the outcome is unknown. 9: no such device session.
 10: refused. 11: no device was free. With --json a failure is one object on standard error.";
 
@@ -290,6 +373,9 @@ pub fn run(
     }
     let json = wants_json(args);
     let fail = |message: String| usage(message).report("tether-fleet", json);
+    if let Some(result) = super::inside::run(args) {
+        return result.unwrap_or_else(|problem| problem.report("tether-fleet", json));
+    }
     let parsed = match spec::parse(args, &OPTIONS.iter().collect::<Vec<_>>()) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -308,7 +394,9 @@ pub fn run(
         return exit::OK;
     }
     for option in OPTIONS {
-        if !matches!(option.long, "env" | "arg" | "meta") && parsed.values(option.long).len() > 1 {
+        if !matches!(option.long, "env" | "arg" | "meta" | "booking-meta")
+            && parsed.values(option.long).len() > 1
+        {
             return fail(format!("pass --{} only once", option.long));
         }
     }
@@ -336,15 +424,16 @@ pub fn run(
             .and_then(|token| connect(&parsed, rest, token.as_deref(), origin, &store)),
         "list" => list(&parsed, rest, &store),
         "status" => status(&parsed, rest, &store),
+        "env" => environment(&parsed, rest, &store),
         "disconnect" => disconnect(&parsed, rest, &store),
         _ => action(&parsed, verb, rest, &store),
     };
     result.unwrap_or_else(|problem| problem.report("tether-fleet", json))
 }
 
-type Outcome = Result<i32, Problem>;
+pub(super) type Outcome = Result<i32, Problem>;
 
-fn usage(message: impl Into<String>) -> Problem {
+pub(super) fn usage(message: impl Into<String>) -> Problem {
     Problem::new(Code::Usage, message)
 }
 
@@ -369,7 +458,7 @@ fn only(parsed: &Parsed, allowed: &[&str], command: &str) -> Result<(), Problem>
     Ok(())
 }
 
-fn number(
+pub(super) fn number(
     parsed: &Parsed,
     name: &str,
     range: std::ops::RangeInclusive<u64>,
@@ -393,7 +482,7 @@ fn number(
 
 /// The session a command acts on: the given name, else TETHER_FLEET_DEVICE, else the only live
 /// one (or the only one at all, so that its end can be explained).
-fn resolve(store: &Store, given: Option<&str>) -> Result<String, Problem> {
+pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Problem> {
     let from_env = std::env::var(NAME_VARIABLE)
         .ok()
         .filter(|name| !name.is_empty());
@@ -430,6 +519,24 @@ fn no_session(name: &str) -> Problem {
     Problem::new(Code::NoSession, format!("No device session named {name}."))
 }
 
+fn ended(record: &Record) -> Problem {
+    let name = &record.name;
+    Problem::new(
+        Code::HoldEnded,
+        format!(
+            "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
+            clean(record.reason.as_deref().unwrap_or("no reason recorded."))
+        ),
+    )
+}
+
+fn connecting(name: &str) -> Problem {
+    Problem::new(
+        Code::SessionBusy,
+        format!("{name} is still connecting. Try again when device connect returns."),
+    )
+}
+
 fn time_left(record: &Record) -> Option<i64> {
     (record.state == "held")
         .then_some(record.expires_at?)
@@ -445,7 +552,7 @@ fn duration(seconds: i64) -> String {
 }
 
 /// A short line or a field that came from the hub: no control characters, bounded.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .filter(|ch| !ch.is_control())
         .take(200)
@@ -533,6 +640,12 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     if let Some(booking) = &record.booking_id {
         println!("  booking    {booking}");
     }
+    if let Some(run) = &record.run_id {
+        println!("  run        {}", clean(run));
+    }
+    if let Some(agent) = &record.agent_label {
+        println!("  agent      {}", clean(agent));
+    }
     let since = record.connected_at.unwrap_or(record.since);
     println!(
         "  since      {} ({} ago)",
@@ -567,6 +680,105 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
         println!("  ended      {}", clean(reason));
     }
     Ok(exit::OK)
+}
+
+/// `device env`: what a shell or script needs to use the held session. Nothing in it grants
+/// access: every command still reads the caller's own token.
+fn environment(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
+    only(parsed, &["name", "shell"], "env")?;
+    if rest.len() > 1 || (rest.len() == 1 && parsed.value("name").is_some()) {
+        return Err(usage("device env takes one NAME"));
+    }
+    let shell = match (parsed.value("shell"), parsed.has("json")) {
+        (None | Some("json"), true) => Shell::Json,
+        (Some(_), true) => return Err(usage("--json and --shell json are the same: give one")),
+        (None, false) => Shell::Sh,
+        (Some(word), false) => Shell::from_word(word)
+            .ok_or_else(|| usage("--shell is sh, fish, powershell or json"))?,
+    };
+    let name = resolve(store, rest.first().copied().or(parsed.value("name")))?;
+    let Some(record) = store.current(&name) else {
+        return Err(no_session(&name));
+    };
+    match record.state.as_str() {
+        "held" => {}
+        "ended" => return Err(ended(&record)),
+        _ => return Err(connecting(&name)),
+    }
+    print!("{}", shell.write(&variables(&record)));
+    Ok(exit::OK)
+}
+
+fn variables(record: &Record) -> Vec<(&'static str, String)> {
+    // The record keeps the system's version beside the platform. A script compares this variable
+    // with `ios` or `android`, the two words `tether-fleet run` sets it to.
+    let platform = record.platform.as_deref().map(|platform| {
+        let system = platform.split(' ').next().unwrap_or_default();
+        let android = system.eq_ignore_ascii_case("android");
+        String::from(if android { "android" } else { "ios" })
+    });
+    [
+        (NAME_VARIABLE, Some(&record.name)),
+        ("TETHER_FLEET_SESSION", record.session_id.as_ref()),
+        ("TETHER_FLEET_BOOKING", record.booking_id.as_ref()),
+        ("TETHER_HUB_URL", record.hub.as_ref()),
+        ("TETHER_PLATFORM", platform.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(variable, value)| Some((variable, clean(value?))))
+    .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Shell {
+    Sh,
+    Fish,
+    Powershell,
+    Json,
+}
+
+impl Shell {
+    fn from_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "sh" => Self::Sh,
+            "fish" => Self::Fish,
+            "powershell" => Self::Powershell,
+            "json" => Self::Json,
+            _ => return None,
+        })
+    }
+
+    /// One line per variable, with every value quoted so that the shell reads it as text.
+    fn write(self, variables: &[(&str, String)]) -> String {
+        if matches!(self, Self::Json) {
+            let object = variables
+                .iter()
+                .map(|(variable, value)| ((*variable).to_owned(), json!(value)))
+                .collect::<Map<_, _>>();
+            return format!("{}\n", Value::Object(object));
+        }
+        variables
+            .iter()
+            .map(|(variable, value)| match self {
+                Self::Sh => format!("export {variable}='{}'\n", value.replace('\'', "'\\''")),
+                Self::Fish => format!(
+                    "set -gx {variable} '{}'\n",
+                    value.replace('\\', "\\\\").replace('\'', "\\'")
+                ),
+                // PowerShell also ends a single-quoted string at the typographic quotes.
+                Self::Powershell | Self::Json => {
+                    let mut quoted = String::new();
+                    for ch in value.chars() {
+                        quoted.push(ch);
+                        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+                            quoted.push(ch);
+                        }
+                    }
+                    format!("$env:{variable} = '{quoted}'\n")
+                }
+            })
+            .collect()
+    }
 }
 
 /// The machine that has the device, for a person.
@@ -639,7 +851,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     }) if state == "ended" && reason != super::store::CRASHED => {
                         Answer::done(format!("{name} had already ended: {}", clean(&reason)))
                     }
-                    _ => lost(&name, "disconnect"),
+                    _ => lost(&name, "disconnect", &Map::new()),
                 }
             }
             Err(problem) => {
@@ -705,21 +917,22 @@ fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
 
 /// Sends one call to a holder. A failure before the call reached the holder is an error; a holder
 /// that went away after it may have is an answer with the outcome unknown.
-fn call(
+pub(super) fn call(
     store: &Store,
     name: &str,
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<Answer, Problem> {
-    Ok(deliver(store, name, tool, arguments)?.unwrap_or_else(|| lost(name, tool)))
+    let (mut stream, request) = open(store, name, tool, arguments)?;
+    Ok(exchange(&mut stream, &request).unwrap_or_else(|| lost(name, tool, &request.arguments)))
 }
 
-fn lost(name: &str, tool: &str) -> Answer {
+pub(super) fn lost(name: &str, tool: &str, arguments: &Map<String, Value>) -> Answer {
     let problem = Problem::new(
         Code::OutcomeUnknown,
         format!(
             "The holder of {name} stopped during {}; the outcome is unknown. Check the device before repeating it.",
-            super::holder::command(tool)
+            super::holder::label(tool, arguments)
         ),
     );
     Answer::failed("unknown", &problem)
@@ -732,6 +945,17 @@ fn deliver(
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<Option<Answer>, Problem> {
+    let (mut stream, request) = open(store, name, tool, arguments)?;
+    Ok(exchange(&mut stream, &request))
+}
+
+/// The holder's socket and the call to send there.
+pub(super) fn open(
+    store: &Store,
+    name: &str,
+    tool: &str,
+    arguments: Map<String, Value>,
+) -> Result<(UnixStream, Call), Problem> {
     if !valid_name(name) {
         return Err(usage(name_rule()));
     }
@@ -743,27 +967,12 @@ fn deliver(
             ),
         ));
     };
-    let ended = |record: &Record| {
-        Problem::new(
-            Code::HoldEnded,
-            format!(
-                "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
-                clean(record.reason.as_deref().unwrap_or("no reason recorded."))
-            ),
-        )
-    };
     if record.state == "ended" {
         return Err(ended(&record));
     }
-    let connecting = || {
-        Problem::new(
-            Code::SessionBusy,
-            format!("{name} is still connecting. Try again when device connect returns."),
-        )
-    };
     // The socket exists already, but a command must not wait in it and act minutes later.
     if record.state == "connecting" {
-        return Err(connecting());
+        return Err(connecting(name));
     }
     let socket = store.socket(name).map_err(usage)?;
     let private = std::fs::symlink_metadata(&socket).is_ok_and(|meta| {
@@ -777,10 +986,10 @@ fn deliver(
     } else {
         None
     };
-    let Some(mut stream) = stream else {
+    let Some(stream) = stream else {
         return match store.current(name) {
             Some(record) if record.state == "ended" => Err(ended(&record)),
-            Some(record) if record.state == "connecting" => Err(connecting()),
+            Some(record) if record.state == "connecting" => Err(connecting(name)),
             // A holder stops listening when its hold ends and then releases the device.
             _ if private => Err(Problem::new(
                 Code::HoldEnded,
@@ -802,11 +1011,11 @@ fn deliver(
         tool: tool.into(),
         arguments,
     };
-    Ok(exchange(&mut stream, &request))
+    Ok((stream, request))
 }
 
 /// Prints an answer: on stdout when it succeeded, on stderr otherwise.
-fn report(answer: &Answer, json: bool) -> i32 {
+pub(super) fn report(answer: &Answer, json: bool) -> i32 {
     if let (true, Some(problem)) = (json, &answer.problem) {
         let mut value = problem.clone();
         value["outcome"] = json!(answer.outcome);
@@ -1370,14 +1579,29 @@ fn connect(
             "max-os",
             "capabilities",
             "tag",
+            "pool",
+            "os-version",
+            "form",
+            "image",
+            "image-tag",
+            "baseline",
+            "create",
             "require",
+            "service-tier",
+            "service-keep",
+            "service-except",
+            "retention",
+            "label",
             "booking",
             "wait",
             "boot",
             "lease-seconds",
             "max-lease-seconds",
             "run",
+            "no-run",
+            "agent-label",
             "meta",
+            "booking-meta",
             "keep",
             "idle",
             "bind-pid",
@@ -1388,6 +1612,9 @@ fn connect(
             "allow-recordings",
             "allow-files",
             "allow-ports",
+            "allow-device-changes",
+            "allow-logs",
+            "allow-guest-commands",
             "share-live",
             "live-grid",
             "share-verified-flows",
@@ -1427,8 +1654,7 @@ fn connect(
                 return Err(usage(format!(
                     "--{option} does not apply with --physical: {}",
                     match *option {
-                        "booking" | "run" | "keep" | "max-lease-seconds" =>
-                            "the hub books virtual devices only",
+                        "booking" => "the booking already names its device",
                         "kind" => "it already chooses real phones",
                         _ => "a lab phone does not allow it",
                     }
@@ -1466,41 +1692,57 @@ fn connect(
             Some((pid, started))
         }
     };
-    if let Some(run) = parsed.value("run")
-        && tether_hub_link::dial::booking_timestamp(run).is_none()
-    {
-        return Err(usage("Use a run ID from bookings new-id."));
-    }
+    // A booking made elsewhere has its run already.
+    let run = match parsed.value("booking") {
+        Some(_) => None,
+        None => caller::run(parsed).map_err(usage)?,
+    };
+    let agent = caller::label(parsed).map_err(usage)?;
     let metadata = crate::flow::meta(parsed).map_err(usage)?;
+    let tier = choosing::tier(parsed, "service-keep", "service-except").map_err(usage)?;
+    let label = parsed.value("label");
+    if label.is_some_and(|label| !tether_hub_link::choice::valid_label(label)) {
+        return Err(usage(tether_hub_link::choice::LABEL_RULE));
+    }
+    let unkept = choosing::keeps_nothing(parsed).map_err(usage)?;
+    for option in ["share-live", "allow-recordings"] {
+        if unkept && parsed.has(option) {
+            return Err(usage(format!(
+                "--{option} keeps or shows something of the device, which --retention none rules out"
+            )));
+        }
+    }
+    let meta = choosing::booking_meta(parsed).map_err(usage)?;
     let origin = origin(parsed.value("hub")).map_err(usage)?;
     let mut client = HttpClient::hub(&origin, "--hub", Some(token)).map_err(usage)?;
     if physical {
         client = client.with_real_devices();
     }
+    if !meta.is_empty() && !choosing::offers(&client, choosing::META)? {
+        return Err(choosing::too_old("--booking-meta"));
+    }
+    let mut criteria = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
-        let (Some(session), Some(revision)) = (parsed.value("session"), parsed.value("revision"))
-        else {
+        if parsed.value("session").is_some() != parsed.value("revision").is_some() {
             return Err(usage(
-                "--booking needs --session and --revision, as the booking was made",
+                "With --booking, pass --session and --revision together or leave both out",
             ));
-        };
-        for option in [
+        }
+        for option in choosing::NAMES.iter().copied().chain([
             "device",
-            "platform",
-            "kind",
-            "model",
-            "min-os",
-            "max-os",
-            "capabilities",
-            "tag",
-            "require",
+            "service-tier",
+            "retention",
+            "label",
             "wait",
             "lease-seconds",
             "max-lease-seconds",
             "run",
+            "no-run",
+            "agent-label",
             "meta",
+            "booking-meta",
             "keep",
-        ] {
+        ]) {
             if parsed.value(option).is_some() || parsed.has(option) {
                 return Err(usage(format!(
                     "--{option} does not apply with --booking; the booking already fixed it"
@@ -1510,30 +1752,57 @@ fn connect(
         if tether_hub_link::dial::booking_timestamp(booking).is_none() {
             return Err(usage("Use a booking ID from bookings new-id."));
         }
-        // The booking names the device already. Its listing adds the Mac's idle limit and the
-        // names to show, and is not needed to attach.
-        let mut target = crate::library::list(&client, "devices", &Map::new())
-            .ok()
-            .and_then(|page| {
-                page["items"]
-                    .as_array()?
-                    .iter()
-                    .find(|row| row["sessionId"] == session)
-                    .cloned()
-            })
-            .unwrap_or_else(|| json!({"sessionId":session}));
-        target["revision"] = json!(revision);
+        // The booking names its device, and the holder reads it there. With the device named here,
+        // its listing adds the Mac's idle limit and the names to show.
+        let target = match (parsed.value("session"), parsed.value("revision")) {
+            (Some(session), Some(revision)) => {
+                let mut target = crate::library::list(&client, "devices", &Map::new())
+                    .ok()
+                    .and_then(|page| {
+                        page["items"]
+                            .as_array()?
+                            .iter()
+                            .find(|row| row["sessionId"] == session)
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| json!({"sessionId":session}));
+                target["revision"] = json!(revision);
+                target
+            }
+            _ => json!({}),
+        };
         (target, Some(booking.to_owned()), true)
     } else {
-        (
-            select(&client, parsed, asked_wait)?,
-            (!physical).then(crate::library::booking_id),
-            false,
-        )
+        match book(&client, parsed, tier.is_some() || label.is_some() || unkept)? {
+            // The hub chooses.
+            Some((wanted, ceiling)) => {
+                criteria = Some(json!(wanted));
+                (
+                    json!({"maxLeaseSeconds":ceiling}),
+                    Some(crate::library::booking_id()),
+                    false,
+                )
+            }
+            None => {
+                if physical {
+                    refuse_unbooked(parsed)?;
+                }
+                (
+                    select(&client, parsed, asked_wait)?,
+                    (!physical).then(crate::library::booking_id),
+                    false,
+                )
+            }
+        }
     };
-    let wait = queue_wait(asked_wait, &target);
+    // Only a booking has a run: a lab phone held without one has nothing to close.
+    let run_id = caller::run_to_book(&client, run.filter(|_| booking_id.is_some()))?;
+    let wait = match &criteria {
+        Some(_) => asked_wait,
+        None => Some(queue_wait(asked_wait, &target)),
+    };
     let ceiling = target["maxLeaseSeconds"].as_u64().unwrap_or(USUAL_CEILING);
-    let (lease, max) = lengths(lease, max, keep, physical, ceiling)?;
+    let (lease, max) = lengths(lease, max, keep, booking_id.is_none(), ceiling)?;
     let text = |key: &str| target[key].as_str().map(clean);
     let config = Config {
         name: name.clone(),
@@ -1541,8 +1810,15 @@ fn connect(
         session_id: target["sessionId"].as_str().unwrap_or_default().to_owned(),
         revision: target["revision"].as_str().unwrap_or_default().to_owned(),
         booking_id: booking_id.clone(),
+        criteria,
+        service_tier: tier.as_ref().map(choosing::asked_tier),
+        label: label.map(str::to_owned),
+        keeps_nothing: unkept,
+        meta,
+        physical,
         existing_booking: existing,
-        run_id: parsed.value("run").map(str::to_owned),
+        run_id,
+        agent_label: agent,
         metadata,
         lease_seconds: lease,
         usual_lease_seconds: LEASE_SECONDS.min(ceiling).min(max.unwrap_or(LEASE_SECONDS)),
@@ -1568,7 +1844,9 @@ fn connect(
         host: text("host"),
         host_system: text("hostSystem"),
     };
-    if !crate::fleet_mcp::devices::valid_session(&config.session_id) {
+    if !(config.session_id.is_empty() && booking_id.is_some())
+        && !crate::fleet_mcp::devices::valid_session(&config.session_id)
+    {
         return Err(usage("Check the session ID and revision."));
     }
     let ready = start_holder(&config, token).map_err(|problem| {
@@ -1601,9 +1879,10 @@ fn connect(
         .map(|h| format!(" on {h}"))
         .unwrap_or_default();
     println!("Holding {device}{platform}{host} as {name}.");
+    let session = record.session_id.as_deref().unwrap_or(&config.session_id);
     match &booking_id {
-        Some(booking) => println!("  session {}  booking {booking}", config.session_id),
-        None => println!("  session {}  lab phone", config.session_id),
+        Some(booking) => println!("  session {session}  booking {booking}"),
+        None => println!("  session {session}  lab phone"),
     }
     if let Some(left) = time_left(&record) {
         let renew = match (record.keep, record.max_lease_seconds) {
@@ -1622,33 +1901,111 @@ fn connect(
     Ok(exit::OK)
 }
 
-/// What a lab phone's hold cannot have (docs/fleet-lab-phones.md): a booking, and the actions the
-/// Mac refuses on a real phone.
+/// Whether the hub makes one booking for a device it chooses itself, and then what the device must
+/// be and the longest booking the hub allows. None is a device this program chooses: the caller
+/// named one, or the hub is from before that. `extra` says that the booking needs such a hub.
+fn book(
+    client: &HttpClient,
+    parsed: &Parsed,
+    extra: bool,
+) -> Result<Option<(Match, u64)>, Problem> {
+    if parsed.value("revision").is_some() && parsed.value("session").is_none() {
+        return Err(usage("--revision needs --session"));
+    }
+    let named = ["session", "device"]
+        .into_iter()
+        .find(|option| parsed.value(option).is_some());
+    let new = choosing::NEW_NAMES
+        .iter()
+        .find(|option| choosing::given(parsed, option));
+    let physical = parsed.has("physical");
+    if let Some(named) = named {
+        if let Some(new) = new {
+            return Err(usage(format!(
+                "--{new} is for a device the hub chooses; leave out --{named}"
+            )));
+        }
+        if physical && extra {
+            return Err(usage(format!(
+                "--label with --physical is for a phone the hub chooses; leave out --{named}"
+            )));
+        }
+        if !extra {
+            return Ok(None);
+        }
+    }
+    let wanted = choosing::criteria(parsed, physical).map_err(usage)?;
+    let status = match crate::library::token_status(client) {
+        Ok(status) if choosing::names(&status, choosing::BY_MATCH) => status,
+        Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
+        _ => {
+            return match new {
+                Some(new) => Err(choosing::too_old(&format!("--{new}"))),
+                None if extra => Err(choosing::too_old(
+                    "--service-tier, --retention and --label of a booking",
+                )),
+                None => Ok(None),
+            };
+        }
+    };
+    if choosing::keeps_nothing(parsed).map_err(usage)?
+        && !choosing::names(&status, choosing::KEEPS_NOTHING)
+    {
+        return Err(choosing::too_old("--retention"));
+    }
+    if let Some((option, _)) = choosing::unknown_to(&status, &json!(wanted)) {
+        return Err(choosing::too_old(&format!("--{option}")));
+    }
+    if named.is_some() {
+        return Ok(None);
+    }
+    let ceiling = choosing::ceiling(&status).unwrap_or(USUAL_CEILING);
+    Ok(Some((wanted, ceiling)))
+}
+
+/// What only a booking has. A lab phone the caller named, or one of a hub that books virtual
+/// devices only, is claimed without one.
+fn refuse_unbooked(parsed: &Parsed) -> Result<(), Problem> {
+    for option in ["run", "keep", "max-lease-seconds"] {
+        if parsed.value(option).is_some() || parsed.has(option) {
+            return Err(usage(format!(
+                "--{option} does not apply with --physical here: a phone you name, or any phone of an older hub, is held without a booking"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What a lab phone's hold cannot have (docs/fleet-lab-phones.md): the actions the Mac refuses on
+/// a real phone.
 const PHYSICAL_REFUSES: &[&str] = &[
     "booking",
-    "run",
-    "keep",
-    "max-lease-seconds",
     "kind",
+    "image",
+    "image-tag",
+    "baseline",
+    "create",
+    "service-tier",
+    "retention",
     "boot",
-    "allow-installs",
-    "allow-clear-state",
     "allow-files",
     "allow-ports",
-    "share-verified-flows",
+    "allow-device-changes",
+    "allow-logs",
+    "allow-guest-commands",
 ];
 
 /// The length and the total to ask for. `ceiling` is the longest hold the device's listing names.
-/// A length nobody gave stays with the hub, except for a lab phone: the hub does not count its
-/// time, so this program does.
+/// A length nobody gave stays with the hub, except for a device held without a booking, a lab
+/// phone: the hub does not count its time, so this program does.
 fn lengths(
     lease: Option<u64>,
     max: Option<u64>,
     keep: bool,
-    physical: bool,
+    unbooked: bool,
     ceiling: u64,
 ) -> Result<(Option<u64>, Option<u64>), Problem> {
-    if physical {
+    if unbooked {
         if lease.is_some_and(|lease| lease > ceiling) {
             return Err(Problem::new(
                 Code::LeaseTooLong,
@@ -1677,6 +2034,9 @@ fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
     let permissions = Permissions {
         files: spec::FleetDeviceAccess::folder(parsed).map_err(usage)?,
         ports: parsed.has("allow-ports"),
+        device_changes: parsed.has("allow-device-changes"),
+        logs: parsed.has("allow-logs"),
+        guest_commands: parsed.has("allow-guest-commands"),
         screenshots: parsed.has("allow-screenshots"),
         installs: parsed.has("allow-installs"),
         clear_state: parsed.has("allow-clear-state"),
@@ -1716,6 +2076,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         ("max-os", "maxOs"),
         ("capabilities", "capabilities"),
         ("tag", "tag"),
+        ("pool", "pool"),
     ] {
         if let Some(value) = parsed.value(option) {
             filters.insert(key.into(), json!(value));
@@ -1808,7 +2169,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         return Err(Problem::new(
             Code::NoSuchDevice,
             if physical {
-                "No matching lab phone. Check the selection, your token's pool, and that the phone is connected and unlocked."
+                "No matching lab phone. See why with tether-fleet devices explain --physical."
             } else {
                 "No matching fleet device. Check the platform, state and selection with tether-fleet devices."
             },
@@ -1888,6 +2249,34 @@ mod tests {
             .map(|word| (*word).to_owned())
             .collect::<Vec<_>>();
         spec::parse(&args, &OPTIONS.iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_value_stays_text_in_every_shell() {
+        let value = "it's \\ $(no) `no` \u{2019}; x";
+        let variables = [("TETHER_PLATFORM", value.to_owned())];
+        assert_eq!(
+            Shell::Sh.write(&variables),
+            "export TETHER_PLATFORM='it'\\''s \\ $(no) `no` \u{2019}; x'\n"
+        );
+        assert_eq!(
+            Shell::Fish.write(&variables),
+            "set -gx TETHER_PLATFORM 'it\\'s \\\\ $(no) `no` \u{2019}; x'\n"
+        );
+        assert_eq!(
+            Shell::Powershell.write(&variables),
+            "$env:TETHER_PLATFORM = 'it''s \\ $(no) `no` \u{2019}\u{2019}; x'\n"
+        );
+        let script = format!(
+            "{}printf %s \"$TETHER_PLATFORM\"",
+            Shell::Sh.write(&variables)
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, value.as_bytes());
     }
 
     #[test]

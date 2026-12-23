@@ -32,27 +32,77 @@ const FEATURES: &[&str] = &[
 pub struct ServiceTier {
     name: String,
     keep: Vec<String>,
+    /// Features turned off beside the ones the tier turns off anyway. Left out when there are
+    /// none, because a Mac from before [`crate::protocol::FEATURE_SERVICE_EXCEPT`] refuses it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    except: Vec<String>,
+}
+
+/// Sorted, known and each once.
+fn features(mut names: Vec<String>) -> Result<Vec<String>, bool> {
+    if names.len() > FEATURES.len() || names.iter().any(|key| !FEATURES.contains(&key.as_str())) {
+        return Err(false);
+    }
+    names.sort_unstable();
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(true);
+    }
+    Ok(names)
 }
 
 impl ServiceTier {
-    pub fn new(name: &str, mut keep: Vec<String>) -> Result<Self, &'static str> {
+    pub fn new(name: &str, keep: Vec<String>) -> Result<Self, &'static str> {
         if !matches!(name, "stock" | "lean" | "slim") {
             return Err("--service-tier needs stock, lean or slim");
         }
         if name == "stock" && !keep.is_empty() {
             return Err("--keep requires --service-tier lean or slim");
         }
-        if keep.len() > FEATURES.len() || keep.iter().any(|key| !FEATURES.contains(&key.as_str())) {
-            return Err("--keep needs comma-separated feature names such as push,photos");
-        }
-        keep.sort_unstable();
-        if keep.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err("list each --keep feature only once");
-        }
+        let keep = features(keep).map_err(|twice| match twice {
+            true => "list each --keep feature only once",
+            false => "--keep needs comma-separated feature names such as push,photos",
+        })?;
         Ok(Self {
             name: name.into(),
             keep,
+            except: Vec::new(),
         })
+    }
+
+    /// The tier with `except` turned off as well.
+    pub fn without(name: &str, except: Vec<String>) -> Result<Self, &'static str> {
+        let mut tier = Self::new(name, Vec::new())?;
+        if name == "stock" && !except.is_empty() {
+            return Err("--except requires --service-tier lean or slim");
+        }
+        tier.except = features(except).map_err(|twice| match twice {
+            true => "list each --except feature only once",
+            false => "--except needs comma-separated feature names such as push,photos",
+        })?;
+        Ok(tier)
+    }
+
+    /// What a caller asks a hub for: a name with `keep`, with `except`, or alone.
+    pub fn asked(value: &Value) -> Result<Self, &'static str> {
+        const SHAPE: &str =
+            "serviceTier needs a name (stock, lean or slim) and at most one of keep and except.";
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            name: String,
+            keep: Option<Vec<String>>,
+            except: Option<Vec<String>>,
+        }
+        if !value.is_object() {
+            return Err(SHAPE);
+        }
+        let fields = Fields::deserialize(value).map_err(|_| SHAPE)?;
+        match (fields.keep, fields.except) {
+            (Some(_), Some(_)) => Err(SHAPE),
+            (keep, None) => Self::new(&fields.name, keep.unwrap_or_default()),
+            (None, Some(except)) => Self::without(&fields.name, except),
+        }
+        .map_err(|_| SHAPE)
     }
 
     pub fn parse(value: &Value) -> Result<Self, &'static str> {
@@ -64,10 +114,16 @@ impl ServiceTier {
         struct Fields {
             name: String,
             keep: Vec<String>,
+            #[serde(default)]
+            except: Vec<String>,
         }
         let fields =
             Fields::deserialize(value).map_err(|_| "expected serviceTier with name and keep")?;
-        Self::new(&fields.name, fields.keep)
+        match (fields.keep.is_empty(), fields.except.is_empty()) {
+            (_, true) => Self::new(&fields.name, fields.keep),
+            (true, false) => Self::without(&fields.name, fields.except),
+            (false, false) => Err("serviceTier takes keep or except, not both"),
+        }
     }
 
     /// Reads a list of feature names separated by commas, as `--keep` takes it.
@@ -90,6 +146,16 @@ impl ServiceTier {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether only a Mac that lists [`crate::protocol::FEATURE_SERVICE_EXCEPT`] takes it.
+    pub fn has_except(&self) -> bool {
+        !self.except.is_empty()
+    }
+
+    /// Whether it asks for the tier as it is, without `keep` or `except`.
+    pub fn is_plain(&self) -> bool {
+        self.keep.is_empty() && self.except.is_empty()
     }
 
     pub fn supported(platform: &str, version: &str) -> bool {
@@ -152,6 +218,8 @@ mod tests {
             json!(profile),
             json!({"name":"lean","keep":["mail","push"]})
         );
+        let less = json!({"name":"lean","keep":[],"except":["mail","photos"]});
+        assert_eq!(json!(ServiceTier::parse(&less).unwrap()), less);
         for invalid in [
             json!(null),
             json!({"name":"slim"}),
@@ -162,8 +230,35 @@ mod tests {
             json!({"name":"slim","keep":["com.apple.triald"]}),
             json!({"name":"other","keep":[]}),
             json!(["lean", []]),
+            json!({"name":"lean","keep":["push"],"except":["photos"]}),
+            json!({"name":"stock","keep":[],"except":["photos"]}),
         ] {
             assert!(ServiceTier::parse(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_caller_names_a_tier_alone_or_with_one_list() {
+        let asked = |value| ServiceTier::asked(&value).map(|tier| json!(tier));
+        assert_eq!(
+            asked(json!({"name":"lean"})),
+            Ok(json!({"name":"lean","keep":[]}))
+        );
+        assert_eq!(
+            asked(json!({"name":"slim","except":["push","mail"]})),
+            Ok(json!({"name":"slim","keep":[],"except":["mail","push"]}))
+        );
+        for bad in [
+            json!("lean"),
+            json!(["lean", null, null]),
+            json!({"keep":["push"]}),
+            json!({"name":"lean","keep":[],"except":[]}),
+            json!({"name":"stock","except":["push"]}),
+            json!({"name":"lean","except":["unknown"]}),
+            json!({"name":"lean","except":["push","push"]}),
+            json!({"name":"lean","extra":1}),
+        ] {
+            assert!(asked(bad.clone()).is_err(), "{bad}");
         }
     }
 }

@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::app_files::{AppContainer, AppFileEntry, FileKind};
 use crate::camera::{CameraFeedReport, CameraSource};
-use crate::device::{DeviceBackend, DeviceSession, TypingRoute};
+use crate::device::{DeviceBackend, DeviceSession, RunningDevice, TypingRoute};
 use crate::keyboard::keystrokes_for;
 use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
@@ -490,6 +490,12 @@ struct SessionState {
     locale: Option<DeviceLocale>,
     /// What `set_locale` reports it restarted.
     locale_change: LocaleChange,
+    /// The zone `set_time_zone` chose; `None` while the device follows its default.
+    time_zone: Option<String>,
+    /// Whether a face or finger is enrolled.
+    biometrics: bool,
+    /// Each app's recorded permission decisions, by service: `granted`, `denied` or `limited`.
+    permissions: HashMap<String, std::collections::BTreeMap<String, String>>,
     /// Files by app and container, then by path relative to the container. Folders are the
     /// paths above the files.
     files: HashMap<(String, AppContainer), std::collections::BTreeMap<String, FakeFile>>,
@@ -697,6 +703,9 @@ impl FakeSession {
                 recent_keyboard: false,
                 locale: None,
                 locale_change: LocaleChange::default(),
+                time_zone: None,
+                biometrics: false,
+                permissions: HashMap::new(),
                 files: HashMap::new(),
                 files_supported: true,
                 pull_failure: None,
@@ -1048,6 +1057,35 @@ impl FakeSession {
         let mut state = self.state();
         state.locale = Some(locale);
         state.locale_change = change;
+    }
+
+    /// The zone `set_time_zone` chose, if any.
+    pub fn time_zone_now(&self) -> Option<String> {
+        self.state().time_zone.clone()
+    }
+
+    pub fn biometrics_enrolled(&self) -> bool {
+        self.state().biometrics
+    }
+
+    /// Records a permission decision as if the person had answered the app's prompt.
+    pub fn set_permission(&self, bundle_id: &str, service: &str, authorization: &str) {
+        self.state()
+            .permissions
+            .entry(bundle_id.into())
+            .or_default()
+            .insert(service.into(), authorization.into());
+    }
+
+    /// The app's recorded decisions, by service.
+    pub fn permissions_now(&self, bundle_id: &str) -> Vec<(String, String)> {
+        self.state()
+            .permissions
+            .get(bundle_id)
+            .into_iter()
+            .flatten()
+            .map(|(service, decision)| (service.clone(), decision.clone()))
+            .collect()
     }
 
     /// The language and region now.
@@ -1438,6 +1476,25 @@ impl DeviceSession for FakeSession {
     }
 
     async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        if let DeviceUtility::Setting { action, value, .. } = request {
+            let mut state = self.state();
+            match (action.as_str(), value.as_deref()) {
+                // A read is no event: it changes nothing.
+                (crate::tools::restore::READ_TIME_ZONE, _) => {
+                    return Ok(state.time_zone.clone().unwrap_or_default());
+                }
+                (crate::tools::restore::READ_ENROLMENT, _) => {
+                    return Ok(state.biometrics.to_string());
+                }
+                ("timezone", Some(zone)) => {
+                    state.time_zone = (zone != "reset").then(|| zone.to_owned());
+                }
+                ("face_id" | "touch_id", Some(value @ ("enroll" | "unenroll"))) => {
+                    state.biometrics = value == "enroll";
+                }
+                _ => {}
+            }
+        }
         self.record(FakeEvent::Utility(request.clone()));
         Ok("Completed device operation.".into())
     }
@@ -1804,7 +1861,52 @@ impl DeviceSession for FakeSession {
             service,
             bundle_id.map(str::to_owned),
         ));
+        match (change, bundle_id) {
+            (PermissionChange::Reset, None) => state.permissions.clear(),
+            (PermissionChange::Reset, Some(app)) if service == PrivacyService::All => {
+                state.permissions.remove(app);
+            }
+            (PermissionChange::Reset, Some(app)) => {
+                if let Some(decisions) = state.permissions.get_mut(app) {
+                    decisions.remove(service.as_str());
+                }
+            }
+            (change, Some(app)) => {
+                let decision = if change == PermissionChange::Grant {
+                    "granted"
+                } else {
+                    "denied"
+                };
+                state
+                    .permissions
+                    .entry(app.to_owned())
+                    .or_default()
+                    .insert(service.as_str().to_owned(), decision.to_owned());
+            }
+            (_, None) => {}
+        }
         Ok(())
+    }
+
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        let state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported("listing permissions".into()));
+        }
+        let entries: Vec<serde_json::Value> = state
+            .permissions
+            .iter()
+            .filter(|(app, _)| bundle_id.is_none_or(|wanted| wanted == app.as_str()))
+            .flat_map(|(app, decisions)| {
+                decisions.iter().map(move |(service, authorization)| {
+                    serde_json::json!({"bundle_id":app,"service":service,"authorization":authorization})
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({"entries": entries}))
     }
 
     async fn set_status_bar_override(
@@ -1827,6 +1929,15 @@ impl DeviceSession for FakeSession {
             return Err(DeviceError::Unsupported("resetting the keychain".into()));
         }
         state.events.push(FakeEvent::KeychainReset);
+        Ok(())
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        if !self.state().app_actions_supported {
+            return Err(DeviceError::Unsupported(
+                "simulating a memory warning".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -2324,6 +2435,10 @@ pub struct FakeBackend {
     built_caches: Mutex<Vec<String>>,
     /// What the backend says of how much runs; `None` is a backend that does not count it.
     pub capacity: Mutex<Option<serde_json::Value>>,
+    /// The running devices it lists; `None` is a backend that cannot say who started them.
+    pub running: Mutex<Option<Vec<RunningDevice>>>,
+    /// The answers to `disk_shortage`, the last one again and again.
+    pub disk_shortages: Mutex<Vec<Option<String>>>,
     /// How long opening a session takes.
     open_session_delay: Mutex<Duration>,
     /// Successful opens, including callers that later decline to take a screenshot.
@@ -2452,6 +2567,8 @@ impl FakeBackend {
             runtimes: Mutex::new(None),
             built_caches: Mutex::new(Vec::new()),
             capacity: Mutex::default(),
+            running: Mutex::default(),
+            disk_shortages: Mutex::default(),
             open_session_delay: Mutex::new(Duration::ZERO),
             opened: Mutex::default(),
         }
@@ -2521,6 +2638,11 @@ impl FakeBackend {
             .lock()
             .unwrap()
             .insert(operation, message.into());
+    }
+
+    /// Undoes every [`Self::fail_power`].
+    pub fn stop_failing_power(&self) {
+        self.failing.lock().unwrap().clear();
     }
 
     /// Keeps every boot from now on waiting until a permit is added to the returned semaphore.
@@ -2650,6 +2772,50 @@ impl Default for FakeBackend {
 impl DeviceBackend for FakeBackend {
     async fn capacity(&self) -> Option<serde_json::Value> {
         self.capacity.lock().unwrap().clone()
+    }
+
+    async fn running_devices(&self) -> Option<Vec<RunningDevice>> {
+        self.running.lock().unwrap().clone()
+    }
+
+    /// Recorded as "stop A", or "stop A ending its use".
+    async fn shutdown_started(
+        &self,
+        id: &str,
+        registration: &str,
+        use_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        let mut running = self.running.lock().unwrap();
+        let listed = running.get_or_insert_default();
+        let Some(index) = listed
+            .iter()
+            .position(|d| d.id == id && d.registration.as_deref() == Some(registration))
+        else {
+            return Err(DeviceError::OperationFailed("it changed.".into()));
+        };
+        let device = listed.remove(index);
+        if device.used_by.is_some() && (use_id.is_none() || device.use_id.as_deref() != use_id) {
+            listed.insert(index, device);
+            return Err(DeviceError::OperationFailed("somebody uses it.".into()));
+        }
+        let use_ended = if device.used_by.is_some() {
+            " ending its use"
+        } else {
+            ""
+        };
+        self.power
+            .lock()
+            .unwrap()
+            .push(format!("stop {id}{use_ended}"));
+        Ok(())
+    }
+
+    async fn disk_shortage(&self) -> Option<String> {
+        let mut answers = self.disk_shortages.lock().unwrap();
+        if answers.len() > 1 {
+            return answers.remove(0);
+        }
+        answers.first().cloned().flatten()
     }
 
     async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {

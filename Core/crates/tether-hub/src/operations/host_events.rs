@@ -13,11 +13,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::time::Instant;
 
-use tether_hub_link::protocol::{HostEvent, HostEventKind, agent_device_id};
+use tether_hub_link::protocol::{
+    self, COUNTS_LIMIT, HostEvent, HostEventKind, KEYS_LIMIT, agent_device_id, event_word,
+};
 
-use crate::journal::{Detail, Event, Journal};
+use crate::journal::{Detail, Event, Journal, More};
 use crate::updates::News;
 
 /// The most events the hub takes from one Mac in a minute.
@@ -25,6 +28,8 @@ pub(crate) const PER_MINUTE: u32 = 120;
 
 /// The longest code the hub keeps from a Mac's event.
 const CODE_LIMIT: usize = 32;
+/// The most slots a worker pool has.
+const SLOT_LIMIT: u8 = 16;
 
 /// The event a Mac's report is recorded as.
 pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
@@ -65,6 +70,16 @@ pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
         HostEventKind::CleanupRetried => Event::CleanupRetried,
         HostEventKind::CleanupRecovered => Event::CleanupRecovered,
         HostEventKind::CleanupAbandoned => Event::CleanupAbandoned,
+        HostEventKind::Reconciled => Event::Reconciled,
+        HostEventKind::CleanupFinished => Event::CleanupFinished,
+        HostEventKind::TargetMissed => Event::TargetMissed,
+        HostEventKind::TargetMet => Event::TargetMet,
+        HostEventKind::DeviceForeign => Event::DeviceForeign,
+        HostEventKind::DeviceForeignState => Event::DeviceForeignState,
+        HostEventKind::DeviceForeignEnded => Event::DeviceForeignEnded,
+        HostEventKind::CleanupStalled => Event::CleanupStalled,
+        HostEventKind::CreationStalled => Event::CreationStalled,
+        HostEventKind::SettingsChanged => Event::SettingsChanged,
         HostEventKind::Unknown => return None,
     })
 }
@@ -94,6 +109,27 @@ fn code(reason: Option<&str>) -> Option<&str> {
     })
 }
 
+/// What the hub keeps of `told`: ids, numbers and short codes, each within its bound.
+fn more(told: &protocol::More) -> More {
+    let word = |text: &Option<String>| text.clone().filter(|text| event_word(text));
+    More {
+        pool: word(&told.pool),
+        slot: told.slot.filter(|slot| (1..=SLOT_LIMIT).contains(slot)),
+        baseline: (told.baseline.clone())
+            .filter(|id| tether_hub_link::baseline::version(id).is_ok()),
+        counts: (told.counts.iter())
+            .filter(|(name, _)| code(Some(name)).is_some())
+            .take(COUNTS_LIMIT)
+            .map(|(name, count)| (name.clone(), *count))
+            .collect(),
+        keys: (told.keys.iter())
+            .filter(|name| event_word(name))
+            .take(KEYS_LIMIT)
+            .cloned()
+            .collect(),
+    }
+}
+
 /// The Mac connection a report came over.
 pub(crate) struct Sender<'a> {
     pub mac: &'a str,
@@ -109,7 +145,11 @@ pub(crate) struct Sender<'a> {
 pub(crate) struct Reports {
     minutes: Mutex<HashMap<String, Minute>>,
     devices: Devices,
+    /// Who waits for a Mac's word that a device was deleted, by Mac and device. A leaf lock.
+    deletions: Mutex<Deletions>,
 }
+
+type Deletions = HashMap<(String, String), watch::Sender<Option<bool>>>;
 
 struct Minute {
     started: Instant,
@@ -172,6 +212,41 @@ impl Minute {
 }
 
 impl Reports {
+    /// Waits for Mac `mac` to say that it deleted `device` (`true`) or could not confirm it
+    /// (`false`). The place goes with the receiver, so there are only as many as live bookings
+    /// that ask.
+    pub(crate) fn deletion(&self, mac: &str, device: &str) -> watch::Receiver<Option<bool>> {
+        let mut deletions = self.deletions.lock().unwrap_or_else(|e| e.into_inner());
+        deletions.retain(|_, sender| sender.receiver_count() > 0);
+        deletions
+            .entry((mac.to_owned(), device.to_owned()))
+            .or_insert_with(|| watch::channel(None).0)
+            .subscribe()
+    }
+
+    /// Passes on what `event` says about a deletion, however many events the Mac sent this
+    /// minute. A confirmed deletion stands.
+    fn deleted(&self, mac: &str, event: &HostEvent) {
+        let gone = match event.event {
+            HostEventKind::Retired => true,
+            HostEventKind::CleanupUnconfirmed => false,
+            _ => return,
+        };
+        let Some(device) = event.device.as_deref() else {
+            return;
+        };
+        let deletions = self.deletions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sender) = deletions.get(&(mac.to_owned(), device.to_owned())) {
+            sender.send_if_modified(|known| {
+                let news = *known != Some(true) && *known != Some(gone);
+                if news {
+                    *known = Some(gone);
+                }
+                news
+            });
+        }
+    }
+
     /// Records the events of one report that came over `from` at `now`.
     pub(crate) fn receive(
         &self,
@@ -195,6 +270,7 @@ impl Reports {
             minute.dropped = minute.dropped.saturating_add(dropped);
         }
         for reported in events {
+            self.deleted(from.mac, &reported);
             let Some(event) = event(reported.event) else {
                 continue;
             };
@@ -203,7 +279,14 @@ impl Reports {
                 continue;
             }
             minute.accepted += 1;
-            let at = dated(reported.at, from.previous_end, crate::fleet::now());
+            let now_at = crate::fleet::now();
+            let told = reported.more.as_deref();
+            let origin = told.and_then(|more| more.id.as_deref().filter(|id| event_word(id)));
+            // An event with an id waited in a file, whoever was connected meanwhile.
+            let at = match origin {
+                Some(_) => reported.at.clamp(now_at - OLDEST_KEPT, now_at),
+                None => dated(reported.at, from.previous_end, now_at),
+            };
             let mut detail = Detail::mac(from.mac, Some(from.label));
             if let Some(device) = reported.device.as_deref().filter(|id| agent_device_id(id)) {
                 if reported.event == HostEventKind::Lost
@@ -223,7 +306,11 @@ impl Reports {
             if let Some(count) = reported.count {
                 detail = detail.number(i64::from(count));
             }
-            journal.record_detail_at(event, Some(from.connection), detail, at);
+            detail.more = told.map(more).unwrap_or_default();
+            match origin {
+                Some(id) => journal.record_once(event, Some(from.connection), detail, at, id),
+                None => journal.record_detail_at(event, Some(from.connection), detail, at),
+            }
         }
     }
 
@@ -403,6 +490,8 @@ impl Devices {
 
 /// The furthest back a Mac's event may be dated.
 const OLDEST: i64 = 24 * 60 * 60;
+/// The same for an event that waited in a file, such as one of a pool that had no worker.
+const OLDEST_KEPT: i64 = 30 * 24 * 60 * 60;
 
 /// The time of an event the Mac dated `at`: its own clock, kept between the end of its previous
 /// connection (at most a day back) and now.

@@ -13,8 +13,8 @@ use tether_hub_link::administration::TOKEN_VARIABLE;
 use super::{
     Answer, By, ids_field, not_saved, ok, only_fields, refusal, text_field, unconfirmed, unreadable,
 };
-use crate::accounts::Error;
 use crate::accounts::administrator::Listed;
+use crate::accounts::{Error, Scope};
 use crate::fleet::Shared;
 use crate::journal::{Detail, Event};
 use crate::status::{ago, plain, span, write_rows};
@@ -22,18 +22,14 @@ use crate::status::{ago, plain, span, write_rows};
 const OFF: &str =
     "Administrator tokens are off on this hub. Turn them on with: config set admin-tokens on";
 
-/// When the token was used last. A Mac's is its connection, so that is when the Mac was last seen.
+/// [`Shared::token_last_used`] of a listed token.
 fn last_used(
     shared: &Shared,
     token: &Listed,
     connected: &[String],
     seen: &HashMap<String, i64>,
 ) -> Option<i64> {
-    match &token.host {
-        Some(host) if connected.contains(host) => Some(crate::fleet::now()),
-        Some(host) => seen.get(host).copied(),
-        None => shared.token_uses.last(&token.id),
-    }
+    shared.token_last_used(&token.id, token.host.as_deref(), connected, seen)
 }
 
 pub(super) fn list(shared: &Shared) -> Value {
@@ -248,6 +244,9 @@ fn write_revoked(answer: &Value, out: &mut Vec<u8>) -> io::Result<()> {
 /// Makes an administrator token: for the administrator who asks, or on the hub's own computer for
 /// the one it names. Its secret is in this answer and nowhere else.
 pub(super) async fn create(shared: &Arc<Shared>, by: &By, body: &Value, text: bool) -> Answer {
+    if !body["kind"].is_null() {
+        return create_for(shared, by, body, text).await;
+    }
     if !shared.limits().admin_tokens {
         return refusal(StatusCode::CONFLICT, OFF);
     }
@@ -297,6 +296,132 @@ pub(super) async fn create(shared: &Arc<Shared>, by: &By, body: &Value, text: bo
         Ok(Err(error)) => unsaved(error),
         Err(error) => not_saved(&error),
     }
+}
+
+/// Makes a view, build or device token for the person named, asked for on the hub's own computer
+/// only. Its secret is in this answer and nowhere else.
+async fn create_for(shared: &Arc<Shared>, by: &By, body: &Value, text: bool) -> Answer {
+    if !matches!(by, By::Local) {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "A view, build or device token is made in Settings on the fleet page, or on the hub's own computer.",
+        );
+    }
+    if let Err(refused) = only_fields(body, &["kind", "name", "person", "days", "pool"]) {
+        return refused;
+    }
+    let fields = (
+        text_field(body, "kind"),
+        text_field(body, "name"),
+        text_field(body, "person"),
+        text_field(body, "pool"),
+    );
+    let (Ok(Some(kind)), Ok(Some(name)), Ok(Some(person)), Ok(pool)) = fields else {
+        return unreadable();
+    };
+    let scope = match kind {
+        "view" => Scope::default(),
+        "build" => Scope {
+            write: true,
+            ..Scope::default()
+        },
+        "device" => Scope {
+            devices: true,
+            ..Scope::default()
+        },
+        _ => return unreadable(),
+    };
+    let days = match &body["days"] {
+        Value::Null => None,
+        days => match days.as_u64().and_then(|days| u32::try_from(days).ok()) {
+            Some(days) => Some(days),
+            None => return unreadable(),
+        },
+    };
+    // The hub does not write `device-pools.json`: it says which rows take the new token.
+    let pool = match pool {
+        None => None,
+        Some(_) if !scope.devices => {
+            return refusal(
+                StatusCode::BAD_REQUEST,
+                "Nothing was made: only a device token goes into a pool.",
+            );
+        }
+        Some(pool) => {
+            let macs = shared.macs_of_pool(pool);
+            if macs.is_empty() {
+                return refusal(
+                    StatusCode::NOT_FOUND,
+                    "Nothing was made: device-pools.json names no pool like this.",
+                );
+            }
+            Some(json!({"name": pool, "macs": macs}))
+        }
+    };
+    let ungranted = scope.devices && shared.has_device_pools();
+    let (writer, asker) = (shared.clone(), by.clone());
+    let (kind, name, person) = (kind.to_owned(), name.to_owned(), person.to_owned());
+    let done = tokio::task::spawn_blocking(move || {
+        let made = writer.state.update(|fleet| {
+            let owner = fleet.team.member_named(&person)?;
+            let (id, secret, expires) =
+                (fleet.team).add_token_for(&mut fleet.hosts, &owner, &name, days, scope)?;
+            Ok::<_, Error>(
+                json!({"id": id, "token": secret, "kind": kind, "person": owner,
+                "expires": expires, "pool": pool, "ungranted": ungranted}),
+            )
+        })?;
+        writer.notices.events.record_detail(
+            Event::AdminTokenCreated,
+            None,
+            Detail::default()
+                .label(made["id"].as_str().unwrap_or_default())
+                .actor(asker.actor()),
+        );
+        writer.refresh();
+        Ok::<_, Error>(made)
+    })
+    .await;
+    match done {
+        Ok(Ok(made)) => ok(made, text, write_token),
+        // What the person's role does not allow, answered as the page answers it.
+        Ok(Err(error @ Error::Refused(_))) => refusal(StatusCode::FORBIDDEN, &error.to_string()),
+        Ok(Err(error)) => unsaved(error),
+        Err(error) => not_saved(&error),
+    }
+}
+
+fn write_token(answer: &Value, out: &mut Vec<u8>) -> io::Result<()> {
+    let text = |name: &str| answer[name].as_str().unwrap_or("?");
+    writeln!(out, "Made {} token {}.", text("kind"), text("id"))?;
+    writeln!(out)?;
+    writeln!(out, "Its secret, shown only this once:")?;
+    writeln!(out)?;
+    writeln!(out, "  {}", text("token"))?;
+    writeln!(out)?;
+    if answer["expires"].is_null() {
+        writeln!(
+            out,
+            "It works until it is revoked: tether hub token revoke -- {}",
+            text("id")
+        )?;
+    }
+    if answer["ungranted"] == true {
+        let macs = answer["pool"]["macs"].as_array();
+        writeln!(
+            out,
+            "This hub has device pools, so the token holds no device yet. Add its ID to \"tokens\" in\ndevice-pools.json{} and start the hub again.",
+            if macs.is_some() {
+                " for these Macs,"
+            } else {
+                ""
+            }
+        )?;
+        for mac in macs.into_iter().flatten().filter_map(Value::as_str) {
+            writeln!(out, "  {}", plain(mac))?;
+        }
+    }
+    Ok(())
 }
 
 fn write_created(answer: &Value, out: &mut Vec<u8>) -> io::Result<()> {

@@ -14,18 +14,21 @@ use tether_core::host::{ApprovalDecision, ApprovalProvider, ApprovalRequest, NoO
 use tether_core::lab::hold::fake::{FakeProbe, iphone};
 use tether_core::lab::hold::{LabOptions, PhoneState};
 use tether_core::lab::store::Phase;
-use tether_core::lab::{Condition, LabHost, LabStore, SessionsGate, enroll};
+use tether_core::lab::{Condition, LabHost, LabStore, enroll};
 use tether_core::model::DeviceState;
 use tether_core::testing::FakeBackend;
 use tether_core::tools::ToolHost;
 use tether_hub_link::agent::{
-    Admission, ClaimError, DeviceAgent, PREPARE_CAPTURE, PREPARE_NETWORK, Reply, Request,
+    Admission, ClaimError, DeviceAgent, PREPARE_CAPTURE, PREPARE_NETWORK, Reply, Request, local,
 };
+use tether_hub_link::lease::markers::HoldMarkers;
 use tether_hub_link::watch::FrameSize;
 
 use super::*;
 
 const PHONE: &str = "FAKE-PHONE";
+/// Where the test's Mac keeps track of its holds.
+const LEASE_FOLDER: &str = "Lease Files";
 
 struct Deny;
 
@@ -136,6 +139,10 @@ impl FfiHubLinkHost for Sessions {
         self.log("Release");
         self.held.store(false, Ordering::SeqCst);
     }
+    async fn restore_after_hold(&self, _: String, _: String, _: Arc<FfiHoldRestore>) -> bool {
+        false
+    }
+    async fn restore_leftover(&self, _: String, _: Arc<FfiHoldRestore>) {}
     async fn device_settled(&self, _: String) -> bool {
         !self.held.load(Ordering::SeqCst) && !self.late_call.load(Ordering::SeqCst)
     }
@@ -146,6 +153,10 @@ impl FfiHubLinkHost for Sessions {
     async fn disconnect_grace(&self, _: u64) {}
     async fn members(&self, _: Vec<String>, _: Vec<String>, _: bool) {}
     async fn confirmed_sessions(&self, _: Vec<FfiConfirmedSession>) {}
+    fn asks_about_unwanted_devices(&self) -> bool {
+        false
+    }
+    async fn unwanted_devices(&self, _: Vec<String>) {}
     fn manages_devices(&self) -> bool {
         false
     }
@@ -184,17 +195,8 @@ impl FfiHubLinkHost for Sessions {
     fn status_changed(&self, _: FfiHubLinkStatus) {}
 }
 
-struct SwiftGate(Arc<Sessions>);
-
-#[async_trait]
-impl SessionsGate for SwiftGate {
-    async fn settled(&self, device_id: &str) -> bool {
-        self.0.device_settled(device_id.to_owned()).await
-    }
-}
-
 struct Path {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     sessions: Arc<Sessions>,
     probe: Arc<FakeProbe>,
     lab: Arc<LabHost>,
@@ -233,7 +235,10 @@ async fn path() -> Path {
             probe.clone(),
             LabOptions::default(),
         )
-        .with_gate(Arc::new(SwiftGate(sessions.clone()))),
+        .with_gate(Arc::new(lab::SwiftSessions {
+            sessions: sessions.clone(),
+            lease_folder: Some(dir.path().join(LEASE_FOLDER)),
+        })),
     );
     lab.tick().await;
     // The registry lists the enrolled phone, as the daemon's filtered backends do.
@@ -252,7 +257,7 @@ async fn path() -> Path {
         tether_core::device_holds::fake::FakeDeviceHolds::default(),
     ));
     Path {
-        _dir: dir,
+        dir,
         sessions,
         probe,
         lab,
@@ -276,6 +281,8 @@ impl Path {
             watching: true,
             ports: None,
             start_seconds: 360,
+            folder: self.dir.path().join(LEASE_FOLDER),
+            shell: None,
         })
     }
 
@@ -327,8 +334,18 @@ async fn a_hold_goes_through_the_lab_check_the_device_sessions_and_the_cleanup()
         !matches!(reply, Reply::Failed { .. }),
         "the held phone answers"
     );
-    // Flows and their preparation belong to virtual devices, and the answer says so.
+    // A flow may run on the phone as it is; local access belongs to virtual devices.
     for tool in [PREPARE_NETWORK, PREPARE_CAPTURE, "check_flow"] {
+        let request = Request {
+            tool: tool.into(),
+            arguments: Map::new(),
+        };
+        let reply = agent
+            .call(request, tokio_util::sync::CancellationToken::new())
+            .await;
+        assert!(matches!(reply, Reply::Done { .. }), "{tool}");
+    }
+    for tool in [local::CHECK, local::CHECK_SHUTDOWN] {
         let request = Request {
             tool: tool.into(),
             arguments: Map::new(),
@@ -380,6 +397,40 @@ async fn a_hold_goes_through_the_lab_check_the_device_sessions_and_the_cleanup()
         .call(screenshot(), tokio_util::sync::CancellationToken::new())
         .await;
     assert!(matches!(reply, Reply::Failed { .. }));
+}
+
+#[tokio::test]
+async fn the_cleanup_waits_for_an_install_the_hold_left_behind() {
+    let path = path().await;
+    let agent = path.open();
+    agent.claim().await.unwrap();
+    // What a hold's cut-off install leaves in the lease folder.
+    let session = path.dir.path().join(LEASE_FOLDER).join("session");
+    std::fs::create_dir_all(&session).unwrap();
+    let hold = session.join("0123456789abcdef0123456789abcdef");
+    let _markers = HoldMarkers::begin(&hold, &path.alias).unwrap();
+    let marker = std::fs::read_dir(&session).unwrap().next().unwrap();
+    let running = marker.unwrap().path().with_extension("running");
+    std::fs::write(&running, "shutdown").unwrap();
+
+    agent.release().await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(path.phase(), Some(Phase::Cleaning));
+    assert_eq!(path.state(), PhoneState::Cleaning);
+    // The app lands after the hold, and is removed before the phone is offered again.
+    path.probe
+        .state()
+        .apps
+        .get_mut(PHONE)
+        .unwrap()
+        .push("com.example.late".into());
+    assert!(path.probe.state().uninstalled.is_empty());
+    std::fs::remove_file(&running).unwrap();
+    path.until_ready().await;
+    assert_eq!(
+        path.probe.state().uninstalled,
+        [(PHONE.to_owned(), "com.example.late".to_owned())]
+    );
 }
 
 #[tokio::test]

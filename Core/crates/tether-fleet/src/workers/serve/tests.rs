@@ -21,7 +21,7 @@ use tether_fleet_client::worker::Baseline;
 use tokio::sync::{Notify, mpsc};
 
 use super::actions::{Host, Measured};
-use super::life::{Machine, live};
+use super::life::{Machine, live, noticed};
 use super::signals::{Stopper, Stops};
 use super::*;
 use crate::workers::marker;
@@ -416,6 +416,30 @@ async fn a_stop_during_the_start_deletes_the_device() {
 }
 
 #[tokio::test]
+async fn work_that_takes_too_long_is_told_once_and_goes_on() {
+    let told = AtomicUsize::default();
+    let slow = || {
+        told.fetch_add(1, SeqCst);
+    };
+    assert_eq!(noticed(async { 1 }, PATIENCE, slow).await, 1);
+    assert_eq!(told.load(SeqCst), 0);
+
+    let gate = Notify::new();
+    let work = async {
+        gate.notified().await;
+        2
+    };
+    let open = || {
+        told.fetch_add(1, SeqCst);
+        gate.notify_one();
+    };
+    // Only what `slow` does lets the work end.
+    let done = noticed(work, Duration::from_millis(10), open);
+    assert_eq!(tokio::time::timeout(PATIENCE, done).await.unwrap(), 2);
+    assert_eq!(told.load(SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_place_is_given_back_only_when_its_device_is_gone() {
     let (bench, life) = Bench::start(
         FakeMachine {
@@ -476,4 +500,58 @@ fn a_worker_has_its_folder_to_itself() {
     std::fs::create_dir(state.join(EMULATORS)).unwrap();
     let foreign = take_state(&state).err().unwrap();
     assert!(foreign.contains(EMULATORS), "{foreign}");
+}
+
+#[test]
+fn a_folder_that_is_open_to_others_is_refused_with_one_typed_line() {
+    let folder = folder(&[]);
+    let state = folder.path().join("state");
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let output = Output::with_sink(
+        true,
+        Box::new(move |event, line| {
+            sink.lock()
+                .unwrap()
+                .push((event.to_owned(), line.to_owned()))
+        }),
+    );
+    // A folder that is not there, or is as it should be, is no refusal.
+    output.refused_root(&folder.path().join("missing"));
+    drop(take_state(&state).unwrap());
+    output.refused_root(&state);
+    assert!(lines.lock().unwrap().is_empty());
+
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(take_state(&state).is_err());
+    output.refused_root(&state);
+    let lines = lines.lock().unwrap();
+    let [(event, line)] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(event, "root_rejected");
+    let place = folder.path().to_string_lossy();
+    assert!(!line.contains(place.as_ref()), "{line}");
+}
+
+#[test]
+fn a_device_folder_that_is_open_to_others_is_refused_with_one_typed_line() {
+    let folder = folder(&[]);
+    let state = folder.path().join("state");
+    let _lock = take_state(&state).unwrap();
+    std::fs::create_dir(state.join(WORLD)).unwrap();
+    std::fs::set_permissions(state.join(WORLD), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let output = Output::with_sink(
+        true,
+        Box::new(move |event, _| sink.lock().unwrap().push(event.to_owned())),
+    );
+    cannot_open(&HostError::Busy, &output);
+    assert!(events.lock().unwrap().is_empty());
+    let error = tether_android_host::World::open(&state.join(WORLD))
+        .err()
+        .unwrap();
+    cannot_open(&error, &output);
+    assert_eq!(*events.lock().unwrap(), ["sandbox_rejected"]);
 }

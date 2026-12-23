@@ -516,6 +516,7 @@ async fn the_device_list_and_explain_filter_by_os_platform_and_a_declared_label(
             "osVersion",
             "platform",
             "revision",
+            "serviceExcept",
             "serviceTier",
             "sessionId",
             "state"

@@ -41,12 +41,15 @@ GET /api/v1/devices/{sessionId}?revision={revision}&wait={seconds}
 ```
 
 The second is a WebSocket that speaks the same protocol. `wait` is optional, as for any other
-device. The hub
-answers 403 when it has no device pools. A hub from before lab phones ignores the header and lists
+device. The hub answers 403 when it has no device pools. A hub from before lab phones ignores the header and lists
 its virtual devices, so accept only rows whose `kind` is "physical" and that have a `lab` object.
 The hub does not count a lease for such a hold unless the pool sets a limit: end it yourself with
-`disconnect_device`. [Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent) says which tools a
-phone refuses.
+`disconnect_device`.
+
+A phone refuses `boot_device`, `shutdown_device`, `restart_with_build`, `fold`, `toggle_keyboard`
+and the `environment` of `launch_app`. Of the steps inside a device it takes only `uninstall_app`. It
+installs only builds whose `target` in the library is "device", and any APK that has code for it.
+[Lab phones](fleet-lab-phones.md#install-a-build-on-a-phone) says the rest.
 
 ## Framing
 
@@ -84,7 +87,8 @@ older hub leaves it out.
 
 A Mac can have [limits of its own](fleet-sessions.md#limits-of-a-mac). A program that sends the header
 `tether-limit-reasons: 1` with the claim also reads which one is reached: `ios_limit`,
-`android_limit`, `running_limit` or `memory_budget`. Without the header the reason is `capacity`.
+`android_limit`, `running_limit` or `memory_budget`. Without the header the reason is `capacity`. `low_memory` needs no
+header.
 
 After `ready`, the client sends requests:
 
@@ -124,21 +128,54 @@ Requests and replies refuse unknown fields. The tools a client can send, and the
 | `type_text` | `text`, optional `clear` (true or false) and `typing` ("auto", "direct" or "keys"); a Mac too old for `typing` refuses the call |
 | `press_key` | `key`: "return", "enter", "tab", "space", "backspace", "delete", "forwarddelete", "escape", "esc", "up", "down", "left", "right", "home", "end", "pageup" or "pagedown" |
 | `press_button` | `button`, as the device offers it ("home", "lock" and the like) |
-| `clear_app_data` | `bundle_id`: one exact app; the Mac asks for approval |
+| `clear_app_data` | `bundle_id`: one exact app; the Mac asks for approval. On a lab iPhone it uninstalls the app and installs the build of this hold again, and the reply says so |
 | `install_app` | only `buildId`: a build uploaded to the hub; the Mac asks for approval |
 | `restart_with_build` | only `buildId`: the build this hold installed. Restarts the device, installs the build again, clears its app's data and launches it, after one approval. Only when the device's row has restartWithBuild true |
 | `terminate_app` | `bundle_id`: one running app that a person installed |
 | `open_url` | `url`: an address with a scheme, never file:; the Mac asks for approval |
 | `launch_app` | `bundle_id`, or `buildId` of an installed build; optional `arguments` (an object), `terminate_running` (true or false), `wait_seconds` (1 to 120, 30 without it) for the app to draw, and `environment`: up to 32 variables named APP_… or QA_…, iOS simulators only, which needs `terminate_running` true |
+| `list_apps` | none, or `include_system` and `running_only` (true or false) |
+| `get_foreground_app` | none |
+| `uninstall_app` | `bundle_id`: one app a person installed; the Mac asks for approval every time. On a lab phone, never an app the phone keeps |
+| `set_app_permission` | `bundle_id`, `action` ("grant", "revoke" or "reset") and `service`, such as "photos" or "all" |
+| `list_app_permissions` | `bundle_id` |
+| `get_user_defaults` | `bundle_id`, optional `domain` (an app group of the app) and `key` |
+| `set_user_default` | `bundle_id`, `key` and `value` (any JSON but null, up to 48 KiB), optional `domain` and `type`: "string", "integer", "real", "bool", "date", "data", "array" or "dictionary" |
+| `delete_user_default` | `bundle_id` and `key`, optional `domain` |
+| `get_device_settings` | none |
+| `set_device_setting` | `setting`, a name from the answer to the row above, and `value` |
+| `set_device_language` | Simulator only. `language`, `region` or both, or only `locale`, such as "fr_CA" |
+| `set_time_zone` | `zone`, such as "Asia/Singapore" |
+| `set_location` | `latitude` and `longitude` in degrees |
+| `clear_location` | none |
+| `play_route` | `points`: 2 to 500 objects with a latitude and a longitude; optional `speed` in metres per second (0.1 to 1000) |
+| `set_status_bar` | at least one of `time`, `data_network`, `wifi_mode`, `wifi_bars` (0 to 3), `cellular_mode`, `cellular_bars` (0 to 4), `operator_name`, `battery_state`, `battery_level` (0 to 100) and `clean` (true or false) |
+| `clear_status_bar` | none |
+| `reset_keychain` | none; the Mac asks for approval every time |
+| `simulate_memory_warning` | none |
+| `simulate_biometric` | `sensor` ("face_id" or "touch_id") and `action` ("enroll", "unenroll", "match" or "nonmatch"); the Mac asks for approval every time |
+| `send_push_notification` | `bundle_id` and `payload`, an object of up to 8 KiB |
+| `incoming_call` | `action` ("ring" or "end") and `number` |
+| `incoming_sms` | `number` and `text` |
+| `read_logs` | none, or `process`, `subsystem`, `text`, `level` ("debug", "info", "notice", "error" or "fault"), `last_seconds` (1 to 86400) and `limit` (1 to 1000) |
+| `list_crash_reports` | none, or `kind` ("crash", "hang", "diagnostic" or "all"), `app`, `limit` (1 to 200) and `wait_seconds` (0 to 120) |
+| `read_crash_report` | `id` from the list, or `latest` (true) with optional `app` and `wait_seconds`; optional `raw` (true or false) |
 | `disconnect_device` | none: release the device and end the booking |
 
 The hub can add tools and arguments; an older hub answers an unknown one with `failed`. A Mac that is
-older than `open_url`, `terminate_app` or `restart_with_build` is never asked: the hub answers
-`failed` and says so.
+older than `open_url`, `terminate_app` or `restart_with_build`, or than builds for lab phones, is
+never asked: the hub answers `failed` and says so. The same goes for the tools from `list_apps` to
+`read_crash_report`, which act [inside the device](fleet-device-control.md#work-inside-the-held-device).
+They are for simulators and emulators, except that a lab phone takes `uninstall_app`. Their readings answer with a JSON document, which has
+`"cut":true` when there was more, and their changes with a sentence.
+
+On a device booked with [retention
+`none`](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind), `share_live`,
+`watch_activity` and `start_flow_video` fail with a sentence that says so, and the hold goes on.
 
 One more request, `lease_channel` without arguments, asks the hub for a second connection that
-carries the files and ports of the held device. What it answers and how the channel works is in
-[Files and ports of a held device](fleet-files-and-ports.md#how-it-works).
+carries the files and ports of the held device, and the commands of an emulator. What it answers and
+how the channel works is in [Files and ports of a held device](fleet-files-and-ports.md#how-it-works).
 
 ## A worked example
 
@@ -161,8 +198,8 @@ in base64, up to the 12 MiB reply limit.
 
 A request whose reply never arrives (the connection closed, the client gave up waiting, the
 process stopped) may or may not have run on the device. Report it as unknown and **never send it
-again** on its own: a repeated `type_text` types twice, a repeated `install_app` installs twice, a repeated `open_url`
-can order twice.
+again** on its own: a repeated `type_text` types twice, a repeated `install_app` installs twice, a
+repeated `open_url` can order twice and a repeated `send_push_notification` arrives twice.
 Look at the device (a screenshot or `query_ui_tree` on a new booking) before deciding.
 
 There is no reconnection. When the connection drops, the hub ends the booking and frees the device

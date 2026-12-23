@@ -110,14 +110,104 @@ fn limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NonZeroU32>, D
     serde::Deserialize::deserialize(d).map(Some)
 }
 
-pub(super) struct Pools(Option<HashMap<String, Grant>>);
+pub(super) struct Pools(Option<HashMap<String, Grant>>, Names);
+
+/// The operator's names for groups of Macs, by Mac. A name chooses among the Macs a token may use
+/// and gives no right to any.
+type Names = HashMap<String, Vec<String>>;
+
+/// The file: the rows alone, or the rows with names for groups of their Macs.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum File {
+    Rows(Vec<Grant>),
+    Named(Named),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    pools: Vec<Grant>,
+    #[serde(default)]
+    names: Groups,
+}
+
+/// The Macs of each name. A name given twice is refused, not merged.
+#[derive(Default)]
+struct Groups(Vec<(String, Vec<String>)>);
+
+impl<'de> serde::Deserialize<'de> for Groups {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Groups;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("names, each with a list of Mac IDs")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Groups, A::Error> {
+                let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+                while let Some((name, macs)) = map.next_entry::<String, Vec<String>>()? {
+                    if groups.iter().any(|(other, _)| *other == name) {
+                        return Err(serde::de::Error::custom("A name is given twice."));
+                    }
+                    groups.push((name, macs));
+                }
+                Ok(Groups(groups))
+            }
+        }
+        d.deserialize_map(Visitor)
+    }
+}
+
+/// The most names a file may give.
+const MAX_NAMES: usize = 64;
+
+/// The names by Mac, sorted; None when one is malformed or lists a Mac without a row.
+fn names(groups: Groups, grants: &HashMap<String, Grant>) -> Option<Names> {
+    if groups.0.len() > MAX_NAMES {
+        return None;
+    }
+    let mut names = Names::new();
+    for (name, macs) in groups.0 {
+        if !tether_hub_link::choice::valid_pool_name(&name) || macs.is_empty() {
+            return None;
+        }
+        for mac in macs {
+            if !grants.contains_key(&mac) {
+                return None;
+            }
+            let of_mac = names.entry(mac).or_default();
+            if of_mac.contains(&name) {
+                return None;
+            }
+            of_mac.push(name.clone());
+        }
+    }
+    for list in names.values_mut() {
+        list.sort_unstable();
+    }
+    Some(names)
+}
 
 impl Pools {
+    /// The IDs of the Macs the file names `name`, sorted; none without the name.
+    pub(super) fn macs_named(&self, name: &str) -> Vec<String> {
+        let mut macs: Vec<String> = (self.1.iter())
+            .filter(|(_, names)| names.iter().any(|other| other == name))
+            .map(|(mac, _)| mac.clone())
+            .collect();
+        macs.sort_unstable();
+        macs
+    }
+
     pub(super) fn load(root: &Path, required: bool) -> io::Result<Self> {
         let path = root.join("device-pools.json");
         match path.symlink_metadata() {
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self(None));
+                return Ok(Self(None, Names::new()));
             }
             Err(error) => return Err(error),
             Ok(meta) if !meta.is_file() => return Err(invalid()),
@@ -130,7 +220,10 @@ impl Pools {
         if data.len() > 65536 {
             return Err(invalid());
         }
-        let rows: Vec<Grant> = serde_json::from_slice(&data).map_err(|_| invalid())?;
+        let (rows, groups) = match serde_json::from_slice(&data).map_err(|_| invalid())? {
+            File::Rows(rows) => (rows, Groups::default()),
+            File::Named(file) => (file.pools, file.names),
+        };
         let mut grants = HashMap::new();
         for row in rows {
             let mut seen = std::collections::HashSet::new();
@@ -165,7 +258,8 @@ impl Pools {
                 return Err(invalid());
             }
         }
-        Ok(Self(Some(grants)))
+        let names = names(groups, &grants).ok_or_else(invalid)?;
+        Ok(Self(Some(grants), names))
     }
 
     pub(super) fn profile(
@@ -210,6 +304,11 @@ impl Pools {
             .find(|p| p.session_id == session && p.model == model && p.os_version == os)
     }
 
+    /// The names of the groups Mac `mac` is in.
+    pub(super) fn names_of(&self, mac: Option<&str>) -> &[String] {
+        mac.and_then(|id| self.1.get(id)).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether the operator wrote a pool file at all.
     pub(super) fn configured(&self) -> bool {
         self.0.is_some()
@@ -249,6 +348,12 @@ impl Pools {
     ) -> bool {
         mac.and_then(|id| self.0.as_ref()?.get(id))
             .is_none_or(|grant| grant.tags.iter().all(|tag| device.tags.contains(tag)))
+    }
+
+    /// Whether the row of `mac` lends only devices with certain tags.
+    pub(super) fn wants_tags(&self, mac: Option<&str>) -> bool {
+        mac.and_then(|id| self.0.as_ref()?.get(id))
+            .is_some_and(|grant| !grant.tags.is_empty())
     }
 
     /// How many devices `token` may hold and wait for at once, over all Macs: the smallest
@@ -307,7 +412,7 @@ fn valid(id: &str) -> bool {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags.",
+        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags. Names have 1 to 32 letters, digits, dots, hyphens or underscores, and list Macs that have a row.",
     )
 }
 
@@ -341,6 +446,51 @@ fn absent_policy_preserves_access_but_empty_and_malformed_never_open_it() {
     assert!(!pools.allows(mac, id, Mode::Shared));
     assert!(!pools.allows(None, id, Mode::SingleUse));
     assert!(!pools.allows(mac, "other", Mode::SingleUse));
+}
+
+#[test]
+fn a_name_groups_macs_that_have_a_row_and_grants_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = ("0123456789012345678901", "0123456789012345678902");
+    let token = "abcdefghijabcdefghij_-";
+    let rows = serde_json::json!([
+        {"mac": first, "mode": "shared", "tokens": [token]},
+        {"mac": second, "mode": "shared", "tokens": []},
+    ]);
+    let load = |text: String| {
+        std::fs::write(dir.path().join("device-pools.json"), text).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    let named = |names: &str| load(format!(r#"{{"pools":{rows},"names":{names}}}"#));
+    let pools = named(&format!(
+        r#"{{"nightly":["{first}"],"mobile":["{first}","{second}"]}}"#
+    ))
+    .unwrap();
+    assert_eq!(pools.names_of(Some(first)), ["mobile", "nightly"]);
+    assert_eq!(pools.names_of(Some(second)), ["mobile"]);
+    assert!(pools.names_of(None).is_empty());
+    assert!(pools.allows(Some(first), token, Mode::Shared));
+    assert!(!pools.allows(Some(second), token, Mode::Shared));
+    // The rows alone, as before, and rows in the new form without a name.
+    for text in [rows.to_string(), format!(r#"{{"pools":{rows}}}"#)] {
+        let pools = load(text).unwrap();
+        assert!(pools.names_of(Some(first)).is_empty());
+        assert!(pools.allows(Some(first), token, Mode::Shared));
+    }
+    let long = "n".repeat(33);
+    for bad in [
+        format!(r#"{{"{long}":["{first}"]}}"#),
+        format!(r#"{{"":["{first}"]}}"#),
+        format!(r#"{{"no name":["{first}"]}}"#),
+        format!(r#"{{"a":["{first}","{first}"]}}"#),
+        format!(r#"{{"a":["{first}"],"a":["{second}"]}}"#),
+        r#"{"a":["0123456789012345678903"]}"#.to_owned(),
+        r#"{"a":[]}"#.to_owned(),
+        r#"{"a":"0123456789012345678901"}"#.to_owned(),
+    ] {
+        assert!(named(&bad).is_err(), "{bad}");
+    }
+    assert!(load(format!(r#"{{"names":{{}},"rows":{rows}}}"#)).is_err());
 }
 
 #[test]

@@ -76,6 +76,7 @@ extension SimulatorSlimBoot {
             for labels in groups.values { off.formUnion(labels) }
             off.formUnion(disable.intersection(optionalServices))
         }
+        for feature in tier.except { off.formUnion(groups[feature] ?? []) }
         return labels(off: off, keep: tier.keep)
     }
 

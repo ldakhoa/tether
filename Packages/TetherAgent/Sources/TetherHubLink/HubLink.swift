@@ -139,9 +139,30 @@ public final class HubLink: Sendable {
         public static let ports = Self(rawValue: 2)
     }
 
+    /// What this Mac keeps between two starts for the hub.
+    private let memory: Memory?
+
+    /// What a Mac keeps between two starts so that its hub hears of everything: the events that
+    /// did not reach the hub before Tether quit, which settings its owner ran it with, and the
+    /// devices whose cleanup it gave up on.
+    public struct Memory: Sendable, Equatable {
+        /// A folder of the link's own.
+        let folder: URL
+        /// Each setting's value by the name of its option. Only the names of those that changed
+        /// since the last connection leave the Mac, and the folder holds no value either.
+        let settings: [String: String]
+
+        /// - Parameter state: the state folder of the program that runs the link.
+        public init(state: URL, settings: [String: String] = [:]) {
+            folder = state.appending(path: "Fleet/Events", directoryHint: .isDirectory)
+            self.settings = settings
+        }
+    }
+
     /// The registry the hub's screen previews are taken from, or nil when this Mac offers none.
     private let previews: DeviceRegistry?
     private let baseline: Baseline?
+    private let creation: Creation?
 
     /// The baseline this Mac's disposable device was made from, so that the hub can show it. The
     /// link also reports the baselines of the pool, from one worker of the pool at a time.
@@ -221,17 +242,27 @@ public final class HubLink: Sendable {
         var link: FfiHubLink?
         /// The page port `link` connects circuits to.
         var linkPort: UInt16?
+        /// Whether the link stays when the page closes (`HubLink.outlivePage()`).
+        var outlivesPage = false
         /// Which link `status_changed` calls are still listened to: a link replaced after the
         /// port changed reports `Stopped` late, and that is not this object's state.
         var generation = 0
         var connection = UUID()
         var tasks: [Task<Void, Never>] = []
+        /// What tells the hub about the devices, and the task that feeds it.
+        var deviceReports: (reports: HubLinkDeviceReports, task: Task<Void, Never>)?
+        /// The closed link of a Mac that quits: it takes the last events.
+        var left: FfiHubLink?
+        /// The devices whose stop was told since then.
+        var stoppedSince: Set<String> = []
         /// Events reported while there is no link yet, oldest first, at most
         /// `HubLink.pendingLimit`; the first link gets them in order.
         var pending: [PendingEvent] = []
         /// The memory pressure level last reported, `normal` included, which a new link starts
         /// with: an alert the hub raised over an earlier link clears only when it hears `normal`.
         var memoryLevel = "normal"
+        /// The worker pool whose supervisor leaves its events for this Mac to take along.
+        var eventPool: String?
     }
 
     private struct AgentAccess: Equatable {
@@ -245,6 +276,7 @@ public final class HubLink: Sendable {
         let reason: String?
         let count: UInt32?
         var at: Int64?
+        var baseline: String?
     }
 
     /// The most events kept before the first link exists.
@@ -273,12 +305,14 @@ public final class HubLink: Sendable {
     ///   - previews: the registry to take small stills of the devices' screens from when the hub
     ///     asks for one; nil offers none.
     ///   - baseline: what a disposable worker's device was made from; nil for any other Mac.
+    ///   - creation: what a worker without a device yet may make for a booking; nil makes none.
+    ///   - memory: what this Mac keeps for the hub between two starts; nil keeps nothing.
     /// - Throws: `HubLinkError` when the address cannot be used.
     public init(
         server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: Agents? = nil,
         labPhones: LabPhones? = nil, statement: MacStatement = MacStatement(),
         components: Components? = nil, updates: Updates? = nil, previews: DeviceRegistry? = nil,
-        baseline: Baseline? = nil
+        baseline: Baseline? = nil, creation: Creation? = nil, memory: Memory? = nil
     ) throws {
         self.statement = statement
         self.hub = try Self.origin(of: hub)
@@ -287,6 +321,8 @@ public final class HubLink: Sendable {
         self.updates = updates
         self.previews = previews
         self.baseline = baseline
+        self.creation = creation
+        self.memory = memory
         self.server = server
         self.agents = agents
         self.token = token
@@ -340,7 +376,12 @@ public final class HubLink: Sendable {
             })
         }
         if let sessions {
-            tasks.append(contentsOf: HubLinkDeviceReports.start(self, sessions: sessions))
+            let deviceReports = HubLinkDeviceReports.start(self, sessions: sessions)
+            let ended = state.withLock { state -> Bool in
+                if !state.stopped { state.deviceReports = deviceReports }
+                return state.stopped
+            }
+            if ended { deviceReports.task.cancel() }
             tasks.append(Task { [weak self] in
                 for await _ in await sessions.updates() {
                     guard let self else { return }
@@ -351,6 +392,20 @@ public final class HubLink: Sendable {
                 for await _ in await sessions.startWaitUpdates() {
                     guard let self else { return }
                     self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+            // Nothing says when starts begin or stop waiting for memory, and the hub keeps requests
+            // in its queue by what this Mac told it last.
+            tasks.append(Task { [weak self] in
+                var told = false
+                while !Task.isCancelled {
+                    let isShort = await sessions.isShortOfMemory
+                    if isShort != told {
+                        told = isShort
+                        guard let self else { return }
+                        self.state.withLock { $0.link }?.devicesChanged()
+                    }
+                    try? await Task.sleep(for: .seconds(5))
                 }
             })
         }
@@ -365,17 +420,73 @@ public final class HubLink: Sendable {
     /// connected at once. The server forgets the pairings made through the hub and closes a code
     /// opened for a member; pairings made at the Mac stay. The object cannot be started again.
     public func stop() async {
+        await close(leaving: false)
+    }
+
+    /// Does what `stop()` does, for a Mac that quits: what happens to its devices until
+    /// ``keepEvents(within:)`` is still taken down. A link without a ``Memory`` just stops.
+    public func leave() async {
+        await close(leaving: memory != nil)
+    }
+
+    /// Keeps the link when the browser endpoints close from now on, for a disposable worker: they
+    /// close before its device is deleted, and the hub still has to hear how that went. Nobody
+    /// reaches the page through the hub any more. The link ends with `stop()` or `leave()`.
+    public func outlivePage() {
+        state.withLock { $0.outlivesPage = true }
+    }
+
+    /// How long a quitting Mac waits for its disk.
+    public static let keepWait: Duration = .milliseconds(250)
+
+    /// Writes the events that did not reach the hub to this Mac's private file, once its last
+    /// device is shut down after ``leave()``: they go to the hub, with their own times, when the
+    /// Mac connects again. Takes little more than `within`, and nothing waits for it but the quit.
+    public func keepEvents(within: Duration = keepWait) async {
+        let (link, deviceReports) = state.withLock { ($0.left, $0.deviceReports) }
+        guard let link else { return }
+        if let deviceReports {
+            // The stream ends, and with it the task, after the reports it holds.
+            await server.deviceSessions?.endReports()
+            await deviceReports.task.value
+            deviceReports.reports.leave()
+        }
+        _ = await link.keepEvents(timeoutMs: Self.milliseconds(within))
+    }
+
+    /// Writes down as well that Tether shut `devices` down for its owner because it quits. Those
+    /// whose stop is told already are left out. It may come before ``keepEvents(within:)``, which
+    /// waits for every session to end, or after it.
+    public func keepStops(of devices: [String], within: Duration = keepWait) async {
+        let (link, untold) = state.withLock { state in
+            (state.left, devices.filter { !state.stoppedSince.contains($0) })
+        }
+        guard let link, !untold.isEmpty else { return }
+        for device in untold { report(event: "stopped", device: device, reason: DeviceStopReason.person.rawValue) }
+        _ = await link.keepEvents(timeoutMs: Self.milliseconds(within))
+    }
+
+    private func close(leaving: Bool) async {
         let (link, tasks) = state.withLock { state -> (FfiHubLink?, [Task<Void, Never>]) in
             state.stopped = true
             state.generation += 1
+            var tasks = state.tasks
+            if leaving, let link = state.link {
+                state.left = link
+            } else if state.left == nil {
+                if let deviceReports = state.deviceReports { tasks.append(deviceReports.task) }
+                state.deviceReports = nil
+            }
             defer {
                 state.link = nil
                 state.tasks = []
             }
-            return (state.link, state.tasks)
+            return (state.link, tasks)
         }
         tasks.forEach { $0.cancel() }
         await link?.stop()
+        // At once, too: the system may end the program before its devices are shut down.
+        if leaving { _ = await link?.keepEvents(timeoutMs: Self.milliseconds(Self.keepWait)) }
         server.forgetMemberPairings()
         setStatus(.stopped)
         statuses.finish()
@@ -398,21 +509,39 @@ public final class HubLink: Sendable {
 
     /// Tells the hub that something happened on this Mac, such as `warmed` or
     /// `cleanup_unconfirmed`, about device `device`, with a short code `reason` and a number
-    /// `count`, at `at` in seconds since 1970, or now. A hub that takes such reports gets it as
-    /// soon as the link is up; the link keeps a bounded number while it is down, and a hub from
-    /// before such reports gets none. Never blocks.
+    /// `count`, at `at` in seconds since 1970, or now, and the `name@version` of a `baseline`. A
+    /// hub that takes such reports gets it as soon as the link is up; the link keeps a bounded
+    /// number while it is down, and a hub from before such reports gets none. Never blocks.
     public func report(
-        event: String, device: String? = nil, reason: String? = nil, count: UInt32? = nil, at: Int64? = nil
+        event: String, device: String? = nil, reason: String? = nil, count: UInt32? = nil, at: Int64? = nil,
+        baseline: String? = nil
     ) {
         let link = state.withLock { state -> FfiHubLink? in
-            guard state.link == nil else { return state.link }
+            if let link = state.link { return link }
+            if let link = state.left {
+                if event == "stopped", let device { state.stoppedSince.insert(device) }
+                return link
+            }
             if !state.stopped {
-                state.pending.append(PendingEvent(event: event, device: device, reason: reason, count: count, at: at))
+                state.pending.append(
+                    PendingEvent(event: event, device: device, reason: reason, count: count, at: at, baseline: baseline)
+                )
                 if state.pending.count > Self.pendingLimit { state.pending.removeFirst() }
             }
             return nil
         }
-        link?.reportEvent(event: event, device: device, reason: reason, count: count, at: at)
+        link?.reportEvent(event: event, device: device, reason: reason, count: count, at: at, baseline: baseline)
+    }
+
+    /// Also tells the hub what the supervisor of the worker pool at `pool` leaves there for it:
+    /// the supervisor has no link of its own. One worker of the pool does it at a time.
+    public func carryEvents(ofPool pool: URL) {
+        let path = pool.path(percentEncoded: false)
+        let link = state.withLock { state -> FfiHubLink? in
+            state.eventPool = path
+            return state.link
+        }
+        link?.carryPoolEvents(pool: path)
     }
 
     /// Reports memory pressure level `level` (`normal`, `warning` or `critical`).
@@ -427,8 +556,11 @@ public final class HubLink: Sendable {
     @discardableResult
     public func flushEvents(within: Duration) async -> Bool {
         guard let link = state.withLock({ $0.link }) else { return true }
-        let milliseconds = within.components.seconds * 1000 + within.components.attoseconds / 1_000_000_000_000_000
-        return await link.flushEvents(timeoutMs: UInt32(clamping: milliseconds))
+        return await link.flushEvents(timeoutMs: Self.milliseconds(within))
+    }
+
+    private static func milliseconds(_ duration: Duration) -> UInt32 {
+        UInt32(clamping: duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
     /// Lets fleet agents in, or keeps them out. A change joins the hub again, which ends the
@@ -488,6 +620,7 @@ public final class HubLink: Sendable {
                 config: FfiHubLinkConfig(
                     hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil,
                     leaseFolder: agents?.leaseFolder.path, leaseFiles: access.extras.contains(.files),
+                    keepFreeDisk: (agents?.server.registry ?? previews)?.disk?.minimum,
                     labStateDir: labPhones?.stateDirectory, labAutoEnroll: labPhones?.autoEnroll ?? false,
                     serviceTiers: statement.acceptedTiers.map(\.rawValue).sorted(), watching: statement.allowsWatching,
                     startSeconds: startSeconds,
@@ -495,15 +628,19 @@ public final class HubLink: Sendable {
                     acceptAndroidLicenses: components?.acceptAndroidLicenses ?? false,
                     componentStateDir: components?.stateDirectory,
                     reportsUpdates: updates != nil, hubUpdates: updates == .fromHub,
-                    baselinePool: baseline?.pool, baselinePin: baseline?.pin
+                    baselinePool: baseline?.pool, baselinePin: baseline?.pin,
+                    creation: access.allowed ? creation?.rules : nil,
+                    memoryFolder: memoryFolder(), settings: settings(with: access)
                 ),
                 host: host,
                 load: load?.watch,
                 agents: access.allowed ? agents?.server.core : nil,
-                ports: access.extras.contains(.ports) ? agents?.devicePorts.map(DevicePortsBridge.init) : nil
+                ports: access.extras.contains(.ports) ? agents?.devicePorts.map(DevicePortsBridge.init) : nil,
+                shell: access.allowed ? agents?.devicePorts.map(DevicePortsBridge.init) : nil,
+                maker: access.allowed ? creation.map { DeviceMakerBridge($0.maker) } : nil
             )
-            let (kept, pending) = state.withLock { state -> (Bool, [PendingEvent]) in
-                guard state.generation == generation, !state.stopped else { return (false, []) }
+            let (kept, pending, eventPool) = state.withLock { state -> (Bool, [PendingEvent], String?) in
+                guard state.generation == generation, !state.stopped else { return (false, [], nil) }
                 state.link = link
                 state.linkPort = port
                 var pending = state.pending
@@ -513,11 +650,13 @@ public final class HubLink: Sendable {
                 if !pending.contains(where: { $0.event == "worker_pressure" }) {
                     pending.append(PendingEvent(event: "worker_pressure", device: nil, reason: state.memoryLevel, count: nil))
                 }
-                return (true, pending)
+                return (true, pending, state.eventPool)
             }
+            if let eventPool { link.carryPoolEvents(pool: eventPool) }
             for event in pending {
                 link.reportEvent(
-                    event: event.event, device: event.device, reason: event.reason, count: event.count, at: event.at
+                    event: event.event, device: event.device, reason: event.reason, count: event.count, at: event.at,
+                    baseline: event.baseline
                 )
             }
             if !kept { Task { await link.stop() } }
@@ -528,17 +667,38 @@ public final class HubLink: Sendable {
         }
     }
 
+    /// The folder of the link's memory, whose own parent exists: the core makes only the last one.
+    private func memoryFolder() -> String? {
+        guard let folder = memory?.folder else { return nil }
+        try? FileManager.default.createDirectory(
+            at: folder.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        return folder.path(percentEncoded: false)
+    }
+
+    /// The owner's settings, with what agents may use now under the names of its options.
+    private func settings(with access: AgentAccess) -> [FfiHubSetting] {
+        guard var settings = memory?.settings else { return [] }
+        for (name, isOn) in [
+            ("fleet-agent-access", access.allowed), ("fleet-agent-files", access.extras.contains(.files)),
+            ("fleet-agent-ports", access.extras.contains(.ports)),
+        ] { settings[name] = isOn ? "on" : "off" }
+        return settings.sorted { $0.key < $1.key }.map { FfiHubSetting(name: $0.key, value: $0.value) }
+    }
+
     private func leave(then status: HubLinkStatus) {
-        let link = state.withLock { state -> FfiHubLink? in
-            guard !state.stopped else { return nil }
+        let left = state.withLock { state -> (link: FfiHubLink?, stays: Bool) in
+            guard !state.outlivesPage || state.link == nil else { return (nil, true) }
+            guard !state.stopped else { return (nil, false) }
             state.generation += 1
             defer {
                 state.link = nil
                 state.linkPort = nil
             }
-            return state.link
+            return (state.link, false)
         }
-        if let link { Task { await link.stop() } }
+        guard !left.stays else { return }
+        if let link = left.link { Task { await link.stop() } }
         setStatus(status)
     }
 
@@ -584,7 +744,7 @@ public struct HubLinkError: LocalizedError, Equatable, Sendable {
 }
 
 extension FfiHubLinkError {
-    fileprivate var message: String {
+    var message: String {
         switch self {
         case .Refused(let message): message
         }
@@ -827,7 +987,7 @@ final class LinkHost: FfiHubLinkHost {
             case .refused(let reason): return .refused(sentence: reason)
             case .capacity: return .refused(sentence: "The Mac has reached its agent device limit.")
             case .anotherStarting: return .refused(sentence: "Another device is waiting or starting on the Mac.")
-            case .lowMemory: return .refused(sentence: "The Mac is critically low on memory.")
+            case .lowMemory: return .refused(sentence: StartLimit.pressure.refusal)
             case .load: return .refused(sentence: "The Mac is above its load limit.")
             case .limit(let reason):
                 return .refused(sentence: StartLimit(rawValue: reason)?.refusal ?? "The Mac has no place for another device.")
@@ -859,6 +1019,22 @@ final class LinkHost: FfiHubLinkHost {
     func releaseAgent(device: String, owner: String) async {
         await videos?.discard(owner: owner)
         await sessions?.agentDone(device, agent: .agent(name: owner))
+    }
+
+    func restoreAfterHold(device: String, owner: String, restore: FfiHoldRestore) async -> Bool {
+        await sessions?.cleanUp(device, afterHoldOf: owner, kind: Self.restoring) { try await Self.run(restore) } ?? false
+    }
+
+    func restoreLeftover(device: String, restore: FfiHoldRestore) async {
+        await sessions?.cleanUpLeftovers(on: device, kind: Self.restoring) { try await Self.run(restore) }
+    }
+
+    private static let restoring = "holdChanges"
+
+    private static func run(_ restore: FfiHoldRestore) async throws {
+        guard await restore.run() else {
+            throw DeviceError.operationFailed("The device is not back the way it was before the hold.")
+        }
     }
 
     /// Whether the device sessions are done with `device`: nobody holds it and the cleanup of
@@ -901,6 +1077,13 @@ final class LinkHost: FfiHubLinkHost {
             ConfirmedMemberSession(device: $0.device, member: $0.member, session: $0.session)
         })
         await sessions?.confirmMemberSessions(snapshot, current: owner.membershipCheck(generation: generation))
+    }
+
+    func asksAboutUnwantedDevices() -> Bool { sessions != nil }
+
+    func unwantedDevices(devices: [String]) async {
+        guard let owner, owner.isCurrent(generation: generation), !Task.isCancelled else { return }
+        await sessions?.setUnwantedAtHub(Set(devices))
     }
 
     func admission(loadLimitPercent: UInt32?, agentDevices: UInt32?) async {
@@ -970,7 +1153,8 @@ func hubDevice(
         platform: device.platform.rawValue,
         osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
         serviceTier: device.isSlim && device.state == .booted ? device.serviceTier?.name.rawValue ?? "reduced" : nil,
-        workerImage: singleUse ? workerImage(device) : nil,
+        workerImage: singleUse
+            ? device.runtimeID.flatMap { workerImage($0, kind: device.kind, platform: device.platform) } : nil,
         capabilities: device.kind == .physical ? 0 : device.inventoryCapabilities?.rawValue ?? 0,
         state: device.state.rawValue,
         session: session,
@@ -992,12 +1176,11 @@ extension FfiDeviceFacts {
 
 /// A public runtime identifier for a disposable device. Keep SDK roots, names
 /// of custom images and paths out of the report. The hub checks this again.
-private func workerImage(_ device: DeviceDescriptor) -> String? {
-    guard let id = device.runtimeID else { return nil }
+func workerImage(_ id: String, kind: DeviceKind, platform: DevicePlatform) -> String? {
     func version(_ part: Substring) -> Bool {
         (1...3).contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) }
     }
-    switch (device.kind, device.platform) {
+    switch (kind, platform) {
     case (.simulator, .iOS), (.simulator, .iPadOS):
         let prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
         guard id.hasPrefix(prefix) else { return nil }

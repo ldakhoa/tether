@@ -18,6 +18,10 @@ import Testing
         #expect(forwarded?.reason == "service_version_unclear")
         let stalled = DaemonHubEvents.translate("boot_stalled", fields: ["device": "Test", "stage": "bootstatus"])
         #expect(stalled?.event == "boot_stalled" && stalled?.device == "Test" && stalled?.reason == "bootstatus")
+        let creation = DaemonHubEvents.translate("creation_stalled", fields: ["stage": "clone"])
+        #expect(creation?.event == "creation_stalled" && creation?.device == nil && creation?.reason == "clone")
+        let deletion = DaemonHubEvents.translate("cleanup_stalled", fields: ["device": "Test", "stage": "delete"])
+        #expect(deletion?.event == "cleanup_stalled" && deletion?.device == "Test" && deletion?.reason == "delete")
         let driver = DaemonHubEvents.translate("driver_started", fields: ["device": "Test", "backend": "hid"])
         #expect(driver?.event == "driver_started" && driver?.reason == "hid")
         let idle = DaemonHubEvents.translate("idle_cpu", fields: ["device": "Test", "tier": "slim", "cpu": "7", "pool_slot": "2"])
@@ -32,15 +36,22 @@ import Testing
     @Test func aSettledDeviceIsToldByItsBaselineAndSeconds() {
         let fields = [
             "device": "00000000-0000-0000-0000-00000000A001", "baseline": "shop@2", "seconds": "41", "quiet": "true",
+            "outcome": "quiet",
         ]
-        let started = DaemonHubEvents.translate("settle_started", fields: fields.filter { $0.key != "seconds" })
+        let started = DaemonHubEvents.translate("settle_started", fields: fields.filter { ["device", "baseline"].contains($0.key) })
         #expect(started?.event == "settle_started")
+        #expect(started?.baseline == "shop@2")
         #expect(started?.reason == "shop@2")
         #expect(started?.count == nil)
         let ended = DaemonHubEvents.translate("settle_ended", fields: fields)
         #expect(ended?.device == "00000000-0000-0000-0000-00000000A001")
-        #expect(ended?.reason == "shop@2")
+        #expect(ended?.reason == "quiet")
+        #expect(ended?.baseline == "shop@2")
         #expect(ended?.count == 41)
+        for outcome in ["limit", "interrupted"] {
+            let ended = DaemonHubEvents.translate("settle_ended", fields: fields.merging(["outcome": outcome]) { $1 })
+            #expect(ended?.reason == outcome)
+        }
         // A device made without a baseline has no name to report.
         #expect(DaemonHubEvents.translate("settle_ended", fields: ["seconds": "41"]) == nil)
         #expect(DaemonHubEvents.translate("baseline_copied", fields: ["copy_ms": "3"]) == nil)

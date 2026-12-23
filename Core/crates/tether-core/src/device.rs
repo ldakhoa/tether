@@ -1070,6 +1070,30 @@ pub trait DeviceBackend: Send + Sync {
         None
     }
 
+    /// The simulators and emulators that run on this Mac, for `tether shutdown --all`. None when
+    /// the backend cannot tell which ones this Tether started.
+    async fn running_devices(&self) -> Option<Vec<RunningDevice>> {
+        None
+    }
+
+    /// Shuts down a device this Tether started, while it is still the one `registration` names.
+    /// One that somebody uses is refused, unless `use_id` names that very use
+    /// ([`RunningDevice::use_id`]), which then ends first.
+    async fn shutdown_started(
+        &self,
+        _id: &str,
+        _registration: &str,
+        _use_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("shutting down".into()))
+    }
+
+    /// Why nothing that fills this Mac's disk may begin now, for the caller to read; None while
+    /// there is room, or when the backend keeps none free.
+    async fn disk_shortage(&self) -> Option<String> {
+        None
+    }
+
     /// Returns once the device is booted and ready for `open_session`.
     async fn boot(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("booting".into()))
@@ -1257,6 +1281,38 @@ impl DeviceRegistry {
         None
     }
 
+    /// The first backend's answer to [`DeviceBackend::running_devices`].
+    pub async fn running_devices(&self) -> Option<Vec<RunningDevice>> {
+        for backend in &self.backends {
+            if let Some(devices) = backend.running_devices().await {
+                return Some(devices);
+            }
+        }
+        None
+    }
+
+    pub async fn shutdown_started(
+        &self,
+        id: &str,
+        registration: &str,
+        use_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        self.backend_owning(id)
+            .await?
+            .shutdown_started(id, registration, use_id)
+            .await
+    }
+
+    /// The first backend's answer to [`DeviceBackend::disk_shortage`].
+    pub async fn disk_shortage(&self) -> Option<String> {
+        for backend in &self.backends {
+            if let Some(shortage) = backend.disk_shortage().await {
+                return Some(shortage);
+            }
+        }
+        None
+    }
+
     // Discovery tolerates incomplete inventories. A pinned action cannot
     // prove uniqueness if one of the providers failed to report.
     async fn unique_owner(
@@ -1298,6 +1354,15 @@ impl DeviceRegistry {
     pub async fn exact_device(&self, id: &str) -> Option<DeviceDescriptor> {
         let (_, device) = self.unique_owner(id, false).await.ok()??;
         Some(device)
+    }
+
+    /// [`Self::exact_virtual_device`] for a caller that must tell a device that is gone (none)
+    /// from one the Mac could not list just now (an error). Asks the backends again.
+    pub async fn listed_virtual_device(&self, id: &str) -> DeviceResult<Option<DeviceDescriptor>> {
+        let device = self.unique_owner(id, true).await?;
+        Ok(device
+            .map(|(_, device)| device)
+            .filter(|device| matches!(device.kind, DeviceKind::Simulator | DeviceKind::Emulator)))
     }
 
     pub async fn exact_virtual_device(&self, id: &str) -> Option<DeviceDescriptor> {
@@ -1512,6 +1577,26 @@ impl DeviceRegistry {
         }
         Err(DeviceError::DeviceNotFound(id.to_owned()))
     }
+}
+
+/// A simulator or emulator that runs on this Mac, as `tether shutdown --all` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RunningDevice {
+    pub id: String,
+    pub name: String,
+    /// "iOS 26.3".
+    pub os: String,
+    /// Names this start of the device when this Tether started it. None for one that something
+    /// else started, which Tether never shuts down by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
+    /// Who or what uses it now, to follow its name: "held by an agent". None when nobody does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<String>,
+    /// Names the use that `used_by` describes, so that ending it never ends the next one. No key to
+    /// anybody's session. None when nobody uses the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_id: Option<String>,
 }
 
 /// Synchronously recheck a registration after an operation that could have outlived it.

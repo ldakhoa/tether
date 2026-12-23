@@ -489,6 +489,29 @@ extension DeviceSessions {
         holds[deviceID]?.work.cleanups["flowVideo-" + token.uuidString] = nil
     }
 
+    /// Leaves `cleanup` for the end of a named agent's hold, however it ends. The device is offered
+    /// to nobody before it succeeded. It replaces an earlier one of the same `kind`. False when
+    /// `owner` does not hold the device now.
+    public func cleanUp(
+        _ deviceID: String, afterHoldOf owner: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void
+    ) -> Bool {
+        guard let hold = holds[deviceID], hold.holder == .agent(name: owner),
+              let ticket = beginWork(on: deviceID, under: hold.accessGrant, limit: .seconds(1), withdraw: {})
+        else { return false }
+        leaveCleanup(kind, for: ticket, cleanup)
+        endWork(ticket)
+        return true
+    }
+
+    /// Runs `cleanup` now, for a hold that ended with an earlier run of this Mac, and offers the
+    /// device to nobody before it succeeded. A session on the device waits as after a takeover.
+    public func cleanUpLeftovers(
+        on deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void
+    ) {
+        startDrain(
+            deviceID, sessions: [], calls: [:], cleanups: [PendingCleanup(session: UUID(), kind: kind, run: cleanup)])
+    }
+
     private func beginAgentWork(
         _ deviceID: String, under grant: SessionAccessGrant, current: @Sendable () -> Bool
     ) -> AgentWorkFinish? {

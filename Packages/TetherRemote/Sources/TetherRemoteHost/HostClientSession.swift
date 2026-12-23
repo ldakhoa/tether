@@ -39,6 +39,12 @@ actor HostClientSession {
     private let logWatch = BrowserLogWatch()
     private var replays: [String: (request: UInt32, call: UUID)] = [:]
 
+    /// Whether this client streams the device, opens it or installs an app on it now.
+    func uses(_ deviceID: String) -> Bool {
+        streams.values.contains { $0.deviceID == deviceID } || starting[deviceID] != nil
+            || appInstall?.deviceID == deviceID
+    }
+
     private(set) var clientID: String?
     private(set) var clientName: String?
     private var deviceTask: Task<Void, Never>?
@@ -368,6 +374,11 @@ actor HostClientSession {
         }
     }
 
+    /// Asked before the first bytes of an upload, which the Mac keeps on its disk until it is complete.
+    private func checkDisk() throws {
+        if let shortage = registry.disk?.shortage() { throw RemoteToolRefusal(shortage) }
+    }
+
     private func receiveMediaChunk(
         requestID: UInt32, deviceID: String, fileExtension: String, offset: Int, totalBytes: Int, data: Data,
         grant: SessionAccessGrant?
@@ -383,6 +394,7 @@ actor HostClientSession {
                 throw RemoteToolRefusal("Wait for the current media import to finish.", code: .busy)
             }
             if offset == 0 {
+                try checkDisk()
                 mediaUpload = try BrowserMediaUpload(deviceID: deviceID, fileExtension: fileExtension, totalBytes: totalBytes)
             }
             guard mediaUpload != nil else { throw RemoteToolRefusal("Start the media upload again.") }
@@ -453,6 +465,7 @@ actor HostClientSession {
             }
             if offset == 0 {
                 appUpload = nil
+                try checkDisk()
                 let sessionID = await server.deviceSessions?.installSession(id, deviceID)
                 if sessionID == nil, let clientID, server.sessionPerson(forClient: clientID)?.memberID != nil {
                     throw RemoteToolRefusal("Open a device session before installing a build.")

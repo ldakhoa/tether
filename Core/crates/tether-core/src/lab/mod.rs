@@ -24,7 +24,7 @@ pub mod hold;
 pub mod probe;
 pub mod store;
 
-pub use hold::{HeldPhones, LabEvent, LabHost, Offered, PhoneState, SessionsGate};
+pub use hold::{AppRefusal, HeldPhones, LabEvent, LabHost, Offered, PhoneState, SessionsGate};
 pub use store::{LabStore, Phone};
 
 /// The phone platforms a lab can hold. iPadOS counts as iOS here; the form tells them apart.
@@ -108,6 +108,9 @@ pub struct Attached {
     pub connection: Connection,
     pub model: String,
     pub os: String,
+    /// Android: the ABIs the phone runs, its own first.
+    #[serde(default)]
+    pub abis: Vec<String>,
     pub form: Form,
     pub condition: Condition,
     /// A simulator or emulator that a tool lists among real devices.

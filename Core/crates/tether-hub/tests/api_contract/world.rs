@@ -8,6 +8,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, Request};
+use tether_hub_link::agent_label;
 use tether_hub_link::dial::Dialer;
 use tether_hub_link::lease::{self, Grant};
 use tether_hub_link::mac::Tiers;
@@ -19,7 +20,7 @@ use super::fixtures::{FORM, multipart};
 use super::mac::ScriptedMac;
 use super::proxy::Signer;
 use super::routes::{Body, Call, Route, UPGRADE, Who};
-use super::support::{Fleet, PageServer, SteadyLoad, eventually, wait_for};
+use super::support::{Answer, Fleet, PageServer, SteadyLoad, eventually, wait_for};
 
 /// What one call did.
 pub struct Seen {
@@ -217,11 +218,15 @@ impl World {
             self.token_id(Who::Developer, "My devices").await,
             self.token_id(Who::Qa, "My devices").await,
         ];
-        let pools = json!([
-            {"mac": self.token_id(Who::Admin, "Mac").await, "mode": "shared", "tokens": devices},
-            {"mac": self.token_id(Who::Admin, "Lab Mac").await, "mode": "agents_only", "tokens": devices,
-             "lab_phones": ["tag:demo"]},
-        ]);
+        let mac = self.token_id(Who::Admin, "Mac").await;
+        let lab = self.token_id(Who::Admin, "Lab Mac").await;
+        let pools = json!({
+            "pools": [
+                {"mac": mac, "mode": "shared", "tokens": devices},
+                {"mac": lab, "mode": "agents_only", "tokens": devices, "lab_phones": ["tag:demo"]},
+            ],
+            "names": {"mobile": [mac]},
+        });
         write_private(&self.fleet.state_dir, "device-pools.json", &pools);
     }
 
@@ -387,6 +392,7 @@ impl World {
             hold: None,
             channel: false,
             until: None,
+            stream: false,
         };
         let mut call = call;
         if route.probe_upgrade {
@@ -410,7 +416,13 @@ impl World {
     }
 
     /// Opens a WebSocket as `who` and keeps it, returning the hub's first message if asked.
-    async fn open(&mut self, who: Who, path: &str, read_first: bool) -> Option<Value> {
+    async fn open(
+        &mut self,
+        who: Who,
+        path: &str,
+        agent: Option<&str>,
+        read_first: bool,
+    ) -> Option<Value> {
         if who.is_cookie() {
             let cookie = self.cookies[&who].clone();
             let mut socket = self
@@ -427,8 +439,11 @@ impl World {
             first
         } else {
             let address = HubAddress::parse(&self.fleet.origin()).unwrap();
-            let mut socket = Dialer::new(address)
-                .unwrap()
+            let mut dialer = Dialer::new(address).unwrap();
+            if let Some(agent) = agent {
+                dialer = dialer.with_agent_label(agent_label::fixed(agent).unwrap());
+            }
+            let mut socket = dialer
                 .open_with_config(path, &self.tokens[&who], socket_config())
                 .await
                 .unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -523,7 +538,16 @@ impl World {
             };
         }
         if let Some(read_first) = call.hold {
-            let first = self.open(call.who, &path, read_first).await;
+            // Beside those that open a WebSocket, the only header a call that holds a device names.
+            let agent = (call.headers.iter())
+                .find(|(name, _)| *name == agent_label::HEADER)
+                .and_then(|(_, value)| agent_label::from_header(value.as_bytes()));
+            let others = (call.headers.iter())
+                .filter(|(name, _)| !UPGRADE.iter().any(|(upgrade, _)| upgrade == name));
+            assert_eq!(others.count(), usize::from(agent.is_some()), "{path}");
+            let first = self
+                .open(call.who, &path, agent.as_deref(), read_first)
+                .await;
             if let Some(Value::Object(fields)) = &first {
                 for (name, pointer) in &call.save {
                     let value = fields[pointer.trim_start_matches('/')].as_str().unwrap();
@@ -550,6 +574,23 @@ impl World {
             .collect();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         let (answer, reply) = loop {
+            if call.stream {
+                let mut listener = self.fleet.listen(&path, &borrowed).await;
+                // The listeners before this one may not have been noticed to be gone.
+                if listener.status == http::StatusCode::TOO_MANY_REQUESTS
+                    && tokio::time::Instant::now() < deadline
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
+                listener.until("\n\n").await;
+                let answer = Answer {
+                    status: listener.status,
+                    headers: listener.headers.clone(),
+                    body: listener.text.clone().into(),
+                };
+                break (answer, None);
+            }
             let answer = self
                 .fleet
                 .send(&method, &path, &borrowed, body.clone())
@@ -572,6 +613,13 @@ impl World {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         };
         let content_type = answer.header("content-type");
+        // `{last_event}`: where a listener goes on that saw all of this stream.
+        if (content_type.as_deref()).is_some_and(|kind| kind.starts_with("text/event-stream"))
+            && let Some(id) =
+                (answer.text().lines().rev()).find_map(|line| line.strip_prefix("id: "))
+        {
+            self.ids.insert("last_event".to_owned(), id.to_owned());
+        }
         let status = answer.status.as_u16();
         if status == call.status {
             if let Some(who) = call.keep_cookie {

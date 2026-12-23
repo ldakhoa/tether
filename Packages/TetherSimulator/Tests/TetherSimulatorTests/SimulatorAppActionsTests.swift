@@ -491,6 +491,19 @@ struct SimulatorAppActionsTests {
                 == "Simulator device failed to complete the requested operation. Invalid argument. Invalid, non-ISO date/time string.")
     }
 
+    @Test func aNotificationNobodyAllowedIsToldApart() {
+        // Real: `push` to an app that was never allowed to show notifications.
+        let real = """
+            An error was encountered processing the command (domain=UNErrorDomain, code=2003):
+            Simulator device failed to complete the requested operation.
+            Underlying error (domain=UNErrorDomain, code=2003):
+            \tRepository could not save notification. Source is not authorized.
+
+            """
+        #expect(SimulatorAppActions.needsNotificationPermission(output(211, error: real)))
+        #expect(!SimulatorAppActions.needsNotificationPermission(output(211, error: "Invalid device state")))
+    }
+
     @Test func aFailureWithNoTextSaysSo() {
         #expect(SimulatorAppActions.problem(in: output(3)) == "simctl reported an error.")
     }

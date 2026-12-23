@@ -31,6 +31,11 @@ when a replay on a known starting state passes. A passing `flow check` only prov
    platform, the run and what you could not check. A failure on the device, in the setup or in
    the network is not a reason to edit the flow.
 
+Wait for something slow with `within` on the check, not with a retry. `flow run --retries` (1 to
+3) runs the whole flow again on the same device without resetting the app, so use it only for a
+flow that is safe to repeat. A pass after a failure is still reported as a failure (Flaky): find
+the cause. Never add a retry or loosen a check to make a run pass.
+
 What a flow can say:
 
 - Many steps also take a camel-case name (`tapOn`, `inputText`, `assertVisible`, `openUrl`,

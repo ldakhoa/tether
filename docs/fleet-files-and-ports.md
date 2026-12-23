@@ -1,7 +1,8 @@
 # Files and ports of a held device
 
-An agent that holds a virtual device through a Fleet hub can do two more things for the length of
-that hold:
+An agent that holds a virtual device through a Fleet hub can use files and ports for the length of
+that hold. What it can do inside the device, such as reading logs or running a command in an emulator,
+is in [Work inside the held device](fleet-device-control.md#work-inside-the-held-device).
 
 - **Files.** Keep files on the Mac that runs the device: put a file or a folder there, copy it into
   an app's data folder, pull an app file back, add a photo or video to the device, or install an app
@@ -27,7 +28,8 @@ Files and ports are off until three people turn them on, each on its own:
    changing one joins the hub again, which ends the holds of that Mac.
 2. **The hub's operator** decides per pool. Without `device-pools.json`, or for a pool row without
    `allow`, a device offers what its Mac offers. A row with `"allow": []` offers nothing, and
-   `"allow": ["files"]` offers files only, so a pool with a list has to name `"ports"` as well. See
+   `"allow": ["files"]` offers files only, so a pool with a list has to name `"ports"` as well, and
+   `"commands"` for [commands in an emulator](fleet-device-control.md#run-a-command-in-an-emulator). See
    [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool).
 3. **The agent's operator** runs Fleet MCP with `--allow-files <folder>`, `--allow-ports` or both
    next to `--allow-devices`: `tether mcp fleet https://hub.example.com --allow-devices
@@ -150,7 +152,7 @@ a Mac, also while they are free, so that a rule never keeps one of them from sta
 | All entries of one hold | 4 GiB |
 | Entries per hold | 200 |
 | Files, folders and links in one folder entry | 20,000 |
-| Free space the Mac keeps for starting devices | 4 GiB; a write, a `push_app` or an `add_media` that would leave less is refused. For a folder the Mac counts a full disk block per file it may hold |
+| Free space the Mac keeps | 4 GiB, or the Mac's [`free-disk`](fleet-sessions.md#when-the-disk-fills); a write, a `push_app` or an `add_media` that would leave less is refused. For a folder the Mac counts a full disk block per file it may hold |
 | Bytes one hold copies to its device with `push_app` and `add_media` | 8 GiB; a copy that was declined or never started does not count |
 | A transfer that receives nothing | ends after 30 seconds |
 | One operation on the device (`push_app`, `pull_app`, `add_media`, `install`) | Fleet MCP waits 30 minutes |
@@ -162,7 +164,7 @@ a Mac, also while they are free, so that a rule never keeps one of them from sta
 
 All holds of one Tether share one count of the free space they were promised. Two Tether processes
 on one Mac, such as the app and `tether serve`, do not know of each other's transfers, so together
-they can leave less than 4 GiB.
+they can leave less than that.
 
 A folder may hold links only when they point inside the folder. Anything else, a device file or a
 link that climbs out, refuses the whole folder.
@@ -250,9 +252,18 @@ Mac, which answers that the hub needs an update, and a Mac without `--fleet-agen
 
 | What the agent sees | Why | What to do |
 | --- | --- | --- |
-| "The Mac holding this device offers neither files nor ports. …" | The Mac runs without `--fleet-agent-files` and `--fleet-agent-ports`, or an older version. | Ask its owner to add the flag. |
-| "The hub's operator does not allow files or ports on these devices. …" | The pool's `allow` list names neither. | Ask the operator to add `"files"` or `"ports"`. |
+| "The Mac holding this device offers neither files nor ports. …" | The Mac runs without `--fleet-agent-files` and `--fleet-agent-ports`, or an older version. For a command: the device is a simulator or stays on its Mac, or the Mac has an older version. | Ask its owner to add the flag. Run commands on [an emulator that is deleted with its hold](fleet-device-control.md#run-a-command-in-an-emulator). |
+| "The Linux machine holding this device offers no files, ports or commands. …" | A [Linux worker](fleet-configuration.md#an-android-worker-without-a-mac) has the device. | Use an emulator on a Mac. |
+| "The hub's operator does not allow files, ports or commands on these devices. …" | The pool's `allow` list names none of them. | Ask the operator to add `"files"`, `"ports"` or `"commands"`. |
 | "This hold does not allow files. …", "This hold does not allow ports. …" (`not_allowed`) | The Mac or the pool allows only the other one. | Ask the Mac's owner or the hub's operator. |
+| "This hold does not allow commands. …" (`not_allowed`) | The device is a simulator or stays on its Mac, the pool's list leaves `"commands"` out, or the Mac has an older version. | Connect with `--platform android --capabilities single_use`, or ask the hub's operator. |
+| "Interactive terminals are not offered. …" (`no_terminal`) | `device shell` or `run_in_guest` without a command. | Name one command with its arguments. |
+| `command_timed_out` | The command ran longer than its limit and was ended. | Give it more time, up to 600 seconds. |
+| `command_lost` | The emulator ended the connection first, as when a command restarts it. | Check the device before you run the command again. |
+| `command_unsure` | The command was cut off and the emulator did not confirm that it ended. | It may run until the hold ends. Release the device if that matters. |
+| `input_too_large` | A command reads at most 8 MiB. | Send a file through an app, or in parts. |
+| `only_disposable` | The emulator stays on its Mac after the hold, and nothing could undo what a command changes. Nothing was run. | Connect with `--platform android --capabilities single_use`, or use the typed steps. |
+| `insufficient_disk` | The Mac has less free space than its `free-disk`. The command was not run. | Ask the Mac's owner to free space. |
 | "Files and ports are not available on a lab phone.", or `unsupported` | The device is a physical one. | Use a simulator or an emulator. |
 | "This hub cannot open files or ports of a held device. …" | The hub is older than the Mac. | Update the hub. |
 | "This channel key is not valid for this token, or its hold ended. …" | The key was used, belongs to another token, or the hold ended. | Ask for a channel again while holding the device. |
@@ -262,7 +273,8 @@ Mac, which answers that the hub needs an update, and a Mac without `--fleet-agen
 | "One hold copies at most 8 GiB to its device. …" (`copy_limit`) | `push_app` and `add_media` of this hold copied that much. | Release the device and take it again. |
 | `port_in_use` | `reverse`: another program on the Mac, or on the emulator, listens on that port, or it is one that adb, the Android emulators or Tether use on a Mac. | Choose another device port. |
 | "This port belongs to the emulator's adb, …" (`adb_port`) | `forward`: the emulator's adb daemon has this port, 5555 unless it was changed. | Choose the port of an app or service. |
-| "Port … is in use on this computer. …" | `forward`: a program on the agent's machine listens on `localPort`. | Choose another, or `0` for a free one. |
+| "Port … is in use on this computer. …" (`local_port_in_use`) | `forward`: a program on the agent's machine listens on `localPort`. | Choose another, or `0` for a free one. |
+| "The hold on this device ended, and every port rule with it. …" (`hold_ended`) | A port command or `device_ports` came after the hold ended. The answer says why, as far as the hub does; `tether-fleet` exits with status 8. | Hold a device again, then ask for the rules again. |
 | `rule_exists`, `too_many_rules` | The hold has a rule for this port in this direction, or eight rules. | Close one first. |
 | `no_rule` | `close` named a port without a rule. | Look at `list`. |
 | `nothing_listening` (in the rule's note) | `forward`: no process of the device listens on the port. | Start the app or service that does. |
@@ -271,8 +283,11 @@ Mac, which answers that the hub needs an update, and a Mac without `--fleet-agen
 | "The channel to the Mac ended, …" | The connection to the hub or the Mac was lost, and the rules with it. | Ask for each rule again; a held device is still held. |
 | `stalled`, `checksum_mismatch` | The transfer stopped or arrived damaged. | Send it again. |
 | `bad_archive` | The folder holds a link that climbs out, or a device file. | Send only files, folders and links inside. |
-| `needs_approval`, `declined` | Nobody was there to approve the install or `push_app` at the Mac, nobody answered in time, or it was declined. | Ask the Mac's owner. |
+| `needs_approval`, `declined` | Nobody was there to approve the install, `push_app` or first command at the Mac, nobody answered in time, or it was declined. | Ask the Mac's owner. |
 | `no_app_file` | `pull_app` found no file at that path in the app. | Check the path with the app's files. |
+| `not_a_file` | A file is needed and you named a folder: `push_app` or `add_media` of a folder entry, `get` of a part of a folder, or a `push_app` or `pull_app` path where the app has a folder. | Name the file inside it. |
+| `not_a_folder` | A folder is needed and you named a file: an `.app` entry for `install` on a simulator that is a file, or a `push_app` or `pull_app` path that goes through a file of the app. | Name the folder, or correct the path. |
+| `unknown_app` | `push_app` or `pull_app` named an app that the Mac's list of installed apps does not have. When the Mac cannot read that list, the answer is `device_failed`. | Install the app, or check its identifier in the app list (`device_app`, action `list`). |
 | `device_limit` | On an Android emulator, the file is larger than 64 MiB, or the `.apk` larger than 512 MiB. | Send a smaller file. |
 | "The channel ended before the Mac answered. Nothing was changed; ask again." | A `list` or `get` lost its channel. | Call it again. |
 | "End capture before changing the device through its files. …" | A flow capture is open. | End the capture first. |

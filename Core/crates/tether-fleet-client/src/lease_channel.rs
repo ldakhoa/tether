@@ -1,5 +1,5 @@
-//! A client's side of a lease channel: the files a held device keeps on its Mac, and its ports
-//! ([`ports`]).
+//! A client's side of a lease channel: the files a held device keeps on its Mac, its ports
+//! ([`ports`]), and commands inside an Android emulator ([`commands`]).
 //!
 //! Ask for a channel on the attach circuit of a held device ([`request_grant`]), then open it
 //! ([`LeaseChannel::open`]). Every operation is one stream of the channel. Nothing here retries:
@@ -24,6 +24,7 @@ use tether_hub_link::lease::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
+pub mod commands;
 pub mod ports;
 
 /// Why a channel operation did not happen, or may not have.
@@ -43,9 +44,17 @@ pub enum ChannelError {
     /// The channel or its stream ended before an answer to a read, which changes nothing.
     #[error("The channel ended before the Mac answered. Nothing was changed; ask again.")]
     Interrupted,
+    /// The channel or its stream ended while a command ran or was about to.
+    #[error(
+        "The channel ended before the Mac said how the command did. It may have run, in part or whole. Check the device before running it again."
+    )]
+    CommandUnknown,
     /// The connection that holds the device is gone, and the hold with it.
     #[error("{}", crate::flow::replay::CONNECTION_LOST)]
     ConnectionLost,
+    /// Another program on this machine listens on the local port a `forward` asked for.
+    #[error("Port {0} is in use on this computer. Choose another, or 0 for a free one.")]
+    LocalPortInUse(u16),
     /// A local file or folder could not be read or written.
     #[error("{0}")]
     Local(String),

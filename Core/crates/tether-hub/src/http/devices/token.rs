@@ -12,6 +12,15 @@ const FEATURES: &[&str] = &[
     "booking-release",
     "wait-for-away-mac",
     "token-status",
+    "booking-match",
+    "booking-events",
+    "booking-handover",
+    "booking-retention",
+    "booking-image-tag",
+    "booking-create",
+    // A run ID that says no time, made from a CI service's own IDs, is taken as a run's.
+    "ci-run",
+    "booking-meta",
 ];
 
 /// `GET /api/v1/token`: the caller's own token.

@@ -18,7 +18,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::fleet::Shared;
 use crate::journal::{Detail, Event};
@@ -28,6 +28,8 @@ use crate::journal::{Detail, Event};
 pub enum LogLevel {
     /// Failures only.
     Error,
+    /// What needs a look as well: a setting that is not used, a file that cannot be read.
+    Warn,
     /// What the hub does, as it always has.
     #[default]
     Info,
@@ -38,11 +40,18 @@ pub enum LogLevel {
 impl LogLevel {
     /// Reads a level; `label` names the setting in the refusal.
     pub fn parse(text: &str, label: &str) -> Result<Self, String> {
-        match text {
-            "error" => Ok(Self::Error),
-            "info" => Ok(Self::Info),
-            "debug" => Ok(Self::Debug),
-            _ => Err(format!("{label} is error, info or debug.")),
+        [Self::Error, Self::Warn, Self::Info, Self::Debug]
+            .into_iter()
+            .find(|level| level.word() == text)
+            .ok_or_else(|| format!("{label} is error, warn, info or debug."))
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
         }
     }
 }
@@ -65,7 +74,7 @@ impl Default for Settings {
         Self {
             event_days: DEFAULT_EVENT_DAYS,
             usage_days: DEFAULT_USAGE_DAYS,
-            log_level: LogLevel::Info,
+            log_level: LogLevel::default(),
         }
     }
 }
@@ -122,6 +131,10 @@ pub(crate) struct Operations {
     pub(crate) reports: host_events::Reports,
     /// Whether the last write of events failed.
     failing: AtomicBool,
+    /// How often events were saved, for those who follow them.
+    pub(crate) saved: AtomicU64,
+    /// How many follow the events, for each person.
+    pub(crate) listeners: crate::http::listening::Listeners,
     /// Finished grants and refusal counts waiting for the writer.
     usage: Mutex<usage::Pending>,
     /// Connect figures per Mac and model, read at most once a minute.
@@ -290,6 +303,9 @@ pub(crate) fn write(shared: &Shared, now: Option<i64>, prune: bool) {
         failed(shared, &error);
         return;
     }
+    if !records.is_empty() {
+        operations.saved.fetch_add(1, Ordering::Release);
+    }
     // Removing old rows saves nothing new: a failure is reported, and nothing is put back.
     let pruned = if prune {
         events::prune(&database, at, operations.settings.event_days)
@@ -302,7 +318,10 @@ pub(crate) fn write(shared: &Shared, now: Option<i64>, prune: bool) {
         Ok(()) => {
             if operations.failing.swap(false, Ordering::Relaxed) {
                 journal.record(Event::EventsRecovered, None);
-                crate::log("writing the event history works again");
+                crate::log_open(
+                    crate::LogLevel::Info,
+                    "writing the event history works again",
+                );
             }
         }
         Err(error) => failed(shared, &error),

@@ -43,6 +43,7 @@ const WORKER_OPTIONS: &[&str] = &[
     "--fleet-simulator",
     "--fleet-emulator",
     "--fleet-baseline",
+    "--fleet-create",
     "--fleet-prepare",
     "--fleet-worker-pool",
     "--fleet-worker-warm",
@@ -1039,6 +1040,10 @@ mod tests {
             (
                 "--admin-password-file",
                 "only hub init reads it, once, and the hub's parser refuses it with serve",
+            ),
+            (
+                "--adb",
+                "the daemon takes only an absolute path, or the word auto, which is no path",
             ),
         ];
         let refused = |long: &str| {

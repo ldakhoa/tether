@@ -268,7 +268,8 @@ impl Team {
         removed.people.retain(|other| other.email != entry.email);
         if removed.people.len() >= REMOVED {
             removed.full = true;
-            crate::log(
+            crate::log_open(
+                crate::LogLevel::Warn,
                 "the list of people removed from the team is full: from now on nobody joins through a new_people rule of the sign-in proxy without an invitation",
             );
         } else {

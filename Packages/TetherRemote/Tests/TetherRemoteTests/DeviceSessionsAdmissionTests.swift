@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TetherCore
 @testable import TetherRemoteHost
 
 /// A Mac that says no when it is full: the load limit and its two exceptions, one start at a time,
@@ -20,21 +21,24 @@ struct DeviceSessionsAdmissionTests {
     final class Fixture: Sendable {
         let clock = ManualSessionClock()
         let load = Shared<SessionLoad?>(nil)
+        /// Nil: the system does not say, and the share of memory in use decides.
+        let pressure = Shared<MemoryPressure?>(nil)
         let shutDowns = Shared<[String]>([])
         let lost = Shared<[String]>([])
         let sessions: DeviceSessions
 
-        init(loadLimit: Int? = 80, agentDevices: Int? = nil, agentsOnly: Bool = false) {
+        init(loadLimit: Int? = 80, agentDevices: Int? = nil, agentsOnly: Bool = false,
+             pressureLimit: MemoryPressureLimit = .critical) {
             let load = self.load
+            let pressure = self.pressure
             let shutDowns = self.shutDowns
-            sessions = DeviceSessions(
-                clock: clock,
-                fleetAgentsOnly: agentsOnly,
-                admission: SessionAdmission(
-                    loadLimit: loadLimit, agentDevices: agentDevices, memoryBytes: 16 << 30,
-                    readings: { load.withLock { $0 } }
-                )
-            ) { id in shutDowns.withLock { $0.append(id) } }
+            var admission = SessionAdmission(
+                loadLimit: loadLimit, agentDevices: agentDevices, memoryBytes: 16 << 30,
+                readings: { load.withLock { $0 } }
+            )
+            admission.pressureLimit = pressureLimit
+            admission.pressure = { pressure.withLock { $0 } }
+            sessions = DeviceSessions(clock: clock, fleetAgentsOnly: agentsOnly, admission: admission) { id in shutDowns.withLock { $0.append(id) } }
         }
 
         func reading(cpu: Double, memory: Double) {
@@ -391,7 +395,7 @@ struct DeviceSessionsAdmissionTests {
         for _ in 0..<14 { try await f.advance(2, waiting: 2) }
         f.clock.advance(by: 2)
         #expect(await agent.value == .refused(
-            "This Mac is critically short of memory, so it starts no device now. Nothing was started. Try again in about 30 seconds, or use another Mac."
+            "low_memory: This Mac is short of memory, so it starts no device now. Nothing was started. Try again when a device has stopped."
         ))
 
         // ...and a person's goes ahead after the minute.
@@ -400,6 +404,36 @@ struct DeviceSessionsAdmissionTests {
         for _ in 0..<29 { try await f.advance(2, waiting: 1) }
         f.clock.advance(by: 2)
         #expect(await again.value == .go(note: nil))
+    }
+
+    @Test func theOwnerSaysAtWhichPressureStartsWait() async throws {
+        let f = Fixture(pressureLimit: .warn)
+        await f.devices()
+        f.reading(cpu: 10, memory: 99)
+        // What the system says counts, not how much is in use.
+        f.pressure.withLock { $0 = .normal }
+        #expect(await !f.sessions.isShortOfMemory)
+        f.pressure.withLock { $0 = .warning }
+        #expect(await f.sessions.isShortOfMemory)
+        let start = f.start(Self.tablet, by: .person)
+        try await f.untilSleeping(1)
+        #expect(await f.wait(of: Self.tablet) == .lowMemory)
+        f.pressure.withLock { $0 = .normal }
+        f.clock.advance(by: 2)
+        #expect(await start.value == .go(note: nil))
+
+        let standard = Fixture()
+        await standard.devices()
+        standard.pressure.withLock { $0 = .warning }
+        #expect(await !standard.sessions.isShortOfMemory)
+        standard.pressure.withLock { $0 = .critical }
+        #expect(await standard.sessions.isShortOfMemory)
+
+        let off = Fixture(pressureLimit: .off)
+        await off.devices()
+        off.pressure.withLock { $0 = .critical }
+        off.reading(cpu: 10, memory: 99)
+        #expect(await !off.sessions.isShortOfMemory)
     }
 
     @Test func aStartNobodyEndedLapses() async throws {

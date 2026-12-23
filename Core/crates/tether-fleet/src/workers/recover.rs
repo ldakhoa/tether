@@ -8,8 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, Mode, mkdirat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::Signal;
-use tether_android_host::world::{World as AndroidWorld, is_worker_avd_name};
+use tether_android_host::world::{TEST_AVD_PREFIX, World as AndroidWorld, is_worker_avd_name};
 use tether_fleet_client::worker::Platform;
+use tether_hub_link::protocol::{HostEvent, HostEventKind};
 
 use super::child::{self, Reader};
 use super::config::WorkersFile;
@@ -21,7 +22,7 @@ use super::run::{
 use super::serve::WORLD;
 use super::slots::{PastEvent, SlotRecord, State};
 use super::store::{self, DirLock};
-use super::{now_ms, paths};
+use super::{now_ms, paths, tell};
 
 pub const SIMULATORS: &str = "FleetDevices";
 pub const EMULATORS: &str = "FleetAVDs";
@@ -40,6 +41,10 @@ pub trait Guests {
     fn delete_simulator(&self, set: &Path, udid: &str) -> Result<(), String>;
     /// The process of a running emulator for this AVD name.
     fn emulator_process(&self, avd: &str) -> Result<Option<i32>, String>;
+    /// Every simulator and Android device that runs for this account, by its ID.
+    fn running(&self) -> Result<Vec<String>, String> {
+        Err("Cannot list processes.".into())
+    }
     /// Removes the whole folder of a `tether-fleet worker serve`: it stops the processes that
     /// worker started and deletes its device, both proven by what the worker wrote down first.
     fn remove_world(&self, world: &Path) -> Result<(), String> {
@@ -63,6 +68,86 @@ impl Guests for System {
     fn emulator_process(&self, avd: &str) -> Result<Option<i32>, String> {
         emulator_with(Path::new("/bin/ps"), avd)
     }
+
+    fn running(&self) -> Result<Vec<String>, String> {
+        running_with(Path::new("/bin/ps"))
+    }
+}
+
+/// One column of this account's processes, by process ID.
+fn processes(ps: &Path, field: &str) -> Result<Vec<(i32, String)>, String> {
+    // Without -a, `ps` lists this account's processes only.
+    Command::new(ps)
+        .args(["-x", "-ww", "-o", field])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success() && !output.stdout.is_empty())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let (pid, rest) = line.trim_start().split_once(' ')?;
+                    Some((pid.parse::<i32>().ok()?, rest.trim().to_owned()))
+                })
+                .collect()
+        })
+        .ok_or_else(|| "Cannot list processes.".to_string())
+}
+
+fn is_emulator(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "emulator" || name.starts_with("qemu-system-"))
+}
+
+/// The devices that run: a simulator has a `launchd_sim` whose arguments name a file in the
+/// simulator's own folder, and an emulator is started with the name of its AVD.
+fn running_with(ps: &Path) -> Result<Vec<String>, String> {
+    let commands = processes(ps, "pid=,command=")?;
+    let programs = processes(ps, "pid=,comm=")?;
+    let mut running = programs
+        .iter()
+        .filter_map(|(pid, program)| {
+            let command = &commands.iter().find(|(other, _)| other == pid)?.1;
+            if is_emulator(program) {
+                let (_, name) = command.split_once("-avd ")?;
+                return name.split_whitespace().next().map(str::to_owned);
+            }
+            if Path::new(program).file_name()? != "launchd_sim" {
+                return None;
+            }
+            let (folder, _) = command.rsplit_once("/data/var/run/")?;
+            let (_, device) = folder.rsplit_once('/')?;
+            is_uuid(device).then(|| device.to_owned())
+        })
+        .collect::<Vec<_>>();
+    running.sort_unstable();
+    running.dedup();
+    Ok(running)
+}
+
+/// The devices in one slot's storage, by their IDs, whoever made them.
+pub fn devices(file: &WorkersFile, slot: u8) -> Result<Vec<String>, String> {
+    let state = file.daemon_state(slot);
+    let list = |folder: std::path::PathBuf| Ok::<_, String>(entries(&folder)?.unwrap_or_default());
+    let mut found = list(state.join(SIMULATORS))?
+        .into_iter()
+        .filter(|(name, dir)| *dir && is_uuid(name))
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    for home in [state.join(EMULATORS), state.join(WORLD).join("avd")] {
+        found.extend(list(home)?.into_iter().filter_map(|(name, dir)| {
+            let name = name.strip_suffix(".avd").filter(|_| dir)?;
+            // Anything else is no device of ours, and may have any name.
+            let made =
+                is_worker_avd_name(name) || name.strip_prefix("Fleet-CI-").is_some_and(is_uuid);
+            made.then(|| name.to_owned())
+        }));
+    }
+    Ok(found)
 }
 
 /// Finds the emulator of this account that runs this AVD name: its arguments say so and its
@@ -70,28 +155,8 @@ impl Guests for System {
 /// left alone. A listing that failed is an error, never "no emulator": recovery would remove the
 /// files of one that still runs.
 fn emulator_with(ps: &Path, avd: &str) -> Result<Option<i32>, String> {
-    // Without -a, `ps` lists this account's processes only.
-    let list = |field: &str| {
-        Command::new(ps)
-            .args(["-x", "-ww", "-o", field])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success() && !output.stdout.is_empty())
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter_map(|line| {
-                        let (pid, rest) = line.trim_start().split_once(' ')?;
-                        Some((pid.parse::<i32>().ok()?, rest.trim().to_owned()))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .ok_or_else(|| "Cannot list processes.".to_string())
-    };
     let needle = format!("-avd {avd}");
-    let named = list("pid=,command=")?
+    let named = processes(ps, "pid=,command=")?
         .into_iter()
         .filter(|(_, command)| {
             command.find(&needle).is_some_and(|at| {
@@ -101,17 +166,11 @@ fn emulator_with(ps: &Path, avd: &str) -> Result<Option<i32>, String> {
         })
         .collect::<Vec<_>>();
     // The program's own column: in a command line, a path with spaces looks like arguments.
-    let programs = list("pid=,comm=")?;
+    let programs = processes(ps, "pid=,comm=")?;
     Ok(named.iter().find_map(|(pid, _)| {
         programs
             .iter()
-            .any(|(other, program)| {
-                other == pid
-                    && Path::new(program)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name == "emulator" || name.starts_with("qemu-system-"))
-            })
+            .any(|(other, program)| other == pid && is_emulator(program))
             .then_some(*pid)
     }))
 }
@@ -151,7 +210,7 @@ fn run_limited(command: &mut Command, limit: Duration) -> Option<bool> {
 
 /// Shuts down and deletes one simulator through `xcrun simctl --set`, each call limited in time.
 fn delete_with(xcrun: &Path, limit: Duration, set: &Path, udid: &str) -> Result<(), String> {
-    let simctl = |action: &str| {
+    delete_using(limit, |action| {
         run_limited(
             Command::new(xcrun)
                 .args(["simctl", "--set"])
@@ -159,7 +218,13 @@ fn delete_with(xcrun: &Path, limit: Duration, set: &Path, udid: &str) -> Result<
                 .args([action, udid]),
             limit,
         )
-    };
+    })
+}
+
+fn delete_using(
+    limit: Duration,
+    mut simctl: impl FnMut(&str) -> Option<bool>,
+) -> Result<(), String> {
     let late = || {
         Err(format!(
             "macOS did not answer within {} seconds while removing the simulator.",
@@ -268,7 +333,7 @@ fn entries(path: &Path) -> Result<Option<Vec<(String, bool)>>, String> {
 fn android_device(
     owner: &str,
     entries: Vec<(String, bool)>,
-    is_worker_name: fn(&str) -> bool,
+    is_worker_name: impl Fn(&str) -> bool,
 ) -> Result<Option<(String, bool, bool)>, String> {
     let unexpected =
         || format!("{owner}'s Android home holds something unexpected. Inspect it by hand.");
@@ -340,6 +405,9 @@ pub fn storage(
         }
         let device = android_device(owner, names, |name| {
             name.strip_prefix("Fleet-CI-").is_some_and(is_uuid)
+                || (cfg!(debug_assertions)
+                    && logged == Some(name)
+                    && name.strip_prefix(TEST_AVD_PREFIX).is_some_and(is_uuid))
         })?;
         if let Some((name, ini, avd)) = device {
             // An AVD's device ID is its name.
@@ -788,14 +856,18 @@ fn recover_held(
     let (mut lines, removed) = match result {
         Ok(done) => done,
         Err(message) => {
-            // For the hub, from the slot's next worker. A damaged record stays as it was found.
-            if apply_it
-                && record.reason.as_deref() != Some(RECORD_DAMAGED)
-                && !worker_running(file, slot, Some(&record))
-            {
-                let device = record.device.clone();
-                record.note(PastEvent::PurgeFailed, now_ms(), device, None);
-                let _ = save_slot(file, slot, &record);
+            if apply_it && !worker_running(file, slot, Some(&record)) {
+                let now = now_ms();
+                let failed = tell::on_slot(HostEventKind::PurgeFailed, now, slot, &record);
+                // Otherwise the slot's next worker tells it. A damaged record stays as it was
+                // found.
+                if !tell::at_once(file, &[failed])
+                    && record.reason.as_deref() != Some(RECORD_DAMAGED)
+                {
+                    let device = record.device.clone();
+                    record.note(PastEvent::PurgeFailed, now, device, None);
+                    let _ = save_slot(file, slot, &record);
+                }
             }
             return Err(message);
         }
@@ -806,10 +878,17 @@ fn recover_held(
         ));
         return Ok(lines);
     }
-    record.set(State::Free, now_ms(), Some("recovered"));
+    let now = now_ms();
+    record.set(State::Free, now, Some("recovered"));
     record.pid = None;
     if removed.is_some() {
-        record.note(PastEvent::Purged, now_ms(), removed, None);
+        let purged = HostEvent {
+            device: removed.clone(),
+            ..tell::on_slot(HostEventKind::Purged, now, slot, &record)
+        };
+        if !tell::at_once(file, &[purged]) {
+            record.note(PastEvent::Purged, now, removed, None);
+        }
     }
     save_slot(file, slot, &record)?;
     lines.push(format!("Recovered slot {slot}. It is free."));
@@ -834,7 +913,18 @@ pub fn recover(
         return Err(format!("Choose a slot from 1 to {}.", file.limits.total));
     }
     let _lock = slot_lock(file, slot)?;
-    recover_held(file, slot, apply_it, beyond, true, guests)
+    let before = load_slot(file, slot);
+    let result = recover_held(file, slot, apply_it, beyond, true, guests);
+    if apply_it && (before.state == State::Parked || (beyond && before.state.busy())) {
+        let (removed, failed, kept) = match &result {
+            Ok(_) => (1, 0, 0),
+            Err(_) if worker_running(file, slot, Some(&before)) => (0, 0, 1),
+            Err(_) => (0, 1, 0),
+        };
+        let swept = tell::swept(now_ms(), "recover", removed, failed, kept);
+        tell::at_once(file, &[swept]);
+    }
+    result
 }
 
 /// The supervisor's recovery at startup after the Mac restarted: the same checks as `recover`
@@ -1024,13 +1114,16 @@ pub fn empty(
     if !beyond.is_empty() {
         lines.push(beyond_total_sentence(&beyond));
     }
+    let (mut removed, mut failed, mut kept) = (0, 0, 0);
     for &slot in &busy {
         if load_slot(file, slot).state == State::Free {
+            removed += 1;
             lines.push(format!("Slot {slot} retired its device."));
             continue;
         }
         let Ok(_lock) = slot_lock(file, slot) else {
             clean = false;
+            kept += 1;
             lines.push(format!("Slot {slot} is still in use."));
             continue;
         };
@@ -1040,20 +1133,30 @@ pub fn empty(
             save_slot(file, slot, &record)?;
         }
         match record.state {
-            State::Free => lines.push(format!("Slot {slot} retired its device.")),
+            State::Free => {
+                removed += 1;
+                lines.push(format!("Slot {slot} retired its device."));
+            }
             State::Parked => match recover_held(file, slot, true, false, false, guests) {
-                Ok(more) => lines.extend(more),
+                Ok(more) => {
+                    removed += 1;
+                    lines.extend(more);
+                }
                 Err(message) => {
                     clean = false;
+                    failed += 1;
                     lines.push(message);
                 }
             },
             _ => {
                 clean = false;
+                kept += 1;
                 lines.push(format!("Slot {slot} is still in use."));
             }
         }
     }
+    let swept = tell::swept(now_ms(), "empty", removed, failed, kept);
+    tell::at_once(file, &[swept]);
     lines.push(STAYS_DRAINED.into());
     Ok((lines, clean))
 }
@@ -1214,6 +1317,7 @@ mod tests {
             crate::workers::slots::Start {
                 id: "phone@1",
                 recipe: "phone@1",
+                creates: false,
                 platform: Platform::Ios,
                 warm: true,
                 boot: None,
@@ -1251,12 +1355,23 @@ mod tests {
         );
         let freed = load_slot(&w.file, 1);
         assert_eq!(freed.state, State::Free);
-        assert_eq!(freed.past.len(), 1);
-        assert_eq!(freed.past[0].event, PastEvent::Purged);
-        assert_eq!(freed.past[0].device.as_deref(), Some(UDID));
+        // The hub hears of it from any worker of the pool; the slot's next one has no news.
+        assert!(freed.past.is_empty());
+        let told = tell::waiting(&w.file);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["event"], "purged");
+        assert_eq!(told[0]["device"], UDID);
+        assert_eq!(told[0]["more"]["slot"], 1);
+        assert_eq!(told[1]["event"], "cleanup_finished");
+        assert_eq!(told[1]["reason"], "recover");
+        assert_eq!(
+            told[1]["more"]["counts"],
+            json!({"removed": 1, "failed": 0, "kept": 0})
+        );
         // A second run finds nothing parked and does nothing.
         assert!(recover(&w.file, 1, true, &fake).is_err());
         assert_eq!(fake.deleted.borrow().len(), 1);
+        assert_eq!(tell::waiting(&w.file).len(), 2);
     }
 
     #[test]
@@ -1438,25 +1553,35 @@ mod tests {
 
     #[test]
     fn a_simctl_that_hangs_is_given_up_on_and_killed() {
+        // Record the action in the caller. On a busy Mac a newly written script can
+        // spend the whole timeout waiting to start, before it writes a marker.
+        let mut actions = Vec::new();
+        let limit = Duration::from_millis(500);
+        let began = Instant::now();
+        let error = delete_using(limit, |action| {
+            actions.push(action.to_owned());
+            if action == "shutdown" {
+                return Some(false);
+            }
+            run_limited(Command::new("/bin/sleep").arg("30"), limit)
+        })
+        .unwrap_err();
+        assert_eq!(actions, ["shutdown", "delete"]);
+        let elapsed = began.elapsed();
+        assert!(elapsed >= limit && elapsed < Duration::from_secs(5));
+        assert!(error.contains("did not answer"), "{error}");
+
+        // Exercise the actual command line with a separate, non-hanging stand-in.
         let root = tempfile::tempdir().unwrap();
         let xcrun = root.path().join("xcrun");
-        let alive = root.path().join("alive");
         std::fs::write(
             &xcrun,
-            format!(
-                "#!/bin/sh\ncase \"$4\" in shutdown) exit 1;; esac\n: > '{}'\nexec /bin/sleep 30\n",
-                alive.display()
-            ),
+            r#"#!/bin/sh
+[ "$1" = simctl ] && [ "$2" = --set ] && [ -d "$3" ] && [ "$4" = delete ]
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let began = Instant::now();
-        let error = delete_with(&xcrun, Duration::from_millis(500), root.path(), UDID).unwrap_err();
-        assert!(began.elapsed() < Duration::from_secs(5));
-        assert!(error.contains("did not answer"), "{error}");
-        assert!(alive.exists(), "the delete call ran");
-
-        std::fs::write(&xcrun, "#!/bin/sh\nexit 0\n").unwrap();
         delete_with(&xcrun, Duration::from_secs(5), root.path(), UDID).unwrap();
     }
 
@@ -1558,6 +1683,35 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_test_emulator_needs_its_exact_record_even_for_manual_recovery() {
+        let w = world();
+        let fake = Fake::default();
+        let state = w.file.daemon_state(1);
+        std::fs::remove_dir_all(state.join(SIMULATORS)).unwrap();
+        let home = state.join(EMULATORS);
+        let name = format!("TetherTest-{ANDROID}");
+        private(&home);
+        private(&home.join(format!("{name}.avd")));
+        std::fs::write(home.join(format!("{name}.ini")), "").unwrap();
+        let mut record = load_slot(&w.file, 1);
+        record.platform = Some(Platform::Android);
+        for id in [None, Some(ANDROID.to_owned())] {
+            record.device = id;
+            save_slot(&w.file, 1, &record).unwrap();
+            refused(&w, &fake, "holds something unexpected");
+            assert!(home.join(format!("{name}.avd")).exists());
+        }
+        record.device = Some(name);
+        save_slot(&w.file, 1, &record).unwrap();
+        if cfg!(debug_assertions) {
+            recover(&w.file, 1, true, &fake).unwrap();
+            assert!(!home.exists());
+        } else {
+            refused(&w, &fake, "holds something unexpected");
+        }
+    }
+
+    #[test]
     fn only_the_logged_device_is_recovered_unless_a_person_accepts_one_with_no_id() {
         const AVD: &str = "Fleet-CI-00000000-0000-0000-0000-00000000A001";
         const OTHER: &str = "Fleet-CI-00000000-0000-0000-0000-00000000A002";
@@ -1652,6 +1806,37 @@ mod tests {
         );
         assert_eq!(emulator_with(&ps, "Fleet-CI-1").unwrap(), Some(42));
         assert_eq!(emulator_with(&ps, "Fleet-CI-3").unwrap(), None);
+        assert_eq!(running_with(&ps).unwrap(), ["Fleet-CI-1", "Fleet-CI-12"]);
+        // A running simulator, and a shell that only mentions one.
+        let set = "/Users/someone/A pool/FleetDevices";
+        let boot = "data/var/run/launchd_bootstrap.plist";
+        script(&format!(
+            "case \"$*\" in\n\
+             *command=*) echo '  50 launchd_sim {set}/{UDID}/{boot}'\n\
+             echo '  51 less {set}/00000000-0000-0000-0000-00000000A002/{boot}'\n\
+             echo '  52 launchd_sim {set}/other/{boot}';;\n\
+             *) echo '  50 /Library/Somewhere/launchd_sim'\n echo '  51 less'\n\
+             echo '  52 launchd_sim';;\n\
+             esac"
+        ));
+        assert_eq!(running_with(&ps).unwrap(), [UDID]);
+        script("exit 1");
+        assert!(running_with(&ps).is_err());
+    }
+
+    #[test]
+    fn the_devices_of_a_slot_are_listed_whoever_made_them() {
+        let w = world();
+        let state = w.file.daemon_state(1);
+        const OTHER: &str = "00000000-0000-0000-0000-00000000A002";
+        private(&state.join(SIMULATORS).join(OTHER));
+        private(&state.join(SIMULATORS).join("notes"));
+        private(&state.join(EMULATORS).join(format!("{ANDROID}.avd")));
+        private(&state.join(EMULATORS).join("Somebody's phone.avd"));
+        let mut found = devices(&w.file, 1).unwrap();
+        found.sort();
+        assert_eq!(found, [UDID, OTHER, ANDROID]);
+        assert_eq!(devices(&w.file, 2).unwrap(), [] as [&str; 0]);
     }
 
     #[test]
@@ -1684,12 +1869,24 @@ mod tests {
             fail: true,
             ..Fake::default()
         };
-        // Looking changes nothing; each attempt that fails is one event with its last time.
+        // Looking changes nothing and tells nothing; each attempt that fails is told right then,
+        // not when the slot runs again.
         assert!(recover(&w.file, 1, false, &fake).is_ok());
-        assert!(load_slot(&w.file, 1).past.is_empty());
+        assert!(tell::waiting(&w.file).is_empty());
         assert!(recover(&w.file, 1, true, &fake).is_err());
         assert_eq!(fake.deleted.borrow().len(), 1);
         assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+        let told = tell::waiting(&w.file);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["event"], "purge_failed");
+        assert_eq!(told[0]["device"], UDID);
+        assert_eq!(told[0]["more"]["slot"], 1);
+        assert_eq!(told[1]["more"]["counts"]["failed"], 1);
+        assert!(load_slot(&w.file, 1).past.is_empty());
+        // A spool that cannot be written leaves it to the slot's next worker.
+        let spool = w.file.pool.join(".tether-events");
+        std::fs::set_permissions(&spool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(recover(&w.file, 1, true, &fake).is_err());
         assert!(recover(&w.file, 1, true, &fake).is_err());
         let parked = load_slot(&w.file, 1);
         assert_eq!(parked.state, State::Parked);
@@ -1736,6 +1933,14 @@ mod tests {
         assert!(clean, "{report:?}");
         assert_eq!(fake.deleted.borrow().len(), 1);
         assert!(other.exists(), "another state's record stays");
+        let told = tell::waiting(&w.file);
+        let sweeps: Vec<_> = told
+            .iter()
+            .filter(|event| event["event"] == "cleanup_finished")
+            .collect();
+        assert_eq!(sweeps.len(), 1, "one for the whole sweep: {told:?}");
+        assert_eq!(sweeps[0]["reason"], "empty");
+        assert_eq!(sweeps[0]["more"]["counts"]["removed"], 1);
         assert!(w.file.pool.join(paths::POOL_DRAIN).exists());
     }
 }

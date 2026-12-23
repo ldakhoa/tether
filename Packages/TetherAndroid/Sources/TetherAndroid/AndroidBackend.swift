@@ -53,6 +53,8 @@ public final class AndroidBackend: DeviceBackend {
     private let idleExit: Bool
     private let bootStalled: @Sendable (DeviceID) -> Void
     private let consolePorts: [Int]
+    private let grpcPort: Int?
+    private let dnsServers: [String]
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
 
@@ -60,6 +62,9 @@ public final class AndroidBackend: DeviceBackend {
     ///   - sdk: The SDK to use; found from the environment by default.
     ///   - consolePorts: Console ports `boot` may start an emulator on (the adb port is one
     ///     higher). By default the range adb scans, 5554–5584, so other adb tools see it too.
+    ///   - grpcPort: The one gRPC port `boot` starts an emulator on, so that only one runs at a time;
+    ///     by default a free one.
+    ///   - dnsServers: Addresses of the DNS servers the emulators use; by default the emulator chooses.
     ///   - idleExit: Ask the SDK to expire newly launched automation guests if this backend disappears.
     ///   - bootStalled: Called once for a boot that is not over after `BootWatch.usual`. The boot
     ///     goes on.
@@ -67,12 +72,15 @@ public final class AndroidBackend: DeviceBackend {
         sdk: AndroidSDK? = nil,
         consolePorts: [Int] = Array(stride(
             from: AndroidToolPorts.consoles.lowerBound, through: AndroidToolPorts.consoles.upperBound, by: 2)),
+        grpcPort: Int? = nil, dnsServers: [String] = [],
         idleExit: Bool = false, bootStalled: @escaping @Sendable (DeviceID) -> Void = { _ in }
     ) {
         self.bootStalled = bootStalled
         self.idleExit = idleExit
         self.sdkOverride = sdk
         self.consolePorts = consolePorts
+        self.grpcPort = grpcPort
+        self.dnsServers = dnsServers
     }
 
     deinit {
@@ -368,6 +376,7 @@ public final class AndroidBackend: DeviceBackend {
             throw DeviceError.operationFailed("\(avd.displayName) cannot start: \(descriptor.unavailabilityReason ?? "unavailable").")
         }
         let base = ProcessInfo.processInfo.environment["TETHER_ANDROID_GRPC_PORT"]
+        let usesGRPC = EmulatorTransport.selected() != .adb
         let runningPorts = Set(emulators.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } })
         let ports = try state.withLock { state in
             guard state.booting[avd.name] == nil, !state.copying.contains(avd.name) else {
@@ -375,7 +384,7 @@ public final class AndroidBackend: DeviceBackend {
             }
             let occupied = runningPorts.union(state.booting.values.flatMap(\.all))
             let ports = try LaunchPorts.select(
-                consoles: consolePort.map { [$0] } ?? consolePorts, grpcBase: base,
+                consoles: consolePort.map { [$0] } ?? consolePorts, grpcBase: base, grpcPort: usesGRPC ? grpcPort : nil,
                 occupied: occupied, available: LoopbackSocket.canBind(port:))
             state.booting[avd.name] = ports
             return ports
@@ -383,7 +392,7 @@ public final class AndroidBackend: DeviceBackend {
         defer { state.withLock { $0.booting[avd.name] = nil } }
 
         let port = ports.console
-        let grpc = EmulatorTransport.selected() == .adb ? nil : ports.grpc
+        let grpc = usesGRPC ? ports.grpc : nil
         guard !idleExit || grpc != nil else {
             throw DeviceError.operationFailed("Emulator idle exit requires gRPC.")
         }
@@ -420,12 +429,22 @@ public final class AndroidBackend: DeviceBackend {
 
         var all: [Int] { [console, console + 1, grpc] }
 
-        static func select(consoles: [Int], grpcBase: String?, occupied: Set<Int>, available: (Int) -> Bool,
-                           usable: (_ console: Int) -> Bool = { _ in true }) throws -> Self {
-            let candidates = consoles.filter { (1024...65534).contains($0) }
+        /// With `grpcPort` that port or none: another one is no help to whoever opened just this one.
+        static func select(
+            consoles: [Int], grpcBase: String?, grpcPort: Int? = nil, occupied: Set<Int>, available: (Int) -> Bool,
+            usable: (_ console: Int) -> Bool = { _ in true }
+        ) throws -> Self {
+            let candidates = consoles.filter { (1024...65534).contains($0) && $0 != grpcPort && $0 + 1 != grpcPort }
             func free(_ port: Int) -> Bool { !occupied.contains(port) && available(port) }
             guard let console = candidates.first(where: { free($0) && free($0 + 1) && usable($0) }) else {
                 throw DeviceError.operationFailed("No emulator console and adb port pair is available.")
+            }
+            if let grpcPort {
+                guard free(grpcPort) else {
+                    throw DeviceError.operationFailed(
+                        "This Mac starts Android emulators on gRPC port \(grpcPort) only, and it is in use, so only one runs at a time. Shut down the other emulator first.")
+                }
+                return Self(console: console, grpc: grpcPort)
             }
             let base: Int
             if let grpcBase {
@@ -445,15 +464,18 @@ public final class AndroidBackend: DeviceBackend {
         }
     }
 
-    /// What the emulator is started with: no window, no audio, the console and gRPC ports, and
-    /// with `coldBoot`, `-no-snapshot-load`, which boots Android from the start and still saves
-    /// the state when the emulator stops.
-    static func emulatorArguments(avdName: String, consolePort: Int, grpcPort: Int?, coldBoot: Bool) -> [String] {
+    /// What the emulator is started with: no window, no audio, the console and gRPC ports, the DNS
+    /// servers if any are given, and with `coldBoot`, `-no-snapshot-load`, which boots Android from
+    /// the start and still saves the state when the emulator stops.
+    static func emulatorArguments(
+        avdName: String, consolePort: Int, grpcPort: Int?, coldBoot: Bool, dnsServers: [String] = []
+    ) -> [String] {
         var arguments = [
             "-avd", avdName, "-no-window", "-no-audio", "-no-boot-anim",
             "-port", String(consolePort),
         ]
         if let grpcPort { arguments += ["-grpc", String(grpcPort), "-grpc-use-token"] }
+        if !dnsServers.isEmpty { arguments += ["-dns-server", dnsServers.joined(separator: ",")] }
         if coldBoot { arguments.append("-no-snapshot-load") }
         return arguments
     }
@@ -462,7 +484,7 @@ public final class AndroidBackend: DeviceBackend {
         let process = Process()
         process.executableURL = sdk.emulatorURL
         process.arguments = Self.emulatorArguments(
-            avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot)
+            avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot, dnsServers: dnsServers)
         if let idleSeconds { process.arguments?.append(contentsOf: ["-idle-grpc-timeout", String(idleSeconds)]) }
         process.environment = Self.launchEnvironment(sdk: sdk, from: ProcessInfo.processInfo.environment)
         let handle = try Self.openLog(port: consolePort)
@@ -539,7 +561,7 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     static func hasFinishedBooting(_ emulator: RunningEmulator, connection: inout (any AdbTransport)?) async -> Bool {
-        if connection == nil, let key = try? AdbKey.load() {
+        if connection == nil, let key = try? AdbKey.load(emulator: emulator.avdName) {
             connection = try? await AdbConnection.connect(port: emulator.adbPort, key: key, timeout: .seconds(3))
         }
         guard let adb = connection else { return false }
@@ -727,6 +749,29 @@ public final class AndroidBackend: DeviceBackend {
                 platform: .android, version: AndroidParsing.androidVersion(apiLevel: image.apiLevel))
         }
         return DeviceCatalog(templates: Self.profiles.map(\.template), runtimes: runtimes)
+    }
+
+    /// Every emulator the installed system images can run, read from the configuration it would get.
+    public func blueprints() throws -> [DeviceBlueprint] {
+        Self.blueprints(images: try sdkOrThrow().systemImages())
+    }
+
+    static func blueprints(images: [SystemImage]) -> [DeviceBlueprint] {
+        images.filter(\.runsNatively).flatMap { image in
+            profiles.map { profile in
+                let config = AndroidAVDFiles.config(
+                    name: "blueprint", image: image, width: profile.width, height: profile.height,
+                    density: profile.density, deviceName: profile.template.modelIdentifier ?? "generic",
+                    foldable: profile.foldable)
+                let nowhere = URL(filePath: "/")
+                let avd = AVD(name: "blueprint", iniURL: nowhere, folderURL: nowhere, config: AndroidParsing.properties(config))
+                return DeviceBlueprint(
+                    templateID: profile.template.id, runtimeID: image.path, platform: .android, modelName: avd.modelName,
+                    osVersion: AndroidParsing.androidVersion(apiLevel: image.apiLevel),
+                    facts: facts(for: avd, guest: nil),
+                    capabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
+            }
+        }
     }
 
     public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
@@ -983,6 +1028,10 @@ public final class AndroidBackend: DeviceBackend {
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         guard case .success(let sdk) = sdk(), let avd = sdk.sharedAVD(id) else { return nil }
         return FileManager.default.fileExists(atPath: avd.folderURL.path) ? avd.folderURL : nil
+    }
+
+    public func deviceFootprint(_ id: DeviceID) async -> DeviceFootprint? {
+        await deviceFolder(id).flatMap(DeviceFootprint.init(folder:))
     }
 
     /// Changes the name the device list shows, `avd.ini.displayname` in the AVD's `config.ini`.

@@ -170,8 +170,10 @@ actor FlowVideos {
     private func start(_ device: String, _ owner: String, sessionID: UUID) async -> Clip? {
         let id = DeviceID(device)
         let closings = registry.sessionClosings()
+        // Asked only here: a video that has begun goes on when the disk fills.
+        guard registry.disk?.shortage() == nil else { return nil }
         guard clips[owner] == nil, let descriptor = await registry.devices().first(where: { $0.id == id }),
-              descriptor.isBooted, descriptor.kind == .simulator || descriptor.kind == .emulator,
+              descriptor.isBooted,
               let session = try? await registry.session(for: id), session.device.id == id,
               session.device.kind == descriptor.kind, await sessions.state(of: device)?.sessionID == sessionID,
               !Task.isCancelled, clips[owner] == nil,

@@ -221,6 +221,12 @@ pub fn exit_status(code: Code) -> i32 {
         | Unreported
         | ServiceTierUnavailable
         | WatchingOff
+        | NothingKept
+        | WrongTarget
+        | WrongAbi
+        | OsTooOld
+        | ProfileRefused
+        | AppKept
         | StaleId
         | StaleRun
         | RunClosed
@@ -260,13 +266,16 @@ pub fn exit_status(code: Code) -> i32 {
         | ProxyEmailNotVerified => exit::REFUSED,
         // There was no device to have, now or before the wait ended.
         HostOffline | PlatformUnavailable | AgentDrain | Updating | HostPressure | LoadUnknown
-        | DeviceBusy | HostFull | Queued | Held | AccountFull | QueueFull | AccountQueueFull
-        | IosLimit | AndroidLimit | RunningLimit | AgentLimit | MemoryBudget | HolderLimit
-        | QueueExpired | AttachExpired | DeviceReleasing | NotReady => exit::NO_DEVICE,
-        Usage | ConfirmationNeeded | MethodNotAllowed | RequestTimeout | WrongHost | TooEarly
-        | TooManyRequests | Internal | BadGateway | Unavailable | GatewayTimeout | StorageFull
-        | DiskReserve | HubBusy | HubStopping | HubUnavailable | AdmissionUnavailable
-        | ProxyKeysUnavailable => exit::USAGE,
+        | DeviceBusy | DeviceCleaning | DeviceLocked | DeviceAbsent | DeviceBlocked | HostFull
+        | Queued | Held | AccountFull | QueueFull | AccountQueueFull | IosLimit | AndroidLimit
+        | RunningLimit | AgentLimit | MemoryBudget | LowMemory | HolderLimit | QueueExpired
+        | CreateFailed | CreateTimedOut | AttachExpired | DeviceReleasing | NotReady => {
+            exit::NO_DEVICE
+        }
+        Usage | LocalPortInUse | ConfirmationNeeded | MethodNotAllowed | RequestTimeout
+        | WrongHost | TooEarly | TooManyRequests | Internal | BadGateway | Unavailable
+        | GatewayTimeout | StorageFull | DiskReserve | HubBusy | HubStopping | HubUnavailable
+        | AdmissionUnavailable | ProxyKeysUnavailable => exit::USAGE,
     }
 }
 

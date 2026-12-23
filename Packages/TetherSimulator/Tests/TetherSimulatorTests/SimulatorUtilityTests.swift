@@ -45,6 +45,7 @@ struct SimulatorUtilityTests: Sendable {
             (.contacts, ["com.apple.private.tcc.allow": ["kTCCServiceAddressBook"]]),
             (.photos, ["com.apple.private.tcc.allow": ["kTCCServicePhotos"]]),
             (.notifications(bundle), ["com.apple.private.usernotifications.bundle-identifiers": [bundle]]),
+            (.notificationSettings, ["com.apple.private.usernotifications.settings": ["read", "write"]]),
         ]
         for (scope, rights) in scopes {
             let binary = try await SimulatorUtilityHelper.ensureBuilt(in: directory, source: scope.source)
@@ -58,6 +59,37 @@ struct SimulatorUtilityTests: Sendable {
             #expect(verify.succeeded, "\(verify.failureMessage)")
         }
         #expect(binaries.count == scopes.count)
+    }
+
+    @Test func changingNotificationSettingsSaysWhetherThisIOSVersionCould() async throws {
+        for (answer, changed) in [(#"{"changed":true}"#, true), (#"{"changed":false}"#, false)] {
+            let commands = Mutex<[[String]]>([])
+            let simctl = Simctl(developerDirectory: URL(filePath: "/")) { _, arguments, _, _ in
+                commands.withLock { $0.append(arguments) }
+                return ProcessOutput(status: 0, standardOutput: answer, standardError: "")
+            }
+            let directory = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let binary = try placeholderHelper(.notificationSettings, in: directory)
+            let answered = try await SimulatorUtilityHelper.changeNotificationSettings(
+                .grantCritical, of: [bundle, "com.example.Other"], in: SimulatorGuest(simctl: simctl, udid: udid), directory: directory)
+            #expect(answered == changed)
+            #expect(commands.withLock { $0 } == [
+                ["simctl", "spawn", udid, binary.path, udid, "grant_critical\n\(bundle)\ncom.example.Other"]
+            ])
+        }
+    }
+
+    @Test func aBundleIdentifierCannotNameTwoApps() async throws {
+        let simctl = Simctl(developerDirectory: URL(filePath: "/")) { _, _, _, _ in
+            Issue.record("Nothing may start.")
+            return ProcessOutput(status: 0, standardOutput: #"{"changed":true}"#, standardError: "")
+        }
+        await #expect(throws: DeviceError.self) {
+            _ = try await SimulatorUtilityHelper.changeNotificationSettings(
+                .grant, of: ["\(bundle)\ncom.example.Other"], in: SimulatorGuest(simctl: simctl, udid: udid),
+                directory: temporaryDirectory())
+        }
     }
 
     @Test func enrollmentWritesPostsAndChecksTheState() async throws {
@@ -146,6 +178,33 @@ struct SimulatorUtilityTests: Sendable {
             #expect(commands.withLock { $0 } == [
                 prefix + (reset ? ["unsetenv", "TZ"] : ["setenv", "TZ", zone]), prefix + ["getenv", "TZ"],
             ])
+        }
+    }
+
+    @Test func readsTheTimeZoneWithoutChangingIt() async throws {
+        for (status, output, zone) in [(0, "Asia/Singapore\n", "Asia/Singapore"), (0, "\n", ""), (1, "", "")] {
+            let utilities = runner { args in
+                #expect(args == ["spawn", udid, "launchctl", "getenv", "TZ"])
+                return ProcessOutput(status: Int32(status), standardOutput: output, standardError: "")
+            }
+            #expect(try await utilities.run(action: "timezone_read", value: nil, bundleID: nil) == zone)
+        }
+        let failing = runner { _ in ProcessOutput(status: 149, standardOutput: "", standardError: "Unable to lookup in current state") }
+        await #expect(throws: DeviceError.self) {
+            try await failing.run(action: "timezone_read", value: nil, bundleID: nil)
+        }
+    }
+
+    @Test func readsWhetherAFaceOrFingerIsEnrolled() async throws {
+        let name = "com.apple.BiometricKit.enrollmentChanged"
+        for sensor in [SimulatorBiometric.faceID, .touchID] {
+            for (state, answer) in [("1", "true"), ("0", "false")] {
+                let utilities = runner(sensor: sensor) { args in
+                    #expect(args == ["spawn", udid, "notifyutil", "-g", name])
+                    return ProcessOutput(status: 0, standardOutput: "\(name) \(state)\n", standardError: "")
+                }
+                #expect(try await utilities.run(action: "biometric_enrolled", value: nil, bundleID: nil) == answer)
+            }
         }
     }
 
@@ -240,6 +299,16 @@ struct SimulatorUtilityTests: Sendable {
         }
     }
 
+    /// Stands where the built helper would, so that nothing is compiled.
+    private func placeholderHelper(_ scope: SimulatorUtilityHelper.Scope, in directory: URL) throws -> URL {
+        let binary = try SimulatorUtilityHelper.binaryURL(in: directory, source: scope.source)
+        let files = FileManager.default
+        try files.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: binary)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        return binary
+    }
+
     @Test func spawnsOnlyTheHelperScopedToTheApprovedStoreAndBundle() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -249,11 +318,7 @@ struct SimulatorUtilityTests: Sendable {
             ("notifications_list", .notifications(bundle)), ("notifications_clear", .notifications(bundle)),
         ]
         for (action, scope) in cases {
-            let binary = try SimulatorUtilityHelper.binaryURL(in: directory, source: scope.source)
-            let files = FileManager.default
-            try files.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("stub".utf8).write(to: binary)
-            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            let binary = try placeholderHelper(scope, in: directory)
             let utilities = runner(directory: directory) { args in
                 #expect(args == ["spawn", udid, binary.path, udid, action])
                 return ProcessOutput(status: 0, standardOutput: "{\"count\":0}\n", standardError: "")

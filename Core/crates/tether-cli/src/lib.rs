@@ -24,6 +24,7 @@ mod script;
 pub mod serve;
 pub mod service;
 pub mod session;
+pub mod shutdown_all;
 pub mod simulator_run;
 pub mod skill;
 pub mod spec;
@@ -35,6 +36,7 @@ pub mod watch;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tether_fleet_client::caller::Caller;
 use tether_fleet_client::token::Given;
 use tether_fleet_client::{fleet_mcp, http_client};
 
@@ -387,7 +389,18 @@ fn execute(
             Ok(token) => token,
             Err(message) => return usage_error(Some(command), &message),
         };
-        return fleet_mcp::run(origin, token.as_deref(), *screenshots, devices.clone());
+        // This command has no options for them, so the variables alone say.
+        let caller = match Caller::of(&Default::default()) {
+            Ok(caller) => caller,
+            Err(message) => return usage_error(Some(command), &message),
+        };
+        return fleet_mcp::run(
+            origin,
+            token.as_deref(),
+            *screenshots,
+            devices.clone(),
+            caller,
+        );
     }
     if let Action::ReplayMcp(device) = plan.action {
         let token = match token() {
@@ -469,6 +482,9 @@ fn execute(
     if let Action::SimulatorRun(request) = &plan.action {
         return simulator_run::run(request, &mut simulator_run::Live { session });
     }
+    if let Action::ShutdownAll(request) = &plan.action {
+        return shutdown_all::run(*request, session, globals.json);
+    }
     let (name, mut arguments, pairs) = match plan.action {
         Action::Tools(Some(name)) => {
             let Some(tool) = session.tool(&name) else {
@@ -514,6 +530,7 @@ fn execute(
         | Action::Hub(_)
         | Action::Lab(_)
         | Action::RemoteBrowser(_)
+        | Action::ShutdownAll(_)
         | Action::SimulatorRun(_)
         | Action::Watch(_) => {
             unreachable!("handled above")

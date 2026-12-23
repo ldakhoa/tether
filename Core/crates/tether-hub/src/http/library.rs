@@ -198,7 +198,15 @@ pub(super) async fn handle(
             &message,
             None,
         ),
-        Err(Error(status, message)) => error(&shared, status, &message),
+        Err(failure) => failed(&shared, &failure),
+    }
+}
+
+/// The answer to a refused request, with the code its sentence has.
+pub(super) fn failed(shared: &Shared, Error(status, message): &Error) -> Response<Body> {
+    match crate::unkept::code_of(message) {
+        Some(code) => refuse(shared, *status, code, message, None),
+        None => error(shared, *status, message),
     }
 }
 
@@ -515,6 +523,11 @@ impl Operation {
             now,
         } = self;
         let parts = route.split('/').collect::<Vec<_>>();
+        // Pictures are for signed-in members, as their own routes are; no token sees one.
+        let pictures = match actor.token_id {
+            None => team.author_pictures(),
+            Some(_) => Default::default(),
+        };
         let item = || id(&json!(parts.get(1)));
         let file = || asset.ok_or_else(|| invalid("Choose a file to upload."));
         let mut status = StatusCode::OK;
@@ -560,7 +573,7 @@ impl Operation {
             ("GET", ["builds"]) => library::builds(database, query, &team.contributors())?,
             ("GET", ["builds", _]) => library::build(database, item()?, &team.contributors())?,
             ("GET", ["builds", _, "preview"]) => {
-                library::preview(database, item()?, *now, &team.contributors())?
+                library::preview(database, item()?, *now, &team.contributors(), &pictures)?
             }
             ("POST", ["builds"]) => {
                 status = StatusCode::CREATED;
@@ -578,10 +591,11 @@ impl Operation {
                 actor,
                 id(&query["build_id"])?,
                 &team.contributors(),
+                &pictures,
             )?,
             ("POST", ["comments"]) => {
                 status = StatusCode::CREATED;
-                library::add_comment(
+                let mut comment = library::add_comment(
                     database,
                     actor,
                     id(&fields["build_id"])?,
@@ -589,7 +603,9 @@ impl Operation {
                     asset,
                     *now,
                     &team.contributors(),
-                )?
+                )?;
+                library::with_picture(&mut comment, Some(&actor.id), &pictures);
+                comment
             }
             ("DELETE", ["comments", _]) => library::remove_comment(database, actor, item()?)?,
             ("GET", ["recordings"]) => library::recordings(

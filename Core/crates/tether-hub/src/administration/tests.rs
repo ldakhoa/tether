@@ -136,6 +136,8 @@ fn a_request_that_is_not_named_is_refused() {
         (Method::GET, "tokens", Action::Tokens),
         (Method::POST, "tokens/revoke", Action::Revoke),
         (Method::POST, "tokens", Action::Create),
+        (Method::GET, "events/stream", Action::Follow),
+        (Method::GET, "logs", Action::Logs),
     ];
     for (method, path, action) in named {
         // The event history joins the uses that only read, and no other.
@@ -162,6 +164,9 @@ fn a_request_that_is_not_named_is_refused() {
         (Method::POST, "hosts/studio-mac"),
         (Method::GET, "status/"),
         (Method::GET, "people"),
+        (Method::GET, "events"),
+        (Method::POST, "events/stream"),
+        (Method::POST, "logs"),
         (Method::GET, ""),
     ] {
         assert_eq!(Action::parse(&method, path), None, "{method} {path}");
@@ -185,6 +190,79 @@ async fn an_administrator_token_makes_no_token() {
     let (status, made) = run(&shared, &By::Local, Action::Create, false, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     assert_eq!(token_ids(&shared).len(), 2);
+}
+
+#[tokio::test]
+async fn the_hubs_computer_makes_a_token_of_each_kind_with_the_pages_checks() {
+    let folder = tempfile::tempdir().unwrap();
+    let mac = "0123456789012345678901";
+    let pools = json!({"pools": [{"mac": mac, "mode": "shared", "tokens": []}],
+        "names": {"ci": [mac]}});
+    std::fs::write(folder.path().join("device-pools.json"), pools.to_string()).unwrap();
+    let (shared, _) = hub(folder.path());
+    let ask = |kind: &str, more: Value| {
+        let mut body = json!({"kind": kind, "name": kind, "person": "admin@example.com"});
+        for (field, value) in more.as_object().unwrap() {
+            body[field.as_str()] = value.clone();
+        }
+        body
+    };
+    let create =
+        async |by: &By, body: Value| run(&shared, by, Action::Create, false, Some(body)).await;
+
+    // The kinds, whether administrator tokens are on or not.
+    allow_tokens(&shared, false);
+    for kind in ["view", "build", "device"] {
+        let (status, made) = create(&By::Local, ask(kind, json!({"days": 30}))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert!(made["token"].as_str().unwrap().starts_with("thub_api_"));
+        assert_eq!(made["kind"], kind);
+    }
+    let listed = shared.fleet().team.listed_tokens();
+    let of = |name: &str| {
+        listed
+            .iter()
+            .find(|token| token.label == name)
+            .unwrap()
+            .kind
+    };
+    assert_eq!(
+        [of("view"), of("build"), of("device")],
+        ["read", "builds", "devices"]
+    );
+
+    // A device token with a pool is told the rows that take it.
+    let (status, made) = create(&By::Local, ask("device", json!({"pool": "ci"}))).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["pool"], json!({"name": "ci", "macs": [mac]}));
+
+    let count = token_ids(&shared).len();
+    for (body, status) in [
+        (ask("view", json!({"pool": "ci"})), StatusCode::BAD_REQUEST),
+        (
+            ask("device", json!({"pool": "other"})),
+            StatusCode::NOT_FOUND,
+        ),
+        (ask("view", json!({"days": 366})), StatusCode::BAD_REQUEST),
+        (
+            ask("view", json!({"person": "nobody@example.com"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (ask("host", json!({})), StatusCode::BAD_REQUEST),
+    ] {
+        let (answered, answer) = create(&By::Local, body.clone()).await;
+        assert_eq!(answered, status, "{body} {answer}");
+    }
+    // Nobody but the hub's own computer, an administrator token and the page included.
+    allow_tokens(&shared, true);
+    let token = with_token(&shared);
+    let (status, answer) = create(&token, ask("view", json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    // The person's role decides, as on the page.
+    edit(&shared, |team| team["people"][0]["role"] = json!("viewer"));
+    let (status, answer) = create(&By::Local, ask("device", json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(token_ids(&shared).len(), count + 1);
 }
 
 #[tokio::test]

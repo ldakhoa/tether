@@ -16,7 +16,9 @@
 //! while it was away.
 //!
 //! [`Cleanups`] turns the attempts to clean a device after a hold into the few events a person
-//! needs: one an hour while they fail, one when it succeeds, one when Tether gives up.
+//! needs: one an hour while they fail, one when it succeeds, one when Tether gives up. A device
+//! given up on in an earlier run of the Mac's program ([`crate::memory`]) is told as clean when it
+//! is offered for use again.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -109,6 +111,7 @@ impl Offered {
                     device: Some(id),
                     reason: Some(kind),
                     count: None,
+                    more: None,
                 });
             }
         }
@@ -125,12 +128,53 @@ pub struct Cleanups(HashMap<String, Failing>);
 
 struct Failing {
     since: Instant,
+    /// How long it waited before this program started.
+    before: Duration,
+    /// Given up on by an earlier run, and this one has said nothing about it yet.
+    remembered: bool,
     attempts: u32,
     told: Option<Instant>,
     abandoned: bool,
 }
 
+impl Failing {
+    fn waited(&self, now: Instant) -> String {
+        waiting(self.before + now.duration_since(self.since))
+    }
+}
+
 impl Cleanups {
+    /// Takes over a device that an earlier run gave up on, `before` this one began.
+    pub fn remember(&mut self, device: String, before: Duration, now: Instant) {
+        self.0.entry(device).or_insert(Failing {
+            since: now,
+            before,
+            remembered: true,
+            attempts: 0,
+            told: Some(now),
+            abandoned: false,
+        });
+    }
+
+    /// Whether a device of an earlier run still waits for [`Self::usable_again`].
+    pub fn remembers(&self) -> bool {
+        self.0.values().any(|failing| failing.remembered)
+    }
+
+    /// The devices of an earlier run that `devices`, the Mac's list, offers for use: a person or
+    /// the start of the Mac dealt with what was left on them. Pass the list some time after the
+    /// start, when the cleanups the Mac begins by itself are known here or in the list.
+    pub fn usable_again(&self, devices: &[DeviceSummary]) -> Vec<HostEvent> {
+        (devices.iter())
+            .filter(|row| row.unavailable_reason.is_none() && row.state != "unavailable")
+            .filter(|row| self.0.get(&row.id).is_some_and(|one| one.remembered))
+            .map(|row| HostEvent {
+                device: Some(row.id.clone()),
+                ..HostEvent::new(HostEventKind::CleanupRecovered, seconds_since_1970())
+            })
+            .collect()
+    }
+
     /// Passes `event` on, or not. For the three events about cleanups, the Mac's program reports
     /// every attempt; `count` is the number of attempts so far where the program counts them. The
     /// first failure is no event: another attempt follows and usually succeeds.
@@ -146,12 +190,15 @@ impl Cleanups {
         if event.event == CleanupRecovered {
             let failing = self.0.remove(&device)?;
             failing.told?;
-            event.count = Some(failing.attempts.saturating_add(1));
-            event.reason = Some(waiting(now.duration_since(failing.since)));
+            // Nobody counted the attempts of an earlier run.
+            event.count = (!failing.remembered).then(|| failing.attempts.saturating_add(1));
+            event.reason = Some(failing.waited(now));
             return Some(event);
         }
         let failing = self.0.entry(device).or_insert(Failing {
             since: now,
+            before: Duration::ZERO,
+            remembered: false,
             attempts: 0,
             told: None,
             abandoned: false,
@@ -160,6 +207,7 @@ impl Cleanups {
             .count
             .unwrap_or_else(|| failing.attempts.saturating_add(1));
         let abandoned = event.event == CleanupAbandoned;
+        failing.remembered = false;
         let quiet = failing
             .told
             .is_some_and(|told| now.duration_since(told) < CLEANUP_QUIET);
@@ -169,7 +217,7 @@ impl Cleanups {
         failing.abandoned = abandoned;
         failing.told = Some(now);
         event.count = Some(failing.attempts);
-        event.reason = Some(waiting(now.duration_since(failing.since)));
+        event.reason = Some(failing.waited(now));
         Some(event)
     }
 }
@@ -184,7 +232,8 @@ fn waiting(time: Duration) -> String {
     }
 }
 
-fn seconds_since_1970() -> i64 {
+/// The Mac's clock now, as events are dated.
+pub fn seconds_since_1970() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -262,6 +311,7 @@ mod tests {
             device: Some("sim-1".into()),
             reason: None,
             count: None,
+            more: None,
         }
     }
 
@@ -312,6 +362,49 @@ mod tests {
         // Every other event passes as it is.
         let other = cleanup(Stopped);
         assert_eq!(cleanups.filter(other.clone(), now), Some(other));
+    }
+
+    #[test]
+    fn a_device_an_earlier_run_gave_up_on_is_told_as_clean_when_it_is_offered_again() {
+        use HostEventKind::{CleanupAbandoned, CleanupRecovered, CleanupRetried};
+        let now = Instant::now();
+        let hours = Duration::from_secs(5 * 3600);
+        let mut cleanups = Cleanups::default();
+        for id in ["sim-1", "sim-2", "sim-3"] {
+            cleanups.remember(id.into(), hours, now);
+        }
+        // One is still out of use, one is not there, one that was never given up on is.
+        let kept_out = DeviceSummary {
+            unavailable_reason: Some("Cleaning up.".into()),
+            ..row("sim-2", "simulator")
+        };
+        let list = [
+            row("sim-1", "simulator"),
+            kept_out,
+            row("sim-4", "simulator"),
+        ];
+        let found = cleanups.usable_again(&list);
+        assert_eq!(found.len(), 1);
+        let event = cleanups.filter(found[0].clone(), now).unwrap();
+        assert_eq!(event.event, CleanupRecovered);
+        assert_eq!(event.device.as_deref(), Some("sim-1"));
+        assert_eq!(
+            (event.count, event.reason.as_deref()),
+            (None, Some("waiting-5h"))
+        );
+        assert!(cleanups.usable_again(&list).is_empty(), "once");
+
+        // What this run says itself counts from then on.
+        let mut again = cleanup(CleanupAbandoned);
+        again.device = Some("sim-2".into());
+        let again = cleanups.filter(again, now).unwrap();
+        assert_eq!(again.reason.as_deref(), Some("waiting-5h"));
+        let mut retried = cleanup(CleanupRetried);
+        retried.device = Some("sim-3".into());
+        cleanups.filter(retried, now);
+        assert!(!cleanups.remembers());
+        let list = [row("sim-2", "simulator"), row("sim-3", "simulator")];
+        assert!(cleanups.usable_again(&list).is_empty());
     }
 
     #[test]

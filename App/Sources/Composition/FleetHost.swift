@@ -32,8 +32,10 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
             .components(separatedBy: .controlCharacters).joined(separator: " ").prefix(320))
     }
 
-    func link(server: RemoteControlServer, sharing: HostSessions, agents: HubLink.Agents) throws -> HubLink {
-        try sharing.link(server: server, hub: origin, token: token, agents: agents)
+    func link(
+        server: RemoteControlServer, sharing: HostSessions, agents: HubLink.Agents, memory: HubLink.Memory
+    ) throws -> HubLink {
+        try sharing.link(server: server, hub: origin, token: token, agents: agents, memory: memory)
     }
 }
 
@@ -43,9 +45,17 @@ protocol FleetLink: Sendable {
     func events() -> AsyncStream<HubLinkEvent>
     func start()
     func stop() async
+    /// Stops when Tether quits; `keepEvents()` follows once the devices are shut down.
+    func leave() async
+    func keepEvents() async
+    /// Says that Tether shut `devices` down because it quits.
+    func keepStops(of devices: [String]) async
 }
 
-extension HubLink: FleetLink {}
+extension HubLink: FleetLink {
+    func keepEvents() async { await keepEvents(within: Self.keepWait) }
+    func keepStops(of devices: [String]) async { await keepStops(of: devices, within: Self.keepWait) }
+}
 
 struct FleetConnection: Sendable {
     let service: any RemoteControlService
@@ -63,6 +73,8 @@ actor FleetHost: AgentDeviceHolds {
     private var connection: FleetConnection?
     private var closed = false
     private var stopping = false
+    /// The link that was there when Tether began to quit.
+    private var left: (any FleetLink)?
     /// Connections that stopped while they still had something to clean up on a device (a call
     /// that outlived its wait, a cleanup that failed and is being tried again). Each stays
     /// responsible for those devices, and only those are refused until it is done with them.
@@ -114,16 +126,25 @@ actor FleetHost: AgentDeviceHolds {
         if quitting { closed = true }
         guard let connection else { return }
         stopping = true
+        if quitting { left = connection.link }
         access.valid.withLock { $0 = false }
         self.connection = nil
         connection.usb?.reset()
         connection.service.stop()
-        await connection.link.stop()
+        if quitting { await connection.link.leave() } else { await connection.link.stop() }
         await connection.sessions.endAll()
+        // The stops above have no link any more: the hub hears of them after the next start.
+        if quitting { await connection.link.keepEvents() }
         if await connection.sessions.hasUnfinishedCleanup {
             retired.append(Retired(sessions: connection.sessions, usb: connection.usb))
         }
         stopping = false
+    }
+
+    /// Tether shut `devices` down for its owner while it quits. The fleet hears of it after the
+    /// next start.
+    func stoppedAtQuit(_ devices: [String]) async {
+        await left?.keepStops(of: devices)
     }
 
     func agentCall(deviceID: String) async -> String? {
@@ -151,6 +172,16 @@ actor FleetHost: AgentDeviceHolds {
 
     func capacity() async -> MacCapacityReport? {
         await connection?.sessions.capacityReport()
+    }
+
+    func use(of deviceID: String) async -> DeviceUse? {
+        guard let connection, let shared = connection.sharedID(deviceID) else { return nil }
+        return await connection.sessions.use(of: shared)
+    }
+
+    func closing(_ deviceID: String, ending useID: String?, stop: @Sendable () async throws -> Void) async throws {
+        guard let connection, let shared = connection.sharedID(deviceID) else { return try await stop() }
+        try await connection.sessions.whileUnused(shared, ending: useID, perform: stop)
     }
 
     func endStart(deviceID: String) async {
@@ -222,7 +253,8 @@ struct FleetHosting: Sendable {
             )
             do {
                 let link = try enrollment.link(
-                    server: remote.loaded(), sharing: sharing, agents: .init(server: server, state: state, devicePorts: HostPorts())
+                    server: remote.loaded(), sharing: sharing, agents: .init(server: server, state: state, devicePorts: HostPorts()),
+                    memory: .init(state: state)
                 )
                 return FleetConnection(service: remote, link: link, sessions: sessions, usb: usb)
             } catch {

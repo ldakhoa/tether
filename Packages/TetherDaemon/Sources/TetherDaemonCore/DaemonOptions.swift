@@ -1,12 +1,15 @@
 import Foundation
 import TetherAndroid
 import TetherCore
+import TetherHost
 import TetherHubLink
 import TetherRemoteHost
 import TetherSimulator
 
 public struct DaemonOptionError: LocalizedError {
     public let message: String
+    /// Set when the Mac did not trust something of its own, for the line in the host's log.
+    var refusal: HostRefusal?
     public var errorDescription: String? { message }
 }
 
@@ -30,6 +33,25 @@ public struct DaemonOptions: Sendable {
     public private(set) var limits = CapacitySettings.standard
     public private(set) var timeouts = StartTimeouts.standard
     public private(set) var createTimeout: TimeInterval = 120
+    /// The longest one command on a device may take; nil without a limit of the owner's.
+    public private(set) var commandTimeout: TimeInterval?
+    /// The limits of the picture a browser gets and the adb to use, by the variable that says the same
+    /// to the code that reads it. An option wins over its variable, so `Daemon.run` sets them before
+    /// anything reads them; an empty one stands for the default.
+    public private(set) var variables: [String: String] = [:]
+    /// The settings the owner gave this start, by the name of each option and as they were
+    /// written, so that a fleet hub can be told which ones changed since the last connection. A
+    /// default that is written out counts as given. Without what only one start is about: where
+    /// it keeps its files and how it reaches its hub.
+    private(set) var given: [String: String] = [:]
+    /// The DNS servers and the only gRPC port of the emulators this Mac starts; the emulator's own
+    /// choice and a free port when not set.
+    public private(set) var androidDNS: [String] = []
+    public private(set) var androidGRPCPort: Int?
+    /// When an unused device is shut down or deleted; off unless set.
+    public private(set) var idle = IdleLimits()
+    /// What this Mac keeps free, also from a disposable worker.
+    private(set) var protection = FleetWorkerCapacity.Limits.standard
     public private(set) var bootAVDs: [String] = []
     public private(set) var detached = false
     public private(set) var json = false
@@ -84,8 +106,13 @@ public struct DaemonOptions: Sendable {
     /// local socket and kept when the daemon ends.
     public private(set) var fleetPrepare = false
     public private(set) var fleetSimulator: (template: String, runtime: String)?
+    /// `--fleet-create`: start without a device, and make one these rules allow when a booking
+    /// asks for it.
+    public private(set) var fleetCreate: (rules: String, isAndroid: Bool)?
     /// Whether this daemon serves the one device it makes itself.
-    var makesItsDevice: Bool { fleetSimulator != nil || fleetEmulator != nil }
+    var makesItsDevice: Bool { fleetSimulator != nil || fleetEmulator != nil || fleetCreate != nil }
+    /// Whether that device is an iOS simulator.
+    var makesSimulator: Bool { fleetSimulator != nil || fleetCreate?.isAndroid == false }
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
     /// Whether the real iPhones, iPads and Android devices connected to this Mac are served, to
@@ -161,6 +188,37 @@ public struct DaemonOptions: Sendable {
                                How long a start may take, 30s to 15m (default auto)
           --create-timeout <duration>
                                How long creating or copying a simulator may take (default 2m)
+          --command-timeout <duration|off>
+                               The longest one command on a device may take, 10s to 30m (default off)
+          --ios-fps, --android-fps <count|auto>
+                               The most frames per second a browser gets, 1 to 60 (default auto)
+          --ios-max-size, --android-max-size <pixels|off|auto>
+                               The longest side of the picture a browser gets, 160 to 16384; auto
+                               is TETHER_MAX_SIZE where it is set (default auto)
+          --adb <path|auto>    The adb to use for real Android devices, and no other when it cannot run
+                               (default auto: the SDK's, then Homebrew's, then PATH)
+          --android-dns <addresses|auto>
+                               Up to 4 DNS servers for the emulators Tether starts (default auto)
+          --android-grpc-port <port|auto>
+                               The one gRPC port for the emulators Tether starts, 1024 to 65535, so
+                               that only one runs at a time (default auto: a free one)
+          --idle-shutdown <duration|off>
+                               Shut down a virtual device Tether started once nobody has held,
+                               shown or waited for it this long, 1m to 24h (default off)
+          --idle-delete <duration|off>
+                               Delete a virtual device Tether made here once it has been shut down
+                               and unused this long, 10m to 30d (default off). With less than
+                               --free-disk left, an hour unused is enough
+          --free-disk <size>   Disk space to keep free, 1G to 500G (default 4G). Below it nothing begins
+                               that fills the disk: no new device, app install, recording or file copy
+          --pressure <off|warn|critical>
+                               Memory pressure at which new device starts wait (default critical)
+          --warm-pressure <off|warn|critical>
+                               The same for devices started ahead of a booking, and what they are
+                               given back at (default critical)
+          --warm-free-memory <percent|off>
+                               Memory that must be free before a device starts ahead of a booking,
+                               1 to 90 (default off)
           --boot-avd <name>    Boot an installed Android emulator on startup (repeatable)
           --detached           Use the approval policy without reading stdin
           --json               Emit JSON Lines events on stdout
@@ -208,6 +266,11 @@ public struct DaemonOptions: Sendable {
                                Retire it after the first lease and exit.
           --fleet-emulator-hardware cores=<n>,memory=<MB>,gpu=<mode>
                                With --fleet-emulator, the recipe's cores, memory and GPU mode.
+          --fleet-create <rules>
+                               With --fleet-agents-only and --fleet-worker-pool, start without a device.
+                               When a booking asks for one that the rules (JSON: platform, models, os)
+                               allow, make it, retire it after that lease and exit.
+                               Set by tether-fleet worker run.
           --fleet-worker-pool <path>
                                Reserve a numbered slot in a private local pool before provisioning.
           --fleet-baseline-pin <name@version#digest>
@@ -265,9 +328,9 @@ public struct DaemonOptions: Sendable {
         For unattended tether remote browser, pass --allow start_browser_pairing.
         """
 
-    /// "90s", "5m", "1h" or a number of seconds.
+    /// "90s", "5m", "1h", "30d" or a number of seconds.
     static func duration(_ text: String) -> TimeInterval? {
-        let units: [Character: TimeInterval] = ["s": 1, "m": 60, "h": 3600]
+        let units: [Character: TimeInterval] = ["s": 1, "m": 60, "h": 3600, "d": 86_400]
         var digits = Substring(text)
         var unit: TimeInterval = 1
         if let last = text.last, let scale = units[last] {
@@ -286,6 +349,15 @@ public struct DaemonOptions: Sendable {
         "--ios-devices", "--android-devices", "--running-devices", "--device-weight", "--device-memory", "--reserve-memory",
         "--existing-simulators", "--existing-emulators", "--starts-at-once",
         "--ios-start-timeout", "--slim-start-timeout", "--android-start-timeout", "--create-timeout",
+        "--command-timeout", "--ios-fps", "--ios-max-size", "--android-fps", "--android-max-size",
+        "--adb", "--android-dns", "--android-grpc-port",
+        "--idle-shutdown", "--idle-delete",
+    ]
+
+    /// The options that keep the Mac itself working, which a disposable worker takes as well.
+    /// `tether serve config` has the same list.
+    static let protectOptions = [
+        "--free-disk", "--pressure", "--warm-pressure", "--warm-free-memory",
     ]
 
     /// The entries of a comma-separated option, each once; nil for `word`, which stands for the
@@ -379,8 +451,66 @@ public struct DaemonOptions: Sendable {
         text == "auto" ? nil : try timeout(text, flag)
     }
 
+    private static func isAddress(_ text: String) -> Bool {
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        return inet_pton(AF_INET, text, &v4) == 1 || inet_pton(AF_INET6, text, &v6) == 1
+    }
+
+    private static func pictureRate(_ text: String, _ flag: String) throws -> String {
+        if text == "auto" { return "" }
+        guard let rate = Int(text), (1...60).contains(rate) else {
+            throw DaemonOptionError(message: "\(flag) expects a number from 1 to 60, or auto.")
+        }
+        return String(rate)
+    }
+
+    private static func pictureSize(_ text: String, _ flag: String) throws -> String {
+        if text == "auto" { return "" }
+        guard let size = text == "off" ? 0 : Int(text), size == 0 || (160...16_384).contains(size) else {
+            throw DaemonOptionError(message: "\(flag) expects pixels from 160 to 16384, off or auto.")
+        }
+        return String(size)
+    }
+
+    /// `off`, or a time from `least` to `most`.
+    private static func span(_ text: String, _ flag: String, from least: String, to most: String) throws -> TimeInterval? {
+        if text == "off" { return nil }
+        guard let seconds = duration(text), let first = duration(least), let last = duration(most), (first...last).contains(seconds) else {
+            throw DaemonOptionError(message: "\(flag) expects a time from \(least) to \(most), or off.")
+        }
+        return seconds
+    }
+
     private enum Platforms: String, CaseIterable { case all, ios, android }
     private enum Switch: String, CaseIterable { case on, off }
+
+    /// The options that are not among `given`, by name.
+    private static let notSettings: Set<String> = [
+        "socket", "state-dir", "device-set", "detached", "json", "help", "demo", "hub", "hub-token-file", "pair",
+        "session-pair", "web-root", "web-api-only", "web-if-available", "session-web-if-available",
+        "physical-simulator", "fleet-prepare", "fleet-simulator", "fleet-emulator", "fleet-emulator-hardware",
+        "fleet-baseline-pin", "fleet-worker-pool", "fleet-worker-limit", "fleet-worker-warm", "fleet-worker-idle",
+        "fleet-create",
+    ]
+    /// The settings that are read from a variable when no option gives them.
+    private static let variableNames = [
+        "ios-fps": "TETHER_IOS_FPS", "android-fps": "TETHER_ANDROID_FPS", "ios-max-size": "TETHER_IOS_MAX_SIZE",
+        "android-max-size": "TETHER_ANDROID_MAX_SIZE", "adb": AndroidSDK.adbVariable,
+    ]
+
+    /// Notes option `flag` with its `values` among `given`.
+    private mutating func note(_ flag: String, _ values: ArraySlice<String>) {
+        guard flag.hasPrefix("--") else { return }
+        var name = String(flag.dropFirst(2))
+        var value = values.joined(separator: ",")
+        if values.isEmpty { value = name.hasPrefix("no-") ? "off" : "on" }
+        if name.hasPrefix("no-") { name.removeFirst(3) }
+        if name == "remote-browser" { name = "web" }
+        guard !Self.notSettings.contains(name) else { return }
+        // Given more than once, such as --boot-avd: every value counts.
+        given[name] = values.isEmpty ? value : [given[name], value].compactMap(\.self).joined(separator: ",")
+    }
 
     public static func parse(
         _ arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment
@@ -405,6 +535,7 @@ public struct DaemonOptions: Sendable {
             }
 
             if offerOptions.contains(flag) { offering = flag }
+            let first = remaining.startIndex
             switch flag {
             case "--platforms":
                 let platforms: Platforms = try choice(try value(), flag)
@@ -465,6 +596,42 @@ public struct DaemonOptions: Sendable {
             case "--slim-start-timeout": options.timeouts.slim = try startTimeout(try value(), flag)
             case "--android-start-timeout": options.timeouts.android = try startTimeout(try value(), flag)
             case "--create-timeout": options.createTimeout = try timeout(try value(), flag)
+            case "--command-timeout": options.commandTimeout = try span(try value(), flag, from: "10s", to: "30m")
+            case "--ios-fps": options.variables["TETHER_IOS_FPS"] = try pictureRate(try value(), flag)
+            case "--android-fps": options.variables["TETHER_ANDROID_FPS"] = try pictureRate(try value(), flag)
+            case "--ios-max-size": options.variables["TETHER_IOS_MAX_SIZE"] = try pictureSize(try value(), flag)
+            case "--android-max-size": options.variables["TETHER_ANDROID_MAX_SIZE"] = try pictureSize(try value(), flag)
+            case "--adb":
+                let path = try value()
+                guard path == "auto" || (path.hasPrefix("/") && !path.hasSuffix("/") && path.utf8.count <= 1024
+                    && path.rangeOfCharacter(from: .controlCharacters) == nil) else {
+                    throw DaemonOptionError(message: "\(flag) expects the absolute path of adb, or auto.")
+                }
+                options.variables[AndroidSDK.adbVariable] = path == "auto" ? "" : path
+            case "--android-dns":
+                options.androidDNS = try entries(try value(), flag, unless: "auto", limit: 4) ?? []
+                guard options.androidDNS.allSatisfy(isAddress) else {
+                    throw DaemonOptionError(message: "\(flag) expects addresses of DNS servers, such as 192.0.2.53, or auto.")
+                }
+            case "--android-grpc-port":
+                let text = try value()
+                options.androidGRPCPort = text == "auto" ? nil : Int(text)
+                guard text == "auto" || options.androidGRPCPort.map((1024...65535).contains) == true else {
+                    throw DaemonOptionError(message: "\(flag) expects a port from 1024 to 65535, or auto.")
+                }
+            case "--idle-shutdown": options.idle.shutdown = try span(try value(), flag, from: "1m", to: "24h")
+            case "--idle-delete": options.idle.delete = try span(try value(), flag, from: "10m", to: "30d")
+            case "--free-disk":
+                guard let size = bytes(try value()), (1 << 30...500 << 30).contains(size) else {
+                    throw DaemonOptionError(message: "--free-disk expects disk space from 1G to 500G, such as 20G.")
+                }
+                options.protection.freeDisk = size
+            case "--pressure": options.protection.pressure = try choice(try value(), flag)
+            case "--warm-pressure": options.protection.warmPressure = try choice(try value(), flag)
+            case "--warm-free-memory":
+                let text = try value()
+                let share = text.hasSuffix("%") ? String(text.dropLast()) : text
+                options.protection.warmFreeMemory = text == "off" ? nil : try count(share, flag, most: 90)
             case "--socket": options.socket = path(try value())
             case "--device-set":
                 options.deviceSet = path(try value())
@@ -544,7 +711,7 @@ public struct DaemonOptions: Sendable {
                 }
             case "--accept-android-licenses": options.acceptAndroidLicenses = true
             case "--fleet-simulator", "--fleet-emulator":
-                guard options.fleetSimulator == nil, options.fleetEmulator == nil else {
+                guard !options.makesItsDevice else {
                     throw DaemonOptionError(message: "Specify only one Fleet device per worker.")
                 }
                 let ids = try value().split(separator: "@", omittingEmptySubsequences: false)
@@ -554,6 +721,16 @@ public struct DaemonOptions: Sendable {
                 let spec = (String(ids[0]), String(ids[1]))
                 if flag == "--fleet-emulator" { options.fleetEmulator = spec }
                 else { options.fleetSimulator = spec }
+            case "--fleet-create":
+                guard !options.makesItsDevice else {
+                    throw DaemonOptionError(message: "Specify only one Fleet device per worker.")
+                }
+                let rules = try value()
+                do {
+                    options.fleetCreate = (rules, try HubLink.Creation.isAndroid(rules: rules))
+                } catch {
+                    throw DaemonOptionError(message: "--fleet-create: \(error.localizedDescription)")
+                }
             case "--fleet-emulator-hardware":
                 guard options.fleetEmulatorHardware == nil,
                       let hardware = AndroidWorkerHardware(argument: try value()) else {
@@ -635,6 +812,10 @@ public struct DaemonOptions: Sendable {
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")
             }
+            options.note(flag, arguments[first..<remaining.startIndex])
+        }
+        for (name, variable) in variableNames where options.given[name] == nil {
+            options.given[name] = environment[variable].flatMap { $0.isEmpty ? nil : $0 }
         }
 
         let socketPath = options.socket.path(percentEncoded: false)
@@ -653,7 +834,9 @@ public struct DaemonOptions: Sendable {
         if options.iosOnly, !options.bootAVDs.isEmpty {
             throw DaemonOptionError(message: "--boot-avd starts an Android emulator and cannot be used with --platforms ios.")
         }
-        if let offering, options.fleetSimulator != nil || options.fleetEmulator != nil || options.fleetWorkerPool != nil {
+        // One port serves one emulator, so a second start waits and is refused as at any other limit.
+        if options.androidGRPCPort != nil { options.limits.emulators = 1 }
+        if let offering, options.makesItsDevice || options.fleetWorkerPool != nil {
             throw DaemonOptionError(message: "\(offering) is for a Mac that serves its own devices. A disposable worker offers the one device it makes.")
         }
         guard options.servicePolicy.accepted.contains(options.servicePolicy.defaultTier ?? .stock) else {
@@ -684,8 +867,17 @@ public struct DaemonOptions: Sendable {
         if options.screenPreviews, !options.statement.allowsWatching {
             throw DaemonOptionError(message: "--screen-previews cannot be combined with --watching off.")
         }
-        if options.fleetWorkerPool != nil, options.fleetEmulator == nil, options.fleetSimulator == nil {
-            throw DaemonOptionError(message: "--fleet-worker-pool requires --fleet-emulator or --fleet-simulator.")
+        if options.fleetWorkerPool != nil, !options.makesItsDevice {
+            throw DaemonOptionError(message: "--fleet-worker-pool requires --fleet-emulator, --fleet-simulator or --fleet-create.")
+        }
+        if let create = options.fleetCreate {
+            guard options.fleetAgentsOnly, options.fleetWorkerPool != nil, options.fleetBaselinePin == nil,
+                  !options.fleetPrepare, !options.fleetWorkerWarm, options.fleetWorkerIdle == nil,
+                  options.fleetWorkerLimit == nil, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,
+                  options.physicalSimulators.isEmpty, create.isAndroid ? !options.iosOnly : !options.androidOnly else {
+                throw DaemonOptionError(message: "--fleet-create needs --fleet-agents-only and --fleet-worker-pool, and starts without a device: omit --fleet-baseline-pin, --fleet-prepare, the --fleet-worker-warm, -idle and -limit options, --boot-avd and --device-set.")
+            }
+            if create.isAndroid { options.androidOnly = true }
         }
         if options.fleetBaselinePin != nil, options.fleetWorkerPool == nil {
             throw DaemonOptionError(message: "--fleet-baseline-pin requires --fleet-worker-pool.")
@@ -707,12 +899,12 @@ public struct DaemonOptions: Sendable {
         if options.fleetWorkerWarm, options.fleetWorkerIdle == nil {
             throw DaemonOptionError(message: "--fleet-worker-warm requires --fleet-worker-idle.")
         }
-        if options.fleetWorkerIdle != nil, options.fleetSimulator == nil, options.fleetEmulator == nil {
+        if options.fleetWorkerIdle != nil, !options.makesItsDevice {
             throw DaemonOptionError(message: "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator.")
         }
         if options.fleetAVDIdleExit {
             guard options.fleetAgentsOnly, options.androidOnly, !options.demo, options.bootAVDs.isEmpty,
-                  options.fleetEmulator == nil, options.fleetSimulator == nil,
+                  !options.makesItsDevice,
                   environment["TETHER_ANDROID_EMULATOR_TRANSPORT"] != "adb" else {
                 throw DaemonOptionError(message: "--fleet-avd-idle-exit requires --fleet-agents-only --android-only and gRPC. Omit --boot-avd and private workers.")
             }
@@ -746,12 +938,10 @@ public struct DaemonOptions: Sendable {
         if options.autoEnroll, !options.labDevices {
             throw DaemonOptionError(message: "--auto-enroll needs --lab-devices.")
         }
-        if options.labDevices, !options.fleetAgentsOnly || options.demo
-            || options.fleetSimulator != nil || options.fleetEmulator != nil {
+        if options.labDevices, !options.fleetAgentsOnly || options.demo || options.makesItsDevice {
             throw DaemonOptionError(message: "--lab-devices needs --fleet-agent-access --fleet-agents-only and no private worker.")
         }
-        if options.componentInstalls != nil, options.hub == nil || options.demo
-            || options.fleetSimulator != nil || options.fleetEmulator != nil {
+        if options.componentInstalls != nil, options.hub == nil || options.demo || options.makesItsDevice {
             throw DaemonOptionError(message: "--component-installs needs --hub, and neither --demo nor a private worker.")
         }
         if options.acceptAndroidLicenses, options.componentInstalls == nil {

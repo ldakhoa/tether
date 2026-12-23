@@ -42,6 +42,12 @@ pub(crate) struct Facts {
     pub token: Option<String>,
     pub member: Option<String>,
     pub run: Option<String>,
+    /// What the caller says the booking is for. Never written to the event history.
+    pub purpose: Option<String>,
+    /// The caller's own pairs about the booking. Never written to the event history.
+    pub meta: std::collections::BTreeMap<String, String>,
+    /// The name the caller's agent gave itself. Never written to the event history.
+    pub agent: Option<String>,
 }
 
 impl Facts {
@@ -71,14 +77,31 @@ impl Facts {
             token: shared.device_token(hash),
             member: shared.device_owner(hash),
             run: run.map(str::to_owned),
+            purpose: None,
+            meta: Default::default(),
+            agent: None,
         }
     }
 
+    /// The Mac's id. None while a booking that lets the hub choose has no device.
+    pub(crate) fn mac(&self) -> Option<&str> {
+        (!self.host.is_empty()).then_some(self.host.as_str())
+    }
+
+    /// The device's id, like [`Self::mac`].
+    pub(crate) fn held(&self) -> Option<&str> {
+        (!self.device.is_empty()).then_some(self.device.as_str())
+    }
+
     fn detail(&self) -> Detail {
-        Detail::mac(&self.host, self.label.as_deref())
-            .device(&self.device)
-            .booking(&self.booking)
-            .actor(self.token.as_deref())
+        let mut detail = match self.mac() {
+            Some(mac) => Detail::mac(mac, self.label.as_deref()),
+            None => Detail::default(),
+        };
+        if let Some(device) = self.held() {
+            detail = detail.device(device);
+        }
+        detail.booking(&self.booking).actor(self.token.as_deref())
     }
 }
 
@@ -129,6 +152,15 @@ pub(crate) fn renewed(shared: &Shared, facts: &Facts, seconds: u64) {
     );
 }
 
+/// Somebody else got a secret for the booking, or lost it. `how` is `by-owner`,
+/// `by-administrator` or `revoked`.
+pub(crate) fn handed_over(shared: &Shared, facts: &Facts, how: &str) {
+    shared
+        .notices
+        .events
+        .record_detail(Event::BookingHandedOver, None, facts.detail().reason(how));
+}
+
 /// A booking request the hub refused before it reached the queue. `code` says why; the token is
 /// named by id when the request came with a device token.
 pub(crate) fn rejected(shared: &Shared, hash: &str, booking: &str, code: &'static str) {
@@ -158,6 +190,8 @@ pub(crate) struct Ending {
     pub boot_reply_ms: Option<u64>,
     pub first_frame_ms: Option<u64>,
     pub granted_ms: Option<u64>,
+    /// Whether an administrator ended it. Its receipt says `cancelled`, as for its own client.
+    pub by_administrator: bool,
 }
 
 /// The event a booking's end is recorded as, with its reason code. A booking that never got its
@@ -177,7 +211,12 @@ pub(crate) fn end_event(outcome: &'static str, granted: bool) -> (Event, &'stati
 /// that never did counts as a refusal.
 pub(crate) fn ended(shared: &Shared, facts: &Facts, ending: Ending) {
     let granted = ending.queue_ms.is_some();
-    let (event, code) = end_event(ending.outcome, granted);
+    let (event, code) = match end_event(ending.outcome, granted) {
+        (Event::BookingReleased, _) if ending.by_administrator => {
+            (Event::BookingReleased, "ended-by-administrator")
+        }
+        end => end,
+    };
     shared
         .notices
         .events
@@ -198,11 +237,13 @@ pub(crate) fn ended(shared: &Shared, facts: &Facts, ending: Ending) {
 
 /// The most held and the most waiting bookings listed by `status` and the bookings route.
 pub(crate) const OVERVIEW_LIMIT: usize = 200;
+/// The same as a table, which says nothing about rows it leaves out.
+pub(crate) const CSV_LIMIT: usize = 5000;
 
 /// Who holds a device and who waits for one, with the token's name and the member's name as
 /// `hub.json` has them now.
-pub(crate) fn overview(shared: &Shared) -> serde_json::Value {
-    let mut overview = shared.bookings.overview(shared, OVERVIEW_LIMIT);
+pub(crate) fn overview(shared: &Shared, limit: usize) -> serde_json::Value {
+    let mut overview = shared.bookings.overview(shared, limit);
     let fleet = shared.fleet();
     let tokens = fleet.team.token_owners();
     let members: std::collections::HashMap<String, String> = fleet
@@ -227,6 +268,50 @@ pub(crate) fn overview(shared: &Shared) -> serde_json::Value {
         }
     }
     overview
+}
+
+/// The columns of [`csv`]: which list a booking is in, and then the fields of its item there. New
+/// ones go to the end.
+const CSV_COLUMNS: &[&str] = &[
+    "booking",
+    "status",
+    "created",
+    "token",
+    "tokenName",
+    "member",
+    "memberName",
+    "run",
+    "mac",
+    "macName",
+    "device",
+    "model",
+    "platform",
+    "priority",
+    "label",
+    "handover",
+    "heldSeconds",
+    "leftSeconds",
+    "waitingSeconds",
+    "position",
+    "code",
+];
+
+/// An [`overview`] as comma-separated values, held bookings first.
+pub(crate) fn csv(overview: &serde_json::Value) -> String {
+    let header: Vec<&str> = ["list"].iter().chain(CSV_COLUMNS).copied().collect();
+    let mut out = crate::journal::csv_line(&header) + "\n";
+    for list in ["held", "waiting"] {
+        for item in overview[list]["items"].as_array().into_iter().flatten() {
+            let fields = CSV_COLUMNS.iter().map(|name| match &item[name] {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+            let cells: Vec<String> = [list.to_owned()].into_iter().chain(fields).collect();
+            out += &(crate::journal::csv_line(&cells) + "\n");
+        }
+    }
+    out
 }
 
 /// The bookings part of `status` as text.
@@ -296,4 +381,38 @@ pub(crate) fn write_overview(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_table_has_fixed_columns_and_no_cell_a_spreadsheet_would_run() {
+        let overview = json!({
+            "held": {"total": 1, "items": [{
+                "booking": "b1", "status": "attached", "tokenName": "=1+1", "memberName": "@someone",
+                "label": "nightly, \"smoke\"", "model": "-2", "macName": "\tMac", "priority": 5,
+                "unknown": "never shown",
+            }]},
+            "waiting": {"total": 1, "items": [{"booking": "b2", "position": 1}]},
+        });
+        let table = csv(&overview);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 3, "{table}");
+        assert_eq!(
+            lines[0],
+            "list,booking,status,created,token,tokenName,member,memberName,run,mac,macName,device,\
+             model,platform,priority,label,handover,heldSeconds,leftSeconds,waitingSeconds,position,\
+             code"
+        );
+        assert_eq!(
+            lines[1],
+            "held,b1,attached,,,'=1+1,,'@someone,,,?Mac,,'-2,,5,\"nightly, \"\"smoke\"\"\",,,,,,"
+        );
+        assert_eq!(lines[2], "waiting,b2,,,,,,,,,,,,,,,,,,,1,");
+        assert!(!table.contains("never shown"));
+    }
 }

@@ -13,6 +13,8 @@ private final class FakeFleetLink: FleetLink {
     let notices = Broadcaster<HubLinkEvent>(delivery: .everyValue, replaysLatest: false)
     let starts = Mutex(0)
     let stops = Mutex(0)
+    /// What was called while Tether quit, in order.
+    let quit = Mutex<[String]>([])
     let agents = Mutex(false)
     let extras = Mutex<HubLink.HoldExtras>([])
 
@@ -34,6 +36,14 @@ private final class FakeFleetLink: FleetLink {
         stops.withLock { $0 += 1 }
         statuses.send(.stopped)
     }
+
+    func leave() async {
+        quit.withLock { $0.append("leave") }
+        await stop()
+    }
+
+    func keepEvents() async { quit.withLock { $0.append("keep") } }
+    func keepStops(of devices: [String]) async { quit.withLock { $0 += devices } }
 }
 
 private final class FakeFleetStore: RemoteSecureStore {
@@ -497,6 +507,24 @@ struct FleetModelTests {
         #expect(await reserve() == nil)
         #expect(await host.release(deviceID: "phone"))
         await host.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func quittingKeepsWhatTheFleetCannotHearAnyMore() async throws {
+        let host = FleetHost()
+        let (link, sessions) = (FakeFleetLink(), DeviceSessions { _ in })
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: link, sessions: sessions))
+        await host.stop(quitting: true)
+        await host.stoppedAtQuit(["phone"])
+        #expect(link.quit.withLock { $0 } == ["leave", "keep", "phone"])
+        #expect(link.stops.withLock { $0 } == 1)
+
+        // Turning fleet access off is no quit: the link is told nothing more.
+        let (other, next) = (FleetHost(), FakeFleetLink())
+        try await other.activate(FleetConnection(service: FakeRemoteControl(), link: next, sessions: DeviceSessions { _ in }))
+        await other.stop()
+        await other.stoppedAtQuit(["phone"])
+        #expect(next.quit.withLock { $0.isEmpty })
     }
 
     @Test(.timeLimit(.minutes(1)))

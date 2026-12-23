@@ -1,7 +1,7 @@
 //! Recent operational events for the owner of this running hub. Keep only
 //! typed events. Never buffer stderr, which may contain peer-supplied values,
 //! paths, member or computer names. Each hub gets its own bounded journal.
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
@@ -27,6 +27,8 @@ const READ_COLLAPSE_SECONDS: i64 = 3600;
 const READ_COLLAPSE_KEYS: usize = 256;
 /// The most events of one Mac, and of the hub itself, that wait for the alerts.
 const ALERT_SHARE: usize = 256;
+/// How many ids of events that waited in a file are remembered, to leave out a repeat.
+pub(crate) const ORIGIN_LIMIT: usize = 4096;
 const INVALID: &str = "Invalid response from the hub log socket.";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -88,6 +90,8 @@ pub(crate) enum Event {
     BookingGranted,
     #[serde(rename = "booking.renewed")]
     BookingRenewed,
+    #[serde(rename = "booking.handed-over")]
+    BookingHandedOver,
     #[serde(rename = "booking.released")]
     BookingReleased,
     #[serde(rename = "booking.expired")]
@@ -196,6 +200,29 @@ pub(crate) enum Event {
     CleanupRecovered,
     #[serde(rename = "cleanup.abandoned")]
     CleanupAbandoned,
+    #[serde(rename = "cleanup.stalled")]
+    CleanupStalled,
+    #[serde(rename = "device.creation_stalled")]
+    CreationStalled,
+    /// Names the settings (`keys`) whose values a Mac's owner changed.
+    #[serde(rename = "settings.changed")]
+    SettingsChanged,
+    // What the supervisor of a worker pool found. It has no link of its own: a worker of the pool
+    // brings these, so the Mac named is that worker's, and `pool` and `slot` say where it was.
+    #[serde(rename = "worker.reconciled")]
+    Reconciled,
+    #[serde(rename = "cleanup.finished")]
+    CleanupFinished,
+    #[serde(rename = "warm-pool.target_missed")]
+    TargetMissed,
+    #[serde(rename = "warm-pool.target_met")]
+    TargetMet,
+    #[serde(rename = "device.foreign")]
+    DeviceForeign,
+    #[serde(rename = "device.foreign_state")]
+    DeviceForeignState,
+    #[serde(rename = "device.foreign_ended")]
+    DeviceForeignEnded,
     // What an administrator did without the fleet page (see `crate::administration`). `actor` is
     // the person or the administrator token; the hub's own user has none.
     #[serde(rename = "admin.token-used")]
@@ -257,6 +284,47 @@ pub(crate) struct Detail {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<i64>,
+    #[serde(flatten)]
+    pub more: More,
+}
+
+/// What only some events have.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct More {
+    /// The random id of the worker pool the event is about, and the slot in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u8>,
+    /// A baseline's `name@version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
+    /// Numbers by a short code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub counts: BTreeMap<String, u32>,
+    /// Names of settings, never their values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+impl More {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Each part that is there, as one word and one text without spaces.
+    fn parts(&self) -> [(&'static str, String); 5] {
+        let counts: Vec<_> = (self.counts.iter())
+            .map(|(code, count)| format!("{code}:{count}"))
+            .collect();
+        [
+            ("pool", self.pool.clone().unwrap_or_default()),
+            ("slot", self.slot.map(|n| n.to_string()).unwrap_or_default()),
+            ("baseline", self.baseline.clone().unwrap_or_default()),
+            ("counts", counts.join(";")),
+            ("keys", self.keys.join(";")),
+        ]
+    }
 }
 
 impl Detail {
@@ -308,6 +376,8 @@ pub(crate) struct Record {
     pub detail: Detail,
     /// How many more times it happened while its first row stood for all of them.
     pub repeated: u64,
+    /// The id a Mac gave an event that waited in a file, which may come more than once.
+    pub origin: Option<String>,
 }
 
 struct Window {
@@ -372,6 +442,7 @@ impl Durable {
                     connection: None,
                     detail: key.1,
                     repeated: window.repeats,
+                    origin: None,
                 });
             }
         }
@@ -390,6 +461,11 @@ impl Durable {
     }
 
     fn add(&mut self, record: Record) {
+        // Each of these is one thing that happened, however alike two of them are.
+        if record.origin.is_some() {
+            self.push(record);
+            return;
+        }
         let key = (record.event, collapse_key(record.event, &record.detail));
         if let Some(window) = self.windows.get_mut(&key) {
             if record.at - window.started < window.length && record.at >= window.started {
@@ -405,6 +481,7 @@ impl Durable {
                     connection: None,
                     detail: key.1.clone(),
                     repeated: repeats,
+                    origin: None,
                 });
             }
         }
@@ -454,6 +531,30 @@ pub(crate) struct Journal {
     /// They wait apart from `entries`, which a client can fill with refused bookings, and each
     /// Mac has its own share, so that none can push out what another reported.
     alerts: Mutex<BTreeMap<String, VecDeque<Noted>>>,
+    origins: Mutex<Origins>,
+}
+
+/// The newest ids of events that waited in a file.
+#[derive(Default)]
+struct Origins {
+    known: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Origins {
+    /// Remembers `id`; false when it is known.
+    fn first(&mut self, id: &str) -> bool {
+        if !self.known.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(id.to_owned());
+        if self.order.len() > ORIGIN_LIMIT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.known.remove(&oldest);
+        }
+        true
+    }
 }
 
 impl std::fmt::Debug for Journal {
@@ -472,6 +573,7 @@ impl Default for Journal {
             entries: Mutex::default(),
             durable: Mutex::default(),
             alerts: Mutex::default(),
+            origins: Mutex::default(),
         }
     }
 }
@@ -501,21 +603,62 @@ impl Journal {
         detail: Detail,
         at: i64,
     ) {
+        self.add(event, connection, detail, at, None);
+    }
+
+    /// Records an event that has an id of its own, unless one with that id was recorded before.
+    pub(crate) fn record_once(
+        &self,
+        event: Event,
+        connection: Option<u64>,
+        detail: Detail,
+        at: i64,
+        origin: &str,
+    ) {
+        let first = self
+            .origins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .first(origin);
+        if first {
+            self.add(event, connection, detail, at, Some(origin.to_owned()));
+        }
+    }
+
+    /// Remembers the `ids` in the database as the hub starts, newest first.
+    pub(crate) fn know(&self, ids: &[String]) {
+        let mut origins = self.origins.lock().unwrap_or_else(|e| e.into_inner());
+        for id in ids.iter().rev() {
+            origins.first(id);
+        }
+    }
+
+    fn add(
+        &self,
+        event: Event,
+        connection: Option<u64>,
+        detail: Detail,
+        at: i64,
+        origin: Option<String>,
+    ) {
         if crate::level_enabled(crate::operations::LogLevel::Debug) {
-            crate::log_debug(&format!(
-                "event {}{}{}",
-                event.name(),
-                detail
-                    .mac
-                    .as_deref()
-                    .map(|mac| format!(" mac {mac}"))
-                    .unwrap_or_default(),
-                detail
-                    .reason
-                    .as_deref()
-                    .map(|reason| format!(" reason {reason}"))
-                    .unwrap_or_default()
-            ));
+            crate::log_open(
+                crate::LogLevel::Debug,
+                &format!(
+                    "event {}{}{}",
+                    event.name(),
+                    detail
+                        .mac
+                        .as_deref()
+                        .map(|mac| format!(" mac {mac}"))
+                        .unwrap_or_default(),
+                    detail
+                        .reason
+                        .as_deref()
+                        .map(|reason| format!(" reason {reason}"))
+                        .unwrap_or_default()
+                ),
+            );
         }
         if crate::alerts::uses(event, &detail) {
             let mut alerts = self.alerts.lock().unwrap_or_else(|e| e.into_inner());
@@ -551,6 +694,7 @@ impl Journal {
                 connection,
                 detail,
                 repeated: 0,
+                origin,
             });
     }
 
@@ -584,6 +728,7 @@ impl Journal {
                 connection: None,
                 detail: Detail::default().number(i64::try_from(dropped).unwrap_or(i64::MAX)),
                 repeated: 0,
+                origin: None,
             });
         }
         records
@@ -654,7 +799,7 @@ impl Default for Options {
 }
 
 /// The time `--since` names: whole seconds since 1970, or how long before `now`.
-fn since_time(text: &str, now: i64) -> Result<i64, String> {
+pub(crate) fn since_time(text: &str, now: i64) -> Result<i64, String> {
     if let Ok(at) = text.parse::<i64>() {
         return (at >= 0).then_some(at).ok_or_else(invalid_since);
     }
@@ -743,6 +888,11 @@ impl Options {
 
     pub(crate) fn host(&self) -> Option<&str> {
         self.host.as_deref()
+    }
+
+    /// Asks for what follows event `sequence` of `stream` from now on.
+    pub(crate) fn go_on(&mut self, stream: &str, sequence: u64) {
+        self.after = Some((stream.to_owned(), sequence));
     }
 
     /// Resolves the Mac filter to the id of the Mac with that id or name in `hosts`; a value
@@ -864,7 +1014,7 @@ impl Entry {
     }
 
     /// The entry as one line of text.
-    fn line(&self) -> Result<String, String> {
+    pub(crate) fn line(&self) -> Result<String, String> {
         let time = chrono::DateTime::from_timestamp(self.at, 0).ok_or(INVALID)?;
         let mut line = format!(
             "{}  {}  {}",
@@ -894,6 +1044,11 @@ impl Entry {
         if let Some(number) = detail.number {
             line += &format!("  number {number}");
         }
+        for (name, value) in detail.more.parts() {
+            if !value.is_empty() {
+                line += &format!("  {name} {}", printable(&value));
+            }
+        }
         if self.repeated > 0 {
             line += &format!("  repeated {} more times", self.repeated);
         }
@@ -910,7 +1065,7 @@ impl Entry {
             .unwrap_or_default();
         let detail = &self.detail;
         let text = |value: &Option<String>| value.clone().unwrap_or_default();
-        vec![
+        let mut cells = vec![
             self.sequence.to_string(),
             time,
             self.event.name(),
@@ -923,7 +1078,9 @@ impl Entry {
             detail.number.map(|n| n.to_string()).unwrap_or_default(),
             self.repeated.to_string(),
             self.connection.map(|n| n.to_string()).unwrap_or_default(),
-        ]
+        ];
+        cells.extend(detail.more.parts().map(|(_, value)| value));
+        cells
     }
 }
 
@@ -940,6 +1097,11 @@ pub(crate) const CSV_HEADER: &[&str] = &[
     "number",
     "repeated",
     "connection",
+    "pool",
+    "slot",
+    "baseline",
+    "counts",
+    "keys",
 ];
 
 /// A value as it may appear on a terminal: controls written as `?`.
@@ -1083,7 +1245,7 @@ pub(crate) async fn run(
             return Ok(());
         }
         first = false;
-        query.after = Some((stream, page.sequence));
+        query.go_on(&stream, page.sequence);
         if !page.more {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

@@ -90,7 +90,7 @@ struct EmulatorIsolationLiveTests {
 }
 
 /// Takes connections on this Mac's loopback, IPv4 and IPv6, and closes them.
-private final class Listener: Sendable {
+final class Listener: Sendable {
     let port: UInt16
     private let listener: NWListener
 

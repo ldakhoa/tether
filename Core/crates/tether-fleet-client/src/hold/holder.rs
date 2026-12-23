@@ -5,16 +5,23 @@
 //! checks, limits and refusals are the same. It never repeats an action whose outcome is unknown and
 //! never connects again: when the connection is lost the hold ends for good.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rmcp::model::CallToolResult;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tether_hub_link::agent::DEVICE_STOPPED;
+use tether_hub_link::agent_label::AgentLabel;
+use tether_hub_link::creation;
+use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::{Code, Refusal};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
@@ -22,7 +29,8 @@ use tokio_util::sync::CancellationToken;
 use super::store::{LastAction, Record, Store, now};
 use super::wire::{Answer, Call, Image, MAX_ANSWER, MAX_CALL};
 use super::{VERSION, exit};
-use crate::fleet_mcp::devices::Devices;
+use crate::fleet_mcp::devices::commands::{Command, RUN_IN_GUEST};
+use crate::fleet_mcp::devices::{Devices, guest};
 use crate::http_client::HttpClient;
 use crate::problem::Problem;
 use crate::spec::FleetDeviceAccess;
@@ -53,12 +61,34 @@ fn next_check(lease_seconds: u64, left: i64) -> Duration {
 pub(super) struct Config {
     pub name: String,
     pub origin: String,
+    /// Empty while the hub chooses the device: then it is the one the booking gets.
     pub session_id: String,
     pub revision: String,
-    /// None for a lab phone, which is claimed directly: the hub books virtual devices only.
+    /// None for a lab phone of a hub that books virtual devices only: it is claimed directly.
     pub booking_id: Option<String>,
+    /// What the device must be, for the hub to choose it: the `match` of the booking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Value>,
+    /// The `serviceTier` of the booking. The device is started in it once it is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<Value>,
+    /// How the booking shows in lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether the booking asks for retention `none`.
+    #[serde(default)]
+    pub keeps_nothing: bool,
+    /// The caller's pairs about the booking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, String>,
+    /// Whether a lab's real phone or tablet is meant.
+    #[serde(default)]
+    pub physical: bool,
     pub existing_booking: bool,
     pub run_id: Option<String>,
+    /// The name the caller's agent gave itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_label: Option<String>,
     /// Sent once, with the claim, and kept nowhere else.
     #[serde(default)]
     pub metadata: serde_json::Map<String, Value>,
@@ -68,7 +98,9 @@ pub(super) struct Config {
     /// The length to ask for when `lease_seconds` is None and the hub has no default either.
     pub usual_lease_seconds: u64,
     pub max_lease_seconds: Option<u64>,
-    pub wait_seconds: u64,
+    /// None leaves the wait to the hub's `queue-wait`: the hub chooses the device, so no listing
+    /// said how long that is.
+    pub wait_seconds: Option<u64>,
     pub boot: bool,
     pub keep: bool,
     pub idle_seconds: Option<u64>,
@@ -107,6 +139,12 @@ pub(super) struct Permissions {
     /// The folder `device files` reads and writes, resolved.
     pub files: Option<std::path::PathBuf>,
     pub ports: bool,
+    #[serde(default)]
+    pub device_changes: bool,
+    #[serde(default)]
+    pub logs: bool,
+    #[serde(default)]
+    pub guest_commands: bool,
     pub screenshots: bool,
     pub installs: bool,
     pub clear_state: bool,
@@ -125,6 +163,9 @@ impl Permissions {
             (self.recordings, "allow-recordings"),
             (self.files.is_some(), "allow-files"),
             (self.ports, "allow-ports"),
+            (self.device_changes, "allow-device-changes"),
+            (self.logs, "allow-logs"),
+            (self.guest_commands, "allow-guest-commands"),
             (self.share_live, "share-live"),
             (self.live_grid, "live-grid"),
             (self.share_verified_flows, "share-verified-flows"),
@@ -139,6 +180,9 @@ impl Permissions {
         FleetDeviceAccess {
             files: self.files.clone(),
             ports: self.ports,
+            device_changes: self.device_changes,
+            logs: self.logs,
+            guest_commands: self.guest_commands,
             physical,
             recordings: self.recordings,
             // The command reads a flow file itself and sends its text.
@@ -323,8 +367,8 @@ struct Hub {
 }
 
 impl Hub {
-    fn start(origin: &str, token: &str, physical: bool) -> Result<Self, String> {
-        let mut client = HttpClient::hub(origin, "--hub", Some(token))?;
+    fn start(origin: &str, token: &str, physical: bool, agent: AgentLabel) -> Result<Self, String> {
+        let mut client = HttpClient::hub(origin, "--hub", Some(token))?.with_agent_label(agent);
         if physical {
             client = client.with_real_devices();
         }
@@ -389,15 +433,40 @@ fn operator_ended(receipt: &Value) -> Option<String> {
     })
 }
 
+/// Why the Mac made no device for the booking, in a sentence. Of the receipt only the reasons this
+/// version knows are repeated.
+pub(crate) fn not_made(receipt: &Value) -> Option<String> {
+    let code = ended_code(receipt);
+    if code == Code::CreateTimedOut {
+        return Some(code.meaning().into());
+    }
+    let why = match receipt["creation"]["reason"].as_str() {
+        _ if code != Code::CreateFailed => return None,
+        Some("not_offered") => {
+            "Its operator does not offer that device or service tier, or the system is not installed any more."
+        }
+        Some("busy") => "It is busy.",
+        Some("pool_full") => "Its worker pool is full or being drained.",
+        Some("low_disk") => "It is low on disk space.",
+        Some("low_memory") => "It is low on memory.",
+        Some("create") => "The tools of the simulator or emulator refused.",
+        Some("boot") => "The device was made and did not start.",
+        Some("disconnected") => "It lost its connection to the hub.",
+        Some("mismatch") => "What it made is not what was asked for.",
+        _ => "It gave no reason.",
+    };
+    Some(format!("The Mac could not make the device. {why}"))
+}
+
 /// Why a booking that is not attached any more ended, in a sentence.
-pub(super) fn booking_ended(status: &str) -> String {
+pub(crate) fn booking_ended(status: &str) -> String {
     match status {
         "expired" => "The booking expired: it was not admitted or attached in time, or reached its time limit.".into(),
         "busy" => "The device is busy. Pass --wait SECONDS to queue for it.".into(),
         "unavailable" => "The Mac or the device became unavailable.".into(),
         "cancelled" | "cancelling" => "The booking was cancelled.".into(),
         "revoked" => "The hub revoked this token's access.".into(),
-        "ended" => "The hub ended the connection: a takeover, a hub restart, a lost connection or too long without an action.".into(),
+        "ended" => crate::fleet_mcp::devices::HUB_ENDED.into(),
         "unconfirmed" => "The Mac did not confirm the hold.".into(),
         "interrupted" => "The hub interrupted the booking.".into(),
         _ => "The booking ended.".into(),
@@ -417,6 +486,7 @@ fn not_reserved(status: &str, code: Code) -> String {
         | Code::RunningLimit
         | Code::AgentLimit
         | Code::MemoryBudget
+        | Code::LowMemory
         | Code::HostFull
         | Code::AccountFull => format!(
             "{} Pass --wait SECONDS to queue for the device.",
@@ -430,7 +500,7 @@ fn not_reserved(status: &str, code: Code) -> String {
 
 /// The code of a booking that ended without the device: what its receipt names, or what its
 /// status says on a hub that names nothing.
-fn ended_code(receipt: &Value) -> Code {
+pub(crate) fn ended_code(receipt: &Value) -> Code {
     if let Some(code) = receipt["code"].as_str().and_then(Code::parse) {
         return code;
     }
@@ -511,6 +581,22 @@ impl Holder {
         self.ended.cancel();
     }
 
+    /// The answer of a command that came while the hold ends, with why it does.
+    fn ending_sentence(&self) -> String {
+        match &*self.reason.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(reason) => format!("This device session is ending: {reason}"),
+            None => "This device session is ending.".into(),
+        }
+    }
+
+    /// What the hub says about the end of this hold, if its booking has ended.
+    async fn why_ended(&self) -> Option<String> {
+        let id = self.config.booking_id.as_ref()?;
+        let receipt = self.hub.booking("status", id, Value::Null).await.ok()?;
+        let status = (receipt["status"].as_str()).filter(|status| *status != "attached")?;
+        Some(operator_ended(&receipt).unwrap_or_else(|| self.config.says(booking_ended(status))))
+    }
+
     fn update(&self, change: impl FnOnce(&mut Record)) {
         let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
         change(&mut record);
@@ -587,14 +673,86 @@ impl Holder {
         Answer::done(format!("{} is already ending.", self.config.name))
     }
 
+    /// Runs one command in the held emulator and passes on to `stream` what it prints. The
+    /// `device shell` that asked sends nothing more, so when its side closes it is gone, and the
+    /// command ends with it.
+    async fn shell(
+        &self,
+        command: Command,
+        stream: &mut tokio::net::UnixStream,
+    ) -> Result<u8, CallToolResult> {
+        let (printed, output) = tokio::sync::mpsc::channel(4);
+        let (result, whole) = {
+            let (mut asked, mut writer) = stream.split();
+            // A `device shell` that was paused takes nothing, and must not keep a hold that ends.
+            let late = async {
+                self.cancel.cancelled().await;
+                sleep(Duration::from_secs(2)).await;
+            };
+            let forward = async {
+                // Dropped at the end of this, which tells the command that nobody reads any more.
+                let mut output = output;
+                let copy = async {
+                    loop {
+                        tokio::select! {
+                            event = output.recv() => match event {
+                                Some(event) => {
+                                    if super::wire::print(&mut writer, &event).await.is_err() {
+                                        return false;
+                                    }
+                                }
+                                None => return true,
+                            },
+                            _ = asked.read_u8() => return false,
+                        }
+                    }
+                };
+                tokio::select! {
+                    whole = copy => whole,
+                    () = late => false,
+                }
+            };
+            tokio::join!(
+                self.devices
+                    .command(&self.config.session_id, command, printed, &self.cancel),
+                forward
+            )
+        };
+        if !whole {
+            // An answer written into the middle of a piece would be read as output.
+            let _ = stream.shutdown().await;
+        }
+        result
+    }
+
     /// One device action, with the same rules and wording as the MCP tool.
-    async fn act(&self, tool: &str, arguments: Map<String, Value>) -> Answer {
+    async fn act(
+        &self,
+        tool: &str,
+        arguments: Map<String, Value>,
+        stream: &mut tokio::net::UnixStream,
+    ) -> Answer {
         if tool == "disconnect" {
             return self.disconnect().await;
         }
+        let phone = self.config.physical;
+        let (tool, arguments) = if phone {
+            on_a_phone(tool, arguments)
+        } else {
+            (tool, arguments)
+        };
         if !self.devices.tools.iter().any(|known| known.name == tool) {
-            return refused(Code::Usage, missing_permission(tool));
+            let sentence = if phone && (guest::is_tool(tool) || tool == RUN_IN_GUEST) {
+                tether_hub_link::agent::guest::NOT_ON_A_LAB_PHONE.into()
+            } else if phone && crate::fleet_mcp::devices::NOT_ON_PHONES.contains(&tool) {
+                "A lab phone is never started, stopped or restarted, and has no simulator keyboard."
+                    .into()
+            } else {
+                missing_permission(tool, &arguments)
+            };
+            return refused(Code::Usage, sentence);
         }
+        let label = label(tool, &arguments);
         let Ok(_running) = self.action.try_lock() else {
             return refused(
                 Code::SessionBusy,
@@ -602,25 +760,41 @@ impl Holder {
             );
         };
         if self.cancel.is_cancelled() {
-            return refused(Code::HoldEnded, "This device session is ending.");
+            return refused(Code::HoldEnded, self.ending_sentence());
         }
         // `device status` shows the action while it runs, also after its command was stopped.
         let mut previous = None;
         self.update(|record| {
             previous = record.last_action.replace(LastAction {
-                action: command(tool),
+                action: label.clone(),
                 outcome: "running".into(),
                 at: now(),
             });
         });
-        let result = self
-            .devices
-            .call(tool, self.arguments(arguments), &self.cancel)
-            .await;
+        // The exit status of `device shell` is the command's own.
+        let mut code = exit::OK;
+        let result = if tool == RUN_IN_GUEST {
+            match shell_command(arguments) {
+                Some(command) => Ok(match self.shell(command, stream).await {
+                    Ok(status) => {
+                        code = status.into();
+                        CallToolResult::success(Vec::new())
+                    }
+                    Err(failed) => failed,
+                }),
+                None => Err(rmcp::ErrorData::invalid_params(
+                    "Check the command's arguments.",
+                    None,
+                )),
+            }
+        } else {
+            self.devices
+                .call(tool, self.arguments(arguments), &self.cancel)
+                .await
+        };
         if self.disconnecting.load(Ordering::SeqCst) {
             return unknown(format!(
-                "device disconnect stopped {} while it ran, so its outcome is unknown. Connect again and check the device before repeating it.",
-                command(tool)
+                "device disconnect stopped {label} while it ran, so its outcome is unknown. Connect again and check the device before repeating it."
             ));
         }
         let result = match result {
@@ -632,6 +806,25 @@ impl Holder {
             Ok(result) => result,
         };
         let (text, error) = content(&result);
+        // A port command found that the hold had ended, before `watch` did. Nothing was done.
+        if error
+            && tool == "device_ports"
+            && reason(&result).and_then(|refusal| refusal.code()) == Some(Code::HoldEnded)
+        {
+            self.update(|record| record.last_action = previous);
+            let answer = match self.why_ended().await {
+                Some(why) => {
+                    self.end(why.clone());
+                    format!("The hold ended, and every port rule with it. {why}")
+                }
+                None => {
+                    let said = text.unwrap_or_default();
+                    self.end(said.clone());
+                    said
+                }
+            };
+            return refused(Code::HoldEnded, answer);
+        }
         if error && text.as_deref() == Some(BUSY) {
             self.update(|record| record.last_action = previous);
             return refused(
@@ -646,12 +839,10 @@ impl Holder {
         }
         if !self.connected().await {
             self.end(format!(
-                "The connection to the device ended during {}. Its outcome is unknown.",
-                command(tool)
+                "The connection to the device ended during {label}. Its outcome is unknown."
             ));
             return unknown(format!(
-                "The connection to the device ended during {}, so its outcome is unknown. The hold has ended: connect again and check the device before repeating it.",
-                command(tool)
+                "The connection to the device ended during {label}, so its outcome is unknown. The hold has ended: connect again and check the device before repeating it."
             ));
         }
         if error {
@@ -669,7 +860,7 @@ impl Holder {
         }
         Answer {
             outcome: "done".into(),
-            code: exit::OK,
+            code,
             text,
             image: image(&result),
             problem: None,
@@ -706,20 +897,16 @@ fn unknown(message: String) -> Answer {
 }
 
 /// The reason a device tool's error names.
-fn reason(result: &rmcp::model::CallToolResult) -> Option<Refusal> {
+fn reason(result: &CallToolResult) -> Option<Refusal> {
     let value = result.structured_content.as_ref()?;
     Some(Refusal::read(0, value.to_string().as_bytes())).filter(|refusal| refusal.named)
 }
 
 /// A failed answer of the lease channel. Its words are the channel's own: one that the hub uses
 /// too says something else here, so the exit status does not come from the word.
-fn channel_refusal(
-    tool: &str,
-    result: &rmcp::model::CallToolResult,
-    message: &str,
-) -> Option<Answer> {
+fn channel_refusal(tool: &str, result: &CallToolResult, message: &str) -> Option<Answer> {
     use tether_hub_link::lease::Code;
-    if !matches!(tool, "device_files" | "device_ports") {
+    if !matches!(tool, "device_files" | "device_ports" | RUN_IN_GUEST) {
         return None;
     }
     #[derive(Deserialize)]
@@ -740,7 +927,7 @@ fn channel_refusal(
 }
 
 /// The first text block and whether the tool reported an error.
-fn content(result: &rmcp::model::CallToolResult) -> (Option<String>, bool) {
+fn content(result: &CallToolResult) -> (Option<String>, bool) {
     let value = serde_json::to_value(result).unwrap_or_default();
     let text = value["content"]
         .as_array()
@@ -752,7 +939,7 @@ fn content(result: &rmcp::model::CallToolResult) -> (Option<String>, bool) {
     (text, value["isError"] == true)
 }
 
-fn image(result: &rmcp::model::CallToolResult) -> Option<Image> {
+fn image(result: &CallToolResult) -> Option<Image> {
     let value = serde_json::to_value(result).ok()?;
     let block = value["content"]
         .as_array()?
@@ -776,6 +963,7 @@ pub(super) fn command(tool: &str) -> String {
         "hide_keyboard" => "keyboard hide",
         "toggle_keyboard" => "keyboard toggle",
         "install_app" => "install",
+        "uninstall_app" => "uninstall",
         "launch_app" => "launch",
         "terminate_app" => "terminate",
         "open_url" => "open",
@@ -785,10 +973,50 @@ pub(super) fn command(tool: &str) -> String {
         "stop_recording" => "record stop",
         "device_files" => "files",
         "device_ports" => "ports",
+        RUN_IN_GUEST => "shell",
         "disconnect_device" | "disconnect" => "disconnect",
         other => other,
     };
     format!("device {word}")
+}
+
+/// `device uninstall` is one command. On a lab phone it is a tool of its own, which goes with the
+/// permission to install; on another device it is a step of [`guest::APP`].
+fn on_a_phone(tool: &str, mut arguments: Map<String, Value>) -> (&str, Map<String, Value>) {
+    if tool == guest::APP
+        && arguments
+            .get("action")
+            .is_some_and(|name| name == "uninstall")
+    {
+        arguments.remove("action");
+        return (tether_hub_link::agent::UNINSTALL_APP, arguments);
+    }
+    (tool, arguments)
+}
+
+/// The words of one call: three tools hold many commands, and the action says which it is.
+pub(super) fn label(tool: &str, arguments: &Map<String, Value>) -> String {
+    guest::word(tool, arguments).map_or_else(|| command(tool), |word| format!("device {word}"))
+}
+
+/// What `device shell` sends: the words, what the command reads as base64, and the time limit.
+pub(super) fn shell_arguments(words: &[String], input: &[u8], seconds: u64) -> Map<String, Value> {
+    Map::from_iter([
+        ("command".into(), json!(words)),
+        ("input".into(), json!(STANDARD.encode(input))),
+        ("seconds".into(), json!(seconds)),
+    ])
+}
+
+fn shell_command(mut arguments: Map<String, Value>) -> Option<Command> {
+    let words = serde_json::from_value(arguments.remove("command")?).ok()?;
+    let input = STANDARD.decode(arguments.get("input")?.as_str()?).ok()?;
+    let seconds = u32::try_from(arguments.get("seconds")?.as_u64()?).ok()?;
+    Some(Command {
+        words,
+        input,
+        seconds,
+    })
 }
 
 /// MCP wording, with tool names replaced by the commands that do the same.
@@ -810,24 +1038,28 @@ fn translate(message: &str) -> String {
     text
 }
 
-fn missing_permission(tool: &str) -> String {
+fn missing_permission(tool: &str, arguments: &Map<String, Value>) -> String {
     let flag = match tool {
         "screenshot" => "--allow-screenshots",
         "install_app" => "--allow-installs",
         "start_recording" | "stop_recording" => "--allow-recordings",
         "restart_with_build" => "--allow-installs and --allow-clear-state",
+        "uninstall_app" => "--allow-installs",
         "device_files" => "--allow-files FOLDER",
         "device_ports" => "--allow-ports",
+        guest::APP | guest::STATE => "--allow-device-changes",
+        guest::LOGS => "--allow-logs",
+        RUN_IN_GUEST => "--allow-guest-commands",
         _ => return "Check the command's arguments.".into(),
     };
     format!(
         "This session was connected without {flag}. Permissions are fixed when connecting: disconnect, then connect again with {flag} to use {}.",
-        command(tool)
+        label(tool, arguments)
     )
 }
 
 async fn hold(
-    config: Config,
+    mut config: Config,
     token: String,
     store: Store,
     listener: std::os::unix::net::UnixListener,
@@ -840,11 +1072,13 @@ async fn hold(
         version: VERSION.into(),
         pid: std::process::id(),
         pid_started: process_start(std::process::id()),
+        hub: Some(config.origin.clone()),
         since: now(),
-        session_id: Some(config.session_id.clone()),
-        revision: Some(config.revision.clone()),
+        session_id: Some(config.session_id.clone()).filter(|id| !id.is_empty()),
+        revision: Some(config.revision.clone()).filter(|revision| !revision.is_empty()),
         booking_id: config.booking_id.clone(),
         run_id: config.run_id.clone(),
+        agent_label: config.agent_label.clone(),
         device: config.device.clone(),
         platform: config.platform.clone(),
         host: config.host.clone(),
@@ -852,14 +1086,15 @@ async fn hold(
         keep: config.keep,
         idle_seconds: config.idle_seconds,
         idle_limit_seconds: config.idle_limit_seconds,
-        physical: config.booking_id.is_none(),
+        physical: config.physical,
         bound_pid: config.bind_pid.map(|(pid, _)| pid),
         permissions: config.permissions.names(),
         ..Record::default()
     };
     let _ = store.write(&record);
     log("connecting");
-    let hub = match Hub::start(&config.origin, &token, config.booking_id.is_none()) {
+    let agent = crate::caller::shared(config.agent_label.clone());
+    let hub = match Hub::start(&config.origin, &token, config.physical, agent.clone()) {
         Ok(hub) => hub,
         Err(message) => return give_up(&store, &mut record, &mut ready, message.into()),
     };
@@ -867,7 +1102,7 @@ async fn hold(
         &config.origin,
         &token,
         config.permissions.screenshots,
-        config.permissions.access(config.booking_id.is_none()),
+        config.permissions.access(config.physical),
     ) else {
         return give_up(
             &store,
@@ -877,6 +1112,7 @@ async fn hold(
         );
     };
     drop(token);
+    let devices = devices.with_agent_label(agent);
     if let Some(seconds) = config.start_seconds {
         devices.note_longest_start(&config.session_id, seconds);
     }
@@ -895,12 +1131,13 @@ async fn hold(
         biased;
         _ = stop.cancelled() => Err(Problem::new(Code::HoldEnded, "Stopped by a signal before the device was held.")),
         _ = parent_gone => Err(Problem::new(Code::HoldEnded, "The connect command was interrupted.")),
-        result = connect(&config, &hub, &devices, &cancel) => result,
+        result = connect(&mut config, &hub, &devices, &cancel) => result,
     };
     let receipt = match connected {
         Ok(receipt) => receipt,
         Err(problem) => {
             cancel.cancel();
+            note_device(&mut record, &config);
             if timeout(Duration::from_secs(20), devices.connected())
                 .await
                 .unwrap_or(false)
@@ -918,7 +1155,9 @@ async fn hold(
                 )
                 .await;
             }
-            if let Some(booking) = &config.booking_id {
+            // One it was given stays with whoever made it: somebody else may hold its device.
+            let own = config.booking_id.as_ref();
+            if let Some(booking) = own.filter(|_| !config.existing_booking) {
                 let _ = timeout(
                     Duration::from_secs(10),
                     hub.booking("cancel", booking, Value::Null),
@@ -929,6 +1168,7 @@ async fn hold(
         }
     };
     record.state = "held".into();
+    note_device(&mut record, &config);
     record.connected_at = Some(now());
     record.watch_url = receipt.watch_url;
     let total = apply_receipt(
@@ -977,6 +1217,76 @@ fn give_up(store: &Store, record: &mut Record, ready: &mut Ready, problem: Probl
     code
 }
 
+/// Writes down which device it is, where the hub chose it.
+fn note_device(record: &mut Record, config: &Config) {
+    if config.session_id.is_empty() {
+        return;
+    }
+    record.session_id = Some(config.session_id.clone());
+    record.revision = Some(config.revision.clone());
+    record.device = config.device.clone();
+    record.platform = config.platform.clone();
+    record.host = config.host.clone();
+    record.idle_limit_seconds = config.idle_limit_seconds;
+    record.physical = config.physical;
+}
+
+/// Takes over the device a booking got, where the command named none.
+fn take_device(config: &mut Config, receipt: &Value) -> Result<(), Problem> {
+    if !config.session_id.is_empty() {
+        return Ok(());
+    }
+    let id = |key: &str| {
+        receipt[key]
+            .as_str()
+            .filter(|id| crate::fleet_mcp::devices::valid_session(id))
+            .map(str::to_owned)
+    };
+    let (Some(session), Some(revision)) = (id("sessionId"), id("revision")) else {
+        return Err(Problem::new(
+            Code::HubTooOld,
+            "This hub does not say which device the booking got. Pass --session and --revision too, or update the hub.",
+        ));
+    };
+    (config.session_id, config.revision) = (session, revision);
+    let device = &receipt["device"];
+    let text = |key: &str| device[key].as_str().map(super::client::clean);
+    config.device = text("name");
+    config.host = text("host");
+    config.platform = text("platform").map(|platform| match text("osVersion") {
+        Some(version) => format!("{platform} {version}"),
+        None => platform,
+    });
+    config.physical |= device["kind"] == "physical";
+    Ok(())
+}
+
+/// What the device's listing says about its Mac's limits. A token that may not list devices, such
+/// as the secret of a booking that was handed over, gets the usual ones.
+async fn read_limits(config: &mut Config, hub: &Hub, devices: &Devices) {
+    let session = config.session_id.clone();
+    let row = hub.ask(move |client| {
+        let page = crate::library::list(client, "devices", &Map::new())?;
+        let rows = page["items"].as_array().into_iter().flatten();
+        Ok(rows
+            .filter(|row| row["sessionId"] == session.as_str())
+            .map(|row| {
+                (
+                    row["idleTimeoutSeconds"].as_u64(),
+                    row["startSeconds"].as_u64(),
+                )
+            })
+            .next())
+    });
+    if let Ok(Ok(Some((idle, start)))) = timeout(Duration::from_secs(10), row).await {
+        config.idle_limit_seconds = idle;
+        config.start_seconds = start;
+        if let Some(seconds) = start {
+            devices.note_longest_start(&config.session_id, seconds);
+        }
+    }
+}
+
 /// Fills the lease from the receipt and returns its total. Times are shown on this machine's
 /// clock, counted from the attachment, never from the hub's `expiresAt`.
 fn apply_receipt(record: &mut Record, receipt: &Value, lease: u64) -> u64 {
@@ -1003,8 +1313,25 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
     let mut receipt = if config.existing_booking {
         hub.booking("status", id, Value::Null).await?
     } else {
-        let mut selection = json!({"sessionId":config.session_id,"revision":config.revision,
-            "waitSeconds":config.wait_seconds});
+        let mut selection = match &config.criteria {
+            Some(criteria) => json!({"match":criteria}),
+            None => json!({"sessionId":config.session_id,"revision":config.revision}),
+        };
+        if let Some(wait) = config.wait_seconds {
+            selection["waitSeconds"] = json!(wait);
+        }
+        if let Some(tier) = &config.service_tier {
+            selection["serviceTier"] = tier.clone();
+        }
+        if let Some(label) = &config.label {
+            selection["label"] = json!(label);
+        }
+        if config.keeps_nothing {
+            selection["retention"] = json!(tether_hub_link::choice::KEEP_NOTHING);
+        }
+        if !config.meta.is_empty() {
+            selection["meta"] = json!(config.meta);
+        }
         // Left out, the hub's own default applies.
         if let Some(lease) = config.lease_seconds {
             selection["leaseSeconds"] = json!(lease);
@@ -1041,13 +1368,36 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
         }
     };
     let ignored = receipt["metadata"] == tether_hub_link::metadata::IGNORED;
-    let deadline = Instant::now() + Duration::from_secs(config.wait_seconds + 30);
+    // A booking made elsewhere waits as long as it was told to there, and one that named no wait
+    // as long as its receipt says.
+    let wait = match config.existing_booking {
+        true => LONGEST_WAIT_SECONDS,
+        false => (config.wait_seconds)
+            .or(receipt["waitSeconds"].as_u64())
+            .unwrap_or(0),
+    };
+    let mut deadline = Instant::now() + Duration::from_secs(wait + 30);
+    let mut preparing = false;
     loop {
+        // The wait is over once a Mac makes the device: that has its own limit.
+        if let Some(left) = creation::time_left(&receipt).filter(|_| !preparing) {
+            log("preparing");
+            preparing = true;
+            deadline = Instant::now() + left;
+        }
         match receipt["status"].as_str() {
             Some("reserved") => return Ok((receipt, ignored)),
-            Some("pending") if Instant::now() < deadline => {
-                log("queued");
+            Some("pending" | "preparing") if Instant::now() < deadline => {
+                if !preparing {
+                    log("queued");
+                }
                 receipt = hub.booking("status", id, json!({"waitSeconds":5})).await?;
+            }
+            Some("preparing") => {
+                return Err(Problem::new(
+                    Code::CreateTimedOut,
+                    Code::CreateTimedOut.meaning(),
+                ));
             }
             Some("pending") => {
                 return Err(Problem::new(
@@ -1064,6 +1414,7 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
             Some(status) => {
                 let code = ended_code(&receipt);
                 let message = operator_ended(&receipt)
+                    .or_else(|| not_made(&receipt))
                     .unwrap_or_else(|| config.says(not_reserved(status, code)));
                 return Err(Problem::new(code, message));
             }
@@ -1078,20 +1429,29 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
 }
 
 async fn connect(
-    config: &Config,
+    config: &mut Config,
     hub: &Hub,
     devices: &Devices,
     cancel: &CancellationToken,
 ) -> Result<Connected, Problem> {
-    let mut attach = json!({"sessionId":config.session_id,"revision":config.revision});
-    let (receipt, ignored) = match &config.booking_id {
+    let chosen_here = !config.session_id.is_empty();
+    let mut attach = json!({});
+    let (receipt, ignored) = match config.booking_id.clone() {
         Some(id) => {
+            let (receipt, ignored) = reserve(config, &id, hub).await?;
+            take_device(config, &receipt)?;
             attach["bookingId"] = json!(id);
-            reserve(config, id, hub).await?
+            if config.existing_booking && receipt["serviceTier"]["asked"].is_object() {
+                config.service_tier = Some(receipt["serviceTier"]["asked"].clone());
+            }
+            if let Some(tier) = &config.service_tier {
+                attach["serviceTier"] = tier.clone();
+            }
+            (receipt, ignored)
         }
         None => {
-            if config.wait_seconds > 0 {
-                attach["waitSeconds"] = json!(config.wait_seconds);
+            if let Some(wait) = config.wait_seconds.filter(|wait| *wait > 0) {
+                attach["waitSeconds"] = json!(wait);
             }
             if !config.metadata.is_empty() {
                 attach["metadata"] = json!(config.metadata);
@@ -1099,6 +1459,8 @@ async fn connect(
             (Value::Null, false)
         }
     };
+    attach["sessionId"] = json!(config.session_id);
+    attach["revision"] = json!(config.revision);
     log("attaching");
     if let Some(typing) = &config.typing {
         attach["typing"] = json!(typing);
@@ -1123,7 +1485,11 @@ async fn connect(
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default();
-    if config.boot {
+    if !chosen_here {
+        read_limits(config, hub, devices).await;
+    }
+    // A device in another tier restarts, and only now that nobody else holds it.
+    if config.boot || config.service_tier.is_some() {
         log("booting");
         let result = devices
             .call(
@@ -1401,25 +1767,21 @@ async fn answer(holder: Arc<Holder>, mut stream: tokio::net::UnixStream) {
         if call.tool == "disconnect" {
             holder.already_ending()
         } else {
-            refused(Code::HoldEnded, "This device session is ending.")
+            refused(Code::HoldEnded, holder.ending_sentence())
         }
     } else {
         *holder
             .last_command
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let reply = holder.act(&call.tool, call.arguments).await;
-        let action = if call.tool == "disconnect" {
-            "disconnect".to_owned()
-        } else {
-            call.tool.clone()
-        };
-        log(&format!("{} {}", command(&action), reply.outcome));
+        let action = label(&call.tool, &call.arguments);
+        let reply = holder.act(&call.tool, call.arguments, &mut stream).await;
+        log(&format!("{action} {}", reply.outcome));
         // A refusal changed nothing on the device and must not hide the action that runs.
         if reply.outcome != "refused" {
             holder.update(|record| {
                 record.last_action = Some(LastAction {
-                    action: command(&action),
+                    action: action.clone(),
                     outcome: reply.outcome.clone(),
                     at: now(),
                 });
@@ -1500,11 +1862,20 @@ mod tests {
             translate("Call connect_device for this sessionId first."),
             "Call device connect for this session first."
         );
-        assert!(missing_permission("screenshot").contains("--allow-screenshots"));
-        assert!(missing_permission("install_app").contains("device install"));
-        assert!(missing_permission("restart_with_build").contains("--allow-clear-state"));
-        assert!(missing_permission("device_files").contains("--allow-files FOLDER"));
-        assert!(missing_permission("device_ports").contains("--allow-ports"));
+        let missing = |tool| missing_permission(tool, &Map::new());
+        assert!(missing("screenshot").contains("--allow-screenshots"));
+        assert!(missing(RUN_IN_GUEST).contains("--allow-guest-commands to use device shell"));
+        assert!(missing(guest::LOGS).contains("--allow-logs"));
+        let grant = Map::from_iter([("action".into(), json!("grant_permission"))]);
+        assert!(
+            missing_permission(guest::APP, &grant)
+                .contains("--allow-device-changes to use device permissions grant")
+        );
+        assert_eq!(label("tap", &grant), "device tap");
+        assert!(missing("install_app").contains("device install"));
+        assert!(missing("restart_with_build").contains("--allow-clear-state"));
+        assert!(missing("device_files").contains("--allow-files FOLDER"));
+        assert!(missing("device_ports").contains("--allow-ports"));
         assert_eq!(command("restart_with_build"), "device restart");
         assert_eq!(command("hide_keyboard"), "device keyboard hide");
         assert!(booking_ended("busy").contains("--wait"));
@@ -1514,6 +1885,34 @@ mod tests {
         assert!(hub_refusal(&answered(404)).is_some());
         assert!(hub_refusal(&answered(503)).is_none());
         assert!(hub_refusal(&Problem::new(Code::HubUnreachable, "x")).is_none());
+    }
+
+    #[test]
+    fn the_receipt_names_the_device_only_where_the_command_did_not() {
+        let config = |session: &str| -> Config {
+            serde_json::from_value(json!({
+                "name":"phone","origin":"https://example.com","sessionId":session,"revision":"",
+                "existingBooking":false,"usualLeaseSeconds":600,"waitSeconds":0,"boot":false,
+                "keep":false,"permissions":Permissions::default(),
+            }))
+            .unwrap()
+        };
+        let (id, revision) = ("a".repeat(43), "r".repeat(43));
+        let receipt = json!({"sessionId":id,"revision":revision,"device":{"name":"Test iPhone",
+            "host":"Lab Mac","platform":"iOS","osVersion":"26.0","kind":"physical"}});
+        let mut chosen = config("");
+        take_device(&mut chosen, &receipt).unwrap();
+        assert_eq!((&chosen.session_id, &chosen.revision), (&id, &revision));
+        assert_eq!(chosen.device.as_deref(), Some("Test iPhone"));
+        assert_eq!(chosen.platform.as_deref(), Some("iOS 26.0"));
+        assert!(chosen.physical);
+        let mut named = config("mine");
+        take_device(&mut named, &receipt).unwrap();
+        assert_eq!(named.session_id, "mine");
+        // An older hub says nothing, and nothing is guessed.
+        let mut older = config("");
+        assert!(take_device(&mut older, &json!({"status":"reserved"})).is_err());
+        assert!(older.session_id.is_empty());
     }
 
     #[test]
@@ -1549,13 +1948,34 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_was_not_made_says_why() {
+        let said = |code: &str, reason: Value| {
+            let status = json!({"status":"unavailable","code":code,"creation":{"reason":reason}});
+            not_made(&status)
+        };
+        assert_eq!(
+            said("create_failed", json!("low_disk")).unwrap(),
+            "The Mac could not make the device. It is low on disk space."
+        );
+        for reason in [json!("a_later_word"), Value::Null] {
+            assert_eq!(
+                said("create_failed", reason).unwrap(),
+                "The Mac could not make the device. It gave no reason."
+            );
+        }
+        assert_eq!(
+            said("create_timed_out", json!("timed_out")).unwrap(),
+            Code::CreateTimedOut.meaning()
+        );
+        assert_eq!(said("host_offline", Value::Null), None);
+    }
+
+    #[test]
     fn a_refusal_of_the_channel_keeps_its_code_and_does_not_borrow_the_hubs_meaning() {
         let refused = |tool: &str, code: &str| {
             let message = json!({"code":code,"message":"Why."}).to_string();
             let mut result =
-                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    message.clone(),
-                )]);
+                CallToolResult::error(vec![rmcp::model::ContentBlock::text(message.clone())]);
             result.structured_content =
                 Some(json!({"error":"Why.","code":code,"retryable":code == "busy"}));
             channel_refusal(tool, &result, &message)
@@ -1586,8 +2006,30 @@ mod tests {
             refused("device_files", "needs_approval").unwrap().code,
             exit::NOBODY_HERE
         );
+        assert_eq!(
+            refused(RUN_IN_GUEST, "needs_approval").unwrap().code,
+            exit::NOBODY_HERE
+        );
         // Another tool's text is never read as a code of the channel.
         assert!(refused("tap", "declined").is_none());
+    }
+
+    #[test]
+    fn a_shell_call_carries_words_and_bytes_unchanged() {
+        let words = ["sh".to_owned(), "-c".into(), "cat | wc -c".into()];
+        let input: Vec<u8> = (0..=255).collect();
+        let command = shell_command(shell_arguments(&words, &input, 90)).unwrap();
+        assert_eq!(command.words, words);
+        assert_eq!((command.input, command.seconds), (input, 90));
+        assert!(shell_command(Map::new()).is_none());
+        // The largest input still fits in one call.
+        let largest = vec![0; tether_hub_link::lease::commands::MAX_INPUT_BYTES as usize];
+        let call = Call {
+            version: VERSION.into(),
+            tool: RUN_IN_GUEST.into(),
+            arguments: shell_arguments(&words, &largest, 600),
+        };
+        super::super::wire::write_frame(&mut std::io::sink(), &call, MAX_CALL).unwrap();
     }
 
     #[test]

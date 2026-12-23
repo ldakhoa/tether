@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 
-use super::config::WorkersFile;
+use super::config::{Source, WorkersFile};
 use super::slots::SlotRecord;
 use super::store;
 
@@ -118,7 +118,7 @@ pub fn token(file: &WorkersFile, slot: u8) -> Result<String, String> {
 pub fn arguments(
     file: &WorkersFile,
     slot: u8,
-    baseline: &str,
+    source: Source<'_>,
     warm: bool,
     idle_secs: u64,
 ) -> Vec<String> {
@@ -144,9 +144,12 @@ pub fn arguments(
         file.daemon_state(slot).to_string_lossy().into_owned(),
         "--fleet-worker-pool".into(),
         file.pool.to_string_lossy().into_owned(),
-        "--fleet-baseline".into(),
-        baseline.to_owned(),
     ]);
+    let (option, value) = match source {
+        Source::Baseline(id) => ("--fleet-baseline", id),
+        Source::Create(rules) => ("--fleet-create", rules),
+    };
+    args.extend([option.to_owned(), value.to_owned()]);
     if warm {
         args.extend([
             "--fleet-worker-warm".into(),
@@ -193,7 +196,7 @@ pub fn rotate(file: &WorkersFile, slot: u8) -> Result<(File, File), String> {
 pub fn spawn(
     file: &WorkersFile,
     slot: u8,
-    baseline: &str,
+    source: Source<'_>,
     warm: bool,
     idle_secs: u64,
     token: &str,
@@ -202,7 +205,7 @@ pub fn spawn(
     let (log, errors) = rotate(file, slot)?;
     let mut command = Command::new(file.daemon_program());
     command
-        .args(arguments(file, slot, baseline, warm, idle_secs))
+        .args(arguments(file, slot, source, warm, idle_secs))
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env(TOKEN_VARIABLE, token)
@@ -490,7 +493,7 @@ mod tests {
             "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
             "tokens":"/Users/someone/tokens","limits":{"approve":["tap"]},
             "targets":[{"baseline":"phone@1","ready":1}]})).unwrap();
-        let args = arguments(&file, 2, "phone@1#abc", true, 900);
+        let args = arguments(&file, 2, Source::Baseline("phone@1#abc"), true, 900);
         assert!(
             args.windows(2)
                 .any(|w| w == ["--fleet-worker-idle", "900s"])
@@ -504,22 +507,48 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_that_makes_its_device_later_gets_the_rules_and_no_baseline() {
+        let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
+            "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
+            "tokens":"/Users/someone/tokens","daemon":"/usr/local/bin/tether",
+            "targets":[{"create":{"platform":"ios","models":["*"],"os":["26.*"]},"slots":1}]}))
+        .unwrap();
+        let args = arguments(&file, 1, file.targets[0].source(), false, 900);
+        let rules = r#"{"platform":"ios","models":["*"],"os":["26.*"]}"#;
+        assert!(args.windows(2).any(|w| w == ["--fleet-create", rules]));
+        for other in [
+            "--fleet-baseline",
+            "--fleet-worker-warm",
+            "--fleet-worker-idle",
+        ] {
+            assert!(!args.iter().any(|arg| arg == other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_worker_without_a_mac_gets_the_same_arguments_and_reads_them_all() {
         let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
             "hub":"https://hub.example.com","pool":"/srv/pool","state":"/srv/state",
             "tokens":"/srv/tokens","daemon":"/usr/local/bin/tether-fleet",
-            "limits":{"approve":["install_app","clear_app_data"]},
+            "limits":{"approve":["install_app","launch_app"]},
             "targets":[{"baseline":"pixel@1","ready":1}]}))
         .unwrap();
         for warm in [true, false] {
-            let args = arguments(&file, 2, "pixel@1", warm, 900);
+            let args = arguments(&file, 2, Source::Baseline("pixel@1"), warm, 900);
             assert_eq!(args[..2], ["worker", "serve"]);
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
         let mut refused = file.clone();
         refused.limits.approve = vec!["install.app".into()];
         assert!(
-            crate::workers::serve::accepts(&arguments(&refused, 2, "pixel@1", true, 900)).is_err()
+            crate::workers::serve::accepts(&arguments(
+                &refused,
+                2,
+                Source::Baseline("pixel@1"),
+                true,
+                900
+            ))
+            .is_err()
         );
     }
 
@@ -530,7 +559,7 @@ mod tests {
             "tokens":"/Users/someone/tokens","limits":{},
             "targets":[{"baseline":"phone@1","ready":2}]})).unwrap();
         for (slot, warm) in [(1, true), (2, false)] {
-            let args = arguments(&file, slot, "phone@1", warm, 900);
+            let args = arguments(&file, slot, Source::Baseline("phone@1"), warm, 900);
             assert!(args.windows(2).any(|w| w == ["--port", "0"]), "{args:?}");
         }
     }

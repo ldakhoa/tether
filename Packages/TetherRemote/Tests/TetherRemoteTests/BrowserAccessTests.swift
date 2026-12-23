@@ -24,9 +24,9 @@ struct BrowserLoopback {
         store: any RemoteSecureStore = MemorySecureStore(), toolRunner: (any RemoteToolRunner)? = nil,
         agents: AgentActivityFeed? = nil, allowsTailscale: Bool = false, tailnet: TailnetNameResolver? = nil,
         devices: [DeviceDescriptor]? = nil, deviceSessions: DeviceSessions? = nil, allowsSimulatorNetwork: Bool = false,
-        backend: (any DeviceBackend)? = nil
+        backend: (any DeviceBackend)? = nil, disk: DiskFloor? = nil
     ) async throws {
-        registry = DeviceRegistry(backends: [backend ?? FakeBackend(devices: devices)])
+        registry = DeviceRegistry(backends: [backend ?? FakeBackend(devices: devices)], disk: disk)
         await registry.start()
         await registry.refresh()
 

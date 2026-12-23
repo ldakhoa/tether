@@ -115,6 +115,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         used INTEGER NOT NULL
      ) WITHOUT ROWID;
      INSERT INTO token_uses VALUES ('', CAST(strftime('%s', 'now') AS INTEGER));",
+    include_str!("builds-target.sql"),
+    // What only some events have (a pool, a slot, counts), as JSON, and the id a Mac gave an event
+    // that waited in a file: the same event may come again, over another Mac too.
+    "ALTER TABLE ops_events ADD COLUMN more TEXT;
+     ALTER TABLE ops_events ADD COLUMN origin TEXT;
+     CREATE UNIQUE INDEX ops_events_by_origin ON ops_events (origin) WHERE origin IS NOT NULL;",
+    include_str!("unkept-devices.sql"),
 ];
 
 /// One report, as the hub records it.
@@ -568,6 +575,7 @@ impl History {
             "DELETE FROM booking_requests WHERE created < ?1",
             params![now - BOOKING_ROWS_KEPT],
         )?;
+        crate::unkept::prune(&lock(&self.connection), now)?;
         crate::library::prune(self, now)?;
         *lock(&self.last_prune) = now;
         Ok(())
@@ -832,13 +840,19 @@ mod tests {
             .execute_batch(
                 "INSERT INTO apps(name, created_at) VALUES('Renamed', 10);
             INSERT INTO builds(app_id, platform, bundle_id, uploader, uploaded_at, file, bytes)
-            VALUES(1, 'ios', 'org.example.old', 'Tester', 11, 'old.ipa', 120);",
+            VALUES(1, 'ios', 'org.example.old', 'Tester', 11, 'old.ipa', 120),
+                  (1, 'android', 'org.example.old', 'Tester', 12, 'old.apk', 120);",
             )
             .unwrap();
         migrate(&mut database).unwrap();
         migrate(&mut database).unwrap();
-        let build =
-            crate::library::build(&database, 1, &crate::library::Contributors::new()).unwrap();
+        let names = crate::library::Contributors::new();
+        let android = crate::library::build(&database, 2, &names).unwrap();
+        assert_eq!(android.get("target"), Some(&serde_json::Value::Null));
+        let build = crate::library::build(&database, 1, &names).unwrap();
+        // The hub took nothing but simulator builds until then.
+        assert_eq!(build["target"], "simulator");
+        assert_eq!(build.get("minimum_os"), Some(&serde_json::Value::Null));
         assert_eq!(build["bundle_id"], "org.example.old");
         assert_eq!(build.get("process_name"), Some(&serde_json::Value::Null));
     }
@@ -875,7 +889,7 @@ mod tests {
         migrate(&mut db).unwrap();
         assert_eq!(version(&db), MIGRATIONS.len() as i64);
         let names = crate::library::Contributors::from([("replacement", "Alex")]);
-        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        let review = crate::library::preview(&db, 1, 99, &names, &Default::default()).unwrap();
         assert_eq!(review["build"]["uploader"], "");
         assert_eq!(review["build"]["bytes"], 120);
         assert_eq!(review["comments"][0]["author"], "Removed member");
@@ -884,7 +898,7 @@ mod tests {
         assert_eq!(videos[0]["author"], "");
         assert_eq!(videos[0]["fileSize"], 45);
         let names = crate::library::Contributors::from([("old-id", "Renamed")]);
-        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        let review = crate::library::preview(&db, 1, 99, &names, &Default::default()).unwrap();
         assert_eq!(review["comments"][0]["author"], "Renamed");
         assert_eq!(review["build"]["uploader"], "");
         let old: (String, String) = db

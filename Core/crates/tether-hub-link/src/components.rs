@@ -152,6 +152,7 @@ fn event(notice: &Notice) -> Option<HostEvent> {
         device: Some(component.key()),
         reason: reason.map(|reason| reason.as_str().to_owned()),
         count: None,
+        more: None,
     })
 }
 

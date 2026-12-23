@@ -16,6 +16,7 @@
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
+//! | `POST /api/operations/bookings/<id>/handover`, `/revoke` | an administrator | a secret with which somebody finishes that booking, or its end |
 //! | `POST /api/hosts/<id>/drain`, `/resume` | an administrator | pause agents on a Mac, or let them in again |
 //! | `POST /api/hosts/<id>/remove` | an administrator | `{"confirm": "<its name>"}` takes a Mac out of the fleet |
 //! | `GET /api/resources?range=1h\|6h\|24h\|7d` | a member | each Mac's load over that time |
@@ -69,6 +70,7 @@ mod components;
 mod devices;
 mod hosts;
 mod library;
+pub(crate) mod listening;
 mod logo;
 mod operations;
 mod overview;
@@ -517,6 +519,7 @@ async fn route(
     if request.method() == Method::GET {
         if path == "/api/v1/devices"
             || path == "/api/v1/baselines"
+            || path == "/api/v1/catalog"
             || path == "/api/v1/launch-defaults"
             || path.starts_with("/api/v1/devices/")
             || path.starts_with("/api/v1/sessions/")
@@ -990,12 +993,31 @@ fn protected(
 
 fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
     let member = member(shared, request.headers());
+    // Read before the accounts are, as the administrator's token list does.
+    let (connected, seen) = match &member {
+        Some(_) => (shared.connected_hosts(), shared.history.last_seen()),
+        None => Default::default(),
+    };
     let fleet = shared.fleet();
     let mut settings = member.and_then(|member| {
         let mut data = fleet.team.settings(&member.key).ok()?;
         data["other_sessions"] = json!(shared.other_sessions(&member.key));
         Some(data)
     });
+    if let Some(tokens) = settings
+        .as_mut()
+        .and_then(|data| data["tokens"].as_array_mut())
+    {
+        for token in tokens {
+            let used = shared.token_last_used(
+                token["id"].as_str().unwrap_or_default(),
+                token["host"].as_str(),
+                &connected,
+                &seen,
+            );
+            token["last_used"] = json!(used);
+        }
+    }
     if let Some(data) = &mut settings
         && data["profile"]["role"] == "admin"
     {

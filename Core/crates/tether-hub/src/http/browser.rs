@@ -123,10 +123,16 @@ pub(super) async fn qa(
     let Some(platform) = shared.qa_platform(host, &input.device) else {
         return conflict();
     };
-    let Ok(file) = super::devices::library_file(shared, input.build, platform).await else {
-        return conflict();
+    // People share simulators and emulators only, so a build for real devices is refused here.
+    let runs = super::devices::Runs::virtual_device(platform, shared.only_abi(host, &input.device));
+    let file = match super::devices::library_file(shared, input.build, &runs).await {
+        Ok(file) => file,
+        Err(reason) if reason == tether_hub_link::agent::BUILD_FOR_DEVICES => {
+            return error(shared, StatusCode::CONFLICT, reason);
+        }
+        Err(_) => return conflict(),
     };
-    if let Some(reason) = file.refusal(shared.only_abi(host, &input.device)) {
+    if let Some(reason) = file.refusal(&runs) {
         return error(shared, StatusCode::CONFLICT, &reason);
     }
     let Some(checked) = checked_build(shared, &member.id, &input, file, platform).await else {

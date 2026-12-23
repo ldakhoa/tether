@@ -43,6 +43,11 @@ not resolved after 10 seconds counts as a failure.
 
 While it is joined the Mac stays awake (see [Staying awake](#staying-awake)).
 
+Two things are the choice of the person at the Mac: [which of its devices the fleet
+gets](#offering-part-of-a-mac), and whether the person who holds one [hears
+it](fleet-sessions.md#device-sound). A simulator's sound needs a permission from macOS, which
+someone at the Mac gives once.
+
 The hub serves the page, so the Mac serves only the three addresses the hub asks it for, on its
 loopback port. It needs no built browser page for that, and opens no pairing code of its own at
 startup.
@@ -266,7 +271,8 @@ tether-fleet component remove ios 26.0 --dry-run
 installed. `install` downloads through Xcode or the Android SDK Manager, whichever the Mac has;
 `tether-fleet setup` installs those. It checks first that enough disk is free: 8 GB for iOS or 2 GB
 for Android, on top of what the Mac keeps free (4 GB, or more where
-[the workers file](fleet-configuration.md#the-workers-file) says so). It waits up to 20 minutes,
+[the workers file](fleet-configuration.md#the-workers-file) or, on a Mac that lets a hub install
+components, [`free-disk`](fleet-sessions.md#when-the-disk-fills) says so). It waits up to 20 minutes,
 or as long as `--timeout` says, and exits 0 when the component is there, also when it already was.
 
 An Android image can ask for a license. `install` then names it and stops. Read it with
@@ -334,6 +340,32 @@ Pausing agents with `host drain-agents` does not stop this maintenance. What an 
 do to a Mac this way, and what not, is in
 [Fleet security](fleet-security.md#installing-runtimes-and-images). The reasons for a refusal are
 in [Troubleshoot a fleet](fleet-troubleshooting.md#ios-runtimes-and-android-images).
+
+### Which versions can be booked
+
+A booking takes a device that exists and never changes its system version. The versions you can
+book are therefore those of the devices your token's pools reach. With `--create` they are also
+what is installed on a Mac with
+[slots that make a device on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand),
+which `tether-fleet devices catalog` lists. For the devices that exist, with a device control
+token:
+
+```sh
+tether-fleet devices list --platform ios
+tether-fleet devices list --platform android
+```
+
+The `osVersion` column has them. A busy device counts, because a booking can wait for it. To ask
+about one version:
+
+```sh
+tether-fleet devices explain --platform ios --min-os 26.0 --max-os 26.0
+```
+
+It says whether a device is ready. When none matches, it lists the devices your pools do have, each
+with its version, and says when no Mac has the version at all. A version whose runtime or image is
+installed with no device of it cannot be booked: make a simulator or an emulator of it on the Mac
+first.
 
 ## Devices started or quit outside Tether
 
@@ -514,6 +546,9 @@ A Mac from before is `skipped` as too old. With an older hub, `tether update` at
 [Previews](fleet-sessions.md#previews) need a Mac and a hub that both know them. An older hub never
 asks for one, and the fleet page offers none for an older Mac.
 
+[`idle-delete`](fleet-sessions.md#devices-nobody-uses) on a Mac in a fleet needs a hub that knows it:
+with an older hub the Mac deletes nothing.
+
 ## Keeping the page and the Macs in step
 
 The page members run is the hub's copy, built from one version of Tether, while each Mac runs its
@@ -532,5 +567,5 @@ So build the hub's page from the newest Tether the team runs, and rebuild it, th
 hub, when the Macs move to a newer Tether. A Mac that falls behind keeps working for as long as
 it and the page still share a protocol version.
 
-Real phones can be lent to agents too, from a Mac dedicated to them: see [Lab phones for agents and
-CI](fleet-lab-phones.md).
+Real phones can be lent to agents too, from a Mac dedicated to them, which then installs and removes
+the agents' builds: see [Lab phones for agents and CI](fleet-lab-phones.md).

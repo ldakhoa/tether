@@ -171,7 +171,11 @@ impl LiveHost {
                 _ => "unknown",
             };
         }
-        if self.agent_leases.contains_key(&device.id) || self.queue.pending(&device.id) {
+        // One made for a booking is never free for another.
+        if self.creates
+            || self.agent_leases.contains_key(&device.id)
+            || self.queue.pending(&device.id)
+        {
             "reserved"
         } else if out_of_use(device) {
             "unavailable"

@@ -40,6 +40,12 @@ pub struct FleetDeviceAccess {
     pub files: Option<std::path::PathBuf>,
     /// Offer `device_ports`, from `--allow-ports`.
     pub ports: bool,
+    /// Offer `device_app` and `device_state`, from `--allow-device-changes`.
+    pub device_changes: bool,
+    /// Offer `device_logs`, from `--allow-logs`.
+    pub logs: bool,
+    /// Offer `run_in_guest`, from `--allow-guest-commands`.
+    pub guest_commands: bool,
     pub recordings: bool,
     pub flow_files: bool,
     pub save_flows: bool,
@@ -80,6 +86,9 @@ impl FleetDeviceAccess {
                 "share-verified-flows",
                 "allow-files",
                 "allow-ports",
+                "allow-device-changes",
+                "allow-logs",
+                "allow-guest-commands",
                 "physical",
             ] {
                 if parsed.has(flag) || parsed.value(flag).is_some() {
@@ -101,6 +110,9 @@ impl FleetDeviceAccess {
         Ok(Some(Self {
             files: Self::folder(parsed)?,
             ports: parsed.has("allow-ports"),
+            device_changes: parsed.has("allow-device-changes"),
+            logs: parsed.has("allow-logs"),
+            guest_commands: parsed.has("allow-guest-commands"),
             recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
             save_flows: parsed.has("allow-save-flows"),
@@ -157,6 +169,12 @@ impl Parsed {
     /// The last value given for `name`.
     pub fn value(&self, name: &str) -> Option<&str> {
         self.values(name).last().map(String::as_str)
+    }
+
+    /// Without the first `count` words, for a command under another one.
+    pub fn after(mut self, count: usize) -> Self {
+        self.positionals.drain(..count.min(self.positionals.len()));
+        self
     }
 
     pub fn values(&self, name: &str) -> &[String] {

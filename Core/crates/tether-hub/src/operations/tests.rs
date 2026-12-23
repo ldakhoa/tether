@@ -29,6 +29,7 @@ fn record(at: i64, event: Event, detail: Detail) -> Record {
         connection: None,
         detail,
         repeated: 0,
+        origin: None,
     }
 }
 
@@ -294,6 +295,26 @@ fn grant(ended: i64, host: &str, token: &str, queue: u64, ready: u64) -> Grant {
             ..Ending::default()
         },
         held_ms: 60_000,
+    }
+}
+
+/// The journal tells a hold that ran out from one that its client ended.
+#[test]
+fn a_hold_that_ran_out_has_an_event_of_its_own() {
+    let named = |outcome, granted| {
+        let (event, code) = super::bookings::end_event(outcome, granted);
+        (event.name(), code)
+    };
+    assert_eq!(
+        named("expired", true),
+        ("booking.expired".into(), "lease-expired")
+    );
+    assert_eq!(
+        named("expired", false),
+        ("booking.expired".into(), "queue-expired")
+    );
+    for outcome in ["ended", "cancelled", "revoked", "unavailable"] {
+        assert_eq!(named(outcome, true), ("booking.released".into(), outcome));
     }
 }
 
@@ -900,6 +921,7 @@ fn connecting_again_does_not_let_a_mac_report_more_events_a_minute() {
             device: None,
             reason: Some("critical".into()),
             count: None,
+            more: None,
         };
         vec![event; count]
     };
@@ -922,6 +944,38 @@ fn connecting_again_does_not_let_a_mac_report_more_events_a_minute() {
     reports.receive(&journal, &sender("mac-1", 5), report(1), 0, later);
     assert_eq!(numbers(&journal, Event::WorkerLimited), [Some(80)]);
     assert_eq!(taken("mac-1"), 121);
+}
+
+#[test]
+fn a_deletion_is_told_to_who_waits_for_it_even_from_a_mac_over_its_limit() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let now = tokio::time::Instant::now();
+    let tell = |mac: &str, event: HostEventKind, device: &str, count: usize| {
+        let event = HostEvent {
+            event,
+            at: crate::fleet::now(),
+            device: Some(device.into()),
+            reason: None,
+            count: None,
+            more: None,
+        };
+        reports.receive(&journal, &sender(mac, 1), vec![event; count], 0, now);
+    };
+    let word = reports.deletion("mac-1", "device-1");
+    let other = reports.deletion("mac-1", "device-2");
+    tell("mac-2", HostEventKind::Retired, "device-1", 1);
+    assert_eq!(*word.borrow(), None, "another Mac's word");
+    tell("mac-1", HostEventKind::Provisioned, "device-1", 500);
+    assert_eq!(*word.borrow(), None, "another event");
+    tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
+    assert_eq!(*word.borrow(), Some(false));
+    // A later attempt of the Mac may still delete it, and then it is gone for good.
+    tell("mac-1", HostEventKind::Retired, "device-1", 1);
+    tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
+    assert_eq!(*word.borrow(), Some(true));
+    assert_eq!(*other.borrow(), None);
 }
 
 #[test]
@@ -959,6 +1013,7 @@ fn a_baseline_event_keeps_the_name_and_version_and_no_other_event_may_carry_one(
         device: None,
         reason: Some(reason.into()),
         count,
+        more: None,
     };
     let sent = vec![
         event(HostEventKind::BaselineSaved, &long, None),
@@ -987,6 +1042,55 @@ fn a_baseline_event_keeps_the_name_and_version_and_no_other_event_may_carry_one(
     );
 }
 
+#[test]
+fn how_a_device_settled_and_which_settings_changed_are_kept_as_codes_and_names() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let event = |event, reason: Option<&str>, count, more: More| HostEvent {
+        event,
+        at: crate::fleet::now(),
+        device: None,
+        reason: reason.map(str::to_owned),
+        count,
+        more: Some(Box::new(more)),
+    };
+    let settled = More {
+        baseline: Some("shop@2".into()),
+        ..More::default()
+    };
+    let changed = More {
+        keys: vec![
+            "ios-devices".into(),
+            "/Users/someone".into(),
+            "fleet-agent-files".into(),
+        ],
+        ..More::default()
+    };
+    let sent = vec![
+        event(
+            HostEventKind::SettleEnded,
+            Some("limit"),
+            Some(120),
+            settled,
+        ),
+        event(HostEventKind::SettingsChanged, None, Some(2), changed),
+    ];
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), sent, 0, now);
+    let kept = journal.kept();
+    let [(ended, _, end), (settings, _, change)] = kept.as_slice() else {
+        panic!("{} events", kept.len());
+    };
+    assert_eq!(ended.name(), "seed.settle_ended");
+    assert_eq!(end.reason.as_deref(), Some("limit"));
+    assert_eq!(end.number, Some(120));
+    assert_eq!(end.more.baseline.as_deref(), Some("shop@2"));
+    assert_eq!(settings.name(), "settings.changed");
+    assert_eq!(change.number, Some(2));
+    assert_eq!(change.more.keys, ["ios-devices", "fleet-agent-files"]);
+}
+
 const ONE: &str = "00000000-0000-0000-0000-00000000A001";
 
 fn device_event(
@@ -1000,6 +1104,7 @@ fn device_event(
         device: Some(ONE.into()),
         reason: Some(reason.into()),
         count,
+        more: None,
     }
 }
 
@@ -1057,6 +1162,148 @@ fn what_a_mac_says_of_a_device_is_a_typed_event_and_a_later_word_is_left_out() {
         })
         .collect();
     assert_eq!(kept, wanted);
+}
+
+fn waiting_event(id: &str, at: i64) -> tether_hub_link::protocol::HostEvent {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    HostEvent {
+        reason: Some("start".into()),
+        more: Some(Box::new(More {
+            id: Some(id.into()),
+            pool: Some("pool-1".into()),
+            slot: Some(3),
+            baseline: Some("shop@1".into()),
+            counts: [("kept".to_owned(), 2), ("left".to_owned(), 0)].into(),
+            keys: vec!["fleet-slots".into()],
+        })),
+        ..HostEvent::new(HostEventKind::Reconciled, at)
+    }
+}
+
+/// An event that waited in a file keeps its time, and comes once however often and over whichever
+/// Mac it is sent, also after the hub started again.
+#[test]
+fn an_event_that_waited_in_a_file_is_kept_once_with_its_own_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let now = crate::fleet::now();
+    let start = tokio::time::Instant::now();
+    let kept = |journal: &Journal| journal.kept().len();
+    let recent = now - 3 * 86_400;
+    {
+        let shared = shared(folder.path());
+        let (journal, reports) = (&shared.notices.events, &shared.operations.reports);
+        // Alike within a minute, and still two things that happened.
+        let events = vec![waiting_event("one", recent), waiting_event("two", recent)];
+        reports.receive(journal, &sender("mac-1", 1), events, 0, start);
+        let again = vec![waiting_event("one", recent)];
+        reports.receive(journal, &sender("mac-2", 2), again, 0, start);
+        assert_eq!(kept(journal), 2);
+        super::write(&shared, None, false);
+    }
+    let shared = shared(folder.path());
+    let database = shared.history.database();
+    let (page, _) = events::select(&database, &Options::default()).unwrap();
+    let page = serde_json::json!(page);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 2, "{page}");
+    let first = &page["entries"][0];
+    assert_eq!(first["at"], recent);
+    assert_eq!(
+        (&first["pool"], &first["slot"]),
+        (&"pool-1".into(), &3.into())
+    );
+    assert_eq!(first["baseline"], "shop@1");
+    assert_eq!(first["counts"], serde_json::json!({"kept": 2, "left": 0}));
+    assert_eq!(first["keys"], serde_json::json!(["fleet-slots"]));
+    // The hub that starts again knows the ids, and the table refuses them by itself too.
+    let known = events::origins(&database, crate::journal::ORIGIN_LIMIT).unwrap();
+    assert_eq!(known, ["two", "one"]);
+    let mut twice = record(recent, Event::Reconciled, Detail::default());
+    twice.origin = Some("one".into());
+    events::insert(&database, &[twice]).unwrap();
+    assert_eq!(events::origins(&database, 9).unwrap().len(), 2);
+    let journal = Journal::default();
+    journal.know(&known);
+    let reports = super::host_events::Reports::default();
+    let events = vec![waiting_event("one", recent), waiting_event("three", 5)];
+    reports.receive(&journal, &sender("mac-1", 3), events, 0, start);
+    let left = journal.kept();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].1 >= now - 30 * 86_400, "a clock from 1970");
+}
+
+#[test]
+fn the_rest_of_an_event_is_ids_numbers_and_codes_within_bounds() {
+    use tether_hub_link::protocol::{COUNTS_LIMIT, KEYS_LIMIT};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let mut event = waiting_event("one", crate::fleet::now());
+    let more = event.more.as_mut().unwrap();
+    more.pool = Some("/Users/someone/pool".into());
+    more.slot = Some(17);
+    more.baseline = Some("Some one".into());
+    more.counts = (0..COUNTS_LIMIT as u32 + 5)
+        .map(|n| (format!("count-{n:02}"), n))
+        .chain([("a path/of".to_owned(), 1)])
+        .collect();
+    more.keys = (0..KEYS_LIMIT + 5)
+        .map(|n| format!("key-{n}"))
+        .chain(["/Users/someone".to_owned()])
+        .collect();
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), vec![event], 0, now);
+    let more = journal.kept().remove(0).2.more;
+    assert_eq!(
+        (&more.pool, more.slot, &more.baseline),
+        (&None, None, &None)
+    );
+    assert_eq!(more.counts.len(), COUNTS_LIMIT);
+    assert_eq!(more.keys.len(), KEYS_LIMIT);
+    let text = serde_json::to_string(&more).unwrap();
+    assert!(!text.contains('/'), "{text}");
+}
+
+#[test]
+fn the_newest_ids_are_remembered_within_a_bound() {
+    let journal = Journal::default();
+    let limit = crate::journal::ORIGIN_LIMIT;
+    let once = |id: usize| {
+        let before = journal.take(None).len();
+        assert!(before <= 1);
+        let detail = Detail::default().number(id as i64);
+        journal.record_once(Event::Reconciled, None, detail, 10, &id.to_string());
+        !journal.take(None).is_empty()
+    };
+    for id in 0..=limit {
+        assert!(once(id));
+    }
+    assert!(!once(limit) && !once(1));
+    assert!(once(0), "the oldest made room");
+}
+
+/// `tether hub logs` of a newer version reads the table of the hub that still runs.
+#[test]
+fn a_table_from_before_the_newest_columns_is_read_without_them() {
+    let mut database = Connection::open_in_memory().unwrap();
+    let step = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("ADD COLUMN origin"))
+        .unwrap();
+    for migration in &MIGRATIONS[..step] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", step as i64)
+        .unwrap();
+    database
+        .execute_batch("INSERT INTO ops_events(at, event) VALUES(10, 'hub.started');")
+        .unwrap();
+    let count = |database: &Connection| {
+        let (page, _) = events::select(database, &Options::default()).unwrap();
+        page.entries.len()
+    };
+    assert_eq!(count(&database), 1);
+    migrate(&mut database).unwrap();
+    assert_eq!(count(&database), 1);
 }
 
 #[test]

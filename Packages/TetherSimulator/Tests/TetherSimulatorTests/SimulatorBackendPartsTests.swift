@@ -257,6 +257,35 @@ struct SimulatorCatalogTests {
         #expect(throws: (any Error).self) { try SimulatorCatalog.parse(Data("[]".utf8)) }
     }
 
+    @Test func everyPhoneAndPadARuntimeSupportsCouldBeMade() throws {
+        let type = "com.apple.CoreSimulator.SimDeviceType."
+        let json = """
+            {"devicetypes":[
+              {"identifier":"\(type)iPhone-17","name":"iPhone 17","productFamily":"iPhone","bundlePath":"/types/one"},
+              {"identifier":"\(type)iPhone-Two","name":"iPhone Two","productFamily":"iPhone","bundlePath":"/types/two"},
+              {"identifier":"\(type)iPad-mini","name":"iPad mini","productFamily":"iPad"},
+              {"identifier":"\(type)Apple-Watch","name":"Apple Watch","productFamily":"Apple Watch"}],
+             "runtimes":[
+              {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-3","name":"iOS 26.3","version":"26.3.1","platform":"iOS","isAvailable":true,
+               "supportedArchitectures":["arm64"],
+               "supportedDeviceTypes":[{"identifier":"\(type)iPhone-17"},{"identifier":"\(type)iPhone-Two"},{"identifier":"\(type)iPad-mini"}]},
+              {"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-26-0","name":"watchOS 26.0","version":"26.0","platform":"watchOS","isAvailable":true,
+               "supportedDeviceTypes":[{"identifier":"\(type)Apple-Watch"}]}]}
+            """
+        let found = try SimulatorCatalog.blueprints(Data(json.utf8), metal: true) { $0 == "/types/two" ? 2 : 1 }
+        #expect(Set(found.map(\.modelName)) == ["iPhone 17", "iPhone Two", "iPad mini"])
+        let phone = try #require(found.first { $0.modelName == "iPhone 17" })
+        #expect(phone.templateID == type + "iPhone-17")
+        #expect(phone.runtimeID == "com.apple.CoreSimulator.SimRuntime.iOS-26-3")
+        #expect(phone.osVersion == "26.3.1")
+        #expect(phone.facts.architectures == ["arm64"])
+        #expect(phone.facts.metal && phone.facts.form == .phone)
+        #expect(phone.capabilities == SimulatorMapping.inventoryCapabilities(for: .iOS))
+        #expect(found.first { $0.modelName == "iPhone Two" }?.facts.form != .phone)
+        #expect(found.first { $0.modelName == "iPad mini" }?.platform == .iPadOS)
+        #expect(SimulatorCatalog.integratedScreens(bundlePath: "/nowhere") == 0)
+    }
+
     @Test func namesMustBeOneNonEmptyLine() throws {
         #expect(try SimulatorCatalog.validatedName("  Test  ") == "Test")
         #expect(throws: DeviceError.self) { try SimulatorCatalog.validatedName("  ") }

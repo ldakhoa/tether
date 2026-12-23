@@ -387,6 +387,20 @@ fn retries(fields: &Value, result: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Why a flow has no screenshot, from what the reporter sent: one of the known reasons, or `true`
+/// for one that only says there is none.
+fn screenshot_missed(fields: &Value) -> Option<&str> {
+    match &fields["screenshotMissed"] {
+        Value::Bool(true) => Some("not-taken"),
+        value => value.as_str().filter(|reason| {
+            matches!(
+                *reason,
+                "too-large" | "not-image" | "storage-full" | "not-taken" | "connection-lost"
+            )
+        }),
+    }
+}
+
 fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Result<usize> {
     let status = outcome(fields)?;
     if status == "skipped" && completed(database, run, index)? {
@@ -395,12 +409,7 @@ fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Resul
             "This flow already has a result.".into(),
         ));
     }
-    let missed = fields["screenshotMissed"].as_str().filter(|value| {
-        matches!(
-            *value,
-            "too-large" | "not-image" | "storage-full" | "not-taken" | "connection-lost"
-        ) && status != "skipped"
-    });
+    let missed = screenshot_missed(fields).filter(|_| status != "skipped");
     let mut result = json!({"steps":steps(fields)?,"durationMs":duration(fields)?,"failureKind":text(fields,"failureKind",50),
         "failureMessage":text(fields,"failureMessage",4000),"skipReason":text(fields,"skipReason",100),"screenshotNote":missed});
     retries(fields, &mut result)?;
@@ -484,6 +493,9 @@ pub fn screenshot_target(
     index: i64,
 ) -> Result<()> {
     writable(database, actor, run)?;
+    let flow = index.to_string();
+    let path = ["flows", flow.as_str(), "screenshot"];
+    crate::unkept::check_run(database, run, &path, &Value::Null)?;
     if !completed(database, run, index)? {
         return Err(Error(
             StatusCode::CONFLICT,
@@ -563,6 +575,7 @@ pub fn update(
             "Runner heartbeat expired.".into(),
         ));
     }
+    crate::unkept::check_run(database, run, path, fields)?;
     match path {
         ["heartbeat"] if deadline.is_some() => {
             database.execute(
@@ -858,6 +871,21 @@ mod reporting_tests {
         let row = report(&old);
         assert_eq!(row["expectations"], json!([check]));
         assert!(row.get("removeLines").is_none());
+    }
+
+    #[test]
+    fn a_report_that_only_says_there_is_no_screenshot_records_not_taken() {
+        for (sent, kept) in [
+            (json!(true), Some("not-taken")),
+            (json!("connection-lost"), Some("connection-lost")),
+            (json!(false), None),
+            (json!("because"), None),
+            (json!(1), None),
+            (Value::Null, None),
+        ] {
+            let fields = json!({"screenshotMissed": sent});
+            assert_eq!(screenshot_missed(&fields), kept, "{sent}");
+        }
     }
 
     #[test]

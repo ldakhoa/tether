@@ -71,8 +71,13 @@ pub fn pairs<'a>(
 
 /// The pairs as the text of [`HEADER`].
 pub fn header(pairs: &Map<String, Value>) -> String {
+    ascii(&Value::Object(pairs.clone()).to_string())
+}
+
+/// JSON text with every character a header may not hold written as a JSON escape.
+pub(crate) fn ascii(json: &str) -> String {
     let mut text = String::new();
-    for c in Value::Object(pairs.clone()).to_string().chars() {
+    for c in json.chars() {
         if c.is_ascii() && !c.is_ascii_control() {
             text.push(c);
         } else {

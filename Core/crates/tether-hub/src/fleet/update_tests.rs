@@ -276,6 +276,7 @@ async fn a_noisy_minute_keeps_the_place_of_an_update_and_what_did_not_fit_is_tol
             device: None,
             reason: Some("critical".into()),
             count: None,
+            more: None,
         };
         500
     ];

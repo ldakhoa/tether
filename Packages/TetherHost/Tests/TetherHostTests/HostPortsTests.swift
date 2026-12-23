@@ -9,7 +9,7 @@ import Testing
         #expect(await !ports.simulator("not a simulator", owns: 8081, to: nil, ipv6: false))
         #expect(await !ports.simulator(UUID().uuidString, owns: 8081, to: nil, ipv6: false))
         #expect(await ports.adbPort(of: "No_Such_Emulator_\(UUID().uuidString)") == nil)
-        #expect(await ports.adbSign(Data(repeating: 1, count: 19)) == nil)
+        #expect(await ports.adbSign(Data(repeating: 1, count: 19), for: "No_Such_Emulator") == nil)
     }
 
     @Test func thePortsOfAdbEmulatorsAndTetherAreReserved() {

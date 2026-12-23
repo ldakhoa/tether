@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
+use tether_core::device::RunningDevice;
 use tether_core::host::{ActivityOutcome, ApprovalDecision, ServerStatus};
 use tether_core::server::socket::scratch_socket_path;
-use tether_core::server::{AgentServer, CAPACITY_METHOD, SocketError};
+use tether_core::server::{AgentServer, CAPACITY_METHOD, RUNNING_METHOD, STOP_METHOD, SocketError};
 use tether_core::statefile::{HostState, ServerSwitch, host_state, read_state};
 use tether_core::testing::FakeBackend;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -185,6 +186,93 @@ async fn the_mac_s_capacity_is_a_method_and_not_a_tool() {
     let tools = client.request("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().all(|tool| tool["name"] != CAPACITY_METHOD));
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// `tether shutdown --all` reads the list and stops one device after the other. A host that cannot
+/// say who started its devices answers as one that never heard of the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn running_devices_are_listed_and_stopped_by_the_start_that_was_listed() {
+    let backend = Arc::new(FakeBackend::new());
+    let feed = Arc::new(Feed::default());
+    let (host, _home) = host(ScriptedApprovals::new(vec![]), feed, backend.clone());
+    let path = scratch_socket_path("stop");
+    let server = AgentServer::new(host, path.clone(), "1.2.3");
+    server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&path).await;
+
+    let silent = client.request(RUNNING_METHOD, json!({})).await;
+    assert_eq!(silent["error"]["code"], -32601);
+    let device = |id: &str, registration: Option<&str>, used_by: Option<&str>| RunningDevice {
+        id: id.into(),
+        name: "Test iPhone".into(),
+        os: "iOS 26.3".into(),
+        registration: registration.map(str::to_owned),
+        used_by: used_by.map(str::to_owned),
+        use_id: used_by.map(|_| "second session".into()),
+    };
+    *backend.running.lock().unwrap() = Some(vec![
+        device("FAKE-IPHONE", Some("first"), None),
+        device("FAKE-IPAD", None, Some("held by an agent")),
+    ]);
+    let answer = client.request(RUNNING_METHOD, json!({})).await;
+    assert_eq!(
+        answer["result"]["devices"],
+        json!([
+            {"id": "FAKE-IPHONE", "name": "Test iPhone", "os": "iOS 26.3", "registration": "first"},
+            {"id": "FAKE-IPAD", "name": "Test iPhone", "os": "iOS 26.3", "used_by": "held by an agent",
+             "use_id": "second session"},
+        ])
+    );
+    for wrong in [
+        json!({}),
+        json!({"id": "FAKE-IPHONE"}),
+        json!({"id": 1, "registration": "first"}),
+    ] {
+        let refused = client.request(STOP_METHOD, wrong).await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    let stop = |id: &str, registration: &str| json!({"id": id, "registration": registration});
+    let again = client
+        .request(STOP_METHOD, stop("FAKE-IPHONE", "second"))
+        .await;
+    assert_eq!(again["error"]["message"], "it changed.");
+    let stopped = client
+        .request(STOP_METHOD, stop("FAKE-IPHONE", "first"))
+        .await;
+    assert_eq!(stopped["result"], json!({}));
+    assert_eq!(backend.power(), ["stop FAKE-IPHONE"]);
+
+    // In use: only the use that was listed ends. A `tether` from before the uses had names asks
+    // for any of them to end, which ends none.
+    *backend.running.lock().unwrap() = Some(vec![device(
+        "FAKE-IPHONE",
+        Some("third"),
+        Some("held by an agent"),
+    )]);
+    let ending = |more: Value| {
+        let mut request = stop("FAKE-IPHONE", "third");
+        let more = more.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(more);
+        request
+    };
+    for other in [
+        json!({}),
+        json!({"use_id": "first session"}),
+        json!({"end_use": true}),
+    ] {
+        let refused = client.request(STOP_METHOD, ending(other)).await;
+        assert_eq!(refused["error"]["message"], "somebody uses it.");
+    }
+    let ended = client
+        .request(STOP_METHOD, ending(json!({"use_id": "second session"})))
+        .await;
+    assert_eq!(ended["result"], json!({}));
+    assert_eq!(
+        backend.power(),
+        ["stop FAKE-IPHONE", "stop FAKE-IPHONE ending its use"]
+    );
     server.stop().await;
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

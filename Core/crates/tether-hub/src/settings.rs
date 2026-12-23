@@ -201,7 +201,7 @@ pub static TABLE: &[Setting] = &[
         Some("TETHER_HUB_LOG_LEVEL"),
         "info",
         Restart,
-        "How much the hub writes to its log: error, info or debug.",
+        "How much the hub writes to its log: error, warn, info or debug.",
         |text, label| crate::operations::LogLevel::parse(text, label).map(|_| ())
     ),
     setting!(

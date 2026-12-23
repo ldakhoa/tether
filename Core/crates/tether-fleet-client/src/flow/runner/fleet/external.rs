@@ -268,6 +268,7 @@ pub(super) fn fault(message: &str) -> Problem {
         super::REFUSED => Code::Conflict,
         super::INSTALL_DECLINED => Code::Declined,
         super::INSTALL_NEEDS_APPROVAL => Code::NobodyHere,
+        super::INSTALL_NO_ROOM => Code::InsufficientDisk,
         LOST | super::BOOT_UNKNOWN => Code::OutcomeUnknown,
         super::CANCELLED => Code::Cancelled,
         _ => Code::ActionFailed,
@@ -310,16 +311,23 @@ pub fn external(
     }
     let limit = command_limit(parsed.value("command-timeout"))?;
     let origin = parsed.value("hub").ok_or("Missing Fleet origin.")?;
-    let writer = writer
-        .filter(|v| !v.is_empty())
-        .ok_or("Set TETHER_HUB_RUN_TOKEN to record the command.")?;
-    let client = HttpClient::hub(origin, "--hub", Some(writer))
-        .map_err(|e| e.replace(crate::token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
-    let body = metadata(parsed)?;
-    let fleet =
-        Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
+    let unkept = crate::choosing::keeps_nothing(parsed)?;
+    if unkept && parsed.value("junit").is_some() {
+        return Err("--junit sends results to the hub, which --retention none rules out.".into());
+    }
+    // Nothing of a command with retention none reaches the hub, so it needs no write token.
+    let writer = writer.filter(|v| !v.is_empty() && !unkept);
+    let mut report = match writer {
+        None if unkept => Preparation::unrecorded(),
+        None => return Err("Set TETHER_HUB_RUN_TOKEN to record the command.".into()),
+        Some(writer) => {
+            let client = HttpClient::hub(origin, "--hub", Some(writer))
+                .map_err(|e| e.replace(crate::token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
+            Preparation::new(client, metadata(parsed)?, parsed.value("junit").is_some())
+        }
+    };
+    let fleet = Fleet::prepare(parsed, token, writer)?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
-    let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
     // Keep raw provider, local tool and HTTP errors out of shared run reports.
     let mut reason = "Device admission interrupted.";
     let mut execute = || -> Result<i32, Problem> {
@@ -523,19 +531,22 @@ pub fn external(
             (None, Ok(code)) => code,
             (None, Err(_)) => exit::USAGE,
         });
-        let report = publish_command(
-            run,
-            parsed,
-            CommandResult {
-                row,
-                code,
-                duration,
-                interruption,
-                video,
-            },
-        );
-        match report {
-            Ok(value) => {
+        let report = run.map(|run| {
+            publish_command(
+                run,
+                parsed,
+                CommandResult {
+                    row,
+                    code,
+                    duration,
+                    interruption,
+                    video,
+                },
+            )
+        });
+        match report.transpose() {
+            Ok(None) => {}
+            Ok(Some(value)) => {
                 diagnostic!(
                     "Fleet run {} · {}",
                     value["id"].as_str().unwrap_or_default(),

@@ -60,6 +60,58 @@ fn state(message: Message) -> Value {
     serde_json::from_str(message.to_text().unwrap()).unwrap()
 }
 
+/// A person who loses the connection has the grace period of the fleet; an agent has none, whichever
+/// side goes. The guide has both in "A lost connection and the two graces".
+#[tokio::test]
+async fn the_hold_of_an_agent_ends_with_its_connection_and_with_the_link_of_its_mac() {
+    let mut fleet = Fleet::start_with_grace("hold-link", Duration::from_secs(3600)).await;
+    let admin = admin(&fleet).await;
+    let key = device_token(&fleet, &admin).await;
+    let page = PageServer::start("mac").await;
+    let token = fleet.add_mac("Agents");
+    let actions = Arc::new(TestMac::default());
+    let mac = fleet
+        .connect_actions(&token, &page, actions.clone(), true)
+        .await;
+    let count = async |state: &str| {
+        let path = format!("/api/account/sessions?state={state}");
+        ok(fleet.get(&path, &admin).await)["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+
+    // The agent goes without a word: the device is free for the next one, an hour of grace or not.
+    let stream = hold(&fleet, &key).await;
+    eventually("the first hold", async || count("live").await == 1).await;
+    drop(stream);
+    let mut stream = hold(&fleet, &key).await;
+    eventually("the first hold is over", async || {
+        count("live").await == 1 && count("ended").await == 1
+    })
+    .await;
+
+    // The link of the Mac goes: the agent is let go at once.
+    mac.stop().await;
+    let let_go = async {
+        while agent::receive::<Reply>(&mut stream, MAX_REPLY)
+            .await
+            .is_ok()
+        {}
+    };
+    assert!(timeout(Duration::from_secs(20), let_go).await.is_ok());
+    eventually("the second hold is over", async || {
+        count("live").await == 0 && count("ended").await == 2
+    })
+    .await;
+
+    // Back again, the Mac has a free device and not the hold of before.
+    let mac = fleet.connect_actions(&token, &page, actions, true).await;
+    let _third = hold(&fleet, &key).await;
+    mac.stop().await;
+    fleet.stop().await;
+}
+
 #[tokio::test]
 async fn sessions_show_a_member_their_own_and_an_administrator_everyones() {
     let mut fleet = Fleet::start("device-sessions").await;

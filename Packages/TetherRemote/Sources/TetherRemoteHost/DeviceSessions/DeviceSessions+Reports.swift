@@ -14,6 +14,18 @@ public enum DeviceReport: Sendable, Equatable {
     case cleanupRecovered(String)
     /// The Mac makes no more attempts: a person has to look at the device.
     case cleanupAbandoned(String)
+    /// A cleanup takes much longer than usual, and still goes on.
+    case cleanupStalled(String, CleanupStage)
+}
+
+/// What a cleanup is waiting for.
+public enum CleanupStage: String, Sendable {
+    /// The last calls of the session that ended.
+    case calls
+    /// What the session left running, such as a recording.
+    case cleanup
+    /// The device to shut down.
+    case shutdown
 }
 
 extension DeviceSessions {
@@ -24,6 +36,10 @@ extension DeviceSessions {
     /// Every report from now on, after the devices that already wait for a person.
     public func deviceReports() -> AsyncStream<DeviceReport> {
         let (stream, continuation) = AsyncStream<DeviceReport>.makeStream(bufferingPolicy: .bufferingNewest(256))
+        guard !reportsEnded else {
+            continuation.finish()
+            return stream
+        }
         let id = UUID()
         for device in failedShutdowns.sorted() { continuation.yield(.cleanupAbandoned(device)) }
         reportObservers[id] = continuation
@@ -31,6 +47,16 @@ extension DeviceSessions {
             Task { await self?.removeReportObserver(id) }
         }
         return stream
+    }
+
+    /// Ends every stream of reports after what it holds, once `endAll` is over: nothing comes
+    /// after that.
+    public func endReports() {
+        reportsEnded = true
+        for watch in stallWatches.values { watch.cancel() }
+        stallWatches = [:]
+        for observer in reportObservers.values { observer.finish() }
+        reportObservers = [:]
     }
 
     private func removeReportObserver(_ id: UUID) {
@@ -48,7 +74,10 @@ extension DeviceSessions {
         case .tierRefused(let id, let tier): send(.tierRefused(id, tier))
         case .stopped(let stop):
             let id = stop.id.rawValue
-            if case .asked = stop.cause { return send(.stopped(stop, during: nil)) }
+            if case .asked = stop.cause {
+                untoldStops[id] = nil
+                return send(.stopped(stop, during: nil))
+            }
             guard let hold = holds[id], !hold.deviceStopped else { return send(.stopped(stop, during: nil)) }
             guard stop.cause == .disconnected, listed(id) else { return lose(stop) }
             holds[id]?.missing = stop
@@ -96,6 +125,42 @@ extension DeviceSessions {
         return .deviceStopped
     }
 
+    // MARK: Stops at the end
+
+    /// How long after a stop the registry may still say so. Later it has no reason to.
+    private static let stopNews: TimeInterval = 10
+
+    /// The sessions shut the device down now. The registry says so with its next list, unless the
+    /// sessions end first (`reportUntoldStops`).
+    func stopBegins(_ deviceID: String) {
+        let old = clock.now.addingTimeInterval(-Self.stopNews)
+        untoldStops = untoldStops.filter { $0.value > old || shutdownsUnderWay.contains($0.key) }
+        untoldStops[deviceID] = clock.now
+    }
+
+    func stopEnded(_ deviceID: String, stopped: Bool) {
+        guard untoldStops[deviceID] != nil else { return }
+        guard stopped else { return untoldStops[deviceID] = nil }
+        untoldStops[deviceID] = clock.now
+        if isEnding { tellStop(deviceID) }
+    }
+
+    /// Tells of the stops the registry would have told of, now that it is no longer followed, and
+    /// from now on of each stop as it ends.
+    func reportUntoldStops() {
+        isEnding = true
+        let old = clock.now.addingTimeInterval(-Self.stopNews)
+        let underWay = shutdownsUnderWay
+        for (id, at) in untoldStops.sorted(by: { $0.key < $1.key }) where !underWay.contains(id) {
+            if at > old { tellStop(id) } else { untoldStops[id] = nil }
+        }
+    }
+
+    private func tellStop(_ deviceID: String) {
+        untoldStops[deviceID] = nil
+        send(.stopped(DeviceStop(id: DeviceID(deviceID), cause: .asked(.hold)), during: nil))
+    }
+
     // MARK: Cleanups
 
     func cleanupFailed(_ deviceID: String, attempts: Int) {
@@ -114,5 +179,37 @@ extension DeviceSessions {
             abandonedCleanups.insert(id)
             send(.cleanupAbandoned(id))
         }
+    }
+
+    /// Starts a watch for every device that is cleaned now, and ends those of the devices that
+    /// are done. Called after every change of either; it does nothing while nobody listens. A
+    /// device whose failed cleanup waits for its next attempt was told of already.
+    func watchStalls() {
+        for (id, watch) in stallWatches where cleanupStage(of: id) == nil {
+            watch.cancel()
+            stallWatches[id] = nil
+        }
+        guard !reportObservers.isEmpty else { return }
+        let busy = devicesWithUnfinishedCleanup.union(shutdownsUnderWay)
+        for id in busy where stallWatches[id] == nil && cleanupStage(of: id) != nil {
+            // Told once for each cleanup: the watch stays until the device is done.
+            stallWatches[id] = Task { [weak self, stallLimit] in
+                do { try await Task.sleep(for: stallLimit) } catch { return }
+                await self?.cleanupStalled(id)
+            }
+        }
+    }
+
+    private func cleanupStalled(_ deviceID: String) {
+        guard !Task.isCancelled, let stage = cleanupStage(of: deviceID) else { return }
+        send(.cleanupStalled(deviceID, stage))
+    }
+
+    /// What the cleanup of the device is waiting for, or nil when none is under way.
+    private func cleanupStage(of deviceID: String) -> CleanupStage? {
+        if let drain = drains[deviceID] { return drain.calls.isEmpty ? .cleanup : .calls }
+        if lateWork[deviceID] != nil { return .calls }
+        if failedCleanups[deviceID]?.cleanups.contains(where: { $0.attempt != nil }) == true { return .cleanup }
+        return isShuttingDown(deviceID) ? .shutdown : nil
     }
 }

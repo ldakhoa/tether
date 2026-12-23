@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TetherAndroid
 import TetherCore
+import TetherHost
 import TetherSimulator
 @testable import TetherDaemonCore
 
@@ -28,11 +29,20 @@ import TetherSimulator
             "--device-weight", "ios=1,slim=1,android=2", "--device-memory", "ios=1.5G,slim=1G,android=4G", "--reserve-memory", "off",
             "--existing-simulators", "off", "--existing-emulators", "off", "--starts-at-once", "1",
             "--ios-start-timeout", "auto", "--slim-start-timeout", "auto", "--android-start-timeout", "auto", "--create-timeout", "2m",
+            "--command-timeout", "off", "--ios-fps", "auto", "--ios-max-size", "auto", "--android-fps", "auto", "--android-max-size", "auto",
+            "--adb", "auto", "--android-dns", "auto", "--android-grpc-port", "auto",
+            "--idle-shutdown", "off", "--idle-delete", "off", "--free-disk", "4G",
+            "--pressure", "critical", "--warm-pressure", "critical", "--warm-free-memory", "off",
         ])
         for options in [options, limits] {
             #expect(options.limits == .standard)
             #expect(options.timeouts == .standard)
             #expect(options.createTimeout == 120)
+            #expect(options.commandTimeout == nil)
+            #expect(options.androidDNS.isEmpty)
+            #expect(options.androidGRPCPort == nil)
+            #expect(options.idle.isOff)
+            #expect(options.protection == .standard)
         }
         #expect(named.offer == .everything)
         #expect(named.servicePolicy == .standard)
@@ -63,7 +73,7 @@ import TetherSimulator
             "--ios-devices", "3", "--android-devices", "2", "--running-devices", "4", "--device-weight", "slim=0.25, android=3",
             "--device-memory", "ios=2G,android=3.5G", "--reserve-memory", "1.5G", "--existing-simulators", "20",
             "--existing-emulators", "10", "--starts-at-once", "2", "--ios-start-timeout", "10m", "--slim-start-timeout", "90s",
-            "--android-start-timeout", "300", "--create-timeout", "5m",
+            "--android-start-timeout", "300", "--create-timeout", "5m", "--command-timeout", "2m",
         ])
         var limits = CapacitySettings()
         limits.simulators = 3
@@ -79,7 +89,54 @@ import TetherSimulator
         #expect(options.timeouts == StartTimeouts(ios: 600, slim: 90, android: 300))
         #expect(options.timeouts.longest == 600)
         #expect(options.createTimeout == 300)
+        #expect(options.commandTimeout == 120)
+        #expect(try parse(["--command-timeout", "off"]).commandTimeout == nil)
         #expect(try parse(["--reserve-memory", "0"]).limits.reservedMemory == 0)
+    }
+
+    /// The variables of the same name say it to everything that makes a picture.
+    @Test func readsHowLargeAndHowFastThePictureIs() throws {
+        #expect(try parse([]).variables.isEmpty)
+        let options = try parse(["--ios-fps", "24", "--ios-max-size", "1280", "--android-fps", "auto", "--android-max-size", "off"])
+        #expect(options.variables == [
+            "TETHER_IOS_FPS": "24", "TETHER_IOS_MAX_SIZE": "1280", "TETHER_ANDROID_FPS": "", "TETHER_ANDROID_MAX_SIZE": "0",
+        ])
+    }
+
+    @Test func readsTheAndroidTools() throws {
+        let options = try parse([
+            "--adb", "/opt/tools/adb", "--android-dns", "192.0.2.53, 2001:db8::53", "--android-grpc-port", "9000",
+        ])
+        #expect(options.variables == ["TETHER_SERVE_ADB": "/opt/tools/adb"])
+        #expect(options.androidDNS == ["192.0.2.53", "2001:db8::53"])
+        #expect(options.androidGRPCPort == 9000)
+        // One port serves one emulator, wherever the limit stands in the command.
+        #expect(options.limits.emulators == 1)
+        #expect(try parse(["--android-grpc-port", "9000", "--android-devices", "off"]).limits.emulators == 1)
+        #expect(try parse(["--adb", "auto"]).variables == ["TETHER_SERVE_ADB": ""])
+    }
+
+    @Test func readsWhenAnUnusedDeviceIsStoppedAndDeleted() throws {
+        let options = try parse(["--idle-shutdown", "90s", "--idle-delete", "30d"])
+        #expect(options.idle == IdleLimits(shutdown: 90, delete: 30 * 86_400))
+        #expect(try parse(["--idle-delete", "10m"]).idle == IdleLimits(delete: 600))
+    }
+
+    @Test func readsWhatTheMacKeepsFree() throws {
+        #expect(DiskFloor.standard == 4 << 30)
+        #expect(try parse(["--free-disk", "1G"]).protection.freeDisk == 1 << 30)
+        #expect(try parse(["--free-disk", "20.5G"]).protection.freeDisk == 41 << 29)
+        #expect(try parse(["--free-disk", "500G"]).protection.freeDisk == 500 << 30)
+    }
+
+    @Test func readsAtWhichMemoryPressureStartsWait() throws {
+        for limit in MemoryPressureLimit.allCases {
+            #expect(try parse(["--pressure", limit.rawValue]).protection.pressure == limit)
+            #expect(try parse(["--warm-pressure", limit.rawValue]).protection.warmPressure == limit)
+        }
+        #expect(try parse(["--warm-free-memory", "1"]).protection.warmFreeMemory == 1)
+        #expect(try parse(["--warm-free-memory", "90%"]).protection.warmFreeMemory == 90)
+        #expect(try parse(["--warm-free-memory", "20", "--warm-free-memory", "off"]).protection.warmFreeMemory == nil)
     }
 
     @Test(arguments: [
@@ -98,6 +155,16 @@ import TetherSimulator
         ["--reserve-memory", "8"], ["--reserve-memory", "1000000G"], ["--existing-simulators", "257"], ["--existing-emulators", "0"],
         ["--starts-at-once", "5"], ["--starts-at-once", "off"], ["--ios-start-timeout", "29s"], ["--slim-start-timeout", "16m"],
         ["--android-start-timeout", "off"], ["--create-timeout", "auto"],
+        ["--command-timeout", "9s"], ["--command-timeout", "31m"], ["--command-timeout", "auto"], ["--command-timeout"],
+        ["--ios-fps", "0"], ["--ios-fps", "61"], ["--android-fps", "off"], ["--android-fps"],
+        ["--ios-max-size", "159"], ["--android-max-size", "16385"], ["--android-max-size", "720p"], ["--ios-max-size"],
+        ["--adb", "adb"], ["--adb", "/opt/"], ["--adb"], ["--android-dns", "dns.example.com"], ["--android-dns", "192.0.2.1,192.0.2.1"],
+        ["--android-dns", "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5"], ["--android-dns", "192.0.2.1:53"],
+        ["--android-grpc-port", "1023"], ["--android-grpc-port", "65536"], ["--android-grpc-port", "off"],
+        ["--idle-shutdown", "59s"], ["--idle-shutdown", "25h"], ["--idle-shutdown", "0"], ["--idle-delete", "9m"], ["--idle-delete", "31d"],
+        ["--free-disk", "0.9G"], ["--free-disk", "501G"], ["--free-disk", "4"], ["--free-disk", "off"], ["--free-disk"],
+        ["--pressure", "warning"], ["--pressure", ""], ["--warm-pressure", "2"], ["--warm-pressure"],
+        ["--warm-free-memory", "0"], ["--warm-free-memory", "91"], ["--warm-free-memory", "off%"], ["--warm-free-memory", "%"],
         ["--platforms", "ios", "--android-only"], ["--platforms", "ios", "--boot-avd", "pixel"], ["--tags"],
     ])
     func refusesWhatItCannotDo(arguments: [String]) {
@@ -114,7 +181,10 @@ import TetherSimulator
             "--ios-devices": "1", "--android-devices": "1", "--running-devices": "1", "--device-weight": "ios=2",
             "--device-memory": "ios=2G", "--reserve-memory": "0", "--existing-simulators": "1", "--existing-emulators": "1",
             "--starts-at-once": "2", "--ios-start-timeout": "60s", "--slim-start-timeout": "60s",
-            "--android-start-timeout": "60s", "--create-timeout": "60s",
+            "--android-start-timeout": "60s", "--create-timeout": "60s", "--command-timeout": "60s",
+            "--ios-fps": "24", "--ios-max-size": "720", "--android-fps": "24", "--android-max-size": "720",
+            "--adb": "/opt/tools/adb", "--android-dns": "192.0.2.53", "--android-grpc-port": "9000",
+            "--idle-shutdown": "5m", "--idle-delete": "1d",
         ]
         for option in DaemonOptions.offerOptions {
             do {
@@ -123,6 +193,20 @@ import TetherSimulator
             } catch let error as DaemonOptionError {
                 #expect(error.message.hasPrefix("\(option) is for a Mac"), "\(error.message)")
             }
+        }
+    }
+
+    /// It fills the same disk and memory as any other device.
+    @Test func aDisposableWorkerTakesWhatProtectsTheMac() throws {
+        let worker = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only", "--fleet-simulator", "phone@runtime"]
+        let environment = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let values = [
+            "--free-disk": "20G", "--pressure": "warn", "--warm-pressure": "off", "--warm-free-memory": "20",
+        ]
+        #expect(Set(values.keys) == Set(DaemonOptions.protectOptions))
+        for (option, value) in values {
+            let options = try DaemonOptions.parse(worker + [option, value], environment: environment)
+            #expect(options.protection != .standard, "\(option)")
         }
     }
 

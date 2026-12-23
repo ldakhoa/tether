@@ -44,6 +44,8 @@ fn database() -> Connection {
             version: None,
             number: None,
             abis: None,
+            target: None,
+            minimum_os: None,
         }),
     };
     add_build(

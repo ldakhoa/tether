@@ -43,9 +43,52 @@ CI needs two: one to control devices and one to write. Neither can do the other'
 
 The MCP server runs beside the agent and talks to the hub over HTTPS. It works on any computer:
 no Mac, simulator or Tether app needed. `tether-fleet mcp` and `tether mcp fleet` are the same
-server. Use [`tether-fleet`](fleet-cli.md) on Linux or where nothing else of Tether is installed.
+server. [`tether-fleet`](fleet-cli.md) sets your agent up, on Linux and macOS.
 
-Start with reports only, with a read-only token:
+Start with reports only, with a read-only token. Put it in `TETHER_HUB_API_TOKEN`, save the hub
+once, and look at what would change:
+
+```sh
+tether-fleet login https://fleet.example.com
+tether-fleet setup agent claude-code
+```
+
+Nothing is written until you add `--write`:
+
+```sh
+tether-fleet setup agent claude-code --write
+```
+
+The command shows the client's `tether-fleet` entry as it is and as it would be, where the
+[agent skill](../Core/crates/tether-cli/skill/tether/SKILL.md) goes, the switches the server gets and where the token comes from.
+`--json` prints the same for a script.
+
+| Client | Your account | A project (`--scope project`) | Skill folder of your account |
+| --- | --- | --- | --- |
+| `claude-code` | `~/.claude.json` | `.mcp.json` | `~/.claude/skills/tether` |
+| `codex` | `~/.codex/config.toml`, or in `$CODEX_HOME` | `.codex/config.toml`, read in projects you trust | `~/.agents/skills/tether` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `~/.gemini/config/skills/tether` |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `~/.cursor/skills/tether` |
+| `vscode` | `~/.copilot/mcp-config.json`, or in `$COPILOT_HOME` | `.mcp.json` | `~/.copilot/skills/tether` |
+| `json` | Printed only | Printed only | Not installed |
+
+With `--scope project` the skill goes into the project's `.claude/skills`, `.agents/skills`,
+`.cursor/skills` or `.github/skills`. For Claude Code, quit it before `--write`: it rewrites its
+own file while it runs. With `CLAUDE_CONFIG_DIR` set, the entry for your account is only printed.
+
+- **No token is written.** The entry names `TETHER_HUB_API_TOKEN` (or `TETHER_HUB_API_TOKEN_FILE`
+  when that is what you have set) for the client to fill in, or the private file you give with
+  `--token-file`. Antigravity's documents do not say how a server gets variables, and Cursor may
+  not fill in every name: if the server reports a missing token there, use `--token-file`.
+- **Only the `tether-fleet` entry changes.** Other servers, comments and settings stay, and the
+  earlier file is kept beside it as `<file>.tether-backup`. In a project, do not commit that copy.
+- **It stops rather than guess** at a file that is damaged, a link, read-only or another
+  account's, at an entry that holds a token or reaches a server over the network, and at a
+  `tether` skill folder it did not write.
+- **Removing** is `tether-fleet setup agent claude-code --remove --write`. A skill file you have
+  edited stays.
+
+To write the entry by hand instead:
 
 ```json
 {
@@ -75,7 +118,12 @@ env_vars = ["TETHER_HUB_API_TOKEN"]
 To replace a token without restarting the client, keep it in a file only you can read and set
 `TETHER_HUB_API_TOKEN_FILE` to its path instead.
 
-To let the agent control devices, use a device control token and add switches to `args`:
+To let the agent control devices, use a device control token and add switches, either to `args`
+or to the command, which replaces the entry with what you ask for:
+
+```sh
+tether-fleet setup agent claude-code --allow-devices --allow-screenshots --write
+```
 
 | Switch | The agent can |
 | --- | --- |
@@ -107,6 +155,10 @@ tether-fleet flow run tests/mobile --build "$build" --parallel 2 --queue-seconds
 
 Treat 2 as a problem with the fleet, not the app. The other commands tell a refusal (10) from a
 fleet without a free device (11): see [Exit statuses](fleet-cli.md#exit-statuses).
+
+What a job books with `bookings create` or `device connect` belongs to one run for each CI run,
+without being told, and `close-run` in a last job ends it all:
+[Group a job's bookings](fleet-cli.md#group-a-jobs-bookings).
 
 ### One action per command, on Linux CI
 
@@ -140,6 +192,23 @@ self-hosted runner every job of one user shares the folder of holds, and
 `device disconnect` also stops an action that hangs, and returns once the name is free. The exit
 statuses are in [Fleet from the command line](fleet-cli.md#exit-statuses); 8 means the hold
 ended or an action's outcome is unknown: check the device rather than repeat it.
+
+### Let one job book for another
+
+A coordinator can queue for the devices before the test jobs start and give each job one, so that the
+jobs need no token of their own:
+
+```sh
+request=$(tether-fleet bookings new-id)
+tether-fleet bookings create "$request" --platform ios --tag ci --lease-seconds 900 --wait-seconds 300 --label "Checkout tests"
+secret=$(tether-fleet bookings handover "$request" --json | jq -er .secret)
+```
+
+The test job starts now and connects with the secret as its `TETHER_HUB_API_TOKEN` as soon as the
+booking has its device: `tether-fleet bookings wait "$request"`, then
+`tether-fleet device connect "$TETHER_FLEET_DEVICE" --booking "$request"`. Pass the secret like any other,
+never in an argument or a log. [Hand a booking over](fleet-cli.md#hand-a-booking-over) says what it
+can do and when it ends.
 
 ### Say what a job is for
 

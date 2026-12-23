@@ -16,9 +16,9 @@ pub const HOST_CAPABILITIES: &[(&str, &str)] = &[
     ("disconnect_grace", "disconnect_grace"),
 ];
 
-/// What a hold's lease channel offers on a device ([`crate::lease`]): what the Mac's owner turned
-/// on, narrowed by the hub's pool for the token. The hub adds them; device rows cannot.
-pub const LEASE_CAPABILITIES: &[&str] = &["files", "ports", "adb"];
+/// What a hold's lease channel offers on a device ([`crate::lease`]): what the Mac offers,
+/// narrowed by the hub's pool for the token. The hub adds them; device rows cannot.
+pub const LEASE_CAPABILITIES: &[&str] = &["files", "ports", "adb", "commands"];
 
 /// An Android device that runs native code for `arm64-v8a` and no other ABI: an emulator on a
 /// Mac with Apple silicon.
@@ -211,6 +211,11 @@ fn version(text: &str) -> Option<Version> {
     Some(numbers)
 }
 
+/// Whether the system version `has` is older than `needs`. None when either is not a version.
+pub fn older_system(has: &str, needs: &str) -> Option<bool> {
+    Some(version(has)? < version(needs)?)
+}
+
 #[derive(Default)]
 pub struct DeviceFilter {
     platform: Option<String>,
@@ -221,6 +226,28 @@ pub struct DeviceFilter {
     capabilities: Vec<String>,
     tags: Vec<String>,
     tier: Option<String>,
+    pool: Option<String>,
+    form: Option<String>,
+    image_tag: Option<String>,
+}
+
+/// The form factor of a listed device: what its Mac measured or says of a lab phone, and what
+/// the operator declared where the Mac says nothing. None where the two differ, as for `require`.
+fn form_of(item: &Value) -> Option<&str> {
+    let measured = (item["traits"]["form"].as_str()).or(item["lab"]["form"].as_str());
+    let declared = item["declared"]["form"].as_str();
+    match (measured, declared) {
+        (Some(measured), Some(declared)) if measured != declared => None,
+        _ => measured.or(declared),
+    }
+}
+
+/// Whether `text` can be the tag of an Android system image, such as `google_apis`.
+fn valid_image_tag(text: &str) -> bool {
+    text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 impl DeviceFilter {
@@ -266,6 +293,13 @@ impl DeviceFilter {
                 "serviceTier" if crate::mac::TIERS.contains(&text) => {
                     filter.tier = Some(text.to_owned())
                 }
+                "pool" if crate::choice::valid_pool_name(text) => {
+                    filter.pool = Some(text.to_owned())
+                }
+                "form" if crate::device_traits::FORMS.contains(&text) => {
+                    filter.form = Some(text.to_owned())
+                }
+                "imageTag" if valid_image_tag(text) => filter.image_tag = Some(text.to_owned()),
                 _ => return Err("Invalid device filter."),
             }
         }
@@ -330,7 +364,8 @@ impl DeviceFilter {
             )
     }
 
-    /// Whether what the Mac says of the device `item` fits: its tags and its service tiers.
+    /// Whether what the Mac says of the device `item` fits, its tags, its service tiers, its form
+    /// and its image, and whether the operator put the Mac in the group asked for.
     pub fn matches_statement(&self, item: &Value) -> bool {
         let tags = device_tags(item);
         self.tags.iter().all(|tag| tags.contains(tag.as_str()))
@@ -338,6 +373,21 @@ impl DeviceFilter {
                 .tier
                 .as_deref()
                 .is_none_or(|tier| takes_tier(item, tier))
+            && self.pool.as_ref().is_none_or(|name| {
+                item["pools"]
+                    .as_array()
+                    .is_some_and(|pools| pools.iter().any(|pool| pool == name.as_str()))
+            })
+            && self
+                .form
+                .as_deref()
+                .is_none_or(|form| form_of(item) == Some(form))
+            && self.image_tag.as_deref().is_none_or(|tag| {
+                item["workerImage"]
+                    .as_str()
+                    .and_then(crate::creation::image_tag)
+                    == Some(tag)
+            })
     }
 
     /// A wanted model is the exact label of the device or its normalised key. A label never holds
@@ -434,6 +484,44 @@ mod tests {
                 DeviceFilter::parse(json!({"capabilities": bad}).as_object().unwrap()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_form_and_an_image_tag_are_what_is_known_of_the_device() {
+        let filter = |fields: Value| DeviceFilter::parse(fields.as_object().unwrap());
+        let tablet = filter(json!({"form": "tablet"})).unwrap();
+        for (row, fits) in [
+            (json!({"traits": {"form": "tablet"}}), true),
+            (json!({"traits": {"form": "phone"}}), false),
+            (json!({"lab": {"form": "tablet"}}), true),
+            (json!({"declared": {"form": "tablet"}}), true),
+            // The operator and the Mac disagree, so it is neither.
+            (
+                json!({"traits": {"form": "tablet"}, "declared": {"form": "phone"}}),
+                false,
+            ),
+            (json!({}), false),
+        ] {
+            assert_eq!(tablet.matches(&row), fits, "{row}");
+        }
+        let play = filter(json!({"imageTag": "google_apis_playstore"})).unwrap();
+        let image = |tag: &str| json!({"workerImage": format!("android-36.{tag}.arm64-v8a")});
+        assert!(play.matches(&image("google_apis_playstore")));
+        assert!(!play.matches(&image("google_apis")));
+        assert!(!play.matches(&json!({"workerImage": "iOS-26-4"})));
+        assert!(!play.matches(&json!({})));
+        for bad in [
+            json!({"form": "robot"}),
+            json!({"imageTag": "google apis"}),
+            json!({"imageTag": "../image"}),
+        ] {
+            assert!(filter(bad.clone()).is_err(), "{bad}");
+        }
+        // Each is named on its own when a device does not have it.
+        let both = json!({"form": "tablet", "imageTag": "default"});
+        let checks = DeviceFilter::requirements(both.as_object().unwrap()).unwrap();
+        let names: Vec<_> = checks.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["form", "imageTag"]);
     }
 
     #[test]
@@ -588,6 +676,7 @@ mod tests {
             json!({"tag":"ci,ci"}),
             json!({"tag":"ci, gpu"}),
             json!({"serviceTier":"reduced"}),
+            json!({"pool":"no name"}),
         ] {
             assert!(DeviceFilter::parse(invalid.as_object().unwrap()).is_err());
         }

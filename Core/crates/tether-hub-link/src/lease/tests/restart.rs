@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use super::super::markers::{HoldMarkers, digest};
+use super::super::markers::{HoldMarkers, digest, may_still_run};
 use super::super::server::End;
 use super::*;
 
@@ -220,4 +220,66 @@ async fn a_stopping_tether_waits_until_its_holds_are_cleaned_up() {
     assert!(inner.released.load(Ordering::SeqCst));
     let left = std::fs::read_dir(registry.session_folder()).unwrap();
     assert_eq!(left.count(), 1, "only the lock file is left");
+}
+
+#[test]
+fn the_folder_says_whether_an_operation_may_still_run_on_a_device() {
+    let folder = tempfile::tempdir().unwrap();
+    assert!(!may_still_run(&folder.path().join("none"), "A", 0));
+    let (_, markers) = crashed_hold(folder.path(), "A", false);
+    std::fs::write(folder.path().join(".registry.lock"), "").unwrap();
+    // The hold's own marker is no operation.
+    assert!(!may_still_run(folder.path(), "A", 0));
+    markers.running(Duration::from_secs(180), true).unwrap();
+    assert!(may_still_run(folder.path(), "A", 0));
+    assert!(!may_still_run(folder.path(), "B", 0));
+    let marker = markers.running_marker();
+    for (text, may) in [("1", false), ("shutdown", true), ("", true), ("soon", true)] {
+        std::fs::write(marker, text).unwrap();
+        assert_eq!(may_still_run(folder.path(), "A", 0), may, "{text:?}");
+    }
+    // Checked before the marker was written says nothing.
+    assert!(may_still_run(folder.path(), "A", 1));
+    assert!(marker.exists());
+    assert!(!may_still_run(folder.path(), "A", i64::MAX));
+    assert!(!marker.exists());
+    // An operation with a time gets its time, whoever checked.
+    markers.running(Duration::from_secs(180), false).unwrap();
+    assert!(may_still_run(folder.path(), "A", i64::MAX));
+}
+
+#[tokio::test]
+async fn a_lab_phone_says_itself_why_it_is_closed() {
+    const PHONE: &str = "lab-android-0123abcd";
+    let folder = tempfile::tempdir().unwrap();
+    let (_, markers) = crashed_hold(folder.path(), PHONE, false);
+    markers.running(Duration::from_secs(180), true).unwrap();
+    let registry = registry(folder.path());
+    let marked = |state: &str, lab: &str, reason: Option<&str>| {
+        let mut row = row(PHONE, state);
+        row.unavailable_reason = reason.map(str::to_owned);
+        row.lab = Some(crate::lab::LabSummary {
+            tags: Vec::new(),
+            state: lab.into(),
+            reason: None,
+            form: None,
+        });
+        registry.mark(&mut row);
+        let lab = row.lab.unwrap().state;
+        (row.state, lab, row.unavailable_reason.unwrap())
+    };
+    let gone = "The phone is not connected to the Mac.";
+    assert_eq!(
+        marked("unavailable", "absent", Some(gone)),
+        ("unavailable".into(), "absent".into(), gone.into())
+    );
+    // A lab that has not looked since does not offer it.
+    assert_eq!(
+        marked("booted", "ready", None),
+        (
+            "unavailable".into(),
+            "cleaning".into(),
+            crate::lab::LAB_UNFINISHED.into()
+        )
+    );
 }

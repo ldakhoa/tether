@@ -23,6 +23,8 @@ tether-hub-link = { path = "../tether-hub-link" }
 tether-service = { path = "../tether-service" }
 # "signal" for `worker serve`, which ends its device before it goes.
 tokio = { workspace = true, features = ["signal"] }
+# Reads a client's TOML configuration before and after `setup agent` changes it.
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 uuid.workspace = true
 
 [dev-dependencies]

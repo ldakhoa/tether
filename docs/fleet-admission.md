@@ -50,6 +50,7 @@ One line of JSON on standard input:
   "candidates": [
     {"session": "…", "mac": "Studio Mac", "platform": "iOS", "model": "iPhone 17", "tags": []}
   ],
+  "device": "…",
   "waiting": 2,
   "holding": {"token": 1, "member": 3},
   "metadata": {"job": "nightly"}
@@ -64,8 +65,9 @@ One line of JSON on standard input:
 | `token` | The ID and name of the device control token. A name that holds an `@` is `null`, as it may be an email address. |
 | `member` | The ID of the token's owner. Absent when the token has none. |
 | `run` | The run the booking belongs to, if it names one. |
-| `requirements` | What was asked, as it was asked, with `require` when a booking names one. A direct claim has `sessions` and `waitSeconds`. |
+| `requirements` | What was asked, as it was asked: `sessionId` with `revision`, `candidates` or `match`, and `serviceTier` and `require` when a booking has them. A booking's label is left out. A direct claim has `sessions` and `waitSeconds`. |
 | `candidates` | The devices that would do, at most 16. |
+| `device` | The `session` of the device the claim gets if you agree. `null` while the hub still chooses ([below](#when-the-hub-chooses-the-device)). |
 | `waiting` | How many requests wait for those devices now. |
 | `holding` | How many devices this token, and this account over all its tokens, hold now. |
 | `metadata` | What the client added with `--meta` ([below](#tell-the-program-more)); `{}` without any. |
@@ -93,10 +95,27 @@ and the limits), so the program hears only of claims the hub would take. After t
 everything again, since the device, its tags, the token or a limit may have changed. The program can
 never let in what the hub refuses.
 
-A booking is decided once. Sending the same booking again, during the run or after it, gives the
+A booking that names its device is decided once. Sending the same booking again, during the run or after it, gives the
 decision that was made, for up to an hour. Refusals are remembered in memory, so after a restart of
 the hub the program is asked again. Renewing, attaching, releasing and reading are never decided on.
 A flow run that found no free device and tries again makes a new claim each time.
+
+### When the hub chooses the device
+
+A booking can say [what it needs](fleet-api.md#post-apiv1bookingsid) instead of naming a device.
+Your program then hears of it twice, with the same `request`:
+
+1. When it is made. `device` is `null` and `candidates` lists what fits now, which is nothing when
+   the booking waits for a Mac to come back. This answer sets the priority.
+2. When it is about to get a device. `device` and the one entry of `candidates` are that device. A
+   priority in this answer is ignored. If you refuse, the booking does not get this device and
+   goes on waiting for another one that fits. The client is not told your sentence. A booking that
+   does not wait tries the next free device, and ends with the code `admission_refused` when none
+   is left. If the program fails here, the booking ends with `admission_unavailable`.
+
+A rule about people, jobs or times can answer the first question and let the second through. A rule
+about a Mac or a device has to look at `device`. In the second question the booking itself is not
+yet part of `holding`.
 
 The devices people open in the browser are not decided on: there the Mac hands out the device, not
 the hub. See [One person per device](fleet-sessions.md#one-person-per-device).

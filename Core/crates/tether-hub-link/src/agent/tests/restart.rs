@@ -106,6 +106,7 @@ async fn send_build(hub: &mut DuplexStream, id: i64, contents: &[u8]) {
             id,
             platform: build::Platform::Ios,
             bytes: contents.len() as u64,
+            target: Default::default(),
         },
         1024,
     )

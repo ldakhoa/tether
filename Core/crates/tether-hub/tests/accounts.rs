@@ -1077,6 +1077,34 @@ async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
 }
 
 #[tokio::test]
+async fn the_account_says_when_each_of_your_own_tokens_was_used_and_names_no_one_elses() {
+    let fleet = Fleet::start("token-use").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let create = json!({"action":"token","name":"Reader","days":30,"host":false,"write":false});
+    let made = action(&fleet, &viewer, create).await.json();
+    let tokens = async |session: &str| {
+        fleet.get("/api/account", session).await.json()["tokens"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let before = tokens(&viewer).await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0]["last_used"].is_null(), "{before:?}");
+    assert!(tokens(&admin).await.is_empty());
+
+    let header = format!("Bearer {}", made["token"].as_str().unwrap());
+    let answer = fleet
+        .send("GET", "/api/v1/fleet", &[("authorization", &header)], "")
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let after = tokens(&viewer).await;
+    assert!(after[0]["last_used"].as_i64() >= after[0]["created"].as_i64());
+    assert!(tokens(&admin).await.is_empty());
+}
+
+#[tokio::test]
 async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_creation_date() {
     let mut fleet = Fleet::start("viewer-tokens").await;
     let admin = cookie(action(&fleet, "", setup()).await);

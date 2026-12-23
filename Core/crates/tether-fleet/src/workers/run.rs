@@ -17,6 +17,7 @@ use rustix::process::Signal;
 use serde_json::{Value, json};
 use tether_fleet_client::worker::installed::{Installed, Stale};
 use tether_fleet_client::worker::{Held, Platform, hold};
+use tether_hub_link::protocol::{HostEvent, HostEventKind};
 
 use super::child::{self, Reader};
 use super::config::{Started, Timing, WorkersFile};
@@ -24,11 +25,11 @@ use super::learn::{Learned, Phase};
 use super::plan::{self, Decision, PoolRooms, Readings, TargetState, View};
 use super::recover::{self, EmptyRequest};
 use super::slots::{
-    DrainStep, HubLink, Note, Outcome, PastEvent, SlotRecord, Start, State, drain_step,
-    may_be_starting,
+    DrainStep, HubLink, Note, Outcome, SlotRecord, Start, State, drain_step, may_be_starting,
 };
 use super::store::{self, DirLock};
-use super::{host, marker, named, now_ms, paths};
+use super::told::{Level, Shortfalls, Told};
+use super::{foreign, host, marker, named, now_ms, paths, tell};
 
 const SLOT_RECORD_LIMIT: u64 = 64 << 10;
 /// How long a slot in `unknown` rests before it is settled: a worker whose start was never
@@ -39,6 +40,8 @@ const FILE_INVALID: &str = "file_invalid";
 const STATUS_EVERY_MS: u64 = 10_000;
 /// How often what is installed is compared with the baselines: runtimes change rarely.
 const STALE_EVERY_MS: u64 = 60 * 60_000;
+/// How often the devices of the pool are compared with the records.
+const LOOK_EVERY_MS: u64 = 5_000;
 /// `worker run` exits with this when a drain left slots parked or workers running.
 pub const NOT_DRAINED: i32 = 13;
 
@@ -55,6 +58,23 @@ fn install_signals() {
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGINT, handler);
     }
+}
+
+/// A look at the pool's devices that runs beside the supervisor, and the records it began with.
+struct Looking {
+    records: Vec<SlotRecord>,
+    sight: std::thread::JoinHandle<Option<foreign::Sight>>,
+}
+
+/// What became of the slots at the start or in a repair, beside those that go on.
+#[derive(Default)]
+struct Settled {
+    /// Their worker had finished unwatched.
+    retired: usize,
+    /// They were cleaned up, or are free again after something else used them.
+    repaired: usize,
+    /// They could not be.
+    failed: usize,
 }
 
 /// What the supervisor knows about the process on one slot.
@@ -102,6 +122,13 @@ pub struct Supervisor {
     last_decision: (&'static str, Option<u64>),
     boot: Option<String>,
     status_written: (Vec<u8>, u64),
+    teller: tell::Teller,
+    told: Told,
+    shortfalls: Shortfalls,
+    watch: foreign::Watch,
+    looking: Option<Looking>,
+    looked: u64,
+    settled: Settled,
     json: bool,
     _locks: (DirLock, DirLock),
 }
@@ -126,18 +153,26 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Holds each target's baseline, so that nothing removes it. Refuses one these workers cannot run.
-fn baselines(file: &WorkersFile) -> Result<Vec<Held>, String> {
-    file.targets
-        .iter()
-        .map(|target| {
-            let held = hold(&file.pool, &target.baseline)
-                .map_err(|error| format!("Baseline {}: {error}", target.id()))?;
-            file.serves(held.baseline.platform())
-                .map_err(|refusal| format!("{} {refusal}", target.id()))?;
-            Ok(held)
-        })
-        .collect()
+/// The platform of each target, and a hold on each baseline, so that nothing removes it. Refuses
+/// a target these workers cannot run.
+fn baselines(file: &WorkersFile) -> Result<(Vec<Platform>, Vec<Held>), String> {
+    let mut platforms = Vec::new();
+    let mut baselines = Vec::new();
+    for target in &file.targets {
+        let refused = |refusal: &str| format!("{} {refusal}", target.id());
+        if let Some(create) = &target.create {
+            file.creates().map_err(refused)?;
+            platforms.push(create.platform());
+            continue;
+        }
+        let held = hold(&file.pool, &target.baseline)
+            .map_err(|error| format!("Baseline {}: {error}", target.id()))?;
+        let platform = held.baseline.platform();
+        file.serves(platform).map_err(refused)?;
+        platforms.push(platform);
+        baselines.push(held);
+    }
+    Ok((platforms, baselines))
 }
 
 /// The targets whose baseline no longer fits this Mac.
@@ -159,6 +194,9 @@ pub fn platforms(file: &WorkersFile) -> Result<Vec<Platform>, String> {
     file.targets
         .iter()
         .map(|target| {
+            if let Some(create) = &target.create {
+                return Ok(create.platform());
+            }
             tether_fleet_client::worker::Baseline::load(&file.pool, &target.baseline)
                 .map(|baseline| baseline.platform())
                 .map_err(|error| format!("Baseline {}: {error}", target.id()))
@@ -305,11 +343,7 @@ impl Supervisor {
         let mut file = WorkersFile::load(path)?;
         file.resolve(host::installed, true)?;
         let timing = file.timing()?;
-        let baselines = baselines(&file)?;
-        let platforms = baselines
-            .iter()
-            .map(|one| one.baseline.platform())
-            .collect();
+        let (platforms, baselines) = baselines(&file)?;
         named::note(path, &file)?;
         for dir in [&file.state, &file.state.join("slots")] {
             store::ensure_dir(dir)?;
@@ -354,6 +388,13 @@ impl Supervisor {
             last_decision: ("starting", None),
             boot: host::boot_session(),
             status_written: (Vec::new(), 0),
+            teller: tell::Teller::new(&file),
+            told: Told::load(&paths::told(&file)),
+            shortfalls: Shortfalls::default(),
+            watch: foreign::Watch::default(),
+            looking: None,
+            looked: 0,
+            settled: Settled::default(),
             json,
             file,
             _locks: locks,
@@ -366,6 +407,13 @@ impl Supervisor {
                 &beyond_total_sentence(&beyond),
                 json!({"slots": beyond}),
             );
+        }
+        let gone = foreign::let_go(&mut supervisor.told.foreign, total, now_ms());
+        if !gone.is_empty() {
+            for event in gone {
+                supervisor.teller.tell(event);
+            }
+            supervisor.save_told();
         }
         for slot in 1..=total {
             store::ensure_dir(&supervisor.file.slot_dir(slot))?;
@@ -407,7 +455,45 @@ impl Supervisor {
                 supervisor.adopt(index, now);
             }
         }
+        let Settled {
+            repaired, failed, ..
+        } = supervisor.settled;
+        if repaired + failed > 0 {
+            let kept = supervisor.running();
+            let swept = tell::swept(now_ms(), "start", repaired, failed, kept);
+            supervisor.teller.tell(swept);
+        }
+        supervisor.reconciled("start");
+        supervisor.teller.pass_on();
         Ok(supervisor)
+    }
+
+    /// How many slots have a worker this supervisor follows.
+    fn running(&self) -> usize {
+        self.processes
+            .iter()
+            .filter(|process| !matches!(process, Process::None))
+            .count()
+    }
+
+    /// Tells how the records and what runs were brought together, and starts counting again.
+    fn reconciled(&mut self, reason: &str) {
+        let settled = std::mem::take(&mut self.settled);
+        let left = self
+            .slots
+            .iter()
+            .filter(|slot| matches!(slot.state, State::Parked | State::Unknown))
+            .count()
+            + slots_beyond_total(&self.file).len();
+        let counts = [
+            ("kept", self.running()),
+            ("retired", settled.retired),
+            ("repaired", settled.repaired),
+            ("left", left),
+        ];
+        let kind = HostEventKind::Reconciled;
+        self.teller
+            .tell(tell::counted(kind, now_ms(), reason, &counts));
     }
 
     fn sync_targets(&mut self) {
@@ -470,6 +556,9 @@ impl Supervisor {
             );
         } else {
             self.settle(index, now);
+            if self.slots[index].state == State::Free {
+                self.settled.retired += 1;
+            }
         }
     }
 
@@ -517,7 +606,12 @@ impl Supervisor {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Free, now, Some("recovered_after_restart"));
-                record.note(PastEvent::Recovered, now, device, None);
+                let recovered = HostEvent {
+                    device,
+                    ..tell::on_slot(HostEventKind::Recovered, now_ms(), slot, record)
+                };
+                self.settled.repaired += 1;
+                self.teller.tell(recovered);
                 self.say(
                     "recovered_after_restart",
                     &format!(
@@ -536,7 +630,9 @@ impl Supervisor {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Parked, now, Some("restart_needs_inspection"));
-                record.note(PastEvent::RecoveryFailed, now, record.device.clone(), None);
+                let failed = tell::on_slot(HostEventKind::RecoveryFailed, now_ms(), slot, record);
+                self.settled.failed += 1;
+                self.teller.tell(failed);
                 self.park(index);
             }
         }
@@ -581,11 +677,13 @@ impl Supervisor {
                 self.read(index, now);
                 self.reap(index, now);
             }
+            self.look(now);
             if let Some(began) = self.draining_since {
                 let grace = self.timing.drain_grace.as_millis() as u64;
                 self.stop_slots(now, began, grace, None);
                 self.recheck_unknown(now);
                 self.last_decision = ("draining", None);
+                self.short(&[], now);
                 if self.drained(now) {
                     self.persist();
                     self.write_status(now, true);
@@ -610,6 +708,76 @@ impl Supervisor {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+    }
+
+    /// Compares the devices of the pool, and which of them run, with the records, and tells what
+    /// somebody else did. The listing runs beside the supervisor, one at a time; nothing waits
+    /// for it, and nothing is ever stopped, deleted or taken over because of it.
+    fn look(&mut self, now: u64) {
+        let Some(done) = self.looking.take_if(|looking| looking.sight.is_finished()) else {
+            if self.looking.is_none() && now.abs_diff(self.looked) >= LOOK_EVERY_MS {
+                self.looked = now;
+                let file = self.file.clone();
+                let slots = (1..=self.slots.len() as u8).collect::<Vec<_>>();
+                self.looking = Some(Looking {
+                    records: self.slots.clone(),
+                    sight: std::thread::spawn(move || {
+                        foreign::look(&file, &slots, &recover::System)
+                    }),
+                });
+            }
+            return;
+        };
+        let Ok(Some(sight)) = done.sight.join() else {
+            return;
+        };
+        let mut changed = false;
+        for (index, then) in done.records.iter().enumerate() {
+            let slot = index as u8 + 1;
+            let told = self.told.foreign.entry(slot).or_default();
+            let records = (then, &self.slots[index]);
+            for event in self.watch.slot(slot, records, &sight, told, now) {
+                changed = true;
+                if event.event != HostEventKind::DeviceForeignEnded {
+                    let what = match event.reason.as_deref() {
+                        Some("running") => "its device runs, and no worker started it",
+                        Some("stopped") => "its device stopped, and no worker stopped it",
+                        Some("missing") => "its device is gone, and no worker removed it",
+                        _ => "a device is there that its record does not name",
+                    };
+                    self.say(
+                        "device_foreign",
+                        &format!(
+                            "Slot {slot}: {what}. Nothing was changed; tether-fleet doctor workers \
+                             says what to do."
+                        ),
+                        json!({"slot": slot, "reason": event.reason.clone()}),
+                    );
+                }
+                self.teller.tell(event);
+            }
+        }
+        self.told.foreign.retain(|_, found| !found.is_empty());
+        if changed {
+            self.save_told();
+        }
+    }
+
+    /// Tells which targets have been below their number of started devices for too long.
+    fn short(&mut self, levels: &[Level], now: u64) {
+        let events = self.shortfalls.pass(levels, &mut self.told.targets, now);
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            self.teller.tell(event);
+        }
+        self.save_told();
+    }
+
+    /// Without the file a new supervisor may tell the same once more, which harms nobody.
+    fn save_told(&self) {
+        let _ = self.told.save(&paths::told(&self.file));
     }
 
     fn watch_signals(&mut self, now: u64) {
@@ -674,13 +842,10 @@ impl Supervisor {
                     && next.limits.total == self.file.limits.total =>
             {
                 match (next.timing(), baselines(&next)) {
-                    (Ok(timing), Ok(baselines)) => {
+                    (Ok(timing), Ok((platforms, baselines))) => {
                         self.file = next;
                         self.timing = timing;
-                        self.platforms = baselines
-                            .iter()
-                            .map(|one| one.baseline.platform())
-                            .collect();
+                        self.platforms = platforms;
                         self.baselines = baselines;
                         self.stale_read = 0;
                         self.sync_targets();
@@ -818,6 +983,9 @@ impl Supervisor {
                 &format!("Slot {slot} is back in use."),
                 json!({"slot": slot}),
             );
+            if self.slots[index].state == State::Free {
+                self.settled.repaired += 1;
+            }
             self.adopt(index, now);
         }
     }
@@ -1047,12 +1215,17 @@ impl Supervisor {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Free, now, Some("nothing_left"));
+                self.settled.repaired += 1;
             } else {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Parked, now, Some("unknown_left_something"));
+                self.settled.failed += 1;
                 self.park(index);
             }
+        }
+        if self.settled.retired + self.settled.repaired + self.settled.failed > 0 {
+            self.reconciled("repair");
         }
     }
 
@@ -1076,7 +1249,7 @@ impl Supervisor {
             .iter()
             .map(|target| self.targets.get(target.id()).cloned().unwrap_or_default())
             .collect::<Vec<_>>();
-        let decision = View {
+        let view = View {
             file: &self.file,
             platforms: &self.platforms,
             slots: &self.slots,
@@ -1093,8 +1266,29 @@ impl Supervisor {
             usable: &usable,
             blocked: self.file_problem,
             pool_room: pool_room(&self.file),
-        }
-        .decide();
+        };
+        let decision = view.decide();
+        // While the pool drains or is emptied nobody wants started devices.
+        let levels = (0..self.file.targets.len())
+            .filter(|_| !pool_draining)
+            .map(|index| {
+                let baseline = self.file.targets[index].id();
+                let usual = |phase| self.learned.usual(baseline, phase).unwrap_or(0);
+                let (goal, ready) = view.started_level(index);
+                let last = match &decision {
+                    Decision::Wait { why, .. } | Decision::Release { why, .. } => *why,
+                    Decision::Spawn { .. } => "starting",
+                };
+                Level {
+                    baseline: baseline.to_owned(),
+                    goal,
+                    ready,
+                    usual: usual(Phase::Provisioning).saturating_add(usual(Phase::Starting)),
+                    why: view.short_of(index, last),
+                }
+            })
+            .collect::<Vec<_>>();
+        self.short(&levels, now);
         match decision {
             Decision::Wait { why, until } => self.last_decision = (why, until),
             Decision::Release { slot, why } => {
@@ -1103,7 +1297,7 @@ impl Supervisor {
                     self.slots[index].release_at = Some(now);
                     self.say(
                         "releasing",
-                        &format!("Giving back the unused device on slot {slot} ({why})."),
+                        &format!("Giving back slot {slot}, which nobody uses ({why})."),
                         json!({"slot": slot, "reason": why}),
                     );
                 }
@@ -1120,9 +1314,11 @@ impl Supervisor {
             self.slots[index].set(State::Unknown, now, Some("state_in_use"));
             return;
         }
-        let recipe = self.file.targets[target].baseline.clone();
-        let id = self.file.targets[target].id().to_owned();
         let platform = self.platforms[target];
+        let wanted = &self.file.targets[target];
+        let recipe = wanted.recipe().to_owned();
+        let id = wanted.id().to_owned();
+        let creates = wanted.create.is_some();
         // The record comes first: a supervisor stopped right after the start still finds the
         // slot busy, and the worker's events tell `recover` which generation it was.
         self.slots[index].spawn(
@@ -1131,6 +1327,7 @@ impl Supervisor {
                 recipe: &recipe,
                 platform,
                 warm,
+                creates,
                 boot: self.boot.as_deref(),
             },
             now,
@@ -1148,7 +1345,7 @@ impl Supervisor {
                 child::spawn(
                     &self.file,
                     slot,
-                    &recipe,
+                    self.file.targets[target].source(),
                     warm,
                     self.timing.idle.as_secs(),
                     &token,
@@ -1166,7 +1363,11 @@ impl Supervisor {
                     "spawned",
                     &format!(
                         "Starting a {} worker for {id} on slot {slot}.",
-                        if warm { "started" } else { "ready" }
+                        match (creates, warm) {
+                            (true, _) => "waiting",
+                            (false, true) => "started",
+                            (false, false) => "ready",
+                        }
                     ),
                     json!({"slot": slot, "baseline": id, "warm": warm}),
                 );
@@ -1289,6 +1490,8 @@ impl Supervisor {
         for index in 0..self.slots.len() {
             let _ = self.persist_slot(index);
         }
+        // Last, so that no record of a slot waits for the hub's events.
+        self.teller.pass_on();
         if self.learned_dirty {
             self.learned.prune(now_ms());
             if self.learned.save(&paths::learned(&self.file)).is_ok() {
@@ -1333,7 +1536,7 @@ impl Supervisor {
 /// Phases whose usual time is known, for the stalled check.
 pub fn phase_of(record: &SlotRecord) -> Option<(Phase, u64)> {
     match record.state {
-        State::Provisioning => Some((Phase::Provisioning, record.spawned_at?)),
+        State::Provisioning => Some((Phase::Provisioning, record.making_since()?)),
         State::Starting => Some((Phase::Starting, record.provisioned_at?)),
         State::Retiring => Some((Phase::Retiring, record.retiring_at?)),
         _ => None,

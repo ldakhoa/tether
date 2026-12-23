@@ -152,8 +152,9 @@ may run meanwhile. Each finding says what is there and what to do next, with the
 | Check | Status | What it found |
 | --- | --- | --- |
 | `slot_parked` | fail | The slot is parked. The message has the reason, what is left on the slot and the `tether-fleet worker recover` command for it. |
-| `slot_unexpected` | fail | A free slot holds a device or other traces that no record knows. `worker recover` takes parked slots only, so this one is yours to look at and remove. |
-| `slot_without_device` | fail | A ready or held slot has no device, or another one than its worker made. |
+| `slot_unexpected` | fail | A free slot, or one that is open and has made no device yet, holds a device or other traces that no record knows. `worker recover` takes parked slots only, so this one is yours to look at and remove. |
+| `slot_without_device` | fail | A ready or held slot has no device, another one than its worker made, or more than one. |
+| `device_foreign_state` | warning | The slot's device runs although it should wait unstarted, or is stopped although it should be started: something other than Tether did that. The message says how to clear the slot with `worker recover`. |
 | `slot_lost` | fail | A slot is in use in its record, but no worker and no supervisor runs. |
 | `slot_beyond_total` | fail, or warning while a worker runs there | A slot above `limits.total` still holds something. |
 | `slot_stalled` | warning | A phase takes much longer than usual (`limits.stalled_after`, `limits.stalled_factor`). |
@@ -164,7 +165,7 @@ may run meanwhile. Each finding says what is there and what to do next, with the
 | `workers_file`, `pool`, `pool_records` | fail | The workers file, the pool or its records cannot be read. |
 
 `supervisor` says whether one runs, and `slots` lists the slots that fit their records. The check
-opens and lists folders and asks `ps` whether an emulator runs. It changes nothing, starts nothing
+opens and lists folders and asks `ps` which simulators and emulators run. It changes nothing, starts nothing
 and does not contact the hub. While a supervisor runs, a difference is looked at again after two
 seconds, at most twice, so that a device that is just being made or removed is not reported. The
 [saved devices](fleet-disposable-workers.md#save-a-device-you-set-up), preparations and recipes in
@@ -252,7 +253,8 @@ while a check still fails.
 Use a local terminal. Setting `CI` or redirecting either stdin or stdout lists missing steps
 without installing anything. SSH is refused. Setup reports `SETUP COMPLETE` (exit 0) or
 `SETUP INCOMPLETE` (normally exit 1). The filter installer has [additional exit codes](simulator-network.md#update-recover-or-remove).
-These local commands do not accept `--hub`. Only `doctor` accepts `--json`.
+Apart from `setup agent`, these local commands do not accept `--hub`, and only `doctor` accepts
+`--json`.
 
 `tether-fleet setup` selects iOS on macOS, and Android where the SDK already contains `adb`.
 In a local terminal it asks whether to add Android if `adb` is missing. Use an explicit
@@ -293,6 +295,15 @@ Setup also checks [Tether Network](simulator-network.md). A missing filter count
 for setup, even though normal sessions do not need it. Use `tether-fleet migrate net-filter` to
 install or update only the filter from the signed app in Applications. Installation and upgrades
 require confirmation at that Mac and can briefly interrupt connections.
+
+### Connect a coding agent
+
+`tether-fleet setup agent <client>` shows the change to the MCP configuration and skill folder of
+`claude-code`, `codex`, `antigravity`, `cursor` or `vscode`, and makes it with `--write`; `json`
+prints an entry for another client. It takes `--hub` (else the saved one), the switches of
+`tether-fleet mcp`, `--token-file`, `--scope user|project`, `--remove` and `--json`. No token is
+written. It also runs over SSH and in scripts. [Connect an agent](fleet-agents.md#3-connect-an-agent)
+lists the files and what it refuses.
 
 ## Manage iOS runtimes and Android images
 
@@ -441,13 +452,15 @@ ends the wait for confirmation. The hub can still finish processing the build.
 Check the library before uploading again if you stopped waiting or lost the connection.
 
 In the upload job, supply a **build-write** token. The client streams one regular file up to
-500 MiB. Use a simulator `.app.zip`, `.tar.gz` or `.tgz` archive or an Android `.apk`. A hub
-or proxy can impose a smaller limit. The hub checks the archive before accepting it.
+500 MiB. Use a simulator `.app.zip`, `.tar.gz` or `.tgz` archive, a signed `.ipa` for
+[real devices](fleet-builds.md#builds-for-real-devices) or an Android `.apk`. A hub or proxy can
+impose a smaller limit. The hub checks the archive before accepting it.
 
 ```sh
 tether-fleet builds upload Notes.app.zip --label staging --comment "Smoke test" --json
 tether-fleet builds list --platform ios --page 0 --limit 10 --json
 tether-fleet builds latest --app-id 7 --platform ios --label staging
+tether-fleet builds latest --app-id 7 --platform ios --target device
 ```
 
 An app can exist before its first build, so that a job knows its ID ahead. The first upload of
@@ -466,7 +479,8 @@ it: the hub may have stored the file even if the response was lost.
 `builds latest` prints only the newest build ID for the required numeric app ID and platform,
 or its build object with `--json`. An optional `--label` matches exactly, including case,
 across up to 10,000 recent builds. Use a consistent upload label for each branch. A missing
-match is an error, not a fallback to another branch. Selection uses upload time, then build
+match is an error, not a fallback to another branch. For iOS it is the newest simulator build
+unless you say `--target device`. Selection uses upload time, then build
 ID, not version numbers. A completed review still needs reopening before a test run.
 
 ## Run and inspect tests
@@ -494,6 +508,7 @@ To narrow the device list, combine any of these constraints.
 tether-fleet devices list --platform ios --kind simulator --model 'iPhone 17' --min-os 26 --max-os 26.3.1 --json
 tether-fleet devices list --platform android --capabilities end_session,disconnect_grace
 tether-fleet devices list --platform android --capabilities ui_tree,logs,foldable --json
+tether-fleet devices list --platform android --form tablet --image-tag google_apis
 ```
 
 The hub only issues agent revisions for simulators reporting iOS, iPadOS,
@@ -556,10 +571,34 @@ reported name, kind, model, platform, OS or device features, a reported removal,
 a Mac reconnect invalidates the selection. A power-state change alone does
 not. Older hubs lack this check. The hub can only detect changes it observes.
 
+They also take `--pool` for a [group of Macs](fleet-device-control.md#name-groups-of-macs),
+`--baseline name` or `name@version` for the baseline a disposable device starts from, `--form phone`
+(or `tablet`, `foldable` and so on) for the form factor, `--image-tag google_apis` for the kind of
+Android system image a disposable device was made from, and `--except`
+beside `--service-tier lean` or `slim` for features to turn off as well. `--keep` and `--except` do
+not go together. A device whose Mac cannot do what you ask is left out, and an older hub refuses
+`--except`.
+
 The MCP tool `list_devices` and HTTP `GET /api/v1/devices` accept the string
-fields `platform`, `kind`, `model`, `minOs`, `maxOs` and `capabilities`. The list
+fields `platform`, `kind`, `model`, `minOs`, `maxOs`, `capabilities`, `form` and `imageTag`. The list
 can include busy or hidden devices. Listing creates no hold. Older hubs may
 ignore query parameters. The current CLI and MCP server recheck each result.
+
+### See what could be made
+
+```sh
+tether-fleet devices catalog --platform ios --min-os 26
+```
+
+`devices catalog` lists devices that do not exist yet: every model and installed system that a
+disposable worker you may use could make a device of, with how many workers could (`workers`) and
+how many of them have no device now (`open`). It takes the filters of `devices list`; the MCP tool
+`list_devices` answers the same with `catalog: true`. A worker is in it only when its operator
+[lets the hub have devices made](fleet-disposable-workers.md#slots-that-make-a-device-on-demand). To
+get one, [book it with `--create`](#have-a-device-made). A system that is installed nowhere is not
+listed, and no option has one downloaded: there is no `--allow-download`, and a Mac's operator
+[installs it](#manage-ios-runtimes-and-android-images). A hub from before the catalog is
+named as the reason.
 
 ### Follow a long MCP call
 
@@ -587,7 +626,8 @@ stands in the way, each with a [code](fleet-api.md#codes) and whether waiting ca
 the Macs of the token's pools, also one that left within a day (`host_offline`) or lost a platform
 (`platform_unavailable`), and `slots` says how many devices the token and its account hold. When no
 device meets the requirements, `available` lists the kinds there are, and `missingRuntime` whether no
-Mac has the system version. The summary
+Mac has the system version. `creatable` lists what a Mac could make instead, for a booking with
+[`--create`](#have-a-device-made). The summary
 prefers `ready`, then `busy`, then `unknown` and finally `incompatible`.
 No visible target, a changed revision or missing fresh load under a load
 limit means readiness is unknown. A cold device can be ready to claim.
@@ -619,6 +659,108 @@ remains unknown without independent proof, and nothing meets `isolation=vm`: no
 device has [a virtual machine of its own](fleet-disposable-workers.md#what-a-fresh-guest-is-and-is-not).
 Stop on unknown requirements.
 
+### Book by what you need
+
+Say what the device must be, and the hub chooses it:
+
+```sh
+request=$(tether-fleet bookings new-id)
+tether-fleet bookings create "$request" --platform ios --os-version 26.0 --tag ci --pool mobile --lease-seconds 600 --wait-seconds 120 --label "Nightly checkout"
+tether-fleet bookings wait "$request"
+tether-fleet device connect phone --booking "$request"
+```
+
+`create` takes the filters of `devices list` and `--os-version`, `--image`, `--baseline`,
+`--pool` and `--require`. Every one has to hold, and a device whose Mac says nothing about one does
+not match it. `--kind device` asks for a [lab's real phone](fleet-lab-phones.md); without it you
+never get one. `--candidates ID:REVISION,ID:REVISION` takes the first free one of up to 15 devices
+you chose from the list. A device that is running comes before one that has to start. A booking that
+waits stands in line for every device that fits and takes the first that is free, never two.
+
+When the last device that fits goes away, a booking with criteria waits on until its time is over,
+since another one may come; its `code` says what it waits for. One with `--candidates` ends when none
+of them is left. If nothing fits while every Mac is connected, `create` is refused at once.
+
+`--service-tier lean` with `--keep push` or `--except photos` books only a device whose Mac can run it
+so. `device connect` starts the device in that tier once you hold it, never before. A device made
+from a baseline keeps the tier it was saved with. `--label` shows in your `bookings list` and to the
+hub's administrators, up to 80 characters. Do not put a secret in it. `--retention none` books only a
+device that is deleted afterwards, and
+[nothing of it is kept](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind).
+
+`--booking-meta ticket=QA-1`, up to 8 times on `bookings create` or `device connect`, keeps your own
+short pairs with the booking: a key of 1 to 40 letters, digits, `.`, `_` or `-` and a value of 1 to
+80 printable characters. `bookings status` and `list` answer with them as `meta`, and the hub's
+administrators see them beside the booking. Somebody you hand the booking to does not. They are not
+`--meta`, which tells the operator's admission program about a request and is never kept. A hub
+that takes them lists the feature `booking-meta`; with an older one the command says so and books
+nothing.
+
+These options need a hub with the feature `booking-match`, and `--retention` one with
+`booking-retention`; with an older one the command says so and asks for nothing.
+
+### Have a device made
+
+```sh
+request=$(tether-fleet bookings new-id)
+tether-fleet bookings create "$request" --platform ios --model apple/iphone-17-pro --min-os 26 --create --lease-seconds 900 --wait-seconds 120
+tether-fleet bookings wait "$request"
+tether-fleet device connect fresh --booking "$request"
+```
+
+`--create` lets a Mac make a device when no free one fits. An existing device still comes first.
+The hub picks the newest system that fits, on a Mac whose operator
+[offers it](fleet-disposable-workers.md#slots-that-make-a-device-on-demand); `devices catalog` shows
+what there is. When every slot is taken, the booking waits in line for one.
+
+The booking is `preparing` while the Mac makes and boots the device, which can take several minutes;
+`--wait-seconds` of `bookings create` counts only the wait before that. `creation` in the receipt says
+how far it is. Then you have the usual 15 seconds to attach. The device is yours alone and is deleted
+when the hold ends, or at once when you cancel. If it could not be made, the booking ends with
+`create_failed` or `create_timed_out` (exit 11), and nothing is tried again for you.
+
+`device connect NAME --create` does all of it in one command, and an agent passes `create` in the
+`match` of `connect_device`. Add `--retention none` to have [nothing of it
+kept](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind) either. `--create` goes
+neither with `--baseline` nor with a device you name, and needs a hub with the feature `booking-create`.
+
+### Follow a booking
+
+`tether-fleet bookings wait "$request"` returns once the booking has its device (exit 0), is over
+(the [exit status](#exit-statuses) says how) or `--wait-seconds` have passed (exit 11). Without
+`--wait-seconds` that is 300 seconds, and longer while a Mac makes the device: as long as the hub
+allows for it, which the receipt says as `creation.limitMs`. With `--any-change` it returns at the
+next change, such as another place in line, a renewal or the end. Interrupting it leaves the booking
+as it is.
+
+A program can listen instead: `GET /api/v1/bookings/{id}/events` sends
+[each change as it happens](fleet-api.md#get-apiv1bookingsidevents), also that the time is nearly up
+and that the device stopped. A listener that lost its connection goes on after the last event it
+saw. The [Node client](../Fleet/Client/README.md) does this with `follow`. A program with many
+bookings follows [all of its token's](fleet-api.md#get-apiv1bookingsevents) in one stream. Neither reading nor
+listening keeps a booking alive.
+
+### Hand a booking over
+
+One process can book a device and another one use it, without the second one having your token:
+
+```sh
+tether-fleet bookings handover "$request" --allow files
+TETHER_HUB_API_TOKEN="$secret" tether-fleet device connect phone --booking "$request"
+tether-fleet bookings revoke-handover "$request"
+```
+
+`handover` prints a secret once. In place of a token it reads that booking and its events, attaches
+it, uses the device, renews it up to its own limit and cancels it. It sees no other booking, makes
+none and cannot be handed on. Files, ports, adb and commands stay closed to it unless you name them in
+`--allow`, and an install needs the same approval as yours.
+
+A booking has one connection to its device, whoever makes it. So hand it over before anybody
+attached: whoever attaches first has the device, and if that is you the secret stops working. It
+also ends with the booking, with your token and when you make another. `revoke-handover` ends it, and
+the hold too if the other side has the device. The other side has the usual 15 seconds to attach once
+the booking is `reserved`, so hand over while it still waits, or start the other side first.
+
 ### Recover a reservation
 
 Node runners can use the [typed client](../Fleet/Client/README.md) to
@@ -639,7 +781,7 @@ a program ignores it and says so.
 
 If the create response is lost, check status. Repeating creation with identical
 parameters returns the existing receipt. Changed parameters conflict. While
-`pending`, poll status or run `tether-fleet bookings cancel "$request"`.
+`pending` or `preparing`, use `tether-fleet bookings wait "$request"` or run `tether-fleet bookings cancel "$request"`.
 While queued, `queuePosition` starts at one and can change as accounts take turns.
 The optional queue wait is 0 seconds up to the hub's
 [longest wait](fleet-configuration.md#how-long-a-request-waits), 300 unless its operator raised
@@ -656,7 +798,7 @@ per ticket and 128 across the hub can be active. On HTTP 429, omit the wait
 to read status immediately. Waiting never extends the queue or attach deadline.
 
 Once `reserved`, attach within 15 seconds using Fleet MCP `connect_device`
-with `bookingId` set to the request ID, `sessionId` and `revision`. Use
+with `bookingId` set to the request ID; an older hub also needs its `sessionId` and `revision`. Use
 `disconnect_device` to finish. Cancellation also closes an attached connection.
 A booking cannot be attached twice. If an attach or action reply goes missing,
 inspect status and the device before proceeding. Never replay an uncertain action.
@@ -664,7 +806,7 @@ inspect status and the device before proceeding. Never replay an uncertain actio
 To install an approved library build as you attach, start Fleet MCP with
 `--allow-devices --allow-installs` and leave live sharing off. Choose a booted
 device with a compatible build. Pass its numeric `preloadBuildId` alongside
-the three booking fields. Omit `capture` and finish any open capture for
+`bookingId`, `sessionId` and `revision`. Omit `capture` and finish any open capture for
 this device first. The Mac checks install permission after it grants the
 booking. Success returns `preloadedBuildId`. Launch the app separately.
 A refusal closes the connection and consumes the attachment. A lost reply
@@ -678,11 +820,13 @@ device token. Add `--run "$run"` to inspect one CI run. Fleet MCP with
 `requestId`, `runId` (null if ungrouped) and the current receipt. A cancellation
 can remain visible until the relay stops. This snapshot excludes finished and
 interrupted requests. Keep the original IDs to check their final status.
+Devices the token holds without a booking stand after them, marked `direct`; the API lists them
+under `direct`.
 An empty list cannot establish device cleanup or prevent a late booking.
 Use `close-run` to stop new arrivals.
 
-The bearer API uses `POST /api/v1/bookings/{id}` with JSON fields `sessionId`,
-`revision`, optional `leaseSeconds` (1–43200) and optional `waitSeconds`. Leave
+The bearer API uses `POST /api/v1/bookings/{id}` with JSON fields `sessionId` and
+`revision` (or [`candidates` or `match`](fleet-api.md#post-apiv1bookingsid)), optional `leaseSeconds` (1–43200) and optional `waitSeconds`. Leave
 `leaseSeconds` out to get the hub's default length, if its operator set one
 (`lease-default`). A length above the hub's longest booking (`lease-max`, one
 hour unless the operator changed it) is refused with a sentence that names that
@@ -766,10 +910,45 @@ command says so. `devices list --json` and `devices explain` add `connectMs` to 
 `week` (7 days: `samples`, `p50`, `p90`), each empty below five samples. See
 [Usage](fleet-operations.md#usage).
 
+### Group a job's bookings
+
+A run is a group of bookings that `close-run` ends together. In CI you do not have to name it:
+`bookings create`, `device connect` and the MCP server make the run's ID from the service's own
+variables, so every job of one CI run arrives at the same ID, on whichever machine, and a second
+attempt gets another one. Only a hash of the values reaches the hub. The command says once, on
+standard error, where the run came from.
+
+| CI service | The ID is made of |
+| --- | --- |
+| GitHub Actions | `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` |
+| GitLab CI | `CI_PROJECT_ID`, `CI_PIPELINE_ID` |
+| Azure Pipelines | `SYSTEM_TEAMPROJECTID`, `BUILD_BUILDID`, `SYSTEM_STAGEATTEMPT` |
+| CircleCI | `CIRCLE_WORKFLOW_ID` |
+| Buildkite | `BUILDKITE_BUILD_ID` |
+| Bitrise | `BITRISE_APP_SLUG` with `BITRISEIO_PIPELINE_ID`, or `BITRISE_BUILD_SLUG` outside a pipeline |
+| TeamCity | `TEAMCITY_PROJECT_NAME`, `TEAMCITY_BUILDCONF_NAME`, `BUILD_NUMBER` |
+| Jenkins | `BUILD_TAG`, `JENKINS_URL` |
+
+`--run ID` wins over `TETHER_FLEET_RUN`, and the variable over CI. `--no-run` books without a run.
+Outside CI nothing changes. A CI run needs a hub that lists `ci-run` among its features; with an
+older one the bookings have no run, and the command says so. `tether-fleet run` and `flow run` hold
+their devices only while they run, without a booking, so they have no run to close.
+
+Close the run in a last job, after every job that books:
+
+```sh
+run=$(tether-fleet bookings new-id --from-ci)
+tether-fleet bookings close-run "$run"
+```
+
+GitLab and Buildkite keep the ID when you retry one job. After `close-run` the hub refuses that
+job's booking for a day: give it `TETHER_FLEET_RUN` with a new ID, or `--no-run`. TeamCity gives
+each build configuration a run of its own.
+
 ### Close a CI run
 
-Generate a second ID with `run=$(tether-fleet bookings new-id)` before starting
-a group of jobs. Keep it in the CI coordinator's private state. Pass
+Elsewhere, or to group by your own rule, generate a second ID with
+`run=$(tether-fleet bookings new-id)` before starting a group of jobs. Keep it in the CI coordinator's private state. Pass
 `--run "$run"` to each `bookings create` in that group, with a distinct
 request ID per booking. Use a new run ID for each attempt. It accepts new
 bookings for an hour from generation, or for as long as the hub's longest booking
@@ -1565,13 +1744,21 @@ tether-fleet device flow checkout.yaml
 tether-fleet device disconnect phone
 ```
 
-`connect NAME` chooses a device with the same filters as `devices list` (`--platform`, `--kind`,
-`--model`, `--min-os`, `--max-os`, `--capabilities`, `--device`, and `--require` as for
-`devices explain`), or the one given by `--session` and `--revision`, books it and attaches it.
+`connect NAME` books a device that fits the filters of `devices list` (`--platform`, `--kind`,
+`--model`, `--min-os`, `--max-os`, `--capabilities`, `--tag`, `--pool`, `--form`, `--image-tag`) and
+`--os-version`, `--image`, `--baseline` and `--require`, and attaches it. The hub chooses it,
+[as for `bookings create`](#book-by-what-you-need); an older hub lists its devices and the command
+chooses. `--session` with `--revision`, or `--device`, names one instead.
 It prefers a free booted device; a busy one is taken only with a wait, from `--wait SECONDS` or
-from the hub's `queue-wait`, and `--boot`
-boots it if it is shut down. To attach a reservation you made with `bookings create`, pass
-`--booking ID --session ID --revision REV`. When the device is held, `connect` prints its name,
+from the hub's `queue-wait`, and `--boot` boots it if it is shut down. `--service-tier lean` with
+`--service-keep` or `--service-except` starts it with fewer services once it is held, and restarts
+one that runs in another tier. `--label` says what the hold is for. `--retention none` takes only a
+device that is deleted afterwards and
+[keeps nothing of it](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind).
+`--create` has a Mac [make a device](#have-a-device-made) when none fits. To attach a reservation you made
+with `bookings create`, or one that was [handed over](#hand-a-booking-over) with its secret in
+`TETHER_HUB_API_TOKEN`, pass `--booking ID`; an older hub also needs its
+`--session ID --revision REV`. If that fails, the booking stays as it is. When the device is held, `connect` prints its name,
 session, booking and time left, and returns. `--lease-seconds` is the time to ask for, up to the
 hub's longest booking (`lease-max`, one hour unless its operator changed it, 12 hours at most).
 Without it the hub's default length (`lease-default`) applies; where the hub has none, `connect`
@@ -1604,6 +1791,21 @@ names the session it ends, also when you did not. Without `--json`, control char
 a hub or a Mac are replaced before it is printed. Screenshots and recordings are written with the
 permissions your umask gives a new file.
 
+`device env [NAME]` prints what a shell or script needs to use a held session:
+
+```sh
+eval "$(tether-fleet device env phone)"
+tether-fleet device elements                 # acts on phone
+```
+
+It sets `TETHER_FLEET_DEVICE`, `TETHER_FLEET_SESSION`, `TETHER_FLEET_BOOKING`, `TETHER_HUB_URL`
+and `TETHER_PLATFORM`, which is `ios` or `android` as `tether-fleet run` sets it; a lab phone held
+without a booking has no `TETHER_FLEET_BOOKING`.
+`--shell fish` and `--shell powershell` write those shells' form, and `--shell json` or `--json`
+one object. Nothing in it grants access: every command still reads your own token. For a session
+that has ended it prints nothing on standard output and exits with 8. It gives no `adb` or
+`simctl` address: those programs on your computer do not reach the held device.
+
 One action runs at a time; a second is refused. A command stopped with Control-C leaves its
 action running: `device status` shows its outcome, and `device disconnect` stops it, releases the
 device and returns once the name is free, so `disconnect` and `connect` of the same name can
@@ -1628,10 +1830,16 @@ you renew with `tether-fleet bookings renew` keeps its hold for the new time.
 
 `connect NAME --physical` holds a real phone from a Mac's lab instead, one that a device pool names
 for your token ([Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent)). Without the option a
-phone is never chosen, and with it a virtual device never is. The hub books virtual devices only, so
-the phone is claimed at once: `--booking`, `--run`, `--keep` and `--max-lease-seconds` do not apply,
-and the holder itself counts `--lease-seconds` (the hub's longest hold without it). A hub that does
-not lend phones is reported as such.
+phone is never chosen, and with it a virtual device never is. A phone the hub chooses is booked like
+any other device, so `--keep`, `--run` and `--label` work. A phone you name with `--session` or
+`--device`, and any phone of an older hub, is claimed without a booking: `--run`, `--keep` and
+`--max-lease-seconds` do not apply then, and the holder itself counts `--lease-seconds` (the hub's
+longest hold without it). A hub that does not lend phones is reported as such. With
+`--allow-installs`, `device install BUILD_ID` takes
+[builds for real devices](fleet-builds.md#builds-for-real-devices) and `device uninstall BUNDLE_ID`
+removes an app again, on a virtual device after `connect --allow-device-changes`.
+`devices list --physical` lists the phones, and `devices explain --physical --build ID` says why one
+cannot be had or does not run a build.
 
 Behind an access proxy, set `TETHER_FLEET_HEADERS_FILE` when connecting
 ([Service headers](fleet-proxy.md#service-headers-for-macs-and-programs)). The holder reads the file
@@ -1640,6 +1848,30 @@ itself and sends the headers with its bookings and its device connection.
 If the connection or the holder is lost while an action runs, the command says that the outcome
 is unknown and exits with [status 8](#exit-statuses). The action is never sent again: connect again
 and check the device first.
+
+### Work inside the device from the shell
+
+`connect --allow-device-changes` lets the session read and change the device's apps, permissions,
+preferences, settings and location and send it notifications. `--allow-logs` lets it read logs and
+crash reports, and `--allow-guest-commands` lets it run commands in an Android emulator that is
+deleted with its hold (`--capabilities single_use`). They are for virtual devices, not for
+`--physical`.
+
+```sh
+tether-fleet device connect ci --platform ios --allow-device-changes --allow-logs
+tether-fleet device settings set appearance dark
+tether-fleet device language fr --region CA
+tether-fleet device defaults com.example.lakeside set showTour false
+tether-fleet device logs --process Lakeside --last 60
+```
+
+`tether-fleet device --help` lists the commands and `tether-fleet device logs --help` the options of
+one. [Work inside the held device](fleet-device-control.md#work-inside-the-held-device) says what each
+one does, what goes back when the hold ends and what the Mac asks about.
+
+`device shell -- COMMAND` ends with the command's own exit status, which can equal one of
+[those below](#exit-statuses); the sentence on standard error tells them apart. Unlike the other device
+commands, it ends its command when you stop it with Control-C.
 
 ### Files and ports from the shell
 
@@ -1694,7 +1926,7 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | --- | --- | --- |
 | 0 | Done. | |
 | 1 | The device or the client could not do the action, or a test failed. Part of an action may have happened: look at the device before you repeat it. | `action_failed`, `input_unavailable`, `too_many_builds`, `preload_failed`, `install_failed`, `install_timeout`, `remove_failed`, `component_stopped` |
-| 2 | The command or its settings are wrong, or the hub could not finish. | `usage`, `confirmation_needed`, `method_not_allowed`, `request_timeout`, `wrong_host`, `too_early`, `too_many_requests`, `internal`, `bad_gateway`, `unavailable`, `gateway_timeout`, `storage_full`, `disk_reserve`, `hub_busy`, `hub_stopping`, `hub_unavailable`, `admission_unavailable`, `keys_unavailable` |
+| 2 | The command or its settings are wrong, or the hub could not finish. | `usage`, `local_port_in_use`, `confirmation_needed`, `method_not_allowed`, `request_timeout`, `wrong_host`, `too_early`, `too_many_requests`, `internal`, `bad_gateway`, `unavailable`, `gateway_timeout`, `storage_full`, `disk_reserve`, `hub_busy`, `hub_stopping`, `hub_unavailable`, `admission_unavailable`, `keys_unavailable` |
 | 3 | The hub could not be reached, or the connection broke before its answer arrived. | `hub_unreachable`, `connection_lost` |
 | 4 | Someone at the Mac declined the step. | `declined` |
 | 5 | Only `tether`: the running Tether does not have the tool. | |
@@ -1703,7 +1935,7 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | 8 | The hold has ended, or it ended during the action and its outcome is unknown: check the device rather than repeat the action. | `hold_ended`, `ended_by_operator`, `device_stopped`, `interrupted`, `outcome_unknown`, `cancelled` |
 | 9 | No device session on this machine has that name. | `no_session` |
 | 10 | Refused: the token, a device pool or a policy does not allow it, or it is not possible as asked. The same command is refused again, except with `session_busy`, `component_busy` and `component_in_use`. | every other code |
-| 11 | There was no device to have before the wait ended. | `host_offline`, `platform_unavailable`, `agent_drain`, `updating`, `host_pressure`, `load_unknown`, `device_busy`, `host_full`, `queued`, `held`, `ios_limit`, `android_limit`, `running_limit`, `agent_limit`, `memory_budget`, `account_full`, `queue_full`, `account_queue_full`, `holder_limit`, `queue_expired`, `attach_expired`, `device_releasing`, `not_ready` |
+| 11 | There was no device to have before the wait ended. | `host_offline`, `platform_unavailable`, `agent_drain`, `updating`, `host_pressure`, `load_unknown`, `device_busy`, `device_cleaning`, `device_locked`, `device_absent`, `device_blocked`, `host_full`, `queued`, `held`, `ios_limit`, `android_limit`, `running_limit`, `agent_limit`, `memory_budget`, `low_memory`, `account_full`, `queue_full`, `account_queue_full`, `holder_limit`, `queue_expired`, `create_failed`, `create_timed_out`, `attach_expired`, `device_releasing`, `not_ready` |
 | 12 | Only `run`: the hold ended while the command was running, or could no longer be confirmed. The command was stopped. | |
 
 `flow run` and `runs import` report on tests and use only 0, 1 and 2, as their sections say.
@@ -1711,7 +1943,8 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 from the table when one cause, such as no free device, kept every open test from going on.
 `tether-fleet run -- <command>` ends with the command's own status when that is not zero, so a
 command that exits with 10 looks like a refusal; the sentence on standard error tells them apart.
-`doctor`, `setup` and `worker` have their own statuses, described with them.
+`doctor`, `setup` and `worker` have their own statuses, described with them. A command ends with 141
+when the program that reads its output ends first, as in `tether-fleet devices list | head -1`.
 
 With `--json` a command that fails prints one JSON object to standard error and nothing to standard
 output:
@@ -1726,7 +1959,20 @@ say, as in [the hub's errors](fleet-api.md#replies-and-errors).
 
 ## Agent access
 
-Set the MCP client's command to `tether-fleet` with arguments `mcp --hub https://fleet.example.com`.
+Two agents of one person are told apart by their labels: `--agent-label "checkout review"` on
+`bookings create`, `device connect`, `run`, `flow run` and `mcp`, or `TETHER_FLEET_AGENT` for every
+command of a session. The MCP server without one takes its client's name and four characters for the
+connection. The hub shows the label to you and to administrators beside the booking or the held
+device, and to nobody else. It is a name, not a key: it grants nothing, and using it again restores
+nothing.
+
+`tether-fleet instructions` prints what an agent should know before it tests, and
+`tether-fleet instructions flows`, `migration` or `ci` the guides for writing or repairing a
+flow, converting a test suite and running flows from CI. They are the texts the MCP server's
+`get_testing_guide` gives, they need no hub and no token, and `--json` prints one object.
+
+[`tether-fleet setup agent`](fleet-agents.md#3-connect-an-agent) writes a client's entry. By hand,
+set the MCP client's command to `tether-fleet` with arguments `mcp --hub https://fleet.example.com`.
 Pass a view-only token in the client's private environment. This starts a stdio server, not an
 HTTP listener. It exposes read-only reports by default. Use a device token and `--allow-devices`
 only with permission. Reading local flow files, requesting installs or app data clears, live
@@ -1744,6 +1990,9 @@ For [files of a held device](fleet-files-and-ports.md), add `--allow-files <fold
 `--allow-devices`. Local paths stay inside that folder; the Mac needs `--fleet-agent-files`.
 For its [ports](fleet-files-and-ports.md#the-device_ports-tool), add `--allow-ports`; the Mac needs
 `--fleet-agent-ports`.
+
+To [work inside the held device](fleet-device-control.md#work-inside-the-held-device), add
+`--allow-device-changes`, `--allow-logs` or `--allow-guest-commands` to `--allow-devices`.
 
 For [local video from MCP](run-videos.md#record-a-device-over-mcp), add `--allow-recordings`
 to `--allow-devices`. This exposes the whole screen in a local file, independently of
@@ -1770,12 +2019,15 @@ instead of virtual devices ([Lab phones for agents and CI](fleet-lab-phones.md))
 | Run your own program against a held device | `tether-fleet run -- <command>` |
 | Reserve a device and wait in line | `tether-fleet bookings create` with `--wait-seconds` |
 | List everything | `tether-fleet devices list`, `bookings list`, `builds list`, `apps list` and `runs list`; on the hub `tether-hub status`, `host list` and `invite list`. There is no single `list` |
+| Grant a permission, set a location, send a notification or read the log | `tether-fleet device permissions`, `location`, `push` and `logs`; [the table](fleet-device-control.md#what-you-know-from-simctl-and-adb-and-what-to-use-here) has every `simctl` and `adb` command |
+| Run a command in an Android emulator | `tether-fleet device shell -- <command>`, or the tool `run_in_guest`, in one that is [deleted with its hold](fleet-device-control.md#run-a-command-in-an-emulator) |
 | Copy files to and from a held device, or reach its ports | `tether-fleet device files`, `device forward` and `device reverse`, or the tools `device_files` and `device_ports` ([Files and ports of a held device](fleet-files-and-ports.md)) |
 
 Some things are left out on purpose:
 
 - Agents get no raw `adb` or `simctl`. Their tools act on the device they hold, through the typed
   calls of [device control](fleet-device-control.md), so an agent cannot reach another device or the
-  Mac behind it.
+  Mac behind it. The shell of an Android emulator runs in the emulator, never on the Mac
+  ([why](fleet-security.md#commands-inside-a-held-device)).
 - No command runs a program on a Mac from the hub. A Mac decides what it offers, and what a paired
   browser or agent may do is limited by its approvals.

@@ -181,29 +181,29 @@ async fn connect(port: u16) -> Option<TcpStream> {
 
 /// Listen on `port` of this machine's loopback addresses, or on a free one for 0.
 async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), ChannelError> {
-    let taken = || {
-        ChannelError::Local(match port {
-            0 => "This computer has no free port.".into(),
-            port => format!(
-                "Port {port} is in use on this computer. Choose another, or 0 for a free one."
-            ),
-        })
+    let none_free = || ChannelError::Local("This computer has no free port.".into());
+    let failed = |error: io::Error| match port {
+        0 => none_free(),
+        port if error.kind() == io::ErrorKind::AddrInUse => ChannelError::LocalPortInUse(port),
+        port => ChannelError::Local(format!(
+            "Port {port} of this computer could not be opened. Choose another, or 0 for a free one."
+        )),
     };
     for _ in 0..FREE_PORT_TRIES {
-        let first = listen(Family::V4, port).await.map_err(|_| taken())?;
-        let chosen = first.local_addr().map_err(|_| taken())?.port();
+        let first = listen(Family::V4, port).await.map_err(failed)?;
+        let chosen = first.local_addr().map_err(failed)?.port();
         match listen(Family::V6, chosen).await {
             Ok(second) => return Ok((chosen, vec![first, second])),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                 if port != 0 {
-                    break;
+                    return Err(failed(error));
                 }
             }
             // This machine has no IPv6 loopback address.
             Err(_) => return Ok((chosen, vec![first])),
         }
     }
-    Err(taken())
+    Err(none_free())
 }
 
 impl LeaseChannel {

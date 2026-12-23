@@ -39,10 +39,10 @@ enum FleetWorkerRelease {
     /// Says once that a lease started, so a supervisor can tell a held device from a ready one.
     /// It carries the generation only, never the holder.
     static func announceClaim(
-        _ sessions: DeviceSessions, output: DaemonOutput, fields: [String: String]
+        _ sessions: DeviceSessions, output: DaemonOutput, place: FleetWorkerPlace
     ) -> Task<Void, Never> {
         announceClaim(sessions) {
-            output.emit("claimed", "A lease started on the disposable device.", fields: fields)
+            output.emit("claimed", "A lease started on the disposable device.", fields: place.fields)
         }
     }
 

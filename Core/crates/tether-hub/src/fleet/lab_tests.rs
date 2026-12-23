@@ -102,6 +102,7 @@ pub(crate) fn lab_features() -> HostFeatures {
         device_agent: true,
         agents_only: true,
         lab_devices: true,
+        lab_builds: true,
         ..Default::default()
     }
 }
@@ -343,7 +344,7 @@ fn reserved(hub: &LabHub) -> Vec<(String, bool)> {
 async fn a_phone_that_is_not_ready_is_listed_and_refuses_every_claim_until_it_is() {
     let all = grant(&[PHONE, OTHER_PHONE]);
     let hub = lab_hub(Some(&all));
-    let phone = |state| in_state(row(PHONE, "physical", Some(vec!["ci"])), state);
+    let phone = |state: &str| in_state(row(PHONE, "physical", Some(vec!["ci"])), state);
     let (_mac, connection) = connect_with_id(
         &hub,
         lab_features(),
@@ -364,11 +365,24 @@ async fn a_phone_that_is_not_ready_is_listed_and_refuses_every_claim_until_it_is
 
     let revision = lock(&hub.shared.hosts)[&hub.mac].agent_revisions[PHONE].clone();
     let blockers = || hub.shared.blockers(&hub.mac, PHONE, &revision, None, None);
-    for state in ["held", "cleaning", "absent", "blocked", "something newer"] {
+    let why = |state: &str, reason: Option<&str>| {
+        let mut row = phone(state);
+        row.lab.as_mut().unwrap().reason = reason.map(str::to_owned);
+        row
+    };
+    for (state, reason, code) in [
+        ("held", None, Code::DeviceBusy),
+        ("cleaning", None, Code::DeviceCleaning),
+        ("absent", Some("locked"), Code::DeviceLocked),
+        ("absent", Some("unplugged"), Code::DeviceAbsent),
+        ("absent", None, Code::DeviceAbsent),
+        ("blocked", None, Code::DeviceBlocked),
+        ("something newer", None, Code::DeviceBusy),
+    ] {
         hub.shared
-            .set_devices(&hub.mac, connection, vec![phone(state)]);
+            .set_devices(&hub.mac, connection, vec![why(state, reason)]);
         // This Mac has not reported its load, which is said beside the reason.
-        assert_eq!(blockers(), [Code::DeviceBusy, Code::LoadUnknown], "{state}");
+        assert_eq!(blockers(), [code, Code::LoadUnknown], "{state}");
         assert!(matches!(
             hub.shared.reserve_agent(&hub.mac, PHONE, &revision),
             Err(CircuitError::Busy)
@@ -377,7 +391,7 @@ async fn a_phone_that_is_not_ready_is_listed_and_refuses_every_claim_until_it_is
     // Someone who waited gets it, under the revision they waited with.
     hub.shared
         .set_devices(&hub.mac, connection, vec![phone("ready")]);
-    assert!(!blockers().contains(&Code::DeviceBusy));
+    assert_eq!(blockers(), [Code::LoadUnknown]);
     assert!(hub.shared.reserve_agent(&hub.mac, PHONE, &revision).is_ok());
 }
 
