@@ -93,6 +93,18 @@ final class StreamLedgerTests {
         #expect(names.isEmpty)
     }
 
+    /// The server's answer is from before another helper started this stream.
+    @Test func aStreamLetGoOfWhileTheServerAnswersIsKept() async throws {
+        try leave(11)
+        let other = other
+        let result = try await ledger.reclaim(status: {
+            other.claim(22)?.letGo()
+            return State(running: false, streams: [])
+        }, stop: { $0 })
+        #expect(result.stopped.isEmpty)
+        #expect(names == ["22"])
+    }
+
     /// A helper that was asked to stop lets go first: the next one need not wait for it.
     @Test func theNextHelperStopsAStreamThatWasLetGoOf() async throws {
         let entry = try #require(other.claim(11))

@@ -104,8 +104,10 @@ struct StreamLedger {
     /// - Returns: The server's state afterwards, and the identifiers of the streams it stopped.
     func reclaim(status: () async throws -> ServerState,
                  stop: ([UInt32]) async throws -> [UInt32]) async throws -> (state: ServerState, stopped: [UInt32]) {
-        var state = try await status()
+        // Locked before the server is asked: a stream that another helper starts and lets go of while
+        // the answer is on its way is missing from it, and is not one of these.
         var left = stale()
+        var state = try await status()
         func forget(where gone: (UInt32) -> Bool) {
             left.removeAll { entry in
                 guard gone(entry.identifier) else { return false }
