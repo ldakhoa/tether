@@ -72,7 +72,11 @@ final class Glass: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], number) as? [[String: Any]] else {
             throw Failure("macOS does not say which windows lie over this tool's.")
         }
-        for other in above where other[kCGWindowOwnerPID as String] as? pid_t != getpid() && (other[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
+        for other in above {
+            // The capture leaves the pointer out, which is a window of its own.
+            guard other[kCGWindowOwnerPID as String] as? pid_t != getpid(), other[kCGWindowAlpha as String] as? Double ?? 1 > 0,
+                  other[kCGWindowLayer as String] as? CGWindowLevel != CGWindowLevelForKey(.cursorWindow)
+            else { continue }
             guard let bounds = (other[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   !bounds.intersects(frame)
             else { throw Failure("Another window lies over this tool's. Find a free place for it with --at.") }
