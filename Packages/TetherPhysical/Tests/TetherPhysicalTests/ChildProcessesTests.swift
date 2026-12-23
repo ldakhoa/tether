@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import Synchronization
 import Testing
 
 @testable import TetherPhysical
@@ -90,22 +89,24 @@ struct ChildProcessesTests {
 
     /// Sessions start commands from many tasks. Whatever the moment, each is refused or stopped.
     @Test func childrenStartedWhileStoppingAreRefusedOrStopped() async throws {
-        let started = Mutex<[ChildProcess]>([])
-        await withTaskGroup(of: Void.self) { group in
+        let started = await withTaskGroup(of: ChildProcess?.self) { group in
             for index in 0..<20 {
                 group.addTask {
                     try? await Task.sleep(for: .milliseconds(index))
                     let child = ChildProcess(URL(filePath: "/bin/sleep"), arguments: ["60"], registry: children)
-                    guard (try? child.start()) != nil else { return }
-                    started.withLock { $0.append(child) }
+                    return (try? child.start()) == nil ? nil : child
                 }
             }
             group.addTask {
                 try? await Task.sleep(for: .milliseconds(10))
                 await children.stopAll()
+                return nil
+            }
+            return await group.reduce(into: [ChildProcess]()) { started, child in
+                if let child { started.append(child) }
             }
         }
-        #expect(!started.withLock { $0 }.contains(where: exists))
+        #expect(!started.contains(where: exists))
         #expect(children.count == 0)
     }
 }
