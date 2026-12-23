@@ -291,6 +291,7 @@ impl HostActions for Host {
             watch_size: size,
             lab: None,
             watching: true,
+            unattended: true,
             ports: None,
             start_seconds: START_SECONDS,
         })

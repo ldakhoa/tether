@@ -164,6 +164,8 @@ fn a_refused_install_names_the_option_or_setting_that_allows_it() {
     let approval = install_problem(&failed(agent::INSTALL_NEEDS_APPROVAL)).unwrap();
     assert!(approval.contains("--allow install_app") && approval.contains("--detached"));
     assert!(approval.contains("approve the install in Tether"));
+    let worker = install_problem(&failed(agent::INSTALL_NOT_ALLOWED)).unwrap();
+    assert!(worker.contains("`install_app` in `limits.approve`"));
     let declined = install_problem(&failed(agent::INSTALL_DECLINED)).unwrap();
     assert!(declined.contains("declined"));
     // An older Mac's general answer, or anything else, still says where installs are allowed.

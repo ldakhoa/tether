@@ -37,6 +37,9 @@ pub const WATCHING_OFF: &str = "Live views are turned off on this Mac.";
 /// The Mac's answer to `install_app` when nobody there could approve the install. The fleet client
 /// matches it to say which option or setting on the Mac allows installs.
 pub const INSTALL_NEEDS_APPROVAL: &str = "Nobody at the Mac could approve the install.";
+/// The same from a machine nobody sits at, a worker whose operator says in advance what agents
+/// may do. The fleet client passes it on as it is.
+pub const INSTALL_NOT_ALLOWED: &str = "This machine does not allow installs, so nothing was installed. Nobody is there to ask: its operator allows them with `install_app` in `limits.approve` of the workers file.";
 /// The Mac's answer to `install_app` when the person there declined it, or the hold ended.
 pub const INSTALL_DECLINED: &str = "The Mac denied the install or the hold ended.";
 /// The hub's answers to `install_app` when it sent no build to the Mac.
@@ -59,7 +62,7 @@ pub const INSTALL_NOT_SENT: &[&str] = &[
 pub fn nothing_installed(sentence: &str) -> bool {
     matches!(
         sentence,
-        INSTALL_NEEDS_APPROVAL | INSTALL_DECLINED | build::TOO_MANY_BUILDS
+        INSTALL_NEEDS_APPROVAL | INSTALL_NOT_ALLOWED | INSTALL_DECLINED | build::TOO_MANY_BUILDS
     ) || INSTALL_NOT_SENT.contains(&sentence)
 }
 
@@ -79,6 +82,8 @@ pub const LAUNCH_NOT_INSTALLED: &str = "This app is not installed on the device,
 pub const APP_CONTROL_DECLINED: &str =
     "The person at the Mac declined this step. Nothing was changed on the device.";
 pub const APP_CONTROL_NOBODY: &str = "Nobody at the Mac could be asked to approve this step, so it did not run. On the Mac, run `tether serve` in a terminal someone watches, or start it with `--allow open_url`.";
+/// The same from a machine nobody sits at.
+pub const APP_CONTROL_NOT_ALLOWED: &str = "This machine does not allow this step, so it did not run. Nobody is there to ask: its operator allows steps by name, such as `open_url` or `terminate_app`, in `limits.approve` of the workers file.";
 pub const APP_CONTROL_HOLD_ENDED: &str =
     "The hold ended before this step ran. Nothing was changed on the device.";
 /// The Mac's answer to the first request after the held device stopped by itself, and the end of

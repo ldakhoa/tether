@@ -429,7 +429,9 @@ impl Code {
                 Self::Declined
             }
             agent::INSTALL_NEEDS_APPROVAL
+            | agent::INSTALL_NOT_ALLOWED
             | agent::APP_CONTROL_NOBODY
+            | agent::APP_CONTROL_NOT_ALLOWED
             | agent::RESTART_NEEDS_APPROVAL
             | agent::RESTART_UNANSWERED => Self::NobodyHere,
             agent::APP_CONTROL_HOLD_ENDED => Self::HoldEnded,

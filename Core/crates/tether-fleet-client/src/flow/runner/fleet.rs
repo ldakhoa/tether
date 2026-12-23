@@ -72,6 +72,10 @@ fn install_problem(reply: &Reply) -> Option<&'static str> {
         Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_NEEDS_APPROVAL => {
             Some(INSTALL_NEEDS_APPROVAL)
         }
+        // A worker's sentence says itself where its operator allows installs.
+        Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_NOT_ALLOWED => {
+            Some(tether_hub_link::agent::INSTALL_NOT_ALLOWED)
+        }
         Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_DECLINED => {
             Some(INSTALL_DECLINED)
         }

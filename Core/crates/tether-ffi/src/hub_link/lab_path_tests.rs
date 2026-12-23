@@ -274,6 +274,7 @@ impl Path {
             watch_size: FrameSize::negotiated(None),
             lab: Some(self.lab.clone()),
             watching: true,
+            unattended: false,
             ports: None,
             start_seconds: 360,
         })

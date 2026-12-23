@@ -21,10 +21,10 @@ use tether_hub_link::agent::local;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
     ARGUMENTS_REFUSED, Admission, CAPTURE_READY, ClaimError, DEVICE_STOPPED, DeviceAgent,
-    INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL, LAUNCH_NOT_INSTALLED, NETWORK_READY,
-    OPERATION_CANCELLED, OPERATION_DENIED, PREPARE_CAPTURE, PREPARE_NETWORK, RESTART_DECLINED,
-    RESTART_NEEDS_APPROVAL, RESTART_NO_TURN, RESTART_UNANSWERED, Rebuilt, Reply, Request,
-    UNSUPPORTED, VIDEO_BYTES, VIDEO_CHUNK, VIDEO_READ, VIDEO_START, VIDEO_STOP,
+    INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL, INSTALL_NOT_ALLOWED, LAUNCH_NOT_INSTALLED,
+    NETWORK_READY, OPERATION_CANCELLED, OPERATION_DENIED, PREPARE_CAPTURE, PREPARE_NETWORK,
+    RESTART_DECLINED, RESTART_NEEDS_APPROVAL, RESTART_NO_TURN, RESTART_UNANSWERED, Rebuilt, Reply,
+    Request, UNSUPPORTED, VIDEO_BYTES, VIDEO_CHUNK, VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
 use tether_hub_link::capacity::StartLimit;
 use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
@@ -205,6 +205,8 @@ struct RemoteAgent {
     recording: AtomicBool,
     /// Whether this Mac lets anyone watch its devices live.
     watching: bool,
+    /// Whether nobody sits at this machine ([`Opening::unattended`]).
+    unattended: bool,
     /// None unless the Mac's owner lets agents use the ports of their devices.
     ports: Option<Arc<dyn DevicePorts>>,
     start_seconds: u64,
@@ -249,6 +251,9 @@ pub struct Opening {
     pub lab: Option<Arc<tether_core::lab::LabHost>>,
     /// Whether anyone may watch this machine's devices live.
     pub watching: bool,
+    /// Whether nobody sits at this machine, so that its operator says in advance, in the workers
+    /// file, what agents may do. A refusal then names that file.
+    pub unattended: bool,
     /// None unless the machine's owner lets agents use the ports of their devices.
     pub ports: Option<Arc<dyn DevicePorts>>,
     /// The longest one start may take on this machine.
@@ -265,6 +270,7 @@ pub fn open(opening: Opening) -> Option<Arc<dyn DeviceAgent>> {
         watch_size,
         lab,
         watching,
+        unattended,
         ports,
         start_seconds,
     } = opening;
@@ -308,13 +314,14 @@ pub fn open(opening: Opening) -> Option<Arc<dyn DeviceAgent>> {
         watch_size,
         recording: AtomicBool::new(false),
         watching,
+        unattended,
         ports,
         start_seconds,
     }))
 }
 
 /// The fleet client's answer to an install: only fixed sentences leave the Mac.
-fn install_reply(result: Result<ToolOutput, ToolFailure>) -> Reply {
+fn install_reply(result: Result<ToolOutput, ToolFailure>, unattended: bool) -> Reply {
     match result {
         Ok(output) if !output.is_error => Reply::Done {
             text: "Build installed.".into(),
@@ -322,7 +329,11 @@ fn install_reply(result: Result<ToolOutput, ToolFailure>) -> Reply {
         Err(ToolFailure::Denied(_)) => failed(INSTALL_DECLINED),
         Err(ToolFailure::Cancelled) => failed("Install cancelled. Check the device state."),
         Err(ToolFailure::Failed(message)) if message == INSTALL_NOBODY_TO_ASK => {
-            failed(INSTALL_NEEDS_APPROVAL)
+            failed(if unattended {
+                INSTALL_NOT_ALLOWED
+            } else {
+                INSTALL_NEEDS_APPROVAL
+            })
         }
         _ => failed("Install failed. Check the build, device and approval on the Mac."),
     }
@@ -349,9 +360,12 @@ const NOBODY_ANSWERED: &str =
 
 /// The fixed sentence for an `open_url` or `terminate_app` that did not run for a reason the
 /// person can act on: they declined it, nobody could be asked, or the hold ended.
-fn app_control_failure(result: &Result<ToolOutput, ToolFailure>) -> Option<Reply> {
+fn app_control_failure(
+    result: &Result<ToolOutput, ToolFailure>,
+    unattended: bool,
+) -> Option<Reply> {
     use tether_hub_link::agent::{
-        APP_CONTROL_DECLINED, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
+        APP_CONTROL_DECLINED, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY, APP_CONTROL_NOT_ALLOWED,
     };
     match result {
         Err(ToolFailure::Denied(message)) if message.starts_with("The user declined") => {
@@ -362,7 +376,11 @@ fn app_control_failure(result: &Result<ToolOutput, ToolFailure>) -> Option<Reply
             if message.starts_with(tether_core::terminal::NOBODY_HERE_PREFIX)
                 || message.starts_with("Nobody answered the request") =>
         {
-            Some(failed(APP_CONTROL_NOBODY))
+            Some(failed(if unattended {
+                APP_CONTROL_NOT_ALLOWED
+            } else {
+                APP_CONTROL_NOBODY
+            }))
         }
         _ => None,
     }
@@ -761,7 +779,7 @@ impl DeviceAgent for RemoteAgent {
             )
             .await;
         build.ended(link_end(end));
-        install_reply(result)
+        install_reply(result, self.unattended)
     }
 
     async fn restart_with_build(
@@ -953,7 +971,7 @@ impl DeviceAgent for RemoteAgent {
             call.await
         };
         if matches!(tool, "open_url" | "terminate_app")
-            && let Some(reply) = app_control_failure(&result)
+            && let Some(reply) = app_control_failure(&result, self.unattended)
         {
             return reply;
         }
@@ -1242,15 +1260,21 @@ mod video_tests {
 
     #[test]
     fn an_install_nobody_could_approve_says_so_and_nothing_else_leaves_the_mac() {
-        let reply = install_reply(Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into())));
+        let reply = install_reply(
+            Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into())),
+            false,
+        );
         assert!(
             matches!(reply, Reply::Failed { ref message } if message == INSTALL_NEEDS_APPROVAL)
         );
-        let reply = install_reply(Err(ToolFailure::Denied("declined".into())));
+        let reply = install_reply(Err(ToolFailure::Denied("declined".into())), false);
         assert!(matches!(reply, Reply::Failed { ref message } if message == INSTALL_DECLINED));
-        let reply = install_reply(Err(ToolFailure::Failed(
-            "Could not install /Users/someone/private.app".into(),
-        )));
+        let reply = install_reply(
+            Err(ToolFailure::Failed(
+                "Could not install /Users/someone/private.app".into(),
+            )),
+            false,
+        );
         assert!(
             matches!(reply, Reply::Failed { ref message } if !message.contains("someone") && message.starts_with("Install failed."))
         );
@@ -1298,7 +1322,7 @@ mod app_control_tests {
     };
 
     fn message(result: Result<ToolOutput, ToolFailure>) -> Option<String> {
-        match app_control_failure(&result)? {
+        match app_control_failure(&result, false)? {
             Reply::Failed { message } => Some(message),
             _ => None,
         }
@@ -1377,6 +1401,25 @@ mod app_control_tests {
         }
         assert!(message(Err(ToolFailure::Failed("Something else.".into()))).is_none());
         assert!(APP_CONTROL_NOBODY.contains("--allow open_url"));
+    }
+
+    /// A worker has nobody to ask and no `tether serve`, so it names its operator's file.
+    #[test]
+    fn a_machine_nobody_sits_at_names_the_workers_file_instead_of_a_person() {
+        use tether_hub_link::agent::{APP_CONTROL_NOT_ALLOWED, INSTALL_NOT_ALLOWED};
+        use tether_hub_link::refusal::Code;
+        let nobody = format!("{NOBODY_HERE_PREFIX}approve the request");
+        let step = app_control_failure(&Err(ToolFailure::Failed(nobody)), true);
+        let install = install_reply(Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into())), true);
+        for (reply, sentence) in [
+            (step.unwrap(), APP_CONTROL_NOT_ALLOWED),
+            (install, INSTALL_NOT_ALLOWED),
+        ] {
+            assert!(matches!(reply, Reply::Failed { message } if message == sentence));
+            assert!(sentence.contains("`limits.approve` of the workers file"));
+            assert!(!sentence.contains("Mac") && !sentence.contains("tether serve"));
+            assert_eq!(Code::of_sentence(sentence), Some(Code::NobodyHere));
+        }
     }
 
     /// The hub knows a missing input path by its sentence alone, so both sides hold the same ones.

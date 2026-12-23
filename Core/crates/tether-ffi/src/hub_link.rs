@@ -722,6 +722,7 @@ impl HostActions for Actions {
             watch_size: size,
             lab: self.3.as_ref().map(|lab| lab.host.clone()),
             watching: self.4,
+            unattended: false,
             ports: self.5.clone().map(|ports| {
                 Arc::new(swift::Ports(ports)) as Arc<dyn tether_device_agent::DevicePorts>
             }),
