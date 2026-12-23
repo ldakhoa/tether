@@ -121,7 +121,7 @@ Across all four device types, you can mirror the screen, take screenshots, build
 | Device | What you can try |
 | --- | --- |
 | **iOS simulator** | Simulate a failed Face ID scan, send a push notification, feed a video to the camera or inspect a web view. |
-| **iPhone / iPad** | Test two-finger gestures over USB or Wi-Fi, inspect accessibility elements or capture requests through a proxy. |
+| **iPhone / iPad** | Test two-finger gestures over USB or Wi-Fi, inspect accessibility elements or capture requests through a proxy. Reuse a remembered device code with Touch ID on the Mac. |
 | **Android emulator** | Save a snapshot before checkout, slow down the network, simulate an incoming call, then restore the snapshot to try again. |
 | **Android device** | Change app permissions, follow live logs, inspect files in a debuggable app or follow a foldable as it switches screens. |
 
