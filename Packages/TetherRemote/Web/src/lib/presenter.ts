@@ -37,7 +37,9 @@
 //   nothing about how late the stream's frames are (below).
 //   A gap of more than five frames of the cadence is a pause and starts a new line at once: a host
 //   that sends a still picture again to sharpen it does so a tenth of a second apart, and those
-//   pictures must not count as late frames of the movement that follows.
+//   pictures must not count as late frames of the movement that follows. Nor do they make a line
+//   of their own, whose late frames would hold back the answer to the next touch: only more such
+//   gaps of one length than a still screen is ever sent again are a stream that has slowed.
 // - **The delay.** A frame is due at its place on the timeline plus one delay, the same for all
 //   frames. With the smallest delay it is due as soon as it is decoded. For every frame decoded
 //   while the loop runs, the presenter notes the refresh that came just before the frame was ready:
@@ -154,7 +156,12 @@ const PAUSE_MS = 250;
  * are not steps of a movement, and must not say anything about how late its frames are.
  */
 const PAUSE_FRAMES = 5;
-/** This many such pauses in a row are a slower stream, whose own cadence then counts. */
+/** So is one longer than this, in ms, while no cadence is known. */
+const PAUSE_WITHOUT_CADENCE_MS = 80;
+/**
+ * This many such pauses in a row of one length (within a quarter) are a slower stream, whose own
+ * cadence then counts. A still screen is sent again fewer times than that after each change.
+ */
 const SLOWER_AFTER_PAUSES = 10;
 /** Frames a line needs before it is checked for a fraction of the cadence. */
 const ALIAS_CHECK_FRAMES = 24;
@@ -267,8 +274,10 @@ export class Presenter<T> {
   #stepGaps: number[] = [];
   /** The interval of the last trusted line, a first guess for the next. */
   #lastPeriod: number | null = null;
-  /** Pauses in a row that were only long for the stream's cadence. */
+  /** Pauses in a row, of one length, that were only long for the stream's cadence. */
   #shortPauses = 0;
+  /** The last of them, in ms. */
+  #shortPause = 0;
   /** For the last few frames, whether each was on the line's cadence. */
   #fits: boolean[] = [];
   #line: { intercept: number; period: number } | null = null;
@@ -469,10 +478,14 @@ export class Presenter<T> {
    * the device, the answer is painted when it comes: over its tick, or for the next refresh when
    * the display has shown the tick. There it takes no refresh from the next tick, which shows the
    * answer as well: that one is painted instead of it, or over it, as soon as it is due.
+   *
+   * On a screen that was still, the first pictures are the answer to the touch, and there is no
+   * rhythm yet that painting could disturb: then the newest is painted at once, whatever waits.
    */
-  #renewal(nowMs: number): 0 | 1 | null {
-    if (!this.#queue.length || this.#lastRefresh === null || !this.#matchesRefresh()
-      || this.#base.value(nowMs) === null || nowMs - this.#interactedAt >= this.#interactiveHold) return null;
+  #renewal(nowMs: number): number | null {
+    if (!this.#queue.length || this.#lastRefresh === null || nowMs - this.#interactedAt >= this.#interactiveHold) return null;
+    if (!this.#established) return this.#queue.length - 1;
+    if (!this.#matchesRefresh() || this.#base.value(nowMs) === null) return null;
     const next = this.#lastRefresh + this.#refreshMs;
     if (nowMs >= next) return null;
     const due = (index: number) => this.#queue[index].timelineMs + this.#offset(nowMs) <= next;
@@ -656,16 +669,24 @@ export class Presenter<T> {
     const lastCapture = this.#captures[count - 1];
     const lastStep = this.#steps[count - 1];
     const gap = capture - lastCapture;
-    if (gap <= 0 || gap > PAUSE_MS) return { timeline: this.#restart(capture), previous: null };
+    if (gap <= 0 || gap > PAUSE_MS) {
+      this.#shortPauses = 0;
+      return { timeline: this.#restart(capture), previous: null };
+    }
     const line = this.#line;
     const cadence = this.#established && line ? line.period : this.#lastPeriod;
-    if (cadence !== null && gap > PAUSE_FRAMES * cadence) {
-      const timeline = this.#restart(capture);
-      this.#shortPauses += 1;
-      if (this.#shortPauses >= SLOWER_AFTER_PAUSES) this.#lastPeriod = null;
-      return { timeline, previous: null };
+    if (gap <= (cadence === null ? PAUSE_WITHOUT_CADENCE_MS : PAUSE_FRAMES * cadence)) {
+      this.#shortPauses = 0;
+    } else {
+      const alike = Math.abs(gap - this.#shortPause) <= this.#shortPause / 4;
+      this.#shortPauses = alike ? this.#shortPauses + 1 : 1;
+      this.#shortPause = gap;
+      if (cadence !== null || this.#shortPauses < SLOWER_AFTER_PAUSES) {
+        const timeline = this.#restart(capture);
+        if (this.#shortPauses >= SLOWER_AFTER_PAUSES) this.#lastPeriod = null;
+        return { timeline, previous: null };
+      }
     }
-    this.#shortPauses = 0;
     const second = gap < this.#stepMs / 2;
     if (!this.#established || !line) {
       if (second) return { timeline: lastCapture, previous: null, second };

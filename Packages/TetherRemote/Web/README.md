@@ -1496,8 +1496,10 @@ with a simulated stream and display:
   whose frames are mostly two steps apart, which has taken half the cadence for the cadence.
 - A gap of more than five frames of the cadence, or 250 ms, is a pause, and the frame after it
   starts a new line. The pictures the host sends again to sharpen a still screen are that far
-  apart, so they say nothing about how late the frames of the next movement are. Ten such gaps in
-  a row are a slower stream, which then sets its own cadence.
+  apart, so they say nothing about how late the frames of the next movement are. While no cadence
+  is known, a gap of more than 80 ms is a pause. Ten such gaps in a row of one length (within a
+  quarter) are a slower stream, which then sets its own cadence: a still screen is sent again
+  fewer times than that after each change.
 - A frame published late keeps its place on the cadence. When a frame jumps a step and the next
   one comes nearer that step, the first was late, not early for the step after: it moves back one
   interval before the next frame, so a refresh shows it where it belongs instead of passing it
@@ -1568,7 +1570,8 @@ with a simulated stream and display:
   both pictures, and the page paints the answer when it comes: over its tick, or for the next
   refresh when the display has shown the tick. There it takes no refresh from the next tick, which
   is painted over it, or instead of it, as soon as it is due. A covered picture counts as passed
-  over.
+  over. On a screen that was still, a stream has no rhythm yet that painting could disturb, so
+  during input the page paints its newest picture as soon as it is decoded.
 - At the callback, a single picture that rounded up to a two-step gap can still fill the
   otherwise empty refresh if the captures were less than 1.75 steps apart and the source
   matches the display rate. The next arrival still corrects the timeline as usual.

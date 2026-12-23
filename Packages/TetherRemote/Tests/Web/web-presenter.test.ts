@@ -1433,6 +1433,80 @@ check('a still picture sent again to sharpen it does not delay the motion after 
   }
 });
 
+/** A still screen tapped `taps` times: each answer is one picture, sent again to sharpen it. */
+function tappedAtRest(taps: number, { touched, early }: { touched: boolean; early: boolean }): number[] {
+  const presenter = new Presenter<number>();
+  presenter.refresh(-14);
+  const next = random(taps);
+  const pictures: Array<{ made: number; ready: number; tap: boolean }> = [];
+  let at = 100;
+  for (let tap = 0; tap < taps; tap += 1) {
+    const interval = 700 + next() * 500;
+    for (let after = 0; after < Math.min(interval - 100, 850); after += after ? 100 : 150) {
+      // A picture with more detail takes longer to encode and send than the answer.
+      const made = at + after + next();
+      pictures.push({ made, ready: made + (after ? 12 + next() * 14 : 7 + next()), tap: after === 0 });
+    }
+    at += interval;
+  }
+  const waits: number[] = [];
+  let added = 0;
+  const drawn = (index: number, now: number) => {
+    if (pictures[index].tap) waits.push(now - pictures[index].ready);
+  };
+  for (let refresh = 3; added < pictures.length; refresh += 1000 / 60) {
+    for (; added < pictures.length && pictures[added].ready < refresh; added += 1) {
+      const { made, ready, tap } = pictures[added];
+      if (touched && tap) presenter.interacted(made - 40, 5);
+      presenter.add(made * 1000, added, ready, simulator);
+      const painted = early && presenter.earlyDelayMs(ready) === 0 ? presenter.takeEarly(ready) : null;
+      if (painted) drawn(painted.show.value, ready);
+    }
+    // The loop stops when nothing has come for a while, and starts again with a picture.
+    if (!presenter.wantsRefresh(refresh)) continue;
+    const show = presenter.refresh(refresh, refresh + 0.3).show;
+    if (show) drawn(show.value, refresh);
+  }
+  return waits;
+}
+
+check('the pictures that sharpen a still screen do not delay the answers to taps on it', () => {
+  for (const touched of [true, false]) {
+    const waits = tappedAtRest(60, { touched, early: false });
+    assert.equal(waits.length, 60);
+    assert.ok(max(waits) <= 1000 / 60 + 0.5, `an answer waited ${max(waits)} ms for its refresh`);
+  }
+});
+
+check('the first pictures after a rest are painted at once while the person touches the device', () => {
+  const waits = tappedAtRest(60, { touched: true, early: true });
+  assert.equal(waits.length, 60);
+  assert.equal(max(waits), 0);
+  // Nobody waits for the others: they keep to the refreshes.
+  assert.ok(mean(tappedAtRest(60, { touched: false, early: true })) > 5);
+});
+
+check('before a stream has a rhythm, the newest picture replaces the one painted during a gesture', () => {
+  const presenter = new Presenter<number>();
+  presenter.refresh(0);
+  presenter.interacted(1000, 5);
+  // The loop has long stopped.
+  presenter.add(1_003_000, 0, 1010, simulator);
+  assert.equal(presenter.takeEarly(1010)?.show.value, 0);
+  presenter.add(1_008_000, 1, 1014, simulator);
+  assert.equal(presenter.earlyDelayMs(1014), 0);
+  assert.equal(presenter.takeEarly(1014)?.show.value, 1);
+  assert.equal(presenter.refresh(1016).show, null);
+  // Not right after a refresh that showed one, whose picture is still on its way.
+  presenter.add(1_019_700, 2, 1020, simulator);
+  assert.ok(presenter.earlyDelayMs(1020)! > 0);
+  assert.equal(presenter.takeEarly(1020), null);
+  presenter.add(1_036_000, 3, 1028, simulator);
+  const early = presenter.takeEarly(1028);
+  assert.equal(early?.show.value, 3);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [2]);
+});
+
 check('a stream that slows to ten frames a second is soon taken at its own cadence', () => {
   const presenter = new Presenter<number>();
   const next = random(3);
