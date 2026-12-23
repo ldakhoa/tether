@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { LiveStore } from '../../../Packages/TetherWebShared/liveStore.ts';
+import { paintGridFrame } from './gridFrame.ts';
 import { WatchActivity, type Timeline } from './WatchActivity.tsx';
 import { activity, timeline, type Step } from './grid.ts';
 
@@ -13,9 +14,11 @@ function Inspector({ store }: { store: LiveStore<Timeline> }) {
   </div>;
 }
 
-function mark(ctx: CanvasRenderingContext2D, step: Step) {
+function mark(ctx: CanvasRenderingContext2D, step: Step, screen: ReturnType<typeof paintGridFrame>) {
   if (!step.point) return;
-  const { width, height } = ctx.canvas;
+  const { width, height } = screen;
+  ctx.save();
+  ctx.translate(screen.x, screen.y);
   const x = step.point[0] * width, y = step.point[1] * height;
   const unit = Math.max(2, Math.min(width, height) / 90);
   ctx.lineWidth = unit;
@@ -32,11 +35,12 @@ function mark(ctx: CanvasRenderingContext2D, step: Step) {
   ctx.arc(x, y, 2 * unit, 0, 2 * Math.PI);
   ctx.fill();
   ctx.stroke();
+  ctx.restore();
 }
 
 // At most one decode in flight, one pending frame, and one displayed bitmap.
 // A stopped connection cannot paint even if its decode completes much later.
-function watch(id: string, canvas: HTMLCanvasElement, store: LiveStore<Timeline>,
+function watch(id: string, device: string, platform: string, canvas: HTMLCanvasElement, store: LiveStore<Timeline>,
   status: (text: string) => void, action: (step: Step | null) => void) {
   const context = canvas.getContext('2d')!;
   const url = new URL('/api/grid/' + id, location.href);
@@ -66,13 +70,8 @@ function watch(id: string, canvas: HTMLCanvasElement, store: LiveStore<Timeline>
   }
   function paint() {
     if (!current || closed) return;
-    if (canvas.width !== current.width || canvas.height !== current.height) {
-      canvas.width = current.width;
-      canvas.height = current.height;
-    }
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(current, 0, 0);
-    if (marker) mark(context, marker);
+    const screen = paintGridFrame(context, current, device, platform);
+    if (marker) mark(context, marker, screen);
   }
   async function decode() {
     if (decoding) return;
@@ -132,8 +131,8 @@ function watch(id: string, canvas: HTMLCanvasElement, store: LiveStore<Timeline>
   return stop;
 }
 
-export function GridPreview({ id, inspect, latest, age }: {
-  id: string; inspect: boolean; latest: Step | null; age: number | null;
+export function GridPreview({ id, device, platform, inspect, latest, age }: {
+  id: string; device: string; platform: string; inspect: boolean; latest: Step | null; age: number | null;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [store] = useState(() => new LiveStore<Timeline>(empty));
@@ -142,7 +141,7 @@ export function GridPreview({ id, inspect, latest, age }: {
   const [retry, setRetry] = useState(0);
   useLayoutEffect(() => {
     setState('Connecting…');
-    const stop = watch(id, canvas.current!, store, setState, step => setEvent(step ? { step, at: Date.now() } : null));
+    const stop = watch(id, device, platform, canvas.current!, store, setState, step => setEvent(step ? { step, at: Date.now() } : null));
     const hide = () => { if (document.hidden) stop(); };
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', stopOnExit);
@@ -152,7 +151,7 @@ export function GridPreview({ id, inspect, latest, age }: {
       window.removeEventListener('pagehide', stopOnExit);
       stop();
     };
-  }, [id, retry, store]);
+  }, [id, device, platform, retry, store]);
   const connected = state === 'Live' || state === 'Waiting for a frame';
   const step = connected ? event?.step ?? latest : null;
   const seconds = event ? Math.max(0, Math.floor((Date.now() - event.at) / 1000)) : age;
