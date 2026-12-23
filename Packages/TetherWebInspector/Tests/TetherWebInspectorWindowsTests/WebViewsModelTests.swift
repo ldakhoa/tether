@@ -183,7 +183,7 @@ import TetherWebInspectorTesting
             url: ScriptedBackend.url, processID: 7)
         service.fail(with: .pageInUse)
         let windows = WebInspectorWindows(
-            service: service, files: FrontEndFiles(folder: FileManager.default.temporaryDirectory),
+            service: service, files: noFrontEndFiles,
             actions: { RecordingHostActions() }, target: { _ in .iOSSimulator(version: nil, build: nil) },
             showsWindows: false)
         await #expect(throws: WebInspectorError.pageInUse) { try await windows.inspect(page, deviceName: "iPhone") }
