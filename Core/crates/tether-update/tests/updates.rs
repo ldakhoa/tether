@@ -1082,6 +1082,12 @@ fn one_update_runs_at_a_time_and_an_interrupted_one_ends_first() {
 
         // The machine lost power.
         drop(held.into_inner().unwrap());
+        // A program that another test starts at this moment has a copy of the open lock file until
+        // it runs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while machine.folder.is_locked() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let progress = machine.folder.progress().unwrap();
         assert_eq!(progress.outcome, Some(Outcome::Failed));
         assert_eq!(progress.reason, Some(Reason::Interrupted));
