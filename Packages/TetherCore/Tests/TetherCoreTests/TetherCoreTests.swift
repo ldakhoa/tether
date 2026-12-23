@@ -406,6 +406,38 @@ import TetherCoreTesting
         for await value in stream { received.append(value) }
         #expect(received == [1, 2])
     }
+
+    @Test func aSubscriberThatIsBusyGetsAsManyOfTheNewestAsItAskedFor() async {
+        let frames = Broadcaster<Int>(delivery: .latestOnly, replaysLatest: true)
+        frames.send(0)
+        let two = frames.stream(keeping: 2)
+        let one = frames.stream()
+        for frame in 1...3 { frames.send(frame) }
+        frames.finish()
+        #expect(await two.reduce(into: []) { $0.append($1) } == [2, 3])
+        #expect(await one.reduce(into: []) { $0.append($1) } == [3])
+    }
+
+    @Test func aSourceHearsOnceWhenEachSubscriberIsGone() async {
+        let ends = Mutex<[String]>([])
+        let frames = Broadcaster<Int>(delivery: .latestOnly, replaysLatest: true)
+        func subscribe(_ name: String) -> AsyncStream<Int> {
+            frames.stream { ends.withLock { $0.append(name) } }
+        }
+        let leaving = subscribe("leaving")
+        let listener = Task { for await _ in leaving {} }
+        let staying = subscribe("staying")
+        _ = subscribe("never listened")
+        #expect(ends.withLock { $0 } == ["never listened"])
+        listener.cancel()
+        await listener.value
+        #expect(ends.withLock { $0 } == ["never listened", "leaving"])
+        frames.finish()
+        for await _ in staying {}
+        #expect(ends.withLock { $0 } == ["never listened", "leaving", "staying"])
+        for await _ in subscribe("too late") {}
+        #expect(ends.withLock { $0 } == ["never listened", "leaving", "staying", "too late"])
+    }
 }
 
 /// A session with one finger and a display, and nothing else overridden.

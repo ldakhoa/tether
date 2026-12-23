@@ -190,6 +190,11 @@ struct DeviceShape: Equatable, Sendable {
     /// Per-corner radii of the body, when they differ. Nil: every corner is `bodyCornerRadius`.
     var bodyCorners: Corners? = nil
     var hinge: Hinge? = nil
+    /// Metal band midtone in sRGB (`0xRRGGBB`), when the model or device colour is known.
+    /// Nil uses the neutral default metallic palette.
+    var metalRGB: UInt32? = nil
+    /// Native display pixels per point when known from the device catalog (e.g. 2 or 3).
+    var displayScale: CGFloat? = nil
 
     struct Insets: Equatable, Sendable {
         var top: CGFloat
@@ -236,6 +241,7 @@ struct DeviceShape: Equatable, Sendable {
         var shape = DeviceShape.screenOnly(cornerRadius: screenCornerRadius)
         shape.screenCorners = screenCorners
         shape.bodyCorners = screenCorners
+        shape.displayScale = displayScale
         return shape
     }
 }
@@ -250,7 +256,78 @@ enum DeviceShapeCatalog {
         var matches: @Sendable (DeviceDescriptor, CGSize) -> Bool
     }
 
-    static func shape(for device: DeviceDescriptor, screenSize: CGSize, isCover: Bool? = nil) -> DeviceShape {
+    private static let catalogByIdentifier: [String: DeviceCatalogEntry] = {
+        var map: [String: DeviceCatalogEntry] = [:]
+        for entry in DeviceCatalogData.entries {
+            for id in entry.identifiers where map[id] == nil {
+                map[id] = entry
+            }
+        }
+        return map
+    }()
+
+    private static let catalogByNormalizedName: [String: DeviceCatalogEntry] = {
+        var map: [String: DeviceCatalogEntry] = [:]
+        for entry in DeviceCatalogData.entries {
+            let key = normalizeModelName(entry.marketingName)
+            if map[key] == nil { map[key] = entry }
+        }
+        return map
+    }()
+
+    /// Normalizes a marketing model name for lookup when no hardware identifier is available.
+    static func normalizeModelName(_ name: String) -> String {
+        let folded = name
+            .replacingOccurrences(of: "ʀ", with: "r")
+            .replacingOccurrences(of: "ꜱ", with: "s")
+            .lowercased()
+        return folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Looks up exact per-model measurements in the generated catalog, falling back to Xcode's
+    /// installed CoreSimulator profiles on this Mac for newer models not yet in the table.
+    static func catalogEntry(for device: DeviceDescriptor) -> DeviceCatalogEntry? {
+        guard device.platform == .iOS || device.platform == .iPadOS, !isAppleFoldable(device) else {
+            return nil
+        }
+        if let identifier = device.modelIdentifier, let entry = catalogByIdentifier[identifier] {
+            return entry
+        }
+        let normalized = normalizeModelName(device.modelName)
+        if let entry = catalogByNormalizedName[normalized] {
+            return entry
+        }
+        return XcodeDeviceProfileFallback.entry(for: device)
+    }
+
+    /// Resolves the metal enclosure sRGB colour (`0xRRGGBB`) for `entry` and an optional device
+    /// enclosure colour code (Apple numeric or 6-digit hex code). Simulators pass `nil` and get
+    /// the model's fixed neutral default.
+    static func metalRGB(for entry: DeviceCatalogEntry, enclosureColorCode: String? = nil) -> UInt32 {
+        if let raw = enclosureColorCode?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let code = raw.lowercased().hasPrefix("#") ? String(raw.dropFirst()).lowercased() : raw.lowercased()
+            if let exact = entry.enclosureColors[code] {
+                return exact
+            }
+            if code.count == 6, let parsed = UInt32(code, radix: 16) {
+                return parsed
+            }
+        }
+        return entry.defaultMetalRGB
+    }
+
+    static func shape(
+        for device: DeviceDescriptor,
+        screenSize: CGSize,
+        isCover: Bool? = nil
+    ) -> DeviceShape {
+        if isCover == nil, let entry = catalogEntry(for: device) {
+            return DeviceShape.fromCatalog(
+                entry,
+                screenSize: screenSize,
+                metalRGB: metalRGB(for: entry, enclosureColorCode: device.enclosureColor)
+            )
+        }
         let family = family(for: device, screenSize: screenSize, isCover: isCover)
         return DeviceShape.make(family, screenSize: screenSize)
     }
@@ -405,6 +482,69 @@ enum DeviceShapeCatalog {
 // MARK: Shapes
 
 extension DeviceShape {
+    /// Builds a shape from an exact per-model catalog entry, scaling proportionally when the
+    /// active display size differs from the model's default point size (e.g. Display Zoom).
+    static func fromCatalog(_ entry: DeviceCatalogEntry, screenSize: CGSize, metalRGB: UInt32? = nil) -> DeviceShape {
+        let nativeW = min(entry.pointSize.width, entry.pointSize.height)
+        let nativeH = max(entry.pointSize.width, entry.pointSize.height)
+        let actualW = min(screenSize.width, screenSize.height)
+        let actualH = max(screenSize.width, screenSize.height)
+        let u = (nativeW > 0 && actualW > 0) ? actualW / nativeW : 1
+        let insets = Insets(
+            top: entry.insetTop * u,
+            left: entry.insetLeft * u,
+            bottom: entry.insetBottom * u,
+            right: entry.insetRight * u
+        )
+        let nativeBodyW = nativeW + entry.insetLeft + entry.insetRight
+        let nativeBodyH = nativeH + entry.insetTop + entry.insetBottom
+        let actualBodyW = actualW + insets.left + insets.right
+        let actualBodyH = actualH + insets.top + insets.bottom
+        let scaleX = nativeBodyW > 0 ? actualBodyW / nativeBodyW : u
+        let scaleY = nativeBodyH > 0 ? actualBodyH / nativeBodyH : u
+
+        let cutout: Cutout = switch entry.cutout {
+        case .none: .none
+        case .island(let w, let h, let top): .island(size: CGSize(width: w * u, height: h * u), top: top * u)
+        case .notch(let w, let h): .notch(size: CGSize(width: w * u, height: h * u))
+        }
+
+        let buttons: [SideButton] = entry.buttons.map { b in
+            let edge: Edge = switch b.edge {
+            case .left: .left
+            case .right: .right
+            case .top: .top
+            }
+            let control: FrameControl = switch b.control {
+            case .mute: .action(.toggleMute)
+            case .volumeUp: .button(.volumeUp)
+            case .volumeDown: .button(.volumeDown)
+            case .lock: .button(.lock)
+            }
+            let axisScale = edge == .top ? scaleX : scaleY
+            return SideButton(
+                edge: edge,
+                center: b.center * axisScale,
+                length: b.length * u,
+                control: control,
+                holds: b.holds
+            )
+        }
+
+        return DeviceShape(
+            family: entry.family,
+            insets: insets,
+            screenCornerRadius: entry.screenCornerRadius * u,
+            bodyCornerRadius: entry.bodyCornerRadius * u,
+            bandWidth: entry.bandWidth * u,
+            cutout: cutout,
+            homeButtonDiameter: entry.homeButtonDiameter.map { $0 * u },
+            buttons: buttons,
+            metalRGB: metalRGB ?? entry.defaultMetalRGB,
+            displayScale: entry.scale
+        )
+    }
+
     /// Builds a family's shape for a screen of `screenSize` points (portrait). Measurements
     /// are taken from a reference screen width and scaled, so a Plus or Max model keeps its look.
     static func make(_ family: Family, screenSize: CGSize) -> DeviceShape {

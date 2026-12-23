@@ -17,6 +17,8 @@ final class WindowState {
     var capturesKeyboard = false
     /// The scale that fits the current canvas, even while a fixed zoom is selected.
     private(set) var effectiveScale: CGFloat = 1
+    /// The scale at which the display the window is on shows the device's picture pixel for pixel.
+    @ObservationIgnored var pixelExactScale: CGFloat?
     var isZoomedBeyondFit = false
     /// Compact windows use the zoom commands to resize around the device.
     private(set) var compactResizeRequest = 0
@@ -76,13 +78,13 @@ final class WindowState {
 
     func zoomIn() {
         if let canvas = shownCanvas { return canvas.zoomIn() }
-        guard let scale = ZoomLevels.zoomIn(from: scaleForZoomStep) else { return }
+        guard let scale = ZoomLevels.zoomIn(from: scaleForZoomStep, stoppingAt: pixelExactScale) else { return }
         setZoom(.scale(scale))
     }
 
     func zoomOut() {
         if let canvas = shownCanvas { return canvas.zoomOut() }
-        guard let scale = ZoomLevels.zoomOut(from: scaleForZoomStep) else { return }
+        guard let scale = ZoomLevels.zoomOut(from: scaleForZoomStep, stoppingAt: pixelExactScale) else { return }
         setZoom(.scale(scale))
     }
 

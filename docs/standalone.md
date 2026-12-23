@@ -340,12 +340,13 @@ unlocked.
 simulators and emulators are served. A Mac joined to a fleet hub leaves them out unless you add
 `--real-devices`.
 
-Mirroring needs nothing more. Over USB the live screen stream, about 60 frames a second, is behind
-camera access, and macOS gives that to the app the host runs in (Terminal, for instance), not to
-`tether` itself. Run `tether serve` in a terminal once and allow the prompt. A host started without
-a terminal, or one whose app was refused, mirrors with screenshots, which is much slower, and says
-so once when it starts; allow the app in System Settings ▸ Privacy & Security ▸ Camera and start the
-host again.
+Mirroring needs nothing more where the device offers CoreDevice's display stream. The screen stream
+macOS offers over USB, used for a device without it and when it fails, is behind camera access, and
+macOS gives that to the app the host runs in (Terminal, for instance), not to `tether` itself. Run
+`tether serve` in a terminal once and allow the prompt. A host started without a terminal, or one
+whose app was refused, uses screenshots instead, which is much slower, and says so once when a
+device is on USB; allow the app in System Settings ▸ Privacy & Security ▸ Camera and start the host
+again. [Real iPhones and iPads](devices.md#real-iphones-and-ipads) says which source is used when.
 
 A device is only mirrored until you set up control of it, naming the device:
 

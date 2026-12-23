@@ -4,6 +4,7 @@
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
@@ -27,7 +28,7 @@ import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, sendTypedText, typingRefusal } from './lib/typing.ts';
 import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
-import { Mirror } from './lib/mirror.ts';
+import { Mirror, screenCanvas } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
 import { hasWebCodecs, readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
@@ -630,6 +631,8 @@ function RemoteApp() {
     toastTimerRef.current = setTimeout(() => setToastMessage(''), 6000);
   }, []);
 
+  const pictureRect = useCallback(() => mirrorRef.current?.pictureFrame ?? null, [mirrorRef]);
+
   // Element highlight layout over either the 2D flat/bent screen or the 3D foldable surface.
   const layoutHighlight = useCallback(() => {
     const mirror = mirrorRef.current;
@@ -768,6 +771,8 @@ function RemoteApp() {
       }
       shownRegistrationRef.current = nextRegistration;
       mirror.show(device.id, device, intent === 'preview');
+    } else if (device) {
+      mirror.updateDevice(device);
     }
   }, []);
 
@@ -992,12 +997,14 @@ function RemoteApp() {
       setAgentStore(agents);
 
       const mirror = new Mirror({
+        followsDisplayRate: true,
         protocol,
         connection,
         stage,
         canvas,
         codecPreference: streamCodecRef.current,
         keepsEnded: () => pageSessions.keepsSessions,
+        inUse: () => Boolean(mainInputRef.current?.isTouching),
         canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
         onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
         modelCanvas: modelCanvasRef.current,
@@ -1188,6 +1195,13 @@ function RemoteApp() {
               selectId(chosen);
             }
             firstLink = null;
+            // The toolbars and the inspector come with the first device and leave its picture less
+            // room. Drawn now, they are counted in the size its stream is asked for.
+            flushSync(() => {
+              setDevices(list);
+              setDevicesReady(true);
+              setSelectedId(chosen);
+            });
           }
           syncMirror(list, chosen);
         }),
@@ -2267,8 +2281,8 @@ function RemoteApp() {
     };
     reviewDraftSessionRef.current = session;
     const frozen = captureReviewCanvas(canvasActiveRef.current
-      ? activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null
-      : canvasRef.current);
+      ? screenCanvas(activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null)
+      : screenCanvas(canvasRef.current));
     // ReviewOverlay mounts inside the single-device <Stage>, so leave Grid or multi-device Canvas
     // mode into focus view for this device before freezing the annotation surface.
     if (gridActiveRef.current) {
@@ -3408,6 +3422,7 @@ function RemoteApp() {
             mediaInputRef={mediaInputRef}
             installApps={(files, folders) => installApps(liveDevice?.id ?? null, files, folders)}
             stageRef={stageRef}
+            frameDevice={selectedDevice}
             frameButtons={(
               <SideButtons
                 store={sideButtonStore}
@@ -3432,6 +3447,7 @@ function RemoteApp() {
             highlightRef={highlightRef}
             mirrorStatus={mirrorView.status}
             screenRect={screenGeometry.rect}
+            pictureRect={pictureRect}
             screenRadius={screenGeometry.radius}
             uprightPoints={uprightPoints}
             extraHighlights={extraHighlights}

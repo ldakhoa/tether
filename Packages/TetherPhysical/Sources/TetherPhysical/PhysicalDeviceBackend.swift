@@ -71,8 +71,11 @@ public struct PhysicalBackendOptions: Sendable {
     }
 
     public enum MirrorPolicy: Sendable, Hashable {
-        /// The USB screen-capture stream when it can be opened, else screenshots.
+        /// The device's display stream where it offers one, else macOS's screen capture over USB,
+        /// else screenshots.
         case automatic
+        /// macOS's screen capture over USB, else screenshots; never the display stream.
+        case capture
         /// Only screenshots, from the driver when it is running, else devicectl.
         case screenshots
     }
@@ -151,6 +154,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             lockReads[id] = nil
         }
 
+        /// When streams left behind on a device were last stopped.
+        var streamSweeps: [DeviceID: ContinuousClock.Instant] = [:]
         /// Sessions this backend opened, so they can follow their device between Wi-Fi and USB.
         var sessions: [DeviceID: WeakSession] = [:]
         /// Devices just unpaired, so a list that still shows them as paired for a moment (or no
@@ -181,11 +186,44 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         /// How long a session left on screenshots over USB waits before a listing makes it try
         /// the live stream again.
         var captureRetry: Duration = .seconds(20)
+        /// How long macOS's screen capture may take to show its first picture, while the device's
+        /// screen is on and unlocked, before the mirror returns to the display stream.
+        var captureFirstPicture: Duration = .seconds(8)
+        /// How long macOS's screen capture may send nothing before its last picture is compared with a
+        /// screenshot, and how long after that the first and, as the pauses double, any later time.
+        var captureSilence: Duration = .seconds(5)
+        var captureSilenceRetry: Duration = .seconds(10)
+        var captureSilenceLongest: Duration = .seconds(60)
+        /// How long a display stream that failed for the first time waits before it is tried again.
+        var streamRetry: Duration = .seconds(15)
+        /// How long a start waits before it is repeated when the device's stream server is busy.
+        var streamBusyRetry: Duration = .seconds(2)
+        /// A display stream that ends by itself sooner than this after its first picture has failed.
+        var streamProbation: Duration = .seconds(30)
+        /// How long a standard stream has to be good before the sharper profile is tried again.
+        var streamSteady: Duration = .seconds(10)
     }
 
+    /// Every real device in the last listing, also those the options leave out: their screens must
+    /// not be taken for that of a device with the same name.
+    final class KnownDevices: Sendable {
+        private let listed = Mutex<[ScreenCaptureSources.KnownDevice]>([])
+
+        var all: [ScreenCaptureSources.KnownDevice] { listed.withLock { $0 } }
+
+        fileprivate func set(_ devices: [ScreenCaptureSources.KnownDevice]) { listed.withLock { $0 = devices } }
+    }
+
+    let knownDevices = KnownDevices()
     let timing: WatchTiming
     /// Opens a device's live USB stream for a session; tests replace it.
     let captureOpener: PhysicalDeviceSession.CaptureOpener
+    /// Starts a device's display stream for a session in tests; nil starts it with the helper.
+    let streamStarter: PhysicalDeviceSession.StreamStarter?
+    /// Whether this Mac decodes HEVC 4:4:4 in hardware; tests give their own answer.
+    let decodes444: @Sendable () async -> Bool
+    /// The folder with one `StreamLedger` for each device.
+    private let streamLedgers: URL
     /// Opens a device's HID service for live input in tests; nil opens the real one.
     let remoteHIDOpener: RemoteHIDOpener?
     /// HID and accessibility share the device's service directory.
@@ -215,7 +253,10 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.deviceCtl = DeviceCtl(environment: options.environment, streamsDisplayChanges: true,
             panelPreview: Self.panelPreview(bundle: Bundle.main.bundleURL, executable: Bundle.main.executableURL))
         self.timing = WatchTiming()
-        self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess, known: knownDevices)
+        self.streamStarter = nil
+        self.decodes444 = DeviceStreamSupport.decodes444InHardware
+        self.streamLedgers = Self.streamLedgers
         self.remoteHIDOpener = nil
         self.hidLocator = RemoteHIDLocator()
         self.connectAX = RemoteAXReader.connect
@@ -227,6 +268,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         deviceCtl: DeviceCtl,
         timing: WatchTiming = WatchTiming(),
         captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
+        streamStarter: PhysicalDeviceSession.StreamStarter? = nil,
+        decodes444: @escaping @Sendable () async -> Bool = DeviceStreamSupport.decodes444InHardware,
+        streamLedgers: URL? = nil,
         remoteHIDOpener: RemoteHIDOpener? = nil,
         hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
         connectAX: @escaping @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel = { _ in
@@ -236,18 +280,29 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.options = options
         self.deviceCtl = deviceCtl
         self.timing = timing
-        self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess, known: knownDevices)
+        self.streamStarter = streamStarter
+        self.decodes444 = decodes444
+        self.streamLedgers = streamLedgers ?? Self.streamLedgers
         self.remoteHIDOpener = remoteHIDOpener
         self.hidLocator = hidLocator
         self.connectAX = connectAX
     }
 
-    static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
+    private static var streamLedgers: URL { Tether.identity.cachesDirectory().appending(path: "DisplayStreams") }
+
+    /// Where the identifiers of the display streams the helper started on a device are kept until
+    /// they are stopped, so that one left behind is stopped before the next one starts.
+    func streamLedger(of id: DeviceID) -> StreamLedger {
+        StreamLedger(folder: streamLedgers.appending(path: id.rawValue))
+    }
+
+    private static func screenCaptureOpener(asksForAccess: Bool, known: KnownDevices) -> PhysicalDeviceSession.CaptureOpener {
         { record, fallbackInfo in
             guard let udid = record.udid else { return nil }
             return await ScreenCaptureDisplay.open(
                 udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name,
-                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess
+                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess, known: { known.all }
             )
         }
     }
@@ -302,6 +357,10 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let started = ContinuousClock.now
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
         let only = options.onlyUDIDs
+        knownDevices.set(list.devices.compactMap { PhysicalMapping.record(for: $0) }.map {
+            ScreenCaptureSources.KnownDevice(
+                udid: $0.udid, coreDeviceID: $0.descriptor.id.rawValue, name: $0.descriptor.name, transport: $0.transportType)
+        })
         var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
         for device in list.devices {
             guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
@@ -352,8 +411,30 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         // An open session moves its mirror when its device changes between Wi-Fi and USB.
         for record in sorted where record.descriptor.state == .booted {
             sessions[record.descriptor.id]?.follow(record.descriptor)
+            if record.descriptor.connection != nil, !record.isSimulator, sessions[record.descriptor.id]?.isStreaming != true {
+                stopStreamsLeftBehind(on: record.descriptor.id)
+            }
         }
         return sorted
+    }
+
+    private static let streamSweepInterval = Duration.seconds(60)
+
+    /// Stops display streams whose helper gave up because it could not reach the device, now that the
+    /// device is listed as connected: until then it takes itself for observed, and keeps its camera
+    /// and microphone from its own apps. Runs behind the listing, at most once a minute.
+    private func stopStreamsLeftBehind(on id: DeviceID) {
+        let ledger = streamLedger(of: id)
+        guard let helper = deviceCtl.panelPreview, ledger.hasStale else { return }
+        let due = state.withLock { state in
+            if let last = state.streamSweeps[id], ContinuousClock.now - last < Self.streamSweepInterval { return false }
+            state.streamSweeps[id] = .now
+            return true
+        }
+        guard due else { return }
+        Task { [deviceCtl] in
+            _ = try? await deviceCtl.runner(helper, ["--stop", id.rawValue, "--ledger", ledger.folder.path], deviceCtl.environment, .seconds(20))
+        }
     }
 
     /// Lists a device unpaired within the last minute as not paired, whatever devicectl still says,

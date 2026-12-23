@@ -1,6 +1,7 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import Synchronization
 import TetherCore
 import TetherPhysical
 
@@ -15,13 +16,40 @@ let usage = """
       list [--include-simulators] [--json]      Devices devicectl knows.
       info <device>                             Model, OS, display, lock state, settings.
       screenshot <device> [-o file.png]         Native-resolution screenshot.
-      mirror-stats <device> [--seconds N] [--count N] [--request-access]
+      mirror-stats <device> [--source automatic|capture|screenshots]
+             [--seconds N] [--timings FILE.csv] [--count N] [--request-access]
                                                 Live screen-capture sources and frame rate,
                                                 or the screenshot rate when there is no stream.
+                                                With --source or --timings, the mirror as the
+                                                app opens it. --timings writes when the device
+                                                drew each frame and when that was here, in
+                                                seconds, for Tools/MirrorBench --recording.
       apps <device> [--all]                     Installed apps (developer apps unless --all).
       crashes <device>                          Crash reports on the device (names only).
       settings <device>                         Appearance and accessibility settings.
       orientation <device>                      How the device is held.
+
+    Display stream:
+      stream <device> [--profile remote-desktop|standard] [--seconds N]
+             [--timings FILE.csv] [--record FILE]
+                                                Streams the device's main display over the
+                                                CoreDevice display stream (iOS 27 and later, over
+                                                USB or Wi-Fi) without showing it. Prints what the
+                                                device agreed to as one JSON line, then one JSON
+                                                line a second of what the receiver measured.
+                                                --timings writes a CSV line per frame, --record
+                                                every packet as it arrived, and the RTCP
+                                                packets this end sent.
+
+    Display stream (synthetic, needs no device):
+      stream-simulate [--profile remote-desktop|standard] [--seconds N] [--size WxH]
+                      [--megabits N] [--loss F] [--burst FROM-TO]... [--reorder N]
+                      [--duplicate F] [--seed N] [--timings FILE.csv] [--record FILE]
+                                                Runs a synthetic device that codes a test
+                                                picture in real time against the receiver, over
+                                                UDP on this Mac, and prints what the receiver
+                                                measured as JSON. Its numbers are this Mac's,
+                                                not a device's.
 
     Input driver (XCUITest runner):
       driver build <device>                     xcodebuild build-for-testing.
@@ -205,10 +233,18 @@ func screenshot(_ arguments: Arguments) async throws {
 }
 
 func mirrorStats(_ arguments: Arguments) async throws {
+    let source = arguments.value("--source")
+    let policies: [String: PhysicalBackendOptions.MirrorPolicy] = ["automatic": .automatic, "capture": .capture, "screenshots": .screenshots]
+    guard let policy = policies[source ?? "automatic"] else {
+        throw UsageError(description: "--source is automatic, capture or screenshots, not \(source ?? "").")
+    }
     let backend = backend()
     let device = try await resolve(try arguments.positional(0, "device"), in: backend)
-    if device.kind == .physical, device.modelIdentifier == "iPhone19,4" {
-        let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never,
+    let timings = try createOutput(arguments.value("--timings"))
+    defer { try? timings?.close() }
+    // With a source named, measures the mirror a session shows, as the app opens it.
+    if device.kind == .physical, source != nil || timings != nil || device.modelIdentifier == "iPhone19,4" {
+        let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never, mirror: policy,
             asksForCameraAccess: arguments.flags.contains("--request-access")))
         let duration = Double(arguments.value("--seconds") ?? "15") ?? 15
         guard duration.isFinite, duration >= 1, duration <= 3600 else { throw DeviceError.operationFailed("Use 1–3600 seconds.") }
@@ -219,19 +255,35 @@ func mirrorStats(_ arguments: Arguments) async throws {
             for await panel in session.activeDisplayUpdates() {
                 guard let display = session.display else { break }
                 consumer?.cancel()
+                await consumer?.value
                 print("Active display: \(panel.name)")
-                consumer = Task { for await _ in display.frames() {} }
+                // Every display has a clock of its own, so the file only holds the frames of the last one.
+                try? timings?.truncate(atOffset: 0)
+                consumer = Task {
+                    for await frame in display.frames(keeping: 8) {
+                        // A source that does not say when it drew a frame has only the time it was here.
+                        let line = String(format: "%.6f,%.6f\n", frame.sourceTime ?? frame.arrivalTime, frame.arrivalTime)
+                        try? timings?.write(contentsOf: Data(line.utf8))
+                    }
+                }
             }
         }
         defer { monitor.cancel() }
         let start = ContinuousClock.now
         while ContinuousClock.now - start < .seconds(duration) {
             do { try await Task.sleep(for: .seconds(1)) } catch { break }
-            guard let display = session.display as? PollingDisplay else { continue }
+            guard let display = session.display else { continue }
             let diagnostics = await session.diagnostics()
             let size = display.latestFrame?.pixelSize ?? .zero
-            print(String(format: "%.1f s: %@, %d×%d, %.2f fps", seconds(ContinuousClock.now - start), diagnostics.mirror ?? "—",
-                Int(size.width), Int(size.height), display.framesPerSecond))
+            var line = String(format: "%.1f s: %@, %d×%d", seconds(ContinuousClock.now - start), diagnostics.mirror ?? "—",
+                Int(size.width), Int(size.height))
+            if let polling = display as? PollingDisplay {
+                line += String(format: ", %.2f fps", polling.framesPerSecond)
+            } else if let capture = display as? ScreenCaptureDisplay {
+                let statistics = capture.statistics
+                line += String(format: ", %.2f fps, %llu dropped by macOS", statistics.framesPerSecond, statistics.dropped)
+            }
+            print(line)
         }
         await session.invalidate()
         return
@@ -270,7 +322,7 @@ func mirrorStats(_ arguments: Arguments) async throws {
         try await Task.sleep(for: .seconds(duration))
         let stats = capture.statistics
         consumer.cancel()
-        print(String(format: "Live stream: %.1f fps over the last 5 s, %llu frames", stats.framesPerSecond, stats.frames))
+        print(String(format: "Live stream: %.1f fps over the last 5 s, %llu frames, %llu dropped by macOS", stats.framesPerSecond, stats.frames, stats.dropped))
         print("Frame size: \(Int(stats.pixelSize.width))×\(Int(stats.pixelSize.height)), primaries \(stats.colorPrimaries ?? "?"), transfer \(stats.transferFunction ?? "?")")
         if let latency = stats.averageLatency { print(String(format: "Capture latency (presentation → delivery): %.1f ms", seconds(latency) * 1000)) }
         return
@@ -290,6 +342,89 @@ func mirrorStats(_ arguments: Arguments) async throws {
     }
     let average = times.reduce(0, +) / Double(times.count)
     print(String(format: "Screenshots: %d × %d px, %.2f s each on average (%.2f fps), times %@", Int(size.width), Int(size.height), average, 1 / average, times.map { String(format: "%.2f", $0) }.joined(separator: ", ")))
+}
+
+func stream(_ arguments: Arguments) async throws {
+    let device = try await resolve(try arguments.positional(0, "device"), in: backend())
+    let profileName = arguments.value("--profile") ?? DeviceStreamProfile.remoteDesktop.rawValue
+    guard let profile = DeviceStreamProfile(rawValue: profileName) else {
+        throw UsageError(description: "--profile is remote-desktop or standard, not \(profileName).")
+    }
+    let duration = Double(arguments.value("--seconds") ?? "20") ?? 20
+    guard duration.isFinite, duration >= 1, duration <= 3600 else { throw UsageError(description: "Use 1–3600 seconds.") }
+    let timings = try createOutput(arguments.value("--timings"))
+    let record = try createOutput(arguments.value("--record"))
+    defer {
+        try? timings?.close()
+        try? record?.close()
+    }
+    let printedAnswer = Mutex(false)
+    let shown = try await backend(includeSimulators: false).measureDisplayStream(
+        of: device.id, profile: profile, seconds: duration, timings: timings, record: record
+    ) { answer, statistics in
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let answer, !printedAnswer.withLock({ old in defer { old = true }; return old }),
+           let data = try? encoder.encode(["answer": answer]) {
+            print(String(decoding: data, as: UTF8.self))
+        }
+        if let statistics, let data = try? encoder.encode(["statistics": statistics]) {
+            print(String(decoding: data, as: UTF8.self))
+        }
+    }
+    if !shown { throw DeviceError.operationFailed("The stream showed no picture.") }
+}
+
+func createOutput(_ path: String?) throws -> FileHandle? {
+    guard let path else { return nil }
+    guard FileManager.default.createFile(atPath: path, contents: nil) else { throw UsageError(description: "Cannot write \(path).") }
+    return try FileHandle(forWritingTo: URL(filePath: path))
+}
+
+func streamSimulate(_ raw: ArraySlice<String>) async throws {
+    var bursts: [ClosedRange<Double>] = []
+    var rest: [String] = []
+    var iterator = raw.makeIterator()
+    while let argument = iterator.next() {
+        guard argument == "--burst" else {
+            rest.append(argument)
+            continue
+        }
+        let bounds = (iterator.next() ?? "").split(separator: "-").compactMap { Double($0) }
+        guard bounds.count == 2, bounds[0] <= bounds[1] else { throw UsageError(description: "--burst takes FROM-TO in seconds, e.g. 3-3.2.") }
+        bursts.append(bounds[0]...bounds[1])
+    }
+    let arguments = try Arguments(rest[...], valued: ["--profile", "--seconds", "--size", "--megabits", "--loss", "--reorder",
+                                                      "--duplicate", "--seed", "--timings", "--record"])
+    func number(_ name: String) throws -> Double? {
+        guard let text = arguments.value(name) else { return nil }
+        guard let value = Double(text), value.isFinite, value >= 0 else { throw UsageError(description: "\(name) must be a number, not \(text).") }
+        return value
+    }
+    let profileName = arguments.value("--profile") ?? DeviceStreamProfile.remoteDesktop.rawValue
+    guard let profile = DeviceStreamProfile(rawValue: profileName) else {
+        throw UsageError(description: "--profile is remote-desktop or standard, not \(profileName).")
+    }
+    var simulation = LiveStreamSimulation(profile: profile, megabits: try number("--megabits"), seconds: try number("--seconds") ?? 10)
+    if let size = arguments.value("--size") {
+        let parts = size.lowercased().split(separator: "x").compactMap { Int($0) }
+        guard parts.count == 2, parts.allSatisfy({ (64...8192).contains($0) }) else { throw UsageError(description: "--size takes WxH, e.g. 1320x2868.") }
+        simulation.width = parts[0]
+        simulation.height = parts[1]
+    }
+    guard simulation.seconds >= 1, simulation.seconds <= 3600 else { throw UsageError(description: "Use 1–3600 seconds.") }
+    simulation.conditions.loss = try number("--loss") ?? 0
+    simulation.conditions.duplicate = try number("--duplicate") ?? 0
+    simulation.conditions.reorderEvery = Int(try number("--reorder") ?? 0)
+    simulation.conditions.seed = UInt64(try number("--seed") ?? 1)
+    simulation.conditions.bursts = bursts
+    let timings = try createOutput(arguments.value("--timings"))
+    let record = try createOutput(arguments.value("--record"))
+    defer {
+        try? timings?.close()
+        try? record?.close()
+    }
+    try printJSON(await simulation.run(timings: timings, record: record))
 }
 
 func apps(_ arguments: Arguments) async throws {
@@ -650,7 +785,9 @@ do {
     case "list": try await list(try Arguments(rest))
     case "info": try await info(try Arguments(rest))
     case "screenshot": try await screenshot(try Arguments(rest))
-    case "mirror-stats": try await mirrorStats(try Arguments(rest))
+    case "mirror-stats": try await mirrorStats(try Arguments(rest, valued: ["--source", "--seconds", "--timings", "--count"]))
+    case "stream": try await stream(try Arguments(rest, valued: ["--profile", "--seconds", "--timings", "--record"]))
+    case "stream-simulate": try await streamSimulate(rest)
     case "apps": try await apps(try Arguments(rest))
     case "crashes": try await crashes(try Arguments(rest))
     case "settings": try await settings(try Arguments(rest))

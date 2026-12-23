@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PointerEvent, RefObject } from 'react';
+import { screenCanvas } from '../lib/mirror.ts';
 import {
   LOUPE_INFO_GAP,
   LOUPE_OVERHANG,
@@ -62,6 +63,8 @@ async function copyText(text: string): Promise<boolean> {
 interface MagnifierLayerProps {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   screenRect: Rect;
+  /** Where the canvas's pixels are now, which is not quite `screenRect`. */
+  pictureRect: () => Rect | null;
   uprightPoints: Size;
   onStop: () => void;
 }
@@ -70,7 +73,7 @@ interface MagnifierLayerProps {
  * Over the whole stage while the Magnifier is on. The loupe follows the pointer; click or Return
  * copies the colour, the arrow keys move by one pixel (ten with Shift), + and − zoom, Esc ends.
  */
-export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }: MagnifierLayerProps) {
+export function MagnifierLayer({ canvasRef, screenRect, pictureRect, uprightPoints, onStop }: MagnifierLayerProps) {
   const detail = parseDetail(usePreference(MAGNIFIER_DETAIL_KEY));
   const [pixel, setPixel] = useState<Point | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -82,7 +85,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
   pixelRef.current = pixel;
 
   const frameSize = (): Size | null => {
-    const canvas = canvasRef.current;
+    const canvas = screenCanvas(canvasRef.current);
     return canvas && canvas.width > 0 && canvas.height > 0 ? { width: canvas.width, height: canvas.height } : null;
   };
 
@@ -148,7 +151,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
   // Draw the patch of pixels around the centre, hard-edged.
   useEffect(() => {
     const loupe = loupeRef.current;
-    const source = canvasRef.current;
+    const source = screenCanvas(canvasRef.current);
     if (!loupe || !source || !visible) {
       colorRef.current = null;
       return;
@@ -183,7 +186,8 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
     context.strokeRect(half * cell, half * cell, cell, cell);
     context.shadowBlur = 0;
     try {
-      const data = source.getContext('2d')?.getImageData(visible.x, visible.y, 1, 1).data;
+      // In sRGB whatever the canvas holds: the hex code and the other readouts are sRGB's.
+      const data = source.getContext('2d')?.getImageData(visible.x, visible.y, 1, 1, { colorSpace: 'srgb' }).data;
       colorRef.current = data ? { red: data[0], green: data[1], blue: data[2] } : null;
     } catch {
       colorRef.current = null;
@@ -197,7 +201,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
       x: event.clientX - bounds.left + event.currentTarget.scrollLeft,
       y: event.clientY - bounds.top + event.currentTarget.scrollTop,
     };
-    setPixel(size ? pixelAt(point, screenRect, size) : null);
+    setPixel(size ? pixelAt(point, pictureRect() ?? screenRect, size) : null);
   }
 
   const color = colorRef.current;
@@ -214,7 +218,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
   const infoHeight = 12 + 17 + lines.length * 14;
   let frame: Rect | null = null;
   if (visible && size) {
-    const pointer = pagePointOfPixel(visible, screenRect, size);
+    const pointer = pagePointOfPixel(visible, pictureRect() ?? screenRect, size);
     frame = loupeFrame(
       { width: LOUPE_SIDE, height: LOUPE_SIDE + LOUPE_INFO_GAP + infoHeight },
       pointer,

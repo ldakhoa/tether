@@ -4,16 +4,15 @@ import Synchronization
 import TetherCore
 
 /// The fallback display for an emulator without gRPC or a physical device where the H.264 agent
-/// cannot start: `screencap` over adb, back to back. Reallocates its buffers dynamically when the
-/// screen size changes (e.g. a foldable switching displays).
+/// cannot start: `screencap` over adb, back to back. Its buffers change size with the screen
+/// (e.g. a foldable switching displays).
 final class AdbPollingDisplay: DeviceDisplay {
     private struct State {
         var info: DisplayInfo
-        var surfaces: [IOSurface]
+        var surfaces = SurfaceRing()
         var scratch: FrameScratch
         var latest: DisplayFrame?
         var sequence: UInt64 = 0
-        var nextSurface = 0
         var task: Task<Void, Never>?
     }
 
@@ -36,9 +35,8 @@ final class AdbPollingDisplay: DeviceDisplay {
         self.onSizeChange = onSizeChange
         let width = max(1, Int(info.pixelSize.width))
         let height = max(1, Int(info.pixelSize.height))
-        let surfaces = (0..<2).compactMap { _ in try? AndroidDisplay.makeSurface(width: width, height: height) }
         let scratch = FrameScratch(byteCount: width * height * 4)
-        self.state = Mutex(State(info: info, surfaces: surfaces, scratch: scratch))
+        self.state = Mutex(State(info: info, scratch: scratch))
     }
 
     var info: DisplayInfo { state.withLock { $0.info } }
@@ -99,20 +97,18 @@ final class AdbPollingDisplay: DeviceDisplay {
                 let back = (4 - orient.quarterTurnsToUpright) % 4
                 turns = (back % 2 == 1) ? back : 1
             } else {
-                // Resolution changed (fold/unfold or override size): reallocate to match.
+                // Resolution changed (fold/unfold or override size).
                 targetSize = CGSize(width: width, height: height)
-                let newSurfaces = (0..<2).compactMap { _ in try? AndroidDisplay.makeSurface(width: width, height: height) }
-                guard !newSurfaces.isEmpty else { return (nil, nil, 0, false, targetSize) }
-                state.surfaces = newSurfaces
-                state.scratch = FrameScratch(byteCount: width * height * 4)
-                state.nextSurface = 0
-                state.info = DisplayInfo(pixelSize: targetSize, scale: scale)
                 sizeChanged = true
             }
 
-            guard !state.surfaces.isEmpty else { return (nil, nil, 0, false, targetSize) }
-            let surface = state.surfaces[state.nextSurface]
-            state.nextSurface = (state.nextSurface + 1) % state.surfaces.count
+            guard let surface = state.surfaces.next(width: Int(targetSize.width), height: Int(targetSize.height)) else {
+                return (nil, nil, 0, false, targetSize)
+            }
+            if sizeChanged {
+                state.scratch = FrameScratch(byteCount: width * height * 4)
+                state.info = DisplayInfo(pixelSize: targetSize, scale: scale)
+            }
             return (surface, state.scratch, turns, sizeChanged, targetSize)
         }
         guard let surface, let scratch else { return }
@@ -134,7 +130,7 @@ final class AdbPollingDisplay: DeviceDisplay {
         if sizeChanged { onSizeChange?(newSize) }
         let frame = state.withLock { state -> DisplayFrame in
             state.sequence += 1
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(surface: surface, sequence: state.sequence, info: state.info)
             state.latest = frame
             return frame
         }

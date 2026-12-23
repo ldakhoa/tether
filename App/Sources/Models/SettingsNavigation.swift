@@ -17,6 +17,10 @@ extension SettingsItem {
     // General
     static let showDeviceFrame = SettingsItem("Show Device Frame", "Draws the device around its screen. Its buttons can be clicked.")
     static let showTouches = SettingsItem("Show Touches", "Shows a dot where your clicks and gestures touch the screen.")
+    static let usbMirror = SettingsItem(
+        "Mirror over USB",
+        "From iOS 27 on, an iPhone or iPad sends its sharpest picture without sound. Choose With Sound to hear the device on this Mac instead, which needs camera access."
+    )
     static let keyboardShortcuts = SettingsItem(
         "Shortcuts Sent to the Device",
         "While the keyboard is captured, typing goes to the device. Hold Escape to release it."
@@ -200,7 +204,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         switch self {
         case .general:
             [
-                .showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar, .openAtLogin,
+                .showDeviceFrame, .showTouches, .usbMirror, .keyboardShortcuts, .showInMenuBar, .openAtLogin,
                 .checkForUpdatesAutomatically, .downloadUpdatesAutomatically, .checkForUpdates,
             ]
         case .appearance: [.appearance, .theme]

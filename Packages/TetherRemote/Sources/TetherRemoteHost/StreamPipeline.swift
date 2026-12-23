@@ -15,13 +15,15 @@ extension DeviceSession {
 
 /// Turns one device display into a video stream for one client.
 ///
-/// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
+/// Pacing: `FramePacer` limits the sustained rate to the stream's (`SourceRate`) and allows for callback jitter.
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
 /// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
 /// gives no frame for is encoded again from the display's latest picture unless a newer one
-/// follows it (see `encoderLost`). The capture time usually records delivery. If the display
-/// rewrites a held surface before it is encoded, the capture time records when the new pixels
-/// are sampled.
+/// follows it (see `encoderLost`), and one that stays is encoded again a few times to sharpen it
+/// (see `sharpenWhenStill`). The capture time says when the device drew the picture, put on
+/// this Mac's clock (`FrameClock`), or when it was delivered if the source does not say. If the
+/// display rewrites a held surface before it is encoded, the capture time records when the new
+/// pixels are sampled.
 ///
 /// Congestion: while the socket has more than a few frames' worth of bytes queued, new pictures
 /// wait instead of being encoded, and the bitrate controller lowers the target.
@@ -38,16 +40,28 @@ actor StreamPipeline {
     private var postureRead: UInt64 = 0
     private var publishedPostureRead: UInt64 = 0
     private var lastOrientation: RemoteOrientation?
+    /// The format the viewer was last told.
+    private var lastFormat: StreamInfo?
     private var displayRevision: UInt32 = 1
     private var foldable3D: Foldable3DAnimator?
+    /// The streams of the same device that were started since and still run. While there is one, this
+    /// stream's model stands still: the viewer is about to show the other's.
+    private struct Replacements {
+        var streams: Set<UInt32> = []
+        /// Whether a frame of the model was held back.
+        var heldFrame = false
+    }
     // The replacement stream's reply and the old model's last frame must reach the socket in order.
-    private let modelRetired = Mutex(false)
+    private let replacements = Mutex(Replacements())
+    /// What the viewer last asked the model to be drawn for; nil while it wants none.
     private var pendingViewport: Foldable3DAnimator.Viewport?
     private var loadingFoldable3D = false
     private var foldable3DUnavailable = false
     private var frameTask: Task<Void, Never>?
     private let link: HostLink
-    private let maxFPS: Int
+    /// The rate the stream runs at: at most what the viewer asked for, and above 60 only for a device
+    /// that draws faster.
+    private var sourceRate: SourceRate
     private let maxLongSide: Int
     private let jpegQuality: Double?
     private let bitrate: RemoteBitrateController
@@ -66,8 +80,10 @@ actor StreamPipeline {
     private var mjpegEncoder: MjpegEncoder?
     private var sourceSize: CGSize = .zero
     private var pacer: FramePacer
-    /// The frame waiting for its turn, its arrival time, and its surface seed when first held.
-    private var pending: (frame: DisplayFrame, arrivedMicros: UInt64, seed: UInt32)?
+    /// The frame waiting for its turn, its times, and its surface seed when first held.
+    private var pending: (frame: DisplayFrame, times: PictureTimes, seed: UInt32)?
+    /// Puts the times the display's source stamps its frames with on this Mac's clock.
+    private var frameClock = FrameClock()
     /// The capture time of the last frame encoded, so that every frame's is later.
     private var lastCaptureMicros: UInt64 = 0
     /// When the display delivered its last picture (`RemoteClock`), for the statistics.
@@ -77,8 +93,20 @@ actor StreamPipeline {
     private var trailing: Task<Void, Never>?
     /// Encodes the latest picture again after the encoder gave no frame for the last one.
     private var resend: Task<Void, Never>?
+    /// Encodes a picture that stays again, to sharpen it (see `sharpenWhenStill`).
+    private var sharpening: Task<Void, Never>?
+    /// When the picture on the screen is next encoded again, and how many times it still may be.
+    private var sharpenAt = ContinuousClock.now
+    private var sharpeningsLeft = 0
+    /// When to stop waiting for the encoder and the link to have room for it.
+    private var sharpenUntil = ContinuousClock.now
     /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
     private var pictureTag: UInt64 = 0
+    /// The `pictureTag` of the last picture that was not encoded only to sharpen it: all after it
+    /// show the same.
+    private var changedTag: UInt64 = 0
+    /// The highest `pictureTag` a frame came out for, noted on the encoder's callback thread.
+    private let tagOut = Atomic<UInt64>(0)
     /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
     private var encoderFirstTag: UInt64 = 1
     /// Frames that came out of an encoder, whether or not they were sent: H.264 frames counted on
@@ -94,6 +122,10 @@ actor StreamPipeline {
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
     private var clientDropped: UInt32 = 0
+    /// The latency the client last reported, until the bitrate has been adapted to it.
+    private var clientLatencyMs: Float = 0
+    /// Whether the client last reported that no frame came, until the bitrate has been adapted to it.
+    private var clientIdle = false
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
 
@@ -105,6 +137,8 @@ actor StreamPipeline {
     private var allowsQueuedTouches = false
     // VideoToolbox can finish pending callbacks while its session is being invalidated.
     private let videoStopped = Mutex(false)
+    /// When the viewer last touched the device or pressed a key or button of it.
+    private let lastInput = Mutex<ContinuousClock.Instant?>(nil)
     private let sequence = SequenceCounter()
     private let statistics = StreamStatistics()
     /// Receives a line of statistics once a second while the stream runs; nil for none.
@@ -114,6 +148,8 @@ actor StreamPipeline {
     /// The session access the stream was let in with, on a Mac that keeps sessions: no picture
     /// leaves once it is revoked, even before the stream has been stopped.
     private let access: SessionAccessGrant?
+    /// Called once, when the stream stops for whatever reason.
+    private let ended: (@Sendable () -> Void)?
 
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
@@ -122,11 +158,13 @@ actor StreamPipeline {
         videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
         liveCounts: HostLiveCounts = .unowned,
-        access: SessionAccessGrant? = nil
+        access: SessionAccessGrant? = nil,
+        ended: (@Sendable () -> Void)? = nil
     ) {
         self.statisticsLog = statisticsLog
         self.liveCounts = liveCounts
         self.access = access
+        self.ended = ended
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
@@ -138,16 +176,17 @@ actor StreamPipeline {
         self.reportsFoldableModel = reportsFoldableModel && isApple
         self.link = link
         let platform = session.device.platform
-        let clampedFPS = min(max(videoSettings?.fps(maxFPS, on: platform) ?? maxFPS, 1), 60)
-        self.maxFPS = clampedFPS
-        self.pacer = FramePacer(fps: clampedFPS)
+        let clampedFPS = min(max(videoSettings?.fps(maxFPS, on: platform) ?? maxFPS, 1), Self.mostFPS)
+        let sourceRate = SourceRate(limit: clampedFPS)
+        self.sourceRate = sourceRate
+        self.pacer = FramePacer(fps: sourceRate.fps)
         self.maxLongSide = videoSettings?.longSide(maxLongSide, on: platform) ?? maxLongSide
         self.jpegQuality = videoSettings?.jpegQuality
         self.codec = videoSettings?.codec(preferredCodec, allowsMjpeg: allowsMjpeg, on: platform) ?? preferredCodec
         self.allowsMjpeg = allowsMjpeg
         let size = display.latestFrame?.pixelSize ?? display.info.pixelSize
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: self.maxLongSide)
-        self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(self.maxFPS))
+        self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(sourceRate.fps))
         if let ceiling = videoSettings?.bitrate(on: platform) { bitrate.setCeiling(bitrateBps: ceiling) }
         if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
         liveCounts.add(.pipelines)
@@ -159,6 +198,20 @@ actor StreamPipeline {
         if !stopped { liveCounts.remove(.runningPipelines) }
     }
 
+    /// The most pictures a second any viewer gets.
+    static let mostFPS = 120
+
+    /// The rate the stream runs at now.
+    var currentFPS: Int { pacer.fps }
+
+    /// The rate for pictures of `size` from the device: what it draws, as far as a decoder follows.
+    /// Every JPEG picture is whole, so twice as many would be twice the bytes.
+    private func fps(for size: CGSize) -> Int {
+        if codec == .mjpeg { return min(sourceRate.fps, 60) }
+        let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
+        return VideoEncoder.rateWithinLevel(sourceRate.fps, width: encoded.width, height: encoded.height)
+    }
+
     /// The encoder's target bitrate now.
     var currentBitrate: UInt32 { bitrate.bitrateBps() }
 
@@ -168,6 +221,7 @@ actor StreamPipeline {
         try makeEncoder(for: size)
         let info = info()
         lastOrientation = info.orientation
+        lastFormat = info
         return info
     }
 
@@ -230,7 +284,7 @@ actor StreamPipeline {
             if reportsFoldableModel {
                 statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) stand-in")
             }
-            submit(standIn, arrivedMicros: RemoteClock.nowMicros())
+            submit(standIn, times: .now)
         }
         frameTask = Task { [weak self] in
             for await frame in frames {
@@ -314,12 +368,14 @@ actor StreamPipeline {
             trailing = nil
             resend?.cancel()
             resend = nil
+            stopSharpening()
             pending = nil
+            frameClock.reset()
             pacer.reset()
             try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
             let info = info()
             lastOrientation = info.orientation
-            link.send(.streamFormat(info))
+            sendFormat(info)
             return true
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: error.localizedDescription))
@@ -342,7 +398,7 @@ actor StreamPipeline {
     func configureFoldableModel(
         enabled: Bool, viewWidth: Float, viewHeight: Float, pixelsPerPoint: Float, appearance: RemoteAppearance
     ) async {
-        guard !stopped, !modelRetired.withLock({ $0 }) else { return }
+        guard !stopped else { return }
         guard reportsFoldableModel, foldable, appleFoldable else {
             if enabled { link.send(.foldableModelUnavailable(streamId: streamID)) }
             return
@@ -366,19 +422,26 @@ actor StreamPipeline {
         pendingViewport = viewport
         if let animator = foldable3D {
             await animator.updateViewport(viewport)
-            return
+        } else {
+            await startFoldableModel()
         }
+    }
+
+    /// Draws the model the viewer asked for, unless a stream started since holds it back.
+    private func startFoldableModel() async {
+        guard !stopped, foldable3D == nil, pendingViewport != nil, !isReplaced else { return }
         if foldable3DUnavailable {
             link.send(.foldableModelUnavailable(streamId: streamID))
             return
         }
         guard !loadingFoldable3D else { return }
         loadingFoldable3D = true
+        defer { loadingFoldable3D = false }
         let model = await Foldable3DStore.shared.model()
-        loadingFoldable3D = false
-        guard !stopped, let latestViewport = pendingViewport else { return }
+        if model == nil { foldable3DUnavailable = true }
+        // One held back meanwhile is started when the other stream has ended.
+        guard !stopped, let latestViewport = pendingViewport, !isReplaced else { return }
         guard let model else {
-            foldable3DUnavailable = true
             link.send(.foldableModelUnavailable(streamId: streamID))
             return
         }
@@ -401,30 +464,63 @@ actor StreamPipeline {
                     statisticsLog: statisticsLog,
                     liveCounts: liveCounts
                 ) { [weak self] message in
-                    self?.modelRetired.withLock { retired in
-                        if !retired { self?.whileAccessed { link.send(message) } }
+                    self?.replacements.withLock { replacements in
+                        if replacements.streams.isEmpty {
+                            self?.whileAccessed { link.send(message) }
+                        } else {
+                            replacements.heldFrame = true
+                        }
                     }
                 }
             }
-            guard !stopped, pendingViewport != nil else {
+            guard !stopped, let viewport = pendingViewport else {
                 await animator.stop()
                 return
             }
             foldable3D = animator
+            await animator.updateViewport(viewport)
+            await holdOrResume(animator)
         } catch {
             foldable3DUnavailable = true
             link.send(.foldableModelUnavailable(streamId: streamID))
         }
     }
 
+    private nonisolated var isReplaced: Bool { replacements.withLock { !$0.streams.isEmpty } }
+
     /// Freeze the old shell before sending the reply that switches the browser to the replacement.
-    /// Its video remains live until the browser stops the old stream.
-    func retireFoldableModel() {
-        modelRetired.withLock { $0 = true }
-        pendingViewport = nil
+    /// Its video remains live until the browser stops the old stream. The browser may keep the old
+    /// stream instead (see `replacementEnded`), so the model goes on following the device and what
+    /// the browser asks for, without being drawn.
+    func retireFoldableModel(for replacement: UInt32) {
+        _ = replacements.withLock { $0.streams.insert(replacement) }
+        // The reply does not wait for the main actor: no frame is sent from here on anyway.
+        if let animator = foldable3D { Task { await holdOrResume(animator) } }
+    }
+
+    /// Goes on with the model once no stream started since this one still runs.
+    func replacementEnded(_ replacement: UInt32) async {
+        guard replacements.withLock({ $0.streams.remove(replacement) != nil && $0.streams.isEmpty }), !stopped else { return }
         if let animator = foldable3D {
-            foldable3D = nil
-            Task { @MainActor in animator.stop() }
+            await holdOrResume(animator)
+        } else {
+            await startFoldableModel()
+        }
+    }
+
+    /// Brings the animator in line with `replacements`, as they are by the time it runs.
+    private nonisolated func holdOrResume(_ animator: Foldable3DAnimator) async {
+        await MainActor.run {
+            let (replaced, held) = replacements.withLock { replacements in
+                let replaced = !replacements.streams.isEmpty
+                defer { if !replaced { replacements.heldFrame = false } }
+                return (replaced, replacements.heldFrame)
+            }
+            if replaced {
+                animator.pause()
+            } else if held || animator.isPaused {
+                animator.resume()
+            }
         }
     }
 
@@ -468,10 +564,10 @@ actor StreamPipeline {
         forceKeyframe = true
         if let pending {
             pacer.reset()
-            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+            submit(pending.frame, times: pending.times, heldSeed: pending.seed)
         } else if let latest = display.latestFrame ?? display.standInFrame {
             pacer.reset()
-            submit(latest, arrivedMicros: RemoteClock.nowMicros())
+            submit(latest, times: .now)
         }
     }
 
@@ -479,6 +575,8 @@ actor StreamPipeline {
         guard !stopped else { return }
         clientBacklog = UInt64(feedback.backlogBytes)
         clientDropped = feedback.framesDropped
+        clientLatencyMs = feedback.latencyMs
+        clientIdle = feedback.framesReceived == 0
         statistics.update { counts in
             counts.feedback = "client received \(feedback.framesReceived) dropped \(feedback.framesDropped) "
                 + "backlog \(feedback.backlogBytes / 1024) KB latency \(Int(feedback.latencyMs.rounded())) ms"
@@ -497,6 +595,7 @@ actor StreamPipeline {
             foldable3D = nil
             Task { @MainActor in animator.stop() }
         }
+        ended?()
         for task in tasks { task.cancel() }
         tasks.removeAll()
         frameTask?.cancel()
@@ -505,6 +604,7 @@ actor StreamPipeline {
         trailing = nil
         resend?.cancel()
         resend = nil
+        stopSharpening()
         pending = nil
         encoder?.invalidate()
         encoder = nil
@@ -541,6 +641,23 @@ actor StreamPipeline {
         )
     }
 
+    /// Tells the viewer the stream's pictures change. A browser takes this on a foldable for a switch
+    /// of screens, and shows nothing until the new screen's first picture.
+    private func sendFormat(_ info: StreamInfo) {
+        lastFormat = info
+        link.send(.streamFormat(info))
+    }
+
+    /// Whether the viewer was told of this format already. A turn of the device alone reaches it as
+    /// `orientationChanged`.
+    private func viewerKnows(_ info: StreamInfo) -> Bool {
+        guard let known = lastFormat else { return false }
+        return info == StreamInfo(
+            streamId: known.streamId, deviceId: known.deviceId, codec: known.codec, width: known.width, height: known.height,
+            pointWidth: known.pointWidth, pointHeight: known.pointHeight, orientation: info.orientation, capabilities: known.capabilities
+        )
+    }
+
     private func makeEncoder(for size: CGSize) throws {
         let rested = restingEncoder
         restingEncoder = nil
@@ -553,7 +670,7 @@ actor StreamPipeline {
         encoder = nil
         if codec == .h264 {
             do {
-                if let rested, rested.sourceSize == size,
+                if let rested, rested.sourceSize == size, rested.encoder.fps == fps(for: size), rested.encoder.colours == .init(of: display.info),
                    !rested.encoder.lowLatency || VideoEncoder.lowLatencyWorks(width: rested.encoder.width, height: rested.encoder.height) {
                     rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
                     encoder = rested.encoder
@@ -565,6 +682,7 @@ actor StreamPipeline {
                 restingEncoder?.encoder.invalidate()
                 restingEncoder = nil
                 codec = .mjpeg
+                pacer.reset()
             }
         }
         if codec == .mjpeg {
@@ -584,8 +702,9 @@ actor StreamPipeline {
         let statistics = self.statistics
         let videoLog = reportsFoldableModel ? statisticsLog : nil
         return try VideoEncoder(
-            width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
+            width: encoded.width, height: encoded.height, fps: fps(for: size), bitrate: Int(bitrate.bitrateBps()),
             lowLatency: lowLatency ?? VideoEncoder.lowLatencyWorks(width: encoded.width, height: encoded.height),
+            colours: .init(of: display.info),
             liveCounts: liveCounts,
             lost: { [weak self] loss in
                 switch loss.kind {
@@ -627,6 +746,11 @@ actor StreamPipeline {
             failureStreak = 0
             silence = nil
         }
+        // The viewer already has this picture, from another time it was encoded: the loss costs that
+        // one try and says nothing about the next. While none of them has come out, the loss of any is
+        // the loss of the picture: one that is still on its way may be lost too.
+        if loss.kind == .dropped, !loss.needsKeyframe, loss.tag >= changedTag,
+           tagOut.load(ordering: .relaxed) >= changedTag { return }
         lossStreak += 1
         if loss.needsKeyframe { forceKeyframe = true }
         if case .failed(let status) = loss.kind {
@@ -649,7 +773,8 @@ actor StreamPipeline {
         } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
             replaceSilentEncoder()
             return
-        } else if !loss.needsKeyframe, loss.tag != pictureTag {
+        } else if !loss.needsKeyframe, loss.tag < changedTag {
+            // A newer picture follows.
             return
         }
         guard pending == nil, resend == nil else { return }
@@ -723,9 +848,9 @@ actor StreamPipeline {
         // As for a keyframe request: the pictures the silent encoder lost do not hold this one back.
         pacer.reset()
         if let pending {
-            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+            submit(pending.frame, times: pending.times, heldSeed: pending.seed)
         } else if let latest = display.latestFrame ?? display.standInFrame {
-            submit(latest, arrivedMicros: RemoteClock.nowMicros())
+            submit(latest, times: .now)
         }
     }
 
@@ -740,8 +865,10 @@ actor StreamPipeline {
         restingEncoder?.encoder.invalidate()
         restingEncoder = nil
         codec = .mjpeg
+        // What the pacer has learned of a simulator's ticks is for H.264 only.
+        pacer.reset()
         mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
-        link.send(.streamFormat(info()))
+        sendFormat(info())
         statisticsLog?("stream \(streamID): moved to JPEG: \(Self.describe(reason))")
         return true
     }
@@ -755,10 +882,81 @@ actor StreamPipeline {
         guard !Task.isCancelled else { return }
         resend = nil
         guard !stopped, pending == nil, let latest = display.latestFrame ?? display.standInFrame else { return }
-        submit(latest, arrivedMicros: RemoteClock.nowMicros())
+        submit(latest, times: .now)
+    }
+
+    /// How long a picture must stay before it is encoded again to sharpen it, how far apart the
+    /// further times are, and how many there are.
+    ///
+    /// A keyframe instead would be several times the size of the pictures around it, all at once,
+    /// and less sharp than a picture of text already is. At 60 a second the encoder's rate control
+    /// has nothing to spend on most of them; at ten a second each one gains, and together they stay
+    /// within the target bitrate.
+    static let sharpenAfter: Duration = .milliseconds(150)
+    static let sharpenEvery: Duration = .milliseconds(100)
+    static let sharpenTimes = 8
+
+    /// How long the encoder and the link may take to have room for it. An encoder can drop every
+    /// picture for two seconds, and a slow link takes as long to send what waits.
+    static let sharpenWait: Duration = .seconds(5)
+
+    /// For tests that count the pictures given to an encoder: false leaves still pictures as they are.
+    static let sharpensStillPictures = Mutex(true)
+
+    /// Encodes the picture the screen shows again a few times if it stays. While much of a screen
+    /// moves, the bitrate holds each picture to less detail than it has, and a screen that then
+    /// stays still would keep the last of them, blurred, until something changes: each time, the
+    /// encoder adds detail to what the viewer has. A picture that is sharp already costs next to
+    /// nothing.
+    private func sharpenWhenStill() {
+        guard encoder != nil, sharpeningsLeft > 0 else { return }
+        sharpenAt = .now + Self.sharpenAfter
+        sharpenUntil = .now + Self.sharpenWait
+        guard sharpening == nil else { return }
+        sharpening = Task { [weak self] in
+            while let next = await self?.sharpenIfStill() {
+                try? await Task.sleep(until: next, tolerance: .milliseconds(5), clock: .continuous)
+            }
+        }
+    }
+
+    /// Encodes the picture again if it has stayed long enough. Returns when to look again, or nil
+    /// when there is no more to do.
+    private func sharpenIfStill() -> ContinuousClock.Instant? {
+        // A task that was cancelled may have another in its place already.
+        guard !Task.isCancelled else { return nil }
+        let now = ContinuousClock.now
+        guard let encoder, !stopped, sharpeningsLeft > 0, now < sharpenUntil else {
+            sharpening = nil
+            return nil
+        }
+        guard now >= sharpenAt else { return sharpenAt }
+        sharpenAt = now + Self.sharpenEvery
+        // An encoder that is dropping pictures has no bits to spare, and `encoderLost` sees to the
+        // last picture; a link that is behind needs none added. Waiting for either costs no try.
+        let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
+        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.channel.queuedBytes <= congestionLimit,
+              !foldable || session.display === display,
+              let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
+        sharpeningsLeft -= 1
+        encode(latest, times: .now, heldSeed: nil, sharpening: true)
+        return sharpenAt
+    }
+
+    /// Allows all the tries again: for a new picture, and for a keyframe, which is less sharp than
+    /// what the tries before it had made of the picture.
+    private func refillSharpenings() {
+        sharpeningsLeft = Self.sharpensStillPictures.withLock { $0 } ? Self.sharpenTimes : 0
+    }
+
+    private func stopSharpening() {
+        sharpening?.cancel()
+        sharpening = nil
+        sharpeningsLeft = 0
     }
 
     private nonisolated func send(_ frame: EncodedFrame) {
+        tagOut.max(frame.tag, ordering: .relaxed)
         framesOut.add(1, ordering: .relaxed)
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
@@ -790,8 +988,13 @@ actor StreamPipeline {
         if let access { access.whileValid(send) } else { send() }
     }
 
+    /// The viewer's input is on its way to the device: what it changes is wanted at once.
+    nonisolated func inputArrived() {
+        lastInput.withLock { $0 = .now }
+    }
+
     private var congestionLimit: Int {
-        max(256 * 1024, Int(bitrate.bitrateBps()) / 8 / maxFPS * 4)
+        Int(bitrate.queueLimitBytes())
     }
 
     /// A new picture from the display.
@@ -804,19 +1007,35 @@ actor StreamPipeline {
         }
         let queued = link.channel.queuedBytes
         let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
-        if maxFPS == 60, codec == .h264, session.device.kind == .simulator {
-            pacer.simulatorUpdate(at: .now)
+        _ = sourceRate.drawn(at: frame.sourceTime)
+        let fps = self.fps(for: frame.pixelSize)
+        if fps != pacer.fps { pacer.setRate(fps) }
+        if fps == 60, codec == .h264, session.device.kind == .simulator {
+            let now = ContinuousClock.now
+            // As long as the page itself goes on putting quickness first after an input.
+            let touched = lastInput.withLock { $0 }.map { now - $0 < .seconds(1) } ?? false
+            pacer.simulatorUpdate(at: now, touched: touched, encodeTime: encoder?.encodeTime ?? .zero)
         }
         lastArrivalMicros = arrivedMicros
+        refillSharpenings()
         statistics.update { counts in
             counts.source += 1
             if let gap { counts.arrivalGaps.append(gap) }
             counts.mostQueued = max(counts.mostQueued, queued)
         }
-        submit(frame, arrivedMicros: arrivedMicros)
+        submit(frame, times: PictureTimes(drawnMicros: drawnMicros(frame, now: arrivedMicros), arrivedMicros: arrivedMicros))
     }
 
-    private func submit(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32? = nil) {
+    /// When the device drew a picture that has just come from the display. The browser and the iOS
+    /// app space the pictures by it, so it is the source's own time where there is one: the time the
+    /// picture came would carry the unevenness of its way here into their timeline.
+    private func drawnMicros(_ frame: DisplayFrame, now: UInt64) -> UInt64 {
+        let drawn = UInt64(max(0, frameClock.hostTime(of: frame)) * 1_000_000)
+        // The picture a display kept from before the stream began is what the device shows now.
+        return now &- drawn < 100_000 ? min(drawn, now) : now
+    }
+
+    private func submit(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32? = nil) {
         guard !stopped, !foldable || session.display === display else { return }
         let now = ContinuousClock.now
         var wait: Duration?
@@ -835,9 +1054,9 @@ actor StreamPipeline {
                 if congested { counts.congested += 1 } else { counts.paced += 1 }
             }
             if congested, reportsFoldableModel {
-                statisticsLog?("model video \(streamID) \(arrivedMicros) congested")
+                statisticsLog?("model video \(streamID) \(times.arrivedMicros) congested")
             }
-            pending = (frame, arrivedMicros, heldSeed ?? frame.surface.seed)
+            pending = (frame, times, heldSeed ?? frame.surface.seed)
             if trailing == nil {
                 trailing = Task { [weak self] in
                     // The wait is a few milliseconds: wake close to its end, not whenever the
@@ -852,7 +1071,7 @@ actor StreamPipeline {
             // A newer picture than the one waiting, allowed before the waiting one's timer fired.
             statistics.update { $0.replaced += 1 }
         }
-        encode(frame, arrivedMicros: arrivedMicros, heldSeed: heldSeed)
+        encode(frame, times: times, heldSeed: heldSeed)
     }
 
     private func flushPending() {
@@ -860,10 +1079,10 @@ actor StreamPipeline {
         trailing = nil
         guard let pending else { return }
         self.pending = nil
-        submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+        submit(pending.frame, times: pending.times, heldSeed: pending.seed)
     }
 
-    private func encode(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32?) {
+    private func encode(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32?, sharpening: Bool = false) {
         trailing?.cancel()
         trailing = nil
         resend?.cancel()
@@ -871,27 +1090,43 @@ actor StreamPipeline {
         pending = nil
         var force = false
         do {
-            if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
+            // An encoder keeps the rate it began with, and one told the wrong rate gives its pictures
+            // a fraction of their bits.
+            let otherRate = encoder.map { $0.fps != fps(for: frame.pixelSize) } ?? false
+            // A display can find out what its pictures are encoded in only with the first of them, and
+            // the encoder names it in its parameter sets.
+            let otherColour = encoder.map { $0.colours != .init(of: display.info) } ?? false
+            if frame.pixelSize != sourceSize || otherRate || otherColour || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
-                link.send(.streamFormat(info()))
+                // A new encoder begins with a keyframe that carries its parameter sets, which is
+                // all a viewer needs when it gives the same kind of pictures as the last one.
+                let format = info()
+                if !viewerKnows(format) { sendFormat(format) }
             }
             force = forceKeyframe
             forceKeyframe = false
-            pacer.encoded(at: .now)
+            if force { refillSharpenings() }
+            let sharpening = sharpening && !force
+            // The next change of the screen does not wait for a picture that shows nothing new.
+            if !sharpening { pacer.encoded(at: .now) }
             statistics.update { $0.encoded += 1 }
             let pixelsChanged = heldSeed.map { $0 != frame.surface.seed } ?? false
-            let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : arrivedMicros
+            let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : times.drawnMicros
             let captureMicros = max(sampledMicros, lastCaptureMicros + 1)
             lastCaptureMicros = captureMicros
             if let mjpegEncoder {
                 let data = try mjpegEncoder.encode(frame.surface, colorSpace: display.info.colorSpace)
                 send(EncodedFrame(
-                    keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros
+                    keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros
                 ))
             } else {
                 pictureTag &+= 1
+                if !sharpening {
+                    changedTag = pictureTag
+                    sharpenWhenStill()
+                }
                 try encoder?.encode(
-                    frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force, tag: pictureTag
+                    frame.surface, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros, forceKeyframe: force, tag: pictureTag
                 )
             }
         } catch let failure as VideoEncoder.EncodeFailure {
@@ -908,14 +1143,30 @@ actor StreamPipeline {
         let observation = LinkObservation(
             sendQueueBytes: UInt64(link.channel.queuedBytes),
             clientBacklogBytes: clientBacklog,
-            clientDroppedFrames: clientDropped
+            clientDroppedFrames: clientDropped,
+            clientLatencyMs: clientLatencyMs,
+            clientIdle: clientIdle
         )
         clientDropped = 0
+        clientLatencyMs = 0
+        clientIdle = false
         let previous = bitrate.bitrateBps()
         if let target = bitrate.observe(nowUs: RemoteClock.nowMicros(), observation: observation) {
             encoder?.setBitrate(Int(target))
             mjpegEncoder?.adjustQuality(congested: target < previous)
         }
+    }
+}
+
+/// When a picture was drawn and when it came, on `RemoteClock`.
+private struct PictureTimes {
+    var drawnMicros: UInt64
+    var arrivedMicros: UInt64
+
+    /// A picture sent again, or one the display had before the stream began.
+    static var now: PictureTimes {
+        let now = RemoteClock.nowMicros()
+        return PictureTimes(drawnMicros: now, arrivedMicros: now)
     }
 }
 

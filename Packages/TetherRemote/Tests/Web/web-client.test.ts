@@ -65,7 +65,7 @@ check('makes identities with fresh 32-byte keys', () => {
 check('reads typed pairing codes', () => {
   assert.equal(protocol.normalizeCode(' 123 456 '), '123456');
   assert.equal(protocol.normalizeCode('123-456'), '123456');
-  assert.equal(protocol.protocolVersion(), 16);
+  assert.equal(protocol.protocolVersion(), 17);
 });
 
 /**
@@ -80,7 +80,7 @@ function assertClientHello(bytes) {
   const body = bytes.subarray(5);
   assert.deepEqual([...body.subarray(0, 4)], [...Buffer.from('TTHR')]);
   // Big-endian minimum and maximum versions: older hosts still pair without newer features.
-  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 16]);
+  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 17]);
 }
 
 check('a pairing client opens with the Tether hello', () => {
@@ -244,6 +244,47 @@ check('configures the video decoder from the parameter sets', () => {
   const prefixed = new Uint8Array([0, 0, 0, 1, ...sps]);
   assert.equal(protocol.decoderConfig([prefixed, pps]).codec, 'avc1.640C1F');
   assert.equal(protocol.decoderConfig([pps]), undefined);
+  // This SPS has no VUI, so no colour description.
+  assert.equal(config.colorSpace, undefined);
+});
+
+check('the decoder configuration carries the colour description in the SPS', () => {
+  // Writes an SPS's bits, with emulation-prevention bytes, after its four header bytes.
+  const sps = (header: number[], write: (bits: number[], ue: (value: number) => void) => void) => {
+    const bits: number[] = [];
+    const put = (value: number, count: number) => { for (let i = count - 1; i >= 0; i--) bits.push((value >> i) & 1); };
+    const ue = (value: number) => { const code = value + 1; const length = code.toString(2).length; put(0, length - 1); put(code, length); };
+    write(bits, ue);
+    bits.push(1);
+    while (bits.length % 8) bits.push(0);
+    const out = [...header];
+    let zeros = 0;
+    for (let i = 0; i < bits.length; i += 8) {
+      const byte = bits.slice(i, i + 8).reduce((value, bit) => (value << 1) | bit, 0);
+      if (zeros >= 2 && byte <= 3) { out.push(3); zeros = 0; }
+      zeros = byte === 0 ? zeros + 1 : 0;
+      out.push(byte);
+    }
+    return new Uint8Array(out);
+  };
+  // A Constrained High 1280x720 SPS with a VUI whose colour description is `primaries`, with
+  // the BT.709 transfer function and matrix, as the host's encoder writes them.
+  const high = (primaries: number) => sps([0x67, 0x64, 0x0C, 0x1F], (bits, ue) => {
+    const put = (value: number, count: number) => { for (let i = count - 1; i >= 0; i--) bits.push((value >> i) & 1); };
+    ue(0); ue(1); ue(0); ue(0); put(0, 2); ue(0); ue(2); ue(1); put(0, 1); ue(79); ue(44); put(1, 1); put(1, 1); put(0, 1);
+    put(1, 1); put(0, 2); put(1, 1); put(5, 3); put(0, 1); put(1, 1); put(primaries, 8); put(1, 8); put(1, 8); put(0, 1);
+  });
+  const pps = new Uint8Array([0x68, 0xEE, 0x3C, 0xB0]);
+  assert.deepEqual(protocol.decoderConfig([high(12), pps]).colorSpace, {
+    primaries: 'smpte432', transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
+  assert.deepEqual(protocol.decoderConfig([high(1), pps]).colorSpace, {
+    primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
+  // Primaries WebCodecs has no name for are left to the browser.
+  assert.deepEqual(protocol.decoderConfig([high(22), pps]).colorSpace, {
+    transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
 });
 
 check('maps physical keys to HID usages', () => {
@@ -277,6 +318,10 @@ check('asks for the picture at the size it is shown, in device pixels', () => {
   assert.equal(wantedLongSide(760.2, 1), 761);
   assert.equal(wantedLongSide(760, 0), 760, 'an unknown pixel ratio counts as 1');
   assert.equal(wantedLongSide(2000, 2), MAX_LONG_SIDE);
+  // The largest iPhone (2868 pixels long) and the Duo's inner screen (2853) shown at full size on a
+  // Retina display get their native size, not a scaled-down one.
+  assert.equal(wantedLongSide(1434, 2), 2868);
+  assert.equal(wantedLongSide(1427, 2), 2854);
   assert.equal(wantedLongSide(40, 1), MIN_LONG_SIDE);
 });
 
@@ -299,6 +344,26 @@ check('starts the stream again only when the shown size changes a lot', () => {
   // Nothing laid out yet.
   assert.equal(resizedLongSide({ wanted: 0, requested: 1520, encoded: 1520 }), null);
   assert.equal(resizedLongSide({ wanted: 1520, requested: 1520, encoded: 0 }), null);
+});
+
+check('asks for exactly the size shown once it has settled', () => {
+  const { resizedLongSide } = mirrorModule;
+  const settled = (wanted: number, requested: number, encoded: number) =>
+    resizedLongSide({ wanted, requested, encoded, settled: true });
+  // Inside the band that is kept while the size may still change.
+  assert.equal(settled(1600, 1520, 1520), 1600);
+  assert.equal(settled(1500, 1520, 1520), 1500);
+  // The host made an odd size even, up or down: that is what was asked for.
+  assert.equal(settled(1521, 1521, 1522), null);
+  assert.equal(settled(1521, 1521, 1520), null);
+  assert.equal(settled(1521, 1520, 1520), null);
+  // All of the device's pixels are there already: only fewer of them can be asked for.
+  assert.equal(settled(2560, 2000, 1334), null);
+  assert.equal(settled(1300, 2000, 1334), 1300);
+  assert.equal(settled(1400, 0, 1334), null);
+  // A host that answers with another size than it was asked for is not asked the same again.
+  assert.equal(settled(1500, 1500, 1520), null);
+  assert.equal(settled(0, 1520, 1520), null);
 });
 
 check('sizes a foldable\'s stream for its larger screen once both have been shown', () => {
@@ -393,6 +458,53 @@ check('draws the body the Mac draws for each kind of device', () => {
   assert.equal(pixel.cutout?.kind, 'punch-hole');
   // A larger screen scales the body with it.
   assert.equal(frame.frameShape('phoneWithIsland', 804, 1748).screenRadius, 110);
+});
+
+check('a zoom stops on its way where each pixel of the device is one of the display\'s', () => {
+  const { pixelExactScale, zoomInScale, zoomOutScale, ZOOM_MAX, ZOOM_MIN } = frame;
+  assert.equal(pixelExactScale(3, 2), 1.5);
+  assert.equal(pixelExactScale(2, 2), 1);
+  assert.equal(pixelExactScale(3, 1), ZOOM_MAX);
+  assert.equal(pixelExactScale(3, 0), 3, 'an unknown pixel ratio counts as 1');
+  assert.equal(pixelExactScale(null, 2), null);
+  assert.equal(pixelExactScale(NaN, 2), null);
+  // 1.25 → 1.5 → 1.875, where a plain step would go from 1.25 to 1.5625, and the same way back.
+  assert.equal(zoomInScale(1.25, 1.5), 1.5);
+  assert.equal(zoomInScale(1.5, 1.5), 1.875);
+  assert.equal(zoomOutScale(1.875, 1.5), 1.5);
+  assert.equal(zoomOutScale(1.5, 1.5), 1.2);
+  // A step that would end within a hundredth of it stops there; one that starts there leaves it.
+  assert.equal(zoomInScale(1.199, 1.5), 1.5);
+  assert.equal(zoomOutScale(1.876, 1.5), 1.5);
+  assert.equal(zoomInScale(1.495, 1.5), 1.495 * 1.25);
+  assert.equal(zoomOutScale(1.505, 1.5), 1.505 / 1.25);
+  // Out of reach of this step, or not known: a plain one.
+  assert.equal(zoomInScale(1, 1.5), 1.25);
+  assert.equal(zoomInScale(1, null), 1.25);
+  assert.equal(zoomInScale(ZOOM_MAX, ZOOM_MAX), null);
+  assert.equal(zoomInScale(2.9, ZOOM_MAX), ZOOM_MAX);
+  assert.equal(zoomOutScale(ZOOM_MIN, ZOOM_MIN), null);
+});
+
+check('a picture that is its screen to a pixel or two is drawn at its own size', () => {
+  const { picturePlace } = frame;
+  // 188.3 by 409.4 CSS pixels at a pixel ratio of 2 is 376.6 by 818.8; the host sent 376 by 818.
+  const screen = { x: 20.35, y: 12.2, width: 188.3, height: 409.4 };
+  assert.deepEqual(picturePlace(screen, { width: 376, height: 818 }, 2), { x: 20.5, y: 12.5, width: 188, height: 409 });
+  assert.deepEqual(picturePlace(screen, { width: 378, height: 820 }, 2), { x: 20, y: 12, width: 189, height: 410 });
+  // On whole pixels of the display at every pixel ratio, however the browser is zoomed.
+  for (const ratio of [1, 1.1, 1.5, 2, 2.2, 3]) {
+    const place = picturePlace({ x: 7.77, y: 3.33, width: 300.4 / ratio, height: 651.7 / ratio }, { width: 300, height: 652 }, ratio);
+    assert.equal(Math.round(place.width * ratio * 1e6) / 1e6, 300);
+    assert.equal(Math.round(place.height * ratio * 1e6) / 1e6, 652);
+    for (const at of [place.x, place.y]) assert.ok(Math.abs(at * ratio - Math.round(at * ratio)) < 1e-9);
+  }
+  // Another size, in either direction, is scaled to the screen: while a zoom runs, on the canvas.
+  assert.equal(picturePlace(screen, { width: 376, height: 822 }, 2), screen);
+  assert.equal(picturePlace(screen, { width: 372, height: 818 }, 2), screen);
+  assert.equal(picturePlace(screen, { width: 376, height: 818 }, 1), screen);
+  // Nothing drawn yet.
+  assert.equal(picturePlace(screen, { width: 0, height: 0 }, 2), screen);
 });
 
 check('steps zoom scales and supports custom zoomScale in frameLayout', () => {

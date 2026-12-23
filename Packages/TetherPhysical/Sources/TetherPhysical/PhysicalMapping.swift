@@ -50,8 +50,9 @@ public enum PhysicalMapping {
             backendID: backendID,
             unavailabilityReason: reason,
             connection: isSimulator ? nil : connectionKind(transport),
-            // Only a real device has one; devicectl's simulated devices report none that means anything.
-            serialNumber: isSimulator ? nil : hardware?.serialNumber.flatMap { $0.isEmpty ? nil : $0 }
+            // Only a real device has these; devicectl's simulated devices report none that means anything.
+            serialNumber: isSimulator ? nil : hardware?.serialNumber.flatMap { $0.isEmpty ? nil : $0 },
+            enclosureColor: isSimulator ? nil : hardware?.enclosureColor.flatMap(enclosureColor)
         )
         return DeviceRecord(
             descriptor: descriptor,
@@ -61,6 +62,19 @@ public enum PhysicalMapping {
             transportType: transport,
             tunnelAddress: isSimulator ? nil : tunnelAddress(of: device)
         )
+    }
+
+    /// The finish of a device's housing as `DeviceDescriptor.enclosureColor` has it, or nil for a
+    /// form Tether does not know.
+    static func enclosureColor(_ value: JSONValue) -> String? {
+        if case .number(let index)? = value["index"], let index = Int(exactly: index) { return String(index) }
+        guard case .array(let values)? = value["rgb"], values.count == 3 else { return nil }
+        let parts = values.compactMap { value -> UInt8? in
+            guard case .number(let part) = value else { return nil }
+            return UInt8(exactly: part)
+        }
+        guard parts.count == 3 else { return nil }
+        return String(format: "#%02X%02X%02X", parts[0], parts[1], parts[2])
     }
 
     /// The device's address on the CoreDevice tunnel, or nil while there is no tunnel.
@@ -152,6 +166,11 @@ public enum PhysicalMapping {
         if has("customizeappearancesettings") || has("customizeuistyle") { result.insert(.settings) }
         if has("simulatelocation") { result.insert(.location) }
         return result
+    }
+
+    /// Whether the device's CoreDevice display service can stream its screen (iOS 27 onward).
+    static func offersDisplayStream(features: Set<String>) -> Bool {
+        features.contains("com.apple.coredevice.feature.startmediastream")
     }
 
     /// Whether the device offers the HID service live input goes to (dtuhidd's digitizer).

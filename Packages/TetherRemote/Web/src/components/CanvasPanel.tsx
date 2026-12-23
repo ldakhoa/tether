@@ -18,7 +18,7 @@ import {
   panBy, resizeFromCorner, revealBox, sameViewport, stageMargin, toCanvas, wheelZoomFactor, zoomAbout, zoomTo,
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
-import { foldableDisplayKind } from '../lib/frame.ts';
+import { deviceMetalProperties, foldableDisplayKind } from '../lib/frame.ts';
 import type { Connection } from '../lib/connection.ts';
 import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
 import { InputController } from '../lib/input.ts';
@@ -734,6 +734,7 @@ const CanvasDevice = memo(function CanvasDevice({
       canvas,
       codecPreference,
       keepsEnded: () => pageSessions.keepsSessions,
+      inUse: () => Boolean(input?.isTouching),
       canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
       onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
       modelCanvas: modelCanvasRef.current,
@@ -837,6 +838,8 @@ const CanvasDevice = memo(function CanvasDevice({
     }
   }, [streamable, hold, takingOver, id, connection, protocol, codecPreference, intent]);
 
+  useEffect(() => engineRef.current?.mirror.updateDevice(device), [device]);
+
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
     engineRef.current?.mirror.setDisplayScale(zoom);
@@ -935,6 +938,8 @@ const CanvasDevice = memo(function CanvasDevice({
     '--outline-x': `${outlineX}px`,
     '--outline-y': `${outlineY}px`,
     '--margin': `${margin}px`,
+    // The body and its buttons in the model's own metal.
+    ...deviceMetalProperties(device),
   } as CSSProperties;
 
   return (

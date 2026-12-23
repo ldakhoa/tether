@@ -55,7 +55,7 @@ enum DeviceFrameRenderer {
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
         context.translateBy(x: CGFloat(origin.x) - exact.x, y: CGFloat(origin.y) - exact.y)
-        draw(geometry, palette: DeviceFramePalette(dark: dark), colorSpace: colorSpace, in: context)
+        draw(geometry, palette: DeviceFramePalette(dark: dark, metalRGB: shape.metalRGB), colorSpace: colorSpace, punchScreenHole: true, in: context)
 
         guard let mask = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -64,9 +64,27 @@ enum DeviceFrameRenderer {
         mask.translateBy(x: 0, y: CGFloat(height))
         mask.scaleBy(x: 1, y: -1)
         mask.translateBy(x: CGFloat(origin.x) - exact.x, y: CGFloat(origin.y) - exact.y)
-        mask.addPath(screenPath(geometry))
+        // Clip the screen mask inside the body, expanding the screen path by 1px so the picture
+        // covers the anti-aliased edge under the bezel's rounded opening with zero alpha seam.
+        let bodyPath = DeviceFrameLayers.roundedPath(
+            in: geometry.bodyInCanvas.scaled(by: geometry.scale),
+            radius: shape.bodyCornerRadius * geometry.scale,
+            corners: shape.bodyCorners?.scaled(by: geometry.scale)
+        )
+        let sPath = screenPath(geometry)
+        mask.saveGState()
+        mask.addPath(bodyPath)
+        mask.clip()
+        mask.addPath(sPath)
         mask.setFillColor(gray: 1, alpha: 1)
         mask.fillPath()
+        if shape.hasFrame, shape.screenCornerRadius > 0 || shape.screenCorners != nil {
+            mask.addPath(sPath)
+            mask.setStrokeColor(gray: 1, alpha: 1)
+            mask.setLineWidth(2)
+            mask.strokePath()
+        }
+        mask.restoreGState()
 
         guard let image = context.makeImage(), let screenMask = mask.makeImage() else { return nil }
         return DeviceFrameArtwork(
@@ -88,7 +106,13 @@ enum DeviceFrameRenderer {
     }
 
     /// Draws the device in canvas points times `geometry.scale`, in a top-left coordinate system.
-    private static func draw(_ geometry: MirrorGeometry, palette: DeviceFramePalette, colorSpace: CGColorSpace, in context: CGContext) {
+    private static func draw(
+        _ geometry: MirrorGeometry,
+        palette: DeviceFramePalette,
+        colorSpace: CGColorSpace,
+        punchScreenHole: Bool,
+        in context: CGContext
+    ) {
         let s = geometry.scale
         let shape = geometry.shape
         // The side buttons first: the body covers their inner ends.
@@ -101,25 +125,28 @@ enum DeviceFrameRenderer {
         }
 
         let body = geometry.bodyInCanvas.scaled(by: s)
-        let bodyRadius = min(shape.bodyCornerRadius * s, body.width / 2, body.height / 2)
-        let bodyPath = shape.bodyCorners.map { $0.scaled(by: s).path(in: body, continuous: false) }
-            ?? CGPath(roundedRect: body, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
+        let bodyPath = DeviceFrameLayers.roundedPath(
+            in: body,
+            radius: shape.bodyCornerRadius * s,
+            corners: shape.bodyCorners?.scaled(by: s)
+        )
         context.addPath(bodyPath)
         context.setFillColor(palette.body.cgColor)
         context.fillPath()
 
         if shape.hasFrame {
-            // The metal band: a ring at the body's edge, lighter at the top.
+            // The metal band: a ring at the body's edge, lighter at the top, using continuous
+            // curves so the outer body, metal band and screen corners run parallel.
             let band = shape.bandWidth * s
             let inner = body.insetBy(dx: band, dy: band)
             let innerRadius = max(0, shape.bodyCornerRadius * s - band)
             let ring = CGMutablePath()
             ring.addPath(bodyPath)
-            if let corners = shape.bodyCorners {
-                ring.addPath(corners.scaled(by: s).inset(by: band).path(in: inner, continuous: false))
-            } else {
-                ring.addRoundedRect(in: inner, cornerWidth: min(innerRadius, inner.width / 2), cornerHeight: min(innerRadius, inner.height / 2))
-            }
+            ring.addPath(DeviceFrameLayers.roundedPath(
+                in: inner,
+                radius: innerRadius,
+                corners: shape.bodyCorners?.scaled(by: s).inset(by: band)
+            ))
             if let gradient = CGGradient(colorsSpace: colorSpace, colors: palette.metal.map(\.cgColor) as CFArray, locations: [0, 1]) {
                 context.saveGState()
                 context.addPath(ring)
@@ -136,12 +163,14 @@ enum DeviceFrameRenderer {
             context.fillPath()
         }
 
-        // The screen: a hole the picture shows through.
-        context.saveGState()
-        context.setBlendMode(.clear)
-        context.addPath(screenPath(geometry))
-        context.fillPath()
-        context.restoreGState()
+        if punchScreenHole {
+            // The screen: a hole the picture shows through.
+            context.saveGState()
+            context.setBlendMode(.clear)
+            context.addPath(screenPath(geometry))
+            context.fillPath()
+            context.restoreGState()
+        }
 
         if shape.hasFrame {
             context.addPath(DeviceFrameLayers.detailPath(geometry))

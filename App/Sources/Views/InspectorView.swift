@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import TetherTheme
 import TetherCore
 import TetherInspector
@@ -573,19 +574,22 @@ struct SessionCard: View {
             return
         }
         let counter = FrameCounter()
-        let counting = Task {
-            for await _ in display.frames() { counter.count += 1 }
+        let frames = display.frames(keeping: 4)
+        // Off the main thread, which has the window to keep moving.
+        let counting = Task.detached(priority: .utility) {
+            for await _ in frames { counter.add() }
         }
         defer { counting.cancel() }
-        var last = 0
         // The first frame is the latest one, replayed: do not count it.
         try? await Task.sleep(for: .milliseconds(50))
-        last = counter.count
+        var last = (count: counter.count, time: ContinuousClock.now)
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            framesPerSecond = (display as? PollingDisplay)?.framesPerSecond ?? Double(counter.count - last)
-            last = counter.count
+            let now = (count: counter.count, time: ContinuousClock.now)
+            framesPerSecond = (display as? PollingDisplay)?.framesPerSecond
+                ?? Double(now.count - last.count) / ((now.time - last.time) / .seconds(1))
+            last = now
             if mirror.device.kind == .physical, mirror.capabilities.contains(.foldable), !Task.isCancelled {
                 let current = await mirror.diagnostics()
                 if !Task.isCancelled { diagnostics = current }
@@ -594,9 +598,12 @@ struct SessionCard: View {
     }
 }
 
-@MainActor
-private final class FrameCounter {
-    var count = 0
+private final class FrameCounter: Sendable {
+    private let frames = Atomic(0)
+
+    var count: Int { frames.load(ordering: .relaxed) }
+
+    func add() { frames.add(1, ordering: .relaxed) }
 }
 
 /// Reconnect (or Start), with the rest in its menu.

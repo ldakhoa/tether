@@ -8,7 +8,18 @@ public enum DeviceScreenState: Equatable, Sendable {
 }
 
 public protocol DeviceAudioPreview: AnyObject, Sendable {
-    func setAudioPreviewEnabled(_ enabled: Bool)
+    /// Plays the device's sound on this Mac.
+    ///
+    /// - Parameter preferred: The sound matters more than a sharper picture where the device's
+    ///   sharpest stream carries none.
+    func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool)
+}
+
+extension DeviceAudioPreview {
+    /// Plays the device's sound where the picture's source carries it.
+    public func setAudioPreviewEnabled(_ enabled: Bool) {
+        setAudioPreviewEnabled(enabled, preferred: false)
+    }
 }
 
 public struct DeviceCapabilities: OptionSet, Hashable, Sendable, Codable {

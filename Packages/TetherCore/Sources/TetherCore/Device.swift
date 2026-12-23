@@ -95,6 +95,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// The device's form factor when the backend knows it (Android tablets and foldables).
     /// Nil lets the UI infer the shape from `platform`, `modelIdentifier` and `modelName`.
     public var formFactor: DeviceFormFactor?
+    /// The finish of a real device's housing as the device reports it: Apple's number for it, such
+    /// as "8", or a colour as "#RRGGBB". Nil when the backend does not know it.
+    public var enclosureColor: String?
     /// A conservative subset of session features the backend can announce
     /// without booting the device or opening a transport. Nil on older snapshots.
     public var inventoryCapabilities: DeviceCapabilities?
@@ -126,6 +129,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         isTemporary: Bool = false,
         serialNumber: String? = nil,
         formFactor: DeviceFormFactor? = nil,
+        enclosureColor: String? = nil,
         inventoryCapabilities: DeviceCapabilities? = nil
     ) {
         self.id = id
@@ -148,6 +152,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor
+        self.enclosureColor = enclosureColor
         self.inventoryCapabilities = inventoryCapabilities
     }
 

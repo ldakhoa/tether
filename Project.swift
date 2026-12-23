@@ -155,7 +155,8 @@ let project = Project(
                     inputPaths: [
                         "$(SRCROOT)/Tools/panel-preview/build.sh", "$(SRCROOT)/Tools/panel-preview/Preview.swift",
                         "$(SRCROOT)/Tools/panel-preview/CoreDeviceClientSupport.swift",
-                        "$(SRCROOT)/Tools/panel-preview/CoreDevice.swift", "$(SRCROOT)/Tools/panel-preview/CoreDeviceUtilities.swift"
+                        "$(SRCROOT)/Tools/panel-preview/CoreDevice.swift", "$(SRCROOT)/Tools/panel-preview/CoreDeviceUtilities.swift",
+                        "$(SRCROOT)/Packages/TetherPhysical/Sources/TetherPhysical/Display/DeviceStream/StreamLedger.swift"
                     ],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether-panel-preview"]
                 ),
@@ -342,6 +343,7 @@ let project = Project(
                 .package(product: "TetherInspectorTesting"),
                 .package(product: "TetherLookin"),
                 .package(product: "TetherPhysical"),
+                .package(product: "TetherPresentation"),
                 .package(product: "TetherPrompts"),
                 .package(product: "TetherRecording"),
                 .package(product: "TetherRemoteHost"),

@@ -18,6 +18,8 @@ public struct FakeDisplayAnimationStatistics: Sendable, Equatable {
     /// The longest a frame was held back on purpose before it was published (see `jitterMilliseconds`
     /// in `startAnimating`), in microseconds.
     public var longestDelayMicros = 0
+    /// Frames held back in bursts (see `burstFrames` in `startAnimating`).
+    public var burstFrames = 0
 }
 
 extension FakeDisplay {
@@ -46,8 +48,9 @@ extension FakeDisplay {
     /// picture of an app does not scroll on its own, and the bar alone tells the frames apart.
     ///
     /// Drawing is a copy of a prepared picture and a few filled spans, not a CoreGraphics
-    /// redraw, and frames go to a ring of surfaces so a consumer reading one is never drawn over
-    /// by the next. A strict timer paces them, anchored at the start so that it does not drift.
+    /// redraw, and a frame goes into a surface that nobody has a picture in, so a consumer that
+    /// keeps one is never drawn over by another. A strict timer paces them, anchored at the start
+    /// so that it does not drift.
     /// `render(touch:)` then only moves the touch indicator. Calling this again restarts the
     /// animation at the new rate.
     ///
@@ -56,19 +59,32 @@ extension FakeDisplay {
     /// generator seeded with `seed`, so a run can be repeated. The picture still advances one step
     /// a frame. The delay is kept below the frame interval, so frames stay in order and none is
     /// skipped.
-    public func startAnimating(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1) {
+    ///
+    /// `burstFrames` withholds that many consecutive frames once in every `burstEveryFrames` (at a
+    /// place in each such stretch drawn from the same generator) and delivers them together, right
+    /// before the frame after them, as a Wi-Fi link does when it stalls for a moment. At most 4.
+    ///
+    /// With `stampsFrames`, each frame carries the time it was drawn at as its `sourceTime`, as the
+    /// video of a real device does. Without it the display cannot tell, as a simulator's cannot.
+    /// With `grain`, the picture is fine noise at a new place every frame instead of rows: it takes
+    /// all the bits an encoder is given, so a stream of it fills its target bitrate.
+    public func startAnimating(
+        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1, stampsFrames: Bool = false,
+        burstFrames: Int = 0, burstEveryFrames: Int = 30, grain: Bool = false
+    ) {
         let rate = min(max(framesPerSecond.isFinite ? framesPerSecond : 60, 1), 1000)
         let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
         let animator = FakeDisplayAnimator(
             width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
-            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed, still: pictureImage()
-        ) { [weak self] surface in
+            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed,
+            burstFrames: burstFrames, burstEveryFrames: burstEveryFrames, grain: grain, still: pictureImage()
+        ) { [weak self] surface, drawnAt in
             guard let self else { return }
             let next = sequence.withLock { value -> UInt64 in
                 value += 1
                 return value
             }
-            broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+            broadcaster.send(DisplayFrame(surface: surface, sequence: next, sourceTime: stampsFrames ? drawnAt : nil, info: info))
         }
         let previous = self.animator.withLock { current -> FakeDisplayAnimator? in
             defer { current = animator }
@@ -101,16 +117,32 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let scale: Double
     private let intervalNanoseconds: Int
     private let jitterMicroseconds: Int
+    private let burstFrames: Int
+    private let burstEveryFrames: Int
+    private let grain: Bool
+    /// Rows of noise beyond a picture's height: how many places a grain picture can start at.
+    private static let grainRows = 1024
+    private let patternExtraRows: Int
+    private var grainPlaces = SplitMix64(seed: 11)
+    /// The frame number the current stretch's burst starts at.
+    private var burstStart = -1
+    /// Frames withheld by the current burst, oldest first.
+    private var withheld: [(hold: SurfaceHold, drawnAt: TimeInterval, drawnUptime: UInt64)] = []
     private var random: SplitMix64
-    private let publish: @Sendable (IOSurface) -> Void
+    /// Takes a frame and when it was due, on `HostClock`.
+    private let publish: @Sendable (IOSurface, TimeInterval) -> Void
     private let queue = DispatchQueue(label: "dev.tether.fake-display-animation", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     // The animation queue tallies the raw tick counts from the timer.
     private var timerTicks = 0
     private var deliveries = 0
+    /// When frame 0 was drawn: frame times are counted from it.
+    private var startedAt: TimeInterval = 0
     // Only the animation queue reads or replaces this frame.
-    private var pendingFrame: IOSurface?
+    private var pendingFrame: (hold: SurfaceHold, drawnAt: TimeInterval)?
     private let ring: [IOSurface]
+    /// The one of the ring that was drawn into last.
+    private var lastInRing = -1
     /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
     private let pattern: UnsafeMutableRawPointer
     private let stride: Int
@@ -125,13 +157,17 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     init(
         width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
-        still: CGImage? = nil, publish: @escaping @Sendable (IOSurface) -> Void
+        burstFrames: Int = 0, burstEveryFrames: Int = 30, grain: Bool = false,
+        still: CGImage? = nil, publish: @escaping @Sendable (IOSurface, TimeInterval) -> Void
     ) {
         self.width = width
         self.height = height
         self.scale = scale
         self.intervalNanoseconds = max(Int((1e9 / framesPerSecond).rounded()), 1)
         self.jitterMicroseconds = max(jitterMicroseconds, 0)
+        // A burst and the frame being drawn fit in the ring, so that they need no surfaces of their own.
+        self.burstFrames = min(max(burstFrames, 0), Self.ringSize - 2)
+        self.burstEveryFrames = max(burstEveryFrames, self.burstFrames + 2)
         self.random = SplitMix64(seed: seed)
         self.publish = publish
         self.ring = (0..<Self.ringSize).map { _ in FakeDisplay.makeSurface(width: width, height: height) }
@@ -140,10 +176,14 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         self.barWidth = max(Int((Double(FakeDisplay.animationBarWidth) * scale).rounded()), 1)
         self.bandRows = min(Int((54 * scale).rounded()), height)
         self.scrolls = still == nil
-        let rows = height + periodRows
+        self.grain = grain
+        self.patternExtraRows = grain ? Self.grainRows : periodRows
+        let rows = height + patternExtraRows
         pattern = UnsafeMutableRawPointer.allocate(byteCount: stride * rows, alignment: 16384)
         pattern.initializeMemory(as: UInt8.self, repeating: 0, count: stride * rows)
-        if let still {
+        if grain {
+            drawGrain(rows: rows)
+        } else if let still {
             drawStill(still)
         } else {
             drawPattern(rows: rows)
@@ -157,7 +197,10 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     /// Draws frame 0 now, then one frame every interval.
     func start() {
-        queue.sync { drawNextFrame() }
+        queue.sync {
+            startedAt = HostClock.now
+            drawNextFrame()
+        }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         // A repeating timer's fire times are `start + n * interval`, with no leeway.
         // A late handler can still receive several elapsed ticks in one delivery.
@@ -209,10 +252,22 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     }
 
     private func publishPendingFrame() {
-        guard let surface = pendingFrame else { return }
+        guard let frame = pendingFrame else { return }
         pendingFrame = nil
-        publish(surface)
+        publish(frame.hold.surface, frame.drawnAt)
         counts.withLock { $0.frames += 1 }
+    }
+
+    /// A surface that nobody has a picture in. When every one of the ring is in use it is one of its own, which
+    /// goes with its picture.
+    private func freeSurface() -> IOSurface {
+        for step in 1...ring.count {
+            let index = (lastInRing + step) % ring.count
+            guard !ring[index].isInUse else { continue }
+            lastInRing = index
+            return ring[index]
+        }
+        return FakeDisplay.makeSurface(width: width, height: height)
     }
 
     private func drawNextFrame() {
@@ -221,16 +276,19 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         let started = DispatchTime.now().uptimeNanoseconds
         let number = frameNumber
         frameNumber += 1
-        let surface = ring[number % ring.count]
+        let surface = freeSurface()
+        let hold = SurfaceHold(surface)
         surface.lock(options: [], seed: nil)
         let base = surface.baseAddress
 
         // The rows: a window onto the prepared pattern, scrolled.
-        let scroll = scrolls ? (number * FakeDisplay.animationScrollStep) % periodRows : 0
+        let scroll =
+            grain ? Int(grainPlaces.next() % UInt64(Self.grainRows))
+            : scrolls ? (number * FakeDisplay.animationScrollStep) % periodRows : 0
         memcpy(base, pattern + scroll * stride, height * stride)
 
         // The light band at the top, which makes an upside-down picture obvious.
-        if scrolls {
+        if scrolls, !grain {
             var band: UInt32 = 0xFFF2_F2F2
             for row in 0..<bandRows { memset_pattern4(base + row * stride, &band, width * 4) }
         }
@@ -264,10 +322,34 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         }
 
         surface.unlock(options: [], seed: nil)
-        let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        let finished = DispatchTime.now().uptimeNanoseconds
+        let spent = Int((finished - started) / 1000)
+        let drawnAt = startedAt + Double(timerTicks) * Double(intervalNanoseconds) / 1e9
+        if burstFrames > 0, number > 0 {
+            // Each stretch of `burstEveryFrames` withholds `burstFrames` in a row, from a place drawn
+            // once per stretch, and lets them go together just before the frame after them.
+            let stretch = number % burstEveryFrames
+            if stretch == 0 || burstStart < 0 {
+                burstStart = number - stretch + Int(random.next() % UInt64(burstEveryFrames - burstFrames))
+            }
+            if number >= burstStart, number < burstStart + burstFrames {
+                withheld.append((hold, drawnAt, finished))
+                counts.withLock { $0.burstFrames += 1 }
+                return
+            }
+            if !withheld.isEmpty {
+                let longest = Int((finished - withheld[0].drawnUptime) / 1000)
+                for frame in withheld {
+                    publish(frame.hold.surface, frame.drawnAt)
+                    counts.withLock { $0.frames += 1 }
+                }
+                withheld.removeAll()
+                counts.withLock { $0.longestDelayMicros = max($0.longestDelayMicros, longest) }
+            }
+        }
         // Keep the drawing timer free to fire while a finished frame waits for delivery.
         let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
-        pendingFrame = surface
+        pendingFrame = (hold, drawnAt)
         if delay == 0 {
             publishPendingFrame()
         } else {
@@ -292,6 +374,24 @@ final class FakeDisplayAnimator: @unchecked Sendable {
             )
         else { return }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// Faint grey noise in squares of eight pixels: video compression cannot predict it, and stronger
+    /// or finer noise would make an encoder leave pictures out at the bitrate of a slow link.
+    private func drawGrain(rows: Int) {
+        var random = SplitMix64(seed: 7)
+        for row in 0..<rows {
+            let line = (pattern + row * stride).assumingMemoryBound(to: UInt32.self)
+            if row % 8 != 0 {
+                memcpy(line, pattern + (row - 1) * stride, stride)
+                continue
+            }
+            for column in Swift.stride(from: 0, to: width, by: 8) {
+                let grey = UInt32(116 + random.next() % 24)
+                let pixel = 0xFF00_0000 | grey << 16 | grey << 8 | grey
+                for next in column..<min(column + 8, width) { line[next] = pixel }
+            }
+        }
     }
 
     /// The rows pattern once: a gradient that repeats every period, with a light rounded row in

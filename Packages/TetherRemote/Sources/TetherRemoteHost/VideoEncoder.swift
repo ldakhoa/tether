@@ -1,4 +1,5 @@
 #if os(macOS)
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -17,6 +18,8 @@ struct EncodedFrame: Sendable {
     var captureMicros: UInt64
     /// When the picture reached the stream, before any pacing wait.
     var arrivedMicros: UInt64
+    /// The `tag` the picture was given in `VideoEncoder.encode`.
+    var tag: UInt64 = 0
 }
 
 /// A picture the encoder gave no frame for.
@@ -57,6 +60,10 @@ final class VideoEncoder: @unchecked Sendable {
     let height: Int32
     /// Whether the encoder uses low-latency rate control.
     let lowLatency: Bool
+    /// What the pictures are encoded in. The stream says Display P3 of those that are, and BT.709 of
+    /// all others.
+    let colours: Colours
+    private let pictureColours: CFDictionary?
     /// Whether each picture is completed as it is given: an encoder without low-latency rate
     /// control that runs in software keeps pictures to look ahead. A hardware one gives each
     /// frame as soon without being asked, and asking makes `encode` wait for it.
@@ -64,6 +71,10 @@ final class VideoEncoder: @unchecked Sendable {
     private let gaveFrame = Atomic(false)
     /// Whether a frame has come out of this encoder.
     var hasGivenFrame: Bool { gaveFrame.load(ordering: .relaxed) }
+    private let encodeTimes = Mutex<Duration?>(nil)
+    /// How long a picture takes on its way through the encoder, over the last pictures; zero before
+    /// the first has come out.
+    var encodeTime: Duration { encodeTimes.withLock { $0 } ?? .zero }
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
@@ -86,8 +97,11 @@ final class VideoEncoder: @unchecked Sendable {
         var errorDescription: String? { "The video encoder gives no frames." }
     }
 
+    /// The pictures a second the bitrate is shared out over. An encoder keeps the rate it began with.
+    let fps: Int
+
     init(
-        width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true,
+        width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true, colours: Colours = .sRGB,
         liveCounts: HostLiveCounts = .unowned,
         lost: (@Sendable (EncoderLoss) -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
@@ -97,8 +111,11 @@ final class VideoEncoder: @unchecked Sendable {
         }
         self.liveCounts = liveCounts
         self.width = width
+        self.fps = fps
         self.height = height
         self.lowLatency = lowLatency
+        self.colours = colours
+        pictureColours = Self.pictureColours(colours)
         self.output = output
         self.lost = lost
 
@@ -135,10 +152,7 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_AverageBitRate: bitrate,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 10,
             kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: true,
-            kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
-            kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
-            kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-        ]
+        ].merging(Self.colourProperties(colours)) { _, colour in colour }
         for (key, value) in properties {
             // Some keys are not supported by every encoder; the defaults are fine then.
             _ = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
@@ -164,6 +178,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
         VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
         VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: Self.matrix)
         transfer = transferSession
         liveCounts.add(.encoders)
     }
@@ -171,6 +186,52 @@ final class VideoEncoder: @unchecked Sendable {
     deinit {
         invalidate()
     }
+
+    /// What a display's pictures are encoded in, as far as a stream can say it.
+    enum Colours: Sendable {
+        case sRGB
+        case displayP3
+        /// Any other space, such as BT.2020 or a linear one.
+        case other
+
+        /// From what the display says of its pictures; one that says nothing is sRGB.
+        init(of info: DisplayInfo) {
+            let name = info.colorSpaceName ?? CGColorSpace.sRGB as String
+            self = name == CGColorSpace.displayP3 as String ? .displayP3 : name == CGColorSpace.sRGB as String ? .sRGB : .other
+        }
+    }
+
+    /// What the stream says its pictures are, in the SPS's VUI: Display P3 or BT.709 primaries, and the
+    /// BT.709 transfer function and Y'CbCr matrix. A Display P3 display's pictures are not converted:
+    /// they are sent as Display P3, which a viewer shows as such (or maps to sRGB), where BT.709
+    /// primaries would make it show them less saturated than they are. Browsers draw the BT.709
+    /// transfer function as sRGB's, which both kinds of display use.
+    static func colourProperties(_ colours: Colours) -> [CFString: Any] {
+        [
+            kVTCompressionPropertyKey_ColorPrimaries: primaries(colours),
+            kVTCompressionPropertyKey_TransferFunction: transferFunction,
+            kVTCompressionPropertyKey_YCbCrMatrix: matrix,
+        ]
+    }
+
+    /// The same, said of a picture for the encoder. A picture that says anything else of its colours,
+    /// or nothing, goes through a conversion of the encoder's own. That takes time, and a picture that
+    /// names other colours comes out less sharp and in other colours. Nil for a picture that needs the
+    /// conversion: the stream has no words for what it is encoded in.
+    private static func pictureColours(_ colours: Colours) -> CFDictionary? {
+        guard colours != .other else { return nil }
+        return [
+            kCVImageBufferColorPrimariesKey: primaries(colours),
+            kCVImageBufferTransferFunctionKey: transferFunction,
+            kCVImageBufferYCbCrMatrixKey: matrix,
+        ] as CFDictionary
+    }
+
+    private static func primaries(_ colours: Colours) -> CFString {
+        colours == .displayP3 ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2
+    }
+    private static var transferFunction: CFString { kCVImageBufferTransferFunction_ITU_R_709_2 }
+    private static var matrix: CFString { kCVImageBufferYCbCrMatrix_ITU_R_709_2 }
 
     func invalidate() {
         let wasInvalid = lock.withLock { invalid -> Bool in
@@ -195,7 +256,8 @@ final class VideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
     }
 
-    /// Encodes `surface`. `tag` comes back in the `EncoderLoss` if the picture gives no frame.
+    /// Encodes `surface`. `tag` comes back in the `EncodedFrame`, or in the `EncoderLoss` if the
+    /// picture gives no frame.
     ///
     /// Throws `EncodeFailure` when the encoder could not take the picture, and `DeviceError` when
     /// the display's surface could not be read.
@@ -208,9 +270,11 @@ final class VideoEncoder: @unchecked Sendable {
             ?? (lowLatency ? Self.simulatedLowLatencyLoss.withLock({ $0 })?(width, height, forceKeyframe) : nil) {
             let lost = self.lost
             let report = EncoderLoss(kind: loss, tag: tag, needsKeyframe: forceKeyframe)
-            DispatchQueue.global().async { lost?(report) }
+            let deliver = Self.simulatedLossReport.withLock { $0 } ?? { report in DispatchQueue.global().async(execute: report) }
+            deliver { lost?(report) }
             return
         }
+        let begun = ContinuousClock.now
         var source: Unmanaged<CVPixelBuffer>?
         let surfaceRef = unsafeBitCast(surface, to: IOSurfaceRef.self)
         guard CVPixelBufferCreateWithIOSurface(nil, surfaceRef, nil, &source) == kCVReturnSuccess, let source = source?.takeRetainedValue() else {
@@ -228,6 +292,13 @@ final class VideoEncoder: @unchecked Sendable {
         let copied = VTPixelTransferSessionTransferImage(transfer, from: source, to: destination)
         guard copied == noErr else {
             throw EncodeFailure(status: copied)
+        }
+        // The scaled picture took over what the surface says of its colours. Those are not the stream's
+        // words, and what the display says is what counts: a simulator's surface says Display P3
+        // although it holds sRGB.
+        if let pictureColours {
+            CVBufferRemoveAllAttachments(destination)
+            CVBufferSetAttachments(destination, pictureColours, .shouldPropagate)
         }
         let options: CFDictionary? = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let output = self.output
@@ -250,11 +321,16 @@ final class VideoEncoder: @unchecked Sendable {
                 return
             }
             // A frame that cannot be read is still a reference for the frames after it.
-            guard let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+            guard var frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
                 lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: true))
                 return
             }
-            self?.gaveFrame.store(true, ordering: .relaxed)
+            frame.tag = tag
+            // An encoder's first picture takes several times as long as those after it.
+            if let self, gaveFrame.exchange(true, ordering: .relaxed) {
+                let time = ContinuousClock.now - begun
+                encodeTimes.withLock { $0 = $0.map { $0 + (time - $0) / 8 } ?? time }
+            }
             output(frame)
         }
         guard status == noErr else {
@@ -271,6 +347,10 @@ final class VideoEncoder: @unchecked Sendable {
     /// it gives no frame, as a real encoder's rate control or a failing encoder would. Nil (the
     /// default) encodes every picture.
     static let simulatedLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
+
+    /// For tests: delivers the report of a simulated loss, as late as the test likes. Nil (the
+    /// default) reports each at once, on a queue of the system's.
+    static let simulatedLossReport = Mutex<(@Sendable (_ report: @escaping @Sendable () -> Void) -> Void)?>(nil)
 
     /// For tests: as `simulatedLoss`, for low-latency encoders only, as an encoder that gives no
     /// frame in low-latency mode at some sizes does. Checked after `simulatedLoss`.
@@ -348,6 +428,14 @@ final class VideoEncoder: @unchecked Sendable {
         }
         guard copied == kCMBlockBufferNoErr else { return nil }
         return EncodedFrame(keyframe: keyframe, parameterSets: parameterSets, data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros)
+    }
+
+    /// `fps`, or 60 when pictures of this size at that rate are more than H.264 level 5.2 allows:
+    /// browsers and devices may refuse to decode a higher level. A rate in between would leave out
+    /// some of the device's pictures and make its movement uneven.
+    static func rateWithinLevel(_ fps: Int, width: Int32, height: Int32) -> Int {
+        let macroblocks = Int((width + 15) / 16) * Int((height + 15) / 16)
+        return macroblocks * fps <= 2_073_600 ? fps : min(fps, 60)
     }
 
     /// The encoded size for a source of `pixelSize` whose longer side may not exceed `maxLongSide`

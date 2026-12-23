@@ -23,6 +23,8 @@ private final class DisplayView: DeviceDisplay {
     var stillness: Duration? { underlying.stillness }
 
     func frames() -> AsyncStream<DisplayFrame> { underlying.frames() }
+
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame> { underlying.frames(keeping: count) }
 }
 
 /// An open connection to one running Android emulator or physical Android device.

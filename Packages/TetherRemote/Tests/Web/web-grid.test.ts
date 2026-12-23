@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import { GRID_PREVIEW, gridPage } from '../../Web/src/lib/grid.ts';
+import { holdStream, restartOver } from '../../Web/src/lib/streamHold.ts';
 import type { Device } from '../../Web/src/types.ts';
 
 class Decoder {
@@ -113,7 +114,7 @@ async function session(t) {
   };
   deliver({ type: 'established', version: 4 });
 
-  const tile = (preview = true, stageId = '', keepsEnded?: () => boolean, onEnded?: (deviceId: string, reason: string | null) => void) => {
+  const tile = (preview = true, stageId = '', keepsEnded?: () => boolean, onEnded?: (deviceId: string, reason: string | null) => void, inUse?: () => boolean) => {
     const changes = [];
     const context = { setTransform() {}, rotate() {}, drawImage() {} };
     const canvas = { getContext: () => context, style: {}, hidden: true };
@@ -121,6 +122,7 @@ async function session(t) {
       connection, protocol, canvas, stage: { id: stageId, dataset: {}, clientWidth: 300, clientHeight: 400 },
       preview: preview ? GRID_PREVIEW : undefined,
       keepsEnded,
+      inUse,
       onEnded,
       onChange: () => {
         if (changes.at(-1) !== mirror.status) changes.push(mirror.status);
@@ -240,6 +242,145 @@ test('reversing a zoom keeps the decoder while a settled zoom requests the sharp
   assert.ok(f.requests()[1].maxLongSide > 400);
 });
 
+test('a stream a little off the size shown is asked for again once nothing moves, and drawn pixel for pixel', async (t) => {
+  const f = await session(t);
+  Object.assign(globalThis, { devicePixelRatio: 2 });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'devicePixelRatio'); });
+  let clock = performance.now();
+  t.mock.method(performance, 'now', () => clock);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = (ms: number) => {
+    for (let n = 0; n < ms; n += 10) {
+      clock += 10;
+      t.mock.timers.tick(10);
+    }
+  };
+  const answer = (index: number, width: number, height: number) => {
+    const reply = started(f.requests()[index], index + 1);
+    Object.assign(reply.result.info, { width, height, pointWidth: 99 });
+    f.deliver(reply, frame(index + 1));
+  };
+  const { mirror, canvas } = f.tile(false, 'stage');
+  const opening = mirror.show('phone');
+  assert.equal(f.requests()[0].maxLongSide, 800);
+  answer(0, 396, 800);
+  await opening;
+  Decoder.instances[0].deliver(undefined, 396, 800);
+  f.refresh();
+  // The screen is laid out 186.12 by 376 CSS pixels: 372.24 by 752 of the display's.
+  assert.ok(Math.abs(Number.parseFloat(canvas.style.width) - 186.12) < 1e-9);
+
+  // A gesture that goes on is not interrupted by a new stream.
+  for (let n = 0; n < 5; n += 1) {
+    mirror.inputSent();
+    advance(700);
+  }
+  assert.equal(f.requests().length, 1);
+  advance(1800);
+  assert.equal(f.requests().length, 2);
+  assert.equal(f.requests()[1].maxLongSide, 752);
+
+  answer(1, 372, 752);
+  await Promise.resolve();
+  Decoder.instances.at(-1).deliver(undefined, 372, 752);
+  f.refresh();
+  assert.equal(canvas.width, 372);
+  assert.deepEqual([canvas.style.left, canvas.style.top, canvas.style.width, canvas.style.height],
+    ['57px', '12px', '186px', '376px']);
+  advance(5000);
+  assert.equal(f.requests().length, 2);
+});
+
+test('a stream is not asked for again only for sharpness while something goes on with the one there is', async (t) => {
+  const f = await session(t);
+  Object.assign(globalThis, { devicePixelRatio: 2 });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'devicePixelRatio'); });
+  let clock = performance.now();
+  t.mock.method(performance, 'now', () => clock);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = async (ms: number) => {
+    for (let n = 0; n < ms; n += 10) {
+      clock += 10;
+      t.mock.timers.tick(10);
+    }
+    for (let n = 0; n < 10; n += 1) await Promise.resolve();
+  };
+  const answer = (index: number, width: number, height: number) => {
+    const reply = started(f.requests()[index], index + 1);
+    Object.assign(reply.result.info, { width, height, pointWidth: 99 });
+    f.deliver(reply, frame(index + 1));
+  };
+  const stopped = () => f.sent.filter((message) => message.type === 'stopStream').map((message) => message.streamId);
+  let inUse = true;
+  const { mirror } = f.tile(false, 'stage', undefined, undefined, () => inUse);
+  const opening = mirror.show('phone');
+  answer(0, 396, 800);
+  await opening;
+  Decoder.instances[0].deliver(undefined, 396, 800);
+  f.refresh();
+
+  // A finger rests on the screen: it went down once, and nothing is sent while it does not move.
+  mirror.inputSent();
+  await advance(10_000);
+  assert.equal(f.requests().length, 1);
+  // It lifts, and a flow is recorded or replayed.
+  inUse = false;
+  const release = holdStream('phone');
+  await advance(10_000);
+  assert.equal(f.requests().length, 1);
+  release();
+  await advance(1500);
+  assert.equal(f.requests().length, 2);
+
+  // The screen is touched again before the host has answered: the finger keeps its stream.
+  inUse = true;
+  answer(1, 372, 752);
+  await advance(10);
+  assert.equal(mirror.streamId, 1);
+  assert.deepEqual(stopped(), [2]);
+  await advance(10_000);
+  assert.equal(f.requests().length, 2);
+  inUse = false;
+  await advance(2000);
+  assert.equal(f.requests().length, 3);
+
+  // A replay that starts now waits for the host's answer, which it has the page refuse.
+  const releaseReplay = holdStream('phone');
+  let waiting = true;
+  const wait = restartOver('phone', new AbortController().signal).then(() => { waiting = false; });
+  await advance(10);
+  assert.equal(waiting, true);
+  answer(2, 372, 752);
+  await wait;
+  assert.equal(mirror.streamId, 1);
+  assert.deepEqual(stopped(), [2, 3]);
+  releaseReplay();
+
+  await advance(2000);
+  assert.equal(f.requests().length, 4);
+  answer(3, 372, 752);
+  await advance(10);
+  assert.equal(mirror.streamId, 4);
+  assert.deepEqual(stopped(), [2, 3, 1]);
+  await advance(5000);
+  assert.equal(f.requests().length, 4);
+});
+
+test('on the canvas a stream a little off the size shown stays as it is', async (t) => {
+  const f = await session(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mirror } = f.tile(false);
+  const opening = mirror.show('phone');
+  const reply = started(f.requests()[0], 1);
+  Object.assign(reply.result.info, { width: 200, height: 400 });
+  f.deliver(reply, frame(1));
+  await opening;
+  Decoder.instances[0].deliver(undefined, 200, 400);
+  f.refresh();
+  for (let n = 0; n < 500; n += 1) t.mock.timers.tick(10);
+  assert.equal(f.requests().length, 1);
+});
+
 test('the first picture of a newly selected device fills the empty stage and subsequent frames wait for refresh', async (t) => {
   const f = await session(t);
   const { mirror, canvas } = f.tile(false, 'stage');
@@ -340,6 +481,49 @@ test('early painting releases the picture now but counts it only on refresh, nev
   f.refresh(now + 3);
   assert.equal(shown.mock.callCount(), 31);
   assert.equal(skipped.mock.callCount(), 1);
+});
+
+test('while a simulator is touched, its answers are painted over the ticks, which count as passed over', async (t) => {
+  const f = await session(t);
+  const { mirror } = f.tile(false);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const opening = mirror.show('phone', { ...device(0), id: 'phone' });
+  const reply = started(f.requests()[0], 1);
+  reply.result.info.codec = 'h264';
+  f.deliver(reply);
+  await opening;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const shown = t.mock.method(f.connection, 'frameDisplayed');
+  const skipped = t.mock.method(f.connection, 'frameSkipped');
+  let painted = 0;
+  const tickUs = (index: number) => Math.round(index * 1_000_000 / 60);
+  // The screen was still: the stream begins with a tick that has an answer.
+  for (let index = 0; index < 60; index += 1) {
+    if (index === 40) {
+      shown.mock.resetCalls();
+      skipped.mock.resetCalls();
+      painted = 0;
+    }
+    const start = index * 1000 / 60;
+    const decode = (afterMs: number, captureTimeUs: number) => {
+      now = start + afterMs;
+      f.deliver({ ...frame(1), captureTimeUs });
+      Decoder.instances[0].deliver(() => { painted += 1; });
+    };
+    mirror.inputSent();
+    decode(2, tickUs(index));
+    now = start + 6;
+    t.mock.timers.tick(4);
+    if (index >= 40) assert.equal(painted, (index - 40) * 2 + 1);
+    decode(7, tickUs(index) + 5000);
+    if (index >= 40) assert.equal(painted, (index - 40) * 2 + 2);
+    now = start + 10;
+    f.refresh(now);
+  }
+  const answers = Array.from({ length: 20 }, (_, n) => [1, tickUs(40 + n) + 5000, 3]);
+  assert.deepEqual(shown.mock.calls.map((call) => call.arguments), answers);
+  assert.equal(skipped.mock.callCount(), 20);
 });
 
 test('canvas mirrors keep both platforms at full rate and accept deltas after a short absence', async (t) => {

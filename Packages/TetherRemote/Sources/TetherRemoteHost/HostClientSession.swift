@@ -323,11 +323,14 @@ actor HostClientSession {
             newestFold[deviceID] = requestID
             runningFolds[deviceID]?.cancel()
             input.send(message, to: deviceID, grant: grant)
-        case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _),
-             .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
+        case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _):
+            for stream in streams.values where stream.deviceID == deviceID { stream.inputArrived() }
+            input.send(message, to: deviceID, grant: grant)
+        case .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
             input.send(message, to: deviceID, grant: grant)
         case .foldableTouches(let streamID, _, _):
             guard let stream = streams[streamID] else { return }
+            stream.inputArrived()
             input.send(message, to: stream.deviceID, grant: grant)
         case .listTools(let requestID):
             listTools(requestID: requestID)
@@ -956,6 +959,7 @@ actor HostClientSession {
         guard deviceTask == nil else { return }
         let updates = registry.deviceUpdates()
         let registered = isBrowser && version >= 16
+        let drawsDevices = isBrowser && version >= 17
         let registry = self.registry
         let link = self.link
         let server = self.server
@@ -980,6 +984,14 @@ actor HostClientSession {
             defer { relays.forEach { $0.cancel() } }
             var devices: [DeviceDescriptor]?
             var waits: [String: StartWait] = [:]
+            var appearances: Set<RemoteDeviceAppearance> = []
+            /// Goes out before the list, so the page draws a new device right from the start.
+            func sendAppearances(of devices: [DeviceDescriptor]) {
+                let current = Set(devices.compactMap(RemoteDeviceAppearance.init))
+                guard drawsDevices, current != appearances else { return }
+                appearances = current
+                link.send(.deviceAppearances(devices: Array(current)))
+            }
             for await change in changes {
                 switch change {
                 case .devices(let list): devices = list
@@ -1003,9 +1015,11 @@ actor HostClientSession {
                             registrationId: row.registration
                         )
                     }
+                    sendAppearances(of: ordered)
                     link.send(.registeredDevices(devices: inventory))
                 } else {
                     let ordered = await server.ordered(devices)
+                    sendAppearances(of: ordered)
                     link.send(.devices(devices: ordered.map { RemoteDevice($0, waiting: waits[$0.id.rawValue]) }))
                 }
                 if case .devices = change { await self?.devicesChanged(devices) }
@@ -1142,6 +1156,12 @@ actor HostClientSession {
             let reportsFoldableModel = version >= 4 && isBrowser && StreamPipeline.isAppleFoldable(session.device)
             let fleetMember = clientID.flatMap { server.sessionPerson(forClient: $0)?.memberID }
             let videoSettings = fleetMember == nil ? server.browserVideo : server.browserVideo.forFleet()
+            var ended: (@Sendable () -> Void)?
+            if reportsFoldableModel {
+                ended = { [weak self] in
+                    Task { await self?.replacementEnded(streamID, of: request.deviceId) }
+                }
+            }
             let pipeline = StreamPipeline(
                 streamID: streamID, deviceID: request.deviceId, session: session, display: display, link: link,
                 maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide),
@@ -1152,7 +1172,8 @@ actor HostClientSession {
                 videoSettings: isBrowser ? videoSettings : nil,
                 statisticsLog: server.logsStreamStatistics ? server.log : nil,
                 liveCounts: liveCounts,
-                access: grant
+                access: grant,
+                ended: ended
             )
             let info = try await pipeline.prepare()
             guard !closed else { await pipeline.stop(); return }
@@ -1162,7 +1183,7 @@ actor HostClientSession {
             }
             if reportsFoldableModel {
                 for stream in streams.values where stream.deviceID == request.deviceId {
-                    await stream.retireFoldableModel()
+                    await stream.retireFoldableModel(for: streamID)
                 }
             }
             // Shutdown, a registry refresh or a reconnect may have retired this session
@@ -1180,6 +1201,14 @@ actor HostClientSession {
             if server.microphones.enabled { await reportMicrophone(pipeline) }
         } catch {
             if !closed { link.send(.reply(requestId: requestID, result: .failed(RemoteError(error)))) }
+        }
+    }
+
+    /// A stream that others of its device stood back for has ended, or never came to run. A browser that
+    /// did not take it goes on with the one it has.
+    private func replacementEnded(_ streamID: UInt32, of deviceID: String) async {
+        for stream in streams.values where stream.deviceID == deviceID {
+            await stream.replacementEnded(streamID)
         }
     }
 

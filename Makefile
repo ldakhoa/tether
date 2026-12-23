@@ -225,7 +225,7 @@ test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
 	$(FLEET_HEAVY) npm --prefix Fleet/Web test
 
 test-web: remote-core ## Build and test the browser client
-	$(HEAVY) node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'
+	$(HEAVY) node --test --import ./Packages/TetherRemote/Web/scripts/testLimit.ts 'Packages/TetherRemote/Tests/Web/*.test.ts'
 	$(HEAVY) npm --prefix Fleet/Web test
 	$(HEAVY) node --test 'Tools/tether-middleware/test/*.test.mjs'
 

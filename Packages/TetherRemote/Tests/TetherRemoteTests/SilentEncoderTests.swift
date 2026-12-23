@@ -62,6 +62,7 @@ extension EncoderHookTests {
         static func start(
             _ loop: Loopback, codecs: [VideoCodec] = [.h264], wider: Bool = false
         ) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+            StreamPipeline.sharpensStillPictures.withLock { $0 = false }
             let client = try await loop.pairCore()
             let request = StreamRequest(
                 deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: wider ? widerMaxLongSide : maxLongSide, codecs: codecs

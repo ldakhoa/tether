@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import IOSurface
+import Synchronization
 import TetherCore
 import Testing
 
@@ -42,6 +43,25 @@ struct DeviceMappingTests {
         #expect(iPad.descriptor.serialNumber == "SERIAL0000")
         let simulator = try #require(PhysicalMapping.record(for: device(Fixture.simulatorID), includeSimulators: true))
         #expect(simulator.descriptor.serialNumber == nil)
+    }
+
+    @Test func theHousingsFinishIsReadInBothItsForms() throws {
+        func color(_ json: String, of id: String = Fixture.phoneID) throws -> String? {
+            var device = try device(id)
+            var hardware = try #require(device.hardware)
+            hardware.enclosureColor = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+            device.hardwareProperties = hardware
+            device.properties?.hardware = hardware
+            return try #require(PhysicalMapping.record(for: device, includeSimulators: true)).descriptor.enclosureColor
+        }
+        #expect(try color(#"{"index": 8}"#) == "8")
+        #expect(try color(#"{"rgb": [51, 102, 9]}"#) == "#336609")
+        // Whatever else a later version may say draws the model's own finish.
+        for json in ["{}", "8", "null", #""8""#, #"{"index": 8.5}"#, #"{"rgb": [1, 2]}"#, #"{"rgb": [1, 2, 256]}"#, #"{"rgb": [1, 2, "3"]}"#] {
+            #expect(try color(json) == nil, "\(json)")
+        }
+        #expect(try color(#"{"index": 8}"#, of: Fixture.simulatorID) == nil)
+        #expect(try PhysicalMapping.record(for: device(Fixture.phoneID))?.descriptor.enclosureColor == nil)
     }
 
     @Test func unreachableWatchSaysWhatToDo() throws {
@@ -247,6 +267,45 @@ struct DisplayMappingTests {
         #expect(display.latestFrame?.surface === image)
     }
 
+    /// Of two pictures that the connection delivers together, a mirror that only got the newer one
+    /// would show the older one for twice as long.
+    @Test func everyPictureOfABurstReachesAMirrorInItsOwnColours() async throws {
+        let displayP3 = CGColorSpace.displayP3 as String
+        let info = DisplayInfo(pixelSize: CGSize(width: 16, height: 16), scale: 1, colorSpaceName: displayP3)
+        let display = PollingDisplay(info: info) { throw CancellationError() }
+        let pictures = try (0..<3).map { _ in try #require(IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4])) }
+        var mirror = display.frames(keeping: 3).makeAsyncIterator()
+        var preview = display.frames().makeAsyncIterator()
+        for picture in pictures { display.publish(picture, video: true) }
+        for picture in pictures {
+            let frame = try #require(await mirror.next())
+            #expect(frame.surface === picture)
+            #expect(frame.surface.isShownAsDrawn(colorSpaceName: displayP3))
+        }
+        #expect(await preview.next()?.surface === pictures[2])
+    }
+
+    @Test func screenshotsAreTakenOnlyWhileSomeoneWatches() async throws {
+        let taken = Mutex(0)
+        let context = try #require(CGContext(data: nil, width: 4, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        let display = PollingDisplay(info: DisplayInfo(pixelSize: CGSize(width: 4, height: 8), scale: 1), interval: .milliseconds(1)) {
+            taken.withLock { $0 += 1 }
+            return image
+        }
+        #expect(taken.withLock { $0 } == 0)
+        let mirror = Task { for await _ in display.frames() {} }
+        while taken.withLock({ $0 }) < 3 { try await Task.sleep(for: .milliseconds(1)) }
+        mirror.cancel()
+        await mirror.value
+        // One may still be under way.
+        try await Task.sleep(for: .milliseconds(50))
+        let before = taken.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(taken.withLock { $0 } == before)
+    }
+
     @Test func captureColorSpaces() {
         #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_P3_D65 as String) == CGColorSpace.displayP3 as String)
         #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_ITU_R_2020 as String) == CGColorSpace.itur_2020 as String)
@@ -259,23 +318,83 @@ struct DisplayMappingTests {
         #expect(!ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "abcdeg"))
     }
 
-    @Test func captureSourceMatchesByUDIDThenCoreDeviceIDThenAUniqueName() {
+    @Test func captureSourceMatchesByUDIDThenCoreDeviceIDThenAUniqueName() throws {
         let sources = [(uniqueID: "other-id", name: "Test iPad"), (uniqueID: "unrelated-id", name: "Test iPhone")]
         let udid = "00000000-0000A001"
         let coreID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
         // The UDID wins when a source has it.
-        let withUDID = ScreenCaptureSources.match(sources + [(uniqueID: "000000000000a001", name: "x")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(withUDID?.index == 2 && withUDID?.key == .udid)
+        let withUDID = try ScreenCaptureSources.match(sources + [(uniqueID: "000000000000a001", name: "x")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withUDID.index == 2 && withUDID.key == .udid)
         // Newer devices name the source with a UUID: the CoreDevice identifier.
-        let withID = ScreenCaptureSources.match(sources + [(uniqueID: coreID.lowercased(), name: "y")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(withID?.index == 2 && withID?.key == .coreDeviceID)
+        let withID = try ScreenCaptureSources.match(sources + [(uniqueID: coreID.lowercased(), name: "y")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withID.index == 2 && withID.key == .coreDeviceID)
         // Otherwise the one source named like the device.
-        let byName = ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(byName?.index == 1 && byName?.key == .name)
+        let byName = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(byName.index == 1 && byName.key == .name)
         // Never a guess between two sources with the same name, or without a name.
-        #expect(ScreenCaptureSources.match(sources + [(uniqueID: "third-id", name: "Test iPhone")], udid: udid, name: "Test iPhone") == nil)
-        #expect(ScreenCaptureSources.match(sources, udid: udid, name: nil) == nil)
-        #expect(ScreenCaptureSources.match(sources, udid: udid, name: "Missing") == nil)
+        #expect(throws: ScreenCaptureSources.NoMatch.severalSourcesNamed) {
+            try ScreenCaptureSources.match(sources + [(uniqueID: "third-id", name: "Test iPhone")], udid: udid, name: "Test iPhone")
+        }
+        #expect(throws: ScreenCaptureSources.NoMatch.nameless) { try ScreenCaptureSources.match(sources, udid: udid, name: nil) }
+        #expect(throws: ScreenCaptureSources.NoMatch.notListed) { try ScreenCaptureSources.match(sources, udid: udid, name: "Missing") }
+    }
+
+    /// Two phones called the same, and only the other one's screen is on the cable.
+    @Test func aCaptureSourceIsNotTakenByANameThatAnotherDeviceHas() throws {
+        typealias Known = ScreenCaptureSources.KnownDevice
+        let udid = "00000000-0000A001"
+        let sources = [(uniqueID: "unrelated-id", name: "Anna\u{2019}s iPhone")]
+        func match(_ others: [Known]) throws -> ScreenCaptureSources.MatchKey {
+            let found = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: "core-1", name: "Anna's iPhone", known: others)
+            return found.key
+        }
+        // As a person reads them: the kind of apostrophe, the case and the spaces do not tell them apart.
+        for name in ["Anna's iPhone", "Anna\u{2019}s\u{a0}iPhone ", "anna's iphone"] {
+            #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) {
+                try match([Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: name)])
+            }
+        }
+        #expect(try match([Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPad")]) == .name)
+        // The same phone under an identifier from an earlier pairing.
+        #expect(try match([Known(udid: "000000000000a001", coreDeviceID: "core-0", name: "Anna's iPhone")]) == .name)
+        // Its own identifier needs no name.
+        let own = try ScreenCaptureSources.match([(uniqueID: "000000000000A001", name: "Anna's iPhone")], udid: udid, name: "Anna's iPhone",
+                                                 known: [Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPhone")])
+        #expect(own.key == .udid)
+    }
+
+    /// A phone that was replaced stays listed, and the new one got its name with the backup.
+    @Test(arguments: [
+        ("wired", nil, true), ("wired", "localNetwork", false), ("wired", "wired", false), ("wired", "sameMachine", false),
+        ("localNetwork", nil, false), (nil, nil, false),
+    ] as [(String?, String?, Bool)])
+    func aNameCountsBesideADeviceThatIsNotConnected(wanted: String?, twin: String?, isTaken: Bool) throws {
+        typealias Known = ScreenCaptureSources.KnownDevice
+        let udid = "00000000-0000A001"
+        let known = [
+            Known(udid: udid, coreDeviceID: "core-1", name: "Test iPhone", transport: wanted),
+            Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Test iPhone", transport: twin),
+            Known(udid: "00000000-0000A003", coreDeviceID: "core-3", name: "Test iPhone"),
+        ]
+        let search = Result {
+            try ScreenCaptureSources.match([(uniqueID: "unrelated-id", name: "Test iPhone")], udid: udid, coreDeviceID: "core-1",
+                                           name: "Test iPhone", known: known)
+        }
+        if isTaken {
+            #expect(try search.get().key == .name)
+        } else {
+            #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) { try search.get() }
+        }
+    }
+
+    /// The other phone was renamed since it was listed, but its source has its identifier.
+    @Test(arguments: ["00000000-0000A002", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"])
+    func aCaptureSourceWithAnotherDevicesIdentifierIsNeverTaken(identifier: String) {
+        let other = ScreenCaptureSources.KnownDevice(udid: "00000000-0000A002", coreDeviceID: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", name: "Old name")
+        #expect(throws: ScreenCaptureSources.NoMatch.sourceOfAnotherDevice) {
+            try ScreenCaptureSources.match([(uniqueID: identifier.lowercased(), name: "Test iPhone")], udid: "00000000-0000A001",
+                                           name: "Test iPhone", known: [other])
+        }
     }
 }
 

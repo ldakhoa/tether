@@ -47,6 +47,13 @@ interface Simulation {
   hidden?: { from: number; to: number };
   /** The page's clock minus the host's, in ms: the presenter must not depend on it. */
   clockOffsetMs?: number;
+  /** How much faster the host's clock runs than the page's, in parts per million. */
+  hostClockPpm?: number;
+  /**
+   * How much later than `latencyMs` frame `index`, captured at `captureMs`, is decoded, in place
+   * of up to `noiseMs`: a model of a link or a decoder. `next` gives repeatable numbers in [0, 1).
+   */
+  delivery?: (index: number, captureMs: number, next: () => number) => number;
   /** The person's finger is on the device in this period: the page says so at every refresh. */
   touching?: { from: number; to: number; lateLimit?: number };
   /** Submit an eligible frame between two animation callbacks. */
@@ -77,7 +84,8 @@ interface Outcome {
 
 function simulate({
   fps, hz = 60, phaseMs = 0, latencyMs = 8, noiseMs = 0.5, jitterMs = 0, seconds = 10, stalls = [],
-  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {}, touching, earlyPaint = false,
+  hidden, clockOffsetMs = 123_456.789, hostClockPpm = 0, delivery, seed = 1, late = {}, offCadence = {}, touching,
+  earlyPaint = false,
 }: Simulation): Outcome {
   const next = random(seed);
   const presenter = new Presenter<number>();
@@ -100,7 +108,8 @@ function simulate({
   for (let index = 0; index * interval < end; index += 1) {
     const stamped = index * interval + next() * jitterMs + (offCadence[index] ?? 0);
     // In order, as a socket and a decoder deliver them.
-    const ready = Math.max(blockedUntil(stamped + latencyMs + next() * noiseMs + (late[index] ?? 0)), lastReady + 0.2);
+    const noise = delivery ? delivery(index, stamped, next) : next() * noiseMs;
+    const ready = Math.max(blockedUntil(stamped + latencyMs + noise + (late[index] ?? 0)), lastReady + 0.2);
     lastReady = ready;
     captureMs.push(stamped);
     readyMs.push(ready);
@@ -124,7 +133,8 @@ function simulate({
   let maxQueue = 0;
   for (const event of events) {
     if (event.kind === 'frame') {
-      const pushed = presenter.add((event.stamp + clockOffsetMs) * 1000, event.index, event.t, { hidden: isHidden(event.t) });
+      const hostMs = event.stamp * (1 + hostClockPpm / 1e6) + clockOffsetMs;
+      const pushed = presenter.add(hostMs * 1000, event.index, event.t, { hidden: isHidden(event.t) });
       for (const frame of pushed) skipped.add(frame.value);
       if (earlyPaint && !isHidden(event.t)) {
         const early = presenter.takeEarly(event.t);
@@ -192,6 +202,11 @@ function latencies(outcome: Outcome, fromMs = 1000): number[] {
 }
 
 const max = (values: number[]) => values.reduce((a, b) => Math.max(a, b), -Infinity);
+/** The value a fraction `q` of the way through the sorted values. */
+const quantile = (values: number[], q: number) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+};
 
 check('a stream at the refresh rate shows exactly one new frame per refresh in every phase', () => {
   for (let phase = 0; phase < 16.6; phase += 0.5) {
@@ -217,6 +232,9 @@ check('early painting preserves 60 distinct pictures per second at every refresh
     assert.deepEqual(outcome.presentedAt.slice(60), simulate(stream).presentedAt.slice(60));
   }
 });
+
+/** What the page says of a simulator's frames: it can publish a step twice. */
+const simulator = { stepMs: 1000 / 60 };
 
 function steadyPresenter(refreshMs = 1000 / 60) {
   const presenter = new Presenter<number>();
@@ -256,6 +274,169 @@ check('a second arrival cannot overwrite a submitted picture, and clearing a str
   assert.deepEqual(presenter.clear(), []);
   presenter.add(100, 0, 541);
   assert.equal(presenter.refresh(543).show?.value, 0);
+});
+
+check('during a gesture the answer to a touch is painted over the tick it belongs to', () => {
+  const touched = steadyPresenter();
+  touched.interacted(501, 5);
+  touched.add(500_000, 30, 502);
+  assert.equal(touched.takeEarly(506)?.show.value, 30);
+  touched.add(504_000, 31, 507, simulator);
+  assert.equal(touched.earlyDelayMs(507), 0);
+  assert.equal(touched.takeEarly(507)?.show.value, 31);
+  assert.equal(touched.length, 0);
+  assert.deepEqual(touched.refresh(510), { show: null, skipped: [] });
+  // The next tick goes on as usual.
+  touched.add(516_667, 32, 519);
+  assert.equal(touched.takeEarly(520)?.show.value, 32);
+  touched.add(533_333, 33, 525);
+  assert.equal(touched.takeEarly(525), null, 'the next step keeps its own refresh');
+
+  const watched = steadyPresenter();
+  watched.add(500_000, 30, 502);
+  assert.equal(watched.takeEarly(506)?.show.value, 30);
+  watched.add(504_000, 31, 507);
+  assert.equal(watched.takeEarly(507), null, 'nobody waits for an answer');
+});
+
+check('of two waiting pictures of the same tick, the newer one is painted', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  presenter.add(500_000, 30, 502);
+  presenter.add(504_000, 31, 505, simulator);
+  const early = presenter.takeEarly(506);
+  assert.equal(early?.show.value, 31);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [30]);
+});
+
+check('a simulator that publishes every tick twice keeps its timeline and shows every answer', () => {
+  const presenter = steadyPresenter();
+  const step = 1000 / 60;
+  const shown: number[] = [];
+  let painted: number | undefined;
+  let latest: number | undefined;
+  for (let i = 30; i < 330; i++) {
+    const tick = i * step;
+    // The person drags; the tick shows the old position, the app's answer follows 5 ms later.
+    presenter.interacted(tick, 5);
+    for (const [captured, value] of [[tick, i - 0.5], [tick + 5, i]]) {
+      presenter.add(captured * 1000, value, captured + 2, simulator);
+      const wait = presenter.earlyDelayMs(captured + 2);
+      if (wait === null || captured + 2 + wait >= tick + 9.5) continue;
+      painted = presenter.takeEarly(captured + 2 + wait + 0.01)?.show.value ?? painted;
+    }
+    if (painted !== undefined && painted !== latest) shown.push(latest = painted);
+    const late = presenter.refresh(tick + 10).show?.value;
+    if (late !== undefined) painted = late;
+  }
+  // Each refresh shows the answer to the touch of its own tick.
+  assert.deepEqual(shown.slice(-200), Array.from({ length: 200 }, (_, n) => 130 + n));
+});
+
+interface Drag {
+  hz?: number;
+  phaseMs: number;
+  /** Every how many ticks the app's answer comes as a second picture (0: never). */
+  secondEvery: number;
+  stepMs?: number;
+}
+
+/**
+ * Three seconds of a drag on a simulator whose screen was still before, with what `Mirror` paints
+ * between refreshes. Returns how long after it was published each step's last picture, or a later
+ * one, was on the display, and the refreshes that showed nothing new.
+ */
+function dragFromRest({ hz = 60, phaseMs, secondEvery, stepMs = simulator.stepMs }: Drag): { lags: number[]; repeats: number } {
+  const presenter = new Presenter<number>();
+  const next = random(Math.round(phaseMs * 100) + secondEvery);
+  const pictures: Array<{ made: number; ready: number; last: boolean }> = [];
+  for (let step = 0; step < 180; step += 1) {
+    const made = 50 + step * 1000 / 60 + next();
+    const answered = secondEvery > 0 && step % secondEvery === 0;
+    pictures.push({ made, ready: made + 5 + next(), last: !answered });
+    if (answered) pictures.push({ made: made + 5 + next(), ready: made + 11 + next(), last: true });
+  }
+  const refreshMs = 1000 / hz;
+  const shownAt: number[] = [];
+  const painted: Array<{ at: number; index: number }> = [];
+  let added = 0;
+  let timer = Infinity;
+  let shown = -1;
+  let repeats = 0;
+  const paintEarly = (now: number, afterRefresh = false) => {
+    const wait = timer === Infinity ? presenter.earlyDelayMs(now) : null;
+    if (wait === null) return;
+    if (afterRefresh || wait > 0) {
+      timer = now + Math.max(0.5, Math.ceil(wait));
+      return;
+    }
+    const early = presenter.takeEarly(now);
+    if (early) painted.push({ at: now, index: early.show.value });
+  };
+  for (let refresh = phaseMs; added < pictures.length; refresh += refreshMs) {
+    for (;;) {
+      const now = Math.min(timer, pictures[added]?.ready ?? Infinity);
+      if (now >= refresh) break;
+      presenter.interacted(now, 5);
+      if (now === timer) timer = Infinity;
+      else presenter.add(pictures[added].made * 1000, added++, now, { stepMs });
+      // The early paint is for a display that keeps the stream's pace.
+      if (hz === 60) paintEarly(now);
+    }
+    // The display takes what was painted before this refresh.
+    const before = shown;
+    while (painted.length && painted[0].at < refresh) shown = painted.shift()!.index;
+    if (refresh > pictures[0].ready + refreshMs && shown === before) repeats += 1;
+    for (let index = shownAt.length; index <= shown; index += 1) shownAt.push(refresh);
+    timer = Infinity;
+    const show = presenter.refresh(refresh, refresh + 0.3).show;
+    if (show) painted.push({ at: refresh + 0.3, index: show.value });
+    if (hz === 60 && presenter.length) paintEarly(refresh + 0.3, true);
+  }
+  return { lags: shownAt.flatMap((at, index) => (pictures[index].last ? [at - pictures[index].made] : [])), repeats };
+}
+
+const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+
+for (const hz of [60, 120]) {
+  check(`a drag from a still screen answers as soon when ticks have second pictures, at ${hz} Hz`, () => {
+    const run = (secondEvery: number, stepMs?: number) => {
+      const runs = Array.from({ length: 16 }, (_, k) => dragFromRest({ hz, phaseMs: k / 16 * 1000 / hz, secondEvery, stepMs }));
+      return { lag: mean(runs.flatMap((drag) => drag.lags)), repeats: mean(runs.map((drag) => drag.repeats)) };
+    };
+    const plain = run(0);
+    for (const secondEvery of [1, 2, 4]) {
+      const drag = run(secondEvery);
+      const label = `every ${secondEvery}: ${JSON.stringify(drag)}, without any ${JSON.stringify(plain)}`;
+      assert.ok(drag.lag <= plain.lag + 1, label);
+      assert.ok(drag.repeats <= plain.repeats + 1, label);
+    }
+  });
+}
+
+check('a second picture that missed the refresh of its tick takes none from the next tick', () => {
+  const step = 1000 / 60;
+  const touched = steadyPresenter();
+  touched.interacted(501, 5);
+  touched.add(500_000, 30, 506);
+  assert.equal(touched.takeEarly(506)?.show.value, 30);
+  assert.equal(touched.refresh(510).show, null);
+  // The answer comes when the display has just shown its tick: it is painted for the next refresh,
+  touched.add(505_000, 31, 511, simulator);
+  assert.ok(touched.earlyDelayMs(511)! > 0, 'not on top of the tick being shown');
+  assert.equal(touched.takeEarly(519)?.show.value, 31);
+  // and the next tick, which shows it as well, is painted over it.
+  touched.add((500 + step) * 1000, 32, 500 + step + 6);
+  assert.equal(touched.earlyDelayMs(500 + step + 6), 0);
+  assert.equal(touched.takeEarly(500 + step + 6)?.show.value, 32);
+  assert.deepEqual(touched.refresh(510 + step), { show: null, skipped: [] });
+
+  // When both wait, the tick is painted and the answer before it passed over.
+  touched.add((505 + step) * 1000, 33, 511 + step, simulator);
+  touched.add((500 + 2 * step) * 1000, 34, 505.5 + 2 * step);
+  const early = touched.takeEarly(505.5 + 2 * step);
+  assert.equal(early?.show.value, 34);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [33]);
 });
 
 check('a later frame in the queue does not delay the single picture due next', () => {
@@ -312,11 +493,13 @@ check('after an early paint, an older update cannot reserve the next refresh dur
   presenter.add(501_000, 31, 508);
   assert.equal(presenter.refresh(510).show, null);
   presenter.add(516_667, 32, 520);
-  assert.equal(presenter.takeEarly(520), null);
+  const next = presenter.takeEarly(520);
+  assert.equal(next?.show.value, 32);
+  assert.deepEqual(next?.skipped.map(f => f.value), [31]);
+  // The newest picture is the one the refresh finds painted.
   presenter.add(518_000, 33, 523);
-  const next = presenter.refresh(527);
-  assert.equal(next.show?.value, 33);
-  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+  assert.equal(presenter.takeEarly(523)?.show.value, 33);
+  assert.deepEqual(presenter.refresh(527), { show: null, skipped: [] });
 });
 
 check('closely spaced captures across an occupied refresh leave room for a newer update', () => {
@@ -327,11 +510,12 @@ check('closely spaced captures across an occupied refresh leave room for a newer
   presenter.add(505_000, 31, 508);
   assert.equal(presenter.refresh(510).show, null);
   presenter.add(513_000, 32, 519);
-  assert.equal(presenter.takeEarly(519), null);
+  const next = presenter.takeEarly(519);
+  assert.equal(next?.show.value, 32);
+  assert.deepEqual(next?.skipped.map(f => f.value), [31]);
   presenter.add(516_667, 33, 522);
-  const next = presenter.refresh(527);
-  assert.equal(next.show?.value, 33);
-  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+  assert.equal(presenter.takeEarly(522)?.show.value, 33);
+  assert.deepEqual(presenter.refresh(527), { show: null, skipped: [] });
 });
 
 check('a late pair outside the interaction window still waits for the refresh', () => {
@@ -511,7 +695,7 @@ check('a frame stamped off the cadence now and then does not upset the timeline'
     assert.ok(skips(outcome) <= skips(even) + 4, `phase ${phase}: ${skips(outcome)} skips against ${skips(even)}`);
     for (const at of [200, 320, 440, 560]) {
       const t = outcome.captureMs[at];
-      assert.equal(repeats(outcome, t + 300, t + 1500), repeats(even, t + 300, t + 1500), `phase ${phase}: repeats after frame ${at}`);
+      assert.ok(repeats(outcome, t + 300, t + 1500) <= repeats(even, t + 300, t + 1500), `phase ${phase}: repeats after frame ${at}`);
     }
   }
 });
@@ -553,13 +737,13 @@ check('after a stall the first refresh shows the newest frame, and latency recov
 check('one frame that arrives very late does not raise the latency of the others', () => {
   for (const phase of [0, 6, 12]) {
     for (const lateMs of [12, 30]) {
-      // One frame (and so the frames queued behind it) late at 3 s, another at 9 s. (Late frames
-      // that recur within a few seconds do raise it: that is what the delay is for.)
-      const outcome = simulate({ fps: 60, phaseMs: phase, late: { 180: lateMs, 540: lateMs }, seconds: 12 });
-      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 12 });
+      // One frame (and so the frames queued behind it) late at 3 s, another at 15 s. (Late frames
+      // that recur within ten seconds do raise it: that is what the delay is for.)
+      const outcome = simulate({ fps: 60, phaseMs: phase, late: { 180: lateMs, 900: lateMs }, seconds: 18 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 18 });
       const after = (o: Outcome, from: number) => max(latencies(o, from));
       // From half a second after each, latency is what it is without them.
-      for (const at of [3000, 9000]) {
+      for (const at of [3000, 15_000]) {
         const window = (o: Outcome) => o.presentedAt
           .map((t, index) => (t !== undefined && t >= at + 500 && t < at + 2500 ? t - o.captureMs[index] : -Infinity));
         assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}, ${lateMs} ms late at ${at}: ${max(window(outcome))} ms against ${max(window(steady))}`);
@@ -926,17 +1110,122 @@ check('late frames that recur are shown on the source\'s cadence, one refresh be
   }
 });
 
-check('a late frame now and then costs at most a repeat, never the latency of the others', () => {
+check('a late frame rarer than one in ten seconds costs at most a repeat, never the latency of the others', () => {
   for (const phase of [0, 4, 8, 12]) {
     for (const lateMs of [6, 12]) {
-      const offCadence: Record<number, number> = { 150: lateMs, 330: lateMs, 510: lateMs };
-      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 10, seed: phase + 1 });
-      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 10, seed: phase + 1 });
+      const offCadence: Record<number, number> = { 150: lateMs, 870: lateMs, 1590: lateMs };
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 28, seed: phase + 1 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 28, seed: phase + 1 });
       const label = `phase ${phase}, ${lateMs} ms late`;
       assert.ok(repeats(outcome) <= repeats(steady) + 3, `${label}: ${repeats(outcome)} repeats`);
       // Every other frame is shown as soon as without them.
-      const others = (o: Outcome) => latencies(o).filter((_, index) => ![150, 151, 330, 331, 510, 511].includes(index));
+      const others = (o: Outcome) => latencies(o).filter((_, index) => ![150, 151, 870, 871, 1590, 1591].includes(index));
       assert.ok(max(others(outcome)) <= max(others(steady)) + 0.5, `${label}: ${max(others(outcome))} ms against ${max(others(steady))}`);
+    }
+  }
+});
+
+check('late frames that recur within ten seconds raise the delay rather than each costing a repeat', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    for (const lateMs of [6, 12]) {
+      // One late frame every three seconds, six in all: six repeats if each cost one.
+      const offCadence: Record<number, number> = {};
+      for (let index = 150; index < 1200; index += 180) offCadence[index] = lateMs;
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 20, seed: phase + 1 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 20, seed: phase + 1 });
+      const label = `phase ${phase}, ${lateMs} ms late`;
+      // The first is left late, the delay rises once the late frames recur (a rise shows the
+      // picture before one refresh longer), and the rest are covered.
+      assert.ok(repeats(outcome) <= repeats(steady) + 3, `${label}: ${repeats(outcome)} repeats, ${repeats(steady)} steady`);
+      // What it costs: the others wait at most one refresh more.
+      assert.ok(max(latencies(outcome)) <= max(latencies(steady)) + 1000 / 60 + lateMs + 0.5);
+    }
+  }
+});
+
+// Links and decoders as the page meets them, each a function of a seeded generator.
+const deliveries: Record<string, NonNullable<Simulation['delivery']>> = {
+  none: () => 0,
+  // Up to 0.6 ms, and one frame in a hundred 2 to 8 ms late.
+  'tails': (_index, _capture, next) => next() * 0.6 + (next() < 0.01 ? 2 + next() * 6 : 0),
+  '2 ms': (_index, _capture, next) => next() * 2,
+};
+
+/** Wi-Fi: twice a second the link holds everything back for `holdMs`, then delivers it at once. */
+function wifi(holdMs: number): NonNullable<Simulation['delivery']> {
+  return (_index, capture, next) => {
+    const period = 500;
+    const k = Math.floor(capture / period);
+    const from = k * period + (((k * 7919) % 9) / 9) * (period - holdMs);
+    return capture >= from && capture < from + holdMs ? from + holdMs - capture : next() * 0.6;
+  };
+}
+
+/**
+ * Frames passed over that the rates do not force (a faster source must skip), per 1,200 frames,
+ * and the cadence error of what was shown: frames captured from 1 s on, until 200 ms before the
+ * end (the last ones are still waiting when it comes).
+ */
+function evenness(outcome: Outcome, fps: number, hz: number): { lostPer1200: number; cadence: number[] } {
+  const end = outcome.refreshes[outcome.refreshes.length - 1].t - 200;
+  const counted = (capture: number) => capture >= 1000 && capture < end;
+  const shown = outcome.presentedAt
+    .map((at, index) => ({ at, index }))
+    .filter(({ at, index }) => at !== undefined && counted(outcome.captureMs[index])) as Array<{ at: number; index: number }>;
+  const frames = outcome.captureMs.filter(counted).length;
+  const forced = frames * Math.max(0, 1 - hz / fps);
+  const cadence = shown.slice(1).map((frame, k) => Math.abs(frame.at - shown[k].at - (outcome.captureMs[frame.index] - outcome.captureMs[shown[k].index])));
+  return { lostPer1200: ((frames - shown.length - forced) / frames) * 1200, cadence };
+}
+
+/** The cadence error of the best a display can do: each frame at the first refresh after a fixed delay. */
+function idealCadence(outcome: Outcome, hz: number, phaseMs: number): number[] {
+  const refresh = 1000 / hz;
+  const end = outcome.refreshes[outcome.refreshes.length - 1].t - 200;
+  const captures = outcome.captureMs.filter((capture) => capture >= 1000 && capture < end);
+  const at = captures.map((capture) => phaseMs + Math.ceil((capture + 20 - phaseMs) / refresh) * refresh);
+  const shown: Array<{ at: number; capture: number }> = [];
+  captures.forEach((capture, index) => {
+    if (shown.length && shown[shown.length - 1].at === at[index]) shown.pop();
+    shown.push({ at: at[index], capture });
+  });
+  return shown.slice(1).map((frame, k) => Math.abs(frame.at - shown[k].at - (frame.capture - shown[k].capture)));
+}
+
+check('sources at 59.94, 60 and 120 fps on 60, 90, 120 and 144 Hz, with jitter and clock drift, lose at most 2 frames in 1,200', () => {
+  for (const [name, delivery] of Object.entries(deliveries)) {
+    for (const fps of [59.94, 60, 120]) {
+      for (const hz of [60, 90, 120, 144]) {
+        for (const hostClockPpm of [-200, 0, 200]) {
+          const phaseMs = 3.3;
+          const outcome = simulate({ fps, hz, phaseMs, delivery, hostClockPpm, seconds: 21, seed: 5 });
+          const label = `${name}, ${fps} fps on ${hz} Hz, host clock ${hostClockPpm} ppm`;
+          const { lostPer1200, cadence } = evenness(outcome, fps, hz);
+          assert.ok(lostPer1200 <= 2, `${label}: ${lostPer1200.toFixed(1)} lost per 1,200`);
+          // As even as the rates allow: a 60 fps source on 90 Hz alternates one and two refreshes.
+          const ideal = quantile(idealCadence(outcome, hz, phaseMs), 0.95);
+          const p95 = quantile(cadence, 0.95);
+          assert.ok(p95 <= ideal + 0.5, `${label}: cadence error p95 ${p95.toFixed(2)} ms, ideal ${ideal.toFixed(2)} ms`);
+        }
+      }
+    }
+  }
+});
+
+check('Wi-Fi holds of up to 20 ms twice a second are covered; longer ones cost frames but never the latency', () => {
+  for (const fps of [60, 120]) {
+    for (const hz of [60, 120]) {
+      const label = `${fps} fps on ${hz} Hz`;
+      const covered = simulate({ fps, hz, phaseMs: 3.3, delivery: wifi(20), seconds: 21, seed: 5 });
+      const { lostPer1200 } = evenness(covered, fps, hz);
+      assert.ok(lostPer1200 <= 2, `${label}, 20 ms holds: ${lostPer1200.toFixed(1)} lost per 1,200`);
+      // A 50 ms hold is beyond the delay's bound: a stall, after which the newest frame is shown,
+      // and the frames between holds are shown as soon as without them.
+      const held = simulate({ fps, hz, phaseMs: 3.3, delivery: wifi(50), seconds: 21, seed: 5 });
+      const quiet = simulate({ fps, hz, phaseMs: 3.3, delivery: deliveries.tails, seconds: 21, seed: 5 });
+      const median = (o: Outcome) => quantile(latencies(o), 0.5);
+      assert.ok(median(held) <= median(quiet) + 0.5, `${label}, 50 ms holds: median latency ${median(held).toFixed(1)} ms against ${median(quiet).toFixed(1)}`);
+      assert.ok(held.maxQueue <= 3);
     }
   }
 });
@@ -1014,19 +1303,19 @@ check('frames are shown in order and never before they were ready, whatever the 
   }
 });
 
-check('after a brief disturbance the delay is back down within a few seconds', () => {
+check('after a brief disturbance the delay is back down within about ten seconds', () => {
   for (const phase of [0, 4, 8, 12]) {
     // A third of a second of frames held up 20 ms on the way, from 1 s on.
     const late: Record<number, number> = {};
     for (let index = 60; index < 80; index += 1) late[index] = 20;
-    const outcome = simulate({ fps: 60, phaseMs: phase, late, seconds: 6 });
-    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 6 });
+    const outcome = simulate({ fps: 60, phaseMs: phase, late, seconds: 14 });
+    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 14 });
     const during = max(outcome.refreshes.filter((r) => r.t >= 1000 && r.t < 2000).map((r) => r.addedDelay));
     assert.ok(during > max(steady.refreshes.filter((r) => r.t >= 1000).map((r) => r.addedDelay)) + 5, `phase ${phase}: the delay did not rise (${during} ms)`);
     const window = (o: Outcome) => o.presentedAt
-      .map((t, index) => (t !== undefined && t >= 3800 ? t - o.captureMs[index] : -Infinity));
-    assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}: ${max(window(outcome))} ms at 4 s against ${max(window(steady))}`);
-    assert.equal(repeats(outcome, 3800), 0, `phase ${phase}: repeats after the return`);
+      .map((t, index) => (t !== undefined && t >= 11_800 ? t - o.captureMs[index] : -Infinity));
+    assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}: ${max(window(outcome))} ms at 12 s against ${max(window(steady))}`);
+    assert.equal(repeats(outcome, 11_800), 0, `phase ${phase}: repeats after the return`);
   }
 });
 
@@ -1090,6 +1379,151 @@ check('the simulator input limit smooths repeated late updates without holding i
   assert.deepEqual(limited.presentedAt.slice(510), normal.presentedAt.slice(510));
 });
 
+/**
+ * A second of motion at 60 fps, `still` ms without any, twenty times over: the moving frames'
+ * median capture-to-refresh time, averaged over twenty such runs, as it depends on where the
+ * refreshes fall. With `sharpened`, the host sends the still picture again 150 ms
+ * after the motion and every 100 ms from then on, each arriving `lateMs` later than a moving frame.
+ */
+function stopAndGo(still: number, sharpened: boolean, lateMs = 0): { median: number; shown: number } {
+  const runs = Array.from({ length: 20 }, (_, seed) => stopAndGoRun(still, sharpened, lateMs, seed + 1));
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  return { median: mean(runs.map((run) => run.median)), shown: mean(runs.map((run) => run.shown)) };
+}
+
+function stopAndGoRun(still: number, sharpened: boolean, lateMs: number, seed: number): { median: number; shown: number } {
+  const next = random(seed);
+  const presenter = new Presenter<number>();
+  const interval = 1000 / 60;
+  const frames: Array<{ capture: number; ready: number; moving: boolean }> = [];
+  let start = 0;
+  for (let cycle = 0; cycle < 20; cycle += 1) {
+    for (let index = 0; index < 60; index += 1) {
+      const capture = start + index * interval;
+      frames.push({ capture, ready: capture + 9 + next() * 3, moving: true });
+    }
+    const stop = start + 59 * interval;
+    for (let after = 150; sharpened && after < Math.min(still - 5, 900); after += 100) {
+      frames.push({ capture: stop + after, ready: stop + after + 9 + next() * 3 + lateMs, moving: false });
+    }
+    start = stop + still + next() * interval;
+  }
+  frames.sort((a, b) => a.ready - b.ready);
+  const latencies: number[] = [];
+  let arrived = 0;
+  for (let t = 3; t < start; t += interval) {
+    for (; arrived < frames.length && frames[arrived].ready <= t; arrived += 1) {
+      presenter.add(frames[arrived].capture * 1000, arrived, frames[arrived].ready);
+    }
+    const shown = presenter.refresh(t).show;
+    if (shown && frames[shown.value].moving) latencies.push(t - frames[shown.value].capture);
+  }
+  latencies.sort((a, b) => a - b);
+  return { median: latencies[latencies.length >> 1], shown: latencies.length };
+}
+
+check('a still picture sent again to sharpen it does not delay the motion after it', () => {
+  for (const still of [300, 500, 700, 1500]) {
+    const plain = stopAndGo(still, false);
+    for (const lateMs of [0, 10, 40]) {
+      const sharpened = stopAndGo(still, true, lateMs);
+      assert.ok(sharpened.median <= plain.median + 1, `still ${still} ms, late ${lateMs} ms: ${sharpened.median} ms against ${plain.median}`);
+      assert.ok(sharpened.shown >= 1190, `${sharpened.shown} of 1200 moving frames shown`);
+    }
+  }
+});
+
+/** A still screen tapped `taps` times: each answer is one picture, sent again to sharpen it. */
+function tappedAtRest(taps: number, { touched, early }: { touched: boolean; early: boolean }): number[] {
+  const presenter = new Presenter<number>();
+  presenter.refresh(-14);
+  const next = random(taps);
+  const pictures: Array<{ made: number; ready: number; tap: boolean }> = [];
+  let at = 100;
+  for (let tap = 0; tap < taps; tap += 1) {
+    const interval = 700 + next() * 500;
+    for (let after = 0; after < Math.min(interval - 100, 850); after += after ? 100 : 150) {
+      // A picture with more detail takes longer to encode and send than the answer.
+      const made = at + after + next();
+      pictures.push({ made, ready: made + (after ? 12 + next() * 14 : 7 + next()), tap: after === 0 });
+    }
+    at += interval;
+  }
+  const waits: number[] = [];
+  let added = 0;
+  const drawn = (index: number, now: number) => {
+    if (pictures[index].tap) waits.push(now - pictures[index].ready);
+  };
+  for (let refresh = 3; added < pictures.length; refresh += 1000 / 60) {
+    for (; added < pictures.length && pictures[added].ready < refresh; added += 1) {
+      const { made, ready, tap } = pictures[added];
+      if (touched && tap) presenter.interacted(made - 40, 5);
+      presenter.add(made * 1000, added, ready, simulator);
+      const painted = early && presenter.earlyDelayMs(ready) === 0 ? presenter.takeEarly(ready) : null;
+      if (painted) drawn(painted.show.value, ready);
+    }
+    // The loop stops when nothing has come for a while, and starts again with a picture.
+    if (!presenter.wantsRefresh(refresh)) continue;
+    const show = presenter.refresh(refresh, refresh + 0.3).show;
+    if (show) drawn(show.value, refresh);
+  }
+  return waits;
+}
+
+check('the pictures that sharpen a still screen do not delay the answers to taps on it', () => {
+  for (const touched of [true, false]) {
+    const waits = tappedAtRest(60, { touched, early: false });
+    assert.equal(waits.length, 60);
+    assert.ok(max(waits) <= 1000 / 60 + 0.5, `an answer waited ${max(waits)} ms for its refresh`);
+  }
+});
+
+check('the first pictures after a rest are painted at once while the person touches the device', () => {
+  const waits = tappedAtRest(60, { touched: true, early: true });
+  assert.equal(waits.length, 60);
+  assert.equal(max(waits), 0);
+  // Nobody waits for the others: they keep to the refreshes.
+  assert.ok(mean(tappedAtRest(60, { touched: false, early: true })) > 5);
+});
+
+check('before a stream has a rhythm, the newest picture replaces the one painted during a gesture', () => {
+  const presenter = new Presenter<number>();
+  presenter.refresh(0);
+  presenter.interacted(1000, 5);
+  // The loop has long stopped.
+  presenter.add(1_003_000, 0, 1010, simulator);
+  assert.equal(presenter.takeEarly(1010)?.show.value, 0);
+  presenter.add(1_008_000, 1, 1014, simulator);
+  assert.equal(presenter.earlyDelayMs(1014), 0);
+  assert.equal(presenter.takeEarly(1014)?.show.value, 1);
+  assert.equal(presenter.refresh(1016).show, null);
+  // Not right after a refresh that showed one, whose picture is still on its way.
+  presenter.add(1_019_700, 2, 1020, simulator);
+  assert.ok(presenter.earlyDelayMs(1020)! > 0);
+  assert.equal(presenter.takeEarly(1020), null);
+  presenter.add(1_036_000, 3, 1028, simulator);
+  const early = presenter.takeEarly(1028);
+  assert.equal(early?.show.value, 3);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [2]);
+});
+
+check('a stream that slows to ten frames a second is soon taken at its own cadence', () => {
+  const presenter = new Presenter<number>();
+  const next = random(3);
+  let capture = 0;
+  const shownAt: number[] = [];
+  let refresh = 3;
+  const deliver = (ready: number, record: boolean) => {
+    for (; refresh < ready; refresh += 1000 / 60) if (presenter.refresh(refresh).show && record) shownAt.push(refresh);
+    presenter.add(capture * 1000, 0, ready);
+  };
+  for (let index = 0; index < 120; index += 1, capture += 1000 / 60) deliver(capture + 9, false);
+  // Delivered up to 12 ms unevenly: only a delay learned on this cadence evens it out.
+  for (let index = 0; index < 100; index += 1, capture += 100) deliver(capture + 9 + next() * 12, index >= 60);
+  const gaps = shownAt.slice(1).map((at, index) => at - shownAt[index]);
+  assert.ok(gaps.filter((gap) => Math.abs(gap - 100) > 1).length <= 1, `gaps ${gaps.map(Math.round).join(' ')}`);
+});
+
 check('a finger on the device changes nothing for a steady stream', () => {
   for (const phase of [0, 4, 8, 12]) {
     const touching = { from: 2000, to: 6000 };
@@ -1098,6 +1532,26 @@ check('a finger on the device changes nothing for a steady stream', () => {
     assert.equal(repeats(outcome), repeats(steady), `phase ${phase}: repeats`);
     assert.equal(skips(outcome), skips(steady), `phase ${phase}: skips`);
     assert.ok(Math.abs(max(latencies(outcome)) - max(latencies(steady))) < 0.5, `phase ${phase}: latency`);
+  }
+});
+
+check('pictures that waited while the page did not refresh for seconds are not left waiting', () => {
+  for (const [waiting, pauseMs] of [[1, 3000], [2, 3000], [1, 60_000], [3, 60_000]]) {
+    const presenter = new Presenter<number>();
+    // The host's clock is far from the page's: only what came lately says how the two relate.
+    const captureUs = (index: number) => 100_000_000_000 + Math.round((index * 1_000_000) / 60);
+    presenter.add(captureUs(0), 0, 0);
+    assert.equal(presenter.refresh(1).show?.value, 0);
+    for (let index = 1; index <= waiting; index += 1) presenter.add(captureUs(index), index, 17 + index);
+    const back = 20 + pauseMs;
+    assert.equal(presenter.earlyDelayMs(back), null);
+    const { show, skipped } = presenter.refresh(back);
+    assert.equal(show?.value, waiting, `${waiting} waiting for ${pauseMs} ms: the newest is shown`);
+    assert.deepEqual(skipped.map(({ value }) => value), Array.from({ length: waiting - 1 }, (_, index) => index + 1));
+    assert.equal(presenter.wantsRefresh(back + 5000), false);
+    // And the stream goes on from there.
+    presenter.add(captureUs(0) + (back + 40) * 1000, 9, back + 45);
+    assert.equal([back + 50, back + 67, back + 84].map((at) => presenter.refresh(at).show?.value).find(Boolean), 9);
   }
 });
 

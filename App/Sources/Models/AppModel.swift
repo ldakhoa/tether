@@ -341,10 +341,16 @@ final class AppModel {
             registry: environment.registry,
             recorder: environment.recording,
             copiesScreenshotsToClipboard: { environment.copiesScreenshotsToClipboard() },
+            usbMirror: { Preferences.usbMirror() },
             clipboard: environment.clipboard
         )
         mirror.recordingDidChange(recordings[device.id])
         return mirror
+    }
+
+    /// Switches the open mirrors to what the person now prefers over USB.
+    func applyUSBMirrorPreference() {
+        for mirror in mirrors.values { mirror.applyUSBMirrorPreference() }
     }
 
     private func syncMirrors(with list: [DeviceDescriptor]) {

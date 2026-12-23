@@ -779,7 +779,7 @@ cannot encode H.264, Auto tries MJPEG, which typically uses more bandwidth. **H.
 either H.264 decoder but never switches to MJPEG. **MJPEG** skips both. The stream stays
 encrypted in all three modes.
 
-The mirror normally adapts to its displayed size, requesting no more than 2,560 pixels on the
+The mirror normally adapts to its displayed size, requesting no more than 3,200 pixels on the
 longer side (576 in the Grid). Fleet recordings can request more on iPhone, iPad and Android.
 The mirror resumes adapting to the window when you stop or cancel.
 The encoder never enlarges a smaller screen. A fleet hub can suggest a
@@ -789,7 +789,8 @@ In a live Fleet session, three consecutive seconds of delayed frames, slow decod
 decoder backlog can lower the requested frame rate to 24 and then 15 fps. If the problem
 continues, the browser reduces resolution in two steps. Each ten seconds of consistently
 smooth video lets it try one step back toward the original settings. These adjustments
-respect the configured limits. If the host refuses a change, the current stream stays live.
+respect the configured limits. A change waits while you touch the device or a flow uses it.
+If the host refuses a change, the current stream stays live.
 
 The browser pauses these adjustments while recording, in a hidden tab, in 3D or while
 showing a foldable posture. Grid previews and direct connections skip these adjustments.

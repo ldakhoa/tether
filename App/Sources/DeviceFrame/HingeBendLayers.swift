@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import TetherCore
+import TetherPresentation
 
 /// Draws an open foldable bent at its hinge (see `HingeBend`) with public Core Animation only.
 ///
@@ -35,6 +36,7 @@ final class HingeBendLayers {
     init() {
         layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         for (half, drawing) in [(upperHalf, upperDrawing), (lowerHalf, lowerDrawing)] {
+            drawing.snapsToBackingPixels = false
             half.masksToBounds = true
             half.addSublayer(drawing.container)
             layer.addSublayer(half)
@@ -107,7 +109,11 @@ final class HingeBendLayers {
         }
 
         shadowMask.frame = shadow.bounds
-        shadowMask.path = CGPath(roundedRect: body, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        shadowMask.path = DeviceFrameLayers.roundedPath(
+            in: body,
+            radius: radius,
+            corners: geometry.shape.bodyCorners?.scaled(by: s)
+        )
     }
 
     /// Room around the canvas for the body's shadow, in view points.
@@ -172,19 +178,30 @@ final class HingeBendLayers {
         }
     }
 
-    /// Shows `contents` (the framebuffer surface) on both copies' screens.
-    func setScreenContents(_ contents: Any?) {
+    /// Shows a picture on both copies' screens, each in a layer of its own that `makeLayer` makes.
+    func setPicture(_ makeLayer: () -> PictureLayer?) {
         for drawing in [upperDrawing, lowerDrawing] {
-            drawing.screenLayer.contents = contents
+            drawing.setPicture(makeLayer())
         }
     }
-
-    /// The copies' screen layers, to tell Core Animation a surface was drawn into in place.
-    var screenLayers: [CALayer] { [upperDrawing.screenLayer, lowerDrawing.screenLayer] }
 
     func setAppearance(dark: Bool) {
         for drawing in [upperDrawing, lowerDrawing] {
             drawing.setAppearance(dark: dark)
+        }
+    }
+
+    /// The display's pixels per point, so the copies' shapes are drawn at its resolution.
+    func setBackingScale(_ scale: CGFloat) {
+        for drawing in [upperDrawing, lowerDrawing] {
+            drawing.setBackingScale(scale)
+        }
+    }
+
+    /// The size of the framebuffer in pixels, to choose how the picture is resampled.
+    func setFramebufferPixelSize(_ size: CGSize?) {
+        for drawing in [upperDrawing, lowerDrawing] {
+            drawing.setFramebufferPixelSize(size)
         }
     }
 

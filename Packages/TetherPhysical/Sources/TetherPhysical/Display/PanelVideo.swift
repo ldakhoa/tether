@@ -9,7 +9,7 @@ enum PanelVideo {
         receive: @escaping @Sendable (DisplayFrame) -> Void) async {
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
-                for await frame in source.frames() {
+                for await frame in source.frames(keeping: 4) {
                     guard !Task.isCancelled, attached() else { return }
                     receive(frame)
                 }

@@ -12,9 +12,9 @@ import Testing
 
 // MARK: Sessions and displays
 
-func makeDescriptor(id: String = "TEST-1", name: String = "Test Phone") -> DeviceDescriptor {
+func makeDescriptor(id: String = "TEST-1", name: String = "Test Phone", kind: DeviceKind = .simulator) -> DeviceDescriptor {
     DeviceDescriptor(
-        id: DeviceID(id), name: name, kind: .simulator, platform: .iOS, osVersion: "26.3",
+        id: DeviceID(id), name: name, kind: kind, platform: .iOS, osVersion: "26.3",
         modelName: "iPhone 17", modelIdentifier: "iPhone18,3", state: .booted, backendID: "test"
     )
 }
@@ -43,16 +43,54 @@ final class StubSession: DeviceSession {
     var display: (any DeviceDisplay)? { stubDisplay }
 }
 
+/// A device whose picture comes from one display and then from another, as a real one's does when its
+/// cable goes in or out.
+final class SwitchingSession: DeviceSession {
+    let device: DeviceDescriptor
+    let capabilities: DeviceCapabilities = [.display]
+    private let shown: Mutex<any DeviceDisplay>
+    private let changes: Broadcaster<ActiveDisplay>
+    private let listenerCount = Mutex(0)
+
+    init(display: any DeviceDisplay, kind: DeviceKind = .physical) {
+        device = makeDescriptor(kind: kind)
+        shown = Mutex(display)
+        changes = Broadcaster(
+            delivery: .latestOnly, replaysLatest: true, initial: ActiveDisplay(id: 0, name: "Display", info: display.info)
+        )
+    }
+
+    var display: (any DeviceDisplay)? { shown.withLock { $0 } }
+
+    /// How many listen to `activeDisplayUpdates()` now.
+    var listeners: Int { listenerCount.withLock { $0 } }
+
+    func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
+        listenerCount.withLock { $0 += 1 }
+        return changes.stream { [weak self] in self?.listenerCount.withLock { $0 -= 1 } }
+    }
+
+    func show(_ display: any DeviceDisplay) {
+        shown.withLock { $0 = display }
+        changes.send(ActiveDisplay(id: 1, name: "Display", info: display.info))
+    }
+
+    /// As when the device is gone for good.
+    func close() { changes.finish() }
+}
+
 /// A display the test controls completely: a flat colour, an optional first picture, a stream
 /// that can end, and a pixel format that can be wrong.
 final class ScriptedDisplay: DeviceDisplay {
-    let info: DisplayInfo
+    private let declared: Mutex<DisplayInfo>
     private let surface: IOSurface
     private let sequence = Mutex<UInt64>(0)
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
     init(width: Int, height: Int, pixelFormat: UInt32 = 0x4247_5241, showsPictureAtStart: Bool = true, colorSpaceName: String? = nil) {
-        info = DisplayInfo(pixelSize: CGSize(width: width, height: height), scale: 1, colorSpaceName: colorSpaceName)
+        declared = Mutex(
+            DisplayInfo(pixelSize: CGSize(width: width, height: height), scale: 1, colorSpaceName: colorSpaceName)
+        )
         guard
             let surface = IOSurface(properties: [
                 .width: width,
@@ -68,14 +106,26 @@ final class ScriptedDisplay: DeviceDisplay {
         if showsPictureAtStart { show(blue: 0x80) }
     }
 
+    var info: DisplayInfo { declared.withLock { $0 } }
+
+    /// Says what its pixels are encoded in from now on.
+    func setColorSpace(named name: String?) { declared.withLock { $0.colorSpaceName = name } }
+
     var latestFrame: DisplayFrame? { broadcaster.latest }
 
     private let subscription = Mutex<ContinuousClock.Instant?>(nil)
     var subscribedAt: ContinuousClock.Instant? { subscription.withLock { $0 } }
 
-    func frames() -> AsyncStream<DisplayFrame> {
+    /// How many take its frames now.
+    private let subscriberCount = Mutex(0)
+    var subscribers: Int { subscriberCount.withLock { $0 } }
+
+    func frames() -> AsyncStream<DisplayFrame> { frames(keeping: 1) }
+
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
         subscription.withLock { $0 = .now }
-        return broadcaster.stream()
+        subscriberCount.withLock { $0 += 1 }
+        return broadcaster.stream(keeping: count) { [weak self] in self?.subscriberCount.withLock { $0 -= 1 } }
     }
 
     /// Fills the screen with one colour and delivers it as a new frame.
@@ -97,6 +147,10 @@ final class ScriptedDisplay: DeviceDisplay {
             return value
         }
         broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+    }
+
+    func show(_ colour: Pixel) {
+        show(blue: UInt8(colour.blue), green: UInt8(colour.green), red: UInt8(colour.red))
     }
 
     /// Delivers a frame as is.
@@ -122,12 +176,13 @@ func makeRecorder(
     container: RecordingOptions.Container = .mp4,
     codec: RecordingOptions.Codec = .h264,
     maximumFramesPerSecond: Int = 60,
+    gracePeriod: Duration = RecordingEngine.Following.defaultGracePeriod,
     now: @escaping @Sendable () -> Date = { Date() }
 ) -> SurfaceRecorder {
     let options = RecordingOptions(
         container: container, codec: codec, maximumFramesPerSecond: maximumFramesPerSecond, directory: directory
     )
-    return SurfaceRecorder(options: { options }, now: now)
+    return SurfaceRecorder(options: { options }, gracePeriod: gracePeriod, now: now)
 }
 
 // MARK: Driving frames
@@ -359,4 +414,63 @@ extension ScriptedDisplay {
         else { return }
         sendExtra(DisplayFrame(surface: surface, sequence: 1_000))
     }
+}
+
+// MARK: Numbered pictures
+
+/// A picture that shows its number in its colour, with the times it says it was drawn and arrived at.
+struct NumberedPicture {
+    let number: Int
+    let drawn: Double?
+    let arrived: Double
+
+    init(_ number: Int, drawn: Double?, arrived: Double) {
+        self.number = number
+        self.drawn = drawn
+        self.arrived = arrived
+    }
+
+    /// - Parameters:
+    ///   - sourceClock: What the display's own clock said at `start`.
+    ///   - sequence: The number after `number` when nil.
+    func frame(
+        start: TimeInterval, in surface: IOSurface? = nil, sourceClock: TimeInterval = 1000, sequence: UInt64? = nil
+    ) -> DisplayFrame {
+        let surface = surface ?? IOSurface.picture(width: 64, height: 96)!
+        fill(surface)
+        return DisplayFrame(
+            surface: surface, sequence: sequence ?? UInt64(number + 1), sourceTime: drawn.map { $0 + sourceClock },
+            arrivalTime: start + arrived
+        )
+    }
+
+    private func fill(_ surface: IOSurface) {
+        surface.lock(options: [], seed: nil)
+        defer { surface.unlock(options: [], seed: nil) }
+        var colour = 0xFF00_0080 | UInt32(24 + number % 8 * 28) << 16 | UInt32(24 + number / 8 * 28) << 8
+        memset_pattern4(surface.baseAddress, &colour, surface.allocationSize)
+    }
+
+    static func number(shownBy pixel: Pixel) -> Int {
+        (pixel.red - 10) / 28 + (pixel.green - 10) / 28 * 8
+    }
+}
+
+/// The numbers of the pictures a movie shows, and when.
+func shownPictures(in url: URL) async throws -> [(number: Int, time: Double)] {
+    let asset = AVURLAsset(url: url)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(
+        track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    )
+    reader.add(output)
+    #expect(reader.startReading())
+    var pictures: [(number: Int, time: Double)] = []
+    while let sample = output.copyNextSampleBuffer() {
+        guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+        let number = NumberedPicture.number(shownBy: DecodedFrame(buffer: buffer).pixel(x: 32, y: 48))
+        pictures.append((number, CMSampleBufferGetPresentationTimeStamp(sample).seconds))
+    }
+    return pictures
 }

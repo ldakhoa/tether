@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import {
   MJPEG_PROTOCOL_VERSION,
@@ -365,4 +365,198 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
       connection.leave();
     }
   });
+});
+
+test('A hardware decoder works through what a stalled link delivers at once, and a stuck one drops', async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  let deliver!: (frame: object) => void;
+  const dropped: number[] = [];
+  let decoder!: NativeDecoder;
+  class NativeDecoder {
+    state = 'unconfigured';
+    decodeQueueSize = 0;
+    output: (picture: object) => void;
+    constructor({ output }: { output: (picture: object) => void }) {
+      this.output = output;
+      decoder = this;
+    }
+    configure() { this.state = 'configured'; }
+    decode() { this.decodeQueueSize += 1; }
+    close() { this.state = 'closed'; }
+  }
+  const connection = {
+    protocolVersion: 5,
+    config: {},
+    on() { return () => {}; },
+    onVideoFrame(_streamId: number, handler: (frame: object) => void) {
+      deliver = handler;
+      return () => {};
+    },
+    async startStream(_options: object, _signal: AbortSignal, started: (info: object) => void) {
+      started({
+        streamId: 1, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
+        width: 120, height: 240, pointWidth: 120, pointHeight: 240,
+      });
+    },
+    hostTimeToPageMs: () => undefined,
+    roundTripMs: () => undefined,
+    frameDisplayed() {},
+    frameSkipped() {},
+    frameDropped: (_streamId: number, size: number) => dropped.push(size),
+    framesDiscarded() {},
+    send() {},
+  };
+  let timestamp = 0;
+  const frame = (keyframe: boolean) => deliver({
+    type: 'videoFrame', streamId: 1, keyframe, captureTimeUs: (timestamp += 1000),
+    parameterSets: keyframe ? [new Uint8Array([1])] : [], data: new Uint8Array(3),
+  });
+  await withGlobals({
+    VideoDecoder: NativeDecoder, EncodedVideoChunk: class {},
+    window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+  }, async () => {
+    const mirror = new Mirror({
+      connection: connection as never,
+      protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
+      canvas: { getContext: () => ({ setTransform() {}, rotate() {}, drawImage() {} }), style: {}, hidden: true, width: 0, height: 0 } as never,
+      stage: { dataset: {}, clientWidth: 300, clientHeight: 400 } as never,
+      codecPreference: 'auto',
+    });
+    try {
+      await mirror.show('DEV-1');
+      frame(true);
+      decoder.decodeQueueSize = 0;
+      decoder.output({ timestamp, displayWidth: 120, displayHeight: 240, close() {} });
+      for (let count = 0; count < 36; count += 1) frame(false);
+      assert.equal(decoder.decodeQueueSize, 36);
+      assert.deepEqual(dropped, []);
+      // None of them has come out in the time a decoder needs for all: it is falling behind.
+      now += 120;
+      frame(false);
+      assert.deepEqual(dropped, [3]);
+      // What follows needs the dropped frame, so it waits for a keyframe.
+      frame(false);
+      assert.deepEqual(dropped, [3, 3]);
+      assert.equal(decoder.decodeQueueSize, 36);
+    } finally {
+      mirror.destroy();
+    }
+  });
+});
+
+/**
+ * What a page does whose decoder gives its first picture `startMs` after it was started, and stays
+ * as slow after each reset, while the host sends `frames` pictures at `fps`.
+ */
+async function withSlowDecoder(t: TestContext, { startMs, fps, frames }: { startMs: number; fps: number; frames: number }) {
+  t.mock.method(console, 'warn', () => {});
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  let deliver!: (frame: object) => void;
+  let dropped = 0;
+  let starts = 0;
+  let software = false;
+  let decoder!: NativeDecoder;
+  class NativeDecoder {
+    state = 'unconfigured';
+    readyAt = 0;
+    given: number[] = [];
+    output: (picture: object) => void;
+    constructor({ output }: { output: (picture: object) => void }) {
+      this.output = output;
+      decoder = this;
+    }
+    get decodeQueueSize() { return this.given.length; }
+    configure() {
+      this.state = 'configured';
+      this.readyAt = now + startMs;
+      starts += 1;
+    }
+    reset() { this.given = []; }
+    decode(chunk: { timestamp: number }) { this.given.push(chunk.timestamp); }
+    close() { this.state = 'closed'; }
+    run() {
+      if (now < this.readyAt) return;
+      for (const timestamp of this.given.splice(0)) {
+        this.output({ timestamp, displayWidth: 120, displayHeight: 240, close() {} });
+      }
+    }
+  }
+  const connection = {
+    protocolVersion: 5,
+    config: {},
+    on() { return () => {}; },
+    onVideoFrame(_streamId: number, handler: (frame: object) => void) {
+      deliver = handler;
+      return () => {};
+    },
+    async startStream(_options: object, _signal: AbortSignal, started: (info: object) => void) {
+      started({
+        streamId: 1, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
+        width: 120, height: 240, pointWidth: 120, pointHeight: 240,
+      });
+    },
+    hostTimeToPageMs: () => undefined,
+    roundTripMs: () => undefined,
+    frameDropped: () => { dropped += 1; },
+    frameDisplayed() {},
+    frameSkipped() {},
+    framesDiscarded() {},
+    send() {},
+  };
+  await withGlobals({
+    VideoDecoder: NativeDecoder,
+    EncodedVideoChunk: class { timestamp: number; constructor(init: { timestamp: number }) { this.timestamp = init.timestamp; } },
+    window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    Worker: class { postMessage() {} terminate() {} }, ImageData: class {}, createImageBitmap: async () => ({}),
+  }, async () => {
+    const mirror = new Mirror({
+      connection: connection as never,
+      protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
+      canvas: { getContext: () => ({ setTransform() {}, rotate() {}, drawImage() {} }), style: {}, hidden: true, width: 0, height: 0 } as never,
+      stage: { dataset: {}, clientWidth: 300, clientHeight: 400 } as never,
+      codecPreference: 'auto',
+    });
+    try {
+      await mirror.show('DEV-1');
+      let keyframe = true;
+      for (let count = 0; count < frames; count += 1) {
+        now += 1000 / fps;
+        if (decoder?.state === 'configured') decoder.run();
+        const before = dropped;
+        deliver({
+          type: 'videoFrame', streamId: 1, keyframe, captureTimeUs: Math.round(now * 1000),
+          parameterSets: keyframe ? [new Uint8Array([1])] : [], data: new Uint8Array(3),
+        });
+        // The host answers a dropped frame with a keyframe.
+        keyframe = dropped > before;
+      }
+      software = mirror.softwareDecoding;
+    } finally {
+      mirror.destroy();
+    }
+  });
+  return { starts, dropped, software };
+}
+
+test('A decoder that is slow to start is not started over and over', async (t) => {
+  // On a busy computer a hardware decoder can take 200 ms to give its first picture, and more. Every
+  // reset costs that again, so a page that resets one still starting would never show the device.
+  assert.deepEqual(await withSlowDecoder(t, { startMs: 200, fps: 60, frames: 180 }),
+    { starts: 1, dropped: 0, software: false });
+});
+
+test('A decoder may take its second to start, however many pictures come meanwhile', async (t) => {
+  assert.deepEqual(await withSlowDecoder(t, { startMs: 750, fps: 120, frames: 600 }),
+    { starts: 1, dropped: 0, software: false });
+});
+
+test('A decoder that never gives a picture is started three times, and then the page has its own decode', async (t) => {
+  const { starts, software } = await withSlowDecoder(t, { startMs: Infinity, fps: 120, frames: 600 });
+  assert.deepEqual({ starts, software }, { starts: 3, software: true });
 });

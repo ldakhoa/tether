@@ -42,6 +42,37 @@ struct MirrorDisplaySwitchTests {
         mirror.removeViewer()
     }
 
+    @Test func aMirrorOverUSBFollowsItsSettingWhileItIsOpen() async throws {
+        let device = DeviceDescriptor(
+            id: "PHONE", name: "Test iPhone", kind: .physical, platform: .iOS, osVersion: "27.0",
+            modelName: "iPhone", state: .booted, backendID: "fake", connection: .usb)
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [device])])
+        _ = await registry.refresh()
+        let session = try #require(try await registry.session(for: device.id) as? FakeSession)
+        @MainActor final class Setting { var value = USBMirrorPreference.sharpestPicture }
+        let setting = Setting()
+        let mirror = MirrorModel(device: device, registry: registry, usbMirror: { setting.value })
+        mirror.connect()
+        try await waitUntil { mirror.phase == .live }
+        mirror.addViewer()
+        #expect(session.previewsAudio && !session.prefersAudio)
+        setting.value = .withSound
+        #expect(!session.prefersAudio)
+        mirror.applyUSBMirrorPreference()
+        #expect(session.previewsAudio && session.prefersAudio)
+        mirror.removeViewer()
+        #expect(!session.previewsAudio && !session.prefersAudio)
+        // Nobody looks: the setting must not make this Mac play the device's sound.
+        mirror.applyUSBMirrorPreference()
+        #expect(!session.previewsAudio && !session.prefersAudio)
+        mirror.addViewer()
+        #expect(session.previewsAudio && session.prefersAudio)
+        setting.value = .sharpestPicture
+        mirror.applyUSBMirrorPreference()
+        #expect(session.previewsAudio && !session.prefersAudio)
+        mirror.removeViewer()
+    }
+
     @Test func wakingAllowsTouchOnlyAfterAFreshLockScreenAndResumesOnUnlock() async throws {
         let device = DeviceDescriptor(
             id: "PHONE", name: "Test iPhone", kind: .physical, platform: .iOS, osVersion: "27.0",

@@ -2,6 +2,7 @@ import AppKit
 import IOSurface
 import QuartzCore
 import TetherCore
+import TetherPresentation
 
 /// Draws a device's framebuffer inside a drawn model of the device and turns mouse, trackpad and
 /// keyboard input into device input. Coordinates are flipped (top-left origin), like the
@@ -51,6 +52,11 @@ final class MirrorNSView: NSView {
         /// resizes the window; and the scrolls and pinches it does not use for the device (those
         /// that start off the screen, and ⌘-scrolling) go on to the canvas.
         var isOnDeviceCanvas = false
+
+        /// Whether a still of the locked device stands in for its live picture.
+        var showsStill: Bool {
+            if case .still = lockPicture { true } else { false }
+        }
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -61,6 +67,8 @@ final class MirrorNSView: NSView {
     /// Edit ▸ Copy on a device that takes no keys: copies the screen instead.
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
+    /// The scale at which the picture is shown pixel for pixel changed; nil without a picture.
+    var onPixelExactScaleChange: ((CGFloat?) -> Void)?
     var onZoomBeyondFitChange: ((Bool) -> Void)?
     var claimInitialDeviceSizing: (() -> Bool)?
     /// Escape was held, or focus moved elsewhere: the keyboard is no longer captured.
@@ -81,6 +89,7 @@ final class MirrorNSView: NSView {
         didSet {
             guard pointerTool !== oldValue else { return }
             oldValue?.detach(from: designOverlay.toolLayer)
+            redrawPointerToolWithPicture()
             // A finger still down on the device lifts before the tool takes over.
             if pointerTool != nil { releaseHeldInput() }
             refreshCanvasCursor()
@@ -109,8 +118,6 @@ final class MirrorNSView: NSView {
         var screenSize: CGSize
         /// The orientation the inner display's picture will have.
         var orientation: DeviceOrientation
-        /// The cover display's picture, put back if the device does not open after all.
-        var coverContents: Any?
     }
 
     private var openingPreview: OpeningPreview?
@@ -177,15 +184,17 @@ final class MirrorNSView: NSView {
     private let designOverlay = DesignOverlayLayers()
     private var trackingArea: NSTrackingArea?
     private var display: (any DeviceDisplay)?
-    private var lastDisplayedInfo: DisplayInfo?
-    private var frameTask: Task<Void, Never>?
-    private var currentSurface: IOSurface?
-    private var alignedCopy: AlignedSurfaceCopy?
+    /// Brings the display's frames to `picture`, while that is a live one.
+    private var feed: DisplayFeed?
+    /// What is on the device's screen: the display's frames, or a still. Nil while it is black.
+    private var picture: FramePresenter?
+    private var toolRedraws: Task<Void, Never>?
     private(set) var configuration = Configuration()
     private var shape: DeviceShape?
     private var geometry: MirrorGeometry?
     private var pan = CGPoint.zero
     private var reportedScale: CGFloat?
+    private var reportedPixelExactScale: CGFloat?
     private var reportedZoomBeyondFit = false
     private var modifierMonitor: Any?
     private var zoomAnimation: (scale: CGFloat, pan: CGPoint, start: CFTimeInterval)?
@@ -233,7 +242,12 @@ final class MirrorNSView: NSView {
         registerForDraggedTypes([.fileURL])
         updateColors()
         NotificationCenter.default.addObserver(self, selector: #selector(foldableModelDidLoad), name: FoldableModelStore.didLoad, object: nil)
+        for change in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(followScreen), name: change, object: nil)
+        }
     }
+
+    deinit { toolRedraws?.cancel() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -251,20 +265,10 @@ final class MirrorNSView: NSView {
         if new.hidesScreen && !old.hidesScreen {
             releaseHeldInput()
             clearDots()
-            currentSurface = nil
-            alignedCopy = nil
             openingPreview = nil
             modelLayers?.outgoingPicture = nil
-            setScreenContents(nil)
         }
-        if new.lockPicture != old.lockPicture {
-            switch new.lockPicture {
-            case .still(let surface): present(surface)
-            case .live:
-                if let frame = display?.latestFrame { present(frame.surface) }
-            case nil: break
-            }
-        }
+        if new.hidesScreen != old.hidesScreen || new.lockPicture != old.lockPicture { updatePicture(from: old) }
         if new.capturesKeyboard && !old.capturesKeyboard {
             // Take the keyboard once SwiftUI has finished this update. This does not activate
             // the app or bring the window forward.
@@ -313,8 +317,8 @@ final class MirrorNSView: NSView {
             displayChangedAt = .now
             frameLayers.container.removeAnimation(forKey: "rotation")
             // On the model, the half carrying the display left keeps its last picture while it
-            // turns away. The display stops with this change, so the picture is copied.
-            if let modelLayers { modelLayers.outgoingPicture = currentSurface.flatMap(stillCopy) }
+            // turns away.
+            if let modelLayers { modelLayers.outgoingPicture = picture?.makeLayer() }
         }
         if let preview = openingPreview {
             // The inner display has come on (or the device went away): the preview has done its job.
@@ -330,25 +334,16 @@ final class MirrorNSView: NSView {
                 }
             }
         }
-        frameTask?.cancel()
-        frameTask = nil
+        feed = nil
         self.display = display
-        lastDisplayedInfo = display?.info
-        currentSurface = nil
-        alignedCopy = nil
         shape = nil
-        setScreenContents(nil)
         needsLayout = true
-        guard let display else { return }
-        let frames = display.frames()
-        frameTask = Task { @MainActor [weak self] in
-            for await frame in frames {
-                guard !Task.isCancelled else { return }
-                guard let self else { return }
-                if case .still = self.configuration.lockPicture { continue }
-                self.present(frame.surface)
-            }
-        }
+        guard let display else { return setPicture(nil) }
+        feed = DisplayFeed(display) { [weak self] frame in self?.displayChanged(from: frame) }
+        // Even a still of this device is not of this display.
+        guard !configuration.hidesScreen, !configuration.showsStill else { return setPicture(nil) }
+        let latest = display.latestFrame
+        showLivePicture(startingWith: latest, after: latest?.sequence)
     }
 
     func stop() {
@@ -369,91 +364,115 @@ final class MirrorNSView: NSView {
         return transition
     }
 
-    // `-[CALayer setContentsChanged]` exists but is not in the public headers.
-    private static let contentsChangedSelector = NSSelectorFromString("setContentsChanged")
+    // MARK: The picture on the screen
 
-    /// A copy of the display's picture as it is now, which stays as it is when the display draws
-    /// on or stops; tagged as `displayableSurface(for:)` tags the pictures it shows.
-    private func stillCopy(of surface: IOSurface) -> IOSurface? {
-        let colorSpace = display?.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let copy = AlignedSurfaceCopy(matching: surface, colorSpace: colorSpace) else { return nil }
-        copy.update(from: surface)
-        return copy.surface
+    /// Shows what may be seen of the device now. What was on its screen before it was locked or went
+    /// to sleep does not come back: then the display's next frame is the first to be seen.
+    private func updatePicture(from old: Configuration) {
+        guard !configuration.hidesScreen else { return setPicture(nil) }
+        let latest = display?.latestFrame
+        switch (configuration.lockPicture, old.lockPicture) {
+        case (.still(let surface), _):
+            setPicture(FramePresenter(showing: DisplayFrame(surface: surface, sequence: 0), colorSpaceName: display?.info.colorSpaceName))
+        case (.live, _):
+            showLivePicture(startingWith: latest, after: latest?.sequence)
+        case (nil, _) where old.hidesScreen:
+            showLivePicture(startingWith: nil, after: latest?.sequence)
+        case (nil, .still(let surface)):
+            showLivePicture(startingWith: DisplayFrame(surface: surface, sequence: 0), after: latest?.sequence)
+        case (nil, _):
+            break
+        }
     }
 
-    private func present(_ surface: IOSurface) {
-        guard !configuration.hidesScreen else { return }
-        if let info = display?.info, info != lastDisplayedInfo {
-            lastDisplayedInfo = info
-            shape = nil
-            needsLayout = true
-        }
+    /// Shows the display's frames after the one numbered `sequence`, and `first` until there is one.
+    private func showLivePicture(startingWith first: DisplayFrame?, after sequence: UInt64?) {
+        guard let display else { return setPicture(nil) }
+        let info = first.map(display.info(of:)) ?? display.info
+        setPicture(FramePresenter(showing: first, colorSpaceName: info.colorSpaceName))
+        feed?.show(in: picture, after: sequence)
+    }
+
+    /// The display's size or colours are different from `frame` on: the device is drawn anew with it.
+    private func displayChanged(from frame: DisplayFrame) {
+        shape = nil
+        needsLayout = true
+        // It waited for the main thread, which may since have hidden the screen and shown it again.
+        guard !configuration.hidesScreen, !configuration.showsStill, feed?.isPast(frame) == false else { return }
+        showLivePicture(startingWith: frame, after: frame.sequence)
+    }
+
+    private func setPicture(_ new: FramePresenter?) {
+        feed?.show(in: nil, after: nil)
+        picture?.stop()
+        picture = new
+        placePicture()
+        followScreen()
+        redrawPointerToolWithPicture()
+    }
+
+    /// The picture for the screen that is drawn, which is dark while a foldable opens: then the
+    /// picture is the cover display's, and turns away with its half of the model.
+    private var screenPicture: FramePresenter? { openingPreview == nil ? picture : nil }
+
+    /// Puts the picture on every drawing of the screen.
+    private func placePicture() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let currentSurface, currentSurface === surface {
-            if let alignedCopy { alignedCopy.update(from: surface) }
-            // Same surface drawn into in place: tell Core Animation to re-read it.
-            var screenLayers = [frameLayers.screenLayer] + (bendLayers?.screenLayers ?? []) + (modelLayers.map { [$0.screenLayer] } ?? [])
-            // While the device opens, the cover's live picture is on the half turning away.
-            if openingPreview != nil, let modelLayers { screenLayers.append(modelLayers.outgoingLayer) }
-            for screenLayer in screenLayers {
-                if screenLayer.responds(to: Self.contentsChangedSelector) {
-                    screenLayer.perform(Self.contentsChangedSelector)
-                } else {
-                    screenLayer.contents = nil
-                    screenLayer.contents = surface
-                }
-            }
-        } else {
-            let contents = displayableSurface(for: surface)
-            currentSurface = surface
-            if openingPreview != nil {
-                // The screen drawn is the inner one, still dark; this is the cover's picture.
-                openingPreview?.coverContents = contents
-                modelLayers?.outgoingPicture = contents
-            } else {
-                setScreenContents(contents)
-            }
-        }
+        frameLayers.setPicture(screenPicture?.makeLayer())
+        placePictureOnBend()
+        placePictureOnModel()
         CATransaction.commit()
-        if pointerTool?.redrawsWithEachFrame == true { drawPointerTool() }
     }
 
-    /// Core Animation shows nothing for a surface whose rows are not 64-byte aligned, so such
-    /// surfaces are copied into an aligned one first. Simulator framebuffers are aligned, but
-    /// they carry a Display P3 tag on sRGB bytes (see `SimulatorMapping.colorSpaceName`), and
-    /// Core Animation honours the tag, which would show every colour too saturated. The
-    /// simulator's surface is shared with other readers and must keep its tag, so a surface that
-    /// disagrees with the display's colour space is copied into one of ours, tagged with the
-    /// colour space the display declares.
-    private func displayableSurface(for surface: IOSurface) -> IOSurface {
-        let colorSpace = display?.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        let needsAlignment = surface.bytesPerRow % AlignedSurfaceCopy.rowAlignment != 0
-        let needsRetag = display?.info.colorSpaceName == nil && AlignedSurfaceCopy.carriesWideColorTag(surface)
-        guard needsAlignment || needsRetag,
-              let copy = AlignedSurfaceCopy(matching: surface, colorSpace: colorSpace)
-        else {
-            alignedCopy = nil
-            return surface
+    private func placePictureOnBend() {
+        bendLayers?.setPicture { screenPicture?.makeLayer() }
+    }
+
+    private func placePictureOnModel() {
+        guard let modelLayers else { return }
+        PictureLayer.set(screenPicture?.makeLayer(), in: modelLayers.screenLayer)
+        if openingPreview != nil { modelLayers.outgoingPicture = picture?.makeLayer() }
+    }
+
+    /// Keeps the picture in step with the screen that the window is on now.
+    @objc private func followScreen() {
+        picture?.follow { [weak self] in self?.window?.screen.flatMap(DisplayTiming.init) }
+    }
+
+    /// Draws a tool that shows part of the picture again with each frame.
+    private func redrawPointerToolWithPicture() {
+        toolRedraws?.cancel()
+        toolRedraws = nil
+        guard let picture, pointerTool?.redrawsWithEachFrame == true else {
+            picture?.onHandOver(nil)
+            return
         }
-        copy.update(from: surface)
-        alignedCopy = copy
-        return copy.surface
-    }
-
-    /// Puts the display's picture on every drawing of the screen.
-    private func setScreenContents(_ contents: Any?) {
-        frameLayers.screenLayer.contents = contents
-        bendLayers?.setScreenContents(contents)
-        modelLayers?.screenLayer.contents = contents
+        let (frames, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        picture.onHandOver { _ in continuation.yield() }
+        toolRedraws = Task { [weak self] in
+            for await _ in frames { self?.drawPointerTool() }
+        }
     }
 
     // MARK: Layout
+
+    private func reportPixelExactScale() {
+        let scale = display.flatMap {
+            ZoomLevels.pixelExactScale(of: $0.info, backingScale: window?.backingScaleFactor ?? 2)
+        }
+        guard scale != reportedPixelExactScale else { return }
+        reportedPixelExactScale = scale
+        onPixelExactScaleChange?(scale)
+    }
 
     /// The screen size the device is drawn at: the display's, or the placeholder's.
     private var displaySize: CGSize? {
         openingPreview?.screenSize ?? display?.info.pointSize ?? configuration.placeholderDisplaySize
     }
+
+    /// The size of the display's pictures, unless the screen drawn is another one.
+    private var screenPixelSize: CGSize? { openingPreview == nil ? display?.info.pixelSize : nil }
 
     /// The orientation the device is drawn in: the session's, except while a foldable opens.
     private var drawnOrientation: DeviceOrientation {
@@ -493,22 +512,20 @@ final class MirrorNSView: NSView {
         openingPreviewGeneration += 1
         openingPreview = OpeningPreview(
             screenSize: DeviceShapeCatalog.innerDisplaySize(forCover: cover),
-            orientation: new.orientation.turned(by: .landscapeRight),
-            coverContents: frameLayers.screenLayer.contents
+            orientation: new.orientation.turned(by: .landscapeRight)
         )
-        modelLayers?.outgoingPicture = openingPreview?.coverContents
         releaseHeldInput()
-        setScreenContents(nil)
+        placePicture()
         openingPreviewChanged()
     }
 
     /// Goes back to the cover display's drawing: the device did not open.
     private func endOpeningPreview() {
-        guard let preview = openingPreview else { return }
+        guard openingPreview != nil else { return }
         openingPreview = nil
         openingPreviewGeneration += 1
         modelLayers?.outgoingPicture = nil
-        setScreenContents(preview.coverContents)
+        placePicture()
         openingPreviewChanged()
     }
 
@@ -537,6 +554,7 @@ final class MirrorNSView: NSView {
 
     override func layout() {
         super.layout()
+        reportPixelExactScale()
         guard let size = displaySize else {
             stopZoomAnimation()
             geometry = nil
@@ -582,6 +600,8 @@ final class MirrorNSView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        frameLayers.setBackingScale(window?.backingScaleFactor ?? 2)
+        frameLayers.setFramebufferPixelSize(screenPixelSize)
         frameLayers.layout(geometry)
         frameLayers.container.position = CGPoint(x: geometry.canvasRect.midX, y: geometry.canvasRect.midY)
         let target = CGFloat(drawnOrientation.quarterTurnsToUpright) * .pi / 2
@@ -787,6 +807,8 @@ final class MirrorNSView: NSView {
             : nil
         guard target != nil || drawsBent || start != nil else { return }
         let rig = bendLayers ?? makeBendLayers()
+        rig.setBackingScale(window?.backingScaleFactor ?? 2)
+        rig.setFramebufferPixelSize(screenPixelSize)
         rig.layout(geometry)
 
         if let target {
@@ -840,9 +862,9 @@ final class MirrorNSView: NSView {
         let rig = HingeBendLayers()
         rig.layer.isHidden = true
         rig.setAppearance(dark: isDark)
-        rig.setScreenContents(frameLayers.screenLayer.contents)
         frameLayers.container.addSublayer(rig.layer)
         bendLayers = rig
+        placePictureOnBend()
         // The touch indicators are remade with one in the bent drawing too.
         for layer in dotLayers.values.flatMap({ $0 }) { layer.removeFromSuperlayer() }
         dotLayers.removeAll()
@@ -893,11 +915,10 @@ final class MirrorNSView: NSView {
         do {
             let layers = try FoldableModelLayers(model: model, view: stepsModelByHand ? nil : self)
             layers.setAppearance(isDark ? .dark : .light)
-            layers.outgoingPicture = openingPreview?.coverContents
-            layers.screenLayer.contents = frameLayers.screenLayer.contents
             layers.onFrame = { [weak self] in self?.modelDidDraw() }
             layer?.insertSublayer(layers.layer, above: frameLayers.container)
             modelLayers = layers
+            placePictureOnModel()
             // The touch indicators are remade with one on the model too.
             for layer in dotLayers.values.flatMap({ $0 }) { layer.removeFromSuperlayer() }
             dotLayers.removeAll()
@@ -989,12 +1010,18 @@ final class MirrorNSView: NSView {
         layoutDots()
     }
 
-    // MARK: Sending touches
+    // MARK: Sending input
+
+    /// Sends input to the device, whose answer to it is then shown as soon as it comes.
+    private func send(_ input: InputEvent) {
+        picture?.inputOccurred()
+        onInput?(input)
+    }
 
     private func sendTouch(_ phase: TouchPhase, at point: CGPoint) {
         lastTouchPoint = point
         setFinger(0, phase, at: point)
-        onInput?(.touch(configuration.hidesScreen ? .cancelled : phase, point))
+        send(.touch(configuration.hidesScreen ? .cancelled : phase, point))
     }
 
     /// Sends fingers worked out in upright points (scroll, pinch).
@@ -1008,7 +1035,7 @@ final class MirrorNSView: NSView {
             for touch in native { sendTouch(touch.phase, at: touch.location) }
         } else {
             for touch in native { setFinger(touch.finger, touch.phase, at: touch.location) }
-            onInput?(.touches(native))
+            send(.touches(native))
         }
     }
 
@@ -1241,7 +1268,7 @@ final class MirrorNSView: NSView {
         super.viewDidChangeBackingProperties()
         designOverlay.setBackingScale(window?.backingScaleFactor ?? 2)
         drawPointerTool()
-        // The model is rendered at the screen's pixel density.
+        // The device's edges are on whole pixels, and the model is rendered at their density.
         needsLayout = true
     }
 
@@ -1282,7 +1309,7 @@ final class MirrorNSView: NSView {
     }
 
     private func framePixels(_ geometry: MirrorGeometry) -> FramePixels? {
-        guard let surface = alignedCopy?.surface ?? currentSurface else { return nil }
+        guard let surface = picture?.shownSurface else { return nil }
         return FramePixels(
             surface: surface,
             displaySize: geometry.displaySize,
@@ -1367,7 +1394,7 @@ final class MirrorNSView: NSView {
             // Momentum keeps turning it, as a flicked crown keeps a list moving.
             if let turn = CrownScroll.turn(
                 deltaY: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas, scale: geometry.scale) {
-                onInput?(turn)
+                send(turn)
             }
             return
         }
@@ -1456,7 +1483,7 @@ final class MirrorNSView: NSView {
            event.keyCode == Self.upArrowKeyCode || event.keyCode == Self.downArrowKeyCode
         {
             // ⌘↑ turns the crown up (toward the end of a list), as a held key repeats.
-            onInput?(CrownScroll.keyTurn(up: event.keyCode == Self.upArrowKeyCode))
+            send(CrownScroll.keyTurn(up: event.keyCode == Self.upArrowKeyCode))
             return true
         }
         guard configuration.capturesKeyboard, event.type == .keyDown, window?.firstResponder === self,
@@ -1470,8 +1497,8 @@ final class MirrorNSView: NSView {
         )
         guard sends else { return super.performKeyEquivalent(with: event) }
         if !event.isARepeat {
-            onInput?(.key(key, .down))
-            onInput?(.key(key, .up))
+            send(.key(key, .down))
+            send(.key(key, .up))
         }
         return true
     }
@@ -1508,13 +1535,13 @@ final class MirrorNSView: NSView {
         // The device repeats held keys itself.
         guard !event.isARepeat, let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode) else { return }
         heldKeys.insert(key)
-        onInput?(.key(key, .down))
+        send(.key(key, .down))
     }
 
     override func keyUp(with event: NSEvent) {
         if event.keyCode == Self.escapeKeyCode { escapeHold?.cancel() }
         guard let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode), heldKeys.remove(key) != nil else { return }
-        onInput?(.key(key, .up))
+        send(.key(key, .up))
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -1522,13 +1549,13 @@ final class MirrorNSView: NSView {
         guard let key = KeyCodeMap.modifierKey(forKeyCode: event.keyCode) else { return }
         if key == HIDKey(0x39) {
             // Caps Lock reports a toggle, not a press and a release.
-            onInput?(.key(key, .down))
-            onInput?(.key(key, .up))
+            send(.key(key, .down))
+            send(.key(key, .up))
         } else if heldKeys.remove(key) != nil {
-            onInput?(.key(key, .up))
+            send(.key(key, .up))
         } else {
             heldKeys.insert(key)
-            onInput?(.key(key, .down))
+            send(.key(key, .down))
         }
     }
 
@@ -1555,12 +1582,12 @@ final class MirrorNSView: NSView {
     /// was chosen with the mouse). Returns false when the device takes no keys.
     @discardableResult
     private func pressEditShortcut(_ key: HIDKey) -> Bool {
-        guard configuration.canType, let onInput else { return false }
+        guard configuration.canType, onInput != nil else { return false }
         let holdsCommand = heldKeys.contains(Self.leftCommandKey) || heldKeys.contains(Self.rightCommandKey)
-        if !holdsCommand { onInput(.key(Self.leftCommandKey, .down)) }
-        onInput(.key(key, .down))
-        onInput(.key(key, .up))
-        if !holdsCommand { onInput(.key(Self.leftCommandKey, .up)) }
+        if !holdsCommand { send(.key(Self.leftCommandKey, .down)) }
+        send(.key(key, .down))
+        send(.key(key, .up))
+        if !holdsCommand { send(.key(Self.leftCommandKey, .up)) }
         return true
     }
 
@@ -1587,6 +1614,7 @@ final class MirrorNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        followScreen()
         // SwiftUI can lay the view out before it is in a window; a device window sizes itself
         // to the device on the first layout that has one.
         guard window != nil else { return }
@@ -1600,7 +1628,7 @@ final class MirrorNSView: NSView {
 
     /// Lifts anything still pressed so the device is not left with a stuck key or finger.
     private func releaseHeldInput() {
-        for key in heldKeys { onInput?(.key(key, .up)) }
+        for key in heldKeys { send(.key(key, .up)) }
         heldKeys.removeAll()
         if let release = longPressRelease {
             release.cancel()
@@ -1637,51 +1665,5 @@ extension GesturePhase {
         } else {
             self = .none
         }
-    }
-}
-
-/// A row-aligned copy of a 32-bit-per-pixel surface, tagged with the colour space its bytes are in.
-private final class AlignedSurfaceCopy {
-    static let rowAlignment = 64
-
-    let surface: IOSurface
-
-    /// True when the surface says its colour primaries are something other than sRGB's.
-    static func carriesWideColorTag(_ surface: IOSurface) -> Bool {
-        let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
-        guard let primaries = IOSurfaceCopyValue(ref, "IOSurfaceColorPrimaries" as CFString) as? String else { return false }
-        return primaries != "ITU_R_709_2"
-    }
-
-    init?(matching source: IOSurface, colorSpace: CGColorSpace) {
-        guard source.bytesPerElement == 4 else { return nil }
-        let rowBytes = (source.width * 4 + Self.rowAlignment - 1) / Self.rowAlignment * Self.rowAlignment
-        guard let surface = IOSurface(properties: [
-            .width: source.width,
-            .height: source.height,
-            .bytesPerElement: 4,
-            .bytesPerRow: rowBytes,
-            .pixelFormat: source.pixelFormat,
-        ]) else { return nil }
-        // The same key CoreVideo writes for a buffer's colour space.
-        if let list = colorSpace.copyPropertyList() {
-            IOSurfaceSetValue(unsafeBitCast(surface, to: IOSurfaceRef.self), "IOSurfaceColorSpace" as CFString, list)
-        }
-        self.surface = surface
-    }
-
-    func update(from source: IOSurface) {
-        source.lock(options: .readOnly, seed: nil)
-        surface.lock(options: [], seed: nil)
-        let rowLength = min(source.bytesPerRow, surface.bytesPerRow)
-        for row in 0..<min(source.height, surface.height) {
-            memcpy(
-                surface.baseAddress + row * surface.bytesPerRow,
-                source.baseAddress + row * source.bytesPerRow,
-                rowLength
-            )
-        }
-        surface.unlock(options: [], seed: nil)
-        source.unlock(options: .readOnly, seed: nil)
     }
 }

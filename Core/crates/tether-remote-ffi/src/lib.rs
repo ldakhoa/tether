@@ -200,6 +200,14 @@ pub struct RegisteredRemoteDevice {
     pub registration_id: String,
 }
 
+/// What the host knows of a device's looks beyond its marketing name (version 17).
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceAppearance {
+    pub device_id: String,
+    pub model_identifier: Option<String>,
+    pub enclosure_color: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct RemoteDevice {
     pub id: String,
@@ -680,6 +688,10 @@ pub enum HostMessage {
     RegisteredDevices {
         devices: Vec<RegisteredRemoteDevice>,
     },
+    /// What the devices look like (version 17), sent before the list they belong to.
+    DeviceAppearances {
+        devices: Vec<RemoteDeviceAppearance>,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -819,6 +831,8 @@ pub struct LinkObservation {
     pub send_queue_bytes: u64,
     pub client_backlog_bytes: u64,
     pub client_dropped_frames: u32,
+    pub client_latency_ms: f32,
+    pub client_idle: bool,
 }
 
 // MARK: - Errors
@@ -1075,6 +1089,11 @@ impl RemoteBitrateController {
     /// stream over the same link got to.
     pub fn start_at(&self, bitrate_bps: u32) {
         locked(&self.inner).start_at(bitrate_bps);
+    }
+
+    /// The most bytes the host should let wait in its send queue; more counts as congestion.
+    pub fn queue_limit_bytes(&self) -> u64 {
+        locked(&self.inner).queue_limit_bytes()
     }
 
     /// The new target when it changed.

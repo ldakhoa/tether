@@ -575,6 +575,29 @@ struct LoopbackTests {
         }
     }
 
+    @Test func aSwitchBetweenScreensOfOneSizeStillSendsTheFormat() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        let cover = fake.fakeDisplay.info
+        fake.makeTwoScreenFoldable(inner: FakeDisplay(pixelSize: cover.pixelSize, scale: cover.scale), foldDuration: .zero)
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("the stream did not start: \(reply)") }
+        let watched = EncoderHookTests.EncoderLossTests.Watched(try #require(client.stream(info.streamId)))
+        _ = try await watched.frames(1)
+        let folded = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.open)) }
+        #expect(folded == .done)
+        try await eventually("the format of the other screen") {
+            watched.events.withLock { events in
+                events.contains { if case .format(let format) = $0 { format.width == info.width && format.height == info.height } else { false } }
+            }
+        }
+    }
+
     @Test func aFoldableScreenThatHasNotDrawnYetStreamsItsStandIn() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }

@@ -1,8 +1,10 @@
 # Benchmarks
 
-Two kinds of timing: [one confirmed tap](#one-confirmed-tap), with no model, against other ways
-of driving an iPhone simulator and an Android emulator, and [whole tasks done by an
-agent](#agent-task-timings) on an iPhone simulator, with the model's thinking included.
+Three kinds of timing: [one confirmed tap](#one-confirmed-tap), with no model, against other ways
+of driving an iPhone simulator and an Android emulator, [whole tasks done by an
+agent](#agent-task-timings) on an iPhone simulator, with the model's thinking included, and [the
+live mirror](#the-live-mirror): how evenly and how soon the app and the browser page show a
+device's pictures.
 
 ## One confirmed tap
 
@@ -327,3 +329,259 @@ one the file expects, and from there the task goes back to a model.
 - The time of one action without a model is [above](#one-confirmed-tap).
 
 The charts are drawn by [`benchmarks/chart.py`](benchmarks/chart.py) from the numbers at its top.
+
+## The live mirror
+
+How evenly, how soon and at what cost the pictures of a mirrored device reach the display.
+
+**No device took part.** [`Tools/MirrorBench`](../Tools/MirrorBench/README.md) plays numbered
+pictures with made-up arrival times, the same ones through every way of showing them. The numbers
+say what Tether does with the frames it gets. How long a device takes to draw, encode and send a
+frame is not in them, and none of them is a measurement of a phone.
+
+- *Before* is how Tether showed frames up to version 0.7.0: Core Animation gets each one from the
+  main thread as soon as it arrives. *Now* is the app's present way: a thread of its own hands
+  each frame over when it is due by the device's rhythm, clear of the window server's deadline
+  ([how it works](architecture.md#4-local-mirroring-input-and-3d-rendering)).
+- Sixty pictures a second, each arriving 10 ms after it was drawn, give or take 0.59 ms (one
+  standard deviation). That spread was chosen, not measured: with it, about 24 of 1,200 frames
+  shown on arrival share a refresh of a 60 Hz display with the next one.
+- Ten runs of 20 seconds each way, after 4 seconds to settle, at ten places of the display's
+  refresh. The ways took turns, each time in another order.
+- An external 60 Hz display and the built-in 120 Hz display of a MacBook Pro with an Apple M5 Pro
+  and macOS 27.2.1, in December 2026.
+- A run during which other programs kept the Mac's GPU more than 30% busy was set aside and
+  repeated. The tables say how many there were, and what the result is with them.
+
+The tables give the median of the runs, with the lowest and the highest in brackets. For lost
+frames they give the mean and the worst run, because a median hides the runs that went wrong.
+
+To repeat the first table on the main display, from the repository's root:
+
+```sh
+cd Tools/MirrorBench
+../../Scripts/heavy.sh swift build -c release -j 8
+../../Scripts/heavy.sh .build/release/MirrorBench --paths main,feed --display \
+    --rounds 10 --seconds 20 --warmup 4 --out steady.json
+.build/release/MirrorBench summarize steady.json
+```
+
+`--built-in` takes the built-in display, `--profile`, `--unstamped`, `--touched`, `--mirrors 4` and
+`--main-load` the cases further down. The file keeps every frame's times.
+
+### Steady motion
+
+|  | Before, 60 Hz | Now, 60 Hz | Before, 120 Hz | Now, 120 Hz |
+| --- | ---: | ---: | ---: | ---: |
+| Lost frames of 1,200, mean (worst run) | 20.9 (143) | 0.2 (1) | 0.2 (1) | 0.0 (0) |
+| The same with the runs set aside | 31.7 (144) | 0.3 (1) | 0.2 (1) | 0.1 (2) |
+| Runs counted + set aside | 10 + 8 | 10 + 8 | 10 + 9 | 10 + 9 |
+| The same while the Mac builds software | 44.9 (174) | 4.8 (31) | 3.0 (9) | 1.7 (5) |
+| Frames shown for a refresh too long, with the runs set aside | 31.6 (143) | 0.0 (0) | 60.2 (257) | 15.3 (86) |
+| Step jitter, median (ms) | 0.55 (0.53–0.58) | 0.01 (0.01–0.01) | 0.55 (0.52–0.58) | 0.01 (0.00–0.01) |
+| Step jitter, 95th percentile (ms) | 1.65 (1.55–1.75) | 0.04 (0.03–0.12) | 1.64 (1.54–1.73) | 0.03 (0.02–0.04) |
+| Step jitter, 99th percentile (ms) | 2.18 (2.11–2.37) | 0.31 (0.19–0.78) | 2.17 (2.11–2.41) | 0.34 (0.03–0.44) |
+| Arrival to the display, mean (ms) | 24.4 (18.0–30.7) | 26.8 (21.0–32.7) | 13.6 (9.9–15.4) | 15.0 (11.3–17.9) |
+
+- A frame is lost when no refresh of the display showed it.
+- Step jitter is how much the time between two hand-overs differs from the time between drawing the
+  two frames.
+- What frames shown on arrival lose depends on where in the refresh they come: nothing in most
+  runs, more than a hundred in some. A device and a display drift past each other, so a mirror gets
+  to every place in time. The schedule adds about 2 ms to a frame's way for that.
+
+### Frames that arrive less evenly
+
+On the 60 Hz display, ten runs for the first row and five for each of the others, none set aside.
+
+|  | Lost of 1,200 before, mean (worst) | Now | Arrival to the display before (ms) | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Frames that don't say when they were drawn | 30.9 (201) | 0.2 (1) | 24.5 | 26.5 |
+| One in 25 up to 2.8 ms late | 29.3 (142) | 0.4 (2) | 24.5 | 27.0 |
+| 1.6 ms late on average, some more than 5 | 57.2 (188) | 0.0 (0) | 24.4 | 28.6 |
+| Late in bunches, 4 ms on average, and one in 100 up to 20 more | 53.2 (179) | 4.8 (14) | 24.5 | 29.5 |
+
+The last row stands for a busy Wi-Fi network. A frame that comes a whole refresh late is lost
+whatever is done with it. To wait for the ones just below that would hold back all the others.
+
+### While a finger is down
+
+Then the answer matters more than the rhythm, and a frame may wait 1.6 ms at most. Both ways hand
+frames over from a thread of their own here; *at once* is without any wait.
+
+|  | At once, 60 Hz | Now, 60 Hz | At once, 120 Hz | Now, 120 Hz |
+| --- | ---: | ---: | ---: | ---: |
+| Lost frames of 1,200 while dragging, mean (worst run) | 24.4 (29) | 0.0 (0) | 3.8 (5) | 0.0 (0) |
+| Arrival to the display while dragging, mean (ms) | 24.4 | 25.9 | 12.8 | 13.4 |
+| First answer to a tap on the display, mean (ms) | 24.4 | 24.7 | 13.6 | 13.5 |
+| First answer to a tap, 95th percentile (ms) | 26.6 | 27.9 | 15.0 | 15.7 |
+| First answer to a tap, worst (ms) | 27.0 | 28.4 | 16.3 | 15.9 |
+
+The drags are four runs of 40 seconds each way that pass every place of the refresh, the taps ten
+runs at ten fixed places. At ten fixed places a drag lost 21.2 (146) of 1,200 frames at once and
+0.1 (1) now on the 60 Hz display, and its frames came 1.7 ms later.
+
+### Several devices, and a busy app
+
+Four mirrors in one window, a main thread that changes a list of 400 rows sixty times a second, and
+one that is stuck for 30 ms five times a second. On the 60 Hz display, five runs each, none set
+aside.
+
+|  | Lost of 1,200 before, mean (worst) | Now | Arrival to the display before (ms) | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Four mirrors | 29.7 (155) | 0.8 (4) | 24.3 | 26.8 |
+| A list that changes all the time | 52.6 (256) | 1.2 (4) | 28.4 | 26.8 |
+| A main thread that gets stuck | 178.8 (291) | 0.0 (0) | 23.5 | 26.8 |
+
+### Other ways to show a frame
+
+Metal here is a `CAMetalLayer` that draws each frame's surface as a texture, without a copy, as soon
+as the frame arrives.
+
+|  | Lost, 60 Hz | To the display, 60 Hz (ms) | Lost, 120 Hz | A refresh too long, 120 Hz | To the display, 120 Hz (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core Animation, on arrival | 29.3 (184) | 24.7 | 0.6 (2) | 60 (258) | 12.6 |
+| Core Animation, now | 1.5 (4) | 26.8 | 0.1 (1) | 9 (33) | 14.9 |
+| Metal | 0.6 (2) | 47.5 | 0.0 (0) | 92 (253) | 23.4 |
+
+- On the 120 Hz display the system names a time for Metal's frames that is one refresh after they
+  can be seen. Without that refresh it is 15.1 ms.
+- Without display sync, Metal lost 0.8 (6) at 43.4 ms on the 60 Hz display; driven by a
+  `CAMetalDisplayLink`, 25.7 (140) at 60.9 ms. The system says nothing about when
+  `AVSampleBufferDisplayLayer` shows a frame.
+- While other programs kept the GPU busy, the window server left out refreshes of the 120 Hz
+  display. Core Animation then lost frames both ways, 5.5 (31) on arrival and 6.5 (44) now, and
+  Metal none.
+
+Metal lost about as few frames, but showed none of them sooner, and on the 120 Hz display it kept
+more of them for a refresh too long. So the app shows frames through Core Animation. What the same
+schedule would do for Metal was not measured.
+
+### The video stream of a device, sent by the Mac
+
+A sender on the Mac encodes 1320 × 2868 pixels at 60 pictures a second in the two formats that
+Tether asks a device for, and Tether receives and decodes them as it would a device's. Ten streams
+of each were written down and played on the 60 Hz display, a run each way.
+
+|  | 4:4:4 color, before | Now | 4:2:0 color, before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Lost frames of 1,200, mean (worst run) | 68.4 (238) | 5.6 (23) | 44.9 (160) | 7.8 (44) |
+| The same with the runs set aside (none and 7) | 68.4 (238) | 5.6 (23) | 31.2 (160) | 8.7 (58) |
+| The five streams whose sender kept up | 93.9 (238) | 0.5 (2) | 57.6 (160) | 1.4 (5) |
+| Arrival to the display, mean (ms) | 23.9 | 28.6 | 23.9 | 27.3 |
+
+This Mac's encoder is the sender's limit: in half of the streams it fell more than a refresh behind,
+and a frame that comes that late has missed its place whatever is done with it. A device encodes for
+itself. Decoding took 6.6 ms (4:4:4) and 3.1 ms (4:2:0) a picture, 9.7 and 4.9 ms at the 99th
+percentile.
+
+### In the app
+
+The Debug app with its demo iPhone as the source, sixty pictures a second, ten runs of 20 seconds
+each way; for the canvas four demo devices at once and five runs. The app's window was covered on
+the 60 Hz display, so these are the times of its hand-overs and not what the display showed.
+
+|  | One mirror, before | Now | Four on the canvas, before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Frames a second | 60.0 | 60.0 | 60.0 | 60.0 |
+| Modelled misses of 1,200 | 27.4 (20.4–28.7) | 1.3 (0.6–2.6) | 28.1 (25.3–28.5) | 1.4 (1.0–2.1) |
+| Step jitter, median (ms) | 0.62 (0.48–0.70) | 0.02 (0.02–0.03) | 0.68 (0.63–0.70) | 0.02 (0.02–0.03) |
+| Step jitter, 99th percentile (ms) | 2.44 (1.99–2.91) | 0.25 (0.19–0.32) | 2.39 (2.25–2.46) | 0.29 (0.24–0.37) |
+| Step jitter, worst (ms) | 6.7 (2.9–33.7) | 0.8 (0.3–2.8) | 7.1 (3.6–15.2) | 1.4 (0.5–3.4) |
+| Arrival to hand-over, median (ms) | 0.16 (0.16–0.20) | 1.48 (1.33–1.66) | 0.15 (0.15–0.20) | 1.43 (1.37–1.68) |
+| Processor, % of one core | 4.6 (4.3–5.8) | 5.3 (4.9–6.0) | 14.6 (13.7–24.4) | 15.7 (15.5–26.2) |
+| Energy (mW) | 47 (24–75) | 36 (29–70) | 196 (77–200) | 216 (85–223) |
+| Memory (MB) | 159 (159–160) | 160 (159–160) | 369 (369–369) | 368 (367–369) |
+
+- A modelled miss is a hand-over that shares a refresh of an ideal 60 Hz display with the next one,
+  as the mean over 64 places of the refresh.
+
+On the built-in 120 Hz display the window was in view, so the system says what the display showed.
+Ten runs each way on a quiet Mac, none set aside, and ten earlier ones while it built software:
+
+|  | Before, quiet | Now, quiet | Before, building | Now, building |
+| --- | ---: | ---: | ---: | ---: |
+| Lost frames of 1,200, mean (worst run) | 1.3 (5) | 0.2 (1) | 3.4 (8) | 4.4 (18) |
+| Frames shown for a refresh too long, mean (worst run) | 87 (231) | 39 (186) | 36 (73) | 60 (217) |
+| Step jitter, 99th percentile (ms) | 2.6 (2.3–2.7) | 0.3 (0.1–0.5) | 2.6 (2.3–2.7) | 0.3 (0.1–2.6) |
+| Processor, % of one core | 6.1 (5.5–6.8) | 6.3 (5.3–7.3) | 7.5 (6.2–10.3) | 8.9 (7.5–10.6) |
+
+While software was being built the schedule did not help on this display. What is left on a quiet
+Mac comes in stretches of seconds, before and now: the window server then shows each frame one
+refresh later than it could, however early it gets it.
+
+### The browser page
+
+`make bench-web` ([method](../Packages/TetherRemote/Web/README.md#measuring-the-stream)) with the
+demo iPhone at 60 pictures a second, in headless Chrome 159 on the same Mac. *Before* is the page
+and host as they were a few days after version 0.7.0. Ten runs of 20 seconds each, by turns. For
+repeated pictures the table gives the mean and the worst run, for the rest the median and the
+highest run.
+
+|  | Before | Now |
+| --- | ---: | ---: |
+| Repeated pictures of 1,200, nothing else happening | 0.0 (0) | 0.0 (0) |
+| … while dragging | 0.1 (1) | 2.5 (24) |
+| … while the page's own panels move | 5.2 (14) | 0.1 (1) |
+| … device delivering up to 8 ms late | 0.5 (5) | 0.2 (1) |
+| Capture to ready in the page, nothing else happening (ms) | 11.9 (12.3) | 9.5 (9.7) |
+| … while dragging (ms) | 10.9 (12.2) | 8.3 (9.6) |
+| … while the page's own panels move (ms) | 10.7 (12.0) | 8.2 (9.4) |
+| … device delivering up to 8 ms late (ms) | 11.8 (12.0) | 9.5 (10.1) |
+| Capture to the page's refresh, nothing else happening (ms) | 23.9 (27.0) | 17.6 (26.4) |
+| … while dragging (ms) | 23.5 (26.6) | 16.9 (23.8) |
+| … while the page's own panels move (ms) | 39.2 (41.3) | 33.1 (41.3) |
+| … device delivering up to 8 ms late (ms) | 28.3 (31.5) | 25.8 (31.0) |
+| Host, % of one core, nothing else happening | 22.2 (22.7) | 21.4 (21.7) |
+| … while dragging | 20.9 (22.6) | 19.6 (22.3) |
+| Chrome, % of one core, nothing else happening | 26.8 (29.3) | 27.0 (28.7) |
+| … while dragging | 39.4 (41.6) | 38.3 (42.9) |
+| Color chart in sRGB, worst patch (levels of 255) | 12 | 1 |
+| Color chart in Display P3, worst patch (levels of 255) | 106 | 1 |
+
+While someone drags, the page would rather repeat up to five pictures a second than show all of
+them a refresh later. One of the ten runs fell where that happens, with 24 repeats. The others had
+at most one.
+
+A run falls at one place of the browser's refresh and stays there, so a picture that is ready sooner
+may still wait longer for its refresh. The rows on *ready* leave that wait out; averaged over every
+place it is half a refresh, 8.3 ms, before and now.
+
+A headless browser's refreshes are not those of a display, and Safari and Firefox were not tried.
+
+A simulator (iPhone 17 Pro, iOS 27.0) dragged and tapped from the page, eight runs each way, by
+turns. Drags give the mean of the runs; taps, 30 in a run, and the long list give the median:
+
+|  | Before | Now |
+| --- | ---: | ---: |
+| Drag on a screen that moves: a new position in the simulator to the page's refresh, mean (ms) | 28.5 | 20.6 |
+| … 95th percentile (ms) | 34.5 | 25.4 |
+| … positions that the page showed | 98.1% | 98.6% |
+| Drag from a still screen: the same, mean (ms) | 21.1 | 17.5 |
+| … 95th percentile (ms) | 29.9 | 28.8 |
+| … positions that the page showed | 98.7% | 96.8% |
+| Tap on a screen that moves to its answer on the page, median (ms) | 42.2 | 32.3 |
+| … 95th percentile (ms) | 55.9 | 45.1 |
+| … slowest (ms) | 64.3 | 54.1 |
+| Tap on a still screen to its answer on the page, median (ms) | 43.4 | 30.2 |
+| … 95th percentile (ms) | 57.5 | 39.5 |
+| … slowest (ms) | 62.0 | 46.1 |
+| A long list dragged without a pause: capture to the page's refresh, median (ms) | 24.7 | 18.3 |
+| … 95th percentile (ms) | 28.0 | 24.3 |
+| … repeated pictures of 1,200, mean (worst run) | 24 (54) | 23 (38) |
+
+The rows on drags compare the page with a record of every picture the simulator published in the
+meantime, which the benchmark script does not keep. While someone touches the device the page shows
+a picture as soon as it can, so a drag that starts from a still screen passes over about two more
+positions in a hundred than before, and shows the others sooner. The long list leaves out some of
+its own refreshes; those count as repeated pictures too.
+
+### What these numbers do not say about a real device
+
+- How far from its place a frame arrives. A real device's spread decides how much of this shows.
+  `tether-physical mirror-stats <device> --timings run.csv` writes it down, and
+  `MirrorBench --recording run.csv` plays it back.
+- How long the device, the cable or Wi-Fi, and the decoder take.
+- Whether a device sends more than 60 pictures a second. The schedule and the page can show 120 on
+  a 120 Hz display, which only made-up frames have done so far.
+- Other Macs. The window server's deadline was measured on one.

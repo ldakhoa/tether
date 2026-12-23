@@ -74,13 +74,20 @@ extension EncoderHookTests {
 
         static func stopSimulating() {
             VideoEncoder.simulatedLoss.withLock { $0 = nil }
+            VideoEncoder.simulatedLossReport.withLock { $0 = nil }
             VideoEncoder.simulatedEncodeFailure.withLock { $0 = nil }
             VideoEncoder.simulatedStartFailure.withLock { $0 = nil }
             VideoEncoder.simulatedLowLatencyLoss.withLock { $0 = nil }
             VideoEncoder.forgetLowLatencySizes()
+            StreamPipeline.sharpensStillPictures.withLock { $0 = true }
         }
 
-        static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+        /// Starts a stream that gives its encoder each picture once, as these tests count them, or with
+        /// `sharpens` a few times.
+        static func start(
+            _ loop: Loopback, codecs: [VideoCodec] = [.h264], sharpens: Bool = false
+        ) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+            StreamPipeline.sharpensStillPictures.withLock { $0 = sharpens }
             let client = try await loop.pairCore()
             let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: maxLongSide, codecs: codecs)
             let reply = try await client.request { .startStream(requestId: $0, request: request) }
@@ -156,6 +163,125 @@ extension EncoderHookTests {
             let decoder = VideoDecoder()
             _ = try decoder.decode(first)
             #expect(try decoder.decode(redrawn) != nil)
+        }
+
+        /// The first picture and all its sharpenings: with them done, the next picture given to the
+        /// encoder is the next change of the screen.
+        static let settled = 1 + StreamPipeline.sharpenTimes
+
+        /// Reports of losses that wait until the test wants them to arrive.
+        final class HeldReports: Sendable {
+            private let reports = Mutex<[@Sendable () -> Void]>([])
+
+            init() {
+                VideoEncoder.simulatedLossReport.withLock { $0 = { [reports = self] report in reports.reports.withLock { $0.append(report) } } }
+            }
+
+            var count: Int { reports.withLock { $0.count } }
+
+            /// Delivers them in the order the encoder lost the pictures; later losses are reported at once.
+            func deliver() {
+                VideoEncoder.simulatedLossReport.withLock { $0 = nil }
+                for report in reports.withLock({ $0 }) { report() }
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func aChangedPictureWhoseLossIsReportedAfterItsSharpeningIsSentAgain(together: Bool) async throws {
+            // The change and its first sharpening are lost. The loss of the change is reported once the
+            // sharpening has been given to the encoder: with the sharpening's own, or well before it.
+            let given = Mutex(0)
+            Self.simulate { index, _ in
+                given.withLock { $0 = index + 1 }
+                return index == Self.settled || index == Self.settled + 1 ? .dropped : nil
+            }
+            defer { Self.stopSimulating() }
+            let loop = try await Loopback()
+            defer { loop.server.stop() }
+            let (client, stream, _) = try await Self.start(loop, sharpens: true)
+            defer { client.close(.closedByClient) }
+            let watched = Watched(stream)
+            _ = try await watched.frames(Self.settled)
+            let first = HeldReports()
+            try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
+            if together {
+                try await eventually("both losses") { first.count == 2 }
+                first.deliver()
+            } else {
+                try await eventually("the loss of the change") { first.count == 1 }
+                let second = HeldReports()
+                try await eventually("the loss of its sharpening") { second.count == 1 }
+                first.deliver()
+                try await Task.sleep(for: .milliseconds(20))
+                second.deliver()
+            }
+            // The change comes once more, and is sharpened as any other.
+            let frames = try await watched.frames(Self.settled + 1)
+            #expect(!frames[Self.settled].keyframe)
+            let decoder = VideoDecoder()
+            for frame in frames { #expect(try decoder.decode(frame) != nil) }
+            #expect(given.withLock { $0 } > Self.settled + 2)
+        }
+
+        @Test func aChangedPictureThatItsSharpeningBroughtIsNotSentAgain() async throws {
+            let given = Mutex(0)
+            Self.simulate { index, _ in
+                given.withLock { $0 = index + 1 }
+                return index == Self.settled ? .dropped : nil
+            }
+            defer { Self.stopSimulating() }
+            let loop = try await Loopback()
+            defer { loop.server.stop() }
+            let (client, stream, _) = try await Self.start(loop, sharpens: true)
+            defer { client.close(.closedByClient) }
+            let watched = Watched(stream)
+            _ = try await watched.frames(Self.settled)
+            let late = HeldReports()
+            try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
+            _ = try await watched.frames(Self.settled + 1)
+            #expect(late.count == 1)
+            late.deliver()
+            // The other sharpenings follow as if nothing had been lost, and nothing else does.
+            _ = try await watched.frames(Self.settled + StreamPipeline.sharpenTimes)
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(given.withLock { $0 } == 2 * Self.settled)
+        }
+
+        @Test func aStillScreenDoesNotUnlearnTheRateThatFilledTheLink() async throws {
+            let lines = Mutex<[String]>([])
+            let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
+            defer { loop.server.stop() }
+            let (client, stream, info) = try await Self.start(loop)
+            defer { client.close(.closedByClient) }
+            _ = try await Watched(stream).frames(1)
+            /// The target the stream's last line of statistics gives, in Mb/s.
+            let targets = {
+                lines.withLock { lines in
+                    lines.filter { $0.hasPrefix("stream \(info.streamId): source ") }.compactMap { line in
+                        line.firstMatch(of: /at ([0-9.]+) Mb\/s/).flatMap { Double($0.1) }
+                    }
+                }
+            }
+            let report = { (received: UInt32, dropped: UInt32) in
+                client.send(.feedback(StreamFeedback(
+                    streamId: info.streamId, framesReceived: received, framesDropped: dropped, latencyMs: 0, backlogBytes: 0
+                )))
+            }
+            // Start well above the least there is, so that a step down and up can be told.
+            for _ in 0..<4 {
+                report(1, 0)
+                try await Task.sleep(for: .milliseconds(1050))
+            }
+            report(0, 1)
+            try await Task.sleep(for: .milliseconds(1050))
+            let filled = try #require(targets().last)
+            for _ in 0..<3 {
+                report(0, 0)
+                try await Task.sleep(for: .milliseconds(1050))
+            }
+            #expect(targets().last == filled)
+            report(1, 0)
+            try await eventually("the target to rise") { (targets().last ?? 0) > filled }
         }
 
         @Test func anEncoderThatFailsOnceIsReplaced() async throws {

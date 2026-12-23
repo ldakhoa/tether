@@ -48,6 +48,8 @@ const spec = (edge: ButtonEdge, center: number, length: number, control: FrameCo
  * and buttons are not among them.
  */
 export function sideButtons(shape: FrameShape, width: number, height: number): SideButtonSpec[] {
+  // A model the catalogue knows has its own buttons, where that model has them.
+  if (shape.buttons) return shape.buttons;
   const body = height + shape.insets.top + shape.insets.bottom;
   const phone = (center: number, length: number): SideButtonSpec[] => [
     spec('left', body * 0.20, body * 0.038, 'mute'),

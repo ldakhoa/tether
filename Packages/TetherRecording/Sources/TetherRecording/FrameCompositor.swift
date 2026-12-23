@@ -69,7 +69,7 @@ final class FrameCompositor: Sendable {
 
     /// - Parameters:
     ///   - screenSize: The display's picture in pixels.
-    ///   - colorSpace: The display's colour space; the frame and background are converted to it.
+    ///   - colorSpace: The movie's colour space; the frame and background are converted to it.
     init?(frame: RecordingFrame, screenSize: (width: Int, height: Int), background: RecordingOptions.FrameBackground,
           colorSpace: CGColorSpace) {
         let image = frame.image

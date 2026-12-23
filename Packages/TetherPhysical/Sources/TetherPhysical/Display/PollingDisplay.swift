@@ -9,7 +9,7 @@ import TetherCore
 /// stream is not available (Wi-Fi, no camera permission). It only takes screenshots while
 /// someone is watching.
 public final class PollingDisplay: DeviceDisplay, Sendable {
-    public let info: DisplayInfo
+    public var info: DisplayInfo { state.withLock { $0.info } }
     /// Takes one screenshot.
     public typealias Source = @Sendable () async throws -> CGImage
 
@@ -19,6 +19,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
     private struct State {
+        var info: DisplayInfo
         var subscribers = 0
         var loop: Task<Void, Never>?
         var sequence: UInt64 = 0
@@ -28,7 +29,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         var frameTimes: [ContinuousClock.Instant] = []
     }
 
-    private let state = Mutex(State())
+    private let state: Mutex<State>
 
     /// - Parameters:
     ///   - interval: The pause between screenshots. The rate is limited by how long one takes:
@@ -40,7 +41,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     init(info: DisplayInfo, interval: Duration, watch: (@Sendable (PollingDisplay) async -> Void)? = nil,
         orientedSource: @escaping @Sendable () async throws -> (CGImage, DeviceOrientation)) {
         self.watch = watch
-        self.info = info
+        state = Mutex(State(info: info))
         self.interval = interval
         self.source = orientedSource
     }
@@ -74,19 +75,11 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         state.withLock { $0.liveStream = active }
     }
 
-    public func frames() -> AsyncStream<DisplayFrame> {
-        let upstream = broadcaster.stream()
+    public func frames() -> AsyncStream<DisplayFrame> { frames(keeping: 1) }
+
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
         subscribe()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let forward = Task {
-                for await frame in upstream { continuation.yield(frame) }
-                continuation.finish()
-            }
-            continuation.onTermination = { [weak self] _ in
-                forward.cancel()
-                self?.unsubscribe()
-            }
-        }
+        return broadcaster.stream(keeping: count) { [weak self] in self?.unsubscribe() }
     }
 
     /// Takes one screenshot now and publishes it, whether or not anyone is subscribed.
@@ -104,17 +97,39 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         return publish(surface, video: false)
     }
 
+    /// Says what the pictures from now on are encoded in.
+    ///
+    /// - Parameter name: The name of a `CGColorSpace`. Nil is sRGB, as in `DisplayInfo`.
+    func setColorSpace(named name: String?) {
+        state.withLock { $0.info.colorSpaceName = name }
+    }
+
+    /// Shows a decoded picture. The display's colour space follows the primaries the picture
+    /// declares, and is `undeclared` while it declares none.
+    func show(_ frame: DisplayFrame, undeclared: String?) {
+        let name = frame.surface.colorPrimaries.map { ScreenCaptureDisplay.colorSpaceName(primaries: $0) } ?? undeclared
+        if name != info.colorSpaceName { setColorSpace(named: name) }
+        publish(frame.surface, video: true, from: frame)
+    }
+
+    /// - Parameter source: The frame the picture came in, for its times. Nil for a screenshot.
     @discardableResult
-    func publish(_ surface: IOSurface, video: Bool, pending: Bool = false) -> DisplayFrame {
+    func publish(_ surface: IOSurface, video: Bool, pending: Bool = false, from source: DisplayFrame? = nil) -> DisplayFrame {
         state.withLock { state -> DisplayFrame in
             if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
                 !video || pending, let latestFrame { return latestFrame }
             if video { state.lastVideo = .now }
             state.sequence += 1
             state.lastError = nil
+            // Neither a decoder's pictures nor the ones drawn here say it themselves.
+            let colorSpaceName = state.info.colorSpaceName
+            if !surface.isShownAsDrawn(colorSpaceName: colorSpaceName) { surface.setColorSpace(named: colorSpaceName) }
             state.frameTimes.append(.now)
             if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(
+                surface: surface, sequence: state.sequence,
+                sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now, info: state.info
+            )
             broadcaster.send(frame)
             return frame
         }

@@ -11,7 +11,7 @@ import { bench } from './bench.ts';
 import { streamLatency } from './streamLatency.ts';
 import { flowInput } from './flowCapture.ts';
 import type { Credentials, PairedHost } from './credentials.ts';
-import type { ConnectionState, Protocol, RemoteResult, StreamInfo, StreamStatistics, VideoCodec, WasmClient } from '../types.ts';
+import type { ConnectionState, Device, Protocol, RemoteResult, StreamInfo, StreamStatistics, VideoCodec, WasmClient } from '../types.ts';
 import { errorMessage, RemoteRequestError } from '../types.ts';
 
 /** Waits between attempts after a drop, longest last (repeated). */
@@ -94,6 +94,9 @@ export interface VideoFrameMessage {
   data: Uint8Array<ArrayBuffer>;
 }
 
+/** What a device looks like beyond its name (protocol version 17). */
+type DeviceAppearance = Pick<Device, 'modelIdentifier' | 'enclosureColor'> & { deviceId: string };
+
 interface PendingRequest {
   resolve: (result: RemoteResult) => void;
   reject: (error: Error) => void;
@@ -139,6 +142,8 @@ export class Connection {
   #connectedBefore = false;
   resumeTarget: SessionTarget | 'invalid' | null = null;
   #resuming: { ready: () => void; reports: Map<string, unknown> } | null = null;
+  /** What the host said the devices look like, by device id. */
+  #appearances = new Map<string, Pick<Device, 'modelIdentifier' | 'enclosureColor'>>();
   #counters: ConnectionCounters = { messages: 0, bytes: 0, receiveUs: 0, receiveMaxUs: 0 };
 
   config: HostConfig | null = null;
@@ -473,6 +478,15 @@ export class Connection {
           this.#scheduleRetry(MESSAGES.stopped);
         }
         break;
+      case 'deviceAppearances':
+        // The list they belong to follows at once and carries them to everyone who reads it.
+        this.#appearances = new Map((event.devices as DeviceAppearance[])
+          .map(({ deviceId, ...appearance }) => [deviceId, appearance]));
+        break;
+      case 'devices':
+        this.#emit('devices', { ...event, devices: (event.devices as Device[])
+          .map((device) => ({ ...device, ...this.#appearances.get(device.id) })) });
+        break;
       case 'pong':
         this.#unansweredPings = 0;
         this.#missedPongs = 0;
@@ -580,6 +594,7 @@ export class Connection {
     this.#requests.clear();
     this.#video.clear();
     this.#streamDevices.clear();
+    this.#appearances.clear();
     for (const request of requests) request.reject(new Error(MESSAGES.lost));
     if (this.#established) {
       this.#established = false;

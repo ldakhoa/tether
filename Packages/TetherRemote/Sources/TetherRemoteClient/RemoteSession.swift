@@ -384,6 +384,7 @@ final class SessionCore: Sendable {
     let takeoverOffers = Mutex<[String: RemoteTakeoverOffer]>([:])
     let sessionNotices = Fanout<RemoteSessionEnded>(buffering: .unbounded)
     let deviceSound = Fanout<DeviceSoundStatus>(buffering: .unbounded)
+    let deviceAppearances = Fanout<[RemoteDeviceAppearance]>(buffering: .unbounded)
     let soundPackets = Fanout<SoundPacket>(buffering: .unbounded, replaysLatest: false)
     let states = Fanout<RemoteSessionState>(initial: .connected, buffering: .unbounded)
     let clock = RemoteClockSync()
@@ -563,6 +564,10 @@ final class SessionCore: Sendable {
             self.devices.send(devices)
         case .registeredDevices(let entries):
             self.devices.send(entries.map(\.device))
+        case .deviceAppearances(let devices):
+            // The app draws every device alike, so a host sends this to browsers only; tests that
+            // connect as one read it here.
+            deviceAppearances.send(devices)
         case .reply(let requestID, let result):
             if case .streamStarted(let info) = result {
                 // Registered before the reply is delivered: frames may follow at once.

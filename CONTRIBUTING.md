@@ -108,18 +108,18 @@ Each check cleans up only the simulator or emulator it creates.
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
-  (device model, sessions, identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real
-  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherHost` (services
-  shared by the app and daemon, browser tools and Fleet sessions), `TetherDaemon` (the standalone
-  `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
-  `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host, client and browser SPA),
-  `TetherWebShared` (build review controls, flow checks and live store shared by Web Remote and
-  the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS Network Extension for offline
-  simulator tests, and the `SimulatorOwner` library that finds a connection's simulator),
-  `TetherNetworkMetrics` (opt-in URLSession summaries), `TetherDiagnostics`,
-  `TetherPrompts`, `TetherLookin`, `TetherViewInspector` (the View Inspector window, over
-  `TetherLookin`, `TetherViewProbe` or a device's accessibility elements), `TetherViewProbe` (the
-  library inserted into a simulator app relaunched for inspection, built by
+  (device model, sessions, identity, and how a live mirror's frames are shown), `TetherSimulator`,
+  `TetherAndroid`, `TetherPhysical` (real devices and the input driver), `TetherAgent` (the bridge
+  to the Rust core), `TetherHost` (services shared by the app and daemon, browser tools and Fleet
+  sessions), `TetherDaemon` (the standalone `tether-daemon` host), `TetherInspector` (the inspector
+  column), `TetherWebInspector`, `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host,
+  client and browser SPA), `TetherWebShared` (build review controls, flow checks and live store
+  shared by Web Remote and the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS
+  Network Extension for offline simulator tests, and the `SimulatorOwner` library that finds a
+  connection's simulator), `TetherNetworkMetrics` (opt-in URLSession summaries),
+  `TetherDiagnostics`, `TetherPrompts`, `TetherLookin`, `TetherViewInspector` (the View Inspector
+  window, over `TetherLookin`, `TetherViewProbe` or a device's accessibility elements),
+  `TetherViewProbe` (the library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
 - `Core/`: the Rust workspace (20 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
@@ -148,10 +148,12 @@ Each check cleans up only the simulator or emulator it creates.
   `LakesideDemo` is the sample app used in screenshots and the tour;
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
+  `MirrorBench` measures how evenly and how soon a mirror's frames reach the display;
   `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
   `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
-  `panel-preview` builds the optional CoreDevice live panel preview helper;
+  `panel-preview` builds the optional helper that starts and stops CoreDevice display streams
+  (whole screens and Duo panels);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
   `tether-middleware` mounts the browser page on a development server.

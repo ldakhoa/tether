@@ -160,6 +160,32 @@ pub struct RemoteDevice {
     pub can_boot: bool,
 }
 
+/// What a device looks like, for the frame the page draws around its picture (version 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAppearance {
+    pub device_id: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub model_identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub enclosure_color: Option<String>,
+}
+
+impl From<remote::RemoteDeviceAppearance> for DeviceAppearance {
+    fn from(value: remote::RemoteDeviceAppearance) -> Self {
+        let remote::RemoteDeviceAppearance {
+            device_id,
+            model_identifier,
+            enclosure_color,
+        } = value;
+        DeviceAppearance {
+            device_id,
+            model_identifier,
+            enclosure_color,
+        }
+    }
+}
+
 impl From<remote::RemoteDevice> for RemoteDevice {
     fn from(value: remote::RemoteDevice) -> Self {
         let remote::RemoteDevice {
@@ -470,7 +496,7 @@ impl From<ClientMessage> for remote::ClientMessage {
             } => {
                 let request = remote::StreamRequest {
                     device_id,
-                    max_fps: max_fps.clamp(1, 60),
+                    max_fps: max_fps.clamp(1, 120),
                     max_long_side,
                     codecs: codecs.into_iter().map(Into::into).collect(),
                 };
@@ -1391,6 +1417,10 @@ pub enum Event {
     Devices {
         devices: Vec<RemoteDevice>,
     },
+    /// What the devices of the next list look like (version 17).
+    DeviceAppearances {
+        devices: Vec<DeviceAppearance>,
+    },
     Reply {
         request_id: u32,
         result: ReplyResult,
@@ -1574,6 +1604,9 @@ impl From<remote::HostMessage> for Event {
                     .collect(),
             },
             R::Devices { devices } => Event::Devices {
+                devices: devices.into_iter().map(Into::into).collect(),
+            },
+            R::DeviceAppearances { devices } => Event::DeviceAppearances {
                 devices: devices.into_iter().map(Into::into).collect(),
             },
             R::Reply { request_id, result } => Event::Reply {
@@ -1779,11 +1812,30 @@ pub struct Rect {
 
 /// What a WebCodecs `VideoDecoder` is configured with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DecoderConfig {
     /// For example `"avc1.640020"`.
     pub codec: String,
     /// The `avcC` record (ISO/IEC 14496-15) built from the parameter sets.
     pub description: ByteBuf,
+    /// The colour description the SPS carries, as a `VideoColorSpaceInit`; absent when it has
+    /// none. A decoder reads the same from the stream; this is for a page that draws decoded
+    /// pixels itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<ColorSpace>,
+}
+
+/// A `VideoColorSpaceInit`: members WebCodecs has no name for are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorSpace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primaries: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<String>,
+    pub full_range: bool,
 }
 
 #[cfg(test)]
@@ -1823,7 +1875,7 @@ mod tests {
         );
 
         let message: ClientMessage = serde_json::from_value(json!({
-            "type": "startStream", "requestId": 3, "deviceId": "A", "maxFps": 90
+            "type": "startStream", "requestId": 3, "deviceId": "A", "maxFps": 200
         }))
         .unwrap();
         assert_eq!(
@@ -1832,7 +1884,7 @@ mod tests {
                 request_id: 3,
                 request: remote::StreamRequest {
                     device_id: "A".into(),
-                    max_fps: 60,
+                    max_fps: 120,
                     max_long_side: 0,
                     codecs: vec![remote::VideoCodec::H264],
                 }
@@ -2087,6 +2139,34 @@ mod tests {
         assert_eq!(value["devices"][0]["registrationId"], "second");
         assert_eq!(value["devices"][1]["id"], "A");
         assert_eq!(value["devices"][1]["registrationId"], "first");
+    }
+
+    #[test]
+    fn a_devices_looks_take_the_page_shape() {
+        let event = Event::from(remote::HostMessage::DeviceAppearances {
+            devices: vec![
+                remote::RemoteDeviceAppearance {
+                    device_id: "A".into(),
+                    model_identifier: Some("iPhone18,1".into()),
+                    enclosure_color: Some("8".into()),
+                },
+                remote::RemoteDeviceAppearance {
+                    device_id: "B".into(),
+                    model_identifier: Some("iPad15,7".into()),
+                    enclosure_color: None,
+                },
+            ],
+        });
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "type": "deviceAppearances",
+                "devices": [
+                    { "deviceId": "A", "modelIdentifier": "iPhone18,1", "enclosureColor": "8" },
+                    { "deviceId": "B", "modelIdentifier": "iPad15,7" }
+                ]
+            })
+        );
     }
 
     #[test]

@@ -23,11 +23,19 @@ import TetherSimulator
 ///
 /// `-DemoCanvas YES`: the main window opens on the device canvas with four running devices of
 /// different kinds: the iPhone, the iPad (started), a watch and an Android emulator.
+///
+/// `-DemoFramesPerSecond <rate>`: the screens of the demo's running devices move, at that many
+/// frames a second, each frame with the time it was drawn at, as a real device's video has: a bar
+/// crosses the screen in equal steps (`FakeDisplay.startAnimating`). `-DemoFrameJitter
+/// <milliseconds>` delivers each of those frames up to that much late, as a cable or a network
+/// does. For looking at how smoothly the mirrors move, and for measuring it.
 enum DemoContent {
     static let longContentKey = "DemoLongContent"
     static let duoKey = "DemoDuo"
     static let androidKey = "DemoAndroid"
     static let canvasKey = "DemoCanvas"
+    static let framesPerSecondKey = "DemoFramesPerSecond"
+    static let frameJitterKey = "DemoFrameJitter"
 
     /// Whether `-DemoCanvas` asks for the device canvas and its devices.
     static func wantsCanvas(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
@@ -68,6 +76,12 @@ enum DemoContent {
             id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
             modelName: "Pixel 9", modelIdentifier: "pixel_9", state: .shutdown, backendID: backendID
         )
+    }
+
+    /// The frame rate `-DemoFramesPerSecond` asks for; nil keeps the demo's screens still.
+    static func framesPerSecond(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Double? {
+        let rate = defaults.double(forKey: framesPerSecondKey)
+        return !options.isTestHost && rate > 0 ? rate : nil
     }
 
     /// Whether `-DemoLongContent` asks for the long content.
@@ -136,6 +150,11 @@ enum DemoContent {
                 : FakeSession(device: device)
             session.setSnapshots(androidSnapshots)
             return session
+        }
+        if let rate = framesPerSecond(options: options, defaults: defaults) {
+            fake.setAnimation(
+                framesPerSecond: rate, jitterMilliseconds: defaults.double(forKey: frameJitterKey), stampsFrames: true
+            )
         }
         guard wantsLongContent(options: options, defaults: defaults) else { return fake }
         return LongContentBackend(base: fake)

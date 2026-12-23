@@ -1,4 +1,5 @@
 import CoreGraphics
+import TetherCore
 
 /// How big a window draws its device.
 enum ZoomMode: Equatable, Sendable {
@@ -8,20 +9,46 @@ enum ZoomMode: Equatable, Sendable {
     case scale(CGFloat)
 }
 
-/// Each click changes the current magnification by the same factor.
+/// Each click changes the current magnification by the same factor, and stops on the way where the
+/// picture is shown pixel for pixel.
 enum ZoomLevels {
     private static let step: CGFloat = 1.25
     private static let minimum: CGFloat = 0.1
     private static let maximum: CGFloat = 3
+    /// Two magnifications closer than this look the same, so going from one to the other is no step.
+    private static let same: CGFloat = 1.01
 
-    static func zoomIn(from scale: CGFloat) -> CGFloat? {
-        guard scale > 0, scale < maximum else { return nil }
-        return min(scale * step, maximum)
+    /// View points per device point at which one device pixel equals one host display backing pixel.
+    /// For example: 1.5 on a 2× Retina Mac for a 3× iPhone, 1.0 for a 2× iPad, 3.0 on a 1× display.
+    static func pixelExactScale(deviceScale: CGFloat, backingScale: CGFloat) -> CGFloat {
+        guard deviceScale.isFinite, deviceScale > 0, backingScale.isFinite, backingScale > 0 else { return 1 }
+        return min(max(deviceScale / backingScale, minimum), maximum)
     }
 
-    static func zoomOut(from scale: CGFloat) -> CGFloat? {
+    /// The scale at which the display's pictures are shown pixel for pixel. Nil when they have other
+    /// proportions than the display, as a video of it can: no scale then fits both sides.
+    static func pixelExactScale(of display: DisplayInfo, backingScale: CGFloat) -> CGFloat? {
+        let deviceScale = display.pixelSize.width / display.pointSize.width
+        let height = display.pointSize.height * deviceScale
+        guard abs(height - display.pixelSize.height) <= MirrorScalingFilter.pixelExactTolerance else { return nil }
+        return pixelExactScale(deviceScale: deviceScale, backingScale: backingScale)
+    }
+
+    /// - Parameter exact: `pixelExactScale` for the device and the display, if known.
+    static func zoomIn(from scale: CGFloat, stoppingAt exact: CGFloat? = nil) -> CGFloat? {
+        guard scale > 0, scale < maximum else { return nil }
+        let next = min(scale * step, maximum)
+        // Also when the step would end just short of it, as it would look the same and the next one would pass it.
+        if let exact, exact > scale * same, exact < next * same { return exact }
+        return next
+    }
+
+    /// - Parameter exact: `pixelExactScale` for the device and the display, if known.
+    static func zoomOut(from scale: CGFloat, stoppingAt exact: CGFloat? = nil) -> CGFloat? {
         guard scale.isFinite, scale > minimum else { return nil }
-        return max(scale / step, minimum)
+        let next = max(scale / step, minimum)
+        if let exact, exact < scale / same, exact > next / same { return exact }
+        return next
     }
 }
 

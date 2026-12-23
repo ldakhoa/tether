@@ -171,6 +171,7 @@ struct GeneralSettingsPane: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.showDeviceFrame) private var showDeviceFrame = true
     @AppStorage(Preferences.showTouches) private var showTouches = true
+    @AppStorage(Preferences.usbMirror) private var usbMirror = USBMirrorPreference.default.rawValue
     @AppStorage(Preferences.keyboardCapturePolicy) private var keyboardPolicy = KeyboardCapturePolicy.default.rawValue
     /// Absent where no updater was set up (previews, snapshots of other sections).
     @Environment(UpdatesModel.self) private var updates: UpdatesModel?
@@ -181,6 +182,12 @@ struct GeneralSettingsPane: View {
             Section("Mirror") {
                 Toggle(isOn: $showDeviceFrame) { ItemLabel(.showDeviceFrame) }
                 Toggle(isOn: $showTouches) { ItemLabel(.showTouches) }
+                Picker(selection: $usbMirror) {
+                    ForEach(USBMirrorPreference.allCases) { Text($0.title).tag($0.rawValue) }
+                } label: {
+                    ItemLabel(.usbMirror)
+                }
+                .onChange(of: usbMirror) { model.applyUSBMirrorPreference() }
                 Picker(selection: $keyboardPolicy) {
                     ForEach(KeyboardCapturePolicy.allCases) { Text($0.title).tag($0.rawValue) }
                 } label: {

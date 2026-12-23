@@ -15,6 +15,11 @@ func fixturePage(_ number: Int = 1, title: String = "Checkout", url: String = Sc
         bundleIdentifier: "com.apple.mobilesafari", applicationName: "Safari")
 }
 
+/// The files of a front end that is not there. Not the temporary folder itself: every new inspector lists
+/// this folder, and that one can hold so many files that the list takes seconds.
+let noFrontEndFiles = FrontEndFiles(
+    folder: FileManager.default.temporaryDirectory.appending(path: "no-web-inspector-front-end"))
+
 /// Waits on the main actor until `condition` holds.
 @MainActor
 func waitUntil(
@@ -36,7 +41,7 @@ func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
 
 /// The front end's host and relay, with a fake channel and recording host actions.
 @MainActor @Suite(.serialized) struct FrontEndRelayTests {
-    let files = FrontEndFiles(folder: FileManager.default.temporaryDirectory)
+    let files = noFrontEndFiles
 
     func make(_ channel: FakeWebPageChannel? = nil) -> (WebInspectorFrontEnd, FakeWebPageChannel, RecordingHostActions) {
         let channel = channel ?? FakeWebPageChannel(page: fixturePage())

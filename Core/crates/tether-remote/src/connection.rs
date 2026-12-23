@@ -1691,7 +1691,7 @@ mod tests {
         for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
             .into_iter()
             .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
-            .chain((14..=16).flat_map(|host| (14..=16).map(move |client| (host, client))))
+            .chain((14..=17).flat_map(|host| (14..=17).map(move |client| (host, client))))
         {
             let mut host_config = host_config(&host_key);
             host_config.versions.max = host_max;
@@ -1777,6 +1777,32 @@ mod tests {
                 assert_eq!(
                     pair.client_events.last(),
                     Some(&ClientEvent::Message(inventory))
+                );
+            }
+
+            let appearances = HostMessage::DeviceAppearances {
+                devices: vec![crate::RemoteDeviceAppearance {
+                    device_id: "A".into(),
+                    model_identifier: Some("iPhone18,1".into()),
+                    enclosure_color: Some("8".into()),
+                }],
+            };
+            if version < 17 {
+                assert_eq!(
+                    pair.host.send(appearances),
+                    Err(ProtocolError::NeedsVersion {
+                        needed: 17,
+                        session: version,
+                    })
+                );
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                assert_eq!(postcard::to_allocvec(&appearances).unwrap()[0], 22);
+                pair.host.send(appearances.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(appearances))
                 );
             }
             let show = ClientMessage::TakeOver {

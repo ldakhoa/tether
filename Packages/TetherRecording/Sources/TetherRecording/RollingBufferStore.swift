@@ -84,7 +84,9 @@ public actor RollingBufferStore: RollingBufferService {
         let buffer = RollingFrameBuffer()
         buffers[deviceID] = buffer
         do {
-            try await buffer.start(display: display, options: options)
+            // Only a real device's picture comes from one source and then from another.
+            let following = session.device.kind == .physical ? session : nil
+            try await buffer.start(display: display, options: options, following: following)
             guard buffers[deviceID] === buffer else {
                 await buffer.stop()
                 throw DeviceError.operationFailed("The rolling frame buffer was stopped while starting.")

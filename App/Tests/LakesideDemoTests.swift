@@ -95,6 +95,28 @@ struct LakesideDemoTests {
         }
     }
 
+    /// `-DemoFramesPerSecond` moves the screens, in frames that carry the time they were drawn at.
+    @Test(.timeLimit(.minutes(1)))
+    func theScreensMoveOnlyWhenAskedTo() async throws {
+        try await withDefaults([DemoContent.framesPerSecondKey: 30.0, DemoContent.frameJitterKey: 2.0]) { defaults in
+            let backend = DemoContent.backend(options: Self.app, defaults: defaults)
+            let session = try #require(try await backend.openSession(for: Lakeside.iPhoneID) as? FakeSession)
+            defer { session.fakeDisplay.stopAnimating() }
+            #expect(session.fakeDisplay.isAnimating)
+            let moving = await session.fakeDisplay.frames().first { @Sendable in $0.sourceTime != nil }
+            #expect(moving != nil)
+
+            let hostBackend = DemoContent.backend(options: Self.host, defaults: defaults)
+            let still = try #require(try await hostBackend.openSession(for: "FAKE-IPHONE") as? FakeSession)
+            #expect(!still.fakeDisplay.isAnimating)
+        }
+        try await withDefaults([:]) { defaults in
+            let backend = DemoContent.backend(options: Self.app, defaults: defaults)
+            let session = try #require(try await backend.openSession(for: Lakeside.iPhoneID) as? FakeSession)
+            #expect(!session.fakeDisplay.isAnimating)
+        }
+    }
+
     // MARK: Inspector tabs
 
     @Test func reportsAndLogsAreLakesides() async throws {

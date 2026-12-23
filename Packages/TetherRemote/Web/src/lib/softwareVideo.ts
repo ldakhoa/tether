@@ -1,12 +1,14 @@
 import { createSoftwareVideoWorker } from './protocol.ts';
-import type { DecodedPicture } from './streamCodec.ts';
+import { pictureColorSpace, type DecodedPicture } from './streamCodec.ts';
 
 export interface SoftwareSample {
   data: Uint8Array<ArrayBuffer>;
   description?: Uint8Array<ArrayBuffer>;
+  /** With a description: the colour space the decoded pixels are in. */
+  colorSpace?: PredefinedColorSpace;
 }
 
-export type SoftwareReply = { bitmap: ImageBitmap } | { error: string; unsupported: boolean };
+export type SoftwareReply = { bitmap: ImageBitmap; colorSpace: PredefinedColorSpace } | { error: string; unsupported: boolean };
 
 interface QueuedSample {
   timestamp: number;
@@ -24,6 +26,7 @@ export class SoftwareVideoDecoder {
   #callbacks: Callbacks;
   #state: CodecState = 'unconfigured';
   #description?: Uint8Array<ArrayBuffer>;
+  #colorSpace: PredefinedColorSpace = 'srgb';
   #queue: QueuedSample[] = [];
   #decoding: QueuedSample | null = null;
   #timer?: ReturnType<typeof setTimeout>;
@@ -44,12 +47,18 @@ export class SoftwareVideoDecoder {
     }
     this.reset();
     this.#description = config.description.slice();
+    // The decoder turns Y'CbCr into R'G'B' with the stream's matrix and leaves the primaries as
+    // they are, so its pixels are in the colour space the stream says.
+    this.#colorSpace = pictureColorSpace(config.colorSpace?.primaries);
     this.#state = 'configured';
   }
 
   decode(data: Uint8Array<ArrayBuffer>, timestamp: number): void {
     if (this.#state !== 'configured') throw new Error('The software decoder is not configured.');
-    this.#queue.push({ timestamp, sample: { data, description: this.#description }, discarded: false });
+    const sample: SoftwareSample = this.#description
+      ? { data, description: this.#description, colorSpace: this.#colorSpace }
+      : { data };
+    this.#queue.push({ timestamp, sample, discarded: false });
     this.#description = undefined;
     this.#next();
   }
@@ -94,7 +103,8 @@ export class SoftwareVideoDecoder {
     } else {
       const { bitmap } = reply;
       this.#callbacks.output(current.timestamp, {
-        source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close(),
+        source: bitmap, width: bitmap.width, height: bitmap.height, colorSpace: reply.colorSpace,
+        close: () => bitmap.close(),
       });
     }
     this.#next();

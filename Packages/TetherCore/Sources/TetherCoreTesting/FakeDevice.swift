@@ -26,6 +26,12 @@ public final class FakeBackend: DeviceBackend {
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
         var animationJitterMilliseconds: Double = 0
+        /// Whether those frames carry the time they were drawn at (see `FakeDisplay.startAnimating`).
+        var animationStampsFrames = false
+        /// Frames withheld together twice a second (see `FakeDisplay.startAnimating`).
+        var animationBurstFrames = 0
+        /// Whether they show noise instead of rows (see `FakeDisplay.startAnimating`).
+        var animationGrain = false
         /// What `simulatorRuntimes` lists; nil answers that this backend has none.
         var runtimes: [SimulatorRuntimeCache]?
         /// The runtimes `buildSharedCache` built, in order.
@@ -439,7 +445,11 @@ public final class FakeBackend: DeviceBackend {
                 }
             if device.kind == .simulator { session.setAppActions(simulatorAppActions) }
             if let fps = state.animationFramesPerSecond {
-                session.animateDisplays(framesPerSecond: fps, jitterMilliseconds: state.animationJitterMilliseconds)
+                session.animateDisplays(
+                    framesPerSecond: fps, jitterMilliseconds: state.animationJitterMilliseconds,
+                    stampsFrames: state.animationStampsFrames, burstFrames: state.animationBurstFrames,
+                    grain: state.animationGrain
+                )
             }
             state.sessions[id] = session
             return session
@@ -447,13 +457,20 @@ public final class FakeBackend: DeviceBackend {
     }
 
     /// Makes the displays of every session this backend opens from now on animate at
-    /// `framesPerSecond`, each frame delivered up to `jitterMilliseconds` late (see
-    /// `FakeDisplay.startAnimating`); nil keeps them still, as they are by default. Sessions
-    /// already open are not changed.
-    public func setAnimation(framesPerSecond: Double?, jitterMilliseconds: Double = 0) {
+    /// `framesPerSecond`, each frame delivered up to `jitterMilliseconds` late, `burstFrames` of
+    /// them withheld and delivered together twice a second, each stamped with the time it was drawn
+    /// at with `stampsFrames`, showing noise with `grain` (see `FakeDisplay.startAnimating`); nil
+    /// keeps them still, as they are by default. Sessions already open are not changed.
+    public func setAnimation(
+        framesPerSecond: Double?, jitterMilliseconds: Double = 0, stampsFrames: Bool = false, burstFrames: Int = 0,
+        grain: Bool = false
+    ) {
         state.withLock { state in
             state.animationFramesPerSecond = framesPerSecond
             state.animationJitterMilliseconds = jitterMilliseconds
+            state.animationStampsFrames = stampsFrames
+            state.animationBurstFrames = burstFrames
+            state.animationGrain = grain
         }
     }
 
@@ -596,6 +613,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     private struct State {
         var events: [Event] = []
         var previewsAudio = false
+        var prefersAudio = false
         /// The app actions on offer (see `setAppActions`).
         var appActions: AppActionKinds = []
         var statusBar: StatusBarOverride?
@@ -682,10 +700,13 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         } ?? fakeDisplay
     }
 
-    public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
+    public init(
+        device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3,
+        picture: FakeDisplay.Picture = .standard, colorSpaceName: String? = nil
+    ) {
         self.device = device
         self.sound = FakeSoundCapture(mutesTheMac: device.kind == .simulator)
-        self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
+        self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale, picture: picture, colorSpaceName: colorSpaceName)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
         // An emulator has a battery, a network link and a cellular radio, and takes calls and
@@ -807,10 +828,18 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     }
 
     /// Animates the cover and, on a two-screen foldable, the inner screen (see `FakeDisplay.startAnimating`).
-    public func animateDisplays(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0) {
-        fakeDisplay.startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1)
-        state.withLock { $0.innerScreen?.display }?
-            .startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 2)
+    public func animateDisplays(
+        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, stampsFrames: Bool = false, burstFrames: Int = 0,
+        grain: Bool = false
+    ) {
+        fakeDisplay.startAnimating(
+            framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1,
+            stampsFrames: stampsFrames, burstFrames: burstFrames, grain: grain
+        )
+        state.withLock { $0.innerScreen?.display }?.startAnimating(
+            framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 2,
+            stampsFrames: stampsFrames, burstFrames: burstFrames, grain: grain
+        )
     }
 
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
@@ -973,8 +1002,14 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
 
     public var previewsAudio: Bool { state.withLock { $0.previewsAudio } }
 
-    public func setAudioPreviewEnabled(_ enabled: Bool) {
-        state.withLock { $0.previewsAudio = enabled }
+    /// Whether the sound was last asked for as `preferred`.
+    public var prefersAudio: Bool { state.withLock { $0.prefersAudio } }
+
+    public func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
+        state.withLock { state in
+            state.previewsAudio = enabled
+            state.prefersAudio = enabled && preferred
+        }
     }
 
     public func diagnostics() async -> SessionDiagnostics {
@@ -1418,9 +1453,24 @@ public final class FakeDisplay: DeviceDisplay {
         /// panel, so it is upright after a quarter turn clockwise, with the panes either side of
         /// the turned picture's middle: an iPhone Duo's inner screen draws its picture this way.
         case twoPanesSideways
+        /// `colourPatches` in a grid of two columns and four rows, upright, each patch's bytes
+        /// written as they are: what a viewer shows is what the display's colour space makes of
+        /// them.
+        case colourPatches
     }
 
-    public let info: DisplayInfo
+    /// The colours `Picture.colourPatches` shows, as red, green and blue bytes, left to right
+    /// and then top to bottom: the primaries, colours inside sRGB (a skin tone, the system
+    /// blue, mid grey, a dark violet) and yellow.
+    public static let colourPatches: [(red: UInt8, green: UInt8, blue: UInt8)] = [
+        (255, 0, 0), (0, 255, 0),
+        (0, 0, 255), (204, 102, 76),
+        (0, 136, 255), (128, 128, 128),
+        (40, 20, 60), (255, 204, 0),
+    ]
+
+    public var info: DisplayInfo { state.withLock { $0 } }
+    private let state: Mutex<DisplayInfo>
     public let picture: Picture
     private let surface: IOSurface
     let sequence = Mutex<UInt64>(0)
@@ -1434,10 +1484,13 @@ public final class FakeDisplay: DeviceDisplay {
 
     /// A display that `startsDark` has no picture until `render(touch:)` draws one, like a
     /// foldable's screen the guest has not drawn on since it turned on.
+    ///
+    /// `colorSpaceName` is what the display says its pictures are (nil: sRGB); the pictures'
+    /// bytes are the same either way.
     public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait,
-                startsDark: Bool = false) {
+                startsDark: Bool = false, colorSpaceName: String? = nil) {
         self.pictureOrientation = pictureOrientation
-        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
+        self.state = Mutex(DisplayInfo(pixelSize: pixelSize, scale: scale, colorSpaceName: colorSpaceName))
         self.picture = picture
         self.surface = Self.makeSurface(width: Int(pixelSize.width), height: Int(pixelSize.height))
         if !startsDark { render(touch: nil) }
@@ -1447,16 +1500,7 @@ public final class FakeDisplay: DeviceDisplay {
 
     /// A BGRA surface that Core Animation and the video encoder accept.
     static func makeSurface(width: Int, height: Int) -> IOSurface {
-        guard
-            let surface = IOSurface(properties: [
-                .width: width,
-                .height: height,
-                .bytesPerElement: 4,
-                // Core Animation shows nothing for a surface whose rows are not aligned.
-                .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4),
-                .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
-            ])
-        else {
+        guard let surface = IOSurface.picture(width: width, height: height) else {
             preconditionFailure("Could not allocate a \(width)x\(height) IOSurface")
         }
         return surface
@@ -1468,10 +1512,18 @@ public final class FakeDisplay: DeviceDisplay {
         broadcaster.stream()
     }
 
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
+        broadcaster.stream(keeping: count)
+    }
+
     public var standInFrame: DisplayFrame? {
         guard latestFrame == nil, let surface = standIn.withLock({ $0 }) else { return nil }
         return DisplayFrame(surface: surface, sequence: 0)
     }
+
+    /// Says what the pictures from the next one on are encoded in, as a real iPhone's display learns
+    /// from its live pictures. Nil is sRGB.
+    public func setColorSpace(named name: String?) { state.withLock { $0.colorSpaceName = name } }
 
     /// Offers `surface` as the stand-in picture until the display has one of its own.
     public func setStandIn(_ surface: IOSurface?) { standIn.withLock { $0 = surface } }
@@ -1515,7 +1567,7 @@ public final class FakeDisplay: DeviceDisplay {
             value += 1
             return value
         }
-        broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+        broadcaster.send(DisplayFrame(surface: surface, sequence: next, info: info))
     }
 
     /// `picture`, turned by `pictureOrientation`, in a context that draws in display points with
@@ -1531,6 +1583,19 @@ public final class FakeDisplay: DeviceDisplay {
         switch picture {
         case .standard:
             Self.drawScreen(in: context, size: size)
+        case .colourPatches:
+            // The context is in the device's RGB space, so these bytes are written unconverted.
+            let patch = CGSize(width: size.width / 2, height: size.height / 4)
+            for (index, colour) in Self.colourPatches.enumerated() {
+                context.setFillColor(
+                    red: CGFloat(colour.red) / 255, green: CGFloat(colour.green) / 255, blue: CGFloat(colour.blue) / 255,
+                    alpha: 1
+                )
+                context.fill(CGRect(
+                    x: CGFloat(index % 2) * patch.width, y: CGFloat(index / 2) * patch.height,
+                    width: patch.width, height: patch.height
+                ))
+            }
         case .twoPanesSideways:
             // Upright point (u, v) lands at panel point (v, height - u).
             context.saveGState()

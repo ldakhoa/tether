@@ -362,7 +362,7 @@ struct AndroidFoldableTests {
         rgba[idx + 2] = 20
         rgba[idx + 3] = 255
 
-        let surface = try AndroidDisplay.makeSurface(width: 2, height: 2)
+        let surface = try #require(IOSurface.picture(width: 2, height: 2))
         let scratch = UnsafeMutableRawPointer.allocate(byteCount: 4 * 4 * 4, alignment: 16)
         defer { scratch.deallocate() }
 
@@ -514,7 +514,7 @@ struct AndroidAppActionsAndSettingsTests {
         try handle.seek(toOffset: 0)
         try handle.write(contentsOf: Data([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]))
         try handle.close()
-        let surface = try AndroidDisplay.makeSurface(width: 2, height: 2)
+        let surface = try #require(IOSurface.picture(width: 2, height: 2))
         let scratch = FrameScratch(byteCount: 16)
         let converted = buffer.withBaseAddress { ptr -> Bool in
             guard let ptr else { return false }

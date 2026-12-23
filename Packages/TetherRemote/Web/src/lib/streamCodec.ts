@@ -53,10 +53,21 @@ export function streamCodecs(preference: StreamCodecPreference, version: number)
   return codecs;
 }
 
+/**
+ * The canvas colour space for pictures with these colour primaries: Display P3 for the
+ * Display P3 primaries ("smpte432", which TypeScript's DOM types do not list yet), sRGB
+ * otherwise. The host sends BT.709 primaries for sRGB displays.
+ */
+export function pictureColorSpace(primaries: string | null | undefined): PredefinedColorSpace {
+  return primaries === 'smpte432' ? 'display-p3' : 'srgb';
+}
+
 export interface DecodedPicture {
   source: VideoFrame | ImageBitmap | HTMLImageElement;
   width: number;
   height: number;
+  /** The colour space of the picture's pixels; sRGB when not given. */
+  colorSpace?: PredefinedColorSpace;
   close: () => void;
 }
 

@@ -39,15 +39,34 @@ public struct DisplayInfo: Hashable, Sendable, Codable {
 ///
 /// A backend may deliver the same `IOSurface` repeatedly with a new `sequence` when its
 /// contents changed in place (simulators do), or a new surface per frame (decoded video does).
-public struct DisplayFrame: @unchecked Sendable {
-    public let surface: IOSurface
+/// The surface counts as in use for as long as anyone has the frame, so a backend that draws into
+/// several in turn does not draw over a picture that still waits to be shown or encoded.
+public struct DisplayFrame: Sendable {
+    public let hold: SurfaceHold
     /// Increases by one for every frame this display delivers.
     public let sequence: UInt64
+    /// When the device drew the picture, in seconds on a steady clock of the source's choosing: only
+    /// the time between two frames of the same display means anything (`FrameClock` puts it on this
+    /// Mac's clock). Nil when the source cannot tell, as with screenshots and simulators.
+    public let sourceTime: TimeInterval?
+    /// When the picture was ready on this Mac, on `HostClock`.
+    public let arrivalTime: TimeInterval
+    /// The display's `info` when it delivered the picture. A frame can wait while the display goes over to
+    /// other colours or another size. Read it with `DeviceDisplay.info(of:)`.
+    let info: DisplayInfo?
 
-    public init(surface: IOSurface, sequence: UInt64) {
-        self.surface = surface
+    public init(
+        surface: IOSurface, sequence: UInt64, sourceTime: TimeInterval? = nil, arrivalTime: TimeInterval = HostClock.now,
+        info: DisplayInfo? = nil
+    ) {
+        hold = SurfaceHold(surface)
         self.sequence = sequence
+        self.sourceTime = sourceTime
+        self.arrivalTime = arrivalTime
+        self.info = info
     }
+
+    public var surface: IOSurface { hold.surface }
 
     public var pixelSize: CGSize {
         CGSize(width: surface.width, height: surface.height)
@@ -69,6 +88,14 @@ public protocol DeviceDisplay: AnyObject, Sendable {
     /// Slow consumers skip to the newest frame; frames are never queued.
     func frames() -> AsyncStream<DisplayFrame>
 
+    /// The same for a consumer that shows every frame at a time of its own, as a mirror does: of the
+    /// frames that come while it is busy it still gets the newest `count`, oldest first. Two that
+    /// arrive together are two pictures of a movement.
+    ///
+    /// A display that draws into the same surface again and again has nothing to keep, and can leave
+    /// this to `frames()`.
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame>
+
     /// A still picture to show while the display has none of its own yet: what its screen showed
     /// when it was last on. A screen that was dark when the display opened (the inner screen of a
     /// foldable just unfolded) can take a second or more to draw; a viewer that connected after
@@ -78,6 +105,10 @@ public protocol DeviceDisplay: AnyObject, Sendable {
 }
 
 extension DeviceDisplay {
+    /// What the display's `info` was when it delivered `frame`, if the frame says so, and what it is now if not.
+    public func info(of frame: DisplayFrame) -> DisplayInfo { frame.info ?? info }
+
+    public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> { frames() }
     public var standInFrame: DisplayFrame? { nil }
     public var stillness: Duration? { nil }
 }

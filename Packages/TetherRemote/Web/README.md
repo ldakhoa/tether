@@ -420,6 +420,95 @@ works, Auto switches to MJPEG. MJPEG requires protocol version 5. Both codecs ca
 over the encrypted session. The page saves the choice locally, and `?codec=auto`, `?codec=h264`
 or `?codec=mjpeg` overrides the saved choice when opening the page.
 
+### Colour
+
+The host says in each H.264 stream's SPS (its VUI) what the pictures are, and sends Display P3 and
+sRGB ones as they were drawn. A display that is Display P3, as an iPhone or iPad on USB is, is sent
+with Display P3 primaries; every other display with BT.709 primaries, which are sRGB's. Simulators,
+Android emulators and the demo devices are sRGB. The pictures of a display in any other space, such
+as BT.2020, are converted to BT.709. What a surface says of its own colours does not count (a
+simulator's says Display P3, whatever is in it): each Display P3 or sRGB picture is given to the
+encoder named as the stream says. A picture named otherwise, or not at all, goes through a
+conversion of the encoder's own. That takes time, and a picture that names other colours comes out
+less sharp and in other colours. Both kinds of stream use the BT.709 transfer function and Y'CbCr
+matrix, and browsers draw that transfer function as sRGB's. The page draws sRGB pictures on the
+page's own canvas, an sRGB one. Pictures in Display P3 go to a Display P3 canvas beside it, made
+when the first one arrives and the screen shows more than sRGB (`(color-gamut: p3)`); on an sRGB
+screen, or in a browser without Display P3 canvases, the browser maps them to sRGB on the page's
+canvas. When the window moves between two such screens, the page asks for a Display P3 picture again.
+The page's canvas never becomes Display P3, because such a canvas changes some sRGB colours on the
+way back out by a few levels, which would change screenshots and the Magnifier's hex code.
+
+WebCodecs reads the colour from the stream. The page's WebAssembly decoder turns Y'CbCr into
+R'G'B' and leaves the primaries as they are; the page reads them from the SPS
+(`decoderConfig(...).colorSpace`) and labels the decoder's pictures with them. MJPEG pictures
+are converted to sRGB on the host. The Magnifier reads its pixel in sRGB, whichever canvas
+shows the picture. The demo host's `--colour-patches srgb|p3` shows patches of known colours on
+the fake iPhone, for checking all of this.
+
+### Sharpness
+
+The page asks for a picture as large as the device is drawn in device pixels, up to 3,200 on the
+longer side, which every current phone and tablet screen fits, and the host never enlarges one.
+While a window or a zoom changes, a stream is kept that is at most 15% too small or 25% too large;
+once nothing has moved for a second and a half, the page asks for exactly the size shown. On the
+canvas and for a foldable it does not, as there one zoom or one fold would restart many streams.
+Another size comes with a new stream, which would cut off a gesture and end a flow that is recorded
+or replayed (`streamHold.ts`), so the page asks once they are over; for the exact size it also waits
+until the device has not been used for a moment.
+
+The host gives a picture even sides. When that makes it a pixel or two larger or smaller than its
+screen, the page draws it at its own size, on whole pixels of the display (`picturePlace` in
+`frame.ts`). Scaled by a single pixel, every row and column would be blended with the next. A zoom
+stops on its way where each pixel of the device is one of the display's, as in the Mac app.
+
+While much of a screen moves, the bitrate holds each picture to less detail than it has, and a
+screen that then stays still would keep the last one, blurred. So the host encodes a picture that
+stays for 150 ms again, up to eight times a tenth of a second apart, until something changes; each
+time the encoder adds detail to what the viewer has. A picture that is sharp already costs next to
+nothing this way. While the encoder is dropping pictures or the link is behind, the host waits with
+it, for up to five seconds. A keyframe is less sharp than what these made of the picture, so one sent
+on a still screen begins them again (`sharpenWhenStill` in `StreamPipeline.swift`).
+
+Colour has half the picture's resolution in each direction (4:2:0), as in most video. Coloured
+text on a coloured ground is therefore softer than on the device, at any bitrate; black, white and
+grey text is not.
+
+### Frame rate
+
+The page counts its animation frames for a moment as it opens, and again when its window has moved
+to another display, and asks for as many pictures a second as the display shows, from 60 to 120
+(`displayRate.ts`). A new rate comes with a new stream too, so it waits as the exact size does, and
+comes together with it. A grid's small pictures ask for fewer, and a page that decodes in software
+for no more than 60. JPEG pictures stay at 60 too.
+
+The host starts every stream at 60 or less. It goes above only when the device says when it drew each
+picture and those times show a steady faster rate, so the stream of a device that draws 60 keeps its
+detail for a viewer who could see 120. An emulator stamps its pictures as a device does. A simulator,
+whose pictures carry no such times, stays at 60, and so does a picture that at the faster rate would
+need more than H.264 level 5.2, which a browser may refuse to decode (`SourceRate` and
+`VideoEncoder.rateWithinLevel`).
+
+Headless Chrome refreshes 60 times a second. To measure a faster stream, run the benchmark with
+`--animate 120 --scenarios jitter-stamped` and, as `--chrome`, a script that starts Chrome with
+`--disable-frame-rate-limit`. The page then refreshes many hundreds of times a second, so only the
+received, decoded and drawn rates, the presentation interval and the latency mean anything.
+
+### Slow and stalling links
+
+The host lowers its target bitrate by a quarter when more than a tenth of a second of the stream
+(at least 48 KB) waits in its send queue, when the page reports a backlog or dropped frames, and
+when the page's frames come over 100 ms later than the quickest of the last minute's reports. The
+last shows what waits in the network's own buffers, which the host cannot see. It then raises the
+target quickly to 85% of the rate that filled the link, and by 4% a second from there, until it is
+a tenth past that rate (`tether-remote/src/bitrate.rs`).
+
+A link that stopped for a moment delivers what it held all at once. The browser's own decoder may
+work through such a burst until its oldest frame has waited 100 ms; the presenter shows only the
+newest. Past that, or with the software decoder past two waiting frames, the page drops frames and
+asks for a keyframe, which resets the decoder. A decoder that has just started has a second for its
+first picture: a busy computer may need a good part of that, and a reset would start it over.
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The
@@ -747,10 +836,28 @@ playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of
 - A test can set `globalThis.__tetherSoundProbe` before the page loads to receive each decoded
   packet's samples, its age and the buffer's length; nothing else reads it.
 
+## The drawn device
+
+An iPhone or iPad is drawn as its own model, as the Mac window draws it: `deviceCatalog.generated.ts`
+is written with the app's table by `App/Scripts/generate-device-catalog.swift` (see "The drawn
+device" in `docs/architecture.md`), and `shapeForDevice` in `src/lib/frame.ts` finds a device's
+entry by `modelIdentifier` when the host sends one, else by its model name or its name, and scales
+the model's bezels, corners, cutout and buttons to the screen shown. A model the table does not
+know, an Android device and a foldable keep their family's drawing. A host sends the identifiers and
+the finishes in `DeviceAppearances` (protocol version 17), before the list of devices they belong
+to, and `Connection` adds them to the devices of that list.
+
+The band takes the model's colour: the device's `enclosureColor` when the host sends it, else the
+model's default finish. `metalProperties` turns it into the `--frame-metal-top` and
+`--frame-metal-bottom` properties, with `light-dark()` choosing a gradient for the page's
+appearance (a black finish lifted on a dark page, a white one held down on a light page), and
+Screenshot with Frame draws the same gradient. The page's corners are circular where the Mac's
+use the continuous curve.
+
 ## Side buttons and the session indicators
 
 The buttons on the drawn device's sides are where the Mac window draws them
-(`src/lib/frameButtons.ts` follows `DeviceShape`). They turn with the device, and are not drawn
+(`src/lib/frameButtons.ts` follows `DeviceShape`, and a model in the catalogue has its own). They turn with the device, and are not drawn
 folded, on the 3D foldable (which has its own), with the frame off or on the canvas.
 
 - A device is offered the buttons Tether can press: no lock on a real iPhone or iPad, no volume on
@@ -1108,6 +1215,12 @@ second for the same window:
 | `duo-fold` | the demo iPhone Duo, Open and Closed every two seconds | the 3D model's frames (skipped when the host has no Xcode foldable model) |
 | `stall` | a timer blocks the main thread for 100 ms once a second | a check of the instrument itself |
 | `jitter` | the stream alone, from a host of its own that delivers each frame up to `--jitter` ms late (8 by default; `tether-remote-host --jitter`) | how the page copes with a device's uneven delivery |
+| `jitter-stamped` | as `jitter`, but each frame carries the time it was drawn (`tether-remote-host --stamp`), as a real device's frames do when their capture time is known | the presenter with a trustworthy source time: cadence should then be even whatever the delivery |
+| `bursts` | a stamped, even source behind a link that holds back everything the host sends for `--burst-ms` ms (50 by default) twice a second, then delivers it at once (`scripts/link.ts`, a TCP proxy on this Mac's loopback) | how the page copes with a Wi-Fi link that delivers in bursts |
+| `thin-link` | asked for by name only: a stamped, even source of fine noise, which takes all the bitrate it is given (`tether-remote-host --grain`), behind a link that carries 8 Mb/s with 20 ms more delay, and then leaves the rest with the host | whether the target bitrate settles at what the link carries, and how long frames wait |
+| `stalling-link` | asked for by name only: the same source, and the link stops for 600 ms once every five seconds, then delivers what it held | how soon the picture moves evenly again after a stall |
+| `dropped-link` | asked for by name only: the same source, and the connection is cut halfway through | how long the page takes to connect again and show the device |
+| `source-bursts` | asked for by name only: the host's source withholds `--burst-frames` frames in a row (3 by default) twice a second and then delivers them together, each stamped with the time it was drawn (`tether-remote-host --bursts --stamp`) | how even the movement of a device over Wi-Fi stays when it delivers several pictures at once |
 | `switching` | asked for by name only: the Duo's folds in a fresh session, then `--switches` rounds (12 by default) of switching to the demo iPhone and back, every Tools tab, a fold, and every third round a second page that streams and folds the Duo while this one is hidden and frozen for `--hidden-seconds` (8 by default); then the folds again | whether anything is left behind: after every round the page's live decoders, WebGL contexts, sockets, timers, heap and DOM, and the host's live sessions, pipelines, encoders, 3D animators and renders, its CPU at rest and memory, must be back where they were, and the folds as smooth as in the fresh session |
 
 Input is sent inside Chrome by the DevTools Protocol; nothing is shown on screen, no window is
@@ -1125,7 +1238,9 @@ and Chrome's GPU information), the animation-frame rate headless Chrome ran at, 
 page's animation frames are not a real display's refresh. Chrome, the host and the temporary
 folders are removed when the run ends, also after a failure or an interrupt. `--help` lists the
 options. Use `--duo-screenshots <dir>` to capture the mirror in both settled poses and while
-folding in a separate headless session with still demo video. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
+folding in a separate headless session with still demo video. `--web-root <dir>` has the host
+serve another build of the page, so two builds can be compared against the same host, run after
+run. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
 
 The switching scenarios start Chrome so that it treats a page behind another as a browser treats a
 background tab (hidden, its timers throttled, no animation frames); the others keep every page
@@ -1243,13 +1358,21 @@ the combined frame and gesture distributions. `--trace` saves the raw timeline a
 
 ### The timeline in the page
 
-On a 60 FPS H.264 simulator stream, the host watches for repeated pairs of display updates
-within one third of a frame interval. After two pairs within 200 ms, it gives each new tick
-up to one third of an interval to collect its second update. The wait ends as soon as the
-second update arrives. The latest picture then goes
-through normal rate limiting. This prevents extra compositor callbacks from consuming the
-encoder's burst allowance. The window expires after 200 ms without another pair and resets
-on a display change or keyframe request.
+A simulator publishes an animation's tick and what the app changed in it as two updates, usually
+2 to 6 ms apart. On a 60 FPS H.264 simulator stream the host watches for such pairs, up to half a
+frame interval apart. Two ticks that come unevenly can be nearly as close, so past a third of an
+interval two updates count as a pair only when the next one comes less than one and a half intervals
+after the first. After two pairs within 200 ms the host encodes each tick once: as soon as the
+tick's second update arrives, or when that is half a millisecond later than it came in 95% of
+the last 24 pairs. A second update after that goes with the next tick. Without this rule the extra
+updates use up the encoder's burst allowance, which a source at the stream's own rate never gives
+back, and every later picture waits up to a whole interval for its turn. The rule ends after 200 ms
+without another pair and resets on a display change or keyframe request.
+
+While the viewer touches the simulator, and for a second after the last input, both updates of a tick
+are encoded, so the answer to a touch does not wait for the other update. They go a quarter of an
+interval apart, or as long as the encoder has lately taken for a picture, and the allowance comes back
+at 90 pictures a second. An encoder that takes more than half an interval keeps to one picture a tick.
 
 With `?bench` in the address, `src/lib/bench.ts` records what happened to every video frame and
 exposes `globalThis.tetherBench`. Without it nothing is recorded and no animation-frame loop runs;
@@ -1318,7 +1441,8 @@ population's.
 - **Presentation interval**: for consecutive presented frames, the gap between the refreshes that
   showed them: median, 95th and 99th percentile, maximum and standard deviation.
 - **Cadence error**: for consecutive presented frames, the absolute difference between the gap in
-  presentation time and the gap in capture time, in ms: how unevenly motion is shown. A page that
+  presentation time and the gap in capture time, in ms (mean, 95th and 99th percentile, maximum):
+  how unevenly motion is shown. A page that
   always shows the newest frame has none even when it freezes for 100 ms and jumps, because the
   frame shown after the freeze was captured a freeze later. It is measured against the capture
   times as stamped: a frame the source published late and the presenter showed on its step counts
@@ -1331,7 +1455,11 @@ population's.
 - **Latency**: `toDraw` is the drawing time less the host's capture time, `toPresent` the time of
   the refresh that showed the frame less it; the capture time is converted to the page's clock
   with the estimate the protocol makes from pings (`Connection.hostToClientUs`), median and 95th
-  percentile.
+  percentile. `overArrival` is what pacing costs: the refresh that showed each frame less the
+  first refresh after its decoding finished, which is when a page that draws every frame at once
+  would have shown it (median, 95th percentile and mean).
+- **CPU** (`cpuPercent`): the host's and Chrome's processor time over the window, each process
+  with its children, in percent of one core.
 - **Stage times**: bytes arrived to the decoder's output, and the decoder's output to the draw.
   An early paint can finish before the refresh that shows the frame.
 - **Main thread**: long tasks (`PerformanceObserver`, `longtask`, tasks over 50 ms) that began in
@@ -1368,6 +1496,12 @@ with a simulated stream and display:
   delivery does not make frames uneven on screen. A frame far off the line is placed on it without
   moving it; several among the last few (a pause, a new rate) start a new line, and so does a line
   whose frames are mostly two steps apart, which has taken half the cadence for the cadence.
+- A gap of more than five frames of the cadence, or 250 ms, is a pause, and the frame after it
+  starts a new line. The pictures the host sends again to sharpen a still screen are that far
+  apart, so they say nothing about how late the frames of the next movement are. While no cadence
+  is known, a gap of more than 80 ms is a pause. Ten such gaps in a row of one length (within a
+  quarter) are a slower stream, which then sets its own cadence: a still screen is sent again
+  fewer times than that after each change.
 - A frame published late keeps its place on the cadence. When a frame jumps a step and the next
   one comes nearer that step, the first was late, not early for the step after: it moves back one
   interval before the next frame, so a refresh shows it where it belongs instead of passing it
@@ -1387,19 +1521,24 @@ with a simulated stream and display:
   the presenter notes the refresh that came just before the frame was ready; the frame must be due
   after it, or that refresh came up empty. A frame moved back to its step notes this again from
   there, and if it was still waiting, against the refresh before the frame that moved it, since it
-  could not be shown on its step any sooner. The delay meets all of the last two seconds'
-  requirements but one and a half a second, plus half a refresh interval, which puts due times
+  could not be shown on its step any sooner. The delay meets all of the last ten seconds'
+  requirements but one every ten seconds, plus half a refresh interval, which puts due times
   midway between refreshes and costs nothing (a frame due anywhere between two refreshes is shown at
-  the second). So latency comes first while late frames are rare: a frame late now and then is shown
-  a refresh late (one repeat, and a skip when the next one comes) and costs the others nothing. A
-  source whose frames are late several times a second, or whose every frame jitters, gets a delay
-  that covers them for as long as that goes on, and two seconds after it stops the delay is down
-  again. Not while the person's hand is on the device (every touch and key the page sends, and for a
-  second after the last): what they watch then answers their own finger, and waiting for the late
-  frames would hold every frame back by most of a refresh to save a few repeats a second, so the
-  delay then leaves the latest twelve frames a second late by default. For a simulator or emulator streaming
+  the second). It is the smallest delay that loses about one or two frames in 1,200 (each lost frame
+  is a repeat, and a skip when the next one comes). Where a refresh falls among the times frames are
+  ready (encoding and decoding vary by a few milliseconds), the frames ready just before it wait for
+  the next one, so that the frames ready just after it do not miss theirs: that costs half a refresh
+  on average, and is what keeps every frame on screen for one refresh. A frame late more rarely than
+  once in ten seconds is shown a refresh late and costs the others nothing; a source whose frames
+  are late more often, or whose every frame jitters, gets a delay that covers them for as long as
+  that goes on, and ten seconds after it stops the delay is down again. Not while the person's hand
+  is on the device (every touch and key the page sends, and for a second after the last): what they
+  watch then answers their own finger, and waiting for the late frames would hold every frame back
+  by most of a refresh to save a few repeats a second, so the delay then meets only the last two
+  seconds' requirements (`interactiveRequirementWindowMs`) and leaves the latest twelve frames a
+  second of them late by default. For a simulator or emulator streaming
   H.264 at 60 FPS the mirror caps this allowance at five. Recurring bursts around a refresh then
-  get smoothed during gestures too. While the requirements span less than two seconds the
+  get smoothed during gestures too. While the requirements span less than the window the
   allowance shrinks with them. It always lets one frame arrive late so that a burst of motion
   after a still screen can start promptly. The delay rises at once and falls only by a
   quarter of a refresh interval or more, so that it does not flutter as requirements come and go. It
@@ -1415,8 +1554,8 @@ with a simulated stream and display:
 - On a flat 60 FPS H.264 simulator or emulator screen, the canvas can start drawing between
   refreshes. Once the stream cadence matches the display within 5%, the presenter can submit
   one waiting frame due by the next refresh. It spaces paints by at least three quarters of a
-  refresh interval on this path and reserves that refresh so another arrival cannot overwrite
-  the picture. It waits for the usual callback after a missing step or if a late sample
+  refresh interval on this path and, outside input, reserves that refresh so another arrival
+  cannot overwrite the picture. It waits for the usual callback after a missing step or if a late sample
   expiring before the callback could make that picture overdue. During input, a pair of
   frames can arrive together after the first missed its refresh. If both arrive in the
   first three quarters of the interval, the second belongs to the next refresh and their
@@ -1426,6 +1565,15 @@ with a simulated stream and display:
   them so a newer update can still win. The benchmark measures the draw and the
   next refresh separately.
   Replay models the refresh decision without the early paint.
+- A simulator can publish a step twice: the tick, then a few milliseconds later the app's
+  answer to the touch. The page gives the presenter the stream's step (`stepMs`), so a frame less
+  than half a step after the one before is the second picture of that step, from the stream's first
+  frame on. It neither moves the timeline nor asks for a longer delay. During input the host sends
+  both pictures, and the page paints the answer when it comes: over its tick, or for the next
+  refresh when the display has shown the tick. There it takes no refresh from the next tick, which
+  is painted over it, or instead of it, as soon as it is due. A covered picture counts as passed
+  over. On a screen that was still, a stream has no rhythm yet that painting could disturb, so
+  during input the page paints its newest picture as soon as it is decoded.
 - At the callback, a single picture that rounded up to a two-step gap can still fill the
   otherwise empty refresh if the captures were less than 1.75 steps apart and the source
   matches the display rate. The next arrival still corrects the timeline as usual.

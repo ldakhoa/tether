@@ -129,9 +129,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         var pps: Data?
         var formatDescription: SendableFormatDescription?
         var session: SendableVTSession?
-        var rotationSurfaces: [IOSurface] = []
-        var rotationSurfaceSize: (Int, Int) = (0, 0)
-        var nextSurface = 0
+        var surfaces = SurfaceRing()
         var invalidated = false
     }
 
@@ -154,13 +152,15 @@ final class AndroidVideoDisplay: DeviceDisplay {
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame> { broadcaster.stream(keeping: count) }
+
     func invalidate() {
         let session = state.withLock { state -> SendableVTSession? in
             state.invalidated = true
             let s = state.session
             state.session = nil
             state.formatDescription = nil
-            state.rotationSurfaces = []
+            state.surfaces = SurfaceRing()
             return s
         }
         if let session {
@@ -325,18 +325,19 @@ final class AndroidVideoDisplay: DeviceDisplay {
             sampleBuffer: sampleBuffer,
             flags: [],
             infoFlagsOut: &infoFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
+        ) { [weak self] status, _, imageBuffer, presentationTime, _ in
             guard status == noErr, let imageBuffer else { return }
-            self?.deliver(pixelBuffer: imageBuffer)
+            self?.deliver(pixelBuffer: imageBuffer, sourceTime: presentationTime.isNumeric ? presentationTime.seconds : nil)
         }
     }
 
-    private func deliver(pixelBuffer: CVPixelBuffer) {
+    /// - Parameter sourceTime: When the device drew the picture, on its own clock.
+    private func deliver(pixelBuffer: CVPixelBuffer, sourceTime: TimeInterval?) {
         let geometry = state.withLock { $0.geometry }
         let rotation = geometry?.rotation ?? 0
         let turns = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: rotation)
 
-        // Always copy into our own 3-surface ring buffer (even when `turns == 0`) so VideoToolbox
+        // Always copy into a surface of our own (even when `turns == 0`) so VideoToolbox
         // can recycle its internal CVPixelBuffer pool immediately without overwriting a frame
         // while Core Animation or the remote H.264 encoder is still reading it.
         guard let surface = copyAndRotate(pixelBuffer: pixelBuffer, clockwiseTurns: turns) else {
@@ -346,7 +347,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         let frame = state.withLock { state -> DisplayFrame? in
             guard !state.invalidated else { return nil }
             state.sequence += 1
-            return DisplayFrame(surface: surface, sequence: state.sequence)
+            return DisplayFrame(surface: surface, sequence: state.sequence, sourceTime: sourceTime)
         }
         if let frame {
             broadcaster.send(frame)
@@ -366,7 +367,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         let dstW = swapped ? srcH : srcW
         let dstH = swapped ? srcW : srcH
 
-        guard let surface = nextRotationSurface(width: dstW, height: dstH) else { return nil }
+        guard let surface = state.withLock({ $0.surfaces.next(width: dstW, height: dstH) }) else { return nil }
         surface.lock(options: [], seed: nil)
         defer { surface.unlock(options: [], seed: nil) }
 
@@ -397,20 +398,5 @@ final class AndroidVideoDisplay: DeviceDisplay {
             return nil
         }
         return surface
-    }
-
-    private func nextRotationSurface(width: Int, height: Int) -> IOSurface? {
-        state.withLock { state -> IOSurface? in
-            if state.rotationSurfaceSize != (width, height) || state.rotationSurfaces.isEmpty {
-                let allocated = (0..<3).compactMap { _ in try? AndroidDisplay.makeSurface(width: width, height: height) }
-                guard !allocated.isEmpty else { return nil }
-                state.rotationSurfaces = allocated
-                state.rotationSurfaceSize = (width, height)
-                state.nextSurface = 0
-            }
-            let surface = state.rotationSurfaces[state.nextSurface]
-            state.nextSurface = (state.nextSurface + 1) % state.rotationSurfaces.count
-            return surface
-        }
     }
 }

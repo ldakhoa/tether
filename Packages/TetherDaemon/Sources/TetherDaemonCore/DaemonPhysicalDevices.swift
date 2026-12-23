@@ -7,10 +7,11 @@ import TetherPhysical
 /// Real iPhones and iPads in the standalone host: the physical-device backend, who consented to
 /// control, and where the test runner's project comes from.
 ///
-/// - Mirroring needs nothing more than the device paired with this Mac. Over USB the live stream
-///   is behind camera access, which macOS gives the app the daemon runs under (the terminal, or
-///   whatever started `tether serve`), not the daemon itself; without it the mirror is a series of
-///   screenshots, and the daemon says so once (`cameraNotice`).
+/// - Mirroring needs nothing more than the device paired with this Mac. A device that offers
+///   CoreDevice's display stream is mirrored live over USB and Wi-Fi. For any other, the live stream
+///   over USB is behind camera access, which macOS gives the app the daemon runs under (the
+///   terminal, or whatever started `tether serve`), not the daemon itself; without it the mirror is
+///   a series of screenshots, and the daemon says so once (`cameraNotice`).
 /// - Control is allowed only on a device named to `tether control on` (`set_up_device_control`);
 ///   the choice is kept in `DeviceControl.json` in the state folder, with the team, and
 ///   `tether control off` takes it away again. Touches, keys and buttons then go to the device's
@@ -159,20 +160,21 @@ final class DaemonPhysicalDevices: Sendable {
         return DriverProjectCopy(source: source, destination: source, version: DriverProjectCopy.fingerprint(of: source))
     }
 
-    /// One sentence for the daemon's output when a real device on USB will be mirrored with
-    /// screenshots because the app the daemon runs under has no camera access; nil when it has.
+    /// One sentence for the daemon's output when the app the daemon runs under has no camera access;
+    /// nil when it has. Without it, a real device on USB is mirrored with screenshots unless it
+    /// offers CoreDevice's display stream.
     static func cameraNotice(_ status: AVAuthorizationStatus, interactive: Bool) -> String? {
         let fix = "allow camera access for the app tether serve runs in (System Settings ▸ Privacy & Security ▸ Camera), then restart it"
         switch status {
         case .authorized: return nil
         case .notDetermined where interactive:
-            return "The live mirror of an iPhone or iPad on USB needs camera access; answer the macOS prompt, or the mirror uses screenshots."
+            return "The live mirror of an iPhone or iPad on USB needs camera access unless the device offers CoreDevice's display stream; answer the macOS prompt, or the mirror of a device without it uses screenshots."
         case .notDetermined:
-            return "The mirror of an iPhone or iPad on USB uses screenshots: the live stream needs camera access, which macOS asks about only when tether serve runs in a terminal; run it there once and allow it."
+            return "The mirror of an iPhone or iPad on USB that does not offer CoreDevice's display stream uses screenshots: the live stream needs camera access, which macOS asks about only when tether serve runs in a terminal; run it there once and allow it."
         case .denied, .restricted:
-            return "The mirror of an iPhone or iPad on USB uses screenshots: \(fix)."
+            return "The mirror of an iPhone or iPad on USB that does not offer CoreDevice's display stream uses screenshots: \(fix)."
         @unknown default:
-            return "The mirror of an iPhone or iPad on USB uses screenshots: \(fix)."
+            return "The mirror of an iPhone or iPad on USB that does not offer CoreDevice's display stream uses screenshots: \(fix)."
         }
     }
 

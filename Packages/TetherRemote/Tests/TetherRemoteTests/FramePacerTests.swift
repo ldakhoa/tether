@@ -12,9 +12,11 @@ struct FramePacerTests {
     /// Plays pictures arriving at `arrivals` (ms) through the pacer the way `StreamPipeline`
     /// does: a picture that may not go yet waits, and a newer one replaces it. `forcedAt` is a
     /// picture encoded at that moment whatever the display does (the one a stream starts with).
+    /// `touched` is when (ms) the viewer touches a simulator, whose encoder takes `encodeTime` ms.
     /// Returns the encodes: when each happened and when its picture arrived, in ms.
     private func encodes(
-        fps: Int, arrivals: [Double], forcedAt: Double? = nil, simulator: Bool = false
+        fps: Int, arrivals: [Double], forcedAt: Double? = nil, simulator: Bool = false,
+        touched: ClosedRange<Double>? = nil, encodeTime: Double = 0
     ) -> [(at: Double, arrived: Double)] {
         var pacer = FramePacer(fps: fps)
         var encoded: [(at: Double, arrived: Double)] = []
@@ -37,7 +39,11 @@ struct FramePacerTests {
         if let forcedAt { encode(forcedAt, at: forcedAt) }
         for arrival in arrivals {
             flush(upTo: arrival)
-            if simulator { pacer.simulatorUpdate(at: at(arrival)) }
+            if simulator {
+                pacer.simulatorUpdate(
+                    at: at(arrival), touched: touched?.contains(arrival) ?? false, encodeTime: .milliseconds(encodeTime)
+                )
+            }
             if let delay = pacer.delay(at: at(arrival)) {
                 waiting = (arrival, waiting?.due ?? (arrival + delay.milliseconds))
             } else {
@@ -98,6 +104,106 @@ struct FramePacerTests {
             #expect(picture.at == picture.arrived)
         }
         #expect(encoded.last?.arrived == arrivals.last)
+    }
+
+    /// Seconds of a simulator's ticks at 59.96 Hz. One in `share` of them gets the app's own update
+    /// `lag` ms later, the others show it already.
+    private func ticks(seconds: Int, lag: ClosedRange<Double>, oneIn share: Int = 4) -> [Double] {
+        let count = seconds * 60
+        let times = jittered(count: count, every: 1000 / 59.96, amplitude: 0.5)
+        let middle = (lag.lowerBound + lag.upperBound) / 2
+        let lags = jittered(count: count, every: 0, amplitude: lag.upperBound - middle, from: middle)
+        return zip(times, lags).enumerated().flatMap { index, tick in
+            index.isMultiple(of: share) ? [tick.0, tick.0 + tick.1] : [tick.0]
+        }
+    }
+
+    @Test(arguments: [2.0...5, 5...9.5])
+    func aSimulatorsPicturesDoNotFallBehindDuringALongAnimation(lag: ClosedRange<Double>) {
+        // There are 75 updates a second. Were each second one to spend credit, the stream would
+        // be out of it within two seconds and hold back every picture from then on.
+        let result = encodes(fps: 60, arrivals: ticks(seconds: 30, lag: lag), simulator: true)
+        #expect((1795...1815).contains(result.count))
+        let waits = result.filter { $0.at > 2000 }.map { $0.at - $0.arrived }.sorted()
+        #expect(waits[waits.count * 95 / 100] <= lag.upperBound + 0.6)
+        // One picture a tick, however long it goes on.
+        let gaps = zip(result.dropFirst(), result).filter { $0.0.at > 2000 }.map { $0.at - $1.at }
+        #expect(gaps.allSatisfy { $0 > 1000.0 / 60 - lag.upperBound - 2 })
+    }
+
+    @Test func aSecondUpdateAfterItsTickWasEncodedGoesWithTheNextTick() {
+        let interval = 1000.0 / 60
+        var arrivals = (0..<30).flatMap { [Double($0) * interval, Double($0) * interval + 3] }
+        // This tick's second update is far later than those before it.
+        let late = 30 * interval
+        arrivals += [late, late + 9, late + interval, late + interval + 3]
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true)
+        let end = result.filter { $0.at >= late }
+        #expect(end.map(\.arrived) == [late, late + interval + 3])
+        #expect(end.first.map { $0.at - late < 4 } == true)
+        // With no tick after it, it still goes soon after the next one was due.
+        let last = encodes(fps: 60, arrivals: Array(arrivals.dropLast(2)), simulator: true).last
+        #expect(last?.arrived == late + 9)
+        #expect(last.map { $0.at <= late + interval * 1.1 + 0.01 } == true)
+    }
+
+    @Test func ticksThatComeUnevenlyAreNotTakenForPairs() {
+        // Sixty a second, some less than half an interval after the one before. Taken for the
+        // second update of its tick, the next one would replace it, and every tick would wait.
+        let arrivals = jittered(count: 3600, every: 1000.0 / 60, amplitude: 5)
+        #expect(zip(arrivals.dropFirst(), arrivals).count { $0 - $1 < 8 } > 20)
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true)
+        #expect(result.map(\.arrived) == arrivals)
+        #expect(result.allSatisfy { $0.at - $0.arrived < 2 })
+    }
+
+    @Test func pairsAtHalfTheStreamsRateShareOneEncode() {
+        let ticks = jittered(count: 300, every: 1000.0 / 30, amplitude: 0.5)
+        let result = encodes(fps: 60, arrivals: ticks.flatMap { [$0, $0 + 4] }, simulator: true)
+        #expect(result.filter { $0.at > 500 }.map(\.arrived) == ticks.map { $0 + 4 }.filter { $0 > 500 })
+    }
+
+    @Test func whileTheViewerTouchesASimulatorEveryUpdateGoesAtOnce() {
+        let arrivals = ticks(seconds: 30, lag: 4.5...6)
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 10_000...20_000)
+        let answers = result.filter { (10_020...20_000).contains($0.at) }
+        #expect(answers.map(\.at) == arrivals.filter { (10_020...20_000).contains($0) })
+        #expect(answers.allSatisfy { $0.at == $0.arrived })
+        // Before and after, one picture a tick.
+        #expect((595...605).contains(result.count { $0.at < 10_000 }))
+        #expect((593...605).contains(result.count { $0.at > 20_020 }))
+    }
+
+    @Test(arguments: [1, 2, 3])
+    func anAnswerToATouchNeverWaitsHoweverManyTicksHaveOne(oneIn share: Int) {
+        // With an answer in each tick there are 120 updates a second, a third more than the credit
+        // allows for. What gives way is the tick before the answer, not the answer.
+        let arrivals = ticks(seconds: 30, lag: 4.5...6, oneIn: share)
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 0...30_000)
+        let answers = zip(arrivals.dropFirst(), arrivals).filter { $0 - $1 < 8 }.map(\.0)
+        #expect(answers.count == 1800 / share)
+        let encoded = Dictionary(uniqueKeysWithValues: result.map { ($0.arrived, $0.at) })
+        #expect(answers.allSatisfy { encoded[$0] == $0 })
+        // No tick goes missing without its answer, nor waits longer than one takes to come.
+        #expect(result.allSatisfy { $0.at - $0.arrived < 6.6 })
+        #expect((share == 1 ? 2690...2716 : arrivals.count - 40...arrivals.count).contains(result.count))
+    }
+
+    @Test func aTouchDoesNotGiveTheEncoderMoreThanItHasTimeFor() {
+        let arrivals = ticks(seconds: 10, lag: 4.5...6)
+        // An encoder that takes 7 ms gets the second update of a tick once it is done with the first.
+        let busy = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 0...10_000, encodeTime: 7)
+        #expect((740...760).contains(busy.count))
+        #expect(zip(busy.dropFirst(), busy).allSatisfy { $0.at - $1.at >= 6.999 })
+        #expect(busy.allSatisfy { $0.at - $0.arrived < 2.6 })
+        // One that takes 9 ms cannot do both.
+        let slow = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 0...10_000, encodeTime: 9)
+        #expect((595...615).contains(slow.count))
+        // Whatever the simulator publishes, no more than one and a half times the stream's rate.
+        let flood = encodes(
+            fps: 60, arrivals: (0..<2000).map { Double($0) * 5 }, simulator: true, touched: 0...10_000
+        )
+        #expect(Double(flood.count) <= 900 + FramePacer(fps: 60).burst + 1)
     }
 
     @Test func isolatedUpdatesAndTheEndOfABurstDoNotDelayLaterPictures() {

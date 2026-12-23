@@ -47,13 +47,15 @@ public struct RollingBufferFrame: Codable, Sendable, Equatable {
     public let jpeg: Data
 }
 
-/// Samples a display while started. Stopping detaches from the display and freezes the current
-/// history for inspection. Starting again begins a new history.
+/// Samples a display while started, and the one a real device's session shows in its place when the
+/// picture comes from another source (the cable goes in or out). Stopping detaches from the display and
+/// freezes the current history for inspection. Starting again begins a new history.
 public actor RollingFrameBuffer {
     private struct Capture {
         let id: UUID
         let task: Task<Void, Never>
         let timebase: RecordingTimebase
+        var display: any DeviceDisplay
     }
 
     private var capture: Capture?
@@ -65,28 +67,35 @@ public actor RollingFrameBuffer {
         capture?.task.cancel()
     }
 
-    public func start(display: any DeviceDisplay, options: RollingBufferOptions = .defaults) throws {
+    /// - Parameter session: Where to look for a display of the same size that takes the place of `display`.
+    ///   Nil keeps to `display`.
+    public func start(
+        display: any DeviceDisplay, options: RollingBufferOptions = .defaults, following session: (any DeviceSession)? = nil
+    ) throws {
         guard capture == nil else { throw RollingBufferError.alreadyStarted }
         let id = UUID()
         let origin = ContinuousClock.now
         let timebase = RecordingTimebase(origin: origin)
         history = RollingBufferHistory(options: options, uptime: timebase.uptime(at: origin))
         let stream = display.frames()
+        let pixelSize = display.pictureSize
         let interval = Duration.seconds(1.0 / Double(options.fps))
         let task = Task.detached(priority: .utility) { [weak self] in
             await withTaskGroup(of: Void.self) { group in
                 // Some displays only produce pictures for subscribers. The stream also tells
                 // us when a display shuts down. Sampling reads its latest frame at the chosen rate.
-                group.addTask {
-                    for await _ in stream {
-                        if Task.isCancelled { break }
+                group.addTask { [weak self] in
+                    var (shown, frames) = (display, stream)
+                    while let next = await Self.watch(shown, frames, in: session, size: pixelSize) {
+                        guard await self?.show(next, captureID: id) == true else { break }
+                        (shown, frames) = (next, next.frames())
                     }
                 }
                 group.addTask { [weak self] in
                     var due = origin + interval
                     while !Task.isCancelled {
                         do { try await ContinuousClock().sleep(until: due) } catch { break }
-                        guard await self?.sample(display, captureID: id) == true else { break }
+                        guard await self?.sample(captureID: id) == true else { break }
                         due = max(due + interval, .now)
                     }
                 }
@@ -95,8 +104,41 @@ public actor RollingFrameBuffer {
             }
             await self?.captureEnded(id)
         }
-        capture = Capture(id: id, task: task, timebase: timebase)
-        sample(display, captureID: id)
+        capture = Capture(id: id, task: task, timebase: timebase, display: display)
+        sample(captureID: id)
+    }
+
+    /// Keeps `display` drawing until it shuts down or the session shows another one of the same size, which
+    /// it returns. Nil when there is none.
+    private static func watch(
+        _ display: any DeviceDisplay, _ stream: AsyncStream<DisplayFrame>, in session: (any DeviceSession)?, size: CGSize
+    ) async -> (any DeviceDisplay)? {
+        @Sendable func other() -> (any DeviceDisplay)? {
+            guard let shown = session?.display, shown !== display, shown.pictureSize == size else { return nil }
+            return shown
+        }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream {}
+                return true
+            }
+            if let session {
+                group.addTask {
+                    for await _ in session.activeDisplayUpdates() where other() != nil { return true }
+                    // The session shows no other display any more, but this one may go on.
+                    return false
+                }
+            }
+            while await group.next() == false {}
+            group.cancelAll()
+            return Task.isCancelled ? nil : other()
+        }
+    }
+
+    private func show(_ display: any DeviceDisplay, captureID: UUID) -> Bool {
+        guard capture?.id == captureID else { return false }
+        capture?.display = display
+        return true
     }
 
     public func stop() async {
@@ -201,11 +243,12 @@ public actor RollingFrameBuffer {
     }
 
     @discardableResult
-    private func sample(_ display: any DeviceDisplay, captureID: UUID) -> Bool {
+    private func sample(captureID: UUID) -> Bool {
         guard let capture, capture.id == captureID else { return false }
         let uptime = capture.timebase.uptime(at: .now)
+        let display = capture.display
         if let frame = display.latestFrame {
-            history?.sample(frame.surface, colorSpace: display.info.colorSpace, at: uptime)
+            history?.sample(frame.surface, colorSpace: display.info(of: frame).colorSpace, at: uptime)
         } else {
             history?.advance(to: uptime)
         }

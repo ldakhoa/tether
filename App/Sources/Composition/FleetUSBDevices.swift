@@ -228,12 +228,13 @@ private final class USBGrant: Sendable {
         return value
     }
 
+    /// - Parameter count: How many of the newest values wait for a consumer that is busy.
     func forward<Value: Sendable>(
-        _ upstream: @autoclosure () -> AsyncStream<Value>, from session: any DeviceSession
+        _ upstream: @autoclosure () -> AsyncStream<Value>, from session: any DeviceSession, keeping count: Int = 1
     ) -> AsyncStream<Value> {
         guard permits(session) else { return AsyncStream { $0.finish() } }
         let source = upstream()
-        let (stream, continuation) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(count))
         let relay = Task {
             defer { continuation.finish() }
             for await value in source {
@@ -265,6 +266,9 @@ private final class FleetUSBDisplay: DeviceDisplay {
     var info: DisplayInfo { source.info }
     var latestFrame: DisplayFrame? { grant.permits(session) ? source.latestFrame : nil }
     func frames() -> AsyncStream<DisplayFrame> { grant.forward(source.frames(), from: session) }
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame> {
+        grant.forward(source.frames(keeping: count), from: session, keeping: count)
+    }
 }
 
 private final class FleetUSBSession: RevocableRemoteSession {

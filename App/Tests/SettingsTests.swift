@@ -130,6 +130,20 @@ struct LookinSettingTests {
     }
 }
 
+struct USBMirrorPreferenceTests {
+    @Test func theSharpestPictureIsTheDefault() {
+        let name = "USBMirrorPreferenceTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        #expect(Preferences.usbMirror(in: defaults) == .sharpestPicture)
+        defaults.set("withSound", forKey: Preferences.usbMirror)
+        #expect(Preferences.usbMirror(in: defaults) == .withSound)
+        // A value from a later version.
+        defaults.set("both", forKey: Preferences.usbMirror)
+        #expect(Preferences.usbMirror(in: defaults) == .sharpestPicture)
+    }
+}
+
 struct KeyboardCapturePolicyTests {
     @Test func appShortcutsStayWithTetherByDefault() {
         let policy = KeyboardCapturePolicy.default

@@ -85,6 +85,8 @@ final class MirrorModel {
 
     /// Read each time a screenshot is saved.
     private let copiesScreenshotsToClipboard: @MainActor () -> Bool
+    /// Read when a window starts to show the device, and when the setting changes.
+    private let usbMirror: @MainActor () -> USBMirrorPreference
     /// What Send Clipboard reads and Get Clipboard writes.
     private let clipboard: any TextClipboard
 
@@ -93,6 +95,7 @@ final class MirrorModel {
         registry: DeviceRegistry,
         recorder: (any RecordingService)? = nil,
         copiesScreenshotsToClipboard: @escaping @MainActor () -> Bool = { false },
+        usbMirror: @escaping @MainActor () -> USBMirrorPreference = { .default },
         clipboard: (any TextClipboard)? = nil
     ) {
         self.clipboard = clipboard ?? MemoryClipboard()
@@ -101,6 +104,7 @@ final class MirrorModel {
         self.registry = registry
         self.recorder = recorder
         self.copiesScreenshotsToClipboard = copiesScreenshotsToClipboard
+        self.usbMirror = usbMirror
     }
 
     isolated deinit {
@@ -172,10 +176,20 @@ final class MirrorModel {
         }
     }
 
+    /// Whether a window shows a connected iPhone or iPad, whose sound this Mac may play.
+    private var watchesPhysicalDevice: Bool {
+        isShown && session != nil && device.kind == .physical && (device.platform == .iOS || device.platform == .iPadOS)
+    }
+
+    /// Asks for the device's sound, or for its sharpest picture where it cannot send both.
+    func applyUSBMirrorPreference() {
+        guard watchesPhysicalDevice else { return }
+        (session as? any DeviceAudioPreview)?.setAudioPreviewEnabled(true, preferred: usbMirror() == .withSound)
+    }
+
     private func startViewing() {
-        guard isShown, let session, device.kind == .physical,
-              device.platform == .iOS || device.platform == .iPadOS else { return }
-        (session as? any DeviceAudioPreview)?.setAudioPreviewEnabled(true)
+        guard watchesPhysicalDevice, let session else { return }
+        applyUSBMirrorPreference()
         let updates = session.screenStateUpdates()
         screenStateTask = Task { [weak self] in
             for await state in updates {

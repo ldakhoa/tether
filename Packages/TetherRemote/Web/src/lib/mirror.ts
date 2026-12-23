@@ -3,7 +3,10 @@
 // the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
 // them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
 
+import { onGamutChange, onPixelRatioChange } from './displayChanges.ts';
+import { displayFps, onDisplayFps } from './displayRate.ts';
 import {
+  catalogEntry,
   foldableDisplayKind,
   foldableDisplayLabel,
   frameLayout,
@@ -11,6 +14,8 @@ import {
   hingeBend,
   hingePanels,
   isAppleFoldable,
+  picturePlace,
+  pixelExactScale,
   placeholderLayout,
   shapeForDevice,
   unbendPoint,
@@ -21,6 +26,7 @@ import {
   BARE_SHAPE,
 } from './frame.ts';
 import { PREVIEW_VERSION } from './sessions.ts';
+import { isStreamHeld, noteRestart } from './streamHold.ts';
 import type { FrameLayout, FrameShape, HingeBend } from './frame.ts';
 import {
   FOLDABLE_3D_PROTOCOL_VERSION,
@@ -36,13 +42,14 @@ import { bench, measureSharpness } from './bench.ts';
 import type { CaptureScreen } from './flowCapture.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
-import { decodeJpeg, forceSoftware, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { decodeJpeg, forceSoftware, pictureColorSpace, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
 import { streamLatency } from './streamLatency.ts';
 import { SoftwareVideoDecoder } from './softwareVideo.ts';
 import { placeSideButtons, sideButtons } from './frameButtons.ts';
 import type { PlacedButton } from './frameButtons.ts';
 import type { LiveStore } from './liveStore.ts';
 import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
+import { ScreenCanvases } from './screenCanvases.ts';
 import type { Connection, VideoFrameMessage } from './connection.ts';
 import { streamLongSide } from './transport.ts';
 import { FleetQuality } from './fleetQuality.ts';
@@ -66,11 +73,40 @@ import type {
 import { errorMessage } from '../types.ts';
 
 const MAX_DECODE_QUEUE = 2;
+/**
+ * A longer queue is no reason to drop a frame until the oldest in it has waited this long, in ms.
+ * A link that stopped for a moment delivers what it held all at once, and a hardware decoder is
+ * through that sooner than a new keyframe could come: the presenter then shows only the newest.
+ */
+const MAX_DECODE_WAIT_MS = 100;
+/**
+ * The same for a decoder that has given no picture since it was started. Starting one can take a
+ * busy computer longer than decoding a burst does, and starting it again would take as long again.
+ */
+const MAX_DECODER_START_MS = 1000;
+/** How often a decoder is started again without having given a picture before it counts as failed. */
+const MAX_DECODER_STARTS = 3;
 const MAX_DECODER_FAILURES = 3;
 
-export const MAX_LONG_SIDE = 2560;
+/** What a device is drawn from (`DeviceHint`). */
+const LOOKS = ['platform', 'name', 'modelName', 'modelIdentifier', 'enclosureColor'] as const;
+
+export { screenCanvas } from './screenCanvases.ts';
+
+/**
+ * The most pixels the page asks for on a stream's longer side. Every current phone and tablet
+ * screen fits (the largest iPhone is 2,868 pixels long, the 13-inch iPad 2,752, foldables' inner
+ * screens under 3,000), so a screen shown at least that large arrives at its native size; the host
+ * never enlarges a smaller one. 3,200 by 2,000 at 60 fps stays inside H.264 level 5.2.
+ */
+export const MAX_LONG_SIDE = 3200;
 export const MIN_LONG_SIDE = 320;
 const RESIZE_DELAY_MS = 400;
+/**
+ * How much longer the picture must keep its size, and the person's hands be off the device, before
+ * a stream that is only a little too large or too small is asked for again at the size shown.
+ */
+const SHARPEN_DELAY_MS = 1200;
 const ZOOM_ANIMATION_MS = 240;
 /**
  * How long the page may stay hidden (a background tab, a minimized window) before it gives its
@@ -85,20 +121,34 @@ export function wantedLongSide(cssLength: number, pixelRatio: number): number {
   return Math.min(MAX_LONG_SIDE, Math.max(MIN_LONG_SIDE, pixels));
 }
 
+/** Whether the stream has all the pixels the device has: the host never enlarges, so there are no more to ask for. */
+function hasAllPixels({ requested, encoded }: { requested: number; encoded: number }): boolean {
+  return requested === 0 || encoded < requested - 2;
+}
+
+/**
+ * The size to ask for the stream at again now that the page shows it `wanted` pixels long, or null
+ * to keep it. While the size may still change, a stream that is a little off is kept. Once it has
+ * `settled`, the stream gets the size it is shown at: a browser that scales a picture even
+ * slightly softens its text.
+ */
 export function resizedLongSide({
   wanted,
   requested,
   encoded,
+  settled = false,
 }: {
   wanted: number;
   requested: number;
   encoded: number;
+  settled?: boolean;
 }): number | null {
   if (!(wanted > 0 && encoded > 0)) return null;
-  const atDeviceResolution = requested === 0 || encoded < requested - 2;
-  if (wanted > encoded * 1.15 && !atDeviceResolution) return wanted;
-  if (wanted * 1.25 < encoded) return wanted;
-  return null;
+  // The host makes both sides even, so one pixel off is what was asked for.
+  const tooSmall = settled ? wanted > encoded + 1 : wanted > encoded * 1.15;
+  const tooLarge = settled ? wanted < encoded - 1 : wanted * 1.25 < encoded;
+  if (settled && wanted === requested) return null;
+  return (tooSmall && !hasAllPixels({ requested, encoded })) || tooLarge ? wanted : null;
 }
 
 /**
@@ -155,6 +205,8 @@ export interface MirrorOptions {
   modelOverlay?: SVGSVGElement | null;
   frame?: MirrorFrameParts;
   preview?: { maxLongSide: number; maxFps: number };
+  /** Asks for as many frames a second as the display shows, up to 120, instead of at most 60. */
+  followsDisplayRate?: boolean;
   /**
    * How much larger than its layout the stage is drawn: the canvas's zoom, which is a transform the
    * stage's own size does not show. The stream is asked for at the size the screen is drawn.
@@ -167,6 +219,11 @@ export interface MirrorOptions {
    * reason the picture ended, and the page starts it again when the connection is back.
    */
   keepsEnded?: () => boolean;
+  /**
+   * Whether a gesture is under way, which ends with the stream it began on. The page then does not
+   * ask for the stream again because of its size or its frame rate.
+   */
+  inUse?: () => boolean;
   /** Older hosts can only open a device. Recheck the original choice before each restart. */
   canRestartLegacy?: (deviceId: string) => boolean;
   /**
@@ -207,6 +264,8 @@ interface PendingPicture {
 interface DecoderConfig {
   codec: string;
   description: Uint8Array<ArrayBuffer>;
+  /** The colour description in the SPS, when it has one. */
+  colorSpace?: VideoColorSpaceInit;
 }
 
 interface MirrorCounters {
@@ -229,8 +288,10 @@ export class Mirror {
   #connection: Connection;
   #preview: MirrorOptions['preview'];
   #stage: HTMLDivElement;
+  /** The canvas the picture is drawn on: the one the page gave, or the Display P3 one. */
   #canvas: HTMLCanvasElement;
   #context: CanvasRenderingContext2D | null;
+  #screens: ScreenCanvases;
   #onChange: () => void;
   #parts: MirrorFrameParts;
   #device: Device | null = null;
@@ -257,7 +318,8 @@ export class Mirror {
   #currentScale = 0;
   #fitScale = 0;
   #zoomAnimTimer: ReturnType<typeof setTimeout> | undefined = undefined;
-  readonly #maxFps: number;
+  #maxFps: number;
+  readonly #followsDisplayRate: boolean;
   #displayScale: number;
   /** The frame rate the running stream was asked for. */
   #streamFps = 0;
@@ -291,12 +353,16 @@ export class Mirror {
    * screen's size and replace the stream (a new encoder and keyframe) once the page notices.
    */
   #foldableLongSides: Partial<Record<'cover' | 'inner', number>> = {};
-  /** The stream asked for last was sized knowing both of a foldable's screens. */
+  /** The stream that runs was sized knowing both of a foldable's screens. */
   #sizedForBothScreens = false;
+  /** A recording is over whose stream had the device's own size: the size shown is wanted again. */
+  #restoresSize = false;
   /** A picture of the screen the stream now shows has been drawn (false right after a fold). */
   #displayDrawn = false;
   #sharingMicrophone = false;
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** When the person last touched or typed on the device. */
+  #inputAt = -Infinity;
   /** The first frame of a stream that has arrived since one was last drawn. */
   #undrawn: { streamId: number; sinceMs: number } | null = null;
   #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -304,6 +370,7 @@ export class Mirror {
   #released = false;
   #previewOnly = false;
   #keepsEnded: MirrorOptions['keepsEnded'];
+  #inUse: MirrorOptions['inUse'];
   #canRestartLegacy: MirrorOptions['canRestartLegacy'];
   #decoder: VideoDecoder | SoftwareVideoDecoder | null = null;
   #useSoftware = false;
@@ -314,6 +381,10 @@ export class Mirror {
   #failures = 0;
   #drawnTurns = 0;
   #sizes = new Map<number, { size: number; receivedUs: number }>();
+  /** Whether the decoder has given a picture since it was last started. */
+  #decoderStarted = false;
+  /** How many starts in a row the browser's decoder was given up on before it gave a picture. */
+  #failedStarts = 0;
   #counters: MirrorCounters = newCounters();
   #drawnSinceFrame = false;
   #presenter = new Presenter<PendingPicture>();
@@ -324,18 +395,22 @@ export class Mirror {
   /** A paint between refreshes. Keep only the receipt, never the decoded picture. */
   #pendingPresentation?: { streamId: number; captureUs: number; size: number };
   #countingPresented = false;
+  /** Whether the last picture drawn was Display P3. */
+  #wideGamut = false;
   #cleanups: Array<() => void> = [];
   #destroyed = false;
   #onEnded: ((deviceId: string, reason: string | null) => void) | undefined;
 
   constructor({
-    protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview,
-    displayScale = 1, codecPreference = 'auto', keepsEnded, canRestartLegacy, onEnded, onChange,
+    protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview, followsDisplayRate = false,
+    displayScale = 1, codecPreference = 'auto', keepsEnded, inUse, canRestartLegacy, onEnded, onChange,
   }: MirrorOptions) {
     this.#onEnded = onEnded;
     this.#keepsEnded = keepsEnded;
+    this.#inUse = inUse;
     this.#canRestartLegacy = canRestartLegacy;
     this.#maxFps = preview?.maxFps ?? 60;
+    this.#followsDisplayRate = followsDisplayRate && !preview;
     this.#displayScale = displayScale > 0 ? displayScale : 1;
     this.#protocol = protocol;
     this.#parts = frame;
@@ -349,8 +424,9 @@ export class Mirror {
     this.#preview = preview;
     this.#codecPreference = codecPreference;
     this.#stage = stage;
+    this.#screens = new ScreenCanvases(canvas);
     this.#canvas = canvas;
-    this.#context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.#context = this.#screens.base.context;
     this.#modelCanvas = modelCanvas;
     this.#modelOverlay = modelOverlay;
     this.#model3dSupported = Boolean(modelCanvas) && Foldable3DCanvas.isSupported();
@@ -391,11 +467,24 @@ export class Mirror {
     observer.observe(stage);
     this.#cleanups.push(() => observer.disconnect());
     const onResize = () => {
+      // The window may have moved to a display with another pixel ratio.
+      this.#placePicture();
       this.#scheduleResize();
       this.#syncFoldableModel();
     };
+    if (this.#followsDisplayRate) {
+      this.#cleanups.push(onDisplayFps((fps) => {
+        this.#maxFps = fps;
+        this.#scheduleResize();
+      }));
+    }
     window.addEventListener('resize', onResize);
-    this.#cleanups.push(() => window.removeEventListener('resize', onResize));
+    this.#cleanups.push(() => window.removeEventListener('resize', onResize), onPixelRatioChange(onResize));
+    this.#cleanups.push(onGamutChange(() => {
+      // Which canvas shows a Display P3 picture depends on the display, and the picture itself is
+      // gone once drawn: a still one has to come again.
+      if (this.#wideGamut) this.#requestKeyframe();
+    }));
     if (typeof globalThis.matchMedia === 'function') {
       const scheme = globalThis.matchMedia('(prefers-color-scheme: light)');
       const onScheme = () => this.#syncFoldableModel();
@@ -416,12 +505,17 @@ export class Mirror {
       } else if (this.#streamId !== null) {
         // The decoder stays live during a short absence. Keep accepting its deltas
         // while the refresh request is in flight. A decoder reset still requires a key.
-        bench?.keyframeRequested();
-        this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
+        this.#requestKeyframe();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     this.#cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility));
+  }
+
+  #requestKeyframe(): void {
+    if (this.#streamId === null) return;
+    bench?.keyframeRequested();
+    this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
   }
 
   destroy(): void {
@@ -434,6 +528,9 @@ export class Mirror {
     this.#foldable3D = null;
     for (const cleanup of this.#cleanups) cleanup();
     this.#cleanups = [];
+    this.#screens.remove();
+    this.#canvas = this.#screens.base.canvas;
+    this.#context = this.#screens.base.context;
     this.#foldPanels?.replaceChildren();
     this.#foldTiles = [];
   }
@@ -442,8 +539,14 @@ export class Mirror {
     return this.#streamId;
   }
 
+  /** Where the device's screen is on the stage: the place its points are measured in. */
   get frame(): Rect | null {
     return this.#screenRect;
+  }
+
+  /** Where the picture's pixels are on the stage: up to a pixel or two off `frame` (`picturePlace`). */
+  get pictureFrame(): Rect | null {
+    return this.isModel3D ? this.screenBounds : this.#bend ? this.#screenRect : this.#picturePlace();
   }
 
   /** Bounding rectangle of the visible screen in stage CSS coordinates, supporting both 2D and 3D Duo. */
@@ -531,10 +634,11 @@ export class Mirror {
         this.#recording = null;
         if (!this.#switchingToMjpeg) {
           this.#cancelResize();
-          this.#checkSize(true);
+          this.#restoresSize = true;
+          this.#checkSize();
         }
       }, { once: true });
-      if (this.#requestedLongSide === longSide && this.#streamFps === this.#maxFps && !this.#switchingToMjpeg) {
+      if (this.#requestedLongSide === longSide && this.#streamFps === this.#targetFps() && !this.#switchingToMjpeg) {
         this.#cancelResize();
         if (this.#drawnStreamId === this.#streamId) ready();
         return;
@@ -635,6 +739,17 @@ export class Mirror {
     };
   }
 
+  /** The scale at which the device's pixels are the display's, where a zoom stops. Null when not known. */
+  #pixelExactScale(): number | null {
+    const info = this.info;
+    if (!info) return null;
+    const sizes = { requested: this.#requestedLongSide, encoded: Math.max(info.width, info.height) };
+    const pixelsPerPoint = hasAllPixels(sizes)
+      ? sizes.encoded / Math.max(info.pointWidth, info.pointHeight)
+      : catalogEntry(this.#device)?.scale ?? null;
+    return pixelExactScale(pixelsPerPoint, globalThis.devicePixelRatio);
+  }
+
   #animateZoomTransition(): void {
     this.#stage.dataset.animatingZoom = 'true';
     clearTimeout(this.#zoomAnimTimer);
@@ -646,7 +761,7 @@ export class Mirror {
 
   zoomIn(): void {
     const base = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
-    const next = zoomInScale(base);
+    const next = zoomInScale(base, this.#pixelExactScale());
     if (next === null) return;
     this.#zoomMode = next;
     this.#animateZoomTransition();
@@ -655,7 +770,7 @@ export class Mirror {
 
   zoomOut(): void {
     const base = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
-    const next = zoomOutScale(base);
+    const next = zoomOutScale(base, this.#pixelExactScale());
     if (next === null) return;
     this.#zoomMode = next;
     this.#animateZoomTransition();
@@ -789,6 +904,7 @@ export class Mirror {
       this.#lastScreenLength = 0;
     }
     this.#sizedForBothScreens = false;
+    this.#restoresSize = false;
     this.#displayDrawn = false;
     this.deviceId = deviceId;
     this.#device = device;
@@ -820,10 +936,11 @@ export class Mirror {
     const maxLongSide = this.#recording?.longSide ?? streamLongSide(this.#connection.config, device?.platform, wanted);
     const start = this.#pendingStart = new AbortController();
     this.#requestedLongSide = maxLongSide;
-    this.#streamFps = this.#maxFps;
+    if (this.#followsDisplayRate) this.#maxFps = displayFps();
+    this.#streamFps = this.#targetFps();
     try {
       await this.#connection.startStream(
-        { deviceId, maxFps: this.#maxFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
+        { deviceId, maxFps: this.#streamFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
         start.signal, (info) => this.#started(info), foreground,
       );
     } catch (error) {
@@ -832,6 +949,17 @@ export class Mirror {
       if (this.#pendingStart === start) this.#pendingStart = null;
     }
     if (document.visibilityState !== 'visible') this.#scheduleRelease();
+  }
+
+  /**
+   * Takes what the host now says of the device shown: its colour, or the model that decides its
+   * frame. The device is drawn anew; the stream goes on.
+   */
+  updateDevice(device: Device): void {
+    const old = this.#device;
+    if (device.id !== this.deviceId || device === old) return;
+    this.#device = device;
+    if (!old || LOOKS.some((key) => device[key] !== old[key])) this.#changed();
   }
 
   /**
@@ -995,10 +1123,49 @@ export class Mirror {
     // Keep the current decoder while the zoom is animating. Start the settling
     // interval at the end of the transition so consecutive clicks coalesce.
     if (this.#streamId === null || this.#stage.dataset.animatingZoom === 'true') return;
-    this.#resizeTimer = setTimeout(() => this.#checkSize(), RESIZE_DELAY_MS);
+    this.#resizeTimer = setTimeout(() => {
+      this.#scheduleSharpening();
+      this.#checkSize();
+    }, RESIZE_DELAY_MS);
   }
 
-  #checkSize(restore = false, previousQuality?: number): void {
+  /**
+   * Whether the stream is asked for at the size it is shown at once nothing has moved for a while.
+   * Not on the canvas, where every device would start again at once, and not for a foldable, whose
+   * stream is sized for both its screens.
+   */
+  #sharpens(): boolean {
+    return this.#stage.id === 'stage' && !this.posture;
+  }
+
+  /** Waits until nothing has moved for a while and the device is not in use. */
+  #scheduleSharpening(): void {
+    if (!this.#sharpens()) return;
+    this.#resizeTimer = setTimeout(() => {
+      if (this.#isBusy()) this.#scheduleSharpening();
+      else this.#checkSize({ settled: true });
+    }, SHARPEN_DELAY_MS);
+  }
+
+  /** Whether something goes on with the stream that would end with it: a gesture, or a flow. */
+  #isUnderWay(): boolean {
+    return isStreamHeld(this.deviceId) || Boolean(this.#inUse?.());
+  }
+
+  /**
+   * Whether a new stream would get in the way at all: its first picture takes a moment as well,
+   * which the answer to the next touch would wait for.
+   */
+  #isBusy(): boolean {
+    return performance.now() - this.#inputAt < SHARPEN_DELAY_MS || this.#isUnderWay();
+  }
+
+  /**
+   * Asks for another stream when the one that runs does not fit what is shown. A stream that has to
+   * wait is not kept as such: each check starts from what is wanted then, and `FleetQuality` and
+   * `#restoresSize` keep what a check could not find out again.
+   */
+  #checkSize({ settled = false }: { settled?: boolean } = {}): void {
     const screen = this.#screenRect;
     if (this.#sharingMicrophone || this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
     let wanted = wantedLongSide(Math.max(screen.width, screen.height) * this.#displayScale, globalThis.devicePixelRatio);
@@ -1011,30 +1178,66 @@ export class Mirror {
       wanted = Math.max(wanted, other ?? 0);
     }
     wanted = streamLongSide(this.#connection.config, this.#device?.platform, wanted);
-    if (this.#quality) wanted = this.#quality.longSide(wanted);
+    const quality = this.#quality;
+    if (quality) wanted = quality.longSide(wanted);
+    const newQuality = quality !== null && quality.level !== quality.running;
+    // Another quality, or the end of a recording, means the exact size, however little it differs.
+    const exact = newQuality || this.#restoresSize;
     const sizes = { wanted, requested: this.#requestedLongSide, encoded: Math.max(this.info.width, this.info.height) };
-    const recover = previousQuality !== undefined && wanted > sizes.requested && wanted > sizes.encoded + 2;
-    const resized = (restore && wanted < sizes.encoded) || recover ? wanted : bothScreens
+    const recover = newQuality && wanted > sizes.requested && wanted > sizes.encoded + 2;
+    const resized = (exact && wanted < sizes.encoded) || recover ? wanted : bothScreens
       ? foldableLongSide({ ...sizes, sizedForBoth: this.#sizedForBothScreens, screenShown: this.#displayDrawn })
-      : resizedLongSide(sizes);
+      : resizedLongSide({ ...sizes, settled });
     if (resized === 'later') {
       this.#scheduleResize();
       return;
     }
     // A new frame rate keeps the size asked for before.
     const next = resized ?? (this.#streamFps !== this.#targetFps() ? this.#requestedLongSide : null);
-    if (next === null || !this.deviceId) return;
-    // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
-    if (resized !== null) this.#sizedForBothScreens = bothScreens;
+    if (next === null || !this.deviceId) {
+      // The stream that runs is already what is wanted.
+      quality?.started();
+      this.#restoresSize = false;
+      return;
+    }
+    // Another display's rate comes with the exact size where there is one to wait for.
+    const onlyRate = resized === null && !exact;
+    if (onlyRate && !settled && this.#sharpens()) return;
+    // An exact size and another rate wait until the device is not in use. A size far from the one
+    // shown, and another quality, wait only for what a new stream would cut off.
+    const mustWait = () => ((settled && !exact) || onlyRate ? this.#isBusy() : this.#isUnderWay());
+    if (mustWait()) {
+      this.#scheduleResize();
+      return;
+    }
     const preference = this.info.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
-    void this.#replaceStream(next, streamCodecs(preference, this.#connection.protocolVersion), previousQuality);
+    const codecs = streamCodecs(preference, this.#connection.protocolVersion);
+    noteRestart(this.deviceId, this.#replaceStream(next, codecs, {
+      mustWait,
+      accepted: () => {
+        // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
+        if (resized !== null) this.#sizedForBothScreens = bothScreens;
+        quality?.started();
+        this.#restoresSize = false;
+      },
+      failed: () => {
+        if (newQuality) quality.rejected(performance.now());
+      },
+    }));
   }
 
   #targetFps() {
-    return this.#quality && !this.#recording ? this.#quality.fps(this.#maxFps) : this.#maxFps;
+    // The software decoder has no time for more than 60. A page that falls back to it while it
+    // shows a faster stream asks again at the next layout, but not before a gesture or a flow is
+    // over: until then it leaves out the pictures it has no time for.
+    const most = this.#useSoftware ? Math.min(this.#maxFps, 60) : this.#maxFps;
+    return this.#quality && !this.#recording ? this.#quality.fps(most) : most;
   }
 
-  async #replaceStream(maxLongSide: number, codecs: VideoCodec[], previousQuality?: number): Promise<void> {
+  async #replaceStream(
+    maxLongSide: number, codecs: VideoCodec[],
+    { mustWait, accepted, failed }: { mustWait?: () => boolean; accepted?: () => void; failed?: () => void } = {},
+  ): Promise<void> {
     const deviceId = this.deviceId;
     if (!deviceId || codecs.length === 0 || !this.#canRestart(deviceId)) return;
     this.#pendingResize?.abort();
@@ -1043,14 +1246,21 @@ export class Mirror {
     try {
       const options = { deviceId, maxFps, maxLongSide, codecs, ...(this.#passiveRestart() && { previewOnly: true }) };
       await this.#connection.startStream(options, resize.signal, (info) => {
-        if (resize.signal.aborted || !this.#resized(info)) return false;
+        if (resize.signal.aborted) return false;
+        if (mustWait?.()) {
+          // Used again while the host prepared the new stream: it goes on with the one it has.
+          this.#scheduleResize();
+          return false;
+        }
+        if (!this.#resized(info)) return false;
         this.#requestedLongSide = maxLongSide;
         this.#streamFps = maxFps;
+        accepted?.();
         return true;
       });
     } catch (error) {
       if (!resize.signal.aborted) {
-        if (previousQuality !== undefined) this.#quality?.rejected(previousQuality, performance.now());
+        failed?.();
         if (this.#switchingToMjpeg) this.#endDecoding(error);
         else this.#recording?.fail(error);
       }
@@ -1293,7 +1503,11 @@ export class Mirror {
       if (frame.keyframe && frame.parameterSets.length > 0) {
         const cfg = this.#protocol.decoderConfig(frame.parameterSets);
         if (!cfg) throw new Error('Tether sent an invalid H.264 configuration.');
-        this.#configure({ codec: cfg.codec, description: cfg.description as Uint8Array<ArrayBuffer> });
+        this.#configure({
+          codec: cfg.codec,
+          description: cfg.description as Uint8Array<ArrayBuffer>,
+          colorSpace: cfg.colorSpace,
+        });
       }
       const decoder = this.#decoder;
       if (!decoder || decoder.state !== 'configured' || (this.#awaitingKeyframe && !frame.keyframe)) {
@@ -1303,7 +1517,7 @@ export class Mirror {
         return;
       }
       counters.mostQueued = Math.max(counters.mostQueued, decoder.decodeQueueSize);
-      if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+      if (decoder.decodeQueueSize > MAX_DECODE_QUEUE && !this.#catchingUp(decoder)) {
         if (!frame.keyframe) {
           counters.droppedQueue += 1;
           this.#quality?.missed();
@@ -1311,10 +1525,17 @@ export class Mirror {
           this.#drop(size);
           return;
         }
+        if (!this.#decoderStarted && !(decoder instanceof SoftwareVideoDecoder)
+          && ++this.#failedStarts >= MAX_DECODER_STARTS) {
+          bench?.frameDropped(frame.captureTimeUs, 'error');
+          this.#decoderFailed(new Error('The video decoder gives no pictures.'), size, true);
+          return;
+        }
         counters.resets += 1;
         bench?.decoderReset();
         decoder.reset();
         this.#discardDecoding();
+        this.#decoderStarted = false;
         if (this.#config) decoder.configure(this.#decoderOptions(this.#config));
       }
       if (decoder instanceof SoftwareVideoDecoder) {
@@ -1334,7 +1555,7 @@ export class Mirror {
     this.#awaitingKeyframe = false;
     counters.decoding += 1;
     this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
-    if (this.#sizes.size > 64) {
+    if (this.#sizes.size > this.#mostDecoding()) {
       const first = this.#sizes.entries().next().value;
       if (first) {
         const [oldest, entry] = first;
@@ -1383,6 +1604,23 @@ export class Mirror {
     this.#sizes.clear();
   }
 
+  /**
+   * The most frames given to the decoder whose sizes are kept until they come out: more than come
+   * while a decoder starts, so that only time decides whether it takes too long. A step of a
+   * simulator's display can have two pictures.
+   */
+  #mostDecoding(): number {
+    return Math.max(64, Math.ceil(2 * this.#streamFps * MAX_DECODER_START_MS / 1000));
+  }
+
+  /** Whether the decoder is starting or getting through a burst of frames, rather than falling behind. */
+  #catchingUp(decoder: VideoDecoder | SoftwareVideoDecoder): boolean {
+    if (decoder instanceof SoftwareVideoDecoder || decoder.decodeQueueSize >= this.#mostDecoding()) return false;
+    const oldest = this.#sizes.values().next().value;
+    return oldest !== undefined
+      && performance.now() - oldest.receivedUs / 1000 < (this.#decoderStarted ? MAX_DECODE_WAIT_MS : MAX_DECODER_START_MS);
+  }
+
   #drop(size: number): void {
     this.#awaitingKeyframe = true;
     if (this.#streamId !== null) this.#connection.frameDropped(this.#streamId, size);
@@ -1393,6 +1631,7 @@ export class Mirror {
       codec: config.codec,
       description: config.description,
       optimizeForLatency: true,
+      ...(config.colorSpace ? { colorSpace: config.colorSpace } : {}),
     };
   }
 
@@ -1420,10 +1659,14 @@ export class Mirror {
       const decoder = new VideoDecoder({
         output: (picture) => {
           if (this.#decoder === decoder) {
+            this.#decoderStarted = true;
+            this.#failedStarts = 0;
             this.#decoded(picture.timestamp, {
               source: picture,
               width: picture.displayWidth,
               height: picture.displayHeight,
+              // Not every browser describes a decoded frame's colour: sRGB then.
+              colorSpace: pictureColorSpace(picture.colorSpace?.primaries),
               close: () => picture.close(),
             });
           } else {
@@ -1436,17 +1679,19 @@ export class Mirror {
       });
       this.#decoder = decoder;
     }
+    this.#decoderStarted = false;
     this.#decoder.configure(this.#decoderOptions(config));
     this.#config = config;
   }
 
-  #decoderFailed(error: unknown, size = 0): void {
+  /** `forGood` says that starting the decoder again would not help. */
+  #decoderFailed(error: unknown, size = 0, forGood = false): void {
     console.warn('video decoder', error);
     this.#discardDecoding('error');
     this.#resetDecoder();
     this.#failures += 1;
     const unsupported = error instanceof Error && error.name === 'NotSupportedError';
-    if (unsupported || this.#failures >= MAX_DECODER_FAILURES) {
+    if (forGood || unsupported || this.#failures >= MAX_DECODER_FAILURES) {
       if (!this.#useSoftware && hasSoftwareH264()) {
         this.#useSoftware = true;
         this.#failures = 0;
@@ -1484,6 +1729,7 @@ export class Mirror {
       }
     }
     this.#decoder = null;
+    this.#failedStarts = 0;
     this.#config = null;
     this.#jpegDecode?.abort();
     this.#jpegDecode = null;
@@ -1507,8 +1753,9 @@ export class Mirror {
     // A simulator or emulator can deliver a full 60 fps in bursts around the browser refresh.
     // Cover recurring late frames during gestures too, without slowing the input path.
     const kind = this.#device?.kind;
-    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#streamFps === 60;
-    this.#presenter.interacted(performance.now(), paced ? 5 : undefined);
+    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#streamFps >= 60;
+    this.#inputAt = performance.now();
+    this.#presenter.interacted(this.#inputAt, paced ? 5 : undefined);
   }
 
   /** The decoder returned a picture: it waits for its refresh. */
@@ -1542,7 +1789,9 @@ export class Mirror {
       }
       this.#switchingDevice = false;
     }
-    const pushedOut = this.#presenter.add(captureUs, value, now, { hidden });
+    // A simulator draws 60 times a second, and can publish a step again with the app's own change.
+    const stepMs = this.#device?.kind === 'simulator' ? 1000 / Math.min(this.#streamFps, 60) : 0;
+    const pushedOut = this.#presenter.add(captureUs, value, now, { hidden, stepMs });
     this.#skip(pushedOut);
     if (!hidden) this.#paintEarly(now);
     this.#schedulePresent();
@@ -1551,8 +1800,7 @@ export class Mirror {
       const received = entry.receivedUs / 1000;
       const captured = this.#connection.hostTimeToPageMs(captureUs);
       const transit = captured === undefined ? undefined : received - captured - (this.#connection.roundTripMs() ?? 0) / 2;
-      const previous = this.#quality.level;
-      if (this.#quality.decoded(now, now - received, transit, this.#maxFps)) this.#checkSize(true, previous);
+      if (this.#quality.decoded(now, now - received, transit, this.#maxFps)) this.#checkSize();
     }
   }
 
@@ -1563,7 +1811,7 @@ export class Mirror {
   }
 
   #paintEarly(now: number, afterRefresh = false): void {
-    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#streamFps !== 60
+    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#streamFps < 60
       || this.info?.codec !== 'h264' || this.posture || this.isModel3D
       || (this.#device?.kind !== 'simulator' && this.#device?.kind !== 'emulator')) return;
     const wait = this.#presenter.earlyDelayMs(now);
@@ -1579,6 +1827,8 @@ export class Mirror {
     }
     const decision = this.#presenter.takeEarly(now);
     if (!decision) return;
+    // A picture painted for this refresh that a newer one now covers was never shown.
+    this.#finishPresentation(false);
     this.#skip(decision.skipped);
     this.#show(decision.show, undefined, bench ? this.#presenter.addedDelayMs(now) : undefined);
   }
@@ -1647,6 +1897,8 @@ export class Mirror {
       if (this.#foldable3D && !this.#model3dUnavailable && (using3D || this.#lastModelConfig !== null)) {
         this.#foldable3D.presentVideo(source, timestamp);
       }
+      this.#wideGamut = picture.colorSpace === 'display-p3';
+      if (!using3D) ({ canvas: this.#canvas, context: this.#context } = this.#screens.show(this.#wideGamut));
       const canvas = this.#canvas;
       if (!using3D && this.#context) {
         const uprightWidth = turns % 2 ? height : width;
@@ -1654,6 +1906,7 @@ export class Mirror {
         if (canvas.width !== uprightWidth || canvas.height !== uprightHeight) {
           canvas.width = uprightWidth;
           canvas.height = uprightHeight;
+          this.#placePicture();
         }
         const context = this.#context;
         if (turns === 0) {
@@ -1715,7 +1968,8 @@ export class Mirror {
     const copy = document.createElement('canvas');
     copy.width = canvas.width;
     copy.height = canvas.height;
-    copy.getContext('2d')?.drawImage(canvas, 0, 0);
+    copy.getContext('2d', { colorSpace: this.#screens.isWide ? 'display-p3' : 'srgb' })
+      ?.drawImage(canvas, 0, 0);
     canvas.width = delta % 2 ? copy.height : copy.width;
     canvas.height = delta % 2 ? copy.width : copy.height;
     const context = this.#context;
@@ -1724,6 +1978,18 @@ export class Mirror {
     context.drawImage(copy, -copy.width / 2, -copy.height / 2);
     this.#drawnTurns = turns;
     this.#paintPanels();
+  }
+
+  /** Puts the canvas on the screen's place, at the picture's own size where that is as good as the same. */
+  #placePicture(): void {
+    const rect = this.#picturePlace();
+    if (rect) place(this.#canvas, rect);
+  }
+
+  #picturePlace(): Rect | null {
+    const screen = this.#screenRect;
+    return screen && this.#displayScale === 1
+      ? picturePlace(screen, this.#canvas, globalThis.devicePixelRatio) : screen;
   }
 
   layout(): void {
@@ -1781,7 +2047,7 @@ export class Mirror {
       ? (layout.screenCorners ?? Array<number>(4).fill(layout.screenRadius)) : null;
     this.#lastScreenLength = Math.max(layout.screen.width, layout.screen.height);
     this.#scheduleResize();
-    place(this.#canvas, layout.screen);
+    this.#placePicture();
     this.#canvas.style.borderRadius = this.#screenRadius;
     if (body) {
       body.hidden = !live || !drawsBody;

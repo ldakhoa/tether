@@ -1307,8 +1307,9 @@ Tether.app.
 The standalone host lists, mirrors and controls real iPhones and iPads too. It only mirrors one
 until the person runs `tether control on <device>` (`set_up_device_control`), which lets Tether
 control that device alone. It uses live accessibility where available. With `--team <team ID>`
-Tether also builds and installs the optional runner for fallback accessibility and foreground app detection. Over USB the live mirror needs camera access for the app the host
-runs in; without it the mirror is slower screenshots.
+Tether also builds and installs the optional runner for fallback accessibility and foreground app detection. A device that offers CoreDevice's display stream is
+mirrored live without camera access. Any other needs USB and camera access for the app the host runs
+in; without them the mirror is slower screenshots.
 
 For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat
 `--boot-avd` or boot an emulator from another terminal with `tether boot <avd-id>`. Use

@@ -11,8 +11,8 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
 - [The `tether` command](cli.md): CLI commands, element targeting, `tether watch` in a terminal,
   exit statuses, approvals and `tether tunnel`.
 - [Benchmarks](benchmarks.md): one confirmed tap against WebDriverAgent, Appium and XcodeBuildMCP,
-  and how long whole tasks take three agents, before and after, with `run_steps` and with
-  `run_goal`.
+  how long whole tasks take three agents, before and after, with `run_steps` and with `run_goal`,
+  and how evenly and how soon the live mirror shows a device's pictures.
 - [Inspecting views and web pages](inspecting.md): the View Inspector, the Web Inspector and
   visual reviews.
 - [Remote control: the companion app and the browser page](remote.md): the paired browser page,

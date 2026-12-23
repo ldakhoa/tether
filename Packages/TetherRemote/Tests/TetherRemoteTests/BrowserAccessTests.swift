@@ -206,6 +206,40 @@ struct BrowserAccessTests {
         }
     }
 
+    /// The page draws each device in its own model and finish, so it learns them before the list.
+    @Test func saysWhatDevicesLookLikeBeforeListingThem() async throws {
+        var phone = FakeBackend.sampleDevices()[0]
+        phone.enclosureColor = "8"
+        var plain = FakeBackend.sampleDevices()[1]
+        plain.modelIdentifier = nil
+        let backend = FakeBackend(devices: [phone, plain])
+        let loop = try await BrowserLoopback(backend: backend)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+
+        func looks(_ color: String) -> [RemoteDeviceAppearance] {
+            [RemoteDeviceAppearance(deviceId: phone.id.rawValue, modelIdentifier: phone.modelIdentifier, enclosureColor: color)]
+        }
+        _ = session.deviceUpdates()
+        try await eventually("the device list") { session.core.devices.latest?.count == 2 }
+        #expect(session.core.deviceAppearances.latest == looks("8"))
+
+        // Neither a new name nor a new order is a new look.
+        var updates = session.core.deviceAppearances.stream().makeAsyncIterator()
+        #expect(await updates.next() == looks("8"))
+        phone.name = "Renamed"
+        backend.setDevices([plain, phone])
+        await loop.registry.refresh()
+        try await eventually("the new name") {
+            session.core.devices.latest?.contains { $0.name == "Renamed" } == true
+        }
+        phone.enclosureColor = "9"
+        backend.setDevices([plain, phone])
+        await loop.registry.refresh()
+        #expect(await updates.next() == looks("9"))
+    }
+
     /// Exercise the same reversal as a page request followed by the private
     /// WebSocket relay. The second listener occupies the first client's port
     /// while the original page listener is still live.

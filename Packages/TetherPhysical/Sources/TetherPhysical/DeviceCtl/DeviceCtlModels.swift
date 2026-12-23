@@ -149,6 +149,8 @@ struct DCHardware: Decodable, Hashable, Sendable {
     var udid: String?
     var hardwareModel: String?
     var serialNumber: String?
+    /// The housing's finish: `{"index": 8}`, or `{"rgb": [51, 102, 153]}`.
+    var enclosureColor: JSONValue?
 }
 
 struct DCSoftware: Decodable, Hashable, Sendable {

@@ -111,6 +111,8 @@ final class Foldable3DAnimator {
     private var sendChain: Task<Void, Never>?
     private var needsRender = false
     private var stopped = false
+    /// Whether the shell stands still, while the stream that would replace this one is being taken.
+    private(set) var isPaused = false
 
     private var sequence: UInt64 = 0
     private var ackedSequence: UInt64 = 0
@@ -190,6 +192,27 @@ final class Foldable3DAnimator {
         openingPreviewTimeout = nil
     }
 
+    /// Draws nothing until `resume()`, but goes on taking in what the device does and what the browser
+    /// asks for.
+    func pause() {
+        guard !stopped, !isPaused else { return }
+        isPaused = true
+        endMotion()
+        renderWait = nil
+        ackWait = nil
+    }
+
+    /// Goes on from the pose drawn last to where the device is now. The browser may never have got the
+    /// frames sent last: they are not waited for, and the pose is sent even when it is the same.
+    func resume() {
+        guard !stopped else { return }
+        isPaused = false
+        ackedSequence = sequence
+        pendingAckTimes.removeAll()
+        drawnPose = nil
+        scheduleRender()
+    }
+
     func updateViewport(_ next: Viewport) {
         guard !stopped, next != viewport else { return }
         viewport = next
@@ -256,7 +279,8 @@ final class Foldable3DAnimator {
 
     /// Animates pressing and releasing one of the hardware buttons on the 3D body.
     func triggerButton(_ button: RemoteButton) {
-        guard !stopped, let joint = buttonBinding.matches.first(where: { $0.button == button })?.rigButton.joint else { return }
+        // A press while the shell stands still is over by the time it moves again.
+        guard !stopped, !isPaused, let joint = buttonBinding.matches.first(where: { $0.button == button })?.rigButton.joint else { return }
         let existing = presses[joint]
         presses[joint] = .press(from: existing?.value ?? 0, velocity: existing?.velocity ?? 0)
         pendingReleases.insert(joint)
@@ -486,7 +510,7 @@ final class Foldable3DAnimator {
     /// Renders what comes next: the next step of a motion when its time is within the lead and the
     /// pipeline and flow control have room, or the pose at rest when something changed.
     private func scheduleRender() {
-        guard !stopped else { return }
+        guard !stopped, !isPaused else { return }
         let poseTime = statisticsLog == nil ? 0 : RemoteClock.nowMicros()
         if isRendering || encodesInFlight >= Self.maxEncodesInFlight {
             if isMoving, poseTime != 0 {

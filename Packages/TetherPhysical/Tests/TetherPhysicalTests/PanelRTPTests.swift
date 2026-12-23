@@ -1,5 +1,6 @@
 import Foundation
 import IOSurface
+import TetherCore
 import Testing
 import VideoToolbox
 @testable import TetherPhysical
@@ -104,17 +105,20 @@ struct PanelRTPTests {
             if row < reduced.height { memset(line, 255, reduced.width * 4) }
         }
         surface.unlock(options: [], seed: nil)
-        let expanded = try #require(reduced.expanded(surface, to: full))
+        var ring = SurfaceRing()
+        let expanded = try #require(reduced.expanded(surface, to: full, into: &ring))
         #expect(expanded.width == full.width && expanded.height == full.height)
         expanded.lock(options: .readOnly, seed: nil)
         defer { expanded.unlock(options: .readOnly, seed: nil) }
         let corner = (full.height - 1) * expanded.bytesPerRow + (full.width - 1) * 4
         #expect(expanded.baseAddress.load(fromByteOffset: corner, as: UInt32.self) == UInt32.max)
-        #expect(full.expanded(surface, to: full) === surface)
-        #expect(PanelResolution(width: 256, height: 96).expanded(surface, to: full) == nil)
+        let whole = full.expanded(surface, to: full, into: &ring)
+        #expect(whole === surface)
+        let tooWide = PanelResolution(width: 256, height: 96).expanded(surface, to: full, into: &ring)
+        #expect(tooWide == nil)
     }
 
-    @Test(.enabled(if: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)))
+    @Test(.enabled(if: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC), "This Mac has no HEVC decoder in hardware"))
     func scrollingBandsKeepTheirPositionsAcrossResolutionChanges() throws {
         let data = try Fixture.data("scrolling-bands-hevc")
         let pictures = try JSONDecoder().decode([[Data]].self, from: data)

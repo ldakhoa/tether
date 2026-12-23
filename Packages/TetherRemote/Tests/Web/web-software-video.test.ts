@@ -57,6 +57,7 @@ function fixture(context: TestContext) {
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   const sent: SoftwareSample[] = [];
   const drawn: number[] = [];
+  const spaces: Array<PredefinedColorSpace | undefined> = [];
   const errors: Error[] = [];
   const closed: number[] = [];
   let worker: FakeWorker;
@@ -68,14 +69,15 @@ function fixture(context: TestContext) {
     constructor() { worker = this; }
     postMessage(sample: SoftwareSample) { sent.push(sample); }
     terminate() { this.terminations++; }
-    picture(id: number) {
-      this.onmessage({ data: { bitmap: { width: 32, height: 18, close: () => closed.push(id) } } });
+    picture(id: number, colorSpace?: PredefinedColorSpace) {
+      this.onmessage({ data: { bitmap: { width: 32, height: 18, close: () => closed.push(id) }, colorSpace } });
     }
   }
   Object.defineProperty(globalThis, 'Worker', { value: FakeWorker, configurable: true });
   const decoder = new SoftwareVideoDecoder({
     output(timestamp, picture) {
       drawn.push(timestamp);
+      spaces.push(picture.colorSpace);
       picture.close();
     },
     error: (error) => errors.push(error),
@@ -85,7 +87,7 @@ function fixture(context: TestContext) {
     if (saved) Object.defineProperty(globalThis, 'Worker', saved);
     else Reflect.deleteProperty(globalThis, 'Worker');
   });
-  return { decoder, worker: worker!, sent, drawn, errors, closed };
+  return { decoder, worker: worker!, sent, drawn, spaces, errors, closed };
 }
 
 test('the worker receives one sample at a time and only the first carries configuration', (context) => {
@@ -107,6 +109,23 @@ test('the worker receives one sample at a time and only the first carries config
   assert.deepEqual(closed, [1, 2]);
   assert.deepEqual(errors, []);
   assert.equal(decoder.decodeQueueSize, 0);
+});
+
+test('the worker is told the colour space of a Display P3 stream, and its pictures carry it', (context) => {
+  const { decoder, worker, sent, spaces } = fixture(context);
+  decoder.configure(config);
+  decoder.decode(red, 100);
+  assert.equal(sent[0].colorSpace, 'srgb');
+  worker.picture(1, 'srgb');
+  decoder.configure({ ...config, colorSpace: { primaries: 'smpte432' as VideoColorPrimaries, transfer: 'bt709', matrix: 'bt709' } });
+  decoder.decode(red, 200);
+  decoder.decode(blue, 300);
+  assert.equal(sent[1].colorSpace, 'display-p3');
+  worker.picture(2, 'display-p3');
+  // Only the sample that carries the configuration says it; the worker keeps it.
+  assert.equal(sent[2].colorSpace, undefined);
+  worker.picture(3, 'display-p3');
+  assert.deepEqual(spaces, ['srgb', 'display-p3', 'display-p3']);
 });
 
 test('reconfiguration and close discard stale pictures, queued deltas and late errors', (context) => {
