@@ -350,8 +350,10 @@ export class Mirror {
    * screen's size and replace the stream (a new encoder and keyframe) once the page notices.
    */
   #foldableLongSides: Partial<Record<'cover' | 'inner', number>> = {};
-  /** The stream asked for last was sized knowing both of a foldable's screens. */
+  /** The stream that runs was sized knowing both of a foldable's screens. */
   #sizedForBothScreens = false;
+  /** A recording is over whose stream had the device's own size: the size shown is wanted again. */
+  #restoresSize = false;
   /** A picture of the screen the stream now shows has been drawn (false right after a fold). */
   #displayDrawn = false;
   #sharingMicrophone = false;
@@ -621,7 +623,8 @@ export class Mirror {
         this.#recording = null;
         if (!this.#switchingToMjpeg) {
           this.#cancelResize();
-          this.#checkSize({ restore: true });
+          this.#restoresSize = true;
+          this.#checkSize();
         }
       }, { once: true });
       if (this.#requestedLongSide === longSide && this.#streamFps === this.#targetFps() && !this.#switchingToMjpeg) {
@@ -890,6 +893,7 @@ export class Mirror {
       this.#lastScreenLength = 0;
     }
     this.#sizedForBothScreens = false;
+    this.#restoresSize = false;
     this.#displayDrawn = false;
     this.deviceId = deviceId;
     this.#device = device;
@@ -1134,11 +1138,12 @@ export class Mirror {
     return performance.now() - this.#inputAt < SHARPEN_DELAY_MS || this.#isUnderWay();
   }
 
-  #checkSize({ restore = false, previousQuality, settled = false }: {
-    restore?: boolean;
-    previousQuality?: number;
-    settled?: boolean;
-  } = {}): void {
+  /**
+   * Asks for another stream when the one that runs does not fit what is shown. A stream that has to
+   * wait is not kept as such: each check starts from what is wanted then, and `FleetQuality` and
+   * `#restoresSize` keep what a check could not find out again.
+   */
+  #checkSize({ settled = false }: { settled?: boolean } = {}): void {
     const screen = this.#screenRect;
     if (this.#sharingMicrophone || this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
     let wanted = wantedLongSide(Math.max(screen.width, screen.height) * this.#displayScale, globalThis.devicePixelRatio);
@@ -1151,10 +1156,14 @@ export class Mirror {
       wanted = Math.max(wanted, other ?? 0);
     }
     wanted = streamLongSide(this.#connection.config, this.#device?.platform, wanted);
-    if (this.#quality) wanted = this.#quality.longSide(wanted);
+    const quality = this.#quality;
+    if (quality) wanted = quality.longSide(wanted);
+    const newQuality = quality !== null && quality.level !== quality.running;
+    // Another quality, or the end of a recording, means the exact size, however little it differs.
+    const exact = newQuality || this.#restoresSize;
     const sizes = { wanted, requested: this.#requestedLongSide, encoded: Math.max(this.info.width, this.info.height) };
-    const recover = previousQuality !== undefined && wanted > sizes.requested && wanted > sizes.encoded + 2;
-    const resized = (restore && wanted < sizes.encoded) || recover ? wanted : bothScreens
+    const recover = newQuality && wanted > sizes.requested && wanted > sizes.encoded + 2;
+    const resized = (exact && wanted < sizes.encoded) || recover ? wanted : bothScreens
       ? foldableLongSide({ ...sizes, sizedForBoth: this.#sizedForBothScreens, screenShown: this.#displayDrawn })
       : resizedLongSide({ ...sizes, settled });
     if (resized === 'later') {
@@ -1163,22 +1172,36 @@ export class Mirror {
     }
     // A new frame rate keeps the size asked for before.
     const next = resized ?? (this.#streamFps !== this.#targetFps() ? this.#requestedLongSide : null);
-    if (next === null || !this.deviceId) return;
+    if (next === null || !this.deviceId) {
+      // The stream that runs is already what is wanted.
+      quality?.started();
+      this.#restoresSize = false;
+      return;
+    }
     // Another display's rate comes with the exact size where there is one to wait for.
-    const onlyRate = resized === null && !restore;
+    const onlyRate = resized === null && !exact;
     if (onlyRate && !settled && this.#sharpens()) return;
     // An exact size and another rate wait until the device is not in use. A size far from the one
-    // shown waits only for what a new stream would cut off.
-    const mustWait = () => !restore && (settled || onlyRate ? this.#isBusy() : this.#isUnderWay());
+    // shown, and another quality, wait only for what a new stream would cut off.
+    const mustWait = () => ((settled && !exact) || onlyRate ? this.#isBusy() : this.#isUnderWay());
     if (mustWait()) {
       this.#scheduleResize();
       return;
     }
-    // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
-    if (resized !== null) this.#sizedForBothScreens = bothScreens;
     const preference = this.info.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
     const codecs = streamCodecs(preference, this.#connection.protocolVersion);
-    noteRestart(this.deviceId, this.#replaceStream(next, codecs, previousQuality, mustWait));
+    noteRestart(this.deviceId, this.#replaceStream(next, codecs, {
+      mustWait,
+      accepted: () => {
+        // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
+        if (resized !== null) this.#sizedForBothScreens = bothScreens;
+        quality?.started();
+        this.#restoresSize = false;
+      },
+      failed: () => {
+        if (newQuality) quality.rejected(performance.now());
+      },
+    }));
   }
 
   #targetFps() {
@@ -1190,7 +1213,8 @@ export class Mirror {
   }
 
   async #replaceStream(
-    maxLongSide: number, codecs: VideoCodec[], previousQuality?: number, mustWait = () => false,
+    maxLongSide: number, codecs: VideoCodec[],
+    { mustWait, accepted, failed }: { mustWait?: () => boolean; accepted?: () => void; failed?: () => void } = {},
   ): Promise<void> {
     const deviceId = this.deviceId;
     if (!deviceId || codecs.length === 0 || !this.#canRestart(deviceId)) return;
@@ -1201,7 +1225,7 @@ export class Mirror {
       const options = { deviceId, maxFps, maxLongSide, codecs, ...(this.#passiveRestart() && { previewOnly: true }) };
       await this.#connection.startStream(options, resize.signal, (info) => {
         if (resize.signal.aborted) return false;
-        if (mustWait()) {
+        if (mustWait?.()) {
           // Used again while the host prepared the new stream: it goes on with the one it has.
           this.#scheduleResize();
           return false;
@@ -1209,11 +1233,12 @@ export class Mirror {
         if (!this.#resized(info)) return false;
         this.#requestedLongSide = maxLongSide;
         this.#streamFps = maxFps;
+        accepted?.();
         return true;
       });
     } catch (error) {
       if (!resize.signal.aborted) {
-        if (previousQuality !== undefined) this.#quality?.rejected(previousQuality, performance.now());
+        failed?.();
         if (this.#switchingToMjpeg) this.#endDecoding(error);
         else this.#recording?.fail(error);
       }
@@ -1735,10 +1760,7 @@ export class Mirror {
       const received = entry.receivedUs / 1000;
       const captured = this.#connection.hostTimeToPageMs(captureUs);
       const transit = captured === undefined ? undefined : received - captured - (this.#connection.roundTripMs() ?? 0) / 2;
-      const previous = this.#quality.level;
-      if (this.#quality.decoded(now, now - received, transit, this.#maxFps)) {
-        this.#checkSize({ restore: true, previousQuality: previous });
-      }
+      if (this.#quality.decoded(now, now - received, transit, this.#maxFps)) this.#checkSize();
     }
   }
 

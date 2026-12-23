@@ -11,6 +11,15 @@ class Page {
   wideGamut = false;
   /** Whether a finger is on the device's screen. */
   touching = false;
+  /** What the host says of itself. */
+  config: object = {};
+  stage = { clientWidth: 600, clientHeight: 800 };
+  /** The length of the device's screen: no stream has more pixels. */
+  native = Infinity;
+  /** What the host's answers to requests for a stream wait for. */
+  answering?: Promise<void>;
+  /** The stream the page took last. */
+  running = 0;
   now = 1_000;
   requests: Array<{ maxFps: number; maxLongSide: number }> = [];
   sent: Array<{ type: string }> = [];
@@ -107,17 +116,20 @@ class Page {
 
   mirror(stageId?: string): Mirror {
     const connection = {
-      protocolVersion: 5, config: {},
+      protocolVersion: 5, config: this.config,
       on: () => () => {},
       onVideoFrame: (_streamId: number, handler: (frame: object) => void) => { this.#deliver = handler; return () => {}; },
       startStream: async (
-        options: { maxFps: number; maxLongSide: number }, _signal: AbortSignal, started: (info: object) => void,
+        options: { maxFps: number; maxLongSide: number }, _signal: AbortSignal, started: (info: object) => boolean,
       ) => {
         this.requests.push({ maxFps: options.maxFps, maxLongSide: options.maxLongSide });
-        started({
-          streamId: this.requests.length, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
-          width: options.maxLongSide / 2, height: options.maxLongSide, pointWidth: 120, pointHeight: 240,
-        });
+        const streamId = this.requests.length;
+        if (this.answering) await this.answering;
+        const longSide = Math.min(options.maxLongSide || Infinity, this.native);
+        if (started({
+          streamId, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
+          width: longSide / 2, height: longSide, pointWidth: 120, pointHeight: 240,
+        })) this.running = streamId;
       },
       hostTimeToPageMs: () => undefined, roundTripMs: () => undefined,
       frameDisplayed() {}, frameSkipped() {}, frameDropped() {}, framesDiscarded() {},
@@ -128,7 +140,7 @@ class Page {
       connection: connection as never,
       protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
       canvas: { getContext: () => context, style: {}, hidden: true, width: 0, height: 0 } as never,
-      stage: { id: stageId, dataset: {}, clientWidth: 600, clientHeight: 800 } as never,
+      stage: { id: stageId, dataset: {}, ...this.stage } as never,
       codecPreference: 'h264',
       followsDisplayRate: true,
       inUse: () => this.touching,
@@ -138,7 +150,7 @@ class Page {
   /** Gives the page a keyframe of its stream, for its decoder to show or fail on. */
   keyframe() {
     this.#deliver?.({
-      type: 'videoFrame', streamId: this.requests.length, keyframe: true, captureTimeUs: (this.#timestamp += 1000),
+      type: 'videoFrame', streamId: this.running, keyframe: true, captureTimeUs: (this.#timestamp += 1000),
       parameterSets: [new Uint8Array([1])], data: new Uint8Array(3),
     });
   }
@@ -151,14 +163,25 @@ class Page {
   }
 
   /** Starts a mirror and shows its first picture. */
-  async live(primaries?: string, stageId?: string): Promise<Mirror> {
+  async live(primaries?: string, stageId?: string, device?: object): Promise<Mirror> {
     const mirror = this.mirror(stageId);
-    await mirror.show('DEV-1');
-    this.keyframe();
-    this.decoder!.show(primaries);
-    this.refresh(3);
+    await mirror.show('DEV-1', device as never);
+    this.picture(primaries);
     assert.equal(mirror.status, 'live');
     return mirror;
+  }
+
+  /** Shows a picture of the stream, `decodeMs` after it came. */
+  picture(primaries?: string, decodeMs = 0) {
+    this.keyframe();
+    this.now += decodeMs;
+    this.decoder!.show(primaries);
+    this.refresh(3);
+  }
+
+  /** Shows pictures for `seconds` that take the page too long to decode, or that do not. */
+  watch(seconds: number, { slow }: { slow: boolean }) {
+    for (const end = this.now + seconds * 1000; this.now < end;) this.picture(undefined, slow ? 80 : 2);
   }
 }
 
@@ -376,4 +399,126 @@ test('the stream follows the pixel ratio when it changes without a resize, each 
     mirror.destroy();
   }
   assert.ok(page.queries.every(({ listeners }) => listeners.size === 0), 'a mirror that is gone listens to nothing');
+});
+
+/** A page of a hub, which gives its stream another quality on its own. */
+async function hosted(t: TestContext, change: (page: Page) => void = () => {}, device?: object) {
+  const page = new Page(t);
+  page.config = { fleetHub: true };
+  change(page);
+  // Not the page's own stage, which asks for the exact size on its own.
+  const mirror = await page.live(undefined, 'tile', device);
+  await page.pass(t, 1000);
+  return { page, mirror };
+}
+
+test('another quality waits for a flow and for a gesture, and is asked for once they are over', async (t) => {
+  const { page, mirror } = await hosted(t);
+  try {
+    const before = page.requests.length;
+    const release = holdStream('DEV-1');
+    // However long it takes, the next stream is one step down: none of the others was tried.
+    page.watch(20, { slow: true });
+    await page.pass(t, 1000);
+    assert.equal(page.requests.length, before, 'a flow was cut off');
+    page.touching = true;
+    release();
+    await page.pass(t, 1000);
+    assert.equal(page.requests.length, before, 'a gesture was cut off');
+    page.touching = false;
+    await page.pass(t, 1000);
+    assert.deepEqual(page.requests.slice(before).map(({ maxFps }) => maxFps), [24]);
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('a quality that is no longer wanted when the device is let go of is not asked for', async (t) => {
+  const { page, mirror } = await hosted(t);
+  try {
+    const before = page.requests.length;
+    const release = holdStream('DEV-1');
+    page.watch(6, { slow: true });
+    page.watch(15, { slow: false });
+    release();
+    await page.pass(t, 3000);
+    assert.equal(page.requests.length, before);
+    // The page still judges its stream after that.
+    page.watch(6, { slow: true });
+    assert.equal(page.requests.at(-1)!.maxFps, 24);
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('a finger that goes down before the host answers keeps the stream, and the quality comes after it', async (t) => {
+  const { page, mirror } = await hosted(t);
+  try {
+    const running = page.running;
+    const before = page.requests.length;
+    let answer!: () => void;
+    page.answering = new Promise((resolve) => { answer = resolve; });
+    page.watch(6, { slow: true });
+    assert.equal(page.requests.length, before + 1);
+    page.touching = true;
+    answer();
+    await page.pass(t, 1000);
+    assert.equal(page.running, running, 'the new stream ended the gesture');
+    assert.equal(page.requests.length, before + 1);
+    page.touching = false;
+    await page.pass(t, 1000);
+    assert.deepEqual(page.requests.slice(before).map(({ maxFps }) => maxFps), [24, 24]);
+    assert.equal(page.running, before + 2);
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('a smaller size that had to wait is still asked for when it is only a little smaller', async (t) => {
+  const { page, mirror } = await hosted(t, (page) => { page.stage = { clientWidth: 300, clientHeight: 380 }; });
+  try {
+    const size = mirror.frame!.height;
+    assert.ok(size > 320 && size < 320 * 1.25, `the screen is shown ${size} long`);
+    for (const fps of [24, 15]) {
+      page.watch(6, { slow: true });
+      await page.pass(t, 100);
+      assert.deepEqual(page.requests.at(-1), { maxFps: fps, maxLongSide: size });
+      page.picture();
+    }
+    const before = page.requests.length;
+    const release = holdStream('DEV-1');
+    page.watch(8, { slow: true });
+    release();
+    await page.pass(t, 1000);
+    assert.deepEqual(page.requests.slice(before), [{ maxFps: 15, maxLongSide: 320 }]);
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('the stream of a recording that ends during a flow goes back to the size shown after it', async (t) => {
+  const { page, mirror } = await hosted(t, (page) => {
+    page.config = {};
+    page.native = 900;
+  }, { id: 'DEV-1', platform: 'ios', kind: 'simulator', name: 'Test iPhone' });
+  try {
+    const shown = mirror.frame!.height;
+    assert.ok(shown < 900 && shown * 1.25 > 900, `the screen is shown ${shown} long`);
+    const recording = new AbortController();
+    const ready = mirror.prepareRecording(recording.signal);
+    await page.pass(t, 100);
+    page.picture();
+    await ready;
+    assert.equal(page.requests.at(-1)!.maxLongSide, 0);
+    const before = page.requests.length;
+    const release = holdStream('DEV-1');
+    recording.abort();
+    await page.pass(t, 3000);
+    assert.equal(page.requests.length, before, 'a flow was cut off');
+    release();
+    await page.pass(t, 1000);
+    assert.deepEqual(page.requests.slice(before).map(({ maxLongSide }) => maxLongSide), [shown]);
+  } finally {
+    mirror.destroy();
+  }
 });

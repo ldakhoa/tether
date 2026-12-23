@@ -789,7 +789,8 @@ In a live Fleet session, three consecutive seconds of delayed frames, slow decod
 decoder backlog can lower the requested frame rate to 24 and then 15 fps. If the problem
 continues, the browser reduces resolution in two steps. Each ten seconds of consistently
 smooth video lets it try one step back toward the original settings. These adjustments
-respect the configured limits. If the host refuses a change, the current stream stays live.
+respect the configured limits. A change waits while you touch the device or a flow uses it.
+If the host refuses a change, the current stream stays live.
 
 The browser pauses these adjustments while recording, in a hidden tab, in 3D or while
 showing a foldable posture. Grid previews and direct connections skip these adjustments.
