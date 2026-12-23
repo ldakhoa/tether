@@ -1472,7 +1472,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let host = host(folder.path(), Duration::from_millis(500));
         let name = avd::new_name(true);
-        let mut user = std::process::Command::new("/bin/sh")
+        // Bash itself: `/bin/sh` on macOS turns into it just after it starts, and for a moment
+        // nobody can read its arguments.
+        let mut user = std::process::Command::new("/bin/bash")
             .args(["-c", "sleep 30; :", "sh", "-avd", &name])
             .spawn()
             .unwrap();

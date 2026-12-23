@@ -665,7 +665,7 @@ pub(crate) mod tests {
     /// AVD is already on disk, announces itself like the emulator does, and then keeps running
     /// with the emulator's command line under the SDK's emulator folder, as QEMU does.
     pub fn fake_sdk_with_emulator(root: &Path, markers: &Path) -> Sdk {
-        fake_sdk_running(root, markers, r#"/bin/sh -c 'while :; do sleep 1; done'"#)
+        fake_sdk_running(root, markers, r#"/bin/bash -c 'while :; do sleep 1; done'"#)
     }
 
     /// The same, listening on its gRPC port and appending a line to `calls` for each connection
@@ -1000,12 +1000,14 @@ exec -a "$0" {program} "$0" "$@"
     }
 
     /// Starts `sdk/emulator/<file>` as a stand-in that runs with `-avd name` in its arguments
-    /// and waits until it shows that command line.
+    /// and waits until it shows that command line. Runs bash itself, as everything here that is
+    /// looked up by its arguments: `/bin/sh` on macOS turns into it just after it starts, and for
+    /// a moment nobody can read its arguments.
     fn stand_in(sdk: &Sdk, file: &str, name: &str) -> (std::process::Child, ProcessIdentity) {
         let path = sdk.emulator_folder().join(file);
         fs::write(
             &path,
-            "#!/bin/bash\nexec -a \"$0\" /bin/sh -c 'while :; do sleep 1; done' \"$0\" \"$@\"\n",
+            "#!/bin/bash\nexec -a \"$0\" /bin/bash -c 'while :; do sleep 1; done' \"$0\" \"$@\"\n",
         )
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1053,7 +1055,7 @@ exec -a "$0" {program} "$0" "$@"
 
         // Started after the marker, but not from the SDK's emulator folder; the marker records
         // its process id as if the emulator's id had been taken over by it.
-        let mut other = std::process::Command::new("/bin/sh")
+        let mut other = std::process::Command::new("/bin/bash")
             .args(["-c", "sleep 30; :", "sh", "-avd", &name])
             .spawn()
             .unwrap();
