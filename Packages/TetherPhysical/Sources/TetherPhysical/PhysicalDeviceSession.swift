@@ -51,6 +51,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     let mayStream: Bool
     /// Starts the display stream in tests; nil starts it with the helper.
     let streamStarter: StreamStarter?
+    /// Whether this Mac decodes HEVC 4:4:4 in hardware.
+    let decodes444: @Sendable () async -> Bool
     /// Where the display streams the helper started are kept until they have stopped.
     let streamLedger: StreamLedger
     /// The display shown now, announced again whenever the mirror changes source.
@@ -178,6 +180,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         mayStream: Bool,
         openCapture: @escaping CaptureOpener,
         streamStarter: StreamStarter?,
+        decodes444: @escaping @Sendable () async -> Bool,
         streamLedger: StreamLedger,
         timing: PhysicalDeviceBackend.WatchTiming,
         capabilities: DeviceCapabilities
@@ -196,6 +199,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         self.mayCapture = mayCapture
         self.mayStream = mayStream
         self.streamStarter = streamStarter
+        self.decodes444 = decodes444
         self.streamLedger = streamLedger
         self.timing = timing
         self.capabilities = capabilities
@@ -293,6 +297,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mayStream: mayStream,
             openCapture: openCapture,
             streamStarter: backend.streamStarter,
+            decodes444: backend.decodes444,
             streamLedger: backend.streamLedger(of: record.descriptor.id),
             timing: backend.timing,
             capabilities: capabilities

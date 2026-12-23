@@ -6,6 +6,8 @@ import TetherCore
 struct DisplayStreamState {
     var policy = MirrorSourcePolicy()
     var adaptation = ProfileAdaptation()
+    /// Whether this Mac decodes 4:4:4 in hardware, once that has been answered.
+    var decodes444: Bool?
     /// The stream running now and what it measured.
     var running: MirrorCandidate?
     var monitor: DeviceStreamMonitor?
@@ -55,7 +57,8 @@ extension PhysicalDeviceSession {
     /// busy for a moment.
     func streamDisplay(_ display: PollingDisplay) async {
         guard let helper = deviceCtl.panelPreview else { return }
-        let decodes444 = await DeviceStreamSupport.decodes444InHardware()
+        let decodes444 = await self.decodes444()
+        mirror.withLock { $0.displayStream.decodes444 = decodes444 }
         var busyAnswers = 0
         while !Task.isCancelled, self.display === display {
             let connection = device.connection ?? .wifi
@@ -287,7 +290,7 @@ extension PhysicalDeviceSession {
             guard usesDisplayStream(mirror), mirror.panel == nil, mirror.capture == nil else { return nil }
             let state = mirror.displayStream
             let link = state.running?.link ?? (mirror.device.connection == .usb ? .usb : .wifi)
-            let availability = MirrorSourcePolicy.Availability(links: [link], deviceStream: true, decodes444: DeviceStreamSupport.knownDecodes444 ?? true)
+            let availability = MirrorSourcePolicy.Availability(links: [link], deviceStream: true, decodes444: state.decodes444 ?? true)
             let reason = state.policy.reason(availability, at: HostClock.now)
             if state.running != nil, mirror.polling?.receivingVideo == true, let statistics = state.monitor?.statistics {
                 return statistics.description(over: link, reason: reason)
@@ -323,19 +326,16 @@ extension DeviceStreamStatistics {
 enum DeviceStreamSupport {
     private static let cached = Mutex<Bool?>(nil)
 
-    /// Whether `decodes444InHardware` has been answered, and its answer.
-    static var knownDecodes444: Bool? { cached.withLock { $0 } }
-
     /// Whether this Mac decodes HEVC 4:4:4 in hardware, found by coding one small 4:4:4 picture
     /// and decoding it with a decoder that must be hardware. Answered once per process.
     static func decodes444InHardware() async -> Bool {
-        if let known = knownDecodes444 { return known }
+        if let known = cached.withLock({ $0 }) { return known }
         let answer = await Task.detached(priority: .utility) { probe444() }.value
         cached.withLock { $0 = answer }
         return answer
     }
 
-    private static func probe444() -> Bool {
+    static func probe444() -> Bool {
         guard let encoder = SyntheticEncoder(width: 256, height: 256, tiles: 1, chroma444: true, bitsPerSecond: 2_000_000),
               let pictures = encoder.frame(0, key: true), let units = pictures.first else { return false }
         return PanelHEVC.decodesInHardware(units)

@@ -33,7 +33,7 @@ struct StreamColorTests {
         return PollingDisplay(info: info) { throw CancellationError() }
     }
 
-    @Test(arguments: DeviceStreamProfile.allCases, declared)
+    @Test(arguments: DeviceStreamProfile.decodable, declared)
     func aDecodedPictureKeepsTheColoursOfItsStream(_ profile: DeviceStreamProfile, _ color: (primaries: String?, colorSpaceName: String)) throws {
         let frame = try Self.pictures(profile, primaries: color.primaries)
         let decoder = StreamDecoder(tiles: profile.defaultTiles, screen: Self.screen)
@@ -88,7 +88,8 @@ struct StreamColorTests {
 
     /// Pictures that are still shown are not drawn over: the one that finds no free surface is
     /// skipped, and the stream goes on.
-    @Test func aPictureWithoutAFreeSurfaceIsSkippedAndTheStreamGoesOn() throws {
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
+    func aPictureWithoutAFreeSurfaceIsSkippedAndTheStreamGoesOn() throws {
         let frame = try Self.pictures(.remoteDesktop, primaries: nil)
         let decoder = StreamDecoder(tiles: 4, screen: Self.screen)
         var held: [SurfaceHold] = []

@@ -118,7 +118,7 @@ struct PanelRTPTests {
         #expect(tooWide == nil)
     }
 
-    @Test(.enabled(if: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)))
+    @Test(.enabled(if: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC), "This Mac has no HEVC decoder in hardware"))
     func scrollingBandsKeepTheirPositionsAcrossResolutionChanges() throws {
         let data = try Fixture.data("scrolling-bands-hevc")
         let pictures = try JSONDecoder().decode([[Data]].self, from: data)

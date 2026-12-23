@@ -204,7 +204,9 @@ struct ConnectionSwitchTests {
     }
 
     /// Starts a synthetic device's stream over the loopback interface, unless the test has another
-    /// answer in store for a start, and keeps count.
+    /// answer in store for a start, and keeps count. Whichever profile is asked for, the pictures are
+    /// coded in 4:2:0, which every Mac codes and decodes: these tests are about when a stream is
+    /// started, not about its pictures.
     final class FakeStreamSource: Sendable {
         enum Answer: Sendable {
             /// A stream that runs until it is stopped.
@@ -306,7 +308,7 @@ struct ConnectionSwitchTests {
                     state.profiles.append(profile)
                     return state.answers.isEmpty ? state.usual : state.answers.removeFirst()
                 }
-                var synthetic = SyntheticStreamStarter(profile: profile, width: size.width, height: size.height, megabits: 4)
+                var synthetic = SyntheticStreamStarter(profile: .standard, width: size.width, height: size.height, megabits: 4)
                 synthetic.isStill = { [self] in state.withLock { $0.isStill } }
                 if case .loses(let part) = answer { synthetic.conditions.loss = part }
                 return Starter(answer: answer, synthetic: synthetic, stopsMayEnd: stopsMayEnd)
@@ -770,9 +772,11 @@ struct ConnectionSwitchTests {
         let session: PhysicalDeviceSession
         private let viewer = Mutex<Task<Void, Never>?>(nil)
 
-        /// - Parameter panel: Makes it a foldable, with this panel lit ("cover" or "inner").
+        /// - Parameters:
+        ///   - decodes444: Whether the Mac is to decode 4:4:4, whatever this one does.
+        ///   - panel: Makes it a foldable, with this panel lit ("cover" or "inner").
         init(transport: String = "wired", capture: FakeCaptureSource, stream: FakeStreamSource = FakeStreamSource(),
-             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic, locked: Bool = false, panel: String? = nil,
+             decodes444: Bool = true, mirror: PhysicalBackendOptions.MirrorPolicy = .automatic, locked: Bool = false, panel: String? = nil,
              timing change: (inout PhysicalDeviceBackend.WatchTiming) -> Void = { _ in }) async throws {
             let deviceCtl = FakeDeviceCtl(transport: transport, features: [
                 "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.feature.startmediastream"
@@ -788,7 +792,7 @@ struct ConnectionSwitchTests {
             backend = PhysicalDeviceBackend(
                 options: PhysicalBackendOptions(pollInterval: .seconds(3600), mirror: mirror),
                 deviceCtl: DeviceCtl(panelPreview: URL(fileURLWithPath: "/test/panel-preview"), runner: deviceCtl.runner),
-                timing: timing, captureOpener: capture.opener, streamStarter: stream.starter)
+                timing: timing, captureOpener: capture.opener, streamStarter: stream.starter, decodes444: { decodes444 })
             self.deviceCtl = deviceCtl
             _ = try await backend.devices()
             let session = try #require(try await backend.openSession(for: ConnectionSwitchTests.phone) as? PhysicalDeviceSession)
@@ -824,6 +828,9 @@ struct ConnectionSwitchTests {
             await session.followingFinished()
         }
 
+        /// The best profile this Mac can be sent.
+        static func sharpest(_ decodes444: Bool) -> DeviceStreamProfile { decodes444 ? .remoteDesktop : .standard }
+
         var streams: Bool { (session.display as? PollingDisplay)?.receivingVideo == true }
         var capture: FakeCapture? { session.display as? FakeCapture }
 
@@ -853,9 +860,10 @@ struct ConnectionSwitchTests {
         await phone.close()
     }
 
-    @Test func preferringSoundMovesARunningMirrorBothWays() async throws {
+    @Test(arguments: [true, false])
+    func preferringSoundMovesARunningMirrorBothWays(decodes444: Bool) async throws {
         let captures = FakeCaptureSource()
-        let phone = try await StreamingPhone(capture: captures)
+        let phone = try await StreamingPhone(capture: captures, decodes444: decodes444)
         phone.session.setAudioPreviewEnabled(true)
         #expect(try await phone.reaches { phone.streams })
         #expect(captures.openCount == 0)
@@ -903,8 +911,7 @@ struct ConnectionSwitchTests {
         let phone = try await StreamingPhone(capture: captures, stream: stream, panel: "inner")
         #expect(try await phone.reaches { phone.streams })
         phone.session.setAudioPreviewEnabled(true, preferred: true)
-        #expect(try await phone.reaches { captures.openCount == 1 && phone.streams })
-        #expect(stream.startCount == 2)
+        #expect(try await phone.reaches { captures.openCount == 1 && stream.startCount == 2 && phone.streams })
         // It is not left again for a capture that cannot be opened.
         try await Task.sleep(for: .milliseconds(1500))
         #expect(captures.openCount == 1)
@@ -1142,19 +1149,22 @@ struct ConnectionSwitchTests {
     }
 
     /// The device refuses the first two starts, and macOS's screen capture cannot be opened.
-    @Test func aRefusedStreamIsTriedAgainWhenNothingElseCanBeOpened() async throws {
+    @Test(arguments: [true, false])
+    func aRefusedStreamIsTriedAgainWhenNothingElseCanBeOpened(decodes444: Bool) async throws {
         let captures = FakeCaptureSource(available: false)
-        let stream = FakeStreamSource([.refuses, .refuses])
-        let phone = try await StreamingPhone(capture: captures, stream: stream)
+        // Each profile this Mac decodes is refused once.
+        let stream = FakeStreamSource(decodes444 ? [.refuses, .refuses] : [.refuses])
+        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444)
         #expect(try await phone.reaches { phone.streams })
-        #expect(stream.startCount == 3)
+        #expect(stream.profiles == (decodes444 ? [.remoteDesktop, .standard, .remoteDesktop] : [.standard, .standard]))
         #expect(captures.openCount == 1)
         await phone.close()
     }
 
-    @Test func aRefusedStreamGivesWayToTheScreenCapture() async throws {
+    @Test(arguments: [true, false])
+    func aRefusedStreamGivesWayToTheScreenCapture(decodes444: Bool) async throws {
         let stream = FakeStreamSource(then: .refuses)
-        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream)
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream, decodes444: decodes444)
         #expect(try await phone.reaches { phone.capture != nil })
         let starts = stream.startCount
         try await Task.sleep(for: .seconds(1))
@@ -1215,16 +1225,19 @@ struct ConnectionSwitchTests {
         await phone.close()
     }
 
-    @Test func aLockedDeviceCostsNothingAndStreamsAsSoonAsItIsUnlocked() async throws {
+    @Test(arguments: [true, false])
+    func aLockedDeviceCostsNothingAndStreamsAsSoonAsItIsUnlocked(decodes444: Bool) async throws {
         let captures = FakeCaptureSource()
         let stream = FakeStreamSource(then: .refuses)
-        let phone = try await StreamingPhone(capture: captures, stream: stream, locked: true) { $0.streamRetry = .seconds(3600) }
+        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444, locked: true) {
+            $0.streamRetry = .seconds(3600)
+        }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("the device is locked") })
         #expect(stream.startCount == 1)
         stream.setUsual(.streams)
         phone.deviceCtl.passcodeRequired.withLock { $0 = false }
         #expect(try await phone.reaches { phone.streams })
-        #expect(stream.profiles == [.remoteDesktop, .remoteDesktop])
+        #expect(stream.profiles == Array(repeating: StreamingPhone.sharpest(decodes444), count: 2))
         #expect(captures.openCount == 0)
         await phone.close()
     }
@@ -1240,25 +1253,29 @@ struct ConnectionSwitchTests {
         await phone.close()
     }
 
-    @Test func aStreamServerThatStaysBusyGivesWayToTheScreenCapture() async throws {
+    @Test(arguments: [true, false])
+    func aStreamServerThatStaysBusyGivesWayToTheScreenCapture(decodes444: Bool) async throws {
         let stream = FakeStreamSource(then: .isBusy)
-        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream, decodes444: decodes444) {
+            $0.streamRetry = .seconds(3600)
+        }
         #expect(try await phone.reaches { phone.capture != nil })
-        // The start and three more. The standard profile would meet the same viewer.
-        #expect(stream.profiles == Array(repeating: .remoteDesktop, count: 4))
+        // The start and three more. Another profile would meet the same viewer.
+        #expect(stream.profiles == Array(repeating: StreamingPhone.sharpest(decodes444), count: 4))
         await phone.close()
     }
 
-    @Test func overWiFiABusyStreamServerIsAskedUntilItIsFree() async throws {
+    @Test(arguments: [true, false])
+    func overWiFiABusyStreamServerIsAskedUntilItIsFree(decodes444: Bool) async throws {
         let stream = FakeStreamSource(then: .isBusy)
-        let phone = try await StreamingPhone(transport: "localNetwork", capture: FakeCaptureSource(), stream: stream) {
+        let phone = try await StreamingPhone(transport: "localNetwork", capture: FakeCaptureSource(), stream: stream, decodes444: decodes444) {
             $0.streamRetry = .seconds(1)
         }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("another viewer") })
         #expect(try await phone.reaches { stream.startCount > 4 })
         stream.setUsual(.streams)
         #expect(try await phone.reaches { phone.streams })
-        #expect(stream.profiles.allSatisfy { $0 == .remoteDesktop })
+        #expect(stream.profiles.allSatisfy { $0 == StreamingPhone.sharpest(decodes444) })
         await phone.close()
     }
 

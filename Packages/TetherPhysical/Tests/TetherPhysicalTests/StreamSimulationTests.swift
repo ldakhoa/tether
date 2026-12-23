@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import TetherPhysical
 
+/// Whether the tests whose pictures are really coded and decoded in 4:4:4 can run on this Mac. Only
+/// hardware does that, and a virtual machine or an older Mac has none. Tests about which source is
+/// chosen do not ask: they give the session an answer of their own.
+enum HEVC444 {
+    static let works = DeviceStreamSupport.probe444()
+    static let reason: Comment = "This Mac has no hardware that codes and decodes HEVC 4:4:4"
+}
+
+extension DeviceStreamProfile {
+    /// The profiles whose pictures this Mac codes and decodes.
+    static let decodable = allCases.filter { $0 != .remoteDesktop || HEVC444.works }
+}
+
 /// End-to-end runs of the synthetic device against the receiver over a simulated network. The
 /// numbers here come from a synthetic sender on this Mac, not from a device.
 @Suite(.serialized)
@@ -27,7 +40,13 @@ struct StreamSimulationTests {
         return simulation.run(&source, tiles: profile.defaultTiles)
     }
 
-    @Test(arguments: DeviceStreamProfile.allCases)
+    /// Skipped where the tests below run with the standard profile alone, to say so and why.
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
+    func thisMacRunsTheseTestsWithBothProfiles() {
+        #expect(DeviceStreamProfile.decodable == DeviceStreamProfile.allCases)
+    }
+
+    @Test(arguments: DeviceStreamProfile.decodable)
     func cleanStreamShowsEveryFrameAtFullSize(_ profile: DeviceStreamProfile) throws {
         let result = try Self.run(profile, screen: Self.full, megabits: profile == .remoteDesktop ? 28 : 6, seconds: 2)
         #expect(result.framesSent == 120)
@@ -50,7 +69,7 @@ struct StreamSimulationTests {
         }
     }
 
-    @Test(arguments: [0.01, 0.05], DeviceStreamProfile.allCases)
+    @Test(arguments: [0.01, 0.05], DeviceStreamProfile.decodable)
     func randomLossNeverShowsABrokenPicture(_ loss: Double, _ profile: DeviceStreamProfile) throws {
         var conditions = NetworkConditions()
         conditions.loss = loss
@@ -68,7 +87,7 @@ struct StreamSimulationTests {
         #expect(statistics.framesWithheld > 0)
     }
 
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func burstOf200MillisecondsRecoversSoonAfter(_ profile: DeviceStreamProfile) throws {
         var conditions = NetworkConditions()
         conditions.bursts = [1.0...1.2]
@@ -85,7 +104,7 @@ struct StreamSimulationTests {
 
     /// The device sends no pictures while its screen does not change. That is not a freeze: the
     /// stream goes on, nothing is asked for, and the next change is shown at once.
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func aStillScreenIsNotAFrozenOne(_ profile: DeviceStreamProfile) throws {
         let clean = try Self.run(profile, seconds: 2)
         var source = try Self.encoder(Self.small, profile, megabits: 2)
@@ -107,7 +126,7 @@ struct StreamSimulationTests {
     }
 
     /// A mirror opened on a still screen shows the picture the receiver asks for, and stays.
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func aStreamThatStartsOnAStillScreenShowsIt(_ profile: DeviceStreamProfile) throws {
         var source = try Self.encoder(Self.small, profile, megabits: 2)
         var simulation = StreamSimulation(profile: profile, screen: Self.small, seconds: 12)
@@ -139,7 +158,7 @@ struct StreamSimulationTests {
         #expect(result.shownFromBrokenChain == 0)
     }
 
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func reorderingByThreePacketsLosesNothing(_ profile: DeviceStreamProfile) throws {
         var conditions = NetworkConditions()
         conditions.reorderEvery = 7
@@ -154,7 +173,7 @@ struct StreamSimulationTests {
         #expect(statistics.framesDamaged == 0)
     }
 
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func duplicatesAndJitterAreAbsorbed(_ profile: DeviceStreamProfile) throws {
         var conditions = NetworkConditions()
         conditions.duplicate = 0.05
@@ -170,7 +189,7 @@ struct StreamSimulationTests {
         #expect(statistics.jitterMilliseconds > 0)
     }
 
-    @Test
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
     func linkTooNarrowForTheProfileLosesPacketsButNeverShowsBrokenPictures() throws {
         var conditions = NetworkConditions()
         conditions.bandwidth = 4_000_000
@@ -716,7 +735,7 @@ struct DeviceStreamAnswerTests {
 /// the simulated clock above, and here only something that hangs or shows a wrong picture fails.
 @Suite(.serialized)
 struct LiveLoopbackStreamTests {
-    @Test(arguments: DeviceStreamProfile.allCases)
+    @Test(arguments: DeviceStreamProfile.decodable)
     func picturesArriveDecodedAndAcknowledged(_ profile: DeviceStreamProfile) async throws {
         let simulation = LiveStreamSimulation(profile: profile, width: 752, height: 1334, megabits: 4, seconds: 2)
         let report = await simulation.run()

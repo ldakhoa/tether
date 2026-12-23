@@ -204,6 +204,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     let captureOpener: PhysicalDeviceSession.CaptureOpener
     /// Starts a device's display stream for a session in tests; nil starts it with the helper.
     let streamStarter: PhysicalDeviceSession.StreamStarter?
+    /// Whether this Mac decodes HEVC 4:4:4 in hardware; tests give their own answer.
+    let decodes444: @Sendable () async -> Bool
     /// The folder with one `StreamLedger` for each device.
     private let streamLedgers: URL
     /// Opens a device's HID service for live input in tests; nil opens the real one.
@@ -237,6 +239,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.timing = WatchTiming()
         self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.streamStarter = nil
+        self.decodes444 = DeviceStreamSupport.decodes444InHardware
         self.streamLedgers = Self.streamLedgers
         self.remoteHIDOpener = nil
         self.hidLocator = RemoteHIDLocator()
@@ -250,6 +253,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         timing: WatchTiming = WatchTiming(),
         captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
         streamStarter: PhysicalDeviceSession.StreamStarter? = nil,
+        decodes444: @escaping @Sendable () async -> Bool = DeviceStreamSupport.decodes444InHardware,
         streamLedgers: URL? = nil,
         remoteHIDOpener: RemoteHIDOpener? = nil,
         hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
@@ -262,6 +266,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.timing = timing
         self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.streamStarter = streamStarter
+        self.decodes444 = decodes444
         self.streamLedgers = streamLedgers ?? Self.streamLedgers
         self.remoteHIDOpener = remoteHIDOpener
         self.hidLocator = hidLocator
