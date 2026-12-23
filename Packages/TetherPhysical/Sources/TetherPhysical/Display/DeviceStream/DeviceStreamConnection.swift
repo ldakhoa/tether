@@ -184,8 +184,10 @@ public final class DeviceStreamMonitor: Sendable {
     private let state: Mutex<State>
 
     /// `timings` receives one CSV line per frame; `record` every RTP and RTCP packet as it
-    /// arrived, each as an 8-byte arrival time in nanoseconds, a 2-byte length and the bytes
-    /// (all big-endian). With `collect`, the timings are also kept in memory (`collected`).
+    /// arrived, and the RTCP packets this end sent, each as an 8-byte time in nanoseconds, a 2-byte
+    /// length and the bytes (all big-endian). The device's are RTP and sender reports (type 200) with
+    /// the answer's `sender` as their source; this end's have other types and its `receiver`.
+    /// With `collect`, the timings are also kept in memory (`collected`).
     public init(timings: FileHandle? = nil, record: FileHandle? = nil, collect: Bool = false) {
         timings?.write(Data("rtp_timestamp,arrival,packets,bytes,decoded,decode_ms,decode_cpu_ms,shown,ready\n".utf8))
         state = Mutex(State(timings: timings, record: record, collected: collect ? [] : nil))
@@ -303,6 +305,12 @@ struct DeviceStreamConnection: Sendable {
         var cpu = CPUWindow()
         var health = PanelStreamHealth(opened: .now)
 
+        func send(_ words: [UInt32]) {
+            socket.send(words)
+            guard let monitor, monitor.recording else { return }
+            words.map(\.bigEndian).withUnsafeBytes { monitor.record($0, at: HostClock.now) }
+        }
+
         func hand(_ frames: [StreamFrame]) {
             guard !frames.isEmpty else { return }
             let overflowed = decoding.shared.withLock { state in
@@ -318,7 +326,7 @@ struct DeviceStreamConnection: Sendable {
             for done in decoding.shared.withLock({ state in defer { state.done.removeAll() }; return state.done }) {
                 if let ack = receiver.decoded(done.frame, success: done.success, shown: done.shown,
                                               milliseconds: done.milliseconds, at: done.time) {
-                    socket.send(ack)
+                    send(ack)
                 }
                 if done.unseen { receiver.unseen(done.frame, at: done.time) }
                 if done.shown {
@@ -329,7 +337,7 @@ struct DeviceStreamConnection: Sendable {
             }
             let ticked = receiver.tick(at: now)
             hand(ticked.frames)
-            for words in ticked.feedback { socket.send(words) }
+            for words in ticked.feedback { send(words) }
             var statistics = receiver.statistics
             decoding.shared.withLock { state in
                 statistics.framesSkipped = state.backlog.skippedDisplays

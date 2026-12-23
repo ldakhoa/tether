@@ -761,6 +761,43 @@ struct LiveLoopbackStreamTests {
         #expect(report.packetsDropped == 0)
     }
 
+    /// `--record` keeps what arrives and what this end sends, told apart by their type and source.
+    @Test
+    func aRecordingHasThePacketsOfBothEnds() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "tether-record-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let handle = try FileHandle(forWritingTo: file)
+        let report = await LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 2).run(record: handle)
+        try handle.close()
+        let answer = try #require(report.answer)
+
+        var counts: [String: Int] = [:]
+        var rest = try Data(contentsOf: file)[...]
+        func number(_ data: Data.SubSequence) -> UInt64 { data.reduce(0) { $0 << 8 | UInt64($1) } }
+        while rest.count >= 10 {
+            let length = Int(number(rest.dropFirst(8).prefix(2)))
+            let packet = rest.dropFirst(10).prefix(length)
+            #expect(packet.count == length)
+            rest = rest.dropFirst(10 + length)
+            let type = packet[packet.startIndex + 1]
+            if (200...206).contains(type) {
+                #expect(number(packet.dropFirst(4).prefix(4)) == UInt64(type == 200 ? answer.sender : answer.receiver))
+                counts["\(type)", default: 0] += 1
+            } else {
+                #expect(number(packet.dropFirst(8).prefix(4)) == UInt64(answer.sender))
+                counts["video", default: 0] += 1
+            }
+        }
+        #expect(rest.isEmpty)
+        // Video, sender reports, receiver reports, acknowledgements and the request for the first picture.
+        #expect(Set(counts.keys) == ["video", "200", "201", "204", "206"])
+        // The last ones may have come after the statistics were taken.
+        let video = try #require(counts["video"])
+        #expect(video >= report.statistics?.packets ?? .max)
+        #expect(video <= report.packetsSent)
+    }
+
     @Test
     func aBurstOfLossRecoversWithAFreshPicture() async throws {
         var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 4)

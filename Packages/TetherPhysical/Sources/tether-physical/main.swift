@@ -38,7 +38,8 @@ let usage = """
                                                 device agreed to as one JSON line, then one JSON
                                                 line a second of what the receiver measured.
                                                 --timings writes a CSV line per frame, --record
-                                                every packet as it arrived.
+                                                every packet as it arrived, and the RTCP
+                                                packets this end sent.
 
     Display stream (synthetic, needs no device):
       stream-simulate [--profile remote-desktop|standard] [--seconds N] [--size WxH]

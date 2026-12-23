@@ -78,7 +78,7 @@ struct DeviceStreamReceiver {
     private var undrawn: (timestamp: UInt32, since: Double)?
     private var window = Window()
     private(set) var statistics: DeviceStreamStatistics
-    /// Called with each RTP packet as it arrives, before reordering (for `--record`).
+    /// Called with each datagram as it arrives, before anything is made of it (for `--record`).
     var record: ((UnsafeRawBufferPointer, Double) -> Void)?
 
     /// How often to send a receiver report.
@@ -118,12 +118,12 @@ struct DeviceStreamReceiver {
 
     /// Takes one datagram from the stream's port. Returns the frames it completed.
     mutating func receive(_ bytes: UnsafeRawBufferPointer, at time: Double) -> [StreamFrame] {
+        record?(bytes, time)
         if RTCPFeedback.isSenderReport(bytes, sender: sender) {
             reception.senderReport(bytes, at: time)
             return []
         }
         guard let packet = RTPPacket(bytes), packet.source == sender else { return [] }
-        record?(bytes, time)
         let ignored = buffer.counters.duplicates + buffer.counters.late
         let events = buffer.insert(packet, at: time)
         // Repeats and packets that came too late to use do not count as received in the report.
