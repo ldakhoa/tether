@@ -23,9 +23,10 @@ public struct DeviceStreamStatistics: Equatable, Sendable, Codable {
     public var duplicates = 0
     public var frames = 0
     public var framesShown = 0
+    /// Pictures (4:4:4: strips) that lost a packet or came malformed.
     public var framesDamaged = 0
     public var framesWithheld = 0
-    /// Frames that ended with fewer strips than negotiated, without a lost packet.
+    /// Pictures (4:4:4: strips) that ended without their last packet, though none was lost.
     public var framesShort = 0
     public var decodeFailures = 0
     public var refreshRequests = 0
@@ -60,13 +61,24 @@ public struct DeviceStreamStatistics: Equatable, Sendable, Codable {
 /// The receiving end of one device display stream, without any I/O: it is fed packets and the
 /// time, and returns frames to decode and RTCP packets to send. The socket loop and the
 /// simulated network in the tests both drive it.
+///
+/// A device sends each strip of a 4:4:4 picture from an RTP source of its own: `sender` for the one at
+/// the top, and the numbers after it for those below. Each source numbers its packets by itself, so each
+/// is put in order and reported on by itself. Sender reports come from the first source only, and count
+/// its packets only; requests for a fresh picture go to it and count for all.
 struct DeviceStreamReceiver {
+    /// What is kept for each source.
+    private struct Source {
+        var buffer = RTPReorderBuffer()
+        var reception = ReceptionStatistics()
+    }
+
     let sender: UInt32
     let receiver: UInt32
     let profile: DeviceStreamProfile
-    private(set) var buffer = RTPReorderBuffer()
+    /// One for each strip, from the top.
+    private var sources: [Source]
     private(set) var assembler: StreamFrameAssembler
-    private(set) var reception = ReceptionStatistics()
     private(set) var refresh = RefreshRequests()
     private var tailLoss = TailLoss()
     /// Requests for a fresh picture because the last packets before a pause were lost.
@@ -99,13 +111,25 @@ struct DeviceStreamReceiver {
         self.sender = sender
         self.receiver = receiver
         self.profile = profile
-        let tiles = tiles ?? profile.defaultTiles
+        let tiles = max(1, tiles ?? profile.defaultTiles)
+        sources = Array(repeating: Source(), count: tiles)
         assembler = StreamFrameAssembler(tiles: tiles, features: features ?? profile.defaultFeatures)
         statistics = DeviceStreamStatistics(profile: profile, tiles: tiles)
     }
 
     /// Whether the receiver waits for a picture that needs no earlier one.
     var needsRefresh: Bool { assembler.needsRefresh }
+
+    /// How many packets wait for one before them.
+    var waitingPackets: Int { sources.reduce(0) { $0 + $1.buffer.waitingCount } }
+
+    /// A count over the packets of all sources.
+    func total(_ count: KeyPath<RTPReorderBuffer.Counters, Int>) -> Int {
+        sources.reduce(0) { $0 + $1.buffer.counters[keyPath: count] }
+    }
+
+    /// The packets that came or are known to be missing.
+    private var expected: Int64 { sources.reduce(0) { $0 + $1.reception.expected } }
 
     /// How often a fresh picture was asked for.
     var refreshRequests: Int { refresh.sent + tailRequests }
@@ -117,7 +141,10 @@ struct DeviceStreamReceiver {
     /// The next time `tick` has work to do.
     func nextDeadline(after time: Double) -> Double {
         var deadline = min((lastReport ?? time) + reportInterval, time + 0.1)
-        if let lost = buffer.deadline { deadline = min(deadline, lost) }
+        for source in sources {
+            if let lost = source.buffer.deadline { deadline = min(deadline, lost) }
+        }
+        if let lost = assembler.deadline { deadline = min(deadline, lost) }
         if let lost = tailLoss.deadline { deadline = min(deadline, lost) }
         if latestTimestamp != nil { deadline = min(deadline, (lastControl ?? time) + controlInterval) }
         return deadline
@@ -127,28 +154,32 @@ struct DeviceStreamReceiver {
     mutating func receive(_ bytes: UnsafeRawBufferPointer, at time: Double) -> [StreamFrame] {
         record?(bytes, time)
         if RTCPFeedback.isSenderReport(bytes, sender: sender) {
-            reception.senderReport(bytes, at: time)
-            tailLoss.report(count: RTCPFeedback.packetCount(inSenderReport: bytes), expected: reception.expected, at: time)
+            sources[0].reception.senderReport(bytes, at: time)
+            tailLoss.report(count: RTCPFeedback.packetCount(inSenderReport: bytes), expected: sources[0].reception.expected, at: time)
             return []
         }
-        guard let packet = RTPPacket(bytes), packet.source == sender else { return [] }
-        let ignored = buffer.counters.duplicates + buffer.counters.late
-        let events = buffer.insert(packet, at: time)
+        guard let packet = RTPPacket(bytes), packet.source &- sender < UInt32(sources.count) else { return [] }
+        let tile = Int(packet.source &- sender)
+        let before = sources[tile].buffer.counters
+        let events = sources[tile].buffer.insert(packet, at: time)
+        let counters = sources[tile].buffer.counters
         // Repeats and packets that came too late to use do not count as received in the report.
-        if buffer.counters.duplicates + buffer.counters.late == ignored, let highest = buffer.highest {
+        if counters.duplicates == before.duplicates, counters.late == before.late, let highest = sources[tile].buffer.highest {
             let number = highest + Int64(Int16(bitPattern: packet.sequence &- UInt16(truncatingIfNeeded: highest)))
-            reception.packet(extendedSequence: number - RTPReorderBuffer.firstCycle, timestamp: packet.timestamp, arrival: time)
+            sources[tile].reception.packet(extendedSequence: number - RTPReorderBuffer.firstCycle, timestamp: packet.timestamp, arrival: time)
             overdue.packet(of: packet.timestamp, at: time)
             lastArrival = time
         }
-        tailLoss.packet(expected: reception.expected)
+        tailLoss.packet(expected: sources[0].reception.expected)
         window.bytes += packet.payload.count
-        return assemble(events)
+        return assemble(events, from: tile)
     }
 
     /// Advances time: declares overdue packets lost and returns the RTCP packets due now.
     mutating func tick(at time: Double) -> (frames: [StreamFrame], feedback: [[UInt32]]) {
-        let frames = assemble(buffer.poll(at: time))
+        var frames: [StreamFrame] = []
+        for tile in sources.indices { frames += assemble(sources[tile].buffer.poll(at: time), from: tile) }
+        frames += count(assembler.poll(at: time))
         if assembler.isFrameOpen, time >= lastArrival + frameTimeout { assembler.abandonFrame() }
         if let undrawn {
             if undrawn.timestamp != latestTimestamp {
@@ -174,13 +205,17 @@ struct DeviceStreamReceiver {
         // a rounding error short of it (which would leave the deadline in the past forever).
         if lastReport.map({ time >= $0 + reportInterval }) ?? true {
             lastReport = time
-            feedback.append(RTCPFeedback.receiverReport(receiver: receiver, block: reception.reportBlock(source: sender, at: time)))
+            // The first source always has a block, the others once something has come from them.
+            let blocks = sources.indices.filter { $0 == 0 || sources[$0].reception.baseSequence != nil }.map {
+                sources[$0].reception.reportBlock(source: sender &+ UInt32($0), at: time)
+            }
+            feedback.append(RTCPFeedback.receiverReport(receiver: receiver, blocks: blocks))
         }
         if let latestTimestamp, lastControl.map({ time >= $0 + controlInterval }) ?? true {
             lastControl = time
             feedback.append(RTCPFeedback.receiverControl(receiver: receiver, timestamp: latestTimestamp,
                                                          framePackets: UInt32(latestFramePackets),
-                                                         packets: UInt32(truncatingIfNeeded: buffer.counters.delivered)))
+                                                         packets: UInt32(truncatingIfNeeded: total(\.delivered))))
         }
         roll(at: time)
         return (frames, feedback)
@@ -221,43 +256,52 @@ struct DeviceStreamReceiver {
         undrawn = (frame.timestamp, time)
     }
 
-    private mutating func assemble(_ events: [RTPReorderBuffer.Event]) -> [StreamFrame] {
+    private mutating func assemble(_ events: [RTPReorderBuffer.Event], from tile: Int) -> [StreamFrame] {
         var frames: [StreamFrame] = []
         for event in events {
-            if case let .packet(packet, _) = event {
-                if packet.timestamp != latestTimestamp { latestFramePackets = 0 }
-                latestTimestamp = packet.timestamp
-                latestFramePackets += 1
-            }
-            if let frame = assembler.consume(event) {
-                window.frames += 1
-                frames.append(frame)
-            }
+            if case let .packet(packet, _) = event { latest(packet.timestamp) }
+            frames += count(assembler.consume(event, from: tile))
         }
+        return frames
+    }
+
+    /// Counts the packets of the newest frame. A strip can come after one of the frame behind it.
+    private mutating func latest(_ timestamp: UInt32) {
+        if let latestTimestamp, timestamp != latestTimestamp {
+            let isOlder = (1..<UInt32(ReceptionStatistics.clockRate)).contains(latestTimestamp &- timestamp)
+            if isOlder { return }
+            latestFramePackets = 0
+        }
+        latestTimestamp = timestamp
+        latestFramePackets += 1
+    }
+
+    private mutating func count(_ frames: [StreamFrame]) -> [StreamFrame] {
+        window.frames += frames.count
         return frames
     }
 
     /// Closes the one-second window of the statistics when it is over.
     private mutating func roll(at time: Double) {
-        let counters = buffer.counters
-        statistics.packets = counters.received
-        statistics.packetsLost = counters.lost
-        statistics.packetsLate = counters.late
-        statistics.duplicates = counters.duplicates
+        statistics.packets = total(\.received)
+        statistics.packetsLost = total(\.lost)
+        statistics.packetsLate = total(\.late)
+        statistics.duplicates = total(\.duplicates)
         statistics.frames = assembler.counters.frames
         statistics.framesDamaged = assembler.counters.damaged
         statistics.framesWithheld = assembler.counters.withheld
         statistics.framesShort = assembler.counters.short
         statistics.refreshRequests = refreshRequests
-        statistics.jitterMilliseconds = reception.jitter / ReceptionStatistics.clockRate * 1000
+        statistics.jitterMilliseconds = (sources.map(\.reception.jitter).max() ?? 0) / ReceptionStatistics.clockRate * 1000
         guard let start = window.start else {
             window.start = time
             return
         }
         let elapsed = time - start
         guard elapsed >= 1 else { return }
-        let expected = Double(reception.expected - window.expected)
-        let lost = Double(counters.lost - window.lost)
+        let packets = expected
+        let expected = Double(packets - window.expected)
+        let lost = Double(statistics.packetsLost - window.lost)
         statistics.framesPerSecond = Double(window.frames) / elapsed
         statistics.shownPerSecond = Double(window.shown) / elapsed
         statistics.megabitsPerSecond = Double(window.bytes) * 8 / elapsed / 1_000_000
@@ -266,7 +310,7 @@ struct DeviceStreamReceiver {
         statistics.longestGapMilliseconds = window.longestGap * 1000
         statistics.decodeMilliseconds = window.shown > 0 ? window.decode / Double(window.shown) : 0
         statistics.decodeMillisecondsMax = window.decodeMax
-        window = Window(start: time, expected: reception.expected, lost: counters.lost)
+        window = Window(start: time, expected: packets, lost: statistics.packetsLost)
     }
 
     private struct Window {

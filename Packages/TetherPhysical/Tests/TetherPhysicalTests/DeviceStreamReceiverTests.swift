@@ -32,24 +32,16 @@ enum StreamSamples {
         return parts
     }
 
-    /// Packetizes frames of pictures: units up to `size` bytes go alone, longer ones in fragments.
-    static func packets(frames: [[[Data]]], firstSequence: UInt16 = 0, size: Int = 1200,
-                        markerPerPicture: Bool = false, timeStep: UInt32 = 400, firstTime: UInt32 = 1000) -> [RTPPacket] {
+    /// Packetizes frames of one picture: units up to `size` bytes go alone, longer ones in fragments.
+    static func packets(frames: [[Data]], firstSequence: UInt16 = 0, size: Int = 1200,
+                        timeStep: UInt32 = 400, firstTime: UInt32 = 1000) -> [RTPPacket] {
         var result: [RTPPacket] = []
         var sequence = firstSequence
-        for (index, pictures) in frames.enumerated() {
-            let time = firstTime &+ UInt32(index) &* timeStep
-            for (pictureIndex, units) in pictures.enumerated() {
-                var payloads: [Data] = []
-                for unit in units {
-                    payloads += unit.count > size ? fragments(of: unit, size: size) : [unit]
-                }
-                for (payloadIndex, payload) in payloads.enumerated() {
-                    let lastOfPicture = payloadIndex == payloads.count - 1
-                    let marker = lastOfPicture && (markerPerPicture || pictureIndex == pictures.count - 1)
-                    result.append(packet(sequence, payload, time: time, marker: marker))
-                    sequence &+= 1
-                }
+        for (index, units) in frames.enumerated() {
+            let payloads = units.flatMap { $0.count > size ? fragments(of: $0, size: size) : [$0] }
+            for (number, payload) in payloads.enumerated() {
+                result.append(packet(sequence, payload, time: firstTime &+ UInt32(index) &* timeStep, marker: number == payloads.count - 1))
+                sequence &+= 1
             }
         }
         return result
@@ -257,7 +249,7 @@ struct StreamFrameAssemblerTests {
     let features = StreamFeatureList("")
 
     private func run(_ assembler: inout StreamFrameAssembler, _ packets: [RTPPacket]) -> [StreamFrame] {
-        packets.compactMap { assembler.consume(.packet($0, arrival: 0)) }
+        packets.flatMap { assembler.consume(.packet($0, arrival: 0)) }
     }
 
     @Test func assemblesSingleAggregatedAndFragmentedUnits() throws {
@@ -267,7 +259,7 @@ struct StreamFrameAssemblerTests {
         for unit in parameters { aggregate += Data([0, UInt8(unit.count)]) + unit }
         let key = StreamSamples.slice(19, body: Array(repeating: 9, count: 3000))
         let packets = [StreamSamples.packet(65535, aggregate, time: 1, marker: false)]
-            + StreamSamples.packets(frames: [[[key]]], firstSequence: 0, firstTime: 1)
+            + StreamSamples.packets(frames: [[key]], firstSequence: 0, firstTime: 1)
         let frames = run(&assembler, packets)
         let frame = try #require(frames.first)
         #expect(frames.count == 1)
@@ -277,44 +269,15 @@ struct StreamFrameAssemblerTests {
         #expect(!assembler.needsRefresh)
     }
 
-    @Test func splitsStripsAtTheirFirstSliceWhicheverWayTheMarkerIsSet() throws {
-        for markerPerPicture in [false, true] {
-            var assembler = StreamFrameAssembler(tiles: 4, features: features)
-            let key = (0..<4).map { _ in [StreamSamples.slice(19)] }
-            let next = (0..<4).map { _ in [StreamSamples.slice(1, body: Array(repeating: 1, count: 1500))] }
-            let frames = run(&assembler, StreamSamples.packets(frames: [key, next], markerPerPicture: markerPerPicture))
-            #expect(frames.count == 2)
-            #expect(frames.map(\.pictures.count) == [4, 4])
-            #expect(frames[1].pictures.map(\.tile) == [0, 1, 2, 3])
-            #expect(frames[0].pictures.allSatisfy { $0.isRandomAccess })
-        }
-    }
-
-    @Test func endsAFrameWhereTheTrailerSaysSo() throws {
-        let features = DeviceStreamProfile.remoteDesktop.defaultFeatures
-        var assembler = StreamFrameAssembler(tiles: 4, features: features)
-        // Every strip carries a control byte; the last has EOD (bit 1).
-        let pictures = (0..<4).map { [StreamSamples.slice(19) + Data([$0 == 3 ? 2 : 0])] }
-        let frames = run(&assembler, StreamSamples.packets(frames: [pictures], markerPerPicture: true))
-        let frame = try #require(frames.first)
-        #expect(frame.pictures.map { $0.units.last } == Array(repeating: StreamSamples.slice(19), count: 4))
-        #expect(frame.pictures.last?.trailer?.endsFrame(in: features) == true)
-    }
-
-    @Test func holdsFramesBackAfterALossUntilEveryStripIsFresh() {
-        var assembler = StreamFrameAssembler(tiles: 2, features: features)
-        let key = [[StreamSamples.slice(19)], [StreamSamples.slice(19)]]
-        let delta = [[StreamSamples.slice(1)], [StreamSamples.slice(1)]]
-        let mixed = [[StreamSamples.slice(19)], [StreamSamples.slice(1)]]
-        let packets = StreamSamples.packets(frames: [key, delta, delta, mixed, key, delta])
-        var shown: [Int] = []
-        for (index, packet) in packets.enumerated() {
-            // Lose the first strip of the second frame.
-            if index == 2 {
-                _ = assembler.consume(.lost(count: 1))
-                continue
-            }
-            if let frame = assembler.consume(.packet(packet, arrival: 0)) { shown.append(Int((frame.timestamp - 1000) / 400)) }
+    @Test func holdsFramesBackAfterALossUntilAFreshOne() {
+        var assembler = StreamFrameAssembler(tiles: 1, features: features)
+        let key = [StreamSamples.slice(19)]
+        let delta = [StreamSamples.slice(1)]
+        var shown: [UInt32] = []
+        for (index, packet) in StreamSamples.packets(frames: [key, delta, delta, delta, key, delta]).enumerated() {
+            // Lose the second frame.
+            let event = index == 1 ? RTPReorderBuffer.Event.lost(count: 1) : .packet(packet, arrival: 0)
+            shown += assembler.consume(event).map { ($0.timestamp - 1000) / 400 }
         }
         #expect(shown == [0, 4, 5])
         #expect(assembler.counters.withheld == 2)
@@ -328,40 +291,37 @@ struct StreamFrameAssemblerTests {
         for complete in [false, true] {
             var assembler = StreamFrameAssembler(tiles: 1, features: features)
             let key = complete ? sets + [StreamSamples.slice(19)] : [StreamSamples.slice(19)]
-            let first = run(&assembler, StreamSamples.packets(frames: [[sets + [StreamSamples.slice(19)]]]))
+            let first = run(&assembler, StreamSamples.packets(frames: [sets + [StreamSamples.slice(19)]]))
             #expect(first.count == 1)
             _ = assembler.consume(.lost(count: 1))
-            let second = run(&assembler, StreamSamples.packets(frames: [[key]], firstSequence: 9, firstTime: 5000))
+            let second = run(&assembler, StreamSamples.packets(frames: [key], firstSequence: 9, firstTime: 5000))
             #expect(second.count == (complete ? 1 : 0))
             #expect(assembler.needsRefresh == !complete)
             // Without a loss in front of it, a picture that leaves its sets out is whole.
-            let third = run(&assembler, StreamSamples.packets(frames: [[[StreamSamples.slice(19)]]], firstSequence: 20, firstTime: 9000))
+            let third = run(&assembler, StreamSamples.packets(frames: [[StreamSamples.slice(19)]], firstSequence: 20, firstTime: 9000))
             #expect(third.count == 1)
         }
     }
 
     @Test func aDecoderFailureAlsoWaitsForAFreshPicture() {
         var assembler = StreamFrameAssembler(tiles: 1, features: features)
-        let frames: [[[Data]]] = [[[StreamSamples.slice(19)]], [[StreamSamples.slice(1)]], [[StreamSamples.slice(1)]], [[StreamSamples.slice(19)]]]
-        let packets = StreamSamples.packets(frames: frames)
+        let packets = StreamSamples.packets(frames: [19, 1, 1, 19].map { [StreamSamples.slice($0)] })
         let result1 = assembler.consume(.packet(packets[0], arrival: 0))
-        #expect(result1 != nil)
+        #expect(result1.count == 1)
         assembler.decoderFailed()
         let result2 = assembler.consume(.packet(packets[1], arrival: 0))
-        #expect(result2 == nil)
+        #expect(result2.isEmpty)
         let result3 = assembler.consume(.packet(packets[2], arrival: 0))
-        #expect(result3 == nil)
+        #expect(result3.isEmpty)
         let result4 = assembler.consume(.packet(packets[3], arrival: 0))
-        #expect(result4 != nil)
+        #expect(result4.count == 1)
     }
 
-    @Test func aFrameMissingStripsIsNeverShown() {
-        var assembler = StreamFrameAssembler(tiles: 4, features: features)
-        let three = (0..<3).map { _ in [StreamSamples.slice(19)] }
-        let four = (0..<4).map { _ in [StreamSamples.slice(19)] }
-        let frames = run(&assembler, StreamSamples.packets(frames: [three, four]))
-        #expect(frames.count == 1)
-        #expect(frames.first?.timestamp == 1400)
+    @Test func aPictureThatNeverEndsIsNotShown() {
+        var assembler = StreamFrameAssembler(tiles: 1, features: features)
+        let open = StreamSamples.packet(0, StreamSamples.slice(19), time: 1000, marker: false)
+        let frames = run(&assembler, [open] + StreamSamples.packets(frames: [[StreamSamples.slice(19)]], firstSequence: 1, firstTime: 1400))
+        #expect(frames.map(\.timestamp) == [1400])
         #expect(assembler.counters.short == 1)
     }
 
@@ -371,18 +331,18 @@ struct StreamFrameAssemblerTests {
         let parts = StreamSamples.fragments(of: key, size: 40)
         // The middle fragment of a unit whose start was never seen.
         let result5 = assembler.consume(.packet(StreamSamples.packet(1, parts[1], time: 5, marker: false), arrival: 0))
-        #expect(result5 == nil)
+        #expect(result5.isEmpty)
         let result6 = assembler.consume(.packet(StreamSamples.packet(2, parts[2], time: 5, marker: true), arrival: 0))
-        #expect(result6 == nil)
+        #expect(result6.isEmpty)
         #expect(assembler.counters.damaged == 1)
         // An aggregation packet whose length runs past its end.
         let result7 = assembler.consume(.packet(StreamSamples.packet(3, Data([96, 1, 0, 9, 40, 1]), time: 6, marker: true), arrival: 0))
-        #expect(result7 == nil)
+        #expect(result7.isEmpty)
         // A slice that continues a picture whose first slice is missing.
         let result8 = assembler.consume(.packet(StreamSamples.packet(4, StreamSamples.slice(19, first: false), time: 7, marker: true), arrival: 0))
-        #expect(result8 == nil)
+        #expect(result8.isEmpty)
         let result9 = assembler.consume(.packet(StreamSamples.packet(5, key, time: 8, marker: true), arrival: 0))
-        #expect(result9 != nil)
+        #expect(result9.count == 1)
     }
 
     /// Each time the unit's bytes are all there, and one more fragment brings none: RFC 7798 has no such.
@@ -409,20 +369,20 @@ struct StreamFrameAssemblerTests {
         })
         #expect(refused.isEmpty)
         #expect(assembler.counters.damaged == 1)
-        let next = run(&assembler, StreamSamples.packets(frames: [[[key]]], firstSequence: 9, size: 40, firstTime: 6))
+        let next = run(&assembler, StreamSamples.packets(frames: [[key]], firstSequence: 9, size: 40, firstTime: 6))
         #expect(next.count == 1)
     }
 
     @Test func aLatePacketCannotJoinTheNextFrame() {
         var assembler = StreamFrameAssembler(tiles: 1, features: features)
-        let frames = StreamSamples.packets(frames: [[[StreamSamples.slice(19)]], [[StreamSamples.slice(1)]]])
+        let frames = StreamSamples.packets(frames: [[StreamSamples.slice(19)], [StreamSamples.slice(1)]])
         let result10 = assembler.consume(.packet(frames[0], arrival: 0))
-        #expect(result10 != nil)
+        #expect(result10.count == 1)
         // A repeat of the finished frame's packet is ignored, and the next frame is intact.
         let result11 = assembler.consume(.packet(frames[0], arrival: 0))
-        #expect(result11 == nil)
+        #expect(result11.isEmpty)
         let result12 = assembler.consume(.packet(frames[1], arrival: 0))
-        #expect(result12 != nil)
+        #expect(result12.count == 1)
         #expect(assembler.counters.damaged == 0)
     }
 }
@@ -448,8 +408,20 @@ struct RTCPFeedbackTests {
         // The next interval counts from here.
         statistics.packet(extendedSequence: 110, timestamp: 44000, arrival: 110.0 / 60)
         #expect(statistics.reportBlock(source: 7, at: 3)[1] >> 24 == 0)
-        let words = RTCPFeedback.receiverReport(receiver: 9, block: block)
+        let words = RTCPFeedback.receiverReport(receiver: 9, blocks: [block])
         #expect(words.count == 11 && words[0] == 0x81c9_0007 && words[8] == 0x81ca_0002)
+        let four = RTCPFeedback.receiverReport(receiver: 9, blocks: Array(repeating: block, count: 4))
+        #expect(four.count == 29 && four[0] == 0x84c9_0019 && four[26] == 0x81ca_0002)
+    }
+
+    /// The device takes the four bits above the count for packets lost in a row, and slows down.
+    @Test(arguments: [0, 4095, 4096, 20_480, 65_535, UInt32.max])
+    func theCountOfPacketsStaysOutOfTheLossesInARow(packets: UInt32) {
+        let words = RTCPFeedback.receiverControl(receiver: 9, timestamp: 90_000, framePackets: 70_000, packets: packets)
+        #expect(RTCPFeedback.lostInARow(inReceiverControl: words) == 0)
+        #expect(words[7] >> 16 == packets % 4096)
+        #expect(words[7] & 0xffff == 0xea61)
+        #expect(words[5] == 0xffff)
     }
 
     /// The highest sequence number in the report that goes out, with the wraps above it (RFC 3550,
@@ -508,7 +480,24 @@ struct DecodeBacklogTests {
     private func frame(_ time: UInt32, type: UInt8 = 1) -> StreamFrame {
         StreamFrame(timestamp: time, pictures: [StreamPicture(tile: 0, units: [StreamSamples.slice(type)], trailer: nil,
                                                               isRandomAccess: type >= 16)],
-                    arrival: 0, packets: 1, bytes: 10)
+                    isFresh: type >= 16, arrival: 0, packets: 1, bytes: 10)
+    }
+
+    /// A strip that no waiting frame brings again must be put out though its frame is not shown.
+    @Test func saysWhichStripsAreSuperseded() {
+        func frame(_ time: UInt32, _ tiles: [Int], type: UInt8 = 1) -> StreamFrame {
+            StreamFrame(timestamp: time, pictures: tiles.map {
+                StreamPicture(tile: $0, units: [StreamSamples.slice(type)], trailer: nil, isRandomAccess: false)
+            }, isFresh: false, arrival: 0, packets: 1, bytes: 10)
+        }
+        var backlog = DecodeBacklog(capacity: 8)
+        for waiting in [frame(1, [0, 1, 3], type: 0), frame(2, [0, 3], type: 0), frame(3, [0]), frame(4, [0, 3])] { _ = backlog.push(waiting) }
+        var items: [DecodeBacklog.Item] = []
+        while let item = backlog.pop() { items.append(item) }
+        // The second has nothing that is not brought again, and no other picture needs it.
+        #expect(items.map(\.frame.timestamp) == [1, 3, 4])
+        #expect(items.map(\.superseded) == [[0, 3], [0, 3], []])
+        #expect(items.map(\.display) == [false, false, true])
     }
 
     @Test func showsOnlyTheNewestButDecodesEveryReference() {

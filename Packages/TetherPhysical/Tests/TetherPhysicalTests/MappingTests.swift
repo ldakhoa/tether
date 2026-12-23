@@ -205,6 +205,17 @@ struct DisplayMappingTests {
         #expect(PhysicalMapping.displayInfo(DisplaysResult(displays: [.init(nativeSize: [0, 0])])) == nil)
     }
 
+    /// A foldable's primary display is the cover one, also while it is off.
+    @Test func theDisplayToShowIsTheOneThatIsOn() {
+        func display(_ id: Int, active: Bool, primary: Bool) -> DisplaysResult.Display {
+            .init(type: .init(integrated: .init()), active: active, backlightState: active ? "activeOn" : "off", displayId: id,
+                  uniqueId: "display-\(id)", primary: primary)
+        }
+        #expect(DisplaysResult(displays: [display(1, active: false, primary: true), display(2, active: true, primary: false)]).shown?.displayId == 2)
+        #expect(DisplaysResult(displays: [display(1, active: true, primary: true), display(2, active: false, primary: false)]).shown?.displayId == 1)
+        #expect(DisplaysResult(displays: [.init(displayId: 1, primary: true)]).shown?.displayId == 1)
+    }
+
     @Test func orientationFromFixture() throws {
         let result = try Fixture.result("orientation", as: OrientationResult.self)
         #expect(PhysicalMapping.orientation(from: result) == .portrait)

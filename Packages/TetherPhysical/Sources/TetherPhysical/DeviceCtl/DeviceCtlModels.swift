@@ -235,6 +235,9 @@ struct DisplaysResult: Decodable, Hashable, Sendable {
             ?? builtIn.first { $0.active == true }
             ?? builtIn.first { $0.backlightState == "activeOn" }
     }
+
+    /// The display to show: on a foldable the one that is on, which need not be the primary one.
+    var shown: Display? { activePanel ?? primary }
 }
 
 struct AppearanceResult: Decodable, Hashable, Sendable {

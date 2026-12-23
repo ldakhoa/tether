@@ -62,10 +62,11 @@ struct StreamSimulationTests {
         #expect(statistics.framesDamaged == 0)
         #expect(statistics.framesShort == 0)
         #expect(abs(statistics.framesPerSecond - 60) < 3)
-        // The sender codes whole 16-pixel blocks (1328x2880); the receiver shows the screen.
+        // The sender codes whole 16-pixel blocks and one more row of them (1328x2896), as an iPhone
+        // does; the receiver shows the screen.
         #expect(result.shownSize == Self.full)
         if profile == .standard {
-            #expect(statistics.codedWidth == 1328 && statistics.codedHeight == 2880)
+            #expect(statistics.codedWidth == 1328 && statistics.codedHeight == 2896)
         }
     }
 
@@ -236,6 +237,32 @@ struct StreamSimulationTests {
         #expect(statistics.lossFraction > 0.02)
     }
 
+    /// An iPhone sends only the strips that changed, often the first and the last. The others stay as they
+    /// were, and a strip that got lost is not taken for one that was left out.
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason), arguments: [0, 0.02])
+    func stripsThatAreLeftOutStayAsTheyWere(loss: Double) throws {
+        var source = try Self.encoder(Self.small, .remoteDesktop, megabits: 2)
+        source.unchanged = { [[], [1, 2], [1, 2, 3], [2]][$0 % 4] }
+        var conditions = NetworkConditions()
+        conditions.loss = loss
+        conditions.reorderEvery = 7
+        conditions.seed = 42
+        let simulation = StreamSimulation(profile: .remoteDesktop, screen: Self.small, conditions: conditions, seconds: 5)
+        let result = simulation.run(&source, tiles: 4)
+        #expect(result.wrongPictures == 0)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.decodeFailures == 0)
+        #expect(!result.ended)
+        if loss == 0 {
+            #expect(result.framesShown == result.framesSent)
+            #expect(result.keyFramesSent == Self.openingKeyFrames)
+        } else {
+            #expect(result.packetsDropped > 0)
+            #expect(result.keyFramesSent > Self.openingKeyFrames)
+            #expect(result.framesShown > result.framesSent / 3)
+        }
+    }
+
     /// Ten minutes of simulated time with loss: nothing held by the receiver grows.
     @Test(arguments: DeviceStreamProfile.allCases)
     func tenMinutesWithLossStayBounded(_ profile: DeviceStreamProfile) throws {
@@ -246,6 +273,7 @@ struct StreamSimulationTests {
         var source = SyntheticNoise(tiles: profile.defaultTiles, keyBytes: 4000, frameBytes: 700, generator: SeededGenerator(seed: 3))
         let simulation = StreamSimulation(profile: profile, screen: Self.small, conditions: conditions, seconds: 600, decode: false)
         let result = simulation.run(&source, tiles: profile.defaultTiles)
+        #expect(result.slowedAt == nil)
         #expect(result.framesSent == 36000)
         #expect(result.shownFromBrokenChain == 0)
         #expect(Double(result.framesShown) > Double(result.framesSent) * 0.7)
@@ -259,22 +287,25 @@ struct StreamSimulationTests {
     func packetizedTrailerParsesBack(_ profile: DeviceStreamProfile) throws {
         // A slice that ends in two zero bytes, so the trailer needs emulation prevention.
         let slice = StreamSamples.slice(1, body: [137, 82, 0, 0])
-        var packetizer = SyntheticPacketizer(sequence: 1, source: StreamSamples.sender, profile: profile, screen: Self.full)
         let tiles = profile.defaultTiles
+        var packetizer = SyntheticPacketizer(sequence: 1, source: StreamSamples.sender, tiles: tiles, profile: profile, screen: Self.full)
         let datagrams = packetizer.packets(Array(repeating: [slice], count: tiles), timestamp: 500)
         #expect(datagrams.count == tiles)
         for (index, datagram) in datagrams.enumerated() {
             let packet = try #require(datagram.withUnsafeBytes { RTPPacket($0) })
-            #expect(packet.marker == (index == tiles - 1))
+            #expect(packet.marker)
+            #expect(packet.source == StreamSamples.sender + UInt32(index))
             let trailer = try #require(ControlTrailer.parse(packet.payload, features: profile.defaultFeatures))
-            #expect(packet.payload.count - trailer.length == slice.count)
+            // With the decoding order number of a strip.
+            #expect(packet.payload.count - trailer.length == slice.count + (tiles > 1 ? 2 : 0))
             #expect(trailer.payloads["SW"]?.count == 8)
             switch profile {
             case .standard:
-                // The size the picture is coded at: whole 16-pixel blocks.
-                #expect(trailer.resolution == PanelResolution(width: 1328, height: 2880))
+                // The size the picture is coded at: whole 16-pixel blocks and one more row of them.
+                #expect(trailer.resolution == PanelResolution(width: 1328, height: 2896))
             case .remoteDesktop:
-                #expect(trailer.payloads["POS"] == Data([0, 0, UInt8(index)]))
+                // Four strips of 720 rows, 2880 in all, for a screen of 2868.
+                #expect(trailer.payloads["POSE"] == Data([0, 0, UInt8((index * 720) >> 8), UInt8(index * 720 & 255), 0, 0]))
                 #expect(trailer.endsFrame(in: profile.defaultFeatures) == (index == tiles - 1))
             }
         }
@@ -863,6 +894,16 @@ struct DeviceStreamAnswerTests {
         let answer = try #require(DeviceStreamAnswer.parse(#"{"mode":7,"port":1,"receiver":2,"sender":3,"tiles":4}"#))
         #expect(answer.profile == .remoteDesktop)
         #expect(answer.featureList.bit(of: "EOD") == 1)
+    }
+
+    /// An iPhone answers mode 4 whichever profile it was asked for.
+    @Test(arguments: [("444f", 4, DeviceStreamProfile.remoteDesktop), ("420f", 1, .standard)])
+    func thePictureFormatTellsTheProfileWhenTheModeDoesNot(format: String, tiles: Int, profile: DeviceStreamProfile) throws {
+        let whole = try #require(DeviceStreamAnswer.parse(
+            #"{"mode":4,"pixelFormat":"\#(format)","port":1,"receiver":2,"sender":3,"tiles":\#(tiles)}"#))
+        #expect(whole.profile == profile)
+        let withoutFormat = try #require(DeviceStreamAnswer.parse(#"{"mode":4,"port":1,"receiver":2,"sender":3,"tiles":\#(tiles)}"#))
+        #expect(withoutFormat.profile == profile)
     }
 }
 
