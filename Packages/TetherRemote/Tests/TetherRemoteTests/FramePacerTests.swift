@@ -106,15 +106,15 @@ struct FramePacerTests {
         #expect(encoded.last?.arrived == arrivals.last)
     }
 
-    /// Seconds of a simulator's ticks at 59.96 Hz. A quarter of them get the app's own update
+    /// Seconds of a simulator's ticks at 59.96 Hz. One in `share` of them gets the app's own update
     /// `lag` ms later, the others show it already.
-    private func ticks(seconds: Int, lag: ClosedRange<Double>) -> [Double] {
+    private func ticks(seconds: Int, lag: ClosedRange<Double>, oneIn share: Int = 4) -> [Double] {
         let count = seconds * 60
         let times = jittered(count: count, every: 1000 / 59.96, amplitude: 0.5)
         let middle = (lag.lowerBound + lag.upperBound) / 2
         let lags = jittered(count: count, every: 0, amplitude: lag.upperBound - middle, from: middle)
         return zip(times, lags).enumerated().flatMap { index, tick in
-            index.isMultiple(of: 4) ? [tick.0, tick.0 + tick.1] : [tick.0]
+            index.isMultiple(of: share) ? [tick.0, tick.0 + tick.1] : [tick.0]
         }
     }
 
@@ -156,6 +156,21 @@ struct FramePacerTests {
         // Before and after, one picture a tick.
         #expect((595...605).contains(result.count { $0.at < 10_000 }))
         #expect((593...605).contains(result.count { $0.at > 20_020 }))
+    }
+
+    @Test(arguments: [1, 2, 3])
+    func anAnswerToATouchNeverWaitsHoweverManyTicksHaveOne(oneIn share: Int) {
+        // With an answer in each tick there are 120 updates a second, a third more than the credit
+        // allows for. What gives way is the tick before the answer, not the answer.
+        let arrivals = ticks(seconds: 30, lag: 4.5...6, oneIn: share)
+        let result = encodes(fps: 60, arrivals: arrivals, simulator: true, touched: 0...30_000)
+        let answers = zip(arrivals.dropFirst(), arrivals).filter { $0 - $1 < 8 }.map(\.0)
+        #expect(answers.count == 1800 / share)
+        let encoded = Dictionary(uniqueKeysWithValues: result.map { ($0.arrived, $0.at) })
+        #expect(answers.allSatisfy { encoded[$0] == $0 })
+        // No tick goes missing without its answer, nor waits longer than one takes to come.
+        #expect(result.allSatisfy { $0.at - $0.arrived < 6.6 })
+        #expect((share == 1 ? 2690...2716 : arrivals.count - 40...arrivals.count).contains(result.count))
     }
 
     @Test func aTouchDoesNotGiveTheEncoderMoreThanItHasTimeFor() {

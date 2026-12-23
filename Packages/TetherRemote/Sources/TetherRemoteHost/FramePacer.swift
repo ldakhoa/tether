@@ -12,8 +12,8 @@ import Foundation
 ///   compositor updates and leaves room for jitter at the stream's target rate.
 ///
 /// A simulator that repeatedly publishes two updates a tick is sampled once a tick, after the
-/// second. A tick without one still has a deadline. While the viewer touches the simulator, each
-/// update goes as soon as the encoder is free: the answer to a touch does not wait for company.
+/// second. A tick without one still has a deadline. While the viewer touches the simulator, both
+/// updates of a tick go: the answer to a touch does not wait for company.
 struct FramePacer {
     private(set) var fps: Int
     private(set) var interval: Duration
@@ -35,6 +35,8 @@ struct FramePacer {
     private var collectUntil: ContinuousClock.Instant?
     /// The least time between two encodes while the viewer touches the simulator, else nil.
     private var touchedGap: Duration?
+    /// Whether both updates of the simulator's present tick go.
+    private var encodesBoth = false
 
     init(fps: Int) {
         let fps = max(fps, 1)
@@ -65,14 +67,19 @@ struct FramePacer {
     ///
     /// `touched` says that the viewer is touching the simulator, or was a moment ago. Then both
     /// updates of a tick are encoded, a quarter of an interval apart or as long as the encoder
-    /// needs for a picture (`encodeTime`), and the credit comes back half as fast again, which
-    /// covers what a simulator publishes. An encoder that needs more than half an interval has no
-    /// time for them.
+    /// needs for a picture (`encodeTime`), and the credit comes back half as fast again. That
+    /// covers a second update in every other tick. When more ticks have one, the credit runs down,
+    /// and now and then a tick is encoded once, after its second update: the answer to a touch
+    /// still goes at once, and only the tick before it is left out. An encoder that needs more
+    /// than half an interval has no time for both.
     mutating func simulatorUpdate(
         at now: ContinuousClock.Instant, touched: Bool = false, encodeTime: Duration = .zero
     ) {
         let window = interval * 12
         collectUntil = nil
+        // The credit so far came back at the rate of the time before this update.
+        credit = credit(at: now)
+        creditTime = now
         let quick = touched && encodeTime <= interval / 2
         touchedGap = quick ? max(interval / 4, encodeTime) : nil
         // Two updates half an interval apart are one pair or two ticks. The longer reach while pairs
@@ -80,16 +87,21 @@ struct FramePacer {
         guard let tick, now - tick < interval * (isPairing(at: now) ? 0.6 : 0.5) else {
             tick = now
             tickEncoded = false
-            if !quick, isPairing(at: now) { collectUntil = now + partnerWait }
+            encodesBoth = quick && credit >= Self.reserve
+            if !encodesBoth, isPairing(at: now) { collectUntil = now + partnerWait }
             return
         }
         pairLags.append(now - tick)
         if pairLags.count > 24 { pairLags.removeFirst() }
         if let lastPair, now - lastPair < window { pairingUntil = now + window }
         lastPair = now
-        // Some of the credit is kept for the ticks, whose distance varies.
-        if !quick, tickEncoded, isPairing(at: now) || credit(at: now) < 3 { collectUntil = tick + interval * 1.1 }
+        if !(quick && encodesBoth), tickEncoded, isPairing(at: now) || credit < Self.reserve {
+            collectUntil = tick + interval * 1.1
+        }
     }
+
+    /// The credit that is kept for the ticks themselves, whose distance varies.
+    private static let reserve = 3.0
 
     private func isPairing(at now: ContinuousClock.Instant) -> Bool {
         pairingUntil.map { now < $0 } ?? false

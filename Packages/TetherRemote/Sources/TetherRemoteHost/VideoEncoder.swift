@@ -321,9 +321,11 @@ final class VideoEncoder: @unchecked Sendable {
                 lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: true))
                 return
             }
-            self?.gaveFrame.store(true, ordering: .relaxed)
-            let time = ContinuousClock.now - begun
-            self?.encodeTimes.withLock { $0 = $0.map { $0 + (time - $0) / 8 } ?? time }
+            // An encoder's first picture takes several times as long as those after it.
+            if let self, gaveFrame.exchange(true, ordering: .relaxed) {
+                let time = ContinuousClock.now - begun
+                encodeTimes.withLock { $0 = $0.map { $0 + (time - $0) / 8 } ?? time }
+            }
             output(frame)
         }
         guard status == noErr else {
