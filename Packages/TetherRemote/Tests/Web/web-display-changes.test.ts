@@ -24,6 +24,8 @@ class Page {
   changes = 0;
   /** The length of the device's screen: no stream has more pixels. */
   native = Infinity;
+  /** The device's screen, in points. */
+  points = { pointWidth: 120, pointHeight: 240 };
   /** What the host's answers to requests for a stream wait for. */
   answering?: Promise<void>;
   /** The stream the page took last. */
@@ -37,6 +39,7 @@ class Page {
   #handles = 0;
   #saved = new Map<string, PropertyDescriptor | undefined>();
   #deliver?: (frame: object) => void;
+  #reports = new Map<string, (report: object) => void>();
   #timestamp = 0;
 
   constructor(t: TestContext) {
@@ -125,7 +128,10 @@ class Page {
   mirror(stageId?: string): Mirror {
     const connection = {
       protocolVersion: 5, config: this.config,
-      on: () => () => {},
+      on: (type: string, handler: (report: object) => void) => {
+        this.#reports.set(type, handler);
+        return () => {};
+      },
       onVideoFrame: (_streamId: number, handler: (frame: object) => void) => { this.#deliver = handler; return () => {}; },
       startStream: async (
         options: { maxFps: number; maxLongSide: number }, _signal: AbortSignal, started: (info: object) => boolean,
@@ -133,11 +139,8 @@ class Page {
         this.requests.push({ maxFps: options.maxFps, maxLongSide: options.maxLongSide });
         const streamId = this.requests.length;
         if (this.answering) await this.answering;
-        const longSide = Math.min(options.maxLongSide || Infinity, this.native);
-        if (started({
-          streamId, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
-          width: longSide / 2, height: longSide, pointWidth: 120, pointHeight: 240,
-        })) this.running = streamId;
+        this.#longSide = Math.min(options.maxLongSide || Infinity, this.native);
+        if (started(this.#info(streamId))) this.running = streamId;
       },
       hostTimeToPageMs: () => undefined, roundTripMs: () => undefined,
       frameDisplayed() {}, frameSkipped() {}, frameDropped() {}, framesDiscarded() {},
@@ -156,6 +159,34 @@ class Page {
       onChange: () => { this.changes += 1; },
     });
   }
+
+  #longSide = 0;
+
+  #info(streamId: number) {
+    const { pointWidth, pointHeight } = this.points;
+    return {
+      streamId, deviceId: 'DEV-1', codec: 'h264', orientation: 'portrait',
+      width: Math.round(this.#longSide * pointWidth / pointHeight), height: this.#longSide, pointWidth, pointHeight,
+    };
+  }
+
+  /** Gives the device a screen of `points`, and its pictures the shape of that screen. */
+  showScreen(points: { pointWidth: number; pointHeight: number }) {
+    this.points = points;
+    this.picturePixels = { displayWidth: points.pointWidth, displayHeight: points.pointHeight };
+  }
+
+  /** Folds the device to a screen of `points`, whose first picture then comes. */
+  fold(points: { pointWidth: number; pointHeight: number }, posture: 'open' | 'closed') {
+    this.showScreen(points);
+    this.#reports.get('streamFormat')!({ info: this.#info(this.running) });
+    this.#reports.get('postureChanged')!({
+      streamId: this.running, posture, hingeAngle: posture === 'open' ? 180 : 0, displayRevision: (this.#revision += 1),
+    });
+    this.picture();
+  }
+
+  #revision = 0;
 
   /** Gives the page a keyframe of its stream, for its decoder to show or fail on. */
   keyframe() {
@@ -585,6 +616,48 @@ test('a device whose looks change is drawn anew on the stream it has', async (t)
     await page.pass(t, 1000);
     assert.equal(page.requests.length, requests, 'the stream was started again');
     assert.equal(mirror.status, 'live');
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('a foldable\'s stream the page did not take leaves the size for both screens to be asked for', async (t) => {
+  const page = new Page(t);
+  // The width decides the size of both screens, and the cover is the longer one by a little.
+  page.stage = { clientWidth: 500, clientHeight: 900 };
+  const inner = { pointWidth: 669, pointHeight: 951 };
+  page.showScreen(inner);
+  const mirror = await page.live(undefined, 'tile', {
+    id: 'DEV-1', platform: 'ios', kind: 'simulator', name: 'Test iPhone', modelIdentifier: 'iPhone19,4',
+  });
+  try {
+    page.fold(inner, 'open');
+    await page.pass(t, 1000);
+    page.picture();
+    await page.pass(t, 1000);
+    const before = page.requests.length;
+    const running = page.running;
+    const shown = page.requests.at(-1)!.maxLongSide;
+
+    let answer!: () => void;
+    page.answering = new Promise((resolve) => { answer = resolve; });
+    page.fold({ pointWidth: 466, pointHeight: 678 }, 'closed');
+    await page.pass(t, 1000);
+    const wanted = page.requests.at(-1)!.maxLongSide;
+    assert.equal(page.requests.length, before + 1);
+    assert.ok(wanted > shown + 2 && wanted < shown * 1.15, `asked for ${shown}, then ${wanted}`);
+    // A finger is down by the time the host answers.
+    page.touching = true;
+    answer();
+    await page.pass(t, 1000);
+    assert.equal(page.running, running, 'the new stream ended the gesture');
+    page.touching = false;
+    await page.pass(t, 1000);
+    assert.deepEqual(page.requests.slice(before).map(({ maxLongSide }) => maxLongSide), [wanted, wanted]);
+    assert.equal(page.running, before + 2);
+    page.picture();
+    await page.pass(t, 3000);
+    assert.equal(page.requests.length, before + 2, 'a stream sized for both screens was asked for again');
   } finally {
     mirror.destroy();
   }

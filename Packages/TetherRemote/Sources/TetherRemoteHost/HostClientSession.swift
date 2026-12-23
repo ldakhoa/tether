@@ -1156,6 +1156,12 @@ actor HostClientSession {
             let reportsFoldableModel = version >= 4 && isBrowser && StreamPipeline.isAppleFoldable(session.device)
             let fleetMember = clientID.flatMap { server.sessionPerson(forClient: $0)?.memberID }
             let videoSettings = fleetMember == nil ? server.browserVideo : server.browserVideo.forFleet()
+            var ended: (@Sendable () -> Void)?
+            if reportsFoldableModel {
+                ended = { [weak self] in
+                    Task { await self?.replacementEnded(streamID, of: request.deviceId) }
+                }
+            }
             let pipeline = StreamPipeline(
                 streamID: streamID, deviceID: request.deviceId, session: session, display: display, link: link,
                 maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide),
@@ -1166,7 +1172,8 @@ actor HostClientSession {
                 videoSettings: isBrowser ? videoSettings : nil,
                 statisticsLog: server.logsStreamStatistics ? server.log : nil,
                 liveCounts: liveCounts,
-                access: grant
+                access: grant,
+                ended: ended
             )
             let info = try await pipeline.prepare()
             guard !closed else { await pipeline.stop(); return }
@@ -1176,7 +1183,7 @@ actor HostClientSession {
             }
             if reportsFoldableModel {
                 for stream in streams.values where stream.deviceID == request.deviceId {
-                    await stream.retireFoldableModel()
+                    await stream.retireFoldableModel(for: streamID)
                 }
             }
             // Shutdown, a registry refresh or a reconnect may have retired this session
@@ -1194,6 +1201,14 @@ actor HostClientSession {
             if server.microphones.enabled { await reportMicrophone(pipeline) }
         } catch {
             if !closed { link.send(.reply(requestId: requestID, result: .failed(RemoteError(error)))) }
+        }
+    }
+
+    /// A stream that others of its device stood back for has ended, or never came to run. A browser that
+    /// did not take it goes on with the one it has.
+    private func replacementEnded(_ streamID: UInt32, of deviceID: String) async {
+        for stream in streams.values where stream.deviceID == deviceID {
+            await stream.replacementEnded(streamID)
         }
     }
 

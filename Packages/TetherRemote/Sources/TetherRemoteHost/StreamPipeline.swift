@@ -44,8 +44,16 @@ actor StreamPipeline {
     private var lastFormat: StreamInfo?
     private var displayRevision: UInt32 = 1
     private var foldable3D: Foldable3DAnimator?
+    /// The streams of the same device that were started since and still run. While there is one, this
+    /// stream's model stands still: the viewer is about to show the other's.
+    private struct Replacements {
+        var streams: Set<UInt32> = []
+        /// Whether a frame of the model was held back.
+        var heldFrame = false
+    }
     // The replacement stream's reply and the old model's last frame must reach the socket in order.
-    private let modelRetired = Mutex(false)
+    private let replacements = Mutex(Replacements())
+    /// What the viewer last asked the model to be drawn for; nil while it wants none.
     private var pendingViewport: Foldable3DAnimator.Viewport?
     private var loadingFoldable3D = false
     private var foldable3DUnavailable = false
@@ -140,6 +148,8 @@ actor StreamPipeline {
     /// The session access the stream was let in with, on a Mac that keeps sessions: no picture
     /// leaves once it is revoked, even before the stream has been stopped.
     private let access: SessionAccessGrant?
+    /// Called once, when the stream stops for whatever reason.
+    private let ended: (@Sendable () -> Void)?
 
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
@@ -148,11 +158,13 @@ actor StreamPipeline {
         videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
         liveCounts: HostLiveCounts = .unowned,
-        access: SessionAccessGrant? = nil
+        access: SessionAccessGrant? = nil,
+        ended: (@Sendable () -> Void)? = nil
     ) {
         self.statisticsLog = statisticsLog
         self.liveCounts = liveCounts
         self.access = access
+        self.ended = ended
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
@@ -386,7 +398,7 @@ actor StreamPipeline {
     func configureFoldableModel(
         enabled: Bool, viewWidth: Float, viewHeight: Float, pixelsPerPoint: Float, appearance: RemoteAppearance
     ) async {
-        guard !stopped, !modelRetired.withLock({ $0 }) else { return }
+        guard !stopped else { return }
         guard reportsFoldableModel, foldable, appleFoldable else {
             if enabled { link.send(.foldableModelUnavailable(streamId: streamID)) }
             return
@@ -410,19 +422,26 @@ actor StreamPipeline {
         pendingViewport = viewport
         if let animator = foldable3D {
             await animator.updateViewport(viewport)
-            return
+        } else {
+            await startFoldableModel()
         }
+    }
+
+    /// Draws the model the viewer asked for, unless a stream started since holds it back.
+    private func startFoldableModel() async {
+        guard !stopped, foldable3D == nil, pendingViewport != nil, !isReplaced else { return }
         if foldable3DUnavailable {
             link.send(.foldableModelUnavailable(streamId: streamID))
             return
         }
         guard !loadingFoldable3D else { return }
         loadingFoldable3D = true
+        defer { loadingFoldable3D = false }
         let model = await Foldable3DStore.shared.model()
-        loadingFoldable3D = false
-        guard !stopped, let latestViewport = pendingViewport else { return }
+        if model == nil { foldable3DUnavailable = true }
+        // One held back meanwhile is started when the other stream has ended.
+        guard !stopped, let latestViewport = pendingViewport, !isReplaced else { return }
         guard let model else {
-            foldable3DUnavailable = true
             link.send(.foldableModelUnavailable(streamId: streamID))
             return
         }
@@ -445,30 +464,63 @@ actor StreamPipeline {
                     statisticsLog: statisticsLog,
                     liveCounts: liveCounts
                 ) { [weak self] message in
-                    self?.modelRetired.withLock { retired in
-                        if !retired { self?.whileAccessed { link.send(message) } }
+                    self?.replacements.withLock { replacements in
+                        if replacements.streams.isEmpty {
+                            self?.whileAccessed { link.send(message) }
+                        } else {
+                            replacements.heldFrame = true
+                        }
                     }
                 }
             }
-            guard !stopped, pendingViewport != nil else {
+            guard !stopped, let viewport = pendingViewport else {
                 await animator.stop()
                 return
             }
             foldable3D = animator
+            await animator.updateViewport(viewport)
+            await holdOrResume(animator)
         } catch {
             foldable3DUnavailable = true
             link.send(.foldableModelUnavailable(streamId: streamID))
         }
     }
 
+    private nonisolated var isReplaced: Bool { replacements.withLock { !$0.streams.isEmpty } }
+
     /// Freeze the old shell before sending the reply that switches the browser to the replacement.
-    /// Its video remains live until the browser stops the old stream.
-    func retireFoldableModel() {
-        modelRetired.withLock { $0 = true }
-        pendingViewport = nil
+    /// Its video remains live until the browser stops the old stream. The browser may keep the old
+    /// stream instead (see `replacementEnded`), so the model goes on following the device and what
+    /// the browser asks for, without being drawn.
+    func retireFoldableModel(for replacement: UInt32) {
+        _ = replacements.withLock { $0.streams.insert(replacement) }
+        // The reply does not wait for the main actor: no frame is sent from here on anyway.
+        if let animator = foldable3D { Task { await holdOrResume(animator) } }
+    }
+
+    /// Goes on with the model once no stream started since this one still runs.
+    func replacementEnded(_ replacement: UInt32) async {
+        guard replacements.withLock({ $0.streams.remove(replacement) != nil && $0.streams.isEmpty }), !stopped else { return }
         if let animator = foldable3D {
-            foldable3D = nil
-            Task { @MainActor in animator.stop() }
+            await holdOrResume(animator)
+        } else {
+            await startFoldableModel()
+        }
+    }
+
+    /// Brings the animator in line with `replacements`, as they are by the time it runs.
+    private nonisolated func holdOrResume(_ animator: Foldable3DAnimator) async {
+        await MainActor.run {
+            let (replaced, held) = replacements.withLock { replacements in
+                let replaced = !replacements.streams.isEmpty
+                defer { if !replaced { replacements.heldFrame = false } }
+                return (replaced, replacements.heldFrame)
+            }
+            if replaced {
+                animator.pause()
+            } else if held || animator.isPaused {
+                animator.resume()
+            }
         }
     }
 
@@ -543,6 +595,7 @@ actor StreamPipeline {
             foldable3D = nil
             Task { @MainActor in animator.stop() }
         }
+        ended?()
         for task in tasks { task.cancel() }
         tasks.removeAll()
         frameTask?.cancel()
