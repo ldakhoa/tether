@@ -338,7 +338,7 @@ struct FoldableXcodeModelTests {
             view.configure(MirrorNSView.Configuration(device: device, orientation: .landscapeRight, hingeAngle: angle))
             view.show(FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3))
             // The first frame reaches the view on a main-actor task, the model's a moment later.
-            for _ in 0..<200 where !view.isDrawingModel {
+            for _ in 0..<Self.longestWait where !view.isDrawingModel {
                 view.layout()
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -690,7 +690,7 @@ struct FoldableXcodeModelTests {
         view.foldableModelSource = { model.copy() }
         view.configure(MirrorNSView.Configuration(device: device, orientation: .portrait, hingeAngle: 0))
         view.show(FakeDisplay(pixelSize: CGSize(width: coverScreen.width * 3, height: coverScreen.height * 3), scale: 3))
-        for _ in 0..<200 where !view.isDrawingModel {
+        for _ in 0..<Self.longestWait where !view.isDrawingModel {
             view.layout()
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -726,8 +726,12 @@ struct FoldableXcodeModelTests {
             screenCenter: CGPoint(x: screen.midX, y: screen.midY), viewSize: size, pixelsPerPoint: 1)
     }
 
+    /// How many times 10 ms a test waits for the model at most. The first drawing of all takes a virtual Mac
+    /// more than two seconds.
+    private static let longestWait = 3000
+
     private func waitUntilDrawn(_ layers: FoldableModelLayers) async throws {
-        for _ in 0..<200 where !layers.isDrawn {
+        for _ in 0..<Self.longestWait where !layers.isDrawn {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(layers.isDrawn)
