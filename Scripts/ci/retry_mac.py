@@ -25,7 +25,7 @@ def unassigned_mac(run_id, attempt):
     if len(jobs) != page["total_count"] or len(failures) != 1:
         return None
     job = failures[0]
-    if not (job["name"] == "macOS checks" and job["labels"] == ["macos-26"]
+    if not (job["name"] == "macOS checks" and job["labels"] == ["xcode-27"]
             and job["run_attempt"] == attempt and job["status"] == "completed"
             and job["conclusion"] == "cancelled" and job.get("runner_id") == 0
             and job.get("steps") == []):
