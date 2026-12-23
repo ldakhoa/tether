@@ -381,6 +381,26 @@ tether control off "Test iPhone"                    # stop controlling it, and r
   agents get the same reason: run `tether control on <device>`. Agents have the matching tools,
   `set_up_device_control` and `remove_device_control`, which they use only when you ask.
 
+### Remembering an unlock code
+
+With control enabled, run `tether unlock --device "Test iPhone"` from another terminal, use
+MCP `request_user` with reason `device_locked`, or choose **Request Unlock on Mac** in the paired
+browser. Respond at the terminal running `tether serve`. You can always unlock the device
+yourself and press Return, or type `decline`.
+
+On a team-signed, interactive standalone host with Touch ID and a Secure Enclave, the local
+terminal also offers these commands during a device unlock request.
+
+- `remember` opens a hidden prompt. Start with an empty passcode field on the device. Enter
+  four or six digits once. The server saves the code only when the device reports an unlock.
+  If it stays locked, check the device before typing `remember` again.
+- `touchid` requests local biometric authentication to use this device’s saved code once.
+- `forget` removes the saved copy and leaves the handoff open.
+
+Only enter a code at the hidden prompt. Never put it on a command line or in a tool request.
+The server uses a separate Keychain service for each standalone state directory. The Mac app
+has its own copy. Detached hosts, demo devices and Fleet sessions have no terminal vault.
+
 ## Host Android emulators and connected devices
 
 `tether serve` discovers both Apple and Android devices by default. Use `--android-only` for a

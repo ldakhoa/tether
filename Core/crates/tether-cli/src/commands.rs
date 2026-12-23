@@ -3724,6 +3724,18 @@ fn builds(p: &Parsed) -> Built {
     plan("build_history", args)
 }
 
+fn unlock(p: &Parsed) -> Built {
+    let device = p
+        .value("device")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("missing device (use --device with a name or id from `tether devices`)")?;
+    let mut args = Map::new();
+    args.insert("device".into(), json!(device));
+    args.insert("reason".into(), json!("device_locked"));
+    args.insert("message".into(), json!("Please unlock this device."));
+    plan("request_user", args)
+}
+
 fn ask(p: &Parsed) -> Built {
     positional(p, 0, "message for the person")?;
     let mut args = Map::new();
@@ -5530,6 +5542,17 @@ are left out unless --real-devices is given.",
         notes: "The same file as Help ▸ Export Diagnostics…: names, the user name, the home folder, serial numbers and device identifiers are removed. It needs no approval, opens no window or Finder, and sends nothing anywhere; the person attaches it to a bug report themselves. It needs Tether.app: the standalone host does not offer it.",
         example: "tether diagnostics\n  tether diagnostics --output ./reports",
         build: diagnostics,
+    },
+    Cmd {
+        name: "unlock",
+        group: Group::Control,
+        summary: "Request an unlock for a named device and wait for the handoff.",
+        usage: "--device <device>",
+        options: &[],
+        max_positionals: 0,
+        notes: "Uses request_user with reason device_locked. In the Mac mirror the person can enter the code or use Touch ID for a remembered code. Existing Automation settings still apply. Never pass a passcode here. Check the screen after the handoff.",
+        example: "tether unlock --device 'Test iPhone'",
+        build: unlock,
     },
     Cmd {
         name: "ask",
@@ -10612,6 +10635,13 @@ mod tests {
             json!({"message": "Sign in", "reason": "device_locked"}),
         );
         assert!(refused("ask", &[]).starts_with("missing message"));
+        maps(
+            &["unlock", "--device", "Test iPhone"],
+            "request_user",
+            json!({"device": "Test iPhone", "reason": "device_locked", "message": "Please unlock this device."}),
+        );
+        assert!(refused("unlock", &[]).starts_with("missing device"));
+        assert!(!refused("unlock", &["-d", "Test iPhone", "extra"]).is_empty());
         maps(
             &[
                 "goal",

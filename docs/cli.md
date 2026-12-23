@@ -113,6 +113,13 @@ The separate [replay server](flows.md#replaying-one-flow-from-an-agent) can perf
 configure it only for an agent trusted to control the selected test device. Its optional
 [`--watch-hub` setting](flows.md#watching-one-agent-replay) allows live screen sharing.
 
+## Request an unlock
+
+Run `tether unlock --device "Test iPhone"` to ask for an unlock. This sends the same
+`device_locked` request as MCP `request_user`. The person can use the [Mac mirror’s
+keypad or Touch ID](devices.md). Existing Automation permissions apply. The CLI takes no
+passcode. A terminal handoff can ask the person to unlock the device manually. Check the
+screen after completion, and stop if the request is declined.
 
 ## Targeting elements
 

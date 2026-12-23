@@ -506,6 +506,9 @@ tether buffer stop
 
 - `request_user`: `message`*, `device`, `reason` (`authentication` | `device_locked` | `other`).
 
+  For an unlock, send `{"device":"Test iPhone","reason":"device_locked","message":"Please unlock this device."}`.
+  The person can use Touch ID in the Mac mirror. Never include a passcode. Check the device after the handoff.
+
 ## Visual review
 
 - `request_review`: `message`*, `device`, `format` (`text` | `json`). Freezes the device's screen
@@ -744,6 +747,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether batch <file.json \| ->` | `batch` |
 | `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
 | `tether goal <goal> [--app a] [--max-steps n] [--save file] [--agent claude-code\|codex\|antigravity]` | `run_goal` |
+| `tether unlock --device <device>` | `request_user` with `device_locked` |
 | `tether ask <message> [--reason r]` | `request_user` |
 | `tether review request <message>`, `tether review [list] [--open] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-after]`, `tether review save [--request id] [--approved\|--declined] [--prompt p] [--title t] [--note text]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |

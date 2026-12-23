@@ -9,6 +9,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
+| Remember Passcode with Touch ID | No | 4 or 6 digits on a supported Mac with control enabled | No | No |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -202,9 +203,27 @@ screenshots instead. Audio playback is independent of the lock screen.
 On a device with control set up and live keyboard and button support, choose **Unlock…** to press
 Home and open a numeric keypad on the Mac, even if the mirror doesn't show the device's keypad.
 Click one digit at a time. Tether checks that the device still requires a passcode before sending
-each key. It doesn't save the passcode or retry it. The device decides whether to unlock, and the
+each key. Manual entry never saves the passcode. The device decides whether to unlock, and the
 keypad closes when it does. If the device doesn't accept keys, requires the first unlock after
 a restart, or uses a passcode with letters, unlock it on the device itself.
+
+To remember a code, start with an empty passcode field on the device. Check **Remember
+Passcode** before typing and choose 4 or 6 digits. Use the same number pad once. Tether
+sends the code at the selected length and saves it only after the device reports an unlock.
+If it stays locked, check the device and enter the code again. Tether never retries on its
+own. iOS reports lock state, so Tether cannot distinguish a simultaneous Face ID unlock.
+For other lengths leave the checkbox off and enter the code manually.
+
+Choose **Unlock with Touch ID** to use the saved copy once. This requires a team-signed Mac
+app, Secure Enclave and enrolled Touch ID. The Mac’s Keychain stores an encrypted copy for
+this device, separate from Settings → Automation. Choose **Forget Passcode** in the keypad
+to remove it. If you change the enrolled fingerprints, forget the old copy and save it again.
+
+An agent can request an unlock with `request_user` or `tether unlock --device "Test iPhone"`.
+The Mac banner offers **Unlock…** for the matching locked mirror. A verified remembered entry
+finishes that request. For manual entry, choose **I’m Done** when finished. Agents cannot
+read the code or use this copy without Touch ID. Existing Automation permissions and its
+separately saved passcodes still apply.
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until

@@ -119,7 +119,7 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 | 设备 | 使用场景示例 |
 | --- | --- |
 | **iOS 模拟器** | 模拟面容 ID 验证失败、发送推送通知、用视频模拟摄像头输入，或检查 Web 视图。 |
-| **iPhone / iPad** | 通过 USB 或 Wi-Fi 测试双指手势、检查辅助功能元素，或通过代理捕获网络请求。 |
+| **iPhone / iPad** | 通过 USB 或 Wi-Fi 测试双指手势、检查辅助功能元素，或通过代理捕获网络请求。 可在 Mac 上通过触控 ID 使用已保存的设备密码。 |
 | **Android 模拟器** | 结账前保存快照，降低网速、模拟来电，再恢复快照重复测试。 |
 | **Android 真机** | 更改应用权限、查看实时日志、检查可调试应用的文件，或查看折叠屏设备的内外屏切换。 |
 

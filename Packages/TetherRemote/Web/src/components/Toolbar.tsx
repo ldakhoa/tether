@@ -1,6 +1,6 @@
 // Keep the Mac's navigation, capture and rotation controls below the mirror.
 
-import { Mic, Trash2 } from 'lucide-react';
+import { LockKeyholeOpen, Mic, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { pageMicrophone } from '../lib/microphone.ts';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
@@ -34,6 +34,8 @@ interface ToolbarProps {
   /** When the recording under way began, in `Date.now()` time. */
   recordingStartedAt: number | null;
   onPressButton: (button: HardwareButton) => void;
+  onRequestUnlock?: () => void;
+  unlocking: boolean;
   onGoBack: () => void;
   onScreenshot: () => void;
   onToggleRecording: () => void;
@@ -89,6 +91,8 @@ export function Toolbar({
   recordingStartedAt,
   onPressButton,
   onGoBack,
+  onRequestUnlock,
+  unlocking,
   onScreenshot,
   microphoneStatus,
   onToggleRecording,
@@ -189,6 +193,14 @@ export function Toolbar({
           </MacTooltip>
         )}
 
+        {onRequestUnlock && (
+          <MacTooltip label={unlocking ? 'Waiting for the Mac…' : 'Request Unlock on Mac'} side="top">
+            <button type="button" className="capsule-button" aria-label="Request Unlock on Mac"
+              disabled={!connected || unlocking} onClick={onRequestUnlock}>
+              <LockKeyholeOpen className="icon w-4 h-4" />
+            </button>
+          </MacTooltip>
+        )}
         <MacTooltip label="Screenshot" shortcut={SHORTCUTS.screenshot.symbols} side="top">
           <button
             id="button-screenshot"

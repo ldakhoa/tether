@@ -163,13 +163,11 @@ to ask in), nothing ran: tell the person what to run themselves; never restart T
 
 ## 9. Hand the device to the person
 
-When the task gives you an account, sign in with it yourself. Some things only a person can do:
-Face ID or Touch ID, a passcode, any other sign-in or its approval, a purchase, a captcha,
-unlocking a phone. Do not try to defeat or guess them.
-Call `request_user` with `message` (one sentence: what they should do, such as "Approve the
-purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
-`other`). It waits until they say it is done, however long that takes. After "done", read the
-screen again (section 4) before you go on. If they decline, or nobody is there, stop and ask how to continue.
+Sign in with a provided account. Leave other sign-ins, purchases, captchas, biometrics and passcodes to the person.
+Never guess, request or send a passcode. Only the person can use the mirror’s Touch ID copy.
+Call `request_user` with the `device`, a one-sentence `message` and `reason` (`authentication`, `device_locked` or `other`).
+For a locked phone use `device_locked` or `tether unlock --device "Test iPhone"`.
+Wait for the person. After "done", read the screen again (section 4). If they decline or nobody answers, stop and ask how to continue.
 `handle_alert` leaves personal prompts to the person. When `get_alert` says only they can answer, call `request_user`.
 Request visual feedback with `request_review` (`message`, `device`). To edit saved annotations, pass the `editToken` from `list_reviews` or `get_review` JSON as `edit_token` with `review_id` in `save_review`. Reopen a changed review first. Call `resolve_note` (`review_id`, `note`, `summary`) once fixed. A fresh crop checks who holds the original device. Use `capture_after: false` for no live read or `needs_user: true` for help. Offline, omit the device filter or use the exact saved ID.
 

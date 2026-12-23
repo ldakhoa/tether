@@ -827,6 +827,28 @@ async fn cancelling_withdraws_a_pending_approval() {
 // MARK: Handoff
 
 #[tokio::test]
+async fn unlock_handoff_targets_only_the_named_device_and_respects_decline() {
+    use tether_core::host::{HandoffProvider, HandoffReason, HandoffRequest};
+    struct Decline;
+    #[async_trait::async_trait]
+    impl HandoffProvider for Decline {
+        async fn request_user(&self, request: HandoffRequest) -> HandoffOutcome {
+            assert_eq!(request.device_id.as_deref(), Some("FAKE-IPAD"));
+            assert_eq!(request.reason, HandoffReason::DeviceLocked);
+            HandoffOutcome::Declined
+        }
+    }
+    let h = Harness::with(vec![], |host| {
+        host.handoff = Some(std::sync::Arc::new(Decline));
+    });
+    let args = json!({"device":"FAKE-IPAD", "reason":"device_locked", "message":"Unlock"});
+    assert!(matches!(
+        h.call("request_user", args).await,
+        Err(ToolFailure::Denied(_))
+    ));
+}
+
+#[tokio::test]
 async fn hands_over_to_the_user() {
     let h = Harness::new(vec![]);
     let done = h

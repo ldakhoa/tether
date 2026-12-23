@@ -13,12 +13,19 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
         let continuation: CheckedContinuation<HandoffOutcome?, Never>
     }
 
+    typealias Unlock = @Sendable (TerminalUnlock.Action, DeviceID) async throws -> Bool
+    private let unlock: Unlock?
+    private var entering: Task<Bool, any Error>?
     private var interactive: Bool
     private var pending: [Pending] = []
     private let output: DaemonOutput
     private let deviceName: @Sendable (DeviceID) async -> String?
 
-    init(interactive: Bool, output: DaemonOutput, deviceName: @escaping @Sendable (DeviceID) async -> String? = { _ in nil }) {
+    init(
+        interactive: Bool, output: DaemonOutput, unlock: Unlock? = nil,
+        deviceName: @escaping @Sendable (DeviceID) async -> String? = { _ in nil }
+    ) {
+        self.unlock = unlock
         self.interactive = interactive
         self.output = output
         self.deviceName = deviceName
@@ -46,9 +53,23 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
     }
 
     /// Takes a line typed at the daemon's terminal when it answers a waiting request: an empty line
-    /// or `done`, or `decline`. Returns false for any other line, which is left to the approvals.
-    func answer(_ input: String) -> Bool {
-        guard !pending.isEmpty else { return false }
+    /// or `done`, `decline`, or an explicit local unlock action on a named lock request.
+    /// Other lines are left to the approvals.
+    func answer(_ input: String) async -> Bool {
+        guard let request = pending.first?.request else { return false }
+        if let action = TerminalUnlock.Action(rawValue: input), let unlock,
+           request.reason == .deviceLocked, let id = request.deviceID {
+            let task = Task { try await unlock(action, id) }
+            entering = task
+            defer { entering = nil }
+            do {
+                let done = try await task.value
+                if done, pending.first?.request.id == request.id { resolveFirst(.done) }
+            } catch {
+                if !task.isCancelled { output.emit("handoff", "Unlock unavailable. Check the device or unlock it manually.") }
+            }
+            return true
+        }
         switch input {
         case "", "done": resolveFirst(.done)
         case "decline": resolveFirst(.declined)
@@ -59,6 +80,7 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
 
     /// The terminal closed: requests still waiting go to the caller's terminal, or fail.
     func close() {
+        entering?.cancel()
         interactive = false
         for item in pending { item.continuation.resume(returning: nil) }
         pending.removeAll()
@@ -66,6 +88,7 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
 
     private func cancel(_ id: UUID) {
         guard let index = pending.firstIndex(where: { $0.request.id == id }) else { return }
+        if index == 0 { entering?.cancel() }
         let item = pending.remove(at: index)
         report(item.request, outcome: "cancelled")
         item.continuation.resume(returning: .cancelled)
@@ -81,9 +104,11 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
 
     private func show(_ request: HandoffRequest, device: String?) {
         let client = request.client?.name ?? "An agent"
-        let target = device.map { " on \($0)" } ?? ""
+        let target = (device ?? request.deviceID?.rawValue).map { " on \($0)" } ?? ""
+        let local = unlock != nil && request.reason == .deviceLocked && request.deviceID != nil
+            ? "\nOn a locked iPhone or iPad with control, start with an empty field. Type remember for hidden entry, touchid to use a saved code, or forget to remove it." : ""
         output.emit(
-            "handoff", "[\(client)] needs you\(target): \(request.message)\nPress Return when you are done, or type decline.",
+            "handoff", "[\(client)] needs you\(target): \(request.message)\nPress Return when you are done, or type decline.\(local)",
             fields: ["id": request.id.uuidString, "client": client, "message": request.message,
                      "device": request.deviceID?.rawValue ?? "", "choices": "done/decline"]
         )
