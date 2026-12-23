@@ -230,6 +230,8 @@ struct ConnectionSwitchTests {
             if let frame { video.send(frame) }
         }
 
+        func close() { video.finish() }
+
         func frames() -> AsyncStream<DisplayFrame> {
             viewers.withLock { $0 += 1 }
             return video.stream { [weak self] in self?.viewers.withLock { $0 -= 1 } }
@@ -240,6 +242,8 @@ struct ConnectionSwitchTests {
     final class FakeCaptureSource: Sendable {
         private let available: Mutex<Bool>
         private let attempts = Mutex(0)
+        /// Opening takes this long, whether it is still wanted or not.
+        let openingDelay = Mutex(Duration.zero)
         /// What each capture shows from the start.
         private let frame: Mutex<DisplayFrame?>
         private let latest = Mutex<FakeCapture?>(nil)
@@ -260,6 +264,8 @@ struct ConnectionSwitchTests {
         var opener: PhysicalDeviceSession.CaptureOpener {
             { [self] record, _ in
                 attempts.withLock { $0 += 1 }
+                let delay = openingDelay.withLock { $0 }
+                if delay > .zero { await Task.detached { try? await Task.sleep(for: delay) }.value }
                 guard record.descriptor.connection == .usb, available.withLock({ $0 }) else { return nil }
                 let capture = FakeCapture(frame: frame.withLock { $0 })
                 latest.withLock { $0 = capture }
@@ -1182,6 +1188,70 @@ struct ConnectionSwitchTests {
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
         await phone.close()
+    }
+
+    /// Someone, a recording for instance, keeps a display's frames when the session closes: they end.
+    @Test(arguments: [false, true])
+    func closingTheSessionEndsTheScreenCapture(hasPicture: Bool) async throws {
+        let frame = hasPicture ? DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1) : nil
+        let backend = backend(FakeDeviceCtl(transport: "wired"), capture: FakeCaptureSource(frame: frame))
+        _ = try await backend.devices()
+        let session = try #require(try await backend.openSession(for: Self.phone) as? PhysicalDeviceSession)
+        let capture = try #require(session.display as? FakeCapture)
+        let early = capture.frames()
+        await session.invalidate()
+        #expect(await Self.count(early) == (hasPicture ? 1 : 0))
+        #expect(await Self.count(capture.frames()) == 0)
+        #expect(!capture.isRunning)
+    }
+
+    /// The mirror moved on to another source, and a recording stayed with the one it had.
+    @Test func closingTheSessionEndsTheSourcesItLeft() async throws {
+        let deviceCtl = FakeDeviceCtl(transport: "wired")
+        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        _ = try await backend.devices()
+        let session = try #require(try await backend.openSession(for: Self.phone) as? PhysicalDeviceSession)
+        let capture = try #require(session.display as? FakeCapture)
+        let captured = capture.frames()
+        deviceCtl.setTransport("localNetwork")
+        _ = try await backend.devices()
+        await session.followingFinished()
+        let screenshots = try #require(session.display as? PollingDisplay)
+        let polled = screenshots.frames()
+        deviceCtl.setTransport("wired")
+        _ = try await backend.devices()
+        await session.followingFinished()
+        #expect(session.display is FakeCapture && session.display !== capture)
+
+        // Until then they stay as they are.
+        #expect(capture.isRunning)
+        capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1))
+        await session.invalidate()
+        #expect(await Self.count(captured) == 1)
+        _ = await Self.count(polled)
+    }
+
+    @Test(arguments: [nil, "inner"])
+    func aCaptureThatOpensAfterTheSessionClosedIsEnded(panel: String?) async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: panel == nil ? (752, 1334) : (704, 1000)), panel: panel)
+        #expect(try await phone.reaches { phone.streams })
+        captures.openingDelay.withLock { $0 = .milliseconds(500) }
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        #expect(captures.last == nil)
+        await phone.close()
+        #expect(try await phone.reaches { captures.last != nil })
+        let capture = try #require(captures.last)
+        #expect(await Self.count(capture.frames()) == 0)
+        #expect(phone.session.display !== capture)
+    }
+
+    /// The number of frames until the stream ends.
+    private static func count(_ stream: AsyncStream<DisplayFrame>) async -> Int {
+        var count = 0
+        for await _ in stream { count += 1 }
+        return count
     }
 
     @Test func preferredSoundFollowsTheCable() async throws {

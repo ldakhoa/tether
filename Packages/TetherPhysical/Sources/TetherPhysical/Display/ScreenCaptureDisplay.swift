@@ -170,6 +170,8 @@ public enum ScreenCaptureSources {
 protocol OnDemandDisplay: DeviceDisplay {
     /// Whether someone has them now.
     var isRunning: Bool { get }
+    /// Stops for good: every stream of frames ends, and so does one that is taken later, at once.
+    func close()
 }
 
 /// Live frames from a device's screen over USB through AVFoundation. Every frame is a
@@ -207,6 +209,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
         var transferFunction: String?
         var subscribers = 0
         var running = false
+        var closed = false
     }
 
     private let state: Mutex<State>
@@ -401,7 +404,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
     private func retain() {
         let start = state.withLock { state -> Bool in
             state.subscribers += 1
-            guard !state.running else { return false }
+            guard !state.running, !state.closed else { return false }
             state.running = true
             return true
         }
@@ -424,6 +427,16 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
             let session = self.session
             sessionQueue.async { session.stopRunning() }
         }
+    }
+
+    func close() {
+        state.withLock { state in
+            state.closed = true
+            state.running = false
+        }
+        let session = self.session
+        sessionQueue.async { session.stopRunning() }
+        broadcaster.finish()
     }
 
     fileprivate func received(_ sampleBuffer: CMSampleBuffer) {

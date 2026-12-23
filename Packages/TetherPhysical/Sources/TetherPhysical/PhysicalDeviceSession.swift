@@ -112,6 +112,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         var capture: (any DeviceDisplay)? {
             didSet {
                 guard oldValue !== capture else { return }
+                left(oldValue)
                 captureWatch?.cancel()
                 captureWatch = nil
                 guard previewsAudio else { return }
@@ -139,7 +140,27 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// the cable or the preference changes.
         var captureIsSilent = false
         /// Screenshots, when there is no live stream and the device has a display.
-        var polling: PollingDisplay?
+        var polling: PollingDisplay? {
+            didSet { if oldValue !== polling { left(oldValue) } }
+        }
+        /// The displays shown before, as long as someone still has them: a recording may go on with one.
+        var leftDisplays: [LeftDisplay] = []
+
+        struct LeftDisplay {
+            weak var display: (any DeviceDisplay)?
+        }
+
+        private mutating func left(_ display: (any DeviceDisplay)?) {
+            guard let display else { return }
+            leftDisplays.removeAll { $0.display == nil || $0.display === display }
+            leftDisplays.append(LeftDisplay(display: display))
+        }
+
+        /// Everything that may still have a consumer: the sources in use, and those left before.
+        var displays: [any DeviceDisplay] {
+            [capture, polling].compactMap { $0 } + leftDisplays.compactMap(\.display)
+        }
+
         /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
         var revision = 0
         /// The connection `follow(_:)` was last given, and the task moving the mirror to it.
@@ -479,7 +500,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     if isForSound { mirror.captureWatch = watchForFirstPicture(of: capture) { shown.load(ordering: .relaxed) } }
                     return true
                 }
-                guard attached else { continue }
+                guard attached else {
+                    Self.close(capture)
+                    continue
+                }
                 await PanelVideo.forward(capture, attached: {
                     self.mirror.withLock { $0.capture === capture && !$0.invalidated }
                 }, waitingForPicture: {
@@ -616,16 +640,16 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 listed.descriptor = device
                 // Waits for macOS to offer the device's screen, which follows the cable by a moment.
                 // Without it (no camera access) the mirror stays on the display stream or screenshots.
-                if let opened = await openCapture(listed, displayInfo), !Task.isCancelled {
+                if let opened = await openCapture(listed, displayInfo) {
                     let swapped = mirror.withLock { mirror -> Bool in
-                        guard mirror.wanted == .usb, wantsCapture(mirror), !mirror.invalidated else { return false }
+                        guard !Task.isCancelled, mirror.wanted == .usb, wantsCapture(mirror), !mirror.invalidated else { return false }
                         mirror.capture = opened
                         if offersDisplayStream { mirror.captureWatch = watchForFirstPicture(of: opened) { opened.latestFrame != nil } }
                         mirror.polling = nil
                         mirror.revision += 1
                         return true
                     }
-                    if swapped { announceDisplay() }
+                    if swapped { announceDisplay() } else { Self.close(opened) }
                 } else {
                     mirror.withLock { mirror in
                         mirror.captureMissedAt = .now
@@ -634,12 +658,14 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     }
                 }
             } else if hasCapture, wanted != .usb || !captures {
-                mirror.withLock { mirror in
+                let left = mirror.withLock { mirror in
+                    guard !mirror.invalidated else { return false }
                     mirror.capture = nil
                     if capabilities.contains(.display) { mirror.polling = makePollingDisplay() }
                     mirror.revision += 1
+                    return true
                 }
-                announceDisplay()
+                if left { announceDisplay() }
             }
             let settled = mirror.withLock { mirror -> Bool in
                 guard (mirror.wanted == wanted && wantsCapture(mirror) == captures) || mirror.invalidated else { return false }
@@ -1849,7 +1875,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
         orientations.finish()
         screenStates.finish()
-        let (following, video) = mirror.withLock { mirror -> (Task<Void, Never>?, Task<Void, Never>?) in
+        let (following, video, displays) = mirror.withLock { mirror -> (Task<Void, Never>?, Task<Void, Never>?, [any DeviceDisplay]) in
             mirror.invalidated = true
             mirror.pendingPanelFrame = nil
             mirror.previewsAudio = false
@@ -1860,14 +1886,21 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mirror.panelRelease?.cancel()
             mirror.panelRelease = nil
             defer { mirror.following = nil; mirror.panelVideo = nil }
-            return (mirror.following, mirror.panelVideo)
+            return (mirror.following, mirror.panelVideo, mirror.displays)
         }
         following?.cancel()
-        mirror.withLock { $0.polling }?.stop()
+        // Whoever has their frames, a recording for instance, would otherwise wait for more for ever.
+        for display in displays { Self.close(display) }
         activeDisplays.finish()
         remoteHID?.invalidate()
         await video?.value
         await driver?.stop()
+    }
+
+    /// Ends the streams of a source of the mirror for good.
+    private static func close(_ display: any DeviceDisplay) {
+        (display as? PollingDisplay)?.stop()
+        (display as? any OnDemandDisplay)?.close()
     }
 
     // MARK: Helpers
