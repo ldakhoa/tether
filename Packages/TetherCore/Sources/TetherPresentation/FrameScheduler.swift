@@ -65,6 +65,9 @@ public struct FrameScheduler: Sendable {
     /// How long before frames would have to wait for the deadline the window server has to be awake for them, in
     /// seconds.
     private static let near = 0.001_5
+    /// How close the refreshes of a display faster than 60 Hz follow each other at least, in seconds; how close
+    /// frames do that come for every one of them, as a share of that; and how many such in a row it takes.
+    private static let everyRefresh = (fast: 1.0 / 75, share: 1.5, frames: 8)
 
     public var tuning: Tuning
     /// Whether someone is touching the device. A quick answer counts for more then than an even rhythm, so
@@ -79,7 +82,12 @@ public struct FrameScheduler: Sendable {
     private(set) var latest = -TimeInterval.infinity
     /// Whether frames like the last one come so shortly before the deadline that a window server which sleeps in
     /// between could miss them.
-    private(set) var isNearDeadline = false
+    private var isNearDeadline = false
+    /// How many frames in a row came for every refresh of a fast display.
+    private var frequent = 0
+    /// Whether the window server should make a picture for every refresh by itself. Near the deadline it would
+    /// miss frames otherwise, and those that come 120 times a second it leaves out in runs, however early they are.
+    var needsServerAwake: Bool { isNearDeadline || frequent >= Self.everyRefresh.frames }
 
     /// What arrival and source time of recent frames differed by, oldest first.
     private var delays: [TimeInterval] = []
@@ -135,6 +143,8 @@ public struct FrameScheduler: Sendable {
             } else {
                 isFirst = gap > tuning.pause
             }
+            let isFrequent = display.map { $0.interval < Self.everyRefresh.fast && sourceTime - last.source < Self.everyRefresh.share * $0.interval }
+            frequent = isFrequent == true && !isFirst ? frequent + 1 : 0
         }
         learn(delay, arrival: arrival)
 
@@ -165,6 +175,7 @@ public struct FrameScheduler: Sendable {
         offset = nil
         rememberedSpread = 0
         last = nil
+        frequent = 0
         forgetPhases()
     }
 

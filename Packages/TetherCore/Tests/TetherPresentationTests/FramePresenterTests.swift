@@ -449,6 +449,26 @@ struct FramePresenterTests {
         #expect(calls(knowsDisplay: false).isEmpty)
     }
 
+    @Test("It is also kept awake while frames come for every refresh of a display faster than 60 Hz, at whatever time of it",
+          arguments: [(120.0, 120.0, true), (120, 90, true), (90, 90, true), (60, 120, false), (120, 60, false), (60, 60, false)])
+    func keepsServerAwakeForEveryRefresh(_ rate: Double, _ framesPerSecond: Double, _ isAwake: Bool) {
+        for (saysWhenDrawn, place) in [(true, 0.002), (true, 0.004), (false, 0.002), (false, 0.004)] {
+            let mirror = Self.mirror(phase: (0.010 - place) * rate, rate: rate)
+            // The first ten seconds at that rate, and the others at half of it, at the same times of the refresh.
+            var number = 0.0
+            mirror.play(Stream(seconds: 20, framesPerSecond: framesPerSecond, seed: 1, clockDrift: 0, pause: { _ in
+                number += 1
+                return number <= 10 * framesPerSecond ? 0 : 1 / framesPerSecond
+            }) { _ in 0 }, saysWhenDrawn: saysWhenDrawn)
+            guard isAwake else {
+                #expect(mirror.calls.isEmpty)
+                continue
+            }
+            #expect((mirror.calls.first ?? .infinity) < 100.2 && (109.5..<110.1).contains(mirror.calls.last ?? 0))
+            #expect(zip(mirror.calls, mirror.calls.dropFirst()).allSatisfy { (0.2..<0.3).contains($1 - $0) })
+        }
+    }
+
     @Test("When frames that came shortly before the deadline are over, so is that, whatever comes now and then")
     func letsServerSleep() {
         let mirror = Self.mirror(phase: 0.6, rate: 60)

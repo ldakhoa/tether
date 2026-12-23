@@ -249,7 +249,7 @@ public final class FramePresenter: Sendable {
             // A layer made from here on starts with this picture.
             state.shown = picture
             let marker = state.scheduler.display == nil ? nil : state.server.nextMarker(at: now)
-            let staysAwake = state.scheduler.isNearDeadline && state.awakeUntil - now < PictureLayer.staysAwake / 2
+            let staysAwake = state.scheduler.needsServerAwake && state.awakeUntil - now < PictureLayer.staysAwake / 2
             if staysAwake { state.awakeUntil = now + PictureLayer.staysAwake }
             return (state.outputs.compactMap { $0.layer.map(Output.init) }, marker, staysAwake)
         }
@@ -312,8 +312,9 @@ public final class PictureLayer: CALayer {
     ///
     /// With nothing new to show it sleeps, and a frame that comes at the last moment before the deadline for a
     /// refresh then misses it about every second time. So something that nobody sees moves while frames come
-    /// then, and only then: on a display with ProMotion it makes twice as many pictures for that as for a
-    /// device's 60 frames.
+    /// then. Without that it also leaves out one in eight of 120 frames a second for seconds at a time, so the same
+    /// happens while they come for every refresh of a fast display. At other times it would only cost: a display
+    /// with ProMotion makes twice as many pictures for it as for a device's 60 frames.
     func keepServerAwake() {
         let motion = CABasicAnimation(keyPath: "position.x")
         motion.isAdditive = true
