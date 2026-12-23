@@ -53,24 +53,33 @@ struct AndroidLiveTests {
         #expect(first.pixelSize == display.info.pixelSize)
         step("first frame", "\(Int(first.pixelSize.width))×\(Int(first.pixelSize.height)) after \(format(clock.now - frameStart))")
 
-        // A tap that changes the screen: Settings › Display opens the Display page.
-        _ = try await session.launchApp(bundleID: "com.android.settings", options: AppLaunchOptions(terminateRunning: true))
-        let displayRow = try await waitForElement(session) { $0.label == "Display" }
+        // A tap that changes the screen: Settings › Display ("Display & touch" on newer Androids) opens
+        // the Display page. On many screens its row is below the fold.
+        try await openSettings(session)
+        let displayRow = try await scrollToElement(session, by: -0.3) { $0.label?.hasPrefix("Display") == true }
         #expect(try await session.uiTree().first { $0.label == "Dark theme" } == nil)
         try await session.tap(at: displayRow.center)
         _ = try await waitForElement(session) { $0.label == "Dark theme" }
-        step("tap", "tapped Display at \(displayRow.center); the tree now shows Dark theme")
+        step("tap", "tapped \(displayRow.label ?? "") at \(displayRow.center); the tree now shows Dark theme")
 
         // Back returns to the Settings list.
         try await session.press(.back)
-        _ = try await waitForElement(session) { $0.label == "Network & internet" }
+        _ = try await waitForElement(session) { $0.label == "Sound & vibration" }
+        _ = try await scrollToElement(session, by: 0.3) { $0.label == "Network & internet" }
         step("back", "back on the Settings list")
 
         // Typing into a field: Settings search.
-        let search = try await waitForElement(session) { $0.label == "Search settings" }
+        let search = try await scrollToElement(session, by: 0.3) { $0.label == "Search settings" }
         try await session.tap(at: search.center)
         let field = try await waitForElement(session) { $0.role == "TextField" }
         try await session.tap(at: field.center)
+        // The first keys are lost when they come before the field takes them, which it does shortly after the
+        // keyboard is there.
+        try await waitUntil {
+            let dump = try await session.runShell("dumpsys input_method").output
+            return AndroidParsing.keyboardShown(inInputMethodDump: dump) == true
+        }
+        try await Task.sleep(for: .seconds(1))
         try await session.typeText("tether")
         let typed = try await waitForElement(session) { $0.role == "TextField" && $0.value == "tether" }
         step("type", "the search field holds \"\(typed.value ?? "")\"")
@@ -81,8 +90,7 @@ struct AndroidLiveTests {
         step("home", "\(try await session.foregroundApp()?.bundleID ?? "?") is in front")
 
         // Rotation (in Settings, which turns; the home screen stays portrait).
-        _ = try await session.launchApp(bundleID: "com.android.settings", options: AppLaunchOptions(terminateRunning: true))
-        _ = try await waitForElement(session) { $0.label == "Network & internet" }
+        try await openSettings(session)
         try await session.setOrientation(.landscapeLeft)
         #expect(try await session.readOrientation() == .landscapeLeft)
         try await Task.sleep(for: .seconds(1))
@@ -126,7 +134,10 @@ struct AndroidLiveTests {
         #expect(try await session.settings().contentSize == .extraLarge)
         try await session.apply(.contentSize(before.contentSize ?? .large))
         #expect(try await session.settings().contentSize == before.contentSize)
-        // Android records GPS fixes while an app listens, so show a map first.
+        // Android records GPS fixes while an app listens, so show a map first, which may ask before it does.
+        for permission in ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"] {
+            _ = try await session.runShell("pm grant com.google.android.apps.maps android.permission.\(permission)")
+        }
         try await session.openURL(URL(string: "geo:0,0")!)
         try await Task.sleep(for: .seconds(2))
         try await session.setSimulatedLocation(GeoLocation(latitude: 48.8584, longitude: 2.2945))
@@ -175,16 +186,50 @@ struct AndroidLiveTests {
         throw CancellationError()
     }
 
+    /// Opens Settings on its first page. Its search is another app in the same task, which would stay in front.
+    private func openSettings(_ session: AndroidSession) async throws {
+        for search in ["com.android.settings.intelligence", "com.google.android.settings.intelligence"] {
+            _ = try await session.runShell("am force-stop \(search)")
+        }
+        _ = try await session.launchApp(bundleID: "com.android.settings", options: AppLaunchOptions(terminateRunning: true))
+        _ = try await waitForElement(session) { $0.label == "Network & internet" }
+    }
+
     private func waitForElement(
-        _ session: AndroidSession, timeout: Duration = .seconds(15), _ predicate: @escaping (UIElement) -> Bool
+        _ session: AndroidSession, timeout: Duration = .seconds(15), sourceLocation: SourceLocation = #_sourceLocation,
+        _ predicate: @escaping (UIElement) -> Bool
     ) async throws -> UIElement {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if let tree = try? await session.uiTree(), let element = tree.first(where: predicate) { return element }
             try await Task.sleep(for: .milliseconds(300))
         }
-        Issue.record("no matching element on screen")
+        await recordScreen(session, "no matching element on screen", sourceLocation)
         throw CancellationError()
+    }
+
+    /// Moves a list by this share of the screen's height at a time, up when negative, until it shows the element.
+    private func scrollToElement(
+        _ session: AndroidSession, by share: Double, sourceLocation: SourceLocation = #_sourceLocation,
+        _ predicate: @escaping (UIElement) -> Bool
+    ) async throws -> UIElement {
+        let screen = try #require(session.display).info.pointSize
+        let middle = CGPoint(x: screen.width / 2, y: screen.height * 0.6)
+        for _ in 0..<10 {
+            if let tree = try? await session.uiTree(), let element = tree.first(where: predicate) { return element }
+            let end = CGPoint(x: middle.x, y: middle.y + screen.height * share)
+            try await session.swipe(from: middle, to: end, duration: .milliseconds(400))
+            // Until the list has come to rest.
+            try await Task.sleep(for: .seconds(1))
+        }
+        await recordScreen(session, "no matching element in the list", sourceLocation)
+        throw CancellationError()
+    }
+
+    /// Fails at the step that waited, with what the screen shows instead.
+    private func recordScreen(_ session: AndroidSession, _ problem: String, _ sourceLocation: SourceLocation) async {
+        let elements = (try? await session.uiTree())?.flattened().map { "\($0.role) \($0.label ?? "") = \($0.value ?? "")" } ?? []
+        Issue.record("\(problem): \(elements.joined(separator: ", "))", sourceLocation: sourceLocation)
     }
 }
 
