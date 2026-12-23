@@ -37,11 +37,9 @@ actor MirrorPasscode {
     @MainActor
     static func enter(_ value: Passcode, send: (Int) async throws -> Void) async throws {
         guard value.isNumeric else { throw Failure.invalid }
-        try await value.withText { text in
-            for byte in text.utf8 {
-                try Task.checkCancellation()
-                try await send(Int(byte - 48))
-            }
+        for byte in value.withText({ $0.utf8 }) {
+            try Task.checkCancellation()
+            try await send(Int(byte - 48))
         }
     }
 
