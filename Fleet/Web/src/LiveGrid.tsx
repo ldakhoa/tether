@@ -142,7 +142,8 @@ export function LiveGrid({ refresh }: { refresh: number }) {
             onClick={() => inspect(detail ? null : feed.id)}>{detail ? 'Back' : 'Watch'}</Button>
         </div>
         {active.includes(feed.id)
-          ? <GridPreview id={feed.id} inspect={!!detail} latest={feed.latest} age={feed.age === null ? null : feed.age + offset} />
+          ? <GridPreview id={feed.id} device={feed.device} platform={feed.platform}
+              inspect={!!detail} latest={feed.latest} age={feed.age === null ? null : feed.age + offset} />
           : <div className="grid h-64 place-content-center bg-muted/60 text-xs text-secondary">{visible.has(feed.id) ? 'Open Watch to preview' : 'Preview paused'}</div>}
       </section>)}
     </div>

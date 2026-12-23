@@ -92,6 +92,7 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   late renewals, starts and attempts to reopen or take over the expired session.
   If a boot is in progress, cleanup must finish before another lease can start.
 - **Live Grid** shows [agent sessions explicitly shared with the team](fleet-device-control.md#share-with-everyone-on-the-team).
+  Previews use the device name, platform and screen proportions to draw a frame like the one in Web Remote.
   Choose **Watch** to inspect the activity without taking control. Return to **List** for
   normal session actions. Only the publisher can opt in, with `--share-live --live-grid`.
   A page can also stay with one device: a

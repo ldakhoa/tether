@@ -5,6 +5,7 @@ on:
     paths:
       - "Fleet/**"
       - "Packages/TetherWebShared/**"
+      - "Packages/TetherRemote/Web/src/lib/frame*.ts"
       - "Core/crates/tether-hub/web/**"
       - "docs/**"
       - "**/README*.md"
@@ -17,6 +18,7 @@ on:
     paths:
       - "Fleet/**"
       - "Packages/TetherWebShared/**"
+      - "Packages/TetherRemote/Web/src/lib/frame*.ts"
       - "Core/crates/tether-hub/web/**"
       - "docs/**"
       - "**/README*.md"
