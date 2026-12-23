@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import TetherDaemonCore
 import TetherCore
@@ -107,4 +108,27 @@ private var terminal: [String: Any] { ["experimental": ["tether/terminal": [Stri
 
     let detached = DaemonHandoff(interactive: false, output: DaemonOutput(json: true))
     #expect(await detached.requestUserIfAttended(HandoffRequest(message: "Sign in")) == nil)
+}
+
+@Test func theDaemonsTerminalKeepsAnUnverifiedUnlockPendingForAnotherAttempt() async throws {
+    let attempts = Mutex<[DeviceID]>([])
+    let handoff = DaemonHandoff(interactive: true, output: DaemonOutput(json: true), unlock: { action, id in
+        #expect(action == .remember)
+        return attempts.withLock {
+            $0.append(id)
+            return $0.count == 2
+        }
+    })
+    let request = HandoffRequest(deviceID: "phone", reason: .deviceLocked, message: "Unlock")
+    let task = Task { await handoff.requestUserIfAttended(request) }
+    defer { task.cancel() }
+    for _ in 0..<100 {
+        if await handoff.answer("remember") { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(attempts.withLock { $0.count } == 1)
+    try #require(await handoff.answer("remember"))
+    #expect(await task.value == .done)
+    #expect(attempts.withLock { $0 } == ["phone", "phone"])
+    #expect(await handoff.answer("remember") == false)
 }

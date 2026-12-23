@@ -60,6 +60,7 @@ import {
   SET_SETTING_TOOL,
   SYSTEM_ACTION_TOOL,
   assistantButton,
+  canRequestUnlock,
   buttonNote,
   canMute,
   deviceRowMenu,
@@ -2710,6 +2711,24 @@ function RemoteApp() {
     }
   }, [showToast]);
 
+  const [unlocking, setUnlocking] = useState(false);
+  const requestUnlock = useCallback(async () => {
+    const device = selectedDeviceRef.current;
+    const connection = connectionRef.current;
+    if (!device || !connection || unlocking) return;
+    setUnlocking(true);
+    showToast(`Waiting for someone at the Mac to unlock ${device.name}…`);
+    try {
+      const result = await connection.request(id => callToolMessage(id, device.id, 'request_unlock', {}));
+      const message = replyText(result, 'unlock reply');
+      if (selectedDeviceRef.current?.id === device.id && connectionRef.current === connection) showToast(message);
+    } catch (error) {
+      if (selectedDeviceRef.current?.id === device.id && connectionRef.current === connection) showToast(errorMessage(error));
+    } finally {
+      setUnlocking(false);
+    }
+  }, [showToast, unlocking]);
+
   const goBack = useCallback(async () => {
     const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
@@ -3226,6 +3245,9 @@ function RemoteApp() {
       recordingStartedAt={fleet ? browserRecording.startedAt : recording?.startedAt ?? null}
       onDiscardRecording={fleet ? browserRecording.discard : undefined}
       onPressButton={pressButton}
+      unlocking={unlocking}
+      onRequestUnlock={canRequestUnlock(selectedDevice, toolNameSet)
+        ? () => void requestUnlock() : undefined}
       onGoBack={() => void goBack()}
       onScreenshot={takeScreenshot}
       onToggleRecording={toggleRecording}

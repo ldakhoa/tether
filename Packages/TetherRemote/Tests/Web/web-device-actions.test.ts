@@ -8,6 +8,7 @@ import {
   canColdBoot,
   canDelete,
   canMute,
+  canRequestUnlock,
   canRename,
   canWipeData,
   deletePrompt,
@@ -339,4 +340,15 @@ test('on a device someone else holds, the row greys out what acts and keeps what
     deviceRowMenu(emulator({ state: 'booted' }), context({ held: null })),
     deviceRowMenu(emulator({ state: 'booted' }), context()),
   );
+});
+
+test('unlock requests require a connected physical iPhone or iPad and an attended host', () => {
+  const tools = new Set(['request_unlock']);
+  assert.equal(canRequestUnlock(phone({ state: 'booted' }), tools), true);
+  assert.equal(canRequestUnlock(phone({ state: 'booted', platform: 'ipadOs' }), tools), true);
+  assert.equal(canRequestUnlock(phone({ state: 'booted' }), new Set()), false);
+  assert.equal(canRequestUnlock(phone({ state: 'shutdown' }), tools), false);
+  assert.equal(canRequestUnlock(simulator(), tools), false);
+  assert.equal(canRequestUnlock(phone({ state: 'booted', platform: 'android' }), tools), false);
+  assert.equal(canRequestUnlock(null, tools), false);
 });

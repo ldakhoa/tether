@@ -1087,7 +1087,7 @@ impl Tool {
                 "Build an Xcode project (with xcodebuild) or an Android Gradle project (with gradlew) for the device, then install and launch the app, after the user approves; on failure it returns the compiler errors."
             }
             Self::RequestUser => {
-                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a purchase, a captcha, a sign-in whose account you were not given) and wait until they say it is done or decline."
+                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a purchase, a captcha, a sign-in whose account you were not given) and wait until they say it is done or decline. For an unlock, specify device and reason device_locked. The Mac mirror offers local keypad or Touch ID entry. Never include a passcode."
             }
             Self::Batch => {
                 "Run known steps in order on one device. Give a step wait_for only for a transition you have seen, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."

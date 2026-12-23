@@ -13,6 +13,43 @@ import TetherHost
 /// that ask the person only while someone is at its terminal.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct AgentToolRunnerTests {
+    @Test func unlockOnlyHandsOffTheNamedPhoneAtAnAttendedHost() async throws {
+        final class Person: HandoffProvider {
+            let requests = Mutex<[HandoffRequest]>([])
+            func requestUser(_ request: HandoffRequest) async -> HandoffOutcome {
+                requests.withLock { $0.append(request) }
+                return .done
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var phone = FakeBackend.sampleDevices(backendID: "fake")[0]
+        phone.kind = .physical
+        phone.platform = .iOS
+        phone.state = .booted
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [phone])])
+        await registry.refresh()
+        let person = Person()
+        let server = Self.makeServer(registry: registry, folder: folder)
+        let attendance = Attendance()
+        let runner = AgentToolRunner(server: server, isAttended: { attendance.isAttended },
+                                     unlock: BrowserUnlock(registry: registry, person: person))
+        let call = Self.call("request_unlock", on: phone.id.rawValue)
+        await #expect(throws: RemoteToolRefusal.self) { try await runner.call(call) }
+        attendance.isAttended = true
+        #expect(await runner.askingTools().contains("request_unlock"))
+        await #expect(throws: RemoteToolRefusal.self) { try await runner.call(Self.call("request_unlock", on: "other")) }
+        await #expect(throws: RemoteToolRefusal.self) {
+            try await runner.call(Self.call("request_unlock", on: call.deviceID, #"{"device":"other"}"#))
+        }
+        _ = try await runner.call(call)
+        let requests = person.requests.withLock { $0 }
+        #expect(requests.count == 1)
+        #expect(requests.first?.deviceID == phone.id)
+        #expect(requests.first?.reason == .deviceLocked)
+        withExtendedLifetime(server) {}
+    }
+
     /// Whether someone is at the daemon's terminal, changed while a runner holds it.
     private final class Attendance: Sendable {
         private let attended = Mutex(false)

@@ -563,7 +563,9 @@ struct LiveInputSessionTests {
             .key(usage: 0x28, down: true), .key(usage: 0x28, down: false),
         ])
         await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput(.digit(10)) }
+        #expect(try await !session.confirmsUnlock())
         setup.deviceCtl.passcodeRequired.withLock { $0 = false }
+        #expect(try await session.confirmsUnlock())
         await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput(.digit(3)) }
         #expect(channel.sent.count == 8)
         await session.invalidate()

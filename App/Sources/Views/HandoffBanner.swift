@@ -18,6 +18,7 @@ struct HandoffBanner: View {
     /// The person's choice: the mode (nil for Save & Enter, which keeps it) and the passcode they
     /// typed, if they typed one.
     var letTetherDoIt: (AutomationMode?, String?) -> Void = { _, _ in }
+    var mirror: MirrorModel?
     let answer: (HandoffOutcome) -> Void
 
     @State private var typed = ""
@@ -47,6 +48,13 @@ struct HandoffBanner: View {
                 Text(requester)
                     .font(.caption)
                     .foregroundStyle(.theme.secondaryText)
+                if let mirror, item.request.offersMirrorUnlock(for: mirror.device.id),
+                   let session = mirror.unlockSession {
+                    UnlockButton(mirror: mirror, session: session) { answer(.done) }
+                        .id(ObjectIdentifier(session))
+                        .disabled(isWorking)
+                        .padding(.vertical, 4)
+                }
                 if asksForPasscode {
                     HStack(spacing: 8) {
                         SecureField("Device Passcode", text: $typed)
@@ -127,6 +135,12 @@ struct HandoffBanner: View {
     }
 }
 
+extension HandoffRequest {
+    func offersMirrorUnlock(for id: DeviceID) -> Bool {
+        reason == .deviceLocked && deviceID == id
+    }
+}
+
 /// The oldest request for a place in a window: a device's mirror, and in the main window the
 /// requests that name no device. Nothing when there is none.
 struct HandoffBannerSlot: View {
@@ -134,6 +148,7 @@ struct HandoffBannerSlot: View {
     /// The main window also shows requests that name no device.
     let includesUnassigned: Bool
     var takesKeys = true
+    var mirror: MirrorModel?
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -153,7 +168,8 @@ struct HandoffBannerSlot: View {
                     letTetherDoIt: { mode, typed in
                         guard let device else { return }
                         Task { await model.automation.letTetherDoIt(item, device: device, mode: mode, typed: typed) }
-                    }
+                    },
+                    mirror: mirror
                 ) { center.answer(item.id, with: $0) }
                 .id(item.id)
                 .transition(.move(edge: .top).combined(with: .opacity))

@@ -78,7 +78,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let server = host.agentServer
     reviewService.attach(server: server)
     let browserTools = BrowserJevSettings(
-        AgentToolRunner(server: server), keys: Preferences.jevKeys,
+        AgentToolRunner(server: server, unlock: LaunchOptions.current.headless == nil
+            ? BrowserUnlock(registry: registry, person: handoffs) : nil), keys: Preferences.jevKeys,
         read: { Preferences.jevScope() },
         write: { UserDefaults.standard.set($0, forKey: Preferences.jevEnabled) }
     )
