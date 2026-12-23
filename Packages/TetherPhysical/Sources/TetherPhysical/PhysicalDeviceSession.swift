@@ -121,7 +121,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             }
         }
         var directCapture: (any DeviceDisplay)? { panel == nil ? capture : nil }
-        /// Waits for the first picture of `capture` when the device also offers its display stream.
+        /// Looks after `capture` as long as it is the source (`watchCapture`).
         var captureWatch: Task<Void, Never>?
         var previewsAudio = false {
             didSet {
@@ -136,7 +136,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// stream. When it could not be opened (no camera access) or showed nothing, the stream
         /// goes on until the cable or the preference changes.
         var prefersPanelCapture: Bool { prefersSound && captureMissedAt == nil }
-        /// That capture was opened but sent no picture: the mirror stays on the display stream until
+        /// That capture was opened but sent no picture, or none any more: the mirror stays on the display stream until
         /// the cable or the preference changes.
         var captureIsSilent = false
         /// Screenshots, when there is no live stream and the device has a display.
@@ -179,6 +179,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// When the driver last answered that a recorded gesture had played.
     private let lastAnswer = Mutex<ContinuousClock.Instant?>(nil)
     private static let logger = Logger(subsystem: "dev.tether.physical", category: "Touch")
+    private static let mirrorLogger = Logger(subsystem: "dev.tether.physical", category: "Mirror")
     let mirror: Mutex<Mirror>
 
     /// devicectl names the device by its CoreDevice identifier.
@@ -325,6 +326,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         )
         if capture == nil, capabilities.contains(.display) {
             session.mirror.withLock { $0.polling = session.makePollingDisplay(panel: panel) }
+        } else if let capture {
+            session.mirror.withLock { $0.captureWatch = session.watchCapture(capture) }
         }
         session.announceDisplay()
         return session
@@ -497,7 +500,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     if isForSound, !mirror.prefersSound { return false }
                     mirror.capture = capture
                     mirror.captureMissedAt = nil
-                    if isForSound { mirror.captureWatch = watchForFirstPicture(of: capture) { shown.load(ordering: .relaxed) } }
+                    if isForSound { mirror.captureWatch = watchPanelCapture(capture) { shown.load(ordering: .relaxed) } }
                     return true
                 }
                 guard attached else {
@@ -644,7 +647,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     let swapped = mirror.withLock { mirror -> Bool in
                         guard !Task.isCancelled, mirror.wanted == .usb, wantsCapture(mirror), !mirror.invalidated else { return false }
                         mirror.capture = opened
-                        if offersDisplayStream { mirror.captureWatch = watchForFirstPicture(of: opened) { opened.latestFrame != nil } }
+                        mirror.captureWatch = watchCapture(opened)
                         mirror.polling = nil
                         mirror.revision += 1
                         return true
@@ -677,6 +680,29 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         mirror.withLock { $0.following = nil }
     }
 
+    /// Has the mirror leave macOS's screen capture when that shows nothing, stops, or stands still while the
+    /// screen moves on. Nothing else would: its last picture just stays.
+    private func watchCapture(_ capture: any DeviceDisplay) -> Task<Void, Never> {
+        let timing = timing
+        // Without a display stream there is nothing better to show than what the capture has yet to send.
+        let first = offersDisplayStream ? watchForFirstPicture(of: capture) { capture.latestFrame != nil } : nil
+        return Task { [weak self] in
+            var silence = CaptureSilence(timing, at: .now)
+            await withTaskCancellationHandler {
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: timing.captureSilence / 5) } catch { return }
+                    guard let next = await self?.check(capture, silence) else { return }
+                    silence = next
+                }
+            } onCancel: { first?.cancel() }
+        }
+    }
+
+    /// The same for a foldable's capture, whose later pauses `PanelVideo.forward` sees and screenshots fill.
+    private func watchPanelCapture(_ capture: any DeviceDisplay, hasShown: @escaping @Sendable () -> Bool) -> Task<Void, Never> {
+        watchForFirstPicture(of: capture, hasShown: hasShown)
+    }
+
     /// Has the mirror go back to the display stream when macOS's screen capture was opened but shows no
     /// picture. Only the time counts in which someone waits for one and the device is known to have its
     /// screen on and unlocked: a locked or dark device shows nothing on any source.
@@ -690,7 +716,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 if !isWaiting {
                     waitingSince = nil
                 } else if let waitingSince, now - waitingSince >= limit {
-                    self?.leaveSilentCapture(capture, hasShown: hasShown)
+                    self?.leaveSilentCapture(capture, unless: hasShown)
                     return
                 } else if waitingSince == nil {
                     waitingSince = .now
@@ -700,19 +726,62 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
-    private func isWaitingForPicture(of capture: any DeviceDisplay) async -> Bool {
+    /// One look at the capture, and at the device's screen itself when nothing has come for a while. Nil
+    /// once the capture is not the mirror's source any more.
+    private func check(_ capture: any DeviceDisplay, _ silence: CaptureSilence) async -> CaptureSilence? {
+        guard mirror.withLock({ $0.capture === capture && !$0.invalidated }) else { return nil }
+        var silence = silence
+        let source = capture as? any OnDemandDisplay
+        // Screenshots stand in for the capture, so the device has to offer them.
+        guard source?.isRunning != false, capabilities.contains(.display) else {
+            silence.startOver(at: .now)
+            return silence
+        }
+        if let stop = source?.stop {
+            guard silence.givesUp(after: stop, at: .now) else { return silence }
+            Self.mirrorLogger.notice("Leaving the screen capture: it has stopped")
+            leaveSilentCapture(capture, unless: { source?.stop == nil })
+            return silence
+        }
+        let frame = capture.latestFrame
+        guard silence.isDue(sequence: frame?.sequence, at: .now), let frame else { return silence }
+        guard await isWaitingForPicture(of: capture, asksNow: true) else {
+            silence.postpone(at: .now)
+            return silence
+        }
+        let hasMoved = { capture.latestFrame?.sequence != frame.sequence }
+        // Asked again: a device locked meanwhile shows something else, and rightly sends nothing.
+        if await showsSomethingElse(than: frame, of: capture), !hasMoved(),
+            await isWaitingForPicture(of: capture, asksNow: true) {
+            Self.mirrorLogger.notice("Leaving the screen capture: the screen moved on and it did not")
+            leaveSilentCapture(capture, unless: hasMoved)
+            return silence
+        }
+        silence.looked(at: .now)
+        return silence
+    }
+
+    /// Whether the device's screen clearly shows something else than the capture's last picture.
+    private func showsSomethingElse(than frame: DisplayFrame, of capture: any DeviceDisplay) async -> Bool {
+        guard let screenshot = try? await mirrorImage(), let now = GreyPicture(screenshot),
+              let shown = try? Screenshot(surface: frame.surface, scale: 1, colorSpace: capture.info.colorSpace),
+              let last = GreyPicture(shown.image) else { return false }
+        return now.isClearlyDifferent(from: last)
+    }
+
+    private func isWaitingForPicture(of capture: any DeviceDisplay, asksNow: Bool = false) async -> Bool {
         if (capture as? any OnDemandDisplay)?.isRunning == false { return false }
         guard tellsScreenState else { return true }
         // Someone who watches the state of the screen has it read all the time.
-        if let read = state.withLock({ $0.screenStateRead }), ContinuousClock.now - read < timing.captureFirstPicture / 4 {
+        if !asksNow, let read = state.withLock({ $0.screenStateRead }), ContinuousClock.now - read < timing.captureFirstPicture / 4 {
             return isScreenAvailable
         }
         return await readScreenState() == .available
     }
 
-    private func leaveSilentCapture(_ capture: any DeviceDisplay, hasShown: () -> Bool) {
+    private func leaveSilentCapture(_ capture: any DeviceDisplay, unless isAlive: () -> Bool) {
         let switched = mirror.withLock { mirror in
-            guard !mirror.invalidated, mirror.capture === capture, !hasShown() else { return false }
+            guard !mirror.invalidated, mirror.capture === capture, !isAlive() else { return false }
             if mirror.panel != nil {
                 // `streamPanels` takes up the display stream again by itself.
                 mirror.capture = nil
@@ -720,7 +789,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 return false
             }
             guard mirror.wanted == .usb else { return false }
-            mirror.captureIsSilent = true
+            // With no display stream to go to, it is worth another try after `captureRetry`.
+            mirror.captureIsSilent = offersDisplayStream
             leaveCapture(&mirror)
             return true
         }

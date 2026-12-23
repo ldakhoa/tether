@@ -189,6 +189,11 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         /// How long macOS's screen capture may take to show its first picture, while the device's
         /// screen is on and unlocked, before the mirror returns to the display stream.
         var captureFirstPicture: Duration = .seconds(8)
+        /// How long macOS's screen capture may send nothing before its last picture is compared with a
+        /// screenshot, and how long after that the first and, as the pauses double, any later time.
+        var captureSilence: Duration = .seconds(5)
+        var captureSilenceRetry: Duration = .seconds(10)
+        var captureSilenceLongest: Duration = .seconds(60)
         /// How long a display stream that failed for the first time waits before it is tried again.
         var streamRetry: Duration = .seconds(15)
         /// How long a start waits before it is repeated when the device's stream server is busy.

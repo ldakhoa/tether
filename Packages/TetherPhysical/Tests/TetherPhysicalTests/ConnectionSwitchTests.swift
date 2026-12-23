@@ -26,6 +26,7 @@ struct ConnectionSwitchTests {
         let awake = Mutex(false)
         let passcodeRequired = Mutex(true)
         let captures = Mutex<[String]>([])
+        let screenshotDelay = Mutex(Duration.zero)
         /// The arguments of each run of something other than `devicectl`.
         let otherCommands = Mutex<[[String]]>([])
         /// The features the phone is listed with.
@@ -91,6 +92,7 @@ struct ConnectionSwitchTests {
                     let hasPanels = activePanel.withLock { $0 } != nil
                     let panel = hasPanels ? command[try #require(command.firstIndex(of: "--display-unique-id")) + 1] : "main"
                     captures.withLock { $0.append(panel) }
+                    try await Task.sleep(for: screenshotDelay.withLock { $0 })
                     let path = command[try #require(command.firstIndex(of: "--destination")) + 1]
                     let output = try #require(CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil))
                     let context = try #require(CGContext(data: nil, width: panel == "inner" ? 6 : 2, height: 4, bitsPerComponent: 8,
@@ -229,6 +231,11 @@ struct ConnectionSwitchTests {
         init(frame: DisplayFrame? = nil) {
             if let frame { video.send(frame) }
         }
+
+        private let stopped = Mutex<CaptureStop?>(nil)
+        var stop: CaptureStop? { stopped.withLock { $0 } }
+
+        func setStop(_ stop: CaptureStop?) { stopped.withLock { $0 = stop } }
 
         func close() { video.finish() }
 
@@ -506,10 +513,11 @@ struct ConnectionSwitchTests {
         #expect(states == [.booted, .unavailable])
     }
 
-    private func picture(width: Int, height: Int) throws -> IOSurface {
+    /// White, unless told otherwise. The fake's screenshots are black.
+    private func picture(width: Int, height: Int, brightness: Int32 = 255) throws -> IOSurface {
         let surface = try #require(IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241)]))
         surface.lock(options: [], seed: nil)
-        memset(surface.baseAddress, 255, surface.bytesPerRow * surface.height)
+        memset(surface.baseAddress, brightness, surface.bytesPerRow * surface.height)
         surface.unlock(options: [], seed: nil)
         return surface
     }
@@ -1187,6 +1195,110 @@ struct ConnectionSwitchTests {
         try await Task.sleep(for: .milliseconds(600))
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
+        await phone.close()
+    }
+
+    /// A phone whose mirror is a screen capture that sent one picture and stays open. The screen itself is
+    /// black.
+    private func phoneWithOnePicture(brightness: Int32, offersStream: Bool = true, locked: Bool = false,
+                                     silence: Duration = .milliseconds(200), captures: FakeCaptureSource) async throws -> StreamingPhone {
+        captures.setFrame(DisplayFrame(surface: try picture(width: 660, height: 1434, brightness: brightness), sequence: 1))
+        let phone = try await StreamingPhone(capture: captures, mirror: offersStream ? .automatic : .capture, locked: locked) {
+            $0.captureSilence = silence
+            $0.captureSilenceRetry = .milliseconds(400)
+            $0.captureSilenceLongest = .milliseconds(800)
+            $0.captureRetry = .zero
+        }
+        if offersStream {
+            phone.session.setAudioPreviewEnabled(true, preferred: true)
+            await phone.session.followingFinished()
+        }
+        return phone
+    }
+
+    @Test(arguments: [true, false])
+    func aCaptureThatStandsStillWhileTheScreenMovesOnIsLeft(offersStream: Bool) async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await phoneWithOnePicture(brightness: 255, offersStream: offersStream, captures: captures)
+        #expect(try await phone.reaches { phone.session.display is PollingDisplay })
+        #expect(phone.deviceCtl.captures.withLock { !$0.isEmpty })
+        #expect(captures.openCount == 1)
+        if offersStream {
+            #expect(try await phone.reaches { phone.streams })
+        }
+        // Without a display stream to show instead, a listing takes the capture up again.
+        try await phone.move(to: "wired")
+        #expect(captures.openCount == (offersStream ? 1 : 2))
+        await phone.close()
+    }
+
+    @Test func aStillScreenKeepsItsCapture() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await phoneWithOnePicture(brightness: 0, captures: captures)
+        let capture = try #require(phone.capture)
+        let shots = { phone.deviceCtl.captures.withLock { $0.count } }
+        let before = shots()
+        #expect(try await phone.reaches { shots() >= before + 3 })
+        #expect(phone.capture === capture)
+
+        // Then it stops while the screen shows something else.
+        capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 2))
+        #expect(try await phone.reaches { phone.streams })
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    @Test func aCaptureThatGoesOnDuringTheComparisonIsKept() async throws {
+        let phone = try await phoneWithOnePicture(brightness: 255, silence: .seconds(1), captures: FakeCaptureSource())
+        phone.deviceCtl.screenshotDelay.withLock { $0 = .milliseconds(500) }
+        let capture = try #require(phone.capture)
+        let before = phone.deviceCtl.captures.withLock { $0.count }
+        #expect(try await phone.reaches { phone.deviceCtl.captures.withLock { $0.count } > before })
+        capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434, brightness: 0), sequence: 2))
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(phone.capture === capture)
+        await phone.close()
+    }
+
+    @Test(arguments: [true, false])
+    func noScreenshotIsTakenForACaptureOfALockedDeviceOrWithoutAViewer(isLocked: Bool) async throws {
+        let phone = try await phoneWithOnePicture(brightness: 255, locked: isLocked, silence: .seconds(1), captures: FakeCaptureSource())
+        let capture = try #require(phone.capture)
+        if !isLocked { await phone.leave() }
+        // One that was under way for the display before the capture.
+        try await Task.sleep(for: .milliseconds(300))
+        let before = phone.deviceCtl.captures.withLock { $0.count }
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(phone.deviceCtl.captures.withLock { $0.count } == before)
+        #expect(phone.capture === capture)
+
+        if isLocked { phone.deviceCtl.setLocked(false) } else { phone.watch() }
+        #expect(try await phone.reaches { phone.streams })
+        await phone.close()
+    }
+
+    /// Its last picture is still right, so only macOS's word tells.
+    @Test(arguments: [CaptureStop.failed, .disconnected])
+    func aCaptureThatStoppedIsLeft(stop: CaptureStop) async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await phoneWithOnePicture(brightness: 0, captures: captures)
+        try #require(phone.capture).setStop(stop)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    /// The screen goes with the cable, a moment before the device is listed without it.
+    @Test func aCaptureWhoseCableWasPulledIsLeftToTheListing() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await phoneWithOnePicture(brightness: 0, captures: captures)
+        try #require(phone.capture).setStop(.disconnected)
+        try await phone.move(to: "localNetwork")
+        #expect(try await phone.reaches { phone.streams && phone.session.mirrorDescription.hasSuffix("Wi-Fi") })
+        // The next cable is taken up as ever.
+        try await phone.move(to: "wired")
+        #expect(phone.capture != nil)
+        #expect(captures.openCount == 2)
         await phone.close()
     }
 

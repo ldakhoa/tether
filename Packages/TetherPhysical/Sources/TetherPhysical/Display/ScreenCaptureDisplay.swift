@@ -166,10 +166,20 @@ public enum ScreenCaptureSources {
     }
 }
 
+/// Why a capture sends nothing any more.
+enum CaptureStop: Sendable {
+    /// macOS ended or interrupted it.
+    case failed
+    /// macOS does not offer the device's screen any more, as when the cable is pulled.
+    case disconnected
+}
+
 /// A display that works only while someone has its frames.
 protocol OnDemandDisplay: DeviceDisplay {
     /// Whether someone has them now.
     var isRunning: Bool { get }
+    /// Set once nothing more will come by itself.
+    var stop: CaptureStop? { get }
     /// Stops for good: every stream of frames ends, and so does one that is taken later, at once.
     func close()
 }
@@ -210,6 +220,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
         var subscribers = 0
         var running = false
         var closed = false
+        var stop: CaptureStop?
     }
 
     private let state: Mutex<State>
@@ -262,6 +273,37 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
         }
         session.addOutput(output)
         session.commitConfiguration()
+
+        // Nothing else tells: the last picture just stays. Observers of this kind end with the object.
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(sessionFailed), name: AVCaptureSession.runtimeErrorNotification, object: session)
+        center.addObserver(self, selector: #selector(sessionInterrupted), name: AVCaptureSession.wasInterruptedNotification, object: session)
+        center.addObserver(self, selector: #selector(interruptionEnded), name: AVCaptureSession.interruptionEndedNotification, object: session)
+        center.addObserver(self, selector: #selector(deviceDisconnected), name: AVCaptureDevice.wasDisconnectedNotification, object: device)
+    }
+
+    @objc private func sessionFailed(_ notification: Notification) {
+        let error = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
+        Self.logger.error("The USB mirror stopped: \(error?.domain ?? "no reason", privacy: .public) \(error?.code ?? 0, privacy: .public)")
+        stopped(.failed)
+    }
+
+    @objc private func sessionInterrupted(_ notification: Notification) {
+        Self.logger.notice("The USB mirror was interrupted")
+        stopped(.failed)
+    }
+
+    @objc private func interruptionEnded(_ notification: Notification) {
+        state.withLock { if $0.stop == .failed { $0.stop = nil } }
+    }
+
+    @objc private func deviceDisconnected(_ notification: Notification) {
+        Self.logger.notice("The screen source of the USB mirror is gone")
+        stopped(.disconnected)
+    }
+
+    private func stopped(_ stop: CaptureStop) {
+        state.withLock { if $0.stop != .disconnected { $0.stop = stop } }
     }
 
     /// Opens the device's screen source for a session, or returns nil when the mirror has to
@@ -406,6 +448,8 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
             state.subscribers += 1
             guard !state.running, !state.closed else { return false }
             state.running = true
+            // What went wrong before can be over; a source that is gone stays gone.
+            if state.stop == .failed { state.stop = nil }
             return true
         }
         if start {
@@ -415,6 +459,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
     }
 
     var isRunning: Bool { state.withLock { $0.running } }
+    var stop: CaptureStop? { state.withLock { $0.stop } }
 
     private func release() {
         let stop = state.withLock { state -> Bool in
