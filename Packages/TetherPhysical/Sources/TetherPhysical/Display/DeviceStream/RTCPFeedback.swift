@@ -62,9 +62,10 @@ struct ReceptionStatistics: Sendable {
 
 /// The RTCP packets the receiver sends, as 32-bit words in host order.
 enum RTCPFeedback {
-    /// A receiver report with one report block, followed by an SDES packet with an empty CNAME.
-    static func receiverReport(receiver: UInt32, block: [UInt32]) -> [UInt32] {
-        [0x81c9_0007, receiver] + block + [0x81ca_0002, receiver, 0x0100_0000]
+    /// A receiver report with a report block for each source, followed by an SDES packet with an empty CNAME.
+    static func receiverReport(receiver: UInt32, blocks: [[UInt32]]) -> [UInt32] {
+        [0x80c9_0001 + UInt32(blocks.count) << 24 + UInt32(blocks.count) * 6, receiver] + blocks.joined()
+            + [0x81ca_0002, receiver, 0x0100_0000]
     }
 
     /// Picture loss indication (RFC 4585): the sender should send a picture that needs no other.
@@ -83,9 +84,19 @@ enum RTCPFeedback {
     }
 
     /// The receiver-control application packet the sender expects about every 50 ms.
+    ///
+    /// Its count of received packets has 12 bits and wraps. The four bits above it say how many packets in a
+    /// row were lost: a count that runs into them makes an iPhone send fewer and smaller pictures in the
+    /// standard stream, and it does not go back. It hears of real losses from the receiver reports.
     static func receiverControl(receiver: UInt32, timestamp: UInt32, framePackets: UInt32, packets: UInt32) -> [UInt32] {
-        [0x80cc_0007, receiver, 0x5243_544c, 0x8500_0004, (timestamp >> 8) << 16, framePackets,
-         (timestamp / 24) << 16, (packets << 16) | 0xea61]
+        [0x80cc_0007, receiver, 0x5243_544c, 0x8500_0004, (timestamp >> 8) << 16, min(framePackets, 0xffff),
+         (timestamp / 24) << 16, (packets & 0xfff) << 16 | 0xea61]
+    }
+
+    /// The number of packets lost in a row that a receiver-control packet tells the sender of, or nil for
+    /// any other packet.
+    static func lostInARow(inReceiverControl words: [UInt32]) -> UInt32? {
+        words.count == 8 && words[0] == 0x80cc_0007 && words[2] == 0x5243_544c ? words[7] >> 28 : nil
     }
 
     /// How many packets the sender has sent, according to its report.

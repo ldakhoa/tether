@@ -6,10 +6,11 @@ import TetherCore
 /// Decodes frames of the device stream into one picture of the whole screen.
 ///
 /// A frame of the standard profile is one picture, possibly coded smaller than the screen and
-/// scaled back up. A frame of the Remote Desktop profile is `tiles` horizontal strips of equal
+/// scaled back up. A frame of the Remote Desktop profile is up to `tiles` horizontal strips of equal
 /// height, each its own HEVC picture in one sequence, so one decoder session decodes them in
 /// order; the strips are copied top to bottom into one picture, and the padding below the screen
-/// in the last strip is cut off. The picture says about its colours what the stream declares.
+/// in the last strip is cut off. A strip that did not change is not in the frame: its last picture is
+/// kept and copied again. The picture says about its colours what the stream declares.
 final class StreamDecoder {
     enum Result: Equatable {
         /// Every picture decoded (and, when asked, shown, unless every surface to draw it into is
@@ -19,20 +20,28 @@ final class StreamDecoder {
     }
 
     let tiles: Int
-    /// The screen size in pixels, when known; otherwise the strips' total height is used.
+    /// The screen's size in pixels, when known.
     var screen: PanelResolution?
+    /// The size the device answered with, for pictures that `screen` does not fit. Without either, the
+    /// coded size is taken.
+    private let answered: PanelResolution?
     private let hevc: PanelHEVC
     private var ring = SurfaceRing()
+    /// The newest picture of each strip; nil when there is none, or when it was decoded without output.
+    private var strips: [SurfaceHold?]
 
-    init(tiles: Int, screen: PanelResolution? = nil) {
+    init(tiles: Int, screen: PanelResolution? = nil, answered: PanelResolution? = nil) {
         self.tiles = max(1, tiles)
         self.screen = screen
+        self.answered = answered
+        strips = Array(repeating: nil, count: self.tiles)
         hevc = PanelHEVC(adaptiveResolution: tiles <= 1)
     }
 
     /// Decodes `frame`. With `display` true and success, `receive` gets the picture before this
-    /// returns.
-    func decode(_ frame: StreamFrame, display: Bool, receive: (IOSurface) -> Void) -> Result {
+    /// returns. Without, strips that are not `superseded` by a frame already waiting are still
+    /// kept for the next picture.
+    func decode(_ frame: StreamFrame, display: Bool, superseded: Set<Int> = [], receive: (IOSurface) -> Void) -> Result {
         if tiles == 1 {
             guard let picture = frame.pictures.first else { return .failed }
             let output = Output()
@@ -50,34 +59,43 @@ final class StreamDecoder {
             }
             return .decoded
         }
-        var canvas: IOSurface?
-        // Set by the first strip.
-        var stripHeight = 0
         for picture in frame.pictures {
+            let isNeeded = display || !superseded.contains(picture.tile)
             let output = Output()
-            guard hevc.decode(picture.units, display: display, receive: { output.surface = $0 }) else { return .failed }
-            guard display, let strip = output.surface else { continue }
-            if stripHeight == 0 {
-                stripHeight = strip.height
-                let total = PanelResolution(width: strip.width, height: strip.height * tiles)
-                canvas = makeCanvas(visible(in: total), like: strip)
-            }
-            guard strip.height == stripHeight else { return .failed }
-            if let canvas { copy(strip, into: canvas, top: picture.tile * stripHeight) }
+            guard hevc.decode(picture.units, display: isNeeded, receive: { output.surface = $0 }) else { return .failed }
+            strips[picture.tile] = output.surface.map { SurfaceHold($0) }
         }
-        if display {
-            guard stripHeight > 0 else { return .failed }
-            if let canvas { receive(canvas) }
-        }
+        guard display else { return .decoded }
+        let surfaces = strips.compactMap { $0?.surface }
+        guard surfaces.count == tiles, let first = surfaces.first,
+              surfaces.allSatisfy({ $0.width == first.width && $0.height == first.height }) else { return .failed }
+        let total = PanelResolution(width: first.width, height: first.height * tiles)
+        guard let canvas = makeCanvas(visible(in: total), like: first) else { return .decoded }
+        for (tile, strip) in surfaces.enumerated() { copy(strip, into: canvas, top: tile * first.height) }
+        receive(canvas)
         return .decoded
     }
 
     /// The part of a picture coded at this size that the screen fills. Pictures are coded in whole
-    /// blocks, so they can be padded on the right and at the bottom.
+    /// blocks, and a picture of the whole screen can have one more row of them (an iPhone codes its
+    /// 1320x2868 pixels as 1328x2896), so they can be padded on the right and at the bottom.
+    ///
+    /// A device can stream a screen smaller than it is: an iPhone Duo scales its inner screen down to
+    /// the width of the cover display, whose size it answers with, and pads the height that is left.
     private func visible(in coded: PanelResolution) -> PanelResolution {
-        guard let screen, (0..<Self.blockSize).contains(coded.width - screen.width),
-              (0..<Self.blockSize * tiles).contains(coded.height - screen.height) else { return coded }
-        return screen
+        [screen, answered, scaledScreen(in: coded)].compactMap(\.self).first {
+            (0..<Self.blockSize).contains(coded.width - $0.width)
+                && (0..<Self.blockSize * max(2, tiles)).contains(coded.height - $0.height)
+        } ?? coded
+    }
+
+    /// The largest picture with the screen's proportions that fits into this size, when the device
+    /// answered with a smaller size than the screen has.
+    private func scaledScreen(in coded: PanelResolution) -> PanelResolution? {
+        guard let screen, let answered, screen.width > 0, screen.height > 0,
+              answered.width < screen.width, answered.height < screen.height else { return nil }
+        let scale = min(Double(coded.width) / Double(screen.width), Double(coded.height) / Double(screen.height))
+        return PanelResolution(width: Int((Double(screen.width) * scale).rounded()), height: Int((Double(screen.height) * scale).rounded()))
     }
 
     private static let blockSize = 16
@@ -112,8 +130,9 @@ final class StreamDecoder {
 ///
 /// Every frame is decoded, because each one is a reference for the next; when the decoder falls
 /// behind, only the newest waiting frame is shown and the older ones are decoded as references
-/// only, which skips their colour conversion and copying. Frames whose pictures are all
-/// non-reference pictures are skipped altogether when newer ones wait. If more than `capacity`
+/// only, which skips their colour conversion and copying, except for strips that no waiting frame
+/// brings again. Frames of nothing but non-reference pictures that waiting frames bring again are
+/// skipped altogether. If more than `capacity`
 /// frames pile up, all are dropped and the caller asks the sender for a fresh picture.
 struct DecodeBacklog: Sendable {
     let capacity: Int
@@ -138,17 +157,25 @@ struct DecodeBacklog: Sendable {
         return false
     }
 
+    struct Item: Sendable {
+        let frame: StreamFrame
+        let display: Bool
+        /// The strips that waiting frames bring again.
+        let superseded: Set<Int>
+    }
+
     /// The next frame to decode, and whether to show it.
-    mutating func pop() -> (frame: StreamFrame, display: Bool)? {
+    mutating func pop() -> Item? {
         while !frames.isEmpty {
             let frame = frames.removeFirst()
             let newest = frames.isEmpty
-            if !newest, frame.pictures.allSatisfy(Self.isNonReference) {
+            let superseded = Set(frames.flatMap { $0.pictures.map(\.tile) })
+            if !newest, frame.pictures.allSatisfy({ Self.isNonReference($0) && superseded.contains($0.tile) }) {
                 dropped += 1
                 continue
             }
             if !newest { skippedDisplays += 1 }
-            return (frame, newest)
+            return Item(frame: frame, display: newest, superseded: superseded)
         }
         return nil
     }

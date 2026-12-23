@@ -2,9 +2,9 @@ import Foundation
 import TetherCore
 
 extension PhysicalDeviceBackend {
-    /// Streams a device's main display over the CoreDevice display stream without a session or a
-    /// window, and reports what was negotiated and measured every second. Behind
-    /// `tether-physical stream`, for trying the stream on a device by itself.
+    /// Streams a device's display, on a foldable the one that is on, over the CoreDevice display
+    /// stream without a session or a window, and reports what was negotiated and measured every
+    /// second. Behind `tether-physical stream`, for trying the stream on a device by itself.
     ///
     /// The stream stops when `seconds` have passed, when the task is cancelled, and — through the
     /// helper — when this process ends for any reason.
@@ -26,8 +26,10 @@ extension PhysicalDeviceBackend {
         }
         let displays = try await deviceCtl.run(["device", "info", "displays", "--device", id.rawValue], as: DisplaysResult.self,
                                                operation: "read the display", timeout: .seconds(30))
-        guard let display = displays.primary?.displayId else { throw DeviceError.operationFailed("The device listed no display.") }
-        let info = PhysicalMapping.displayInfo(displays)
+        guard let shown = displays.shown, let display = shown.displayId else {
+            throw DeviceError.operationFailed("The device listed no display.")
+        }
+        let info = PhysicalMapping.panel(shown)?.info
         let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", id.rawValue, "display=\(display)"],
                                           options: ["--profile", profile.rawValue, "--ledger", streamLedger(of: id).folder.path])
         let monitor = DeviceStreamMonitor(timings: timings, record: record)
@@ -42,8 +44,8 @@ extension PhysicalDeviceBackend {
             }
         }
         defer { reporter.cancel() }
-        let shown = await connection.run(attached: { HostClock.now < deadline }) { _ in true }
+        let hasPicture = await connection.run(attached: { HostClock.now < deadline }) { _ in true }
         report(monitor.answer, monitor.statistics)
-        return shown
+        return hasPicture
     }
 }

@@ -614,6 +614,8 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         var events: [Event] = []
         var previewsAudio = false
         var prefersAudio = false
+        var mirrorSource = "Generated frames"
+        var mirrorSourceReads: [String] = []
         /// The app actions on offer (see `setAppActions`).
         var appActions: AppActionKinds = []
         var statusBar: StatusBarOverride?
@@ -1013,8 +1015,20 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     }
 
     public func diagnostics() async -> SessionDiagnostics {
-        SessionDiagnostics(engine: "Demo device", mirror: "Generated frames", quality: "Lossless · native resolution", input: "Ready")
+        let source = state.withLock { state in
+            state.mirrorSourceReads.append(state.mirrorSource)
+            return state.mirrorSource
+        }
+        return SessionDiagnostics(engine: "Demo device", mirror: source, quality: "Lossless · native resolution", input: "Ready")
     }
+
+    /// Changes what the diagnostics say about where the picture comes from; the display stays.
+    public func setMirrorSource(_ source: String) {
+        state.withLock { $0.mirrorSource = source }
+    }
+
+    /// Every source the diagnostics have named, in the order they were read.
+    public var mirrorSourceReads: [String] { state.withLock { $0.mirrorSourceReads } }
 
     /// Makes these settings unsupported, as a simulator is for VoiceOver or colour filters: their
     /// fields read nil, `settingsSupport()` gives the reason, and `apply` throws it.

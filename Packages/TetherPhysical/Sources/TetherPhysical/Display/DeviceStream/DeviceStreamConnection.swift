@@ -12,7 +12,8 @@ public struct DeviceStreamAnswer: Equatable, Sendable, Codable {
     /// The sender's and the receiver's RTP synchronization sources.
     public var sender: UInt32
     public var receiver: UInt32
-    /// The negotiated video stream mode (5 standard, 7 Remote Desktop).
+    /// The negotiated video stream mode. A device may name the one it was asked for (5 standard, 7
+    /// Remote Desktop) or answer 4 to both, so it does not tell the profiles apart by itself.
     public var mode: Int?
     public var tiles: Int?
     /// The receive codec feature list (FLS string) the sender agreed to.
@@ -39,8 +40,19 @@ public struct DeviceStreamAnswer: Equatable, Sendable, Codable {
         self.receiver = receiver
     }
 
+    /// The profile the device agreed to: by the colour resolution of its pictures, else by whether they
+    /// come in strips, else by the mode.
     public var profile: DeviceStreamProfile {
-        mode.flatMap(DeviceStreamProfile.init(negotiatorMode:)) ?? .standard
+        if let pixelFormat { return pixelFormat.contains("44") ? .remoteDesktop : .standard }
+        if let tiles { return tiles > 1 ? .remoteDesktop : .standard }
+        return mode.flatMap(DeviceStreamProfile.init(negotiatorMode:)) ?? .standard
+    }
+
+    /// The size the device answered with: the screen's for 4:4:4, and that rounded up to whole blocks for
+    /// 4:2:0, so it cuts only a part of the padding off there.
+    var screen: PanelResolution? {
+        guard let width, let height else { return nil }
+        return PanelResolution(width: width, height: height)
     }
 
     var featureList: StreamFeatureList {
@@ -233,7 +245,8 @@ struct DeviceStreamConnection: Sendable {
     /// The device's address: the route to it picks the local address to bind, and RTCP goes there.
     let address: String
     let starter: any DeviceStreamStarter
-    /// The screen's size in pixels, when known, to crop a frame of strips to.
+    /// The screen's size in pixels, when known, to cut the padding of the coded pictures off. Where it
+    /// does not fit them the size the device answers with is taken.
     var screen: PanelResolution?
     var monitor: DeviceStreamMonitor?
     /// A stream is over when a picture has been due for this long, or when nothing at all, not even
@@ -284,7 +297,7 @@ struct DeviceStreamConnection: Sendable {
         // The decoder may write after this end has stopped reading.
         _ = fcntl(wake[1], F_SETNOSIGPIPE, 1)
 
-        let decoding = DecodeWorker(tiles: tiles, screen: screen, wake: wake[1], monitor: monitor, receive: receive)
+        let decoding = DecodeWorker(tiles: tiles, screen: screen, answered: answer.screen, wake: wake[1], monitor: monitor, receive: receive)
         let available = decoding.available
         let decodeThread = Thread { decoding.run() }
         decodeThread.name = "Device stream decode"
@@ -438,10 +451,10 @@ private struct DecodeShared {
         return true
     }
 
-    mutating func next() -> (frame: StreamFrame, display: Bool)? {
+    mutating func next() -> DecodeBacklog.Item? {
         while let next = backlog.pop() {
             if broken {
-                guard next.frame.pictures.allSatisfy(\.isRandomAccess) else {
+                guard next.frame.isFresh else {
                     backlog.discarded()
                     continue
                 }
@@ -458,6 +471,7 @@ private struct DecodeShared {
 private final class DecodeWorker: @unchecked Sendable {
     let tiles: Int
     let screen: PanelResolution?
+    let answered: PanelResolution?
     let wake: Int32
     let monitor: DeviceStreamMonitor?
     let receive: @Sendable (DisplayFrame) -> Bool
@@ -470,10 +484,11 @@ private final class DecodeWorker: @unchecked Sendable {
     /// Held while a picture is handed over.
     private let delivering = NSLock()
 
-    init(tiles: Int, screen: PanelResolution?, wake: Int32, monitor: DeviceStreamMonitor?,
+    init(tiles: Int, screen: PanelResolution?, answered: PanelResolution?, wake: Int32, monitor: DeviceStreamMonitor?,
          receive: @escaping @Sendable (DisplayFrame) -> Bool) {
         self.tiles = tiles
         self.screen = screen
+        self.answered = answered
         self.wake = wake
         self.monitor = monitor
         self.receive = receive
@@ -493,21 +508,22 @@ private final class DecodeWorker: @unchecked Sendable {
             close(wake)
             done.signal()
         }
-        let decoder = StreamDecoder(tiles: tiles, screen: screen)
+        let decoder = StreamDecoder(tiles: tiles, screen: screen, answered: answered)
         var mediaTime = PanelMediaTime()
         var sequence: UInt64 = 0
         while true {
             available.wait()
-            let (finished, item) = shared.withLock { state -> (Bool, (frame: StreamFrame, display: Bool)?) in
+            let (finished, item) = shared.withLock { state -> (Bool, DecodeBacklog.Item?) in
                 state.finished ? (true, nil) : (false, state.next())
             }
             if finished { return }
-            guard let (frame, display) = item else { continue }
+            guard let item else { continue }
+            let (frame, display) = (item.frame, item.display)
             let sourceTime = mediaTime.seconds(at: frame.timestamp)
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let start = HostClock.now
             var output: IOSurface?
-            let decoded = decoder.decode(frame, display: display) { output = $0 } == .decoded
+            let decoded = decoder.decode(frame, display: display, superseded: item.superseded) { output = $0 } == .decoded
             let milliseconds = (HostClock.now - start) * 1000
             let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e6
             var shown = false

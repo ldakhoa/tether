@@ -20,6 +20,11 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
     public var conditions = NetworkConditions()
     /// Whether the screen is still now: then only the pictures the receiver asks for are sent.
     var isStill: @Sendable () -> Bool = { false }
+    /// The strips that do not change in a frame, which is then sent without them.
+    var unchanged: @Sendable (_ frame: Int) -> Set<Int> = { _ in [] }
+    /// The size to answer with when it is not that of the picture: a foldable answers with its cover
+    /// display's for the inner one as well.
+    var answeredSize: PanelResolution?
     public let report = SyntheticSenderReport()
 
     public init(profile: DeviceStreamProfile, width: Int, height: Int, megabits: Double) {
@@ -37,13 +42,17 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
             close(socket.descriptor)
             return nil
         }
+        encoder.unchanged = unchanged
         var answer = DeviceStreamAnswer(port: socket.port, sender: 0x5eed_0001, receiver: 0x0bad_cafe)
-        answer.mode = profile.negotiatorMode
+        // What an iPhone answers to either profile.
+        answer.mode = 4
         answer.tiles = tiles
         answer.features = profile.defaultFeatures.description
         answer.pixelFormat = profile == .remoteDesktop ? "444f" : "420f"
-        answer.width = width
-        answer.height = height
+        // An iPhone answers with the size of its screen for 4:4:4, and rounds it up for 4:2:0.
+        let size = answeredSize ?? PanelResolution(width: width, height: height)
+        answer.width = profile == .remoteDesktop ? size.width : SyntheticEncoder.wholeBlocks(size.width)
+        answer.height = profile == .remoteDesktop ? size.height : SyntheticEncoder.wholeBlocks(size.height)
         answer.framesPerSecond = Int(framesPerSecond)
         answer.maximumBitrate = Int(megabits * 1_000_000)
         answer.link = "loopback"
@@ -84,7 +93,7 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
             }
             let report = starter.report
             let interval = 1 / starter.framesPerSecond
-            var packetizer = SyntheticPacketizer(sequence: 1000, source: answer.sender, profile: starter.profile,
+            var packetizer = SyntheticPacketizer(sequence: 1000, source: answer.sender, tiles: encoder.tiles, profile: starter.profile,
                                                  screen: PanelResolution(width: starter.width, height: starter.height))
             var link = ImpairedLink(starter.conditions)
             var feedback = [UInt8](repeating: 0, count: 2048)
@@ -134,6 +143,8 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
                     let droppedBefore = link.dropped
                     for datagram in datagrams {
                         for delivery in link.send(datagram, at: sent - start) { socket.send(delivery.datagram) }
+                        // A device reports on its first source only, and counts only what that one sent.
+                        guard SyntheticPacketizer.source(of: datagram) == answer.sender else { continue }
                         packets &+= 1
                         octets &+= UInt32(datagram.count - 12)
                     }

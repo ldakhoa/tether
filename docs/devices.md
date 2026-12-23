@@ -161,7 +161,9 @@ costs a short blemish: Tether asks the device for a fresh picture and never show
 missing frame. When the 4:4:4 profile keeps
 losing packets or freezing, Tether drops to the standard profile and says why, and goes back to
 4:4:4 later, at a moment when the screen is still. The inspector shows what was negotiated and
-measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The stream stops when Tether quits,
+measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The device sends a picture only when
+its screen changes, so the frame rate follows what is on it: an app that draws 40 times a second is
+mirrored at 40, and a still screen sends nothing. The stream stops when Tether quits,
 even if it is killed. A device that refuses it while its camera or microphone is in use, or a stream
 that fails, is tried again after a pause that grows each time, and the mirror falls back meanwhile. A
 device streams its screen to one viewer at a time: while another one has it, such as Xcode's Device
@@ -188,6 +190,10 @@ Mirror over USB**: Tether then mirrors it from the macOS screen stream instead. 
 effect at once. Without camera access, or when that stream stops or shows nothing for 8 seconds
 although the device is on and unlocked, the display stream goes on without the sound. The sound is
 not added to recordings or remote streams.
+
+Opening the macOS screen stream takes the device off USB for a moment, and CoreDevice can go on over
+Wi-Fi afterwards although the cable is still plugged in. If the inspector says Wi-Fi then, plug the
+cable in again.
 
 When the screen turns off, the Mac window and device canvas hide the last frame. **Wake** presses
 Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries
@@ -355,6 +361,9 @@ compact window have no canvas.
 - On supported physical devices, **Device → Open in Device Hub** opens Apple's live viewer
   in a separate Mac window. Connecting a cable does not launch it. Close that window to stop
   the viewer. No iPhone app or extension is needed. This does not change Tether's video source.
+- The inner screen of a physical iPhone Duo arrives at three quarters of its size (1408×2002 for
+  1878×2670 pixels), because the device scales it down for the stream; the cover display arrives at
+  its own.
 - Fold or unfold a physical Duo by hand. Tether follows the active built-in screen and reports
   Closed or Open, not the exact hinge angle. On USB the Mac app and standalone `tether serve`
   first request live HEVC video for that panel over the paired CoreDevice tunnel. This needs

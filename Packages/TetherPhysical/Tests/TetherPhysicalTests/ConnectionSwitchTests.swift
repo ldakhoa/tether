@@ -311,15 +311,19 @@ struct ConnectionSwitchTests {
         private let state: Mutex<State>
         /// The stream's picture, in pixels.
         private let size: (width: Int, height: Int)
+        /// The size it answers with; nil is the picture's.
+        private let answering: PanelResolution?
         /// Signalled by the test to let the sender of a stream that died finish stopping.
         let stopsMayEnd = DispatchSemaphore(value: 0)
 
         /// - Parameters:
         ///   - answers: To the first starts, in order.
         ///   - usual: To every later one.
-        init(_ answers: [Answer] = [], then usual: Answer = .streams, size: (width: Int, height: Int) = (752, 1334)) {
+        init(_ answers: [Answer] = [], then usual: Answer = .streams, size: (width: Int, height: Int) = (752, 1334),
+             answering: PanelResolution? = nil) {
             state = Mutex(State(answers: answers, usual: usual))
             self.size = size
+            self.answering = answering
         }
 
         /// The profile of each start so far.
@@ -388,6 +392,7 @@ struct ConnectionSwitchTests {
                 }
                 var synthetic = SyntheticStreamStarter(profile: .standard, width: size.width, height: size.height, megabits: 4)
                 synthetic.isStill = { [self] in state.withLock { $0.isStill } }
+                synthetic.answeredSize = answering
                 if case .loses(let part) = answer { synthetic.conditions.loss = part }
                 return Starter(answer: answer, synthetic: synthetic, stopsMayEnd: stopsMayEnd)
             }
@@ -981,6 +986,30 @@ struct ConnectionSwitchTests {
         #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
         #expect(captures.openCount == 1)
         #expect(phone.session.display === display)
+        await phone.close()
+    }
+
+    /// The device pads the coded pictures, and answers with a size that is padded too.
+    @Test func aFoldablesStreamIsCutToTheSizeOfItsPanel() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(available: false),
+                                             stream: FakeStreamSource(size: (1398, 2034)), panel: "cover")
+        #expect(try await phone.reaches { phone.streams })
+        let surface = try #require(phone.session.display?.latestFrame).surface
+        #expect(surface.width == 1398)
+        #expect(surface.height == 2034)
+        await phone.close()
+    }
+
+    /// The device scales the inner screen down to the width of the cover display, answers with the cover's
+    /// size, and pads the height that is left.
+    @Test func theInnerScreensStreamIsCutToTheScreensProportions() async throws {
+        let phone = try await StreamingPhone(
+            capture: FakeCaptureSource(available: false),
+            stream: FakeStreamSource(size: (1408, 2002), answering: PanelResolution(width: 1398, height: 2034)), panel: "inner")
+        #expect(try await phone.reaches { phone.streams })
+        let surface = try #require(phone.session.display?.latestFrame).surface
+        #expect(surface.width == 1408)
+        #expect(surface.height == 2002)
         await phone.close()
     }
 

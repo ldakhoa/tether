@@ -64,6 +64,11 @@ test('a model is drawn with its own measurements, scaled to the screen shown', (
   assert.equal(native.bodyRadius, 77.3);
   assert.deepEqual(native.cutout, { kind: 'island', width: 125, height: 36.7, top: 14 });
 
+  // The Dynamic Island of iPhone 18 Pro is narrower than that of the models before it.
+  for (const [model, width, height] of [['iPhone 18 Pro', 402, 874], ['iPhone 18 Pro Max', 440, 956]] as const) {
+    assert.deepEqual(shapeForDevice(phone(model), width, height).cutout, { kind: 'island', width: 94.7, height: 36.7, top: 14 });
+  }
+
   // Half the size (a smaller stream): everything halves, so the drawing keeps its shape.
   const half = shapeForDevice(phone('iPhone 17 Pro Max'), 220, 478);
   assert.ok(Math.abs(half.insets.left - 15.3 / 2) < 1e-9);

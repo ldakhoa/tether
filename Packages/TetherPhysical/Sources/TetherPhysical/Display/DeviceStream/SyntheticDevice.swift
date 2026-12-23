@@ -5,13 +5,15 @@ import VideoToolbox
 
 /// Produces the coded pictures of one frame: one picture, or one per strip.
 protocol SyntheticSource {
-    /// Codes frame `index`; `key` asks for pictures that need no earlier one.
+    /// Codes frame `index`; `key` asks for a frame that needs no earlier one. A strip that is left out,
+    /// because it did not change, has no units.
     mutating func frame(_ index: Int, key: Bool) -> [[Data]]?
 }
 
 /// Encodes moving test pictures with VideoToolbox the way the device sends them: HEVC 4:2:0 or
 /// 4:4:4, the whole screen as one picture or as `tiles` horizontal strips coded in order as one
-/// sequence.
+/// sequence. As on an iPhone, only the first strip of a key frame is an IDR picture; the others build
+/// on it, and repeat its parameter sets.
 ///
 /// Every strip's position `k` (0 to 3, whatever the tiling) carries a row of blocks near its top
 /// that spells the frame number and `k`, so a test can check what it decoded.
@@ -28,6 +30,9 @@ final class SyntheticEncoder: SyntheticSource {
     private var pool: CVPixelBufferPool?
     private let texture: SyntheticTexture
     private var frameTime = 0
+    /// The strips that do not change in a frame, which is then sent without them.
+    var unchanged: @Sendable (_ frame: Int) -> Set<Int> = { _ in [] }
+    private var parameterSets: [Data] = []
     /// Encode time of the last frame in milliseconds.
     private(set) var lastEncodeMilliseconds = 0.0
 
@@ -35,9 +40,11 @@ final class SyntheticEncoder: SyntheticSource {
 
     /// The height each strip is coded at: an equal share of the screen, rounded up to whole
     /// 16-row blocks and padded at the bottom. Devices code whole blocks too, and the adaptive
-    /// decoder refuses a stream that is cropped to a part of its last block instead.
+    /// decoder refuses a stream that is cropped to a part of its last block instead. A picture of
+    /// the whole screen gets one more row of blocks: an iPhone codes its 2868 rows as 2896.
     static func stripHeight(screenHeight: Int, tiles: Int) -> Int {
-        wholeBlocks((screenHeight + max(1, tiles) - 1) / max(1, tiles))
+        guard tiles > 1 else { return wholeBlocks(screenHeight) + 16 }
+        return wholeBlocks((screenHeight + tiles - 1) / tiles)
     }
 
     /// `length` rounded up to whole 16-pixel blocks; the width is padded on the right like this.
@@ -88,7 +95,12 @@ final class SyntheticEncoder: SyntheticSource {
         guard let session, let pool else { return nil }
         let start = ContinuousClock.now
         var pictures: [[Data]] = []
+        let leftOut = key ? [] : unchanged(index)
         for strip in 0..<tiles {
+            if leftOut.contains(strip) {
+                pictures.append([])
+                continue
+            }
             var buffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { return nil }
             Self.draw(buffer, frame: index, top: strip * stripHeight, screenHeight: height, texture: texture)
@@ -100,7 +112,7 @@ final class SyntheticEncoder: SyntheticSource {
             }
             let time = CMTime(value: CMTimeValue(frameTime), timescale: CMTimeScale(60 * tiles))
             frameTime += 1
-            let properties = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+            let properties = key && strip == 0 ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
             let output = EncodedOutput()
             let status = VTCompressionSessionEncodeFrame(session, imageBuffer: buffer, presentationTimeStamp: time,
                 duration: CMTime(value: 1, timescale: CMTimeScale(60 * tiles)), frameProperties: properties, infoFlagsOut: nil) {
@@ -109,7 +121,14 @@ final class SyntheticEncoder: SyntheticSource {
                 output.units = Self.units(of: sample)
             }
             guard status == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: time) == noErr,
-                  let units = output.units, !units.isEmpty else { return nil }
+                  var units = output.units, !units.isEmpty else { return nil }
+            if key {
+                if strip == 0 {
+                    parameterSets = units.filter { (32...34).contains(($0[$0.startIndex] >> 1) & 63) }
+                } else {
+                    units = parameterSets + units
+                }
+            }
             pictures.append(units)
         }
         let elapsed = (ContinuousClock.now - start).components
@@ -237,8 +256,8 @@ struct SyntheticTexture {
     }
 }
 
-/// Codes frames of random bytes shaped like the device's: parameter sets and an IDR picture per
-/// strip for a key frame, one reference picture per strip otherwise. Fast enough for hours of
+/// Codes frames of random bytes shaped like the device's: parameter sets on every strip and an IDR
+/// picture in the first one for a key frame, one reference picture per strip otherwise. Fast enough for hours of
 /// simulated time; nothing decodes it.
 struct SyntheticNoise: SyntheticSource {
     let tiles: Int
@@ -255,12 +274,12 @@ struct SyntheticNoise: SyntheticSource {
     func frame(_ index: Int, key: Bool) -> [[Data]]? {
         var generator = self.generator
         generator.state &+= UInt64(index)
-        return (0..<tiles).map { _ in
+        return (0..<tiles).map { tile in
             let size = max(8, key ? keyBytes : frameBytes)
             let start = Int(generator.next() % UInt64(Self.noise.count - size))
             var body = Array(Self.noise[start..<(start + size)])
             body[0] |= 0x80
-            let slice = Data([(key ? 19 : 1) << 1, 1] + body)
+            let slice = Data([(key && tile == 0 ? 19 : 1) << 1, 1] + body)
             return key ? [Data([64, 1, 12, 1]), Data([66, 1, 1, 1]), Data([68, 1, 193])] + [slice] : [slice]
         }
     }
@@ -291,64 +310,89 @@ struct SeededGenerator: RandomNumberGenerator, Sendable {
 
 /// Turns coded pictures into RTP packets the way the device does (RFC 7798, payload type 100,
 /// 24 kHz timestamps) and adds the control trailer to the last NAL unit of each picture.
+///
+/// Strips travel as an iPhone sends them: each from a source of its own, `source` and the numbers after
+/// it, with its own sequence numbers and a marker at its end. The payloads then carry a decoding order
+/// number that counts the strips over all sources.
 struct SyntheticPacketizer {
-    var sequence: UInt16
+    /// The next sequence number of each source.
+    private var sequences: [UInt16]
+    /// The decoding order number of the next strip. It starts so that it soon wraps.
+    private var order: UInt16 = 65_500
+    private var frames: UInt16 = 0
     let source: UInt32
     var maximumPayload = 1200
-    /// Whether every strip ends with a marker bit, or only the last one of a frame.
-    var markerPerPicture = false
     let profile: DeviceStreamProfile
     let screen: PanelResolution
 
-    /// The datagrams of one frame.
+    init(sequence: UInt16, source: UInt32, tiles: Int, profile: DeviceStreamProfile, screen: PanelResolution) {
+        sequences = (0..<tiles).map { sequence &+ UInt16($0) &* 9001 }
+        self.source = source
+        self.profile = profile
+        self.screen = screen
+    }
+
+    /// The datagrams of one frame. Strips without units are left out.
     mutating func packets(_ pictures: [[Data]], timestamp: UInt32) -> [Data] {
         var datagrams: [Data] = []
-        for (index, picture) in pictures.enumerated() {
+        let isKey = pictures.first?.contains { (16...21).contains(($0[$0.startIndex] >> 1) & 63) } ?? false
+        let last = pictures.lastIndex { !$0.isEmpty }
+        for (tile, picture) in pictures.enumerated() where !picture.isEmpty {
             var units = picture
-            if let last = units.indices.last {
-                units[last] = Self.appendTrailer(to: units[last], trailer(strip: index, of: pictures.count))
-            }
-            var payloads: [Data] = []
-            let parameters = units.prefix { (32...34).contains(($0[$0.startIndex] >> 1) & 63) }
-            if parameters.count > 1, parameters.reduce(2, { $0 + 2 + $1.count }) <= maximumPayload {
-                var aggregate = Data([96, 1])
-                for unit in parameters { aggregate += Data([UInt8(unit.count >> 8), UInt8(unit.count & 255)]) + unit }
-                payloads.append(aggregate)
-                units.removeFirst(parameters.count)
-            }
-            for unit in units {
-                if unit.count <= maximumPayload {
-                    payloads.append(unit)
-                    continue
-                }
-                let header = [UInt8](unit.prefix(2))
-                let type = (header[0] >> 1) & 63
-                var offset = 2
-                while offset < unit.count {
-                    let end = min(unit.count, offset + maximumPayload - 3)
-                    var flags = type
-                    if offset == 2 { flags |= 128 }
-                    if end == unit.count { flags |= 64 }
-                    payloads.append(Data([(header[0] & 129) | (49 << 1), header[1], flags]) + unit[(unit.startIndex + offset)..<(unit.startIndex + end)])
-                    offset = end
-                }
-            }
+            units[units.count - 1] = Self.appendTrailer(to: units[units.count - 1], trailer(strip: tile, isLast: tile == last, isKey: isKey))
+            let payloads = payloads(of: units)
             for (number, payload) in payloads.enumerated() {
-                let marker = number == payloads.count - 1 && (markerPerPicture || index == pictures.count - 1)
-                var header = Data([0x80, (marker ? 128 : 0) | 100, UInt8(sequence >> 8), UInt8(sequence & 255)])
-                withUnsafeBytes(of: timestamp.bigEndian) { header.append(contentsOf: $0) }
-                withUnsafeBytes(of: source.bigEndian) { header.append(contentsOf: $0) }
-                datagrams.append(header + payload)
-                sequence &+= 1
+                let marker = number == payloads.count - 1
+                // With a header extension: how many packets the picture has, and the number of the frame.
+                let words: [UInt16] = [0x9000 | (marker ? 128 : 0) | 100, sequences[tile]]
+                    + [UInt16(timestamp >> 16), UInt16(timestamp & 0xffff)]
+                    + [UInt16((source &+ UInt32(tile)) >> 16), UInt16((source &+ UInt32(tile)) & 0xffff)]
+                    + [0x9011, 1, UInt16(payloads.count), frames]
+                datagrams.append(words.reduce(into: Data()) { $0 += [UInt8($1 >> 8), UInt8($1 & 255)] } + payload)
+                sequences[tile] &+= 1
             }
+            order &+= 1
         }
+        frames &+= 1
         return datagrams
     }
 
-    /// The raw trailer for strip `index`: the coded size, padding included (standard), or the strip
-    /// position and, on the last strip, the end-of-frame flag (Remote Desktop), each with an 8-byte
-    /// SW payload.
-    private func trailer(strip index: Int, of count: Int) -> [UInt8] {
+    private func payloads(of picture: [Data]) -> [Data] {
+        var units = picture
+        var payloads: [Data] = []
+        let number = sequences.count > 1 ? Data([UInt8(order >> 8), UInt8(order & 255)]) : Data()
+        let parameters = units.prefix { (32...34).contains(($0[$0.startIndex] >> 1) & 63) }
+        if parameters.count > 1, parameters.reduce(4, { $0 + 2 + $1.count }) <= maximumPayload {
+            var aggregate = Data([96, 1]) + number
+            for unit in parameters { aggregate += Data([UInt8(unit.count >> 8), UInt8(unit.count & 255)]) + unit }
+            payloads.append(aggregate)
+            units.removeFirst(parameters.count)
+        }
+        for unit in units {
+            if unit.count + number.count <= maximumPayload {
+                payloads.append(unit.prefix(2) + number + unit.dropFirst(2))
+                continue
+            }
+            let header = [UInt8](unit.prefix(2))
+            let type = (header[0] >> 1) & 63
+            var offset = 2
+            while offset < unit.count {
+                let end = min(unit.count, offset + maximumPayload - 3 - number.count)
+                var flags = type
+                if offset == 2 { flags |= 128 }
+                if end == unit.count { flags |= 64 }
+                payloads.append(Data([(header[0] & 129) | (49 << 1), header[1], flags]) + number
+                    + unit[(unit.startIndex + offset)..<(unit.startIndex + end)])
+                offset = end
+            }
+        }
+        return payloads
+    }
+
+    /// The raw trailer of a picture: the coded size, padding included (standard), or the place of the strip
+    /// and, on the last strip that is sent, the end-of-frame flag (Remote Desktop), each with an 8-byte SW
+    /// payload.
+    private func trailer(strip tile: Int, isLast: Bool, isKey: Bool) -> [UInt8] {
         let sw: [UInt8] = [0, 0, 0, 0, 5, 118, 7, 242]
         switch profile {
         case .standard:
@@ -357,9 +401,15 @@ struct SyntheticPacketizer {
             let size = [UInt8(width >> 8), UInt8(width & 255), UInt8(height >> 8), UInt8(height & 255)]
             return size + sw + [0b11]
         case .remoteDesktop:
-            let last = index == count - 1
-            return sw + [0, 0, UInt8(index)] + [0b10_0001 | (last ? 0b10 : 0)]
+            let top = tile * SyntheticEncoder.stripHeight(screenHeight: screen.height, tiles: sequences.count)
+            let position = [0, 0, UInt8(top >> 8), UInt8(top & 255), 0, 0]
+            return sw + (isKey ? [0, 0, 0, 1] : []) + position + [0b1_0001 | (isLast ? 0b10 : 0) | (isKey ? 0b1000 : 0)]
         }
+    }
+
+    /// The source a datagram comes from.
+    static func source(of datagram: Data) -> UInt32 {
+        datagram.dropFirst(8).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 
     /// Appends `raw` to a NAL unit, inserting emulation prevention bytes as the sender must.
