@@ -169,8 +169,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     /// How the device list is watched. After a USB device arrives or leaves, CoreDevice can take
     /// several seconds to list the device on its new transport (it moves its tunnel to the
-    /// cable, or back to the network), so the list is read again every `settleInterval` until it
-    /// has changed and then held still, or `settleWindow` has passed.
+    /// cable, or back to the network), so the list is read again every `settleInterval` until a
+    /// device is listed on or off the cable and the list then holds still, or `settleWindow` has
+    /// passed.
     struct WatchTiming: Sendable {
         /// The pause between a USB notification and the first listing.
         var firstListingDelay: Duration = .seconds(1)
@@ -597,6 +598,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     private func watch() async {
         var last: [DeviceDescriptor]?
+        var lastOnUSB: Set<DeviceID> = []
         var lastList = ContinuousClock.now - options.pollInterval
         var settling: Settling?
         while !Task.isCancelled {
@@ -625,7 +627,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
                         last = devices
                         broadcaster.send(devices)
                     }
-                    settling = settling?.after(listingChanged: changed)
+                    let onUSB = Set(devices.filter { $0.connection == .usb }.map(\.id))
+                    settling = settling?.after(cableChanged: onUSB != lastOnUSB, listingChanged: changed)
+                    lastOnUSB = onUSB
                 }
                 if let current = settling, ContinuousClock.now >= current.until { settling = nil }
             }
@@ -635,15 +639,18 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         }
     }
 
-    /// The listings after a USB notification, until the list has changed and then held still.
+    /// The listings after a USB notification, until the devices on USB have changed and the list
+    /// has then held still. Any other change, such as another device leaving the network, says
+    /// nothing about the cable: were it taken for the end, a device just plugged in would stay on
+    /// Wi-Fi until the next poll.
     struct Settling: Equatable {
         var until: ContinuousClock.Instant
-        var changed = false
+        var cableChanged = false
 
         /// The state after one more listing, or nil once the list has settled.
-        func after(listingChanged: Bool) -> Settling? {
-            if listingChanged { return Settling(until: until, changed: true) }
-            return changed ? nil : self
+        func after(cableChanged changedNow: Bool, listingChanged: Bool) -> Settling? {
+            if changedNow { return Settling(until: until, cableChanged: true) }
+            return cableChanged && !listingChanged ? nil : self
         }
     }
 
