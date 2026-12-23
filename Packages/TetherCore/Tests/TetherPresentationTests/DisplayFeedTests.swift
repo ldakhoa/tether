@@ -132,6 +132,42 @@ struct DisplayFeedTests {
         withExtendedLifetime(feed) {}
     }
 
+    @Test("A frame that came before there was a presenter is shown in it, unless it is past")
+    func beforeThePresenter() async throws {
+        let display = TestDisplay()
+        let (shown, late) = (Shown(), Shown())
+        let feed = DisplayFeed(display) { _ in }
+        try display.send(1)
+        // Long enough for the feed to have taken it.
+        try await Task.sleep(for: .milliseconds(50))
+        feed.show(in: shown.presenter, after: nil)
+        #expect(try await shown.contains(1))
+        feed.show(in: late.presenter, after: 1)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(late.all.isEmpty)
+        try display.send(2)
+        #expect(try await late.contains(2))
+        #expect(shown.all == [1])
+        #expect(late.all == [2])
+        withExtendedLifetime(feed) {}
+    }
+
+    @Test("A feed that is given up while a change waits for the main thread says nothing more")
+    func givenUpDuringAChange() async throws {
+        let display = TestDisplay()
+        var changed: [UInt64] = []
+        var feed: DisplayFeed? = DisplayFeed(display) { changed.append($0.sequence) }
+        withExtendedLifetime(feed) {}
+        display.info.scale = 2
+        try display.send(1)
+        // Not a suspension: the change waits for this.
+        usleep(50_000)
+        #expect(changed.isEmpty)
+        feed = nil
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(changed.isEmpty)
+    }
+
     @Test("Frames that come together are all handed on")
     func together() async throws {
         let display = TestDisplay()

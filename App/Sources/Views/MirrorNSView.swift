@@ -397,7 +397,8 @@ final class MirrorNSView: NSView {
     private func displayChanged(from frame: DisplayFrame) {
         shape = nil
         needsLayout = true
-        guard !configuration.hidesScreen, !configuration.showsStill else { return }
+        // It waited for the main thread, which may since have hidden the screen and shown it again.
+        guard !configuration.hidesScreen, !configuration.showsStill, feed?.isPast(frame) == false else { return }
         showLivePicture(startingWith: frame, after: frame.sequence)
     }
 

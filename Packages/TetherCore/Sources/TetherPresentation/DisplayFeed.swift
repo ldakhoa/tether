@@ -22,6 +22,8 @@ public final class DisplayFeed {
             var presenter: FramePresenter?
             var after: UInt64?
             var info: DisplayInfo
+            /// The last frame that came, for a presenter that comes just after it.
+            var newest: (frame: DisplayFrame, colorSpaceName: String?)?
         }
 
         private let state: Mutex<State>
@@ -29,15 +31,25 @@ public final class DisplayFeed {
         init(info: DisplayInfo) { state = Mutex(State(info: info)) }
 
         func set(_ presenter: FramePresenter?, after sequence: UInt64?) {
-            state.withLock {
-                $0.presenter = presenter
-                $0.after = sequence
+            state.withLock { state in
+                state.presenter = presenter
+                state.after = sequence
+                // Within the lock: the frame after this one waits for it.
+                if let presenter, let (frame, colorSpaceName) = state.newest, !isPast(frame, state) {
+                    presenter.present(frame, colorSpaceName: colorSpaceName)
+                }
             }
         }
 
-        func presenter(for frame: DisplayFrame) -> FramePresenter? {
-            state.withLock { isPast(frame, $0) ? nil : $0.presenter }
+        /// The presenter that `frame` is for.
+        func presenter(for frame: DisplayFrame, colorSpaceName: String?) -> FramePresenter? {
+            state.withLock { state in
+                state.newest = (frame, colorSpaceName)
+                return isPast(frame, state) ? nil : state.presenter
+            }
         }
+
+        func isPast(_ frame: DisplayFrame) -> Bool { state.withLock { isPast(frame, $0) } }
 
         /// Whether `frame` is the first with a changed display.
         func noteChange(to info: DisplayInfo, by frame: DisplayFrame) -> Bool {
@@ -54,7 +66,7 @@ public final class DisplayFeed {
     }
 
     /// - Parameter onChange: Called when the display's `info` has changed, with the first frame after
-    ///   that. The frames that follow wait until it returns.
+    ///   that, unless nobody keeps the feed any more. The frames that follow wait until it returns.
     public init(_ display: any DeviceDisplay, onChange: @escaping @MainActor (DisplayFrame) -> Void) {
         let target = Target(info: display.info)
         self.target = target
@@ -64,20 +76,27 @@ public final class DisplayFeed {
         task = Task.detached(executorPreference: queue) {
             for await frame in frames {
                 let info = display.info(of: frame)
-                if target.noteChange(to: info, by: frame) { await onChange(frame) }
+                if target.noteChange(to: info, by: frame) {
+                    // The main thread may have given this feed up while the frame waited for it.
+                    await MainActor.run { if !Task.isCancelled { onChange(frame) } }
+                }
                 guard !Task.isCancelled else { return }
-                target.presenter(for: frame)?.present(frame, colorSpaceName: info.colorSpaceName)
+                target.presenter(for: frame, colorSpaceName: info.colorSpaceName)?.present(frame, colorSpaceName: info.colorSpaceName)
             }
         }
     }
 
     deinit { task.cancel() }
 
-    /// Shows the frames that come from now on in `presenter`; in nothing when it is nil.
+    /// Shows the frames after the one numbered `sequence` in `presenter`, also one that has come already: the
+    /// device may not draw another for a long time. In nothing when `presenter` is nil.
     ///
     /// - Parameter sequence: The last frame that is not for it: one it has already, or one that must
     ///   not be seen.
     public func show(in presenter: FramePresenter?, after sequence: UInt64?) {
         target.set(presenter, after: sequence)
     }
+
+    /// Whether `frame` is one of those that the presenter is not to show.
+    public func isPast(_ frame: DisplayFrame) -> Bool { target.isPast(frame) }
 }

@@ -98,6 +98,47 @@ struct MirrorPictureTests {
         #expect(picture(of: view) == nil)
     }
 
+    @Test func aDisplayThatChangedJustBeforeItWasLeftDoesNotComeBack() async throws {
+        let former = TestDisplay(width: 120, height: 240)
+        let next = TestDisplay(width: 240, height: 200)
+        let view = mirror()
+        defer { view.stop() }
+        view.show(former)
+        for _ in 0..<3 { try former.send() }
+        try await waitUntil { picture(of: view) === former.latestFrame?.surface }
+        former.turn()
+        try former.send()
+        // Not a suspension: what the view is told of the change waits for this.
+        usleep(50_000)
+        view.show(next)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(picture(of: view) == nil)
+        // Its frames are shown although their numbers are lower.
+        let shown = try next.send()
+        try await waitUntil { picture(of: view) === shown }
+    }
+
+    @Test func aChangeFromBeforeTheScreenWasHiddenDoesNotBringItsPictureBack() async throws {
+        let display = TestDisplay(width: 120, height: 240)
+        let view = mirror()
+        defer { view.stop() }
+        view.show(display)
+        try display.send()
+        try await waitUntil { picture(of: view) != nil }
+        display.turn()
+        try display.send()
+        usleep(50_000)
+        view.configure(.init(hidesScreen: true))
+        view.configure(.init())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(picture(of: view) == nil)
+        // The device is drawn as it is now all the same.
+        view.layout()
+        #expect(view.drawnUprightDisplaySize == CGSize(width: 240, height: 120))
+        let next = try display.send()
+        try await waitUntil { picture(of: view) === next }
+    }
+
     @Test func aDisplayThatTurnsIsDrawnAnewWithItsFirstTurnedFrame() async throws {
         let display = TestDisplay(width: 120, height: 240)
         let view = mirror()
