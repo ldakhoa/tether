@@ -51,14 +51,19 @@ public struct DisplayFrame: Sendable {
     public let sourceTime: TimeInterval?
     /// When the picture was ready on this Mac, on `HostClock`.
     public let arrivalTime: TimeInterval
+    /// The display's `info` when it delivered the picture. A frame can wait while the display goes over to
+    /// other colours or another size. Read it with `DeviceDisplay.info(of:)`.
+    let info: DisplayInfo?
 
     public init(
-        surface: IOSurface, sequence: UInt64, sourceTime: TimeInterval? = nil, arrivalTime: TimeInterval = HostClock.now
+        surface: IOSurface, sequence: UInt64, sourceTime: TimeInterval? = nil, arrivalTime: TimeInterval = HostClock.now,
+        info: DisplayInfo? = nil
     ) {
         hold = SurfaceHold(surface)
         self.sequence = sequence
         self.sourceTime = sourceTime
         self.arrivalTime = arrivalTime
+        self.info = info
     }
 
     public var surface: IOSurface { hold.surface }
@@ -100,6 +105,9 @@ public protocol DeviceDisplay: AnyObject, Sendable {
 }
 
 extension DeviceDisplay {
+    /// What the display's `info` was when it delivered `frame`, if the frame says so, and what it is now if not.
+    public func info(of frame: DisplayFrame) -> DisplayInfo { frame.info ?? info }
+
     public func frames(keeping count: Int) -> AsyncStream<DisplayFrame> { frames() }
     public var standInFrame: DisplayFrame? { nil }
     public var stillness: Duration? { nil }

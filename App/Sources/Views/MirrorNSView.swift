@@ -388,7 +388,8 @@ final class MirrorNSView: NSView {
     /// Shows the display's frames after the one numbered `sequence`, and `first` until there is one.
     private func showLivePicture(startingWith first: DisplayFrame?, after sequence: UInt64?) {
         guard let display else { return setPicture(nil) }
-        setPicture(FramePresenter(showing: first, colorSpaceName: display.info.colorSpaceName))
+        let info = first.map(display.info(of:)) ?? display.info
+        setPicture(FramePresenter(showing: first, colorSpaceName: info.colorSpaceName))
         feed?.show(in: picture, after: sequence)
     }
 

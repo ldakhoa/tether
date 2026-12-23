@@ -83,7 +83,7 @@ extension FakeDisplay {
                 value += 1
                 return value
             }
-            broadcaster.send(DisplayFrame(surface: surface, sequence: next, sourceTime: stampsFrames ? drawnAt : nil))
+            broadcaster.send(DisplayFrame(surface: surface, sequence: next, sourceTime: stampsFrames ? drawnAt : nil, info: info))
         }
         let previous = self.animator.withLock { current -> FakeDisplayAnimator? in
             defer { current = animator }

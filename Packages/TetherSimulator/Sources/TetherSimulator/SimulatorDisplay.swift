@@ -218,7 +218,7 @@ public final class SimulatorDisplay: DeviceDisplay {
             version &+= 1
             changed = .now
             touch?.lastFrame = changed
-            return DisplayFrame(surface: surface, sequence: next)
+            return DisplayFrame(surface: surface, sequence: next, info: info)
         }
     }
 

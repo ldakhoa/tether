@@ -1,3 +1,4 @@
+import CoreGraphics
 import IOSurface
 import Synchronization
 import Testing
@@ -24,7 +25,7 @@ struct DisplayFeedTests {
             let surface = try #require(IOSurface(properties: [
                 .width: 16, .height: 16, .bytesPerElement: 4, .bytesPerRow: 64, .pixelFormat: 0x4247_5241 as UInt32,
             ]))
-            broadcaster.send(DisplayFrame(surface: surface, sequence: sequence))
+            broadcaster.send(DisplayFrame(surface: surface, sequence: sequence, info: info))
         }
     }
 
@@ -111,6 +112,24 @@ struct DisplayFeedTests {
         #expect(changed == [2])
         #expect(before.all == [1])
         withExtendedLifetime(made) {}
+    }
+
+    @Test("A frame that waited while the display changed again is still of the display as it was")
+    func changesTwice() async throws {
+        let display = TestDisplay()
+        var changed: [UInt64] = []
+        let feed = DisplayFeed(display) { changed.append($0.sequence) }
+        display.info.scale = 2
+        // Nothing here gives the main thread away, so the first of these waits for it and the others for that.
+        try display.send(1)
+        try display.send(2)
+        display.info.colorSpaceName = CGColorSpace.displayP3 as String
+        try display.send(3)
+        let shown = Shown()
+        feed.show(in: shown.presenter, after: nil)
+        #expect(try await shown.contains(3))
+        #expect(changed == [1, 3])
+        withExtendedLifetime(feed) {}
     }
 
     @Test("Frames that come together are all handed on")

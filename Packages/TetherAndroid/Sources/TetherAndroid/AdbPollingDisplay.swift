@@ -130,7 +130,7 @@ final class AdbPollingDisplay: DeviceDisplay {
         if sizeChanged { onSizeChange?(newSize) }
         let frame = state.withLock { state -> DisplayFrame in
             state.sequence += 1
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(surface: surface, sequence: state.sequence, info: state.info)
             state.latest = frame
             return frame
         }

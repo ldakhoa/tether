@@ -411,7 +411,7 @@ final class AndroidDisplay: DeviceDisplay {
             state.transport.receivedMMAPFrame = !usesInlinePixels
             state.retryDelay = 0.5
             state.sequence += 1
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence, sourceTime: sourceTime)
+            let frame = DisplayFrame(surface: surface, sequence: state.sequence, sourceTime: sourceTime, info: state.info)
             state.latest = frame
             state.lastFrameAt = now
             if state.fingerprint != fingerprint {

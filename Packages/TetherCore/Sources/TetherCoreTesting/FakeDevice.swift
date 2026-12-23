@@ -1567,7 +1567,7 @@ public final class FakeDisplay: DeviceDisplay {
             value += 1
             return value
         }
-        broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+        broadcaster.send(DisplayFrame(surface: surface, sequence: next, info: info))
     }
 
     /// `picture`, turned by `pictureOrientation`, in a context that draws in display points with

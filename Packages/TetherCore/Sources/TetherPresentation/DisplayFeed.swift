@@ -63,7 +63,7 @@ public final class DisplayFeed {
         let queue = DispatchQueue(label: "dev.tether.display-feed", qos: .userInteractive)
         task = Task.detached(executorPreference: queue) {
             for await frame in frames {
-                let info = display.info
+                let info = display.info(of: frame)
                 if target.noteChange(to: info, by: frame) { await onChange(frame) }
                 guard !Task.isCancelled else { return }
                 target.presenter(for: frame)?.present(frame, colorSpaceName: info.colorSpaceName)

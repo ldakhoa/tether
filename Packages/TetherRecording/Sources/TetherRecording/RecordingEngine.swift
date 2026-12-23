@@ -347,7 +347,7 @@ actor RecordingEngine {
 
     /// `frame` of the display the movie takes its pictures from now.
     private func picture(in frame: DisplayFrame) -> Picture {
-        Picture(frame: frame, colorSpaceName: source.display.info.colorSpaceName)
+        Picture(frame: frame, colorSpaceName: source.display.info(of: frame).colorSpaceName)
     }
 
     /// Takes one picture from the display `id`.

@@ -248,7 +248,7 @@ public actor RollingFrameBuffer {
         let uptime = capture.timebase.uptime(at: .now)
         let display = capture.display
         if let frame = display.latestFrame {
-            history?.sample(frame.surface, colorSpace: display.info.colorSpace, at: uptime)
+            history?.sample(frame.surface, colorSpace: display.info(of: frame).colorSpace, at: uptime)
         } else {
             history?.advance(to: uptime)
         }

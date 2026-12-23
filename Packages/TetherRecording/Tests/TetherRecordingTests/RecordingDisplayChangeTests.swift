@@ -174,6 +174,24 @@ struct RecordingDisplayChangeTests {
         }
     }
 
+    @Test("a picture that waited while its display went over to other colours is still in its own")
+    func pictureInFormerColours() async throws {
+        try await withTemporaryDirectory { directory in
+            let capture = display()
+            let take = try await Take(of: capture, in: directory, follows: false)
+            let former = display()
+            former.show(Self.red.p3)
+            let picture = try #require(former.latestFrame)
+            capture.setColorSpace(named: CGColorSpace.displayP3 as String)
+            capture.sendExtra(DisplayFrame(surface: picture.surface, sequence: 500, info: former.info))
+            try #require(await waitUntil(timeout: .seconds(60)) { await take.engine.framesWritten == 3 })
+            try await take.stop()
+            // As they are: read as Display P3 they would be the purest red.
+            let last = try await decodeLastFrame(of: take.url).pixel(x: 32, y: 48)
+            #expect(last.isClose(to: Self.red.p3, tolerance: 4), "\(last)")
+        }
+    }
+
     // MARK: The end
 
     @Test("without another display in time the movie ends where its display ended")
