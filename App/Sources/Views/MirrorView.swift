@@ -297,7 +297,7 @@ struct MirrorStateOverlay: View {
                                 : "The lock screen may not appear in the mirror.")
                         }
                         if let session = mirror.unlockSession {
-                            UnlockButton(session: session)
+                            UnlockButton(mirror: mirror, session: session)
                                 .id(ObjectIdentifier(session))
                         }
                     }
@@ -335,6 +335,7 @@ struct MirrorStateOverlay: View {
 }
 
 private struct UnlockButton: View {
+    let mirror: MirrorModel
     let session: PhysicalDeviceSession
     @State private var showsKeypad = false
 
@@ -342,58 +343,149 @@ private struct UnlockButton: View {
         Button("Unlock…", systemImage: "lock.open") { showsKeypad = true }
             .buttonStyle(.themeProminent)
             .popover(isPresented: $showsKeypad) {
-                UnlockKeypad(session: session)
+                UnlockKeypad(mirror: mirror, session: session)
             }
     }
 }
 
 private struct UnlockKeypad: View {
+    let mirror: MirrorModel
     let session: PhysicalDeviceSession
     @Environment(\.dismiss) private var dismiss
     @State private var sending: Task<Void, Never>?
     @State private var failed = false
     @State private var digitsSent = 0
+    @State private var status: MirrorPasscode.Status?
+    @State private var editing = false
+    @State private var notice: String?
+    @State private var started = false
 
     var body: some View {
         VStack(spacing: 12) {
             Text("Unlock \(session.device.name)").font(.headline)
-            Text(failed ? "Couldn’t send the key. Unlock the device itself."
-                 : "Click one digit at a time. Only the device can confirm your passcode.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(0..<3, id: \.self) { row in
-                    GridRow {
-                        ForEach(1...3, id: \.self) { column in
-                            digit(row * 3 + column)
-                        }
+            if editing {
+                RememberPasscodeForm(busy: sending != nil) { value in
+                    perform {
+                        try await MirrorPasscode.shared.save(value, for: session.device.id)
+                        status = .saved
+                        editing = false
                     }
+                } cancel: {
+                    editing = false
+                    notice = nil
                 }
-                GridRow {
-                    Button { send(.delete) } label: {
-                        Image(systemName: "delete.backward").frame(width: 36, height: 24)
-                    }
-                    .accessibilityLabel("Delete")
-                    digit(0)
-                    Button { send(.submit) } label: {
-                        Image(systemName: "return").frame(width: 36, height: 24)
-                    }
-                    .accessibilityLabel("Return")
-                }
+            } else {
+                keypad
             }
-            .buttonStyle(.bordered)
-            .disabled(sending != nil || failed)
-            Text(sending == nil ? "Digits sent: \(digitsSent)" : "Sending…")
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
+            if let notice {
+                Text(notice).font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(16)
         .frame(width: 252)
         .onAppear { send(.showKeypad) }
-        .onDisappear { sending?.cancel() }
+        .task {
+            guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
+            else { return }
+            status = await MirrorPasscode.shared.status(session.device.id)
+        }
+        .onDisappear {
+            sending?.cancel()
+            editing = false
+        }
+    }
+
+    private var keypadHint: String {
+        if failed { return "Couldn’t send the key. Unlock the device itself." }
+        if status == .saved && !started { return "Before using Touch ID, make sure the device’s passcode field is empty." }
+        return "Click one digit at a time. Only the device can confirm your passcode."
+    }
+
+    @ViewBuilder private var keypad: some View {
+        Text(keypadHint)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            ForEach(0..<3, id: \.self) { row in
+                GridRow {
+                    ForEach(1...3, id: \.self) { column in
+                        digit(row * 3 + column)
+                    }
+                }
+            }
+            GridRow {
+                Button { send(.delete) } label: {
+                    Image(systemName: "delete.backward").frame(width: 36, height: 24)
+                }
+                .accessibilityLabel("Delete")
+                digit(0)
+                Button { send(.submit) } label: {
+                    Image(systemName: "return").frame(width: 36, height: 24)
+                }
+                .accessibilityLabel("Return")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(sending != nil || failed)
+        Text(sending == nil ? "Digits sent: \(digitsSent)" : "Sending…")
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.secondary)
+        Group {
+            switch status {
+            case .saved:
+                Button("Unlock with Touch ID", systemImage: "touchid") { useSaved() }
+                    .disabled(started || failed)
+                Button("Forget Passcode", role: .destructive) {
+                    perform {
+                        try await MirrorPasscode.shared.forget(session.device.id)
+                        status = await MirrorPasscode.shared.status(session.device.id)
+                    }
+                }
+            case .missing:
+                Button("Remember Passcode…") {
+                    notice = nil
+                    editing = true
+                }
+                .disabled(started || failed)
+            case .unavailable, nil:
+                EmptyView()
+            }
+        }
+        .disabled(sending != nil)
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard sending == nil else { return }
+        notice = nil
+        sending = Task {
+            defer { sending = nil }
+            do {
+                try await action()
+            } catch {
+                if !Task.isCancelled { notice = "Couldn’t complete the Keychain request." }
+            }
+        }
+    }
+
+    private func useSaved() {
+        let device = session.device
+        perform {
+            let value = try await MirrorPasscode.shared.load(device.id, name: device.name)
+            do {
+                try await MirrorPasscode.enter(value) { digit in
+                    guard mirror.unlockSession === session, session.device.id == device.id else { throw CancellationError() }
+                    started = true
+                    try await session.sendLockScreenInput(.digit(digit))
+                    digitsSent += 1
+                }
+            } catch {
+                failed = true
+            }
+        }
     }
 
     private func digit(_ value: Int) -> some View {
@@ -404,6 +496,11 @@ private struct UnlockKeypad: View {
 
     private func send(_ input: PhysicalDeviceSession.LockScreenInput) {
         guard sending == nil, !failed else { return }
+        switch input {
+        case .showKeypad: break
+        case .digit, .delete, .submit: started = true
+        }
+        notice = nil
         sending = Task {
             defer { sending = nil }
             do {
@@ -417,6 +514,36 @@ private struct UnlockKeypad: View {
                 if !Task.isCancelled { failed = true }
             }
         }
+    }
+}
+
+/// The secure fields live only while the person is explicitly saving a code. Normal
+/// keypad entry never accumulates digits in a string.
+struct RememberPasscodeForm: View {
+    let busy: Bool
+    let save: (Passcode) -> Void
+    let cancel: () -> Void
+    @State private var code = ""
+    @State private var confirmation = ""
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Save only on this Mac. Touch ID is required each time. Agents can’t use this copy.")
+                .font(.callout).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            SecureField("Numeric passcode (4+ digits)", text: $code)
+            SecureField("Confirm passcode", text: $confirmation)
+            HStack {
+                Button("Cancel", action: cancel)
+                Button("Save", systemImage: "touchid") {
+                    guard let value = MirrorPasscode.validated(code, confirmation: confirmation) else { return }
+                    code = ""
+                    confirmation = ""
+                    save(value)
+                }
+                .disabled(MirrorPasscode.validated(code, confirmation: confirmation) == nil)
+            }
+        }
+        .disabled(busy)
     }
 }
 

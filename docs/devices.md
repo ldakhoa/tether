@@ -202,9 +202,20 @@ screenshots instead. Audio playback is independent of the lock screen.
 On a device with control set up and live keyboard and button support, choose **Unlock…** to press
 Home and open a numeric keypad on the Mac, even if the mirror doesn't show the device's keypad.
 Click one digit at a time. Tether checks that the device still requires a passcode before sending
-each key. It doesn't save the passcode or retry it. The device decides whether to unlock, and the
+each key. Manual entry never saves the passcode. The device decides whether to unlock, and the
 keypad closes when it does. If the device doesn't accept keys, requires the first unlock after
 a restart, or uses a passcode with letters, unlock it on the device itself.
+
+To save a numeric passcode, choose **Remember Passcode…** before typing any digits. Enter it
+twice and confirm with Touch ID. Saving does not test the passcode. Choose **Unlock with Touch ID**
+to send it once. Start with an empty passcode field on the device. Tether cannot see digits
+already entered there and never retries automatically.
+
+This option requires a team-signed Mac app, Secure Enclave and enrolled Touch ID. The Mac's
+Keychain stores an encrypted copy for this device, separate from Settings → Automation.
+Agents cannot use this copy. Each use requires Touch ID. Choose **Forget Passcode** in the
+same keypad to remove it. If you change the fingerprints enrolled on the Mac, forget the
+old copy and save it again.
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
