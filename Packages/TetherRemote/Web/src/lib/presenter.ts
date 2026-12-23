@@ -426,7 +426,8 @@ export class Presenter<T> {
    * refresh. A picture due at the previous refresh may still be in front of it.
    */
   #earlyIndex(nowMs: number): 0 | 1 | null {
-    if (this.#submitted || !this.#queue.length || this.#lastRefresh === null || !this.#matchesRefresh()) return null;
+    if (this.#submitted || !this.#queue.length || this.#lastRefresh === null || !this.#matchesRefresh()
+      || this.#base.value(nowMs) === null) return null;
     // After a missing step the next arrival can still move this picture back a step.
     const count = this.#steps.length;
     if (this.#steps[count - 1] - this.#steps[count - 2] > 1) return null;
@@ -471,7 +472,7 @@ export class Presenter<T> {
    */
   #renewal(nowMs: number): 0 | 1 | null {
     if (!this.#queue.length || this.#lastRefresh === null || !this.#matchesRefresh()
-      || nowMs - this.#interactedAt >= this.#interactiveHold) return null;
+      || this.#base.value(nowMs) === null || nowMs - this.#interactedAt >= this.#interactiveHold) return null;
     const next = this.#lastRefresh + this.#refreshMs;
     if (nowMs >= next) return null;
     const due = (index: number) => this.#queue[index].timelineMs + this.#offset(nowMs) <= next;
@@ -549,8 +550,14 @@ export class Presenter<T> {
     if (occupied) return { show: null, skipped: [] };
     const offset = this.#offset(nowMs);
     let newest = -1;
-    for (let index = 0; index < this.#queue.length; index += 1) {
-      if (this.#queue[index].timelineMs + offset <= timestampMs) newest = index;
+    if (this.#base.value(nowMs) === null) {
+      // No picture has come for so long that nothing says any more how the capture times relate to
+      // the page's clock (a page that did not refresh meanwhile). What waits is long due.
+      newest = this.#queue.length - 1;
+    } else {
+      for (let index = 0; index < this.#queue.length; index += 1) {
+        if (this.#queue[index].timelineMs + offset <= timestampMs) newest = index;
+      }
     }
     if (newest < 0 && this.#queue.length) {
       // On the first picture after an idle screen, the earliest delivery estimate

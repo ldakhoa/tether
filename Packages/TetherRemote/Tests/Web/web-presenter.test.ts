@@ -1461,6 +1461,26 @@ check('a finger on the device changes nothing for a steady stream', () => {
   }
 });
 
+check('pictures that waited while the page did not refresh for seconds are not left waiting', () => {
+  for (const [waiting, pauseMs] of [[1, 3000], [2, 3000], [1, 60_000], [3, 60_000]]) {
+    const presenter = new Presenter<number>();
+    // The host's clock is far from the page's: only what came lately says how the two relate.
+    const captureUs = (index: number) => 100_000_000_000 + Math.round((index * 1_000_000) / 60);
+    presenter.add(captureUs(0), 0, 0);
+    assert.equal(presenter.refresh(1).show?.value, 0);
+    for (let index = 1; index <= waiting; index += 1) presenter.add(captureUs(index), index, 17 + index);
+    const back = 20 + pauseMs;
+    assert.equal(presenter.earlyDelayMs(back), null);
+    const { show, skipped } = presenter.refresh(back);
+    assert.equal(show?.value, waiting, `${waiting} waiting for ${pauseMs} ms: the newest is shown`);
+    assert.deepEqual(skipped.map(({ value }) => value), Array.from({ length: waiting - 1 }, (_, index) => index + 1));
+    assert.equal(presenter.wantsRefresh(back + 5000), false);
+    // And the stream goes on from there.
+    presenter.add(captureUs(0) + (back + 40) * 1000, 9, back + 45);
+    assert.equal([back + 50, back + 67, back + 84].map((at) => presenter.refresh(at).show?.value).find(Boolean), 9);
+  }
+});
+
 let failures = 0;
 for (const { name, body } of checks) {
   try {
