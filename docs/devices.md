@@ -165,22 +165,29 @@ measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The stream sto
 even if it is killed. A device that refuses it while its camera or microphone is in use, or a stream
 that fails, is tried again after a pause that grows each time, and the mirror falls back meanwhile. A
 device streams its screen to one viewer at a time: while another one has it, such as Xcode's Device
-Hub, Tether falls back too and tries again at least once a minute. When a locked device sends no
-picture, the stream starts as soon as the device is unlocked.
+Hub, Tether falls back too. Over Wi-Fi, or without camera access, that means screenshots, and Tether
+tries again at least once a minute. Over USB with camera access it is the screen stream macOS offers,
+where the mirror stays until the connection changes. When a locked device sends no picture, the
+stream starts as soon as the device is unlocked.
 
 Without the display stream, over USB the mirror is the live screen stream macOS offers for
 connected iPhones and iPads, about 60 frames a second, which macOS puts behind camera access and
 asks about once. Over Wi-Fi, or without that access, the mirror is a series of screenshots and much
-slower.
+slower. When only the device's name tells which of the screens macOS offers is its own, and another
+connected device has the same name, Tether opens none of them: rename one of the devices.
+
+When the macOS screen stream stops, or stands still for 5 seconds while a screenshot shows that the
+screen has moved on, the mirror goes back to the display stream, or to screenshots where there is
+none.
 
 The macOS screen stream carries the device's sound, and Tether plays it through the Mac's audio
 output while the device is open in a mirror window or on the canvas. Adjust the volume on the Mac.
 Screenshots carry no sound, and neither does the display stream: a device mirrored that way plays
 its own. To hear a device on USB from the Mac, choose **With Sound** under **Settings ▸ General ▸
 Mirror over USB**: Tether then mirrors it from the macOS screen stream instead. The setting takes
-effect at once. Without camera access, or when that stream shows nothing for 8 seconds although the
-device is on and unlocked, the display stream goes on without the sound. The sound is not added to
-recordings or remote streams.
+effect at once. Without camera access, or when that stream stops or shows nothing for 8 seconds
+although the device is on and unlocked, the display stream goes on without the sound. The sound is
+not added to recordings or remote streams.
 
 When the screen turns off, the Mac window and device canvas hide the last frame. **Wake** presses
 Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries
@@ -196,7 +203,7 @@ a restart, or uses a passcode with letters, unlock it on the device itself.
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
 you name a device to `tether control on`, which lets Tether control that device alone (and
-installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access for the live USB mirror belongs to the app the
+installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access, for the macOS screen stream, belongs to the app the
 host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
 standalone Mac joined to a [fleet hub](fleet-macs.md#real-devices) leaves them out unless `--real-devices`
 is given. In the Mac app, use **Settings ▸ Remote ▸ Fleet ▸ Share…** for one USB device at a time.

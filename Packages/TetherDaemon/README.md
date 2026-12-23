@@ -77,8 +77,9 @@ binaries, or at the path specified by `TETHER_ANDROID_AGENT_DEX`.
 
 ## Real iPhones and iPads
 
-Paired iPhones and iPads are listed and mirrored (live over USB when the app the daemon runs in has
-camera access, screenshots otherwise). They are controlled only after `tether control on <device>
+Paired iPhones and iPads are listed and mirrored: live where the device offers CoreDevice's display
+stream, or over USB when the app the daemon runs in has camera access, and with screenshots
+otherwise. They are controlled only after `tether control on <device>
 --team <team ID>` installs Tether's test runner on that device, built from the project in
 `driver/` beside `bin/` (a copy in the state folder is what builds). The devices, team and bundle
 prefix are kept in `DeviceControl.json` in the state folder; `tether control off <device>` takes
