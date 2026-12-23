@@ -59,7 +59,8 @@ shown; the AVFoundation path has no such numbers.
 
 It counts frames that no refresh showed (*dropped*), and refreshes for which a frame stayed although the
 device had drawn the next one long enough before them (*repeated*; a picture that stands still does not
-count). It times each frame from its arrival to the first refresh that showed it. Read that latency
+count). Every frame that arrived after the warm-up is looked for, but for the last five, which may still
+have been on their way when the run ended: a mirror that stops at any time loses the rest. It times each frame from its arrival to the first refresh that showed it. Read that latency
 together with the losses: a frame that is lost had come early in its refresh and would have waited
 longest, so a path that loses many looks quicker.
 
@@ -73,7 +74,7 @@ longest, so a path that loses many looks quicker.
 
 `--glass` checks these numbers with a capture of the part of the display where the window is, by the
 number in each picture (Screen Recording permission is needed). It refuses to while a window of another
-app lies over this one. The display is captured and not the window: for a capture of one window the
+app lies over this one, and ends the run when one gets there. The display is captured and not the window: for a capture of one window the
 window server makes a picture of its own, later in the refresh, with newer frames in it than anyone
 sees. A display with a variable refresh rate runs at its highest for as long as it is captured.
 
@@ -95,3 +96,7 @@ are there to compare with.
 `--main-load` keeps the main thread as busy as an app's. `--touched` tells the presenter that someone
 is touching the device: frames are then shown as they come, and not held for an even rhythm.
 `--unstamped` keeps from it when the frames were drawn, which a simulator does not say.
+
+## Checking the counting
+
+`swift test` in this folder checks the counting itself, on made-up runs that lose frames in known places.

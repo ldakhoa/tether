@@ -17,6 +17,7 @@ final class Glass: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
     private let places: [Range<CGFloat>]
     private let state: Mutex<State>
     @MainActor private var stream: SCStream?
+    @MainActor private var lookout: Task<Void, Never>?
 
     init(places: [Range<CGFloat>], frames: Int) {
         self.places = places
@@ -35,13 +36,8 @@ final class Glass: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         guard let own = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }),
               let display = content.displays.first(where: { $0.displayID == displayID })
         else { throw Failure("The capture does not list this tool's window.") }
-        // Nobody else's window may be in the picture.
-        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], CGWindowID(window.windowNumber)) as? [[String: Any]] ?? []
-        for other in above where other[kCGWindowOwnerPID as String] as? pid_t != getpid() && (other[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
-            guard let bounds = (other[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                  !bounds.intersects(own.frame)
-            else { throw Failure("Another window lies over this tool's. Find a free place for it with --at.") }
-        }
+        let (number, frame) = (own.windowID, own.frame)
+        try Self.checkNothingLies(over: number, at: frame)
         // The strip with the numbers is enough, and little work for the window server.
         let strip = CGRect(x: window.frame.minX - screen.frame.minX, y: screen.frame.maxY - window.frame.maxY,
                            width: window.frame.width, height: (window.frame.height / 24).rounded(.down))
@@ -57,12 +53,38 @@ final class Glass: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "capture", qos: .userInteractive))
         try await stream.startCapture()
         self.stream = stream
+        // One can be moved there, or opened, at any time.
+        lookout = Task.detached { [weak self] in
+            while (try? await Task.sleep(for: .milliseconds(250))) != nil {
+                do {
+                    try Self.checkNothingLies(over: number, at: frame)
+                } catch {
+                    self?.state.withLock { $0.error = "\(error)" }
+                    await self?.stop()
+                    return
+                }
+            }
+        }
+    }
+
+    /// Nobody else's window may be in the picture.
+    private static func checkNothingLies(over number: CGWindowID, at frame: CGRect) throws {
+        guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], number) as? [[String: Any]] else {
+            throw Failure("macOS does not say which windows lie over this tool's.")
+        }
+        for other in above where other[kCGWindowOwnerPID as String] as? pid_t != getpid() && (other[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
+            guard let bounds = (other[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  !bounds.intersects(frame)
+            else { throw Failure("Another window lies over this tool's. Find a free place for it with --at.") }
+        }
     }
 
     @MainActor
     func stop() async {
+        lookout?.cancel()
+        let stream = stream
+        self.stream = nil
         try? await stream?.stopCapture()
-        stream = nil
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {

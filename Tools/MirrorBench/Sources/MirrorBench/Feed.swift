@@ -27,7 +27,7 @@ final class Feed: Sendable {
         arrivals = Mutex(Array(repeating: .nan, count: trace.frames.count))
     }
 
-    /// When each frame was delivered.
+    /// When each frame was delivered; no number for one that never was.
     var delivered: [TimeInterval] { arrivals.withLock { $0 } }
 
     func play(to deliver: @escaping @Sendable (DisplayFrame) -> Void) async {
@@ -35,8 +35,11 @@ final class Feed: Sendable {
             let thread = Thread { [self] in
                 becomeRealTime()
                 for (number, frame) in trace.frames.enumerated() {
-                    guard let picture = pictures.picture(number) else { continue }
+                    let ready = pictures.picture(number)
                     sleep(until: start + frame.arrival)
+                    // Every picture is still in use when the display has stood still for long: a frame of
+                    // that time is lost, as it is to a device whose video is not taken off its hands.
+                    guard let picture = ready ?? pictures.picture(number) else { continue }
                     let now = HostClock.now
                     arrivals.withLock { $0[number] = now }
                     let source = saysWhenDrawn ? frame.source : nil

@@ -160,6 +160,9 @@ enum MirrorBench {
                     seed: seed + 1_000 * mirror
                 )
             }
+            guard traces.allSatisfy({ !$0.counted(options.warmUp..<TimeInterval.infinity).isEmpty }) else {
+                throw Failure("The frames end before the measured part begins. Shorten the warm-up with --warmup.")
+            }
             for path in options.paths {
                 let measured = try await measure(
                     path, traces: traces, seed: seed, phase: phase, pictures: pictures, screen: screen, options: options
@@ -249,13 +252,14 @@ enum MirrorBench {
         return try traces.indices.map { mirror in
             let trace = traces[mirror]
             let delivered = feeds[mirror].delivered
-            let shown = options.watchesDisplay
-                ? watch?.shown(handOvers[mirror].all, mirror: mirror, refreshes: refreshes.all) ?? handOvers[mirror].shown : nil
-            if watch != nil, shown?.isEmpty ?? true {
+            var shown = watch?.shown(handOvers[mirror].all, mirror: mirror, refreshes: refreshes.all)
+            if let shown, shown.isEmpty {
                 throw Failure("The window server did not draw this tool's window: others cover it. Find a free place for it with --at.")
             }
+            // A path whose surfaces cannot be watched is told what was shown, or nobody knows.
+            if options.watchesDisplay, watch == nil, !handOvers[mirror].shown.isEmpty { shown = handOvers[mirror].shown }
             let handOvers = handOvers[mirror].all
-            let seen = glass?.seen[mirror]
+            let seen = glass.map { Metrics.numbered($0.seen[mirror], delivered: delivered) }
             func measured(_ times: Range<TimeInterval>, _ resources: Measurements.Resources) -> Measurements {
                 Metrics.measure(
                     path: name, trace: trace, seed: seed, phase: phase, delivered: delivered, handOvers: handOvers, display: shown,
@@ -281,19 +285,18 @@ enum MirrorBench {
     }
 
     /// One line for each frame, for looking at a run in detail.
-    private static func frameTimes(
-        trace: Trace, delivered: [TimeInterval], handOvers: [HandOvers.Entry], display: [HandOvers.Shown]?,
-        glass: [(number: Int, time: TimeInterval)]?
+    static func frameTimes(
+        trace: Trace, delivered: [TimeInterval], handOvers: [HandOvers.Entry], display: [HandOvers.Shown]?, glass: [HandOvers.Shown]?
     ) -> String {
         let shown = Dictionary(handOvers.map { ($0.frame, $0) }) { first, _ in first }
         let displayed = Dictionary((display ?? []).map { ($0.frame, $0.time) }) { first, _ in first }
-        let seen = Dictionary((glass ?? []).map { ($0.number, $0.time) }) { first, _ in first }
+        let seen = Dictionary((glass ?? []).map { ($0.frame, $0.time) }) { first, _ in first }
         func text(_ time: TimeInterval?) -> String { time.map { String(format: "%.6f", $0) } ?? "" }
         var lines = ["frame,source,arrival,due,start,end,display,glass"]
         for (number, frame) in trace.frames.enumerated() {
             let entry = shown[number]
             lines.append([String(number), text(frame.source), text(delivered[number]), text(entry?.due), text(entry?.start), text(entry?.end),
-                          text(displayed[number]), text(seen[number & 0xFFFF])].joined(separator: ","))
+                          text(displayed[number]), text(seen[number])].joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"
     }

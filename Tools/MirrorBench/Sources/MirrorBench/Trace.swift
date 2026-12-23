@@ -76,6 +76,14 @@ struct Trace: Sendable {
         number > 0 && step(after: number - 1) > Self.pause
     }
 
+    /// The frames to count of those that arrived in `times`: the last few of all may still have been on
+    /// their way when the run ended.
+    func counted(_ times: Range<TimeInterval>) -> Range<Int> {
+        let first = frames.firstIndex { $0.arrival >= times.lowerBound } ?? frames.count
+        let end = frames.firstIndex { $0.arrival >= times.upperBound } ?? frames.count
+        return first..<max(first, min(end, frames.count - 5))
+    }
+
     /// How long after this frame the device drew the next one, in seconds.
     func step(after number: Int) -> TimeInterval {
         frames[min(number + 1, frames.count - 1)].source - frames[number].source

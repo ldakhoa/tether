@@ -57,8 +57,8 @@ struct Measurements: Codable {
     var minutes: [Measurements]?
 
     struct OnDisplay: Codable {
-        /// Per 1,200 frames: those that no refresh showed, and refreshes for which one stayed although the
-        /// next was drawn long enough before them.
+        /// Per 1,200 frames: those of the counted ones that no refresh showed, and refreshes for which one
+        /// stayed although the next was drawn long enough before them.
         var dropped: Double
         var repeated: Double
         var jitter: Spread
@@ -125,17 +125,14 @@ enum Metrics {
     /// - Parameters:
     ///   - display: The frames that the display showed and the first refresh that did, by what is told
     ///     without a capture. Nil when that was not asked for.
-    ///   - glass: The same from a capture, with the frames' numbers modulo 65,536.
+    ///   - glass: The same from a capture.
     ///   - times: The frames that count: those that arrived in this part of the trace.
     static func measure(
         path: String, trace: Trace, seed: UInt64, phase: Double, delivered: [TimeInterval], handOvers: [HandOvers.Entry],
-        display: [HandOvers.Shown]?, glass: [(number: Int, time: TimeInterval)]?,
+        display: [HandOvers.Shown]?, glass: [HandOvers.Shown]?,
         times: Range<TimeInterval>, refresh: TimeInterval, resources: Measurements.Resources
     ) -> Measurements {
-        let first = trace.frames.firstIndex { $0.arrival >= times.lowerBound } ?? 0
-        let end = trace.frames.firstIndex { $0.arrival >= times.upperBound } ?? trace.frames.count
-        // The last frames may still have been on their way when the run ended.
-        let counted = first..<max(first, min(end, trace.frames.count - 5))
+        let counted = trace.counted(times)
         let shown = handOvers.filter { counted.contains($0.frame) }
         let source = shown.map { trace.frames[$0.frame].source }
         let ends = shown.map(\.end)
@@ -144,7 +141,7 @@ enum Metrics {
         let per1200 = 1_200 / Double(max(frames, 1))
         var result = Measurements(
             path: path, trace: trace.name, seed: seed, phase: phase, frames: frames,
-            seconds: trace.frames.isEmpty ? 0 : trace.frames[counted.upperBound - 1].arrival - trace.frames[first].arrival,
+            seconds: counted.isEmpty ? 0 : trace.frames[counted.upperBound - 1].arrival - trace.frames[counted.lowerBound].arrival,
             skipped: Double(frames - Set(shown.map(\.frame)).count) * per1200,
             modelledMisses: misses.mean, modelledMissesWorst: misses.worst,
             jitter: Spread(seconds: deviations(ends, from: source)),
@@ -156,16 +153,16 @@ enum Metrics {
         )
         let answers = shown.filter { trace.answersTap($0.frame) }
         if !answers.isEmpty { result.answerLatency = Spread(seconds: answers.map { $0.end - delivered[$0.frame] }) }
-        func onDisplay(_ seen: [HandOvers.Shown]) -> Measurements.OnDisplay? {
-            self.onDisplay(seen.filter { counted.contains($0.frame) }, trace: trace, delivered: delivered, refresh: refresh, per1200: per1200)
+        func onDisplay(_ seen: [HandOvers.Shown]) -> Measurements.OnDisplay {
+            self.onDisplay(seen, counted: counted, trace: trace, delivered: delivered, refresh: refresh, per1200: per1200)
         }
-        result.display = display.flatMap(onDisplay)
-        result.glass = glass.flatMap { onDisplay(numbered($0, delivered: delivered)) }
+        result.display = display.map(onDisplay)
+        result.glass = glass.map(onDisplay)
         return result
     }
 
     /// The frames meant by numbers modulo 65,536: each is the last one delivered before that refresh.
-    private static func numbered(_ numbers: [(number: Int, time: TimeInterval)], delivered: [TimeInterval]) -> [HandOvers.Shown] {
+    static func numbered(_ numbers: [(number: Int, time: TimeInterval)], delivered: [TimeInterval]) -> [HandOvers.Shown] {
         var seen: [HandOvers.Shown] = []
         for (number, time) in numbers {
             let from = seen.last.map { $0.frame - 40 } ?? 0
@@ -187,18 +184,23 @@ enum Metrics {
         return max(0, ((end - start) / refresh).rounded() - usual)
     }
 
+    /// - Parameter seen: What the display showed in the whole run, in order. A picture that froze shows only in
+    ///   what was seen before and after it, and in what should have been.
     private static func onDisplay(
-        _ seen: [HandOvers.Shown], trace: Trace, delivered: [TimeInterval], refresh: TimeInterval, per1200: Double
-    ) -> Measurements.OnDisplay? {
-        guard let first = seen.first, let last = seen.last, seen.count > 2 else { return nil }
+        _ seen: [HandOvers.Shown], counted: Range<Int>, trace: Trace, delivered: [TimeInterval], refresh: TimeInterval, per1200: Double
+    ) -> Measurements.OnDisplay {
+        // One that nothing followed was there for as long as there were frames to count.
+        let end = counted.last { !delivered[$0].isNaN }.map { delivered[$0] } ?? 0
+        let repeated = seen.indices.filter { counted.contains(seen[$0].frame) }.reduce(0) { sum, index in
+            let (frame, time) = seen[index]
+            let next = seen.indices.contains(index + 1) ? seen[index + 1].time : max(time, end)
+            return sum + overstay(from: time, to: next, step: trace.step(after: frame), refresh: refresh)
+        }
+        let seen = seen.filter { counted.contains($0.frame) }
         let source = seen.map { trace.frames[$0.frame].source }
         let times = seen.map(\.time)
-        let frames = Set(seen.map(\.frame))
-        let repeated = zip(seen, times.dropFirst()).reduce(0) { sum, stay in
-            sum + overstay(from: stay.0.time, to: stay.1, step: trace.step(after: stay.0.frame), refresh: refresh)
-        }
         var result = Measurements.OnDisplay(
-            dropped: Double((first.frame...last.frame).filter { !frames.contains($0) }.count) * per1200,
+            dropped: Double(counted.count - Set(seen.map(\.frame)).count) * per1200,
             repeated: repeated * per1200,
             jitter: Spread(seconds: deviations(times, from: source)),
             stepJitter: Spread(seconds: stepDeviations(times, from: source)),

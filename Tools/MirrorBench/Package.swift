@@ -10,6 +10,7 @@ let package = Package(
             .product(name: "TetherCore", package: "TetherCore"),
             .product(name: "TetherPresentation", package: "TetherCore"),
         ]),
+        .testTarget(name: "MirrorBenchTests", dependencies: ["MirrorBench"]),
     ],
     swiftLanguageModes: [.v6]
 )
