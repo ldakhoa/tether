@@ -128,7 +128,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
             if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
             let frame = DisplayFrame(
                 surface: surface, sequence: state.sequence,
-                sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now
+                sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now, info: state.info
             )
             broadcaster.send(frame)
             return frame

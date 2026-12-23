@@ -519,7 +519,7 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
             }
             return DisplayFrame(
                 surface: surface, sequence: state.sequence,
-                sourceTime: presentation.isNumeric ? presentation.seconds : nil, arrivalTime: arrival
+                sourceTime: presentation.isNumeric ? presentation.seconds : nil, arrivalTime: arrival, info: state.info
             )
         }
         broadcaster.send(frame)

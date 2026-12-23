@@ -55,6 +55,7 @@ struct StreamColorTests {
     @Test func theColourSpaceFollowsTheStreamBackAndForth() throws {
         let display = display()
         var names: [String?] = []
+        var frames: [DisplayFrame] = []
         for primaries in [nil, "ITU_R_709_2", "P3_D65", "ITU_R_709_2", nil] as [String?] {
             let surface = try #require(IOSurface.picture(width: 16, height: 16, colorSpaceName: Self.displayP3))
             var color = PictureColor()
@@ -62,9 +63,12 @@ struct StreamColorTests {
             color.apply(to: surface)
             display.show(DisplayFrame(surface: surface, sequence: 1), undeclared: Self.displayP3)
             names.append(display.info.colorSpaceName)
+            frames.append(try #require(display.latestFrame))
         }
         let sRGB = CGColorSpace.sRGB as String
         #expect(names == [Self.displayP3, sRGB, Self.displayP3, sRGB, Self.displayP3])
+        // A picture that still waits to be shown keeps the colours it came with.
+        #expect(frames.map { display.info(of: $0).colorSpaceName } == names)
     }
 
     @Test func aPictureScaledUpKeepsItsColoursAndLeavesNoneBehind() throws {
