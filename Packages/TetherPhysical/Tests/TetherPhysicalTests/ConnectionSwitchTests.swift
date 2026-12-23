@@ -16,6 +16,7 @@ struct ConnectionSwitchTests {
     /// sets, and counts the listings.
     final class FakeDeviceCtl: Sendable {
         private let transport: Mutex<String>
+        private let name = Mutex<String?>(nil)
         private let listings = Mutex(0)
         let lockQueries = Mutex(0)
         let lockUnavailable = Mutex(false)
@@ -48,6 +49,7 @@ struct ConnectionSwitchTests {
 
         var listCount: Int { listings.withLock { $0 } }
         func setTransport(_ value: String) { transport.withLock { $0 = value } }
+        func setName(_ value: String) { name.withLock { $0 = value } }
         func setLocked(_ locked: Bool) { passcodeRequired.withLock { $0 = locked } }
 
         var runner: DeviceCtl.Runner {
@@ -62,7 +64,7 @@ struct ConnectionSwitchTests {
                     listings.withLock { $0 += 1 }
                     try await Task.sleep(for: listingDelay.withLock { $0 })
                     body = try Self.listing(transport: transport.withLock { $0 }, features: features,
-                                            tunnelAddress: tunnelAddress.withLock { $0 }, model: model)
+                                            tunnelAddress: tunnelAddress.withLock { $0 }, model: model, name: name.withLock { $0 })
                 } else if command.starts(with: ["device", "info", "lockState"]) {
                     lockQueries.withLock { $0 += 1 }
                     try await Task.sleep(for: lockDelay.withLock { $0 })
@@ -119,7 +121,7 @@ struct ConnectionSwitchTests {
         /// with `features` (by default those of a connected phone that takes screenshots).
         static func listing(
             transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil,
-            model: String? = nil
+            model: String? = nil, name: String? = nil
         ) throws -> Data {
             let data = try Fixture.data("list-devices")
             var root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -140,6 +142,11 @@ struct ConnectionSwitchTests {
             if let model, var properties = phone["properties"] as? [String: Any], var hardware = properties["hardware"] as? [String: Any] {
                 hardware["productType"] = model
                 properties["hardware"] = hardware
+                phone["properties"] = properties
+            }
+            if let name, var properties = phone["properties"] as? [String: Any], var state = properties["state"] as? [String: Any] {
+                state["name"] = name
+                properties["state"] = state
                 phone["properties"] = properties
             }
             phone["capabilities"] = features.map { ["featureIdentifier": $0, "name": $0] }
@@ -811,13 +818,28 @@ struct ConnectionSwitchTests {
         #expect(deviceCtl.listCount == afterWindow)
     }
 
-    @Test func settlingNeedsAChangeThenAStillList() {
+    /// The cable went in as Tether opened, and the first list there is still has the phone on Wi-Fi.
+    @Test func aCableIsWaitedForFromTheFirstList() async throws {
+        let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
+        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        backend.requestRefresh()
+        let changes = backend.deviceChanges()
+        var iterator = changes.makeAsyncIterator()
+        #expect(try #require(await iterator.next()).first?.connection == .wifi)
+        try await Task.sleep(for: .milliseconds(150))
+
+        deviceCtl.setTransport("wired")
+        #expect(try #require(await iterator.next()).first?.connection == .usb)
+    }
+
+    @Test func settlingNeedsTheCableThenAStillList() {
         let start = PhysicalDeviceBackend.Settling(until: .now + .seconds(15))
-        #expect(start.after(listingChanged: false) == start)
-        let changed = start.after(listingChanged: true)
-        #expect(changed?.changed == true)
-        #expect(changed?.after(listingChanged: true) == changed)
-        #expect(changed?.after(listingChanged: false) == nil)
+        #expect(start.after(cableChanged: false, listingChanged: false) == start)
+        #expect(start.after(cableChanged: false, listingChanged: true) == start)
+        let changed = start.after(cableChanged: true, listingChanged: true)
+        #expect(changed?.cableChanged == true)
+        #expect(changed?.after(cableChanged: false, listingChanged: true) == changed)
+        #expect(changed?.after(cableChanged: false, listingChanged: false) == nil)
     }
 
     // MARK: An open session
@@ -1588,6 +1610,34 @@ struct ConnectionSwitchTests {
         #expect(try await phone.reaches { phone.session.mirrorDescription.hasSuffix(after == "wired" ? "USB" : "Wi-Fi") })
         // Nothing counted against the sharper profile.
         #expect(stream.profiles == [.remoteDesktop, .remoteDesktop])
+        #expect(phone.session.mirror.withLock { $0.displayStream.policy.failures.isEmpty })
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
+    /// The cable goes in while the mirror plays over Wi-Fi, and something else about the devices
+    /// changes before CoreDevice has moved the phone to it.
+    @Test func aPlayingStreamMovesToTheCable() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource()
+        let phone = try await StreamingPhone(transport: "localNetwork", capture: captures, stream: stream) {
+            $0.settleWindow = .seconds(60)
+        }
+        var lists = phone.backend.deviceChanges().makeAsyncIterator()
+        _ = await lists.next()
+        #expect(try await phone.reaches { phone.streams && phone.session.mirrorDescription.hasSuffix("Wi-Fi") })
+
+        phone.deviceCtl.setName("Another Name")
+        phone.backend.requestRefresh()
+        #expect(await lists.next()?.first?.name == "Another Name")
+        let listed = phone.deviceCtl.listCount
+        #expect(try await phone.reaches { phone.deviceCtl.listCount > listed + 1 })
+        #expect(stream.startCount == 1)
+
+        phone.deviceCtl.setTransport("wired")
+        #expect(await lists.next()?.first?.connection == .usb)
+        #expect(try await phone.reaches { stream.startCount == 2 && phone.streams })
+        #expect(try await phone.reaches { phone.session.mirrorDescription.hasSuffix("USB") })
         #expect(phone.session.mirror.withLock { $0.displayStream.policy.failures.isEmpty })
         #expect(captures.openCount == 0)
         await phone.close()
