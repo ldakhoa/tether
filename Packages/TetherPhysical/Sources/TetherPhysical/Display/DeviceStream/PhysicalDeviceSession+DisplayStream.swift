@@ -247,16 +247,12 @@ extension PhysicalDeviceSession {
             guard let statistics = monitor.statistics, statistics.frames > 0 else { continue }
             let now = HostClock.now
             let isScreenAvailable = self.isScreenAvailable
-            mirror.withLock { mirror in
-                guard !mirror.displayStream.stopRequested else { return }
+            let bad = mirror.withLock { mirror -> String? in
+                guard !mirror.displayStream.stopRequested else { return nil }
                 switch mirror.displayStream.adaptation.second(statistics, at: now) {
                 case .keep: break
                 case .settled: mirror.displayStream.policy.healthy(candidate)
-                case .downgrade(let reason):
-                    guard candidate.kind == .remoteDesktop else { return }
-                    mirror.displayStream.policy.failed(candidate, reason: reason, at: now)
-                    mirror.displayStream.stopRequested = true
-                    return
+                case .downgrade(let reason): return candidate.kind == .remoteDesktop ? reason : nil
                 }
                 if statistics.isStill, isScreenAvailable,
                    mirror.displayStream.adaptation.isGood(for: timing.streamSteady / .seconds(1), at: now),
@@ -264,6 +260,17 @@ extension PhysicalDeviceSession {
                     mirror.displayStream.policy.ended(candidate)
                     mirror.displayStream.stopRequested = true
                 }
+                return nil
+            }
+            guard let bad else { continue }
+            // A device that is locked stops in the middle of a picture, which looks like a bad link. The
+            // stream then ends by itself, or goes on once the device is unlocked.
+            if let screen = await readScreenState(), screen != .available { continue }
+            mirror.withLock { mirror in
+                // Asking took a moment, and this stream may be over.
+                guard !Task.isCancelled, mirror.displayStream.monitor === monitor, !mirror.displayStream.stopRequested else { return }
+                mirror.displayStream.policy.failed(candidate, reason: bad, at: HostClock.now)
+                mirror.displayStream.stopRequested = true
             }
         }
     }

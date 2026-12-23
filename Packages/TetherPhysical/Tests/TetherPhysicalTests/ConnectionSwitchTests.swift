@@ -1258,6 +1258,23 @@ struct ConnectionSwitchTests {
         await phone.close()
     }
 
+    /// What a device sends while it is being locked looks like a bad link.
+    @Test func aLinkIsNotJudgedWhileTheDeviceIsLocked() async throws {
+        let stream = FakeStreamSource([.loses(0.2)])
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { phone.streams })
+        phone.deviceCtl.setLocked(true)
+        let queries = phone.deviceCtl.lockQueries.withLock { $0 }
+        // The state is read when the link would be given up otherwise, and when a stream ends by itself.
+        #expect(try await phone.reaches { phone.deviceCtl.lockQueries.withLock { $0 } >= queries + 2 })
+        #expect(stream.profiles == [.remoteDesktop])
+        #expect(phone.session.mirror.withLock { $0.displayStream.policy.failures.isEmpty })
+
+        phone.deviceCtl.setLocked(false)
+        #expect(try await phone.reaches { phone.streams })
+        await phone.close()
+    }
+
     @Test func aViewerWhoLeavesDuringTheStartCostsTheProfileNothing() async throws {
         let stream = FakeStreamSource([.hangs])
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
