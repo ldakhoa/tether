@@ -869,6 +869,7 @@
   /* MARK: Window & Resize Handles */
 
   .window {
+    --pane-inset: 0px;
     display: flex;
     height: 100%;
     background: var(--canvas-background);
@@ -881,37 +882,43 @@
     display: none;
   }
 
+  /* Keep the canvas toolbars below the resize handles and floating shadows. */
+  .window > main {
+    isolation: isolate;
+  }
+
   .sidebar,
   .inspector {
     position: relative;
+    z-index: 1;
     display: flex;
     flex: none;
     flex-direction: column;
     min-height: 0;
-    border: 0.5px solid var(--glass-border);
-    border-radius: 16px;
     background: var(--sidebar-background);
-    box-shadow: var(--glass-highlight), 0 4px 16px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.24));
   }
 
   .sidebar {
     width: var(--sidebar-width);
+    border-right: 1px solid var(--separator);
   }
 
   .window[data-compact="false"] .sidebar {
-    margin: 8px 0 8px 8px;
+    margin: var(--pane-inset);
+    margin-right: 0;
   }
 
   .inspector {
     width: var(--inspector-width);
     min-width: 0;
-    margin: 8px 8px 8px 0;
+    margin: var(--pane-inset);
+    margin-left: 0;
+    border-left: 1px solid var(--separator);
   }
 
   .resize-handle {
     position: absolute;
-    top: 16px;
-    bottom: 16px;
+    inset-block: 0;
     z-index: 6;
     width: 7px;
     cursor: col-resize;
@@ -2385,22 +2392,14 @@
 
   .window[data-compact="true"] .sidebar {
     position: fixed;
-    top: 8px;
-    bottom: 8px;
-    left: 8px;
+    inset: var(--pane-inset) auto var(--pane-inset) var(--pane-inset);
     z-index: 25;
     display: flex;
     width: min(var(--sidebar-width), calc(100vw - 48px));
-    border: 0.5px solid var(--popover-border);
-    border-radius: var(--radius-sheet);
-    background: color-mix(in srgb, var(--sidebar-background) 88%, transparent);
-    box-shadow: var(--popover-shadow);
     visibility: hidden;
     opacity: 0;
     transform: translateX(-12px);
     transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s linear 160ms;
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
   }
 
   .window[data-compact="true"] .sidebar .status-dot {
@@ -2470,7 +2469,9 @@
   .inspector {
     width: auto !important;
     height: min(46%, 430px);
-    margin: 0 8px 8px;
+    margin: 0 var(--pane-inset) var(--pane-inset);
+    border-top: 1px solid var(--separator);
+    border-left: 0;
   }
 
   /* A linked build adds a second toolbar. Reserve enough room for the screen
@@ -2518,7 +2519,10 @@
   .window .inspector {
     width: min(45vw, 300px) !important;
     height: auto;
-    margin: 8px 8px 8px 0;
+    margin: var(--pane-inset);
+    margin-left: 0;
+    border-top: 0;
+    border-left: 1px solid var(--separator);
   }
 }
 

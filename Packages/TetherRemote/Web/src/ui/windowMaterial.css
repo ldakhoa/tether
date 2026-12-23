@@ -15,6 +15,7 @@
   --switch-track: light-dark(#0002, #fff2);
 }
 [data-window-material] #window {
+  --pane-inset: 8px;
   position: relative;
   isolation: isolate;
 }
@@ -29,9 +30,16 @@
 [data-window-material] #window .stage {
   background-color: transparent;
 }
-[data-window-material] :is(.sidebar, .inspector) {
-  background-color: var(--sidebar-background);
-  border-color: var(--rim);
+[data-window-material] #window :is(.sidebar, .inspector) {
+  border: 0.5px solid var(--rim);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--glass-highlight), 0 2px 7px -2px light-dark(rgb(0 0 0 / 0.10), rgb(0 0 0 / 0.28));
+}
+[data-window-material] .resize-handle {
+  inset-block: 16px;
+}
+[data-window-material] #window[data-compact="true"] .sidebar {
+  box-shadow: var(--popover-shadow);
 }
 [data-window-material] :is(.sidebar, .inspector) .mac-card {
   background: var(--card-background);

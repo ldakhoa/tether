@@ -49,7 +49,7 @@ export function useWindowGlass(theme: { themeId: string; mode: ThemeMode }) {
     disabled: reduced || unavailable,
     detail: reduced ? 'Glass is off to match your display settings.'
       : unavailable ? 'Glass is unavailable in this browser.'
-      : 'Use glass for the controls in this browser tab.',
+      : 'Use glass controls and floating sidebars in this tab.',
     onChange: setRequested,
   };
   const appearance: Appearance = onlyScheme(themeById(theme.themeId)) ?? (theme.mode === 'system' ? 'auto' : theme.mode);

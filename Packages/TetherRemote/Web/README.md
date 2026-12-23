@@ -59,8 +59,9 @@ Macs under one origin keep apart.
 
 ## Liquid Glass
 
-In **Settings → Appearance**, turn on **Liquid Glass** to try glass controls in the current
-browser tab. Glass is off by default in both the paired client and the demo. The device's
+In **Settings → Appearance**, turn on **Liquid Glass** to use glass controls and floating
+sidebars in the current browser tab. Glass is off by default in both the paired client
+and the demo, so the device list and inspector sit flush with the window. The device's
 appearance stays the same. The browser respects Reduce Motion and uses the usual controls
 for reduced transparency, increased contrast, forced colours or an unavailable graphics worker.
 
