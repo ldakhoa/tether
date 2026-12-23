@@ -96,7 +96,12 @@ impl Promotion {
             return Err("Only gap-free imports with every source assertion converted can be promoted. Include at least one assertion.".into());
         }
         // A zero write budget makes this a strict, read-only resume check.
-        files::publish(std::slice::from_mut(&mut outcome), false, true, 0, None)?;
+        files::publish(
+            std::slice::from_mut(&mut outcome),
+            files::Writing::Resume,
+            0,
+            None,
+        )?;
         if outcome.action != Action::Unchanged {
             return Err("Import this source first and review the result.".into());
         }
@@ -139,7 +144,12 @@ impl Promotion {
             return Err("Review this version of the report and its original source first.".into());
         }
         let mut outcome = code::review(paths, format);
-        files::publish(std::slice::from_mut(&mut outcome), false, true, 0, None)?;
+        files::publish(
+            std::slice::from_mut(&mut outcome),
+            files::Writing::Resume,
+            0,
+            None,
+        )?;
         if outcome.action != Action::Unchanged || outcome.report != report {
             return Err("The reviewed source or proposal changed.".into());
         }

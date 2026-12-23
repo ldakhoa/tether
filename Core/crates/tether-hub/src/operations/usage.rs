@@ -471,19 +471,7 @@ pub const DEFAULT_SINCE: i64 = 7 * 86_400;
 
 /// Reads `--since` as a duration back from now: `90m`, `24h` or `7d`, up to 400 days.
 pub fn parse_since(text: &str) -> Result<i64, String> {
-    let invalid = || "--since needs a duration such as 90m, 24h or 7d, up to 400d.".to_owned();
-    let text = text.trim();
-    let (number, unit) = [("m", 60), ("h", 3600), ("d", 86_400)]
-        .into_iter()
-        .find_map(|(name, seconds)| Some((text.strip_suffix(name)?, seconds)))
-        .ok_or_else(invalid)?;
-    number
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0)
-        .and_then(|n| n.checked_mul(unit))
-        .filter(|seconds| *seconds <= 400 * 86_400)
-        .ok_or_else(invalid)
+    tether_hub_link::since::seconds(text).ok_or_else(|| tether_hub_link::since::INVALID.to_owned())
 }
 
 /// The names `hub.json` has now for the ids in the usage rows: Macs, members and tokens. An id
@@ -565,10 +553,19 @@ pub(crate) fn run(
     if json {
         return writeln!(out, "{summary}").map_err(failed);
     }
-    let rows = rows(&summary, by);
     if csv {
         return write!(out, "{}", self::csv(&summary, by)).map_err(failed);
     }
+    write_table(&summary, by, out).map_err(failed)
+}
+
+/// The usage as `usage` prints it.
+pub(crate) fn write_table(
+    summary: &Value,
+    by: GroupBy,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let rows = rows(summary, by);
     let widths: Vec<usize> = (0..rows[0].len())
         .map(|column| {
             rows.iter()
@@ -589,7 +586,7 @@ pub(crate) fn run(
                 format!("{printable:<width$}")
             })
             .collect();
-        writeln!(out, "{}", line.join("  ").trim_end()).map_err(failed)?;
+        writeln!(out, "{}", line.join("  ").trim_end())?;
     }
     Ok(())
 }

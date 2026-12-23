@@ -113,7 +113,8 @@ class Action(unittest.TestCase):
             self.assertNotIn(private, public)
         self.assertEqual(result.returncode, expected, public)
         for route, auth in self.server.calls:
-            token = CONTROL if route == '/api/v1/builds/42' or route.startswith('/api/v1/devices') else WRITER
+            reads = ('/api/v1/builds/42', '/api/v1/launch-defaults')
+            token = CONTROL if route in reads or route.startswith('/api/v1/devices') else WRITER
             self.assertEqual(auth, 'Bearer ' + token, route)
         return dict(line.split('=', 1) for line in output.read_text().splitlines())
 

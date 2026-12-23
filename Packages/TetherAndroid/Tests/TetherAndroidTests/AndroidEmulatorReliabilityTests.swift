@@ -50,6 +50,34 @@ struct AndroidEmulatorReliabilityTests {
         #expect(connection == nil)
     }
 
+    @Test func anEmulatorIsReadyOnceItsRealHomeScreenIsInFront() {
+        func ready(_ setUp: String, _ home: String, _ focus: String) -> Bool {
+            AndroidParsing.homeShows("set_up=\(setUp)\nhome=\(home)\n  mCurrentFocus=\(focus)\n")
+        }
+        let launcher = "com.example.launcher/.Launcher"
+        #expect(ready("1", launcher, "Window{d56fc85 u0 com.example.launcher/com.example.launcher.Launcher}"))
+        // What a new emulator says in the seconds after `sys.boot_completed`, in this order.
+        let standIn = "Window{4d1dafe u0 com.android.settings/com.android.settings.FallbackHome}"
+        #expect(!ready("0", "com.android.settings/.FallbackHome", standIn))
+        #expect(!ready("1", "com.android.settings/.FallbackHome", standIn))
+        #expect(!ready("0", "com.example.setup/.DefaultActivity", "null"))
+        #expect(!ready("1", launcher, "null"))
+        #expect(!ready("1", launcher, "Window{1f u0 ImmersiveModeConfirmation}"))
+        #expect(!ready("1", launcher, "Window{2f u0 Application Not Responding: com.android.systemui}"))
+        #expect(!ready("1", launcher, "Window{3f u0 com.example.app/.Main}"))
+        #expect(!ready("1", "No activity found", "null"))
+        #expect(!AndroidParsing.homeShows(""))
+    }
+
+    @Test func textAndroidMayHaveDroppedForItsAgeIsNotCalledTyped() async throws {
+        let command = "input text 'a'"
+        let adb = ScriptedTransport([(command, Data()), (command, Data())])
+        try await AndroidInjectedKeys.type(command, operation: "typing", over: adb)
+        await #expect(throws: DeviceError.self) {
+            try await AndroidInjectedKeys.type(command, operation: "typing", over: adb, staleAfter: .zero)
+        }
+    }
+
     @Test func screenshotStreamDefaultsToInlinePixelsEvenOnTheCoverDisplay() {
         for environment in [[:], ["TETHER_ANDROID_EMULATOR_TRANSPORT": "unknown"]] {
             let transport = EmulatorTransport.selected(environment: environment)

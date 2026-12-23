@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use tether_core::tools::{Tool, call::exact_app_id};
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::device_filter::DeviceFilter;
-use tether_hub_link::{HubAddress, agent::build, dial::Dialer, refusal::Code};
+use tether_hub_link::dial::{Dialer, LONGEST_WAIT_SECONDS};
+use tether_hub_link::{HubAddress, agent::build, refusal::Code};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
@@ -104,6 +105,19 @@ pub(super) struct Fleet {
     allow_clear: bool,
 }
 
+/// The apps of `GET /api/v1/launch-defaults` that get variables. `None` for an answer in a
+/// form this version does not know.
+fn apps_with_variables(bytes: &[u8]) -> Option<Vec<String>> {
+    let listed: Value = serde_json::from_slice(bytes).ok()?;
+    let mut apps = Vec::new();
+    for item in listed["items"].as_array()? {
+        if !item["environment"].as_array()?.is_empty() {
+            apps.push(item["app"].as_str()?.to_owned());
+        }
+    }
+    Some(apps)
+}
+
 pub(super) struct Signals {
     _listener: tokio::runtime::Runtime,
     exit: Arc<AtomicI32>,
@@ -154,8 +168,12 @@ impl Signals {
     }
 }
 
+/// Said when no device matches, and when one does but somebody holds it.
+pub(super) const NO_MATCH: &str =
+    "no matching fleet device available; check the platform, state and selection";
+pub(super) const ALL_BUSY: &str = "no matching fleet device available: every match is busy";
 /// Said when devices matched and none of them can start with the tier the run asks for.
-const NO_TIER: &str = "service_tier_unavailable: no matching fleet device starts with the requested --service-tier; leave the option out or choose another tier (devices explain --service-tier says which devices take it)";
+pub(super) const NO_TIER: &str = "service_tier_unavailable: no matching fleet device starts with the requested --service-tier; leave the option out or choose another tier (devices explain --service-tier says which devices take it)";
 
 fn safe_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
@@ -329,8 +347,8 @@ impl Fleet {
             return Err("--strict-tier requires --service-tier lean or slim".into());
         }
         let queue_seconds = parsed.value("queue-seconds").map(|text| {
-            text.parse::<u64>().ok().filter(|n| parallel.is_some() && (1..=300).contains(n) && *n <= admission_timeout.as_secs())
-                .ok_or("--queue-seconds requires --parallel and 1 to 300 seconds within --admission-timeout")
+            text.parse::<u64>().ok().filter(|n| parallel.is_some() && (1..=LONGEST_WAIT_SECONDS).contains(n) && *n <= admission_timeout.as_secs())
+                .ok_or("--queue-seconds requires --parallel and 1 to 3600 seconds within --admission-timeout")
         }).transpose()?;
         let client = HttpClient::hub(raw, "--hub", token)?;
         let dialer = Dialer::for_fleet(HubAddress::parse(raw).map_err(|error| error.to_string())?)
@@ -432,6 +450,27 @@ impl Fleet {
             }
         }
         replay::validate_fleet(flow, secrets)
+    }
+
+    /// Whether a launch of these flows gets variables from the hub's launch defaults, whose
+    /// values may show on the screen. An older hub has none; one that cannot be asked may.
+    pub fn gets_hub_variables(&self, flows: &[Flow]) -> bool {
+        let launched: HashSet<&str> = flows
+            .iter()
+            .filter(|flow| !flow.skip)
+            .flat_map(Flow::launched_apps)
+            .collect();
+        if launched.is_empty() || self.platform.as_deref() == Some("android") {
+            return false;
+        }
+        match self
+            .client
+            .get_hub("/api/v1/launch-defaults", "application/json", 256 * 1024)
+        {
+            Ok(bytes) => apps_with_variables(&bytes)
+                .is_none_or(|apps| apps.iter().any(|app| launched.contains(app.as_str()))),
+            Err(problem) => problem.status != Some(404),
+        }
     }
 
     pub fn devices(&self, count: usize) -> Result<Vec<Selection>, Problem> {
@@ -564,6 +603,7 @@ impl Fleet {
                 Some(&entry.platform),
                 Some(&entry.kind),
                 entry.model.as_deref(),
+                entry.traits["modelKey"].as_str(),
                 entry.os_version.as_deref(),
                 &entry.capabilities,
             ) {
@@ -602,17 +642,11 @@ impl Fleet {
                 return Ok(Vec::new());
             }
             return Err(if taken {
-                Problem::new(
-                    Code::DeviceBusy,
-                    "no matching fleet device available: every match is busy",
-                )
+                Problem::new(Code::DeviceBusy, ALL_BUSY)
             } else if other_tier {
                 Problem::new(Code::ServiceTierUnavailable, NO_TIER)
             } else {
-                Problem::new(
-                    Code::NoSuchDevice,
-                    "no matching fleet device available; check the platform, state and selection",
-                )
+                Problem::new(Code::NoSuchDevice, NO_MATCH)
             });
         }
         if self.local && self.session.is_none() && self.name.is_none() && platform.is_some() {
@@ -689,9 +723,12 @@ struct Device {
     platform: String,
     os_version: Option<String>,
     model: Option<String>,
+    /// What the Mac measured of the device; none from a Mac or a hub from before.
+    #[serde(default)]
+    traits: Value,
     #[serde(default)]
     capabilities: Vec<Value>,
-    /// The tags the Mac gives the device; none from a hub from before.
+    /// The tags the device has from its Mac and from the hub; none from a hub from before.
     #[serde(default)]
     tags: Vec<Value>,
     /// The service tiers the Mac takes; absent when it takes all, or does not say.
@@ -854,7 +891,8 @@ mod scheduling_tests {
                 "iOS",
                 "simulator",
                 "26.0",
-                json!({"tags":["ci","gpu"],"serviceTiers":["stock","lean"]}),
+                json!({"tags":["ci","gpu"],"serviceTiers":["stock","lean"],
+                    "model":"iPhone 17 Pro","traits":{"modelKey":"apple/iphone-17-pro"}}),
             ),
             ("old", "iOS", "simulator", "18.4", json!({})),
             ("pixel", "Android", "emulator", "35.0", json!({})),
@@ -921,6 +959,16 @@ mod scheduling_tests {
         // Another reason than the tier: nothing carries the tag.
         assert!(with("nightly").unwrap_err().starts_with("no matching"));
         assert!(with("Not a tag").is_err());
+    }
+
+    #[test]
+    fn a_run_names_a_model_by_its_label_or_its_key() {
+        let with = |model: &str| chosen(&["--platform", "ios", "--model", model]);
+        assert_eq!(with("iPhone 17 Pro").unwrap(), ["some"]);
+        assert_eq!(with("apple/iphone-17-pro").unwrap(), ["some"]);
+        for other in ["iphone 17 pro", "iphone-17-pro", "apple/iphone-17"] {
+            assert!(with(other).unwrap_err().starts_with("no matching"));
+        }
     }
 
     // Use the actual two-second queue configuration: no refresh round is

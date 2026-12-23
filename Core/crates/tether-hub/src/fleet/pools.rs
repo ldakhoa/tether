@@ -32,8 +32,8 @@ struct Grant {
     /// device from the Mac.
     #[serde(default)]
     lab_phones: Vec<String>,
-    /// Only the devices the Mac gives all of these tags. The Mac's owner chooses them, so this
-    /// narrows what the row grants and never adds to it.
+    /// Only the devices that have all of these tags, from their Mac or from the hub. This narrows
+    /// what the row grants and never adds to it.
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -96,6 +96,10 @@ fn traits<'de, D: serde::Deserializer<'de>>(
         tether_hub_link::device_filter::profile_traits(&text).map_err(serde::de::Error::custom)?;
     if values.contains_key("isolation") {
         return Err(serde::de::Error::custom("Isolation cannot be declared."));
+    }
+    // What becomes of a device after a lease follows from how its Mac runs.
+    if values.contains_key("retention") {
+        return Err(serde::de::Error::custom("Retention cannot be declared."));
     }
     Ok(values)
 }
@@ -236,8 +240,8 @@ impl Pools {
             })
     }
 
-    /// Whether `device` carries the tags the row of `mac` asks for. Said by the Mac: a lab
-    /// phone's enrolled tags do not count.
+    /// Whether `device` carries the tags the row of `mac` asks for, from its Mac or from the hub.
+    /// A lab phone's enrolled tags do not count.
     pub(super) fn allows_tags(
         &self,
         mac: Option<&str>,
@@ -462,6 +466,7 @@ fn lab_phones_are_named_by_alias_or_tag_and_only_for_agents_only_macs() {
             form: None,
         }),
         tags: Vec::new(),
+        traits: Default::default(),
     };
     assert!(pools.allows_lab(Some(mac), token, &phone("lab-ios-0123abcd", &[])));
     assert!(pools.allows_lab(Some(mac), token, &phone("lab-ios-ffffffff", &["ci"])));
@@ -510,6 +515,9 @@ fn invalid_or_ambiguous_profiles_never_load() {
     for bad in [
         "isolation=host",
         "isolation=single_use",
+        "isolation=vm",
+        "retention=kept",
+        "modelKey=Pixel 9",
         "abi=x,abi=y",
         "admin=yes",
         "adb=1",

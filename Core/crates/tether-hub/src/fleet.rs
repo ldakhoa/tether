@@ -136,14 +136,22 @@ pub struct HostFeatures {
     pub lab_devices: bool,
     /// It installs iOS runtimes and Android images when its own settings allow that.
     pub components: bool,
+    /// It says which update of its Tether runs and how the last one ended.
+    pub updates: bool,
+    /// An update holds its devices back as it connects, before its first report.
+    pub updating: bool,
     /// The service tiers it starts a simulator with. A Mac that says nothing takes all.
     pub tiers: tether_hub_link::mac::Tiers,
     /// Nobody may open a live view of its devices.
     pub watching_off: bool,
+    /// What it runs. A machine that says nothing is a Mac.
+    pub system: tether_hub_link::system::HostSystem,
     /// It takes stills of devices no person holds (`--screen-previews`).
     pub screen_previews: bool,
     /// It reports events about itself and its devices.
     pub events: bool,
+    /// It measures its devices' traits.
+    pub traits: bool,
 }
 
 /// Whether a Mac that said `features` in its hello offers lab phones the hub accepts: only a
@@ -188,7 +196,10 @@ pub enum Rescan {
 
 /// A connected Mac.
 pub struct LiveHost {
+    /// The administrator's pause.
     drain_agents: bool,
+    /// The pause of an update of the Mac's Tether. Neither pause ends the other.
+    updating: bool,
     browser_disabled: bool,
     // Legacy Macs can end their own member's hold without an ID. Never downgrade
     // once this connection advertises exact holds or reports an ID.
@@ -207,6 +218,7 @@ pub struct LiveHost {
     pub lab_devices: bool,
     tiers: tether_hub_link::mac::Tiers,
     watching_off: bool,
+    system: tether_hub_link::system::HostSystem,
     /// Whether this connection's first devices were compared with the last tags known of them.
     tags_compared: bool,
     /// Tells this connection from a later one of the same Mac.
@@ -227,6 +239,9 @@ pub struct LiveHost {
     supports_components: bool,
     /// What the Mac allows and runs of iOS runtimes and Android images, once it said so.
     components: Option<tether_components::Report>,
+    supports_updates: bool,
+    /// What the Mac last said about updates of its Tether.
+    updates: Option<tether_update::Report>,
     /// What a disposable worker's device was made from, and its pool's baselines.
     baselines: Option<tether_hub_link::baseline::report::Report>,
     reports_baselines: bool,
@@ -255,6 +270,8 @@ pub struct LiveHost {
     /// Since when each listed device is out of use.
     unavailable: HashMap<String, i64>,
     reports_events: bool,
+    /// It measures its devices' traits.
+    reports_traits: bool,
     /// The device a disposable worker said it keeps started.
     warmed: Option<String>,
     /// Whether the Mac takes stills for the fleet page.
@@ -335,7 +352,7 @@ pub(crate) struct AgentLease<'a> {
     kept: AtomicBool,
     /// The agent circuit the hold was dispatched on, which its lease channel joins.
     agent_circuit: Mutex<Option<String>>,
-    /// Where a booking keeps what the Mac said about the hold's end.
+    /// Where a booking or a direct connection keeps what the Mac said about the hold's end.
     pub(crate) release: Option<Arc<Release>>,
 }
 
@@ -407,9 +424,9 @@ impl<'a> AgentLease<'a> {
         host.single_use || self.shared.pools.disposable_qa(mac, self.host, row)
     }
 
-    /// Whether the held device runs `arm64-v8a` code and nothing else.
-    pub(crate) fn arm64_only(&self) -> bool {
-        self.shared.arm64_only(self.host, self.device)
+    /// The one ABI the held device runs, when its host says so.
+    pub(crate) fn only_abi(&self) -> Option<&'static str> {
+        self.shared.only_abi(self.host, self.device)
     }
 
     /// Whether this Mac, on the connection that holds the lease, does the app control that the
@@ -544,7 +561,7 @@ impl AgentLease<'_> {
     }
 }
 
-/// What the hub knows of the end of one booking's hold.
+/// What the hub knows of the end of one agent's hold.
 #[derive(Default)]
 pub(crate) struct Release {
     /// The Mac's connection the hold's circuit was opened on; unset when none was.
@@ -603,6 +620,11 @@ impl LiveHost {
         }
     }
 
+    /// Whether agents get no new device here: an administrator or an update holds them back.
+    fn takes_no_grants(&self) -> bool {
+        self.drain_agents || self.updating
+    }
+
     fn check_reservation(
         &self,
         device: &str,
@@ -613,7 +635,7 @@ impl LiveHost {
         if !self.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
-        if self.drain_agents {
+        if self.takes_no_grants() {
             return Err(CircuitError::Busy);
         }
         if self.overloaded_until(limit).is_some() {
@@ -896,6 +918,12 @@ mod session_save_tests;
 mod sign_in_sessions;
 #[cfg(test)]
 mod statement_tests;
+mod tags;
+#[cfg(test)]
+mod tags_tests;
+pub(crate) use tags::{Known, unseen};
+#[cfg(test)]
+mod update_tests;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
@@ -1004,6 +1032,14 @@ pub struct Shared {
     previews: previews::Previews,
     /// What Macs that went away listed, and the devices that left a Mac lately.
     remembered: numbers::Remembered,
+    /// The holds administrators ended lately, and how that went.
+    pub(crate) releases: crate::administration::holds::Releases,
+    /// When each token was used last.
+    pub(crate) token_uses: crate::accounts::TokenUses,
+    /// What the hub says about itself in its status. Set once it listens.
+    pub(crate) hub_info: std::sync::OnceLock<crate::status::HubInfo>,
+    /// When the settings file was read again last, and whether it could be used.
+    settings_reload: Mutex<Option<(i64, &'static str)>>,
     /// What the hub learnt from its events, for the alerts and the attention list.
     watch: Mutex<crate::alerts::Watch>,
     /// The lease channel keys the hub gave out.
@@ -1011,6 +1047,8 @@ pub struct Shared {
     pub uploads: crate::uploads::Uploads,
     /// Installations and removals of iOS runtimes and Android images asked of the Macs.
     pub(crate) components: crate::components::Jobs,
+    /// Updates of the Macs' own Tether, asked for here or reported by a Mac.
+    pub(crate) updates: crate::updates::Updates,
     /// Work that reads a stored build: sending one to a device for `install_app`, or hashing one
     /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
     pub build_reads: crate::shares::Shares,
@@ -1029,6 +1067,8 @@ pub struct Shared {
     /// The tags each Mac last gave its devices, by Mac and device, to say when a Mac comes back
     /// with others. In memory: a hub that starts again learns them anew.
     last_tags: Mutex<HashMap<String, HashMap<String, Vec<String>>>>,
+    /// Counts the changes of the tags administrators give devices.
+    tags_changed: tokio::sync::watch::Sender<u64>,
     /// Whether the last save of the members' sessions failed.
     sessions_unsaved: std::sync::atomic::AtomicBool,
     /// When to try saving the sessions again after a failure, in seconds since 1970.
@@ -1052,6 +1092,8 @@ pub struct Shared {
     pub agent_devices: Option<u32>,
     /// The limits in force and the settings file they follow.
     settings: Mutex<crate::settings::Live>,
+    /// What a launch of an app gets without asking, following `launch-defaults.json`.
+    launch_defaults: Mutex<crate::launch_defaults::Live>,
     pools: pools::Pools,
     /// Macs and devices that left lately. Locked after `hosts`.
     away: Mutex<away::Away>,
@@ -1134,6 +1176,11 @@ fn host_current(fleet: &Fleet, id: &str, hash: &str) -> bool {
             .any(|record| record.id == id && record.token_hash == hash)
 }
 
+/// A variable of the hub's own environment, for `environment_from` in the launch defaults.
+fn environment_value(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1178,7 +1225,13 @@ impl Shared {
                 )
             })
             .collect();
+        let token_uses =
+            crate::accounts::TokenUses::load(&history.database()).map_err(std::io::Error::other)?;
         Ok(Self {
+            releases: Default::default(),
+            token_uses,
+            hub_info: Default::default(),
+            settings_reload: Mutex::default(),
             disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
             bookings: crate::http::Bookings::load(&history)?,
@@ -1197,9 +1250,11 @@ impl Shared {
             operations: Default::default(),
             sessions_unsaved: Default::default(),
             last_tags: Mutex::default(),
+            tags_changed: tokio::sync::watch::Sender::new(0),
             sessions_retry_at: Default::default(),
             uploads: crate::uploads::Uploads::default(),
             components: Default::default(),
+            updates: Default::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: crate::inspections::Inspections::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
             pools: pools::Pools::load(
@@ -1216,6 +1271,7 @@ impl Shared {
             load_limit: rules.load_limit,
             agent_devices: rules.agent_devices,
             settings: Mutex::default(),
+            launch_defaults: Mutex::default(),
             away: Mutex::default(),
             holders: Default::default(),
             admission_runs: Default::default(),
@@ -1237,6 +1293,16 @@ impl Shared {
     /// The limits in force now.
     pub fn limits(&self) -> crate::settings::Limits {
         lock(&self.settings).limits()
+    }
+
+    /// Every setting as it is in force, with its source. Nothing in it is secret.
+    pub(crate) fn settings_view(&self) -> serde_json::Value {
+        lock(&self.settings).view(|name| std::env::var_os(name), self.state.path())
+    }
+
+    /// When the settings file was read again last since the hub started, and with what result.
+    pub(crate) fn settings_reload(&self) -> Option<(i64, &'static str)> {
+        *lock(&self.settings_reload)
     }
 
     /// The operator's program that decides on new claims, if the hub has one. A run that goes on
@@ -1298,6 +1364,14 @@ impl Shared {
             let mut settings = lock(&self.settings);
             (settings.failing(), settings.follow(self.state.path()))
         };
+        let result = match &followed {
+            Followed::Same | Followed::StillRefused => None,
+            Followed::Applied { .. } => Some("applied"),
+            Followed::Refused(_) => Some("refused"),
+        };
+        if let Some(result) = result {
+            *lock(&self.settings_reload) = Some((now(), result));
+        }
         match followed {
             Followed::Same | Followed::StillRefused => {}
             Followed::Applied { limits, restart } => {
@@ -1337,6 +1411,42 @@ impl Shared {
                 log(&format!("could not apply the settings file: {message}"));
             }
         }
+    }
+
+    /// Reads `launch-defaults.json` as the hub starts.
+    pub(crate) fn start_launch_defaults(&self) -> Result<(), String> {
+        *lock(&self.launch_defaults) =
+            crate::launch_defaults::Live::start(self.state.path(), environment_value)?;
+        Ok(())
+    }
+
+    /// The launch defaults in force.
+    pub(crate) fn launch_defaults(&self) -> Arc<crate::launch_defaults::Defaults> {
+        lock(&self.launch_defaults).current()
+    }
+
+    /// Reads `launch-defaults.json` again if it changed. A file that is refused leaves the
+    /// defaults as they were and is journaled once.
+    pub(crate) fn follow_launch_defaults(&self) {
+        use crate::launch_defaults::Followed;
+        let followed = lock(&self.launch_defaults).follow(self.state.path(), environment_value);
+        let (event, said) = match followed {
+            Followed::Same => return,
+            Followed::Applied => (
+                Event::Reloaded,
+                "launch-defaults.json changed: applied".to_owned(),
+            ),
+            Followed::Refused(message) => (
+                Event::ReloadFailed,
+                format!("could not apply the launch defaults: {message}"),
+            ),
+        };
+        self.notices.events.record_detail(
+            event,
+            None,
+            crate::journal::Detail::default().reason("launch-defaults-json"),
+        );
+        log(&said);
     }
 
     /// Never held while taking another lock, except the events' own.
@@ -1392,7 +1502,12 @@ impl Shared {
                                 );
                             }
                         }
+                        let retagged = tags::differ(&registry.fleet, &fleet);
                         registry.fleet = fleet;
+                        // Revisions stay as they are, so nothing that runs is touched.
+                        if retagged {
+                            self.tags_changed.send_modify(|count| *count += 1);
+                        }
                         registry.fingerprint = fingerprint;
                         registry.refused = false;
                         true
@@ -1680,7 +1795,10 @@ impl Shared {
     ) -> u64 {
         let connection = self.next_number();
         // Never downgrade a conflicting dedicated advertisement into a shared host.
-        let browser_disabled = features.agents_only || features.single_use;
+        // A browser takes a device through the page of a Mac's host, which another machine
+        // does not have.
+        let browser_disabled =
+            features.agents_only || features.single_use || !features.system.is_mac();
         let device_agent = features.sessions
             && features.admission
             && features.device_agent
@@ -1691,6 +1809,7 @@ impl Shared {
             browser_epoch: secrets::random_secret(),
             qa: qa::Slots::default(),
             drain_agents: record.drain_agents,
+            updating: features.updating,
             browser_disabled,
             connection,
             token_hash: record.token_hash.clone(),
@@ -1701,6 +1820,8 @@ impl Shared {
             reports_runtimes: features.runtimes,
             supports_components: features.components,
             components: None,
+            supports_updates: features.updates,
+            updates: None,
             baselines: None,
             reports_baselines: features.baselines,
             supports_rescan: features.rescan,
@@ -1724,6 +1845,7 @@ impl Shared {
             lab_devices: lab_devices(&features),
             tiers: features.tiers,
             watching_off: features.watching_off,
+            system: features.system,
             tags_compared: false,
             load: None,
             cancel,
@@ -1734,6 +1856,7 @@ impl Shared {
             last_members: HashMap::new(),
             unavailable: HashMap::new(),
             reports_events: features.events,
+            reports_traits: features.traits,
             warmed: None,
             screen_previews: !browser_disabled && features.sessions && features.screen_previews,
             previews: HashMap::new(),
@@ -1892,6 +2015,72 @@ impl Shared {
         self.components.sent(&request.id, id, sent);
     }
 
+    /// Keeps what a Mac says about updates of its Tether, and answers it: how many holds agents
+    /// have while the update keeps its devices back, or that the hub noted how it ended. That
+    /// pause begins and ends here, under the same lock as grants, and leaves the administrator's
+    /// alone.
+    pub(crate) fn set_updates(&self, id: &str, connection: u64, report: tether_update::Report) {
+        let report = report.checked();
+        let mut hosts = lock(&self.hosts);
+        let Some(host) = hosts
+            .get_mut(id)
+            .filter(|host| host.connection == connection && host.supports_updates)
+        else {
+            return;
+        };
+        let updating = (report.update.as_ref()).is_some_and(tether_update::Progress::pauses);
+        if host.updating != updating {
+            host.updating = updating;
+            host.queue.refresh();
+        }
+        if let Some(news) = self.updates.report(id, &host.label, &report) {
+            let from = crate::operations::host_events::Sender {
+                mac: id,
+                label: &host.label,
+                connection,
+                previous_end: None,
+            };
+            let (reports, now) = (&self.operations.reports, tokio::time::Instant::now());
+            if !reports.update(&self.notices.events, &from, news, now) {
+                self.updates.owe(id);
+            }
+        }
+        if let Some(update) = &report.update {
+            let holds = updating.then_some(host.agent_leases.len() as u64);
+            // A Mac that was not told goes on saying how its update ended.
+            let owes = self.updates.owes_end(id, &update.id);
+            if updating || (update.outcome.is_some() && !update.noted && !owes) {
+                let noted = tether_update::Noted {
+                    id: update.id.clone(),
+                    holds,
+                };
+                let _ = host.sender.try_send(HubMessage::UpdateNoted(noted));
+            }
+        }
+        host.updates = Some(report);
+    }
+
+    /// What the hub knows of Mac `id` for an update; None when it is not connected.
+    pub(crate) fn update_host(&self, id: &str) -> Option<crate::updates::Target> {
+        lock(&self.hosts)
+            .get(id)
+            .filter(|host| !host.cancel.is_cancelled())
+            .map(|host| crate::updates::Target {
+                version: host.tether_version.clone(),
+                supported: host.supports_updates,
+                allowed: host.updates.as_ref().map(|report| report.allowed),
+                running: (host.updates.as_ref()).is_some_and(|report| report.running().is_some()),
+            })
+    }
+
+    /// Sends an update request to Mac `id`, once. False when it did not go out.
+    pub(crate) fn send_update(&self, id: &str, request: tether_update::Request) -> bool {
+        lock(&self.hosts)
+            .get(id)
+            .filter(|host| host.supports_updates && !host.cancel.is_cancelled())
+            .is_some_and(|host| host.sender.try_send(HubMessage::Update(request)).is_ok())
+    }
+
     pub fn set_baselines(
         &self,
         id: &str,
@@ -2005,6 +2194,9 @@ impl Shared {
                 if !host.device_agent || !matches!(device.kind.as_str(), "simulator" | "emulator") {
                     device.capabilities = Default::default();
                 }
+                if !host.reports_traits {
+                    device.traits = Default::default();
+                }
                 if !host.sessions {
                     device.session = None;
                 }
@@ -2065,11 +2257,16 @@ impl Shared {
             host.qa.observe(&host.devices, &devices);
             // A device someone held that the Mac no longer lists was lost during the hold. On a
             // disposable worker an empty list after its one hold is the ordinary end: the worker
-            // reports a device it really lost itself (`cleanup_unconfirmed`).
+            // reports a device it really lost itself (`cleanup_unconfirmed`). A Mac that has
+            // reported the loss already, with its reason, is not repeated.
             for lost in host.devices.iter().filter(|old| {
                 !host.single_use
                     && old.session.is_some()
                     && !devices.iter().any(|new| new.id == old.id)
+                    && self
+                        .operations
+                        .reports
+                        .sees_lost(id, &old.id, tokio::time::Instant::now())
             }) {
                 self.notices.events.record_detail(
                     Event::DeviceAbsent,
@@ -2241,6 +2438,14 @@ impl Shared {
             .is_some_and(|host| host.browser_disabled)
     }
 
+    /// Why nobody takes a device of machine `id` in a browser.
+    pub fn reserved(&self, id: &str) -> crate::page::Missing {
+        match lock(&self.hosts).get(id) {
+            Some(host) if !host.system.is_mac() => crate::page::Missing::NoBrowser,
+            _ => crate::page::Missing::Reserved,
+        }
+    }
+
     /// Whether `id` names a Mac of the fleet, connected or not.
     pub fn knows_host(&self, id: &str) -> bool {
         self.refresh();
@@ -2322,6 +2527,16 @@ impl Shared {
                         }
                     }
                 }
+                // The one place where the hub's own tags join the Mac's: filters, pools and
+                // bookings all read them from here.
+                let mut sources = Vec::new();
+                for (index, device) in devices.iter_mut().enumerate() {
+                    let given = record.device_tags.get(&device.id);
+                    if let Some(joined) = given.and_then(|given| given.joined(device)) {
+                        device.tags = joined.tags;
+                        sources.push((index, joined.sources));
+                    }
+                }
                 let load = live.and_then(|host| host.load);
                 let observed = Instant::now();
                 let stale = load.is_none_or(|load| observed.duration_since(load.received) > LOAD_STALE_AFTER);
@@ -2363,12 +2578,18 @@ impl Shared {
                     "restart_with_build": live.is_some_and(|host| host.restart_with_build),
                     "devices": devices,
                 });
+                for (index, sources) in sources {
+                    row["devices"][index]["tag_sources"] = serde_json::json!(sources);
+                }
                 if operator {
                     let current = live.filter(|host| {
                         host.token_hash == record.token_hash && !host.cancel.is_cancelled()
                     });
                     row["agent_draining"] = current.map_or(record.drain_agents, |host| host.drain_agents).into();
                     row["agent_slots"] = serde_json::json!(current.map(|host| host.agent_leases.len()));
+                    if let Some(report) = live.and_then(|host| host.updates.as_ref()) {
+                        crate::updates::describe(&mut row, report);
+                    }
                 }
                 // Said only by a Mac that refuses something, so a list from before reads the same.
                 if let Some(host) = live {
@@ -2377,6 +2598,9 @@ impl Shared {
                     }
                     if host.watching_off {
                         row["watching"] = false.into();
+                    }
+                    if let Some(system) = host.system.word() {
+                        row["system"] = system.into();
                     }
                     if let Some(capacity) = &host.capacity {
                         row["capacity"] = serde_json::json!(capacity);
@@ -2416,6 +2640,9 @@ impl Shared {
                     }
                     row["lease_allow"] = serde_json::json!(self.lease_allow(mac, host));
                     row["agent_draining"] = host.drain_agents.into();
+                    if host.updating {
+                        row["agent_updating"] = true.into();
+                    }
                     row["agents_only"] = host.agents_only.into();
                     row["single_use"] = (host.single_use && devices.len() == 1).into();
                     if !self.routes_agents(host) {
@@ -2443,7 +2670,7 @@ impl Shared {
                                 row["devices"][index]["declared"]=serde_json::json!(profile);
                             }
                         }
-                        if host.drain_agents && host.agent_leases.contains_key(&device.id) {
+                        if host.takes_no_grants() && host.agent_leases.contains_key(&device.id) {
                             row["devices"][index]["agent_held"] = true.into();
                         }
                         if let Some((waiting, priority)) = host.queue.waiting(&device.id) {
@@ -2567,7 +2794,12 @@ impl Shared {
                 .get_mut(id)
                 .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
             if host.browser_disabled {
-                return Err("This Mac is reserved for automation.".into());
+                let why = if host.system.is_mac() {
+                    crate::page::Missing::Reserved
+                } else {
+                    crate::page::Missing::NoBrowser
+                };
+                return Err(why.sentence().into());
             }
             if !Arc::ptr_eq(&gate, &host.pairing) {
                 return Err("This Mac reconnected. Request another pairing code.".into());
@@ -2823,6 +3055,7 @@ impl Shared {
         };
         let held = host.agent_leases.contains_key(device);
         add(host.drain_agents, Code::AgentDrain);
+        add(host.updating, Code::Updating);
         add(
             host.overloaded_until(self.load_limit).is_some(),
             Code::HostPressure,
@@ -3000,7 +3233,7 @@ impl Shared {
                 {
                     return Err(CircuitError::NotConnected);
                 }
-                if host.drain_agents {
+                if host.takes_no_grants() {
                     return Err(CircuitError::Busy);
                 }
                 if host.overloaded_until(self.load_limit).is_some() {

@@ -246,6 +246,7 @@ impl Engine {
             Arc::clone(&self.inner),
             Arc::clone(&slot.state),
             listener,
+            bind,
             token.clone(),
         );
         slot.state.change_status(|s| {
@@ -477,7 +478,9 @@ async fn port_answers(port: u16) -> bool {
 
 fn bind_listener(bind: Bind, port: u16) -> io::Result<std::net::TcpListener> {
     match bind {
-        Bind::Loopback => listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), false),
+        Bind::Loopback | Bind::Guest => {
+            listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), false)
+        }
         Bind::Lan => listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), true).or_else(|e| {
             match e.kind() {
                 io::ErrorKind::AddrInUse => Err(e),

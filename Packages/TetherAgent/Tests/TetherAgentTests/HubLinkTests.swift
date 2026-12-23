@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Testing
 import TetherCore
+import TetherCoreFFI
 import TetherCoreTesting
 @testable import TetherHubLink
 import TetherRemoteHost
@@ -249,8 +250,10 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         var device = FakeBackend.sampleDevices()[0]
         fixture.backend.setDevices([device])
         await fixture.registry.refresh()
-        let sessions = await DeviceSessions.serving(fixture.registry)
-        // The browser registry stays booted while the agent registry changes.
+        // The sessions' and the browser's registries stay booted while the agent registry changes.
+        let steady = DeviceRegistry(backends: [FakeBackend(devices: [device])])
+        await steady.refresh()
+        let sessions = await DeviceSessions.serving(steady)
         let server = try await makeServer(sessions: sessions)
         defer { server.stop() }
         let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
@@ -922,6 +925,20 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(hubDevice(row, session: nil, start: nil).capabilities == 0)
     }
 
+    @Test func tellsTheHubWhatWasReadOfADeviceAndNothingElse() throws {
+        var row = FakeBackend.sampleDevices()[1]
+        row.facts = nil
+        // A snapshot from before the facts still reads.
+        let before = try JSONEncoder().encode(row)
+        #expect(try JSONDecoder().decode(DeviceDescriptor.self, from: before).facts == nil)
+        #expect(hubDevice(row, session: nil, start: nil).facts == FfiDeviceFacts())
+        row.facts = DeviceFacts(
+            deviceType: "pixel_9", maker: "Google", form: .foldable, architectures: ["arm64-v8a"], renderer: "Test renderer")
+        let sent = hubDevice(row, session: nil, start: nil).facts
+        #expect(sent.deviceType == "pixel_9" && sent.maker == "Google" && sent.form == "foldable")
+        #expect(sent.architectures == ["arm64-v8a"] && sent.renderer == "Test renderer" && !sent.metal)
+    }
+
     @Test func reportsOnlyPublicCatalogImagesOnDisposableGuests() {
         var device = DeviceDescriptor(
             id: DeviceID(rawValue: "test"), name: "Phone", kind: .emulator, platform: .android,
@@ -1042,6 +1059,42 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         for tag in ["", "none", "A", "-a", ".a", "a b", "a,b", "é", String(repeating: "a", count: 33)] {
             #expect(!MacStatement.isTag(tag), "\(tag)")
         }
+    }
+
+    /// The hub ends the hold of a device that is not listed, so one that stopped by itself stays
+    /// listed until its agent has read that it did, in the words the core knows.
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldDeviceThatStoppedAnswersInTheWordsOfTheCore() async throws {
+        let fixture = Fixture()
+        await fixture.registry.refresh()
+        let sessions = await DeviceSessions.serving(fixture.registry)
+        let server = try await makeServer(registry: fixture.registry, sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
+        link.setAllowsAgents(true)
+        let host = LinkHost(
+            owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: fixture.registry)
+        let id = "FAKE-IPHONE"
+        try #require(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await host.devices().contains { $0.id == id && $0.state == "booted" })
+
+        fixture.backend.setDevices(FakeBackend.sampleDevices().filter { $0.id.rawValue != id })
+        await fixture.registry.refresh()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while await sessions.stoppedDevices().isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await host.devices().contains { $0.id == id && $0.state == "unavailable" && $0.session != nil })
+        let stopped = SessionWording.deviceStopped
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .renew) == .refused(message: stopped))
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .claim) == .refused(message: stopped))
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .beginFlowStart) == .refused(message: stopped))
+        #expect(await host.agentStartRefusal(device: id, owner: "worker", restart: false) == stopped)
+
+        await host.releaseAgent(device: id, owner: "worker")
+        #expect(await !host.devices().contains { $0.id == id })
+        await link.stop()
+        await sessions.endAll()
     }
 
     /// The hub hears only of what the Mac offers.

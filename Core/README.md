@@ -17,6 +17,8 @@ Core/
                                 private folder, adb server and emulator per worker
   crates/tether-components      installs and removes iOS runtimes and Android images on a Mac, with
                                 Xcode's and Android's own tools
+  crates/tether-device-agent    what a hub may do with a device it holds, through tether-core's
+                                tools: one copy for the Mac (tether-ffi) and for tether-fleet
   crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector
@@ -34,6 +36,8 @@ Core/
                                 period, the load limit and the agents' cap
   crates/tether-service         `tether service`: launchd and systemd units for the hub, a Mac and its
                                 workers, shared by the three commands
+  crates/tether-update          `tether update`: installs a newer version with Homebrew or npm,
+                                restarts the services and goes back when it does not answer
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 

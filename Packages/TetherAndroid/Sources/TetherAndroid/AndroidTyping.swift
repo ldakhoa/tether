@@ -8,7 +8,7 @@ import TetherCore
 /// pasteboards.
 struct AndroidTyping: Sendable, Equatable {
     enum Route: Sendable, Equatable {
-        /// The emulator's own keyboard events, over gRPC.
+        /// The emulator's own keyboard events, over gRPC, for text of at most `burst` characters.
         case emulatorKeys
         /// On the emulator's clipboard in pieces, each pasted.
         case emulatorClipboard
@@ -27,6 +27,11 @@ struct AndroidTyping: Sendable, Equatable {
     /// The emulator has a window, which shares its clipboard with the Mac's.
     var sharesClipboard: Bool
 
+    /// The longest text the emulator's keyboard is given. The emulator sends all of its key events
+    /// at once, and once 64 wait Linux drops every one of them, which neither the emulator nor
+    /// Android reports. A character takes four, a shifted one eight.
+    static let burst = 7
+
     static let sharedClipboard =
         "This emulator has a window of its own, which shares its clipboard with this Mac's, so Tether "
         + "does not put text on it: only what the emulator's keys type goes in. An emulator that Tether "
@@ -35,7 +40,7 @@ struct AndroidTyping: Sendable, Equatable {
     func route(for text: String) throws -> Route {
         let scalars = text.unicodeScalars
         let isPrintableASCII = scalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
-        if hasController, !injectsKeys, isPrintableASCII { return .emulatorKeys }
+        if hasController, !injectsKeys, isPrintableASCII, scalars.count <= Self.burst { return .emulatorKeys }
         if sharesClipboard {
             // `input text` types ASCII, and a new line is pressed as Enter.
             guard scalars.allSatisfy({ $0 == "\n" || ($0.value >= 32 && $0.value < 127) }) else {
@@ -43,7 +48,9 @@ struct AndroidTyping: Sendable, Equatable {
             }
             return .input
         }
-        if hasController, AndroidSession.pastesWholeText(bytes: text.utf8.count, injectsKeys: injectsKeys) {
+        if hasController, AndroidSession.pastesWholeText(
+            bytes: text.utf8.count, typedByInput: injectsKeys || isPrintableASCII)
+        {
             return .emulatorClipboard
         }
         if hasAgent { return .agent }

@@ -171,7 +171,9 @@ are busy, use an updated hub and add `--queue-seconds` to a parallel flow run.
 tether-fleet flow run ./flows --platform android --parallel 2 --queue-seconds 60 --admission-timeout 90
 ```
 
-Choose 1–300 whole seconds within the admission budget. If no eligible
+Choose whole seconds within the admission budget, up to the hub's
+[longest wait](fleet-configuration.md#how-long-a-request-waits) (300 unless its operator raised
+it). If no eligible
 candidate appears in the initial inventory, the runner checks again once per
 second within that same budget. This covers the gap between retiring a
 disposable worker and advertising its replacement. Invalid responses and
@@ -370,8 +372,8 @@ files from each other, invoke the action once per file. A retry on a worker
 can see state from the previous attempt. No policy verifies the host's
 integrity or grants additional permissions.
 
-`queue-seconds` accepts 1–300 seconds to wait for eligible capacity, including
-workers still being provisioned. The default `0` disables the queue. The
+`queue-seconds` accepts 1–3600 seconds to wait for eligible capacity, including
+workers still being provisioned, up to what the hub allows. The default `0` disables the queue. The
 [queue budget](fleet-cli.md#run-and-inspect-tests) covers discovery and waiting for a
 grant. Boot and execution can take longer. The policy stays in effect during
 rediscovery. If no worker qualifies, the job fails without relaxing the filter.
@@ -660,6 +662,80 @@ filters, patches and `--no-install`. Imports requiring command-line source
 variables or manual repairs need separate review and replay. This check
 covers one clean execution. Repeat independently for other builds and
 platforms and confirm that changing the expected result fails the test.
+
+### Finish an import with your own agent
+
+A report with gaps, and every report of a code suite, can be finished by the agent you already
+use: Claude Code, Codex, Antigravity or a program of your own. Tether books a Fleet device,
+opens the app and runs each step the agent writes. The agent has no tools and no access to the
+device: it writes text, and a step counts only after `flow check`'s parser accepted it and it
+passed on the device.
+
+```sh
+tether-fleet flow import --from appium tests/ --finish-with claude-code \
+  --hub "$TETHER_HUB_URL" --build 7 --parallel 1 --minutes 20 --limit 5
+```
+
+`--parallel 1` picks any free device that fits the build and boots one if needed. Without it, or
+`--device`, exactly one booted device has to match. `tether flow import` takes the same options. Before anything is booked or started, the command
+lists the tests, the devices it may use, the build and the agent's program, and asks. In a
+script, confirm with `--yes`. Without a terminal and without `--yes` it exits with 2.
+
+**What leaves your Mac.** The test's source, the subflows it names and the text of each screen
+go to the vendor of the agent you choose, under your own plan and its terms, and count against
+that plan's limits. Tether asks for no API key. Use a test account with made-up data and a
+disposable device. Values passed with `--secret NAME` are sent as the name only and are taken
+out of the source and the screens, and the contents of secure fields are hidden. Anything else
+on the screen is not. The report holds neither source, screen text nor the agent's words.
+
+Each test function is worked on by itself when Tether can tell where it ends, otherwise the
+whole file is. For every test:
+
+1. The agent writes steps, and Tether runs each at once. A step for another app, or a link whose
+   host the source does not name, is refused.
+2. Every assertion line of the source has to be covered by a step that checks something, or be
+   dropped by the agent.
+3. The finished flow is replayed, byte for byte, on a second device with `single_use`. Only
+   after it passed, the device's release was confirmed and the source is still the same, the
+   flow is saved in `.tether/flows/`.
+
+A covered line means that a checking step ran in its place, not that the two checks are equal.
+Compare them before you delete the original.
+
+| State | Meaning | What the same command does next |
+| --- | --- | --- |
+| `finished` | The flow passed its replay and is saved. | Skips it. |
+| `captured` | The steps are there, but the replay did not run to its end, or a private value is missing. | Replays them without the agent. |
+| `dropped` | The agent dropped assertions. The output lists each with its line, and the flow waits as `.candidate.yaml` beside the report. | Nothing, until you have read them and add `--accept-dropped`. |
+| `failed` | The replay failed. `failedStep` says where. | Starts the test again. |
+| `stopped` | The agent needs a person, or a limit was reached. | Starts the test again. |
+| `timed_out` | `--minutes` ran out (1 to 60 for each test, default 20). | Starts the test again. |
+| `model_error` | The agent ended, did not answer or answered in another form. | Starts the test again. |
+| `deferred` | Not worked on in this run, for example because of `--limit`. | Takes it up. |
+
+`--limit` counts the tests given to the agent. A changed source starts over. A flow you edited
+is never replaced: move it, then run the command again. The command takes the device options of
+[`flow run`](#run-on-a-fleet), except `--session`, `--platform` and
+`--no-install`, because every test needs a second device with the build.
+When the agent wants to type a private value you did not pass, the test becomes `captured` or
+`stopped` and `next` names the `--secret` to add. A Maestro flow that clears the app's data
+needs `--allow-clear-state`. A test ends after 120 answers. A source over 128 KiB has to be
+split.
+
+The exit status is 0 when every test is finished, 1 when at least one is not, 2 for wrong
+options and 130 after Ctrl-C, which releases the device and stops the agent. A cause with [a
+status of its own](fleet-cli.md#exit-statuses), such as no free device, ends with that. `--json`
+prints one object with `units`, each with its `source`, `state`, `flow`, `steps`, `covered` and
+`dropped` lines, `turns`, `minutes` and the `next` command.
+
+**A program of your own** is given by its absolute path. It is started once for each test, in an
+empty folder with a minimal environment. That is not a sandbox: it runs with your permissions,
+including files and network. Tether writes one JSON line for each turn:
+`{"version":1,"system":"…","message":"…"}` first, then `{"message":"…"}`. `system` holds the
+rules and the flow schema. The program answers each with one line within 120 seconds, for
+example `{"step":{"visible":{"id":"home"}},"covers":[3]}`, and ends when its input closes.
+
+`--finish-with` cannot be combined with `--repair-agent`, `--preview` or `--overwrite`.
 
 ### Ask a local agent to review gaps
 
@@ -1589,6 +1665,17 @@ device the `APP_` and `QA_` names too.
 Variables reach iOS simulators only. On an Android emulator the app starts with the `arguments`,
 and one line names the app and the variables it did not get.
 
+On devices of a hub, the hub may have [launch defaults of its
+own](fleet-configuration.md#launch-defaults): a flow's `launch` wins over this file, and this file
+wins over the hub's. A run in which the hub gives a launch a variable is private too. The runner
+asks the hub before the first step. If the hub's file changes later and a launch then gets a
+variable, the run ends there with exit status 2 (1 if a flow had already failed), on every device,
+and shares nothing more: no picture, video, live view or name of a device. What it shared before
+that launch stays. Start it again, and it is private from its first step. The hub's launch
+arguments do not make a run private. A runner of Tether 0.7.0 or earlier does not know the hub's
+launch defaults and keeps sharing what it was asked to share, so update it, or let it share
+nothing.
+
 Defaults apply to `flow run`, to the flows that run; an agent's `run_flow` tool reads no defaults file. The file is never run as a flow, also when a
 glob or a folder includes it, and `flow check` checks it as defaults.
 
@@ -1768,7 +1855,8 @@ names, each beginning with `APP_` or `QA_` followed by uppercase ASCII letters, 
 underscores, up to 64 characters in total. Use strings up to 4,096 bytes without NUL,
 numbers or booleans. Fleet refuses Android, positional arguments and launches that keep
 the running process. Keep secrets out of these variables and end capture before using them.
-The source file and the target app can still expose values.
+The source file and the target app can still expose values. A hub can also add variables and
+arguments of its own to a launch ([Launch defaults](fleet-configuration.md#launch-defaults)).
 
 ### Opening links and ending apps on a held device
 

@@ -70,6 +70,7 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 | Its Android emulators | An Android SDK with `platform-tools`, `emulator` and a system image, a JDK and the command-line tools |
 | Its memory | Enough for the devices kept running at once. For agents, `--agent-devices auto` allows half the Mac's memory in GB, from 1 to 8 devices |
 | Its disk | Room for Xcode, runtimes, system images and the devices' data. There is no fixed minimum |
+| A Linux machine that serves Android to agents | KVM and an Android SDK with `platform-tools`, `emulator` and a system image for its processor |
 | The hub | macOS or Linux. A Mac is not needed |
 | The hub's memory | There is no fixed minimum: watch the process on your own load |
 | The hub's disk | Room for the builds (up to 500 MiB each unless changed), recordings and run videos kept in its state folder |
@@ -90,8 +91,9 @@ and shows its history on the fleet page. To take a Mac out of agent work for mai
 `tether hub host drain-agents <name>`, and `resume-agents` afterwards. `host remove` disconnects
 it for good.
 
-Devices are hosted by Macs only: there is no Windows or Linux device host, and a Linux machine
-serving Android emulators to a hub is [not finished](fleet-configuration.md#an-android-worker-without-a-mac).
+Devices that people control in a browser are hosted by Macs only. A Linux machine with KVM can
+[serve Android emulators to agents](fleet-disposable-workers.md#workers-on-a-linux-machine), each
+for one lease. There is no Windows device host.
 
 ## How it works
 

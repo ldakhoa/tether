@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 libc.workspace = true
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 serde.workspace = true
@@ -15,10 +16,14 @@ serde_json.workspace = true
 tether-android-host = { path = "../tether-android-host" }
 tempfile = "=3.27.0"
 tether-components = { path = "../tether-components" }
+tether-core.workspace = true
+tether-device-agent = { path = "../tether-device-agent" }
 tether-fleet-client = { path = "../tether-fleet-client" }
 tether-hub-link = { path = "../tether-hub-link" }
 tether-service = { path = "../tether-service" }
-tokio.workspace = true
+# "signal" for `worker serve`, which ends its device before it goes.
+tokio = { workspace = true, features = ["signal"] }
+uuid.workspace = true
 
 [dev-dependencies]
 rawzip = "=0.5.3"
@@ -26,7 +31,7 @@ tether-components = { path = "../tether-components", features = ["testing"] }
 tether-service = { path = "../tether-service", features = ["testing"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 rustix = { version = "=1.1.6", features = ["pty"] }
-async-trait.workspace = true
+tether-core = { workspace = true, features = ["testing"] }
 tether-hub = { path = "../tether-hub" }
 tokio-util.workspace = true
 

@@ -23,7 +23,9 @@ without installing it: `npx @tether-cli/tether` starts the host, and
 `npx @tether-cli/tether <command>` runs any other `tether` command.
 
 `tether serve` prints a pairing link for the browser page; add `--network` to open it from another
-computer or phone on the same network, or `--tailscale` from one on the Mac's Tailscale tailnet. The
+computer or phone on the same network, or `--tailscale` from one on the Mac's Tailscale tailnet. Update
+with `brew upgrade tether`, or, where Tether runs as a [service](fleet-operations.md#start-at-login),
+with [`tether update`](fleet-operations.md#update-tether), which restarts it too. The
 [standalone installation guide](../Tools/tether-distribution/README.md) has the details and how a
 release is packaged. To build the same tools from source instead, follow the steps below; the
 commands after step 1 then run from `build/standalone/bin`.

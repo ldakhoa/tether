@@ -780,6 +780,12 @@ assertions, including existence versus visibility. With their approval, use
 `flow run .tether/import/home.report.json --promote-import home.py --reviewed-import CHECKSUM`
 with the same single-use requirements. Supply the checksum of the reviewed report.
 Unresolved steps require manual review. Keep the source and report after a setup failure.
+Only when the person asks for it, `--finish-with claude-code|codex|antigravity|/absolute/program`
+with `--hub`, `--build`, `--parallel 1` and `--yes` lets that agent write the missing steps on a Fleet device. The
+source and the screen's text go to its vendor and count against the person's plan. `--minutes`
+bounds each test (default 20) and `--limit` the number of tests. A flow is written only after
+its exact bytes passed on a second, single-use device. Repeat the same command to go on: `next` in the
+JSON has it. Show the person every dropped assertion; `--accept-dropped` is theirs to decide.
 Use `--env NAME=value` for public data only. Review the reports in `.tether/import/` for gaps
 and compare assertion counts. Only complete flows get new YAML in `.tether/flows/`. Exit 1
 means at least one gap; 2 means an input, collision or I/O error. Never replay stale outputs:
@@ -892,12 +898,12 @@ Always `disconnect_device`, which lets the Mac clean the phone.
 For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` checks the focused field after formatting. Use `contains: ".00"` for a substring. Never include secrets.
 
 - `booking_stats`: no arguments. Look up the device token's recent bookings by revision. Missing rates and percentiles mean too few samples. A reply time can include a failure. Frame timing includes the wait for a subscriber. Granted time includes only finished grants, including cancellations.
-- `explain_devices`: optional `platform`, `kind`, `model`, `minOs`, `maxOs`, comma-separated `capabilities`, `require` (e.g. "abi=arm64,form=phone,tag=ci"; repeat `tag=` for each tag a device must carry), `sessionId` and its `revision`. Treat unreported traits as unknown. Read each status, reason and list of missing requirements. Checking never reserves a device.
+- `explain_devices`: optional `platform`, `kind`, `model`, `minOs`, `maxOs`, comma-separated `capabilities`, `require` (e.g. "abi=arm64-v8a,form=phone,tag=ci"; repeat `tag=` for each tag a device must carry), `sessionId` and its `revision`. `model` also takes a "modelKey" from a row's "traits", such as `apple/iphone-17-pro`. "traits" is what the Mac measured ("abi", "gpu", "form", "modelKey", "retention"); a missing one was not measured. A trait listed in "conflicts" meets no value until the operator corrects the profile. Treat unreported traits as unknown. Read each status, reason and list of missing requirements. Checking never reserves a device.
   For an exact disposable guest image, use `require: "image=android-35.google_apis.arm64-v8a"` or the required iOS runtime ID. Check that the reported image source is “connector”. A catalog ID does not certify patches, guest state or host isolation. Pin the returned session and revision.
 - `connect_device`: `sessionId`* of one free simulator or emulator. Never take over.
   Only when interchangeable devices are approved, supply the primary revision,
-  `waitSeconds` (1–300) and up to 15 `alternatives` containing sessionId and revision.
-  Optional `routing: "warm"` prefers booted devices across that list. It makes no
+  `waitSeconds` (as long as the hub allows) and up to 15 `alternatives` containing sessionId and revision.
+  Optional `routing: "warm"` prefers booted devices across that list, `"list"` keeps your order. It makes no
   guarantee of a clean device. Use the returned sessionId for all actions.
   Use `list_bookings` to inspect unfinished bookings owned by the configured token.
   Supply `runId` to limit the list to one run. Only attach your assigned request.
@@ -983,6 +989,9 @@ simulators, `environment` restarts the app with a fresh Mac approval. Use 1–32
 named `APP_` or `QA_` plus uppercase letters, digits or underscores. Keep names within 64
 characters and string values within 4,096 bytes. Numbers and booleans also work. End capture
 first. Never send secrets. In a reviewed flow use `launch.env` for the same settings.
+The hub's operator can give an app launch defaults: a launch of it gets them unasked, what you
+pass wins, and the answer's last line names what the hub added. Such an app is restarted if it
+runs, so `terminate_running: false` is refused. `restart_with_build` does not apply them.
 
 Fleet `run_flow` requires `sessionId` and reviewed inline `yaml` (or a relative `path` instead
 of `yaml` only with `--allow-flow-files`). Use launch by bundle ID with optional named arguments,
@@ -1216,8 +1225,16 @@ An invalid restriction blocks new guests. Leave occupancy markers alone and
 ask the operator to check the pool before resuming. Verify process
 exit and cleanup separately. Use `tether-fleet pool resume <absolute-path>` before
 restarting workers and `tether hub host resume-agents <id>` after the host is ready.
+`tether hub holds --json` on the hub lists who holds or waits for a device. Run
+`tether hub release <hold>` only when the operator asks: it ends someone's work. "released" means
+the Mac cleaned up; "cleaning" and "unreachable" do not. From another computer the same commands
+are `tether-fleet admin holds` and `tether-fleet admin release <hold>`, with an administrator token.
+`tether hub device tag <mac>/<device> --set nightly,gpu` gives a device tags from the hub, which a
+`tag=` in `require` matches like its Mac's own; only when the operator asks, since tags can decide
+which devices a token gets.
 A Mac run by `tether-fleet worker run <file>` drains on SIGTERM; read slots with
-`tether-fleet worker status <file> --json`; a slot with `bookable: false` cannot be leased, and
+`tether-fleet worker status <file> --json`, and compare the pool's devices with its records, read-only,
+with `tether-fleet doctor workers <file> --json`; a slot with `bookable: false` cannot be leased, and
 the reason is beside it. Run `worker recover` or `worker empty` with `--apply`
 only when the operator asks: they delete devices and end leases.
 `tether-fleet doctor android --serve --json` says whether a Linux or macOS machine could serve
@@ -1276,7 +1293,8 @@ runs the hub with this Mac joined, until Control-C, and takes `tether serve`'s o
 Mac, with `--mac-state-dir <path>` for its state folder. Every member can then pair a browser with
 this Mac without anyone at the Mac approving, so run it only when the person asked for that. It
 prints the hub's address and, without accounts or an existing invitation, a join link. For a
-team, the person can run `tether hub admin init` interactively on the hub machine. This disables
+team, the person can run `tether hub init` (a new hub: address, first administrator, service) or
+`tether hub admin init` (an existing one) interactively on the hub machine. An administrator disables
 shared links; subsequent invitations come from Settings, not `invite add`. Treat all pairing
 links, invitations and tokens as secrets. Never put them in a committed file or a message.
 

@@ -1,6 +1,6 @@
 //! The ports of a held simulator or emulator. The core decides who may reach what
-//! (`tether_hub_link::lease::ports`); Swift answers the two questions it needs this Mac for:
-//! which processes belong to a simulator, and how to sign in to an emulator's adb daemon.
+//! (`tether_hub_link::lease::ports`); the machine answers the two questions that need it: which
+//! processes belong to a simulator, and how to sign in to an emulator's adb daemon.
 
 use std::sync::Arc;
 
@@ -8,55 +8,38 @@ use async_trait::async_trait;
 use tether_core::model::DeviceKind;
 use tether_core::tools::ToolHost;
 use tether_hub_link::lease::Code;
-use tether_hub_link::lease::ports::broker::{Family, Socket, SocketOwner};
+use tether_hub_link::lease::ports::broker::{Socket, SocketOwner};
 use tether_hub_link::lease::ports::emulator::{AdbLogin, Emulator};
 use tether_hub_link::lease::ports::simulator::Simulator;
 use tether_hub_link::lease::ports::{Arrivals, PortDevice};
 use tether_hub_link::lease::scope::Io;
 use tokio::sync::OnceCell;
 
-/// A TCP socket on this Mac's loopback interface, as the process that owns it sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct FfiLoopbackSocket {
-    /// Whether it is on `::1` rather than `127.0.0.1`.
-    pub ipv6: bool,
-    pub local_port: u16,
-    /// The port at the other end, or none for a socket that listens.
-    pub remote_port: Option<u16>,
-}
-
-/// What this Mac knows about the ports of its virtual devices. Implemented in Swift
-/// (`DevicePorts` in `Packages/TetherHost`).
-#[uniffi::export(with_foreign)]
+/// What this machine knows about the ports of its virtual devices.
 #[async_trait]
-pub trait FfiDevicePorts: Send + Sync {
+pub trait DevicePorts: Send + Sync {
     /// Whether a process of simulator `device` has `socket` now. False when that is unknown.
-    async fn simulator_owns(&self, device: String, socket: FfiLoopbackSocket) -> bool;
+    async fn simulator_owns(&self, device: String, socket: Socket) -> bool;
 
-    /// Whether Tether or another tool of this Mac needs loopback port `port`, also while nothing
-    /// listens on it. Answers at once.
+    /// Whether Tether or another tool of this machine needs loopback port `port`, also while
+    /// nothing listens on it. Answers at once.
     fn reserves_port(&self, port: u16) -> bool;
 
     /// The loopback port the adb daemon of emulator `device` answers on, while it runs.
     async fn adb_port(&self, device: String) -> Option<u16>;
 
-    /// `token` signed with this Mac's adb key.
+    /// `token` signed with this machine's adb key.
     async fn adb_sign(&self, token: Vec<u8>) -> Option<Vec<u8>>;
 }
 
 struct Device {
-    ports: Arc<dyn FfiDevicePorts>,
+    ports: Arc<dyn DevicePorts>,
     id: String,
 }
 
 #[async_trait]
 impl SocketOwner for Device {
     async fn owns(&self, socket: Socket) -> bool {
-        let socket = FfiLoopbackSocket {
-            ipv6: socket.family == Family::V6,
-            local_port: socket.local,
-            remote_port: socket.remote,
-        };
         self.ports.simulator_owns(self.id.clone(), socket).await
     }
 
@@ -77,7 +60,7 @@ impl AdbLogin for Device {
 }
 
 /// The ports of one held device, whose kind is read when a rule is first asked for.
-pub(super) struct HeldPorts {
+pub(crate) struct HeldPorts {
     tools: Arc<ToolHost>,
     device: Arc<Device>,
     /// None once the hold ended before a rule was asked for.
@@ -85,7 +68,7 @@ pub(super) struct HeldPorts {
 }
 
 impl HeldPorts {
-    pub(super) fn new(tools: Arc<ToolHost>, ports: Arc<dyn FfiDevicePorts>, id: String) -> Self {
+    pub(crate) fn new(tools: Arc<ToolHost>, ports: Arc<dyn DevicePorts>, id: String) -> Self {
         Self {
             tools,
             device: Arc::new(Device { ports, id }),
@@ -159,9 +142,9 @@ mod tests {
     struct Mac(Mutex<Vec<String>>);
 
     #[async_trait]
-    impl FfiDevicePorts for Mac {
-        async fn simulator_owns(&self, device: String, socket: FfiLoopbackSocket) -> bool {
-            let port = socket.local_port;
+    impl DevicePorts for Mac {
+        async fn simulator_owns(&self, device: String, socket: Socket) -> bool {
+            let port = socket.local;
             self.0.lock().unwrap().push(format!("{device} owns {port}"));
             false
         }

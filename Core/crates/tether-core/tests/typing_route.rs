@@ -67,3 +67,44 @@ async fn direct_typing_is_refused_off_a_simulator_and_with_a_keyboard_layout() {
     assert!(layout.is_err(), "direct typing takes no keyboard layout");
     assert!(host.phone().typing_routes().is_empty());
 }
+
+#[tokio::test]
+async fn keys_refuse_other_characters_before_clear_empties_the_field() {
+    let host = Harness::new(vec![]);
+    let refused = host
+        .call(
+            "type_text",
+            json!({"text":"Café","typing":"keys","clear":true}),
+        )
+        .await;
+    let said = match refused {
+        Ok(output) => {
+            assert!(output.is_error, "{}", output.joined_text());
+            output.joined_text()
+        }
+        Err(failure) => failure.to_string(),
+    };
+    assert_eq!(
+        said,
+        "Typing with keys enters US keyboard characters only. Use auto typing for this text."
+    );
+    // Nothing was pressed to clear the field, and nothing was typed.
+    assert!(
+        host.phone().events().is_empty(),
+        "{:?}",
+        host.phone().events()
+    );
+    assert!(host.phone().typing_routes().is_empty());
+}
+
+#[tokio::test]
+async fn a_layout_enters_its_own_characters_with_keys_and_clear() {
+    let host = Harness::new(vec![]);
+    host.call(
+        "type_text",
+        json!({"text":"é","typing":"keys","layout":"French","clear":true}),
+    )
+    .await
+    .unwrap();
+    assert!(!host.phone().events().is_empty());
+}

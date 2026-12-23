@@ -1,5 +1,6 @@
 import Foundation
 import IOSurface
+import Metal
 import Synchronization
 import TetherCore
 import TetherSimulatorBridge
@@ -129,6 +130,10 @@ public final class SimulatorBackend: DeviceBackend {
         guard let serviceRecovery else { return try await listedDevices() }
         let list = try await serviceRecovery.run({ try await self.listedDevices() }, afterRestart: { self.dropConnection() })
         return Self.marking(list, problems: serviceRecovery.deviceProblemsNow())
+    }
+
+    public func serviceEnded(for device: DeviceDescriptor, after date: Date) -> Bool {
+        RunningProcesses.simulatorServiceEnded(after: date)
     }
 
     /// The devices as CoreSimulator lists them, without the problems `serviceRecovery` noted.
@@ -299,7 +304,7 @@ public final class SimulatorBackend: DeviceBackend {
         if let tier, start.isExplicit || startedSlim {
             let current = Self.bootRecord(device.info())
             guard tier.name == .stock ? current?.slim != true : current?.serviceTier == tier else {
-                throw DeviceError.operationFailed("The simulator did not confirm the requested service tier.")
+                throw DeviceError.operationFailed(DeviceError.serviceTierNotConfirmed)
             }
         }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
@@ -543,6 +548,9 @@ public final class SimulatorBackend: DeviceBackend {
         return SimulatorMapping.descriptors(for: deviceSet.deviceInfos().map { record(from: $0, temporary: temporary) })
     }
 
+    /// Asked once: a Mac's graphics processor does not come and go.
+    private static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+
     /// `temporary` is the ids an agent made as temporary; left out, it is read from the record.
     static func record(from info: TSBDeviceInfo, temporary: Set<String>? = nil) -> SimulatorRecord {
         let boot = bootRecord(info)
@@ -559,6 +567,9 @@ public final class SimulatorBackend: DeviceBackend {
             productFamily: info.productFamily,
             modelIdentifier: info.modelIdentifier,
             mainScreenScale: info.mainScreenScale,
+            runtimeArchitectures: info.runtimeArchitectures,
+            integratedScreenCount: info.integratedScreenCount,
+            hasMetal: hasMetal,
             isSlim: boot?.slim ?? false,
             serviceTier: boot?.serviceTier,
             isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid),

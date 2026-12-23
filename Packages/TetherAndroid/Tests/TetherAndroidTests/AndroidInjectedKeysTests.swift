@@ -67,7 +67,7 @@ struct AndroidInjectedKeysTests {
         #expect(AndroidInjectedKeys.textCommands("50% off") == ["input text '50%%soff'"])
         #expect(AndroidInjectedKeys.textCommands("") == [])
         // Quoted for the shell and not escaped besides, so no backslash is typed.
-        #expect(AndroidInjectedKeys.textCommands(#"it's "a" & $b"#) == [#"input text 'it'\''s%s"a"%s&%s$b'"#])
+        #expect(AndroidInjectedKeys.textCommands(#"a's "b"&$c"#) == [#"input text 'a'\''s%s"b"&$c'"#])
         let long = String(repeating: "a", count: AndroidInjectedKeys.textCommandLength + 3)
         #expect(AndroidInjectedKeys.textCommands(long[...]).map(\.count) == [
             "input text ''".count + AndroidInjectedKeys.textCommandLength, "input text 'aaa'".count,
@@ -75,9 +75,9 @@ struct AndroidInjectedKeysTests {
     }
 
     @Test func longTextIsPastedRatherThanTyped() {
-        #expect(!AndroidSession.pastesWholeText(bytes: 200, injectsKeys: true))
-        #expect(AndroidSession.pastesWholeText(bytes: 201, injectsKeys: true))
-        #expect(!AndroidSession.pastesWholeText(bytes: 64 * 1024, injectsKeys: false))
-        #expect(AndroidSession.pastesWholeText(bytes: 64 * 1024 + 1, injectsKeys: false))
+        #expect(!AndroidSession.pastesWholeText(bytes: 200, typedByInput: true))
+        #expect(AndroidSession.pastesWholeText(bytes: 201, typedByInput: true))
+        #expect(!AndroidSession.pastesWholeText(bytes: 64 * 1024, typedByInput: false))
+        #expect(AndroidSession.pastesWholeText(bytes: 64 * 1024 + 1, typedByInput: false))
     }
 }

@@ -445,6 +445,8 @@ pub(crate) fn uses(event: Event, detail: &Detail) -> bool {
         | Event::DeviceDeleted
         | Event::DevicePurged
         | Event::DeviceRecovered
+        | Event::CleanupAbandoned
+        | Event::CleanupRecovered
         | Event::MemoryPressure => detail.mac.is_some(),
         Event::Refused => detail.mac.is_some() && detail.reason.as_deref() == Some("token-expired"),
         Event::ReloadFailed
@@ -469,6 +471,7 @@ fn settings_file(reason: Option<&str>) -> String {
     match reason {
         Some("alerts-json") => CONFIG.to_owned(),
         Some("settings-json") => crate::settings::FILE.to_owned(),
+        Some("launch-defaults-json") => crate::launch_defaults::FILE.to_owned(),
         Some("hub-json") | None => "hub.json".to_owned(),
         Some(other) => other.to_owned(),
     }
@@ -613,7 +616,7 @@ impl Watch {
             (Event::Refused, Some(_)) if reason == Some("token-expired") => {
                 self.single(Kind::MacRefused, subject(), None);
             }
-            (Event::DeviceQuarantined, Some(_)) => {
+            (Event::DeviceQuarantined | Event::CleanupAbandoned, Some(_)) => {
                 let subject = subject().part(detail.device.as_deref().unwrap_or("unknown"));
                 self.single(Kind::CleanupUnconfirmed, subject, None);
             }

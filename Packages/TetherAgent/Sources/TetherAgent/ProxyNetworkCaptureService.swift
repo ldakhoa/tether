@@ -123,7 +123,9 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
         let port: UInt16
         let certificate: String
         do {
-            port = try await engine.start(deviceId: deviceID.rawValue, bind: .loopback, port: nil)
+            let only = session.networkProxyPort
+            port = try await engine.start(
+                deviceId: deviceID.rawValue, bind: only == nil ? .loopback : .guest, port: only)
             certificate = try await engine.rootCertificatePath()
         } catch let error as FfiNetworkEngineError {
             await engine.stop(deviceId: deviceID.rawValue)

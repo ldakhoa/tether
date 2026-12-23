@@ -60,6 +60,16 @@ pub(crate) struct AwayDevice {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unknown;
 
+/// An agent's hold on a device, as its Mac lists it after the hub let the hold go.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ListedHold {
+    Free,
+    /// Its id, from a Mac that names one.
+    Held(Option<String>),
+    /// The hub gave the device to the next one, which it does only while the Mac lists it free.
+    Given,
+}
+
 /// Whether a device that was away is back.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Return {
@@ -100,6 +110,20 @@ impl Away {
             memory.lost.retain(|_, lost| lost.at > at - KEPT_SECONDS);
             memory.left.is_none_or(|left| left > at - KEPT_SECONDS)
         });
+    }
+
+    /// The devices of Mac `id`, while it has the token with this hash, that are away.
+    pub(super) fn lost(
+        &mut self,
+        id: &str,
+        token_hash: &str,
+        at: i64,
+    ) -> impl Iterator<Item = &DeviceSummary> {
+        self.prune(at);
+        (self.0.get(id))
+            .filter(|memory| memory.token_hash == token_hash)
+            .into_iter()
+            .flat_map(|memory| memory.lost.values().map(|lost| &lost.row))
     }
 
     fn of(&mut self, id: &str, host: &LiveHost) -> Option<&mut Memory> {
@@ -411,7 +435,7 @@ impl Shared {
             if !allowed || !mode.is_some_and(|mode| self.routes_agents_to(mode)) {
                 continue;
             }
-            let paused = live.map_or(record.drain_agents, |host| host.drain_agents);
+            let paused = live.map_or(record.drain_agents, super::LiveHost::takes_no_grants);
             let platforms: Vec<Value> = memory
                 .into_iter()
                 .flat_map(|memory| &memory.platforms)
@@ -436,7 +460,7 @@ impl Shared {
                     })
                 })
                 .collect();
-            listed.push(json!({
+            let mut row = json!({
                 "host": record.name,
                 "state": match live {
                     None => "offline",
@@ -451,7 +475,11 @@ impl Shared {
                 },
                 "capacity": live.map_or("unknown", |host| host.capacity(self.load_limit)),
                 "platforms": platforms,
-            }));
+            });
+            if let Some(system) = live.and_then(|host| host.system.word()) {
+                row["system"] = system.into();
+            }
+            listed.push(row);
         }
         listed
     }
@@ -506,26 +534,29 @@ impl Shared {
         (held, waiting)
     }
 
-    /// The hold of an agent that Mac `id` lists on `device` now, None when it lists none. An
-    /// error when the hub cannot tell any more: the connection `connection` or the device is
-    /// gone, or the hub gave the device to someone else.
+    /// What Mac `id` lists of an agent's hold on `device` now. An error when the hub cannot tell
+    /// any more: the connection `connection` or the device is gone.
     pub(crate) fn listed_hold(
         &self,
         id: &str,
         connection: u64,
         device: &str,
-    ) -> Result<Option<Option<String>>, Unknown> {
+    ) -> Result<ListedHold, Unknown> {
         let hosts = lock(&self.hosts);
         let host = (hosts.get(id))
             .filter(|host| host.connection == connection && !host.cancel.is_cancelled())
-            .filter(|host| !host.agent_leases.contains_key(device))
             .ok_or(Unknown)?;
+        if let Some(super::AgentSlot::Active { .. }) = host.agent_leases.get(device) {
+            return Ok(ListedHold::Given);
+        }
         let row = (host.devices.iter())
             .find(|row| row.id == device && row.unavailable_reason.is_none())
             .ok_or(Unknown)?;
         Ok((row.session.as_ref())
             .filter(|session| session.holder == super::HOLDER_AGENT)
-            .map(|session| session.id.clone()))
+            .map_or(ListedHold::Free, |session| {
+                ListedHold::Held(session.id.clone())
+            }))
     }
 }
 
@@ -540,6 +571,36 @@ mod tests {
             "kind": "simulator", "osVersion": "26.0",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_device_given_to_the_next_one_was_listed_free_before() {
+        let (_folder, shared) = agent_hub();
+        let (_receiver, revisions) = agent_host(&shared, "mac");
+        let connection = lock(&shared.hosts)["mac"].connection;
+        let listed = || shared.listed_hold("mac", connection, "a");
+        let list = |hold: Option<&str>| {
+            let mut hosts = lock(&shared.hosts);
+            let rows = &mut hosts.get_mut("mac").unwrap().devices;
+            let row = rows.iter_mut().find(|row| row.id == "a").unwrap();
+            row.session = hold.map(|id| {
+                serde_json::from_value(json!({
+                    "id": id, "state": "held", "holder": "agent", "since": 1,
+                }))
+                .unwrap()
+            });
+        };
+        list(Some("first"));
+        assert_eq!(listed(), Ok(ListedHold::Held(Some("first".into()))));
+        assert!(shared.reserve_agent("mac", "a", &revisions["a"]).is_err());
+        list(None);
+        assert_eq!(listed(), Ok(ListedHold::Free));
+        let next = shared.reserve_agent("mac", "a", &revisions["a"]).unwrap();
+        assert_eq!(listed(), Ok(ListedHold::Given));
+        drop(next);
+        assert_eq!(listed(), Ok(ListedHold::Free));
+        let after = shared.listed_hold("mac", connection + 1, "a");
+        assert_eq!(after, Err(Unknown));
     }
 
     #[test]

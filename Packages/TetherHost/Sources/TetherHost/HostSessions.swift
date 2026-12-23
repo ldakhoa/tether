@@ -31,14 +31,14 @@ public struct HostSessions: AgentDeviceHolds {
     public func link(
         server: RemoteControlServer, hub: String, token: String, agents: HubLink.Agents?,
         labPhones: HubLink.LabPhones? = nil, statement: MacStatement = MacStatement(),
-        components: HubLink.Components? = nil, previews: DeviceRegistry? = nil,
+        components: HubLink.Components? = nil, updates: HubLink.Updates? = nil, previews: DeviceRegistry? = nil,
         baseline: HubLink.Baseline? = nil
     ) throws -> HubLink {
         guard server.deviceSessions === sessions else {
             throw HubLinkError(message: "The Fleet link and its remote server must share device sessions.")
         }
         return try HubLink(server: server, hub: hub, token: token, load: load, agents: agents,
-                           labPhones: labPhones, statement: statement, components: components, previews: previews,
+                           labPhones: labPhones, statement: statement, components: components, updates: updates, previews: previews,
                            baseline: baseline)
     }
 

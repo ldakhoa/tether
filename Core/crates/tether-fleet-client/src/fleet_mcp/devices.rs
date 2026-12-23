@@ -4,17 +4,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::FutureExt;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use tether_core::tools::{Tool as LocalTool, call::ParsedCall};
 use tether_hub_link::agent::{
-    Admission, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send, with_deadline,
+    Admission, DEVICE_STOPPED, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send, with_deadline,
 };
-use tether_hub_link::dial::{DialError, Dialer, HubStream, MAX_POOL_TARGETS};
+use tether_hub_link::dial::{DialError, Dialer, HubStream, LONGEST_WAIT_SECONDS, MAX_POOL_TARGETS};
 use tether_hub_link::metadata;
 use tether_hub_link::refusal::{self, Code, Refusal};
 use tether_hub_link::{HubAddress, WsByteStream};
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
@@ -37,7 +39,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     let mut filters = json!({
                 "platform":{"type":"string","enum":["ios","android"]},
                 "kind":{"type":"string","enum":["simulator","emulator"]},
-                "model":{"type":"string","description":"Exact reported model, not the display name."},
+                "model":{"type":"string","description":"Exact reported model, not the display name, or a modelKey from traits, e.g. apple/iphone-17-pro."},
                 "minOs":{"type":"string","description":"Inclusive numeric OS version, e.g. 18.5."},
                 "maxOs":{"type":"string","description":"Inclusive numeric OS version. 18 means 18.0.0."},
                 "capabilities":{"type":"string","description":format!(
@@ -75,7 +77,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     for key in ["sessionId", "revision"] {
         filters[key] = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"});
     }
-    filters["require"] = json!({"type":"string","description":"Comma-separated key=value requirements. Use form, abi, image, gpu, network, adb, metro, play_services, isolation or tag (tag=ci,tag=gpu needs both). Check evidence before claiming. An operator declaration does not establish isolation."});
+    filters["require"] = json!({"type":"string","description":"Comma-separated key=value requirements. Use form, abi, image, gpu, modelKey, retention, network, adb, metro, play_services, isolation or tag (tag=ci,tag=gpu needs both). Check evidence before claiming. An operator declaration does not establish isolation."});
     catalog.push(super::tool(
         "explain_devices",
         "Check readiness without claiming: every blocker of a device with its code, devices you hold, away Macs, and what is available when nothing matches. Use revision only with sessionId. Recheck on connect.",
@@ -114,9 +116,9 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     let number = json!({"type":"number"});
     let mut connect_fields = json!({"revision":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$","description":"Pass the revision from list_devices to reject a changed device before claiming it."},
             "bookingId":{"type":"string","description":"Attach a reserved booking once, with its sessionId and revision. Omit waitSeconds and alternatives."},
-            "routing":{"type":"string","enum":["warm"],"description":"Only with alternatives. Prefer booted workers, then lighter load and shorter observed queue waits. Omit for list order."},
+            "routing":{"type":"string","enum":["list","warm"],"description":"Only with alternatives. warm prefers booted workers, then lighter load and shorter observed queue waits; list keeps your order. Omit for the hub's own rule, which is list order unless its operator chose warm."},
             "alternatives":{"type":"array","minItems":1,"maxItems":MAX_POOL_TARGETS-1,"description":"Only if interchangeable devices are explicitly allowed. Also queue on these targets. Requires revision and waitSeconds. Use the returned sessionId for all actions.","items":{"type":"object","additionalProperties":false,"required":["sessionId","revision"],"properties":{"sessionId":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"},"revision":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}}}},
-            "waitSeconds":{"type":"integer","minimum":1,"maximum":300,"description":"Wait in the hub queue for this device. Requires its revision. Omit for immediate admission."},
+            "waitSeconds":{"type":"integer","minimum":0,"maximum":3600,"description":"Wait in the hub queue for this device. Requires its revision. The hub refuses more than its own maximum, 300 unless its operator raised it. 0 does not wait. Omit for the hub's default: immediate admission unless the device's listing has queueWaitSeconds."},
             "metadata":{"type":"object","maxProperties":metadata::MAX_PAIRS,"additionalProperties":{"type":"string","maxLength":metadata::MAX_VALUE},"description":"Only if the user gives key=value pairs for the hub's admission program. Omit with bookingId."},
             "typing":{"type":"string","enum":["auto","direct","keys"],"description":"How type_text enters text on this hold. auto is the default. direct needs the Mac's opt-in and works only for the app under test on a simulator. keys types US keyboard characters only."},
             "capture":{"type":"boolean","description":"True starts a new in-memory recording, replacing the previous one. False discards it. Omit to resume on the same session. Use type_text, never character keys. Verification requires --allow-clear-state."}});
@@ -360,6 +362,8 @@ pub(crate) struct Connection {
     timeline: Option<live::Timeline>,
     /// The typing choice made at connect, sent with each `type_text`. None leaves the Mac's own.
     typing: Option<String>,
+    /// For a device that was one of several: the rule the hub chose it by, `list` or `warm`.
+    routing: Option<String>,
 }
 
 pub(crate) struct Devices {
@@ -379,6 +383,8 @@ pub(crate) struct Devices {
     idle: std::sync::Mutex<HashMap<String, u64>>,
     /// The longest one start may take, in the same way.
     starts: std::sync::Mutex<HashMap<String, u64>>,
+    /// The hub's `queue-wait`, in the same way: what a claim that names no wait queues for.
+    queue_waits: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 /// The most limits of one kind remembered from listings.
@@ -740,16 +746,21 @@ fn valid(id: &str, request: &Request) -> bool {
         if args.len() == 1 {
             return true;
         }
-        return args
+        let Some(wait) = args
             .get("waitSeconds")
             .and_then(Value::as_u64)
-            .is_some_and(|n| (1..=300).contains(&n))
-            && match args.get("routing") {
-                Some(value) => {
-                    value == "warm" && args.len() == 4 && alternatives(id, request).is_some()
-                }
-                None => args.len() == 2 || (args.len() == 3 && alternatives(id, request).is_some()),
-            };
+            .filter(|n| *n <= LONGEST_WAIT_SECONDS)
+        else {
+            return false;
+        };
+        // Only a queue chooses between devices.
+        let chooses = wait > 0 && alternatives(id, request).is_some();
+        return match args.get("routing") {
+            Some(value) => {
+                matches!(value.as_str(), Some("list" | "warm")) && args.len() == 4 && chooses
+            }
+            None => args.len() == 2 || (args.len() == 3 && chooses),
+        };
     }
     if request.disconnect() {
         return true;
@@ -819,6 +830,7 @@ impl Devices {
             state: Default::default(),
             idle: Default::default(),
             starts: Default::default(),
+            queue_waits: Default::default(),
         })
     }
 
@@ -836,6 +848,7 @@ impl Devices {
         for (limits, field) in [
             (&self.idle, "idleTimeoutSeconds"),
             (&self.starts, "startSeconds"),
+            (&self.queue_waits, "queueWaitSeconds"),
         ] {
             let mut limits = limits.lock().unwrap_or_else(|e| e.into_inner());
             for row in listing["items"].as_array().into_iter().flatten() {
@@ -867,6 +880,12 @@ impl Devices {
         let starts = self.starts.lock().unwrap_or_else(|e| e.into_inner());
         let usual = tether_hub_link::capacity::START_SECONDS;
         starts.get(id).copied().unwrap_or(usual)
+    }
+
+    /// What the last listing said a claim of `id` that names no wait queues for.
+    fn queue_wait(&self, id: &str) -> Option<u64> {
+        let waits = self.queue_waits.lock().unwrap_or_else(|e| e.into_inner());
+        waits.get(id).copied()
     }
 
     fn idle_limit(&self, id: &str) -> u64 {
@@ -1174,6 +1193,10 @@ impl Devices {
                         .arguments
                         .get("waitSeconds")
                         .and_then(Value::as_u64)
+                        .or_else(|| {
+                            let claim = !request.arguments.contains_key("bookingId");
+                            claim.then(|| self.queue_wait(&id)).flatten()
+                        })
                         .unwrap_or(0)
             }
             "install_app" => 250,
@@ -1228,16 +1251,29 @@ impl Devices {
             return Connection::open_path(&self.dialer, token, id, revision, &path).await;
         }
         if !request.arguments.contains_key("alternatives") {
-            return Connection::open_queued(dialer, token, id, revision, queue).await;
+            // The hub's own wait applies only where a listing told of it, so that the deadline
+            // of this call covers it.
+            let dialer = match queue {
+                Some(0) => dialer.clone().without_wait(),
+                None if self.queue_wait(id).is_none() => dialer.clone().without_wait(),
+                _ => dialer.clone(),
+            };
+            let queue = queue.filter(|seconds| *seconds > 0);
+            return Connection::open_queued(&dialer, token, id, revision, queue).await;
         }
         let choices = alternatives(id, request).ok_or("Invalid alternative device.")?;
         let wait = queue.ok_or("Missing wait.")?;
-        let wait = if request.arguments.contains_key("routing") {
+        let wait = if text("routing") == Some("warm") {
             QueueWait::Warm(wait)
         } else {
             QueueWait::Explicit(wait)
         };
-        Connection::open_any(dialer, token, &choices, wait, async || None)
+        let dialer = if text("routing") == Some("list") {
+            dialer.clone().in_listed_order()
+        } else {
+            dialer.clone()
+        };
+        Connection::open_any(&dialer, token, &choices, wait, async || None)
             .await?
             .map(|(connection, _, _)| connection)
             .ok_or_else(|| LOST.into())
@@ -1260,6 +1296,10 @@ impl Devices {
             let revision = request.arguments.get("revision").and_then(Value::as_str);
             let booking = request.arguments.get("bookingId").and_then(Value::as_str);
             let flexible = request.arguments.contains_key("alternatives");
+            if state.current.as_mut().is_some_and(|held| held.has_ended()) {
+                state.current = None;
+                state.channel = None;
+            }
             if state.current.is_some() {
                 if booking.is_some() {
                     return Err("Disconnect the current device before attaching a booking.");
@@ -1293,6 +1333,10 @@ impl Devices {
                 json!({"sessionId":id,"connected":true,"idleTimeoutSeconds":self.idle_limit(&id)});
             if dialer.metadata_ignored() {
                 ready["note"] = json!(metadata::IGNORED_NOTE);
+            }
+            // The rule the hub chose between the devices by, where it says one.
+            if let Some(rule) = &connection.routing {
+                ready["routing"] = json!(rule);
             }
             // The one-shot booking has been consumed. Publish the connection
             // only after the ordinary Mac-approved install has acknowledged it.
@@ -1381,6 +1425,9 @@ impl Devices {
                         }
                         Some(text)
                     }
+                    Reply::Failed { message } if message == DEVICE_STOPPED => {
+                        return Err(DEVICE_STOPPED);
+                    }
                     Reply::Failed { .. } => {
                         state.current = Some(connection);
                         return Err(
@@ -1410,6 +1457,8 @@ impl Devices {
                     "Device released.",
                 )]));
             }
+            // The hold ended with the device, so nothing goes over this connection any more.
+            Reply::Failed { message } if message == DEVICE_STOPPED => return Err(DEVICE_STOPPED),
             Reply::Failed { message } => failure(&message),
             Reply::Done { text } if request.tool != "screenshot" && !request.disconnect() => {
                 if let Some(step) = pending
@@ -1421,7 +1470,8 @@ impl Devices {
                         before.as_ref(),
                         after.as_ref().ok().and_then(Option::as_ref),
                     );
-                    after?;
+                    // The step itself is done, so its hold is what is lost.
+                    after.map_err(|_| LOST)?;
                 }
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }
@@ -1446,11 +1496,19 @@ pub(crate) fn valid_image(mime: &str, data: &str) -> bool {
 }
 
 impl Connection {
+    /// Whether the hold ended since the last request, for being idle for example. Between two
+    /// requests the other side sends nothing, so whatever can be read now, the end of the
+    /// stream, a fault or a stray byte, means that no further request can use it.
+    fn has_ended(&mut self) -> bool {
+        self.stream.read(&mut [0; 1]).now_or_never().is_some()
+    }
+
     async fn snapshot(
         &mut self,
     ) -> Result<Option<tether_core::flow::selector::Snapshot>, &'static str> {
         match self.request(&screen::read()).await? {
             Reply::Done { text } => Ok(screen::parse(&text)),
+            Reply::Failed { message } if message == DEVICE_STOPPED => Err(DEVICE_STOPPED),
             Reply::Failed { .. } => Ok(None),
             _ => Err(LOST),
         }
@@ -1461,7 +1519,7 @@ impl Connection {
         id: &str,
         revision: Option<&str>,
     ) -> Result<Self, OpenError> {
-        Self::open_queued(dialer, token, id, revision, None).await
+        Self::open_queued(&dialer.clone().without_wait(), token, id, revision, None).await
     }
 
     /// None requires a hub proof that no candidate reached dispatch.
@@ -1485,7 +1543,7 @@ impl Connection {
         let warm = matches!(budget, QueueWait::Warm(_));
         let wide = warm || matches!(budget, QueueWait::Explicit(_)) && choices.len() > 4;
         let limit = if wide { MAX_POOL_TARGETS } else { 4 };
-        if !(1..=limit).contains(&choices.len()) || !(1..=300).contains(&wait) {
+        if !(1..=limit).contains(&choices.len()) || !(1..=LONGEST_WAIT_SECONDS).contains(&wait) {
             return Err("Invalid device queue.".into());
         }
         let route = if wide { "pool" } else { "any" };
@@ -1542,6 +1600,7 @@ impl Connection {
                 session,
                 revision,
                 cold,
+                routing,
             } => {
                 let index = choices
                     .iter()
@@ -1557,6 +1616,7 @@ impl Connection {
                         stream,
                         timeline: None,
                         typing: None,
+                        routing: routing.filter(|rule| matches!(rule.as_str(), "list" | "warm")),
                     },
                     index,
                     cold,
@@ -1576,8 +1636,8 @@ impl Connection {
         revision: Option<&str>,
         queue: Option<u64>,
     ) -> Result<Self, OpenError> {
-        if queue.is_some_and(|n| revision.is_none() || !(1..=300).contains(&n)) {
-            return Err("Waiting requires a revision and 1 to 300 seconds.".into());
+        if queue.is_some_and(|n| revision.is_none() || !(1..=LONGEST_WAIT_SECONDS).contains(&n)) {
+            return Err("Waiting requires a revision and 1 to 3600 seconds.".into());
         }
         if !valid_session(id) || revision.is_some_and(|value| !valid_session(value)) {
             return Err("Invalid device session.".into());
@@ -1616,6 +1676,7 @@ impl Connection {
                 stream,
                 timeline: None,
                 typing: None,
+                routing: None,
             }),
             Reply::Failed { message } => Err(OpenError::Refused(message, None)),
             Reply::Waiting { reason } => Err(OpenError::Waiting(reason)),
@@ -1706,6 +1767,7 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
             match reply {
                 Ok(Reply::Done { text }) => Ok(text),
                 Ok(Reply::Failed { message }) => {
+                    lost = message == DEVICE_STOPPED;
                     Err(crate::flow::replay::known_refusal(&request.tool, &message)
                         .unwrap_or("The device operation failed. Check the device and the hold."))
                 }
@@ -2549,9 +2611,11 @@ mod tests {
         assert!(connect(json!({"revision":"r".repeat(43)})));
         assert!(!connect(json!({"revision":"&".repeat(43)})));
         assert!(!connect(json!({"revision":null})));
-        assert!(connect(
-            json!({"revision":"r".repeat(43),"waitSeconds":300})
-        ));
+        for wait in [0, 300, 3600] {
+            assert!(connect(
+                json!({"revision":"r".repeat(43),"waitSeconds":wait})
+            ));
+        }
         let alt = json!({"sessionId":"s".repeat(43), "revision":"v".repeat(43)});
         let choice = |rows: Value| {
             connect(json!({"revision":"r".repeat(43),"waitSeconds":2,"alternatives":rows}))
@@ -2572,8 +2636,14 @@ mod tests {
         assert!(!connect(
             json!({"revision":"r".repeat(43),"waitSeconds":2,"routing":"warm"})
         ));
+        assert!(connect(
+            json!({"revision":"r".repeat(43),"waitSeconds":2,"alternatives":[alt],"routing":"list"})
+        ));
         assert!(!connect(
             json!({"revision":"r".repeat(43),"waitSeconds":2,"alternatives":[alt],"routing":"any"})
+        ));
+        assert!(!connect(
+            json!({"revision":"r".repeat(43),"waitSeconds":0,"alternatives":[alt]})
         ));
         assert!(!choice(json!([alt, alt])));
         assert!(!choice(json!([])));
@@ -2590,7 +2660,7 @@ mod tests {
             json!({"revision":"r".repeat(43),"alternatives":[alt]})
         ));
         assert!(!connect(json!({"waitSeconds":1})));
-        for wait in [json!(0), json!(301), json!(1.5), json!("1"), Value::Null] {
+        for wait in [json!(3601), json!(1.5), json!("1"), Value::Null] {
             assert!(!connect(
                 json!({"revision":"r".repeat(43),"waitSeconds":wait})
             ));

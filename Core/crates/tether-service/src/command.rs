@@ -1,6 +1,7 @@
-//! The words of `tether service …`, `tether hub service …` and `tether-hub service …`, read the
-//! same way by every program. The program checks a service's own options and says how to tell
-//! that it is up ([`Prepare`]); everything else happens here and in [`crate::ops`].
+//! The words of `tether service …`, `tether hub service …`, `tether-hub service …` and
+//! `tether-fleet service …`, read the same way by every program. The program checks a service's
+//! own options and says how to tell that it is up ([`Prepare`]); everything else happens here and
+//! in [`crate::ops`].
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,7 +72,8 @@ pub struct Request {
     pub options: Vec<String>,
 }
 
-/// Reads the words after `service`. `only` is the kind a program serves alone (`tether-hub`).
+/// Reads the words after `service`. `only` is the kind a program serves alone (`tether-hub`,
+/// `tether-fleet`).
 pub fn parse(words: &[String], only: Option<Kind>) -> Result<Request, String> {
     let mut words = words.iter();
     let verb_word = words
@@ -228,7 +230,8 @@ impl Problem {
         }
     }
 
-    fn status(&self) -> i32 {
+    /// The exit status that goes with it.
+    pub fn status(&self) -> i32 {
         match self {
             Self::Usage(_) => exit::USAGE,
             Self::Failed(_) => exit::FAILED,
@@ -254,6 +257,29 @@ pub fn running(context: &Context, kind: Kind) -> Vec<u32> {
         .iter()
         .filter_map(|service| manager.query(&context.id(service)).running())
         .collect()
+}
+
+/// How an installed service shows that it is up, from the options in its unit.
+pub fn sign(
+    context: &Context,
+    kind: Kind,
+    installed: &Installed,
+    prepare: &Prepare,
+) -> Result<ops::Sign<'static>, String> {
+    let options = own_options(kind, &installed.arguments);
+    let situation = Situation {
+        running: running(context, kind),
+        environment: Some(installed.environment.clone()),
+        ..Situation::default()
+    };
+    let prepared =
+        prepare(kind, &options, &situation).map_err(|problem| problem.message().to_owned())?;
+    Ok(ops::Sign {
+        ready: prepared.ready,
+        started_by: prepared.started_by,
+        goal: prepared.goal,
+        occupied: prepared.occupied,
+    })
 }
 
 /// Runs a parsed request on this machine and returns the exit status. Messages go to `out` and
@@ -327,22 +353,7 @@ pub fn run_in(
                 .map(|folder| state_suffix(context, kind, folder));
             // `start` and `restart` wait for the sign of life `install` waits for, from the
             // options in the installed unit.
-            let sign = |installed: &Installed| -> Result<ops::Sign<'static>, String> {
-                let options = own_options(kind, &installed.arguments);
-                let situation = Situation {
-                    running: running(context, kind),
-                    environment: Some(installed.environment.clone()),
-                    ..Situation::default()
-                };
-                let prepared = prepare(kind, &options, &situation)
-                    .map_err(|problem| problem.message().to_owned())?;
-                Ok(ops::Sign {
-                    ready: prepared.ready,
-                    started_by: prepared.started_by,
-                    goal: prepared.goal,
-                    occupied: prepared.occupied,
-                })
-            };
+            let sign = |installed: &Installed| sign(context, kind, installed, prepare);
             context.find(kind, suffix).and_then(|service| match verb {
                 Verb::Start => ops::start(context, service, kind, &sign, out),
                 Verb::Stop => ops::stop(context, service, kind, out),
@@ -460,9 +471,10 @@ fn install_or_print(
     err: &mut dyn Write,
 ) -> Result<(), Problem> {
     let kind = request.kinds[0];
-    if request.system && kind != Kind::Hub {
+    if request.system && kind == Kind::Mac {
         return Err(Problem::Usage(
-            "print --system shows a system unit for the hub on a Linux server only.".into(),
+            "print --system shows a system unit for the hub or the workers of a Linux machine only."
+                .into(),
         ));
     }
     if request.verb == Verb::Install {
@@ -480,6 +492,29 @@ fn install_or_print(
     };
     let mut prepared = prepare(kind, &request.options, &situation)?;
     let environment = environment::for_unit(kind, names, variable, &current_folder())?;
+    if request.system && kind == Kind::Workers {
+        // As for the hub below: nothing outside the unit's folder can be written, and a home
+        // folder cannot even be read.
+        let file = prepared
+            .arguments
+            .iter()
+            .find(|word| word.starts_with('/'))
+            .map(Path::new);
+        if file.is_none_or(|file| !file.starts_with(unit::SYSTEM_WORKERS_DIR)) {
+            return Err(Problem::Usage(format!(
+                "A system unit for workers keeps everything in {0}, the only folder it may write. Name the workers file there, for example {0}/workers.json.",
+                unit::SYSTEM_WORKERS_DIR
+            )));
+        }
+        let text = unit::render_system_workers(
+            &prepared.program.to_string_lossy(),
+            &prepared.arguments,
+            &environment.kept,
+        )?;
+        return out
+            .write_all(text.as_bytes())
+            .map_err(|error| Problem::Failed(error.to_string()));
+    }
     if request.system {
         // The system unit gives the hub /var/lib/tether-hub and makes every other folder
         // read-only (ProtectSystem=strict), so another state folder could never be written.
@@ -650,22 +685,33 @@ pub fn usage(program: &str, only: Option<Kind>) -> String {
         None => " [hub|mac|workers]".into(),
     };
     let (options, example) = match only {
-        Some(_) => ("The options of the service are those of serve.", ""),
+        Some(Kind::Workers) => (
+            "The service runs tether-fleet worker run: name its workers file.",
+            " ~/fleet/workers.json",
+        ),
+        Some(_) => (
+            "The options of the service are those of serve.",
+            " --listen 0.0.0.0:48640 --state-dir ~/fleet-hub",
+        ),
         None => (
             "The options of the service are those of the command it runs: tether hub serve for hub,\n\
              tether serve for mac. workers takes the workers file of tether-fleet worker run.",
-            " hub",
+            " hub --listen 0.0.0.0:48640 --state-dir ~/fleet-hub",
         ),
+    };
+    let what = match only {
+        Some(Kind::Workers) => "the disposable workers of this machine",
+        _ => "the fleet hub, this Mac or its workers",
     };
     format!(
         "Usage:\n  {program} install{kind} [--force] [options of the service]\n  {program} status{status_kind} [--json]\n  {program} start|stop|restart{kind} [--state-dir <path>]\n  {program} logs{kind} [--lines <n>] [--follow] [--state-dir <path>]\n  {program} print{kind} [--system] [options of the service]\n  {program} remove{kind} [--log] [--force] [--state-dir <path>]\n\n\
-         Runs the fleet hub, this Mac or its workers as a service of the logged-in user (a\n\
+         Runs {what} as a service of the logged-in user (a\n\
          LaunchAgent on macOS, a systemd user unit on Linux), started at login and again 10 seconds\n\
          after a crash. install checks the options, starts the service and waits up to 20 seconds\n\
          for its answer; when it does not come up, nothing stays installed. print shows the unit\n\
          and changes nothing. remove never deletes state.\n\n\
          {options}\n\n\
-         Example:\n  {program} install{example} --listen 0.0.0.0:48640 --state-dir ~/fleet-hub\n  {program} status --json\n"
+         Example:\n  {program} install{example}\n  {program} status --json\n"
     )
 }
 
@@ -752,6 +798,7 @@ mod tests {
             ("tether service ", None),
             ("tether hub service ", Some(Kind::Hub)),
             ("tether-hub service ", Some(Kind::Hub)),
+            ("tether-fleet service ", Some(Kind::Workers)),
         ];
         let mut seen = 0;
         for entry in std::fs::read_dir(&docs).unwrap() {
@@ -878,6 +925,34 @@ mod tests {
         assert!(out.contains("ProtectSystem=strict"), "{out}");
         let given = format!("print hub --system --state-dir {}", unit::SYSTEM_STATE_DIR);
         assert_eq!(run(&given, &hub).0, exit::OK);
+
+        let workers = |_: Kind,
+                       options: &[String],
+                       situation: &Situation|
+         -> Result<Prepared<'static>, Problem> {
+            let (file, rest) = crate::workers::file(options, Path::new("/"), "install")?;
+            crate::workers::prepared("/usr/bin/tether-fleet".into(), &file, rest, situation)
+        };
+        let (status, out, err) = run("print workers --system /srv/workers.json", &workers);
+        assert_eq!(status, exit::USAGE);
+        assert!(out.is_empty());
+        assert!(err.contains(unit::SYSTEM_WORKERS_DIR), "{err}");
+        let given = format!(
+            "print workers --system {}/workers.json",
+            unit::SYSTEM_WORKERS_DIR
+        );
+        let (status, out, _) = run(&given, &workers);
+        assert_eq!(status, exit::OK);
+        assert!(out.contains("DeviceAllow=/dev/kvm rw\n"), "{out}");
+    }
+
+    #[test]
+    fn the_usage_of_a_program_with_one_kind_names_no_other() {
+        let workers = usage("tether-fleet service", Some(Kind::Workers));
+        assert!(workers.contains("tether-fleet service install ~/fleet/workers.json\n"));
+        assert!(!workers.contains("--listen") && !workers.contains("the fleet hub"));
+        let every = usage("tether service", None);
+        assert!(every.contains("tether service install hub --listen 0.0.0.0:48640"));
     }
 
     /// `start` and `restart` check the service with the environment in its unit, not with the

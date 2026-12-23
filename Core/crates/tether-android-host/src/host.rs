@@ -4,14 +4,16 @@
 //! A lease makes a new virtual device from an installed system image and a device model,
 //! starts it without window, sound or saved state, waits until Android answers and draws, and
 //! opens a session on it. Releasing it ends the session, stops the emulator and deletes the
-//! device. Starting and stopping run in tasks the host owns, so a caller that gives up halfway
+//! device. A device can also be made first and started later ([`AndroidHost::prepare`]), which is
+//! how a worker of a fleet offers one: it stops and starts again with its data until it is
+//! released. Starting and stopping run in tasks the host owns, so a caller that gives up halfway
 //! never leaves a half-started emulator or half-deleted files behind: the task finishes, and the
 //! host's state says where it stands. The machine must have room for the emulator, checked before
-//! the device is made and again before the emulator starts. Nothing here names a host path: the device is known by the
-//! worker's own AVD name.
+//! the device is made and again before the emulator starts. Nothing here names a host path: the
+//! device is known by the worker's own AVD name.
 
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,13 +27,14 @@ use tether_core::model::{
 
 use crate::HostError;
 use crate::adb::{Adb, AdbServer};
-use crate::avd::{self, AvdSpec, GpuMode, Profile};
+use crate::avd::{self, Avd, AvdSpec, GpuMode, Profile};
 use crate::capacity::Room;
 use crate::emulator::{Emulator, RETIRING, StartOptions, renderer};
 use crate::gate::Gate;
+use crate::isolation::Isolation;
 use crate::ports;
 use crate::reader;
-use crate::sdk::{Sdk, host_abi};
+use crate::sdk::{Sdk, SystemImage, host_abi};
 use crate::session::{AndroidSession, SessionParts};
 use crate::world::{Recovery, World, is_worker_avd_name};
 
@@ -125,6 +128,22 @@ pub struct Lease {
     pub os_version: String,
     /// What the guest's SurfaceFlinger draws with (`GLES: …`), when it says.
     pub renderer: Option<String>,
+    /// What keeps its apps from this machine's loopback.
+    pub isolation: Isolation,
+}
+
+/// Puts files into the folder of a new device before it first starts, for a device that begins as
+/// a copy of a saved one. What it says when it fails is shown as it is, so it names no path.
+pub type Fill = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
+
+/// A device made for later: it has its files and does not run yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    /// How the device is listed while it is shut down.
+    pub descriptor: DeviceDescriptor,
+    pub image: SystemImage,
+    /// The mode its first start tries.
+    pub gpu: GpuMode,
 }
 
 /// Where the host stands.
@@ -132,6 +151,10 @@ pub struct Lease {
 pub enum HostState {
     /// No emulator; a lease can start one.
     Empty,
+    /// A device made with [`AndroidHost::prepare`] that does not run.
+    Prepared {
+        id: String,
+    },
     Starting,
     Running(Lease),
     Ending,
@@ -143,7 +166,27 @@ pub enum HostState {
     },
 }
 
+struct Prepared {
+    avd: Avd,
+    spec: AvdSpec,
+    /// The host chose the GPU mode, so a start that fails with the GPU tries the CPU.
+    automatic: bool,
+    /// The row of the device while it is shut down.
+    descriptor: DeviceDescriptor,
+}
+
+impl Prepared {
+    fn row(&self, state: DeviceState) -> DeviceDescriptor {
+        DeviceDescriptor {
+            state,
+            ..self.descriptor.clone()
+        }
+    }
+}
+
 struct Held {
+    /// Set for a device that can stop and start again with its data.
+    prepared: Option<Arc<Prepared>>,
     lease: Lease,
     session: Arc<AndroidSession>,
     descriptor: DeviceDescriptor,
@@ -159,11 +202,33 @@ struct Stuck {
 
 enum Phase {
     Empty,
-    Starting,
+    /// The row of the device that starts, once it is one a client may know.
+    Starting(Option<Box<DeviceDescriptor>>),
+    Prepared(Arc<Prepared>),
     Running(Box<Held>),
+    /// A device that shuts down and keeps its files.
+    Stopping(Arc<Prepared>),
     /// The id of the device that is being stopped and deleted.
     Ending(String),
     Stuck(Box<Stuck>),
+}
+
+/// A start that failed: why, whether the emulator ended by itself, and the emulator where one was
+/// launched. Whoever called decides what becomes of it.
+struct Failed {
+    error: HostError,
+    ended: bool,
+    emulator: Option<Box<Emulator>>,
+}
+
+impl From<HostError> for Failed {
+    fn from(error: HostError) -> Self {
+        Self {
+            error,
+            ended: false,
+            emulator: None,
+        }
+    }
 }
 
 /// Refuses when the machine has no room for an emulator with this much memory (in MiB).
@@ -271,9 +336,12 @@ impl AndroidHost {
     pub fn state(&self) -> HostState {
         match &*self.inner.phase() {
             Phase::Empty => HostState::Empty,
-            Phase::Starting => HostState::Starting,
+            Phase::Starting(_) => HostState::Starting,
+            Phase::Prepared(prepared) => HostState::Prepared {
+                id: prepared.avd.name.clone(),
+            },
             Phase::Running(held) => HostState::Running(held.lease.clone()),
-            Phase::Ending(_) => HostState::Ending,
+            Phase::Stopping(_) | Phase::Ending(_) => HostState::Ending,
             Phase::Stuck(stuck) => HostState::Stuck {
                 id: stuck.id.clone(),
                 reason: stuck.reason.clone(),
@@ -285,18 +353,110 @@ impl AndroidHost {
     /// task of the host's own: a caller that stops waiting leaves it to finish, and the
     /// emulator it starts is the host's to release.
     pub async fn lease(&self, request: &LeaseRequest) -> Result<Lease, HostError> {
-        let name = match &request.name {
-            Some(name) if is_worker_avd_name(name) => name.clone(),
-            Some(name) => {
-                return Err(HostError::Setup(format!(
-                    "{name} is not a name a worker gives a virtual device."
-                )));
-            }
-            None => avd::new_name(self.inner.options.test_names),
-        };
+        let name = self.name(request)?;
         self.inner.begin()?;
         let start = self.inner.clone().start(name.clone(), request.clone());
         self.inner.own(name, "start", start).await
+    }
+
+    fn name(&self, request: &LeaseRequest) -> Result<String, HostError> {
+        match &request.name {
+            Some(name) if is_worker_avd_name(name) => Ok(name.clone()),
+            Some(name) => Err(HostError::Setup(format!(
+                "{name} is not a name a worker gives a virtual device."
+            ))),
+            None => Ok(avd::new_name(self.inner.options.test_names)),
+        }
+    }
+
+    /// Checks `request` against this machine and the installed images, and changes nothing.
+    pub fn check(&self, request: &LeaseRequest) -> Result<(), HostError> {
+        self.name(request)?;
+        let spec = self.inner.spec(request)?;
+        self.inner.check_admitted()?;
+        (self.inner.room)(spec.memory_mb)
+    }
+
+    /// Makes the host's one device and leaves it shut down. `fill` puts the files of a saved
+    /// device into it. The device starts with [`AndroidHost::power_on`], may be shut down and
+    /// started again with its data, and is deleted by [`AndroidHost::release`]. When it cannot
+    /// be made, nothing of it stays (or the host is [`HostState::Stuck`]).
+    pub async fn prepare(
+        &self,
+        request: &LeaseRequest,
+        fill: Option<Fill>,
+    ) -> Result<Made, HostError> {
+        let name = self.name(request)?;
+        self.inner.begin()?;
+        let making = self.inner.clone().make(name.clone(), request.clone(), fill);
+        self.inner.own(name, "making of the device", making).await
+    }
+
+    /// Starts the prepared device and returns once it can be used. A start that fails leaves the
+    /// device shut down, so it can be tried again.
+    pub async fn power_on(&self, id: &str) -> Result<Lease, HostError> {
+        if self.inner.crashed(id) {
+            // Collects what is left of the emulator that ended by itself.
+            self.power_off(id).await?;
+        }
+        let prepared = {
+            let mut phase = self.inner.phase();
+            self.inner.check_admitted()?;
+            let prepared = match &*phase {
+                Phase::Prepared(prepared) if prepared.avd.name == id => prepared.clone(),
+                other if other.is(id) => {
+                    return Err(HostError::Setup("The emulator is not stopped.".into()));
+                }
+                _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
+            };
+            *phase = Phase::Starting(Some(Box::new(prepared.row(DeviceState::Booting))));
+            prepared
+        };
+        let start = self.inner.clone().start_prepared(prepared);
+        self.inner.own(id.to_owned(), "start", start).await
+    }
+
+    /// Ends the sessions of the running device and shuts it down; its files stay. Only for a
+    /// device made with [`AndroidHost::prepare`].
+    pub async fn power_off(&self, id: &str) -> Result<(), HostError> {
+        let (held, prepared) = {
+            let mut phase = self.inner.phase();
+            let prepared = match &*phase {
+                Phase::Prepared(prepared) if prepared.avd.name == id => return Ok(()),
+                Phase::Running(held) if held.lease.id == id => {
+                    held.prepared.clone().ok_or_else(|| {
+                        HostError::from(DeviceError::Unsupported("shutting down".into()))
+                    })?
+                }
+                other if other.is(id) => {
+                    return Err(HostError::Setup(
+                        "The emulator is starting or stopping. Try again when it has.".into(),
+                    ));
+                }
+                _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
+            };
+            let stopping = Phase::Stopping(prepared.clone());
+            match std::mem::replace(&mut *phase, stopping) {
+                Phase::Running(held) => (held, prepared),
+                _ => unreachable!("matched above, under the same lock"),
+            }
+        };
+        let stop = self.inner.clone().stop_prepared(held, prepared);
+        self.inner.own(id.to_owned(), "stop", stop).await
+    }
+
+    /// True only for a started device whose emulator has ended by itself.
+    pub fn crashed(&self, id: &str) -> bool {
+        self.inner.crashed(id)
+    }
+
+    /// Whether the device `id` runs and its emulator is still the process this host started.
+    pub fn verify_running(&self, id: &str) -> Result<(), HostError> {
+        match &*self.inner.phase() {
+            Phase::Running(held) if held.lease.id == id => held.emulator.verify().map(|_| ()),
+            other if other.is(id) => Err(HostError::Setup("The emulator does not run.".into())),
+            _ => Err(DeviceError::DeviceNotFound(id.into()).into()),
+        }
     }
 
     /// The lease running now.
@@ -312,25 +472,27 @@ impl AndroidHost {
     /// the deletion fails the host keeps them (state [`HostState::Stuck`]) and a later call
     /// tries again.
     pub async fn release(&self, id: &str) -> Result<(), HostError> {
-        let taken = {
-            let mut phase = self.inner.phase();
-            let ours = match &*phase {
-                Phase::Running(held) => held.lease.id == id,
-                Phase::Stuck(stuck) => stuck.id == id,
-                Phase::Ending(ending) => ending == id,
-                _ => false,
+        let taken = loop {
+            let another = {
+                let mut phase = self.inner.phase();
+                match &*phase {
+                    Phase::Starting(_) => {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
+                    other if !other.is(id) => {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
+                    Phase::Ending(_) => true,
+                    // Deleted once it has shut down.
+                    Phase::Stopping(_) => false,
+                    _ => break std::mem::replace(&mut *phase, Phase::Ending(id.to_owned())),
+                }
             };
-            if !ours {
-                return Err(DeviceError::DeviceNotFound(id.into()).into());
+            let outcome = self.inner.ended(id).await;
+            if another {
+                // Another caller's release: its outcome is this one's too.
+                return outcome;
             }
-            match &*phase {
-                Phase::Ending(_) => None,
-                _ => Some(std::mem::replace(&mut *phase, Phase::Ending(id.to_owned()))),
-            }
-        };
-        let Some(taken) = taken else {
-            // Another caller's release: its outcome is this one's too.
-            return self.inner.ended(id).await;
         };
         let finish = self.inner.clone().finish(taken);
         self.inner.own(id.to_owned(), "stop", finish).await
@@ -346,9 +508,10 @@ impl AndroidHost {
         loop {
             let id = match &*self.inner.phase() {
                 Phase::Empty => break,
+                Phase::Prepared(prepared) => Some(prepared.avd.name.clone()),
                 Phase::Running(held) => Some(held.lease.id.clone()),
                 Phase::Stuck(stuck) => Some(stuck.id.clone()),
-                Phase::Starting | Phase::Ending(_) => None,
+                Phase::Starting(_) | Phase::Stopping(_) | Phase::Ending(_) => None,
             };
             if let Some(id) = id {
                 result = self.release(&id).await;
@@ -370,7 +533,28 @@ impl AndroidHost {
     }
 }
 
+impl Phase {
+    /// Whether this is about the device `id`.
+    fn is(&self, id: &str) -> bool {
+        match self {
+            Self::Empty | Self::Starting(None) => false,
+            Self::Starting(Some(row)) => row.id == id,
+            Self::Prepared(prepared) | Self::Stopping(prepared) => prepared.avd.name == id,
+            Self::Running(held) => held.lease.id == id,
+            Self::Ending(ending) => ending == id,
+            Self::Stuck(stuck) => stuck.id == id,
+        }
+    }
+}
+
 impl Inner {
+    fn crashed(&self, id: &str) -> bool {
+        match &mut *self.phase() {
+            Phase::Running(held) => held.lease.id == id && held.emulator.has_exited(),
+            _ => false,
+        }
+    }
+
     fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
         self.phase
             .lock()
@@ -390,7 +574,7 @@ impl Inner {
                 "This host already holds its one emulator.".into(),
             ));
         }
-        *phase = Phase::Starting;
+        *phase = Phase::Starting(None);
         Ok(())
     }
 
@@ -422,6 +606,7 @@ impl Inner {
         loop {
             match &*self.phase() {
                 Phase::Ending(ending) if ending == id => {}
+                Phase::Stopping(stopping) if stopping.avd.name == id => {}
                 Phase::Stuck(stuck) if stuck.id == id => {
                     return Err(HostError::Setup(stuck.reason.clone()));
                 }
@@ -474,6 +659,7 @@ impl Inner {
         match self.open_session(&emulator, &spec).await {
             Ok((lease, session, descriptor)) => {
                 let held = Held {
+                    prepared: None,
                     lease: lease.clone(),
                     session,
                     descriptor,
@@ -491,6 +677,140 @@ impl Inner {
                 Err(error)
             }
         }
+    }
+
+    /// Makes the device of [`AndroidHost::prepare`].
+    async fn make(
+        self: Arc<Self>,
+        name: String,
+        request: LeaseRequest,
+        fill: Option<Fill>,
+    ) -> Result<Made, HostError> {
+        let checked = self.spec(&request).and_then(|spec| {
+            (self.room)(spec.memory_mb)?;
+            Ok(spec)
+        });
+        let spec = match checked {
+            Ok(spec) => spec,
+            Err(error) => {
+                self.set(Phase::Empty);
+                return Err(error);
+            }
+        };
+        let inner = self.clone();
+        let (device, made_of) = (name.clone(), spec.clone());
+        // A saved device can be gigabytes: off the async threads.
+        let made = tokio::task::spawn_blocking(move || {
+            let avd = avd::create(&inner.world, &device, &made_of)?;
+            if let Some(fill) = fill {
+                fill(&avd.folder).map_err(HostError::Setup)?;
+            }
+            Ok(avd)
+        })
+        .await
+        .unwrap_or_else(|error| Err(HostError::Setup(error.to_string())));
+        let avd = match made.and_then(|avd| self.check_admitted().map(|()| avd)) {
+            Ok(avd) => avd,
+            Err(error) => {
+                let _ = self.clean_up(&name, None).await;
+                return Err(error);
+            }
+        };
+        let descriptor = DeviceDescriptor {
+            state: DeviceState::Shutdown,
+            ..descriptor(&name, &spec, &spec.image.version())
+        };
+        let made = Made {
+            descriptor: descriptor.clone(),
+            image: spec.image.clone(),
+            gpu: spec.gpu,
+        };
+        self.set(Phase::Prepared(Arc::new(Prepared {
+            avd,
+            spec,
+            automatic: request.gpu.is_none(),
+            descriptor,
+        })));
+        Ok(made)
+    }
+
+    /// The start of a device that keeps its files. On failure the emulator is stopped and the
+    /// device is shut down again, or stuck when that fails.
+    async fn start_prepared(self: Arc<Self>, prepared: Arc<Prepared>) -> Result<Lease, HostError> {
+        let id = prepared.avd.name.clone();
+        let mut spec = prepared.spec.clone();
+        let mut attempt = self.launch(&prepared.avd, &spec).await;
+        if let Err(failed) = &mut attempt
+            && failed.ended
+            && prepared.automatic
+            && spec.gpu == GpuMode::Hardware
+            && self.check_admitted().is_ok()
+        {
+            eprintln!(
+                "warning: The emulator did not start with the GPU ({}); trying the CPU.",
+                failed.error
+            );
+            let emulator = failed.emulator.take().map(|emulator| *emulator);
+            self.halt(&id, emulator).await?;
+            spec.gpu = GpuMode::Software;
+            attempt = self.launch(&prepared.avd, &spec).await;
+        }
+        let (error, emulator) = match attempt {
+            Ok(emulator) => match self.open_session(&emulator, &spec).await {
+                Ok((lease, session, _)) => {
+                    // Shutting down waits for this start and then deletes the device.
+                    self.set(Phase::Running(Box::new(Held {
+                        lease: lease.clone(),
+                        session,
+                        descriptor: prepared.row(DeviceState::Booted),
+                        emulator,
+                        prepared: Some(prepared),
+                    })));
+                    return Ok(lease);
+                }
+                Err(error) => (error, Some(emulator)),
+            },
+            Err(failed) => (failed.error, failed.emulator.map(|emulator| *emulator)),
+        };
+        if self.halt(&id, emulator).await.is_ok() {
+            self.set(Phase::Prepared(prepared));
+        }
+        Err(error)
+    }
+
+    /// Ends the sessions of a device and stops it, keeping its files.
+    async fn stop_prepared(
+        self: Arc<Self>,
+        held: Box<Held>,
+        prepared: Arc<Prepared>,
+    ) -> Result<(), HostError> {
+        let Held {
+            lease,
+            session,
+            emulator,
+            ..
+        } = *held;
+        end_session(&lease.id, &session).await;
+        self.halt(&lease.id, Some(emulator)).await?;
+        self.set(Phase::Prepared(prepared));
+        Ok(())
+    }
+
+    /// Stops `emulator`, when there is one. The host is stuck with it when that fails; otherwise
+    /// the caller says where the host stands next.
+    async fn halt(&self, id: &str, emulator: Option<Emulator>) -> Result<(), HostError> {
+        let mut emulator = emulator;
+        if let Some(running) = emulator.as_mut()
+            && let Err(error) = running.stop(&self.world).await
+        {
+            self.set(Phase::Stuck(Box::new(Stuck {
+                id: id.to_owned(),
+                emulator,
+                reason: error.to_string(),
+            })));
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn spec(&self, request: &LeaseRequest) -> Result<AvdSpec, HostError> {
@@ -538,53 +858,52 @@ impl Inner {
                 return Err((error, false));
             }
         };
+        match self.launch(&avd, spec).await {
+            Ok(emulator) => Ok(emulator),
+            Err(failed) => {
+                let left = failed.emulator.map(|emulator| *emulator);
+                let _ = self.clean_up(name, left).await;
+                Err((failed.error, failed.ended))
+            }
+        }
+    }
+
+    /// Starts the emulator of a device that exists and waits for Android. Changes no state and
+    /// removes nothing: that is the caller's, also after a failure.
+    async fn launch(&self, avd: &Avd, spec: &AvdSpec) -> Result<Emulator, Failed> {
         let folder = self.options.ports_folder.clone();
         let consoles = self.options.consoles.clone();
         let grpc = self.options.grpc;
         let ports = tokio::task::spawn_blocking(move || ports::reserve(&folder, consoles, grpc))
             .await
             .map_err(|error| HostError::Setup(error.to_string()))
-            .and_then(|result| result);
-        let ports = match ports {
-            Ok(ports) => ports,
-            Err(error) => {
-                let _ = self.clean_up(name, None).await;
-                return Err((error, false));
-            }
-        };
-        if let Err(error) = self
-            .check_admitted()
-            .and_then(|()| (self.room)(spec.memory_mb))
-        {
-            let _ = self.clean_up(name, None).await;
-            return Err((error, false));
-        }
-        let mut emulator = match Emulator::launch(
+            .and_then(|result| result)?;
+        self.check_admitted()?;
+        (self.room)(spec.memory_mb)?;
+        let mut emulator = Emulator::launch(
             &self.world,
             &self.sdk,
-            &avd,
+            avd,
             spec,
             ports,
             &self.options.start,
         )
-        .await
-        {
-            Ok(emulator) => emulator,
-            Err(error) => {
-                let _ = self.clean_up(name, None).await;
-                return Err((error, false));
-            }
-        };
-        match emulator
+        .await?;
+        let mut booted = emulator
             .wait_for_boot(&self.client, &self.options.start, &self.retiring)
-            .await
-        {
+            .await;
+        if booted.is_ok() {
+            // Before the device has a session, is listed or is given to anyone.
+            let every = self.options.start.heartbeat;
+            booted = emulator.isolate(&self.client, every).await;
+        }
+        match booted {
             Ok(()) => Ok(emulator),
-            Err(error) => {
-                let ended = emulator.has_exited();
-                let _ = self.clean_up(name, Some(emulator)).await;
-                Err((error, ended))
-            }
+            Err(error) => Err(Failed {
+                error,
+                ended: emulator.has_exited(),
+                emulator: Some(Box::new(emulator)),
+            }),
         }
     }
 
@@ -604,19 +923,7 @@ impl Inner {
             .await
             .map(|output| output.output().trim().to_owned())
             .unwrap_or_default();
-        let descriptor = DeviceDescriptor {
-            id: emulator.avd_name.clone(),
-            name: device_name(spec.profile.display_name, &release),
-            kind: DeviceKind::Emulator,
-            platform: DevicePlatform::Android,
-            os_version: release.clone(),
-            model_name: spec.profile.display_name.into(),
-            model_identifier: Some(spec.profile.device.into()),
-            state: DeviceState::Booted,
-            backend_id: BACKEND_ID.into(),
-            unavailability_reason: None,
-            simulator: SimulatorDetails::default(),
-        };
+        let descriptor = descriptor(&emulator.avd_name, spec, &release);
         let dex = self.options.agent_dex.clone().or_else(reader::locate_dex);
         let session = AndroidSession::open(SessionParts {
             descriptor: descriptor.clone(),
@@ -637,6 +944,7 @@ impl Inner {
             gpu: spec.gpu,
             os_version: release,
             renderer: renderer(&self.client, &serial).await,
+            isolation: emulator.isolation(),
         };
         Ok((lease, Arc::new(session), descriptor))
     }
@@ -651,15 +959,10 @@ impl Inner {
                     emulator,
                     ..
                 } = *held;
-                if !session.end(DRAIN_TIME).await {
-                    eprintln!(
-                        "warning: Requests to {} were still under way after {} s; stopping it anyway.",
-                        lease.id,
-                        DRAIN_TIME.as_secs()
-                    );
-                }
+                end_session(&lease.id, &session).await;
                 (lease.id, Some(emulator))
             }
+            Phase::Prepared(prepared) => (prepared.avd.name.clone(), None),
             Phase::Stuck(stuck) => (stuck.id, stuck.emulator),
             other => {
                 self.set(other);
@@ -676,19 +979,8 @@ impl Inner {
         id: &str,
         emulator: Option<Emulator>,
     ) -> Result<(), HostError> {
-        let mut emulator = emulator;
-        if let Some(running) = emulator.as_mut()
-            && let Err(error) = running.stop(&self.world).await
-        {
-            self.set(Phase::Stuck(Box::new(Stuck {
-                id: id.to_owned(),
-                emulator,
-                reason: error.to_string(),
-            })));
-            return Err(error);
-        }
-        // Stopped: its ports go with it.
-        drop(emulator);
+        // Its ports go with it.
+        self.halt(id, emulator).await?;
         let inner = self.clone();
         let name = id.to_owned();
         let retired = tokio::task::spawn_blocking(move || inner.world.retire(&name).result)
@@ -707,6 +999,32 @@ impl Inner {
     }
 }
 
+async fn end_session(id: &str, session: &AndroidSession) {
+    if !session.end(DRAIN_TIME).await {
+        eprintln!(
+            "warning: Requests to {id} were still under way after {} s; stopping it anyway.",
+            DRAIN_TIME.as_secs()
+        );
+    }
+}
+
+/// The row of a running device.
+fn descriptor(id: &str, spec: &AvdSpec, release: &str) -> DeviceDescriptor {
+    DeviceDescriptor {
+        id: id.to_owned(),
+        name: device_name(spec.profile.display_name, release),
+        kind: DeviceKind::Emulator,
+        platform: DevicePlatform::Android,
+        os_version: release.to_owned(),
+        model_name: spec.profile.display_name.into(),
+        model_identifier: Some(spec.profile.device.into()),
+        state: DeviceState::Booted,
+        backend_id: BACKEND_ID.into(),
+        unavailability_reason: None,
+        simulator: SimulatorDetails::default(),
+    }
+}
+
 /// "Pixel 5 (Android 15)", or the model alone when Android gave no version.
 fn device_name(model: &str, release: &str) -> String {
     if release.is_empty() {
@@ -719,10 +1037,41 @@ fn device_name(model: &str, release: &str) -> String {
 #[async_trait]
 impl DeviceBackend for AndroidHost {
     async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
-        Ok(match &*self.inner.phase() {
-            Phase::Running(held) => vec![held.descriptor.clone()],
+        Ok(match &mut *self.inner.phase() {
+            // An emulator that ended by itself is listed as what it is: not running.
+            Phase::Running(held) => {
+                let ended = held.emulator.has_exited();
+                vec![match &held.prepared {
+                    Some(prepared) if ended => prepared.row(DeviceState::Shutdown),
+                    _ => held.descriptor.clone(),
+                }]
+            }
+            Phase::Prepared(prepared) => vec![prepared.descriptor.clone()],
+            Phase::Starting(Some(row)) => vec![(**row).clone()],
+            Phase::Stopping(prepared) => vec![prepared.row(DeviceState::ShuttingDown)],
             _ => Vec::new(),
         })
+    }
+
+    /// A device that runs already stays as it is: a worker hands out devices it has started, and
+    /// their holder may still ask for a boot.
+    async fn boot(&self, id: &str) -> DeviceResult<()> {
+        if !self.crashed(id) && self.verify_running(id).is_ok() {
+            return Ok(());
+        }
+        self.power_on(id).await?;
+        Ok(())
+    }
+
+    /// Every start here is one without a saved state.
+    async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
+        self.power_on(id).await?;
+        Ok(())
+    }
+
+    async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        self.power_off(id).await?;
+        Ok(())
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
@@ -817,6 +1166,12 @@ mod tests {
         .await;
         let error = host.lease(&request()).await.unwrap_err().to_string();
         assert!(error.contains("already holds its one emulator"), "{error}");
+        let error = host
+            .prepare(&request(), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already holds its one emulator"), "{error}");
         host.shut_down().await.unwrap();
         let error = starting.await.unwrap().unwrap_err().to_string();
         assert!(error.contains(RETIRING), "{error}");
@@ -855,6 +1210,153 @@ mod tests {
         host.release(&id).await.unwrap();
         assert_eq!(host.state(), HostState::Empty);
         assert!(!device.exists());
+    }
+
+    #[tokio::test]
+    async fn a_prepared_device_waits_shut_down_and_survives_a_start_that_fails() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let fill: Fill = Box::new(|device| {
+            fs::write(device.join("userdata.img"), b"saved").map_err(|error| error.to_string())
+        });
+        let made = host.prepare(&request(), Some(fill)).await.unwrap();
+        let id = made.descriptor.id.clone();
+        assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+        let rows = host.devices(true).await.unwrap();
+        assert_eq!(rows, vec![made.descriptor.clone()]);
+        assert_eq!(rows[0].state, DeviceState::Shutdown);
+        assert_eq!(rows[0].os_version, made.image.version());
+        // Shutting down what is shut down changes nothing.
+        host.power_off(&id).await.unwrap();
+        let error = host.verify_running(&id).unwrap_err().to_string();
+        assert!(error.contains("does not run"), "{error}");
+        let saved = host
+            .inner
+            .world
+            .avd_home()
+            .join(format!("{id}.avd/userdata.img"));
+        assert_eq!(fs::read(&saved).unwrap(), b"saved");
+        // The fake emulator never opens its ports. The device keeps its files, and says so.
+        let failing = async {
+            let mut seen = Vec::new();
+            while seen.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                seen = host.devices(true).await.unwrap();
+                seen.retain(|row| row.state == DeviceState::Booting);
+            }
+            // Nobody else starts, stops or takes it meanwhile.
+            assert!(host.power_on(&id).await.is_err());
+            assert!(host.power_off(&id).await.is_err());
+            seen
+        };
+        let (started, seen) = tokio::join!(host.boot(&id), failing);
+        let error = started.unwrap_err().to_string();
+        assert!(error.contains("did not prove its ports"), "{error}");
+        assert_eq!(seen[0].id, id);
+        assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+        assert_eq!(fs::read(&saved).unwrap(), b"saved");
+        assert!(host.inner.world.read_markers().is_empty());
+        assert!(matches!(
+            host.power_on("Fleet-CI-other").await,
+            Err(HostError::Device(DeviceError::DeviceNotFound(_)))
+        ));
+        host.release(&id).await.unwrap();
+        assert_eq!(host.state(), HostState::Empty);
+        assert!(host.inner.world.worker_avds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_device_that_runs_already_needs_no_boot() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+        let prepared = match &*host.inner.phase() {
+            Phase::Prepared(prepared) => prepared.clone(),
+            _ => panic!("not prepared"),
+        };
+        let emulator = Emulator::launch(
+            &host.inner.world,
+            host.sdk(),
+            &prepared.avd,
+            &prepared.spec,
+            crate::emulator::tests::ports(),
+            &StartOptions::default(),
+        )
+        .await
+        .unwrap();
+        crate::emulator::tests::announced(&emulator).await;
+        let process = emulator.verify().unwrap();
+        let (session, _adb) =
+            crate::session::tests::session_with(|_| crate::fake_adb::Reply::ok(""), None, None)
+                .await;
+        host.inner.set(Phase::Running(Box::new(Held {
+            lease: Lease {
+                id: id.clone(),
+                image: String::new(),
+                profile: "phone",
+                gpu: GpuMode::Software,
+                os_version: "15".into(),
+                renderer: None,
+                isolation: emulator.isolation(),
+            },
+            session: Arc::new(session),
+            descriptor: prepared.row(DeviceState::Booted),
+            emulator,
+            prepared: Some(prepared),
+        })));
+        host.boot(&id).await.unwrap();
+        assert!(process.is_alive());
+        let error = host.cold_boot(&id).await.unwrap_err().to_string();
+        assert!(error.contains("is not stopped"), "{error}");
+        host.power_off(&id).await.unwrap();
+        assert_eq!(host.state(), HostState::Prepared { id });
+    }
+
+    #[tokio::test]
+    async fn a_device_that_cannot_be_filled_leaves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let fill: Fill = Box::new(|device| {
+            fs::write(device.join("half"), b"x").unwrap();
+            Err("The saved device changed.".into())
+        });
+        let error = host
+            .prepare(&request(), Some(fill))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "The saved device changed.");
+        assert_eq!(host.state(), HostState::Empty);
+        assert!(host.inner.world.worker_avds().is_empty());
+        // A prepared device goes when the host shuts down.
+        host.prepare(&request(), None).await.unwrap();
+        host.shut_down().await.unwrap();
+        assert_eq!(host.state(), HostState::Empty);
+        assert!(host.inner.world.worker_avds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_release_waits_for_a_device_that_shuts_down_and_then_deletes_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = Arc::new(host(folder.path(), Duration::from_secs(1)));
+        let made = host.prepare(&request(), None).await.unwrap();
+        let id = made.descriptor.id;
+        let prepared = match &*host.inner.phase() {
+            Phase::Prepared(prepared) => prepared.clone(),
+            _ => panic!("the device is prepared"),
+        };
+        host.inner.set(Phase::Stopping(prepared.clone()));
+        let rows = host.devices(true).await.unwrap();
+        assert_eq!(rows[0].state, DeviceState::ShuttingDown);
+        let release = tokio::spawn({
+            let (host, id) = (host.clone(), id.clone());
+            async move { host.release(&id).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!release.is_finished());
+        host.inner.set(Phase::Prepared(prepared));
+        release.await.unwrap().unwrap();
+        assert!(host.inner.world.worker_avds().is_empty());
     }
 
     /// Answers "no room" from the `nth` question on (counted from 0).
@@ -952,7 +1454,7 @@ mod tests {
         let host = Arc::new(host(folder.path(), Duration::from_secs(60)));
         let inner = host.inner.clone();
         let _ = tokio::time::timeout(Duration::from_millis(500), host.lease(&request())).await;
-        assert!(matches!(*inner.phase(), Phase::Starting));
+        assert!(matches!(*inner.phase(), Phase::Starting(None)));
         drop(host);
         let started = std::time::Instant::now();
         while !matches!(*inner.phase(), Phase::Empty) {

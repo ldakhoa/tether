@@ -7,6 +7,7 @@ use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 
+use crate::workers::compare;
 use crate::{android, ios, network, probe};
 
 mod service;
@@ -19,6 +20,10 @@ const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <addr
        tether-fleet doctor service [--json]
        tether-fleet doctor --fix [service|permissions|socket|program] [--yes]
        tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]
+       tether-fleet doctor workers <workers-file> [--json]
+Use workers to compare the devices in a pool's folders with the records of its supervisor: parked
+slots, devices no record knows, records without a device and phases that take too long, each with the
+command to run next. It changes nothing.
 Use worker to inspect shared and dedicated cleanup markers without changing state or contacting the hub.
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
@@ -37,7 +42,7 @@ pub enum Status {
     Fail,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Check {
     pub id: &'static str,
     pub status: Status,
@@ -232,6 +237,7 @@ const HUB_USAGE: &str = "tether-fleet doctor hub --hub <origin> [--json]";
 const NET_FILTER_USAGE: &str = "tether-fleet doctor net-filter [--json]";
 const WORKER_USAGE: &str =
     "tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]";
+const WORKERS_USAGE: &str = "tether-fleet doctor workers <workers-file> [--json]";
 
 /// A wrong doctor argument: what was wrong and the form to type instead. Repeats no value from
 /// the command line, which may hold a token typed in the wrong place.
@@ -390,6 +396,38 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             as_json,
         ));
     }
+    if let ["doctor", "workers", rest @ ..] = words.as_slice() {
+        if rest
+            .first()
+            .is_some_and(|word| matches!(*word, "--help" | "-h"))
+        {
+            println!("{HELP}");
+            return Ok(exit::OK);
+        }
+        if listen.is_some() || origin.is_some() {
+            return Err(wrong(
+                "doctor workers checks this machine's worker pool only; leave out --hub and --listen.",
+                WORKERS_USAGE,
+            ));
+        }
+        let [file] = rest else {
+            return Err(wrong(
+                "doctor workers takes one workers file and --json.",
+                WORKERS_USAGE,
+            ));
+        };
+        if file.starts_with('-') {
+            return Err(wrong(
+                "doctor workers takes one workers file and --json.",
+                WORKERS_USAGE,
+            ));
+        }
+        let checks = compare::checks(Path::new(file));
+        return Ok(report(
+            [("common", Some(checks)), ("ios", None), ("android", None)],
+            as_json,
+        ));
+    }
     if let Some(raw) = origin {
         if listen.is_some() {
             return Err(wrong(
@@ -483,7 +521,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
         _ => {
             return Err(wrong(
-                "doctor takes one check: ios, android, hub, net-filter or worker.",
+                "doctor takes one check: ios, android, hub, net-filter, worker or workers.",
                 LOCAL_USAGE,
             ));
         }

@@ -94,6 +94,15 @@ impl World {
             "sign-in-proxy.json",
             &signer.settings().await,
         );
+        // What a launch of one app gets on a held device, whose names device tokens may read.
+        write_private(
+            &fleet.state_dir,
+            "launch-defaults.json",
+            &serde_json::json!({"com.example.defaults": {
+                "arguments": {"mode": "demo"},
+                "environment": {"APP_SERVER": "https://staging.example.com"},
+            }}),
+        );
         fleet.restart().await;
         // The operator's admission program, for what a booking is told about it.
         let rule = fleet.state_dir.join("admission-rule");
@@ -104,6 +113,7 @@ impl World {
                 "admission-command".to_owned(),
                 serde_json::json!(["/bin/sh", rule]).to_string(),
             );
+            file.insert("admin-tokens".to_owned(), "on".to_owned());
             Ok(())
         })
         .unwrap();
@@ -159,6 +169,8 @@ impl World {
                     config.sessions = true;
                     if lab {
                         config.watching = false;
+                        // The other of the two is a Mac, which says nothing.
+                        config.system = tether_hub_link::system::HostSystem::LinuxArm;
                     } else {
                         config.tiers = Tiers::parse("stock,lean", "--service-tiers").unwrap();
                     }
@@ -220,6 +232,7 @@ impl World {
                 ("lease-max", "2h"),
                 ("lease-idle", "4m"),
                 ("lease-default", "10m"),
+                ("queue-wait", "30s"),
             ] {
                 file.insert(key.to_owned(), value.to_owned());
             }
@@ -234,7 +247,9 @@ impl World {
                 .await;
             answer.json()["items"].as_array().is_some_and(|items| {
                 items.iter().any(|item| {
-                    item["idleTimeoutSeconds"] == 240 && item["maxLeaseSeconds"] == 7200
+                    item["idleTimeoutSeconds"] == 240
+                        && item["maxLeaseSeconds"] == 7200
+                        && item["queueWaitSeconds"] == 30
                 })
             })
         })

@@ -50,6 +50,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy, nullable) NSString *runtimeBuild;
 /// The runtime's root folder on the Mac (the one holding its System folder), when known.
 @property (nonatomic, readonly, copy, nullable) NSString *runtimeRoot;
+/// The architectures the runtime supports, such as "arm64"; empty when unknown.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *runtimeArchitectures;
 @property (nonatomic, readonly, copy, nullable) NSString *deviceTypeIdentifier;
 @property (nonatomic, readonly, copy, nullable) NSString *deviceTypeName;
 @property (nonatomic, readonly, copy, nullable) NSString *productFamily;
@@ -58,6 +60,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL supportsTouchID;
 /// Points-to-pixels scale of the main screen, or 0 when unknown.
 @property (nonatomic, readonly) double mainScreenScale;
+/// How many built-in screens the device type has: two on a foldable, 0 when unknown.
+@property (nonatomic, readonly) NSUInteger integratedScreenCount;
 /// The device's data folder on the Mac (…/CoreSimulator/Devices/<UDID>/data), when known.
 @property (nonatomic, readonly, copy, nullable) NSString *dataPath;
 - (instancetype)init NS_UNAVAILABLE;

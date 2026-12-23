@@ -22,6 +22,9 @@ pub(super) struct StepResult {
     pub status: &'static str,
     #[serde(flatten)]
     pub evidence: Evidence,
+    /// What the hub added to the step's launch, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -129,7 +132,15 @@ impl Case {
             duration_ms: duration.as_millis(),
             status: if passed { "passed" } else { "failed" },
             evidence,
+            note: None,
         });
+    }
+
+    /// Adds `note` to the step recorded last.
+    pub fn note_step(&mut self, note: String) {
+        if let Some(step) = self.steps.last_mut() {
+            step.note = Some(note);
+        }
     }
 
     pub fn fail(&mut self, mut problem: Problem) {
@@ -227,6 +238,9 @@ fn escape(text: &str) -> String {
     text.chars().filter(|letter| matches!(letter, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
         .collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
+
+/// Why a run that began without variables of the hub ends when a launch gets one.
+pub(super) const HUB_VARIABLES: &str = "The hub added variables to an app's launch after this run began, and the app may show their values. The run ends here and shares nothing more. Start it again: it is then private from its first step.";
 
 pub(super) const RELEASE_WARNING: &str =
     "Fleet device release was not confirmed. Check the Mac before reusing the device.";

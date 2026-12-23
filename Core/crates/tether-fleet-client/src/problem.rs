@@ -194,7 +194,9 @@ pub fn exit_status(code: Code) -> i32 {
         HubUnreachable | ConnectionLost => exit::UNREACHABLE,
         Declined => exit::DECLINED,
         NobodyHere => exit::NOBODY_HERE,
-        HoldEnded | Interrupted | OutcomeUnknown | Cancelled => exit::HOLD_ENDED,
+        HoldEnded | DeviceStopped | Interrupted | OutcomeUnknown | Cancelled | EndedByOperator => {
+            exit::HOLD_ENDED
+        }
         NoSession => exit::NO_SESSION,
         // The command asked for something it may not have, or that is not possible as asked.
         BadRequest
@@ -224,6 +226,7 @@ pub fn exit_status(code: Code) -> i32 {
         | RunClosed
         | NoDefaultLength
         | LeaseTooLong
+        | WaitTooLong
         | InvalidLength
         | LimitReached
         | Changed
@@ -256,13 +259,14 @@ pub fn exit_status(code: Code) -> i32 {
         | ProxyNotSetUp
         | ProxyEmailNotVerified => exit::REFUSED,
         // There was no device to have, now or before the wait ended.
-        HostOffline | PlatformUnavailable | AgentDrain | HostPressure | LoadUnknown
+        HostOffline | PlatformUnavailable | AgentDrain | Updating | HostPressure | LoadUnknown
         | DeviceBusy | HostFull | Queued | Held | AccountFull | QueueFull | AccountQueueFull
         | IosLimit | AndroidLimit | RunningLimit | AgentLimit | MemoryBudget | HolderLimit
         | QueueExpired | AttachExpired | DeviceReleasing | NotReady => exit::NO_DEVICE,
-        Usage | MethodNotAllowed | RequestTimeout | WrongHost | TooEarly | TooManyRequests
-        | Internal | BadGateway | Unavailable | GatewayTimeout | StorageFull | HubBusy
-        | HubStopping | HubUnavailable | AdmissionUnavailable | ProxyKeysUnavailable => exit::USAGE,
+        Usage | ConfirmationNeeded | MethodNotAllowed | RequestTimeout | WrongHost | TooEarly
+        | TooManyRequests | Internal | BadGateway | Unavailable | GatewayTimeout | StorageFull
+        | DiskReserve | HubBusy | HubStopping | HubUnavailable | AdmissionUnavailable
+        | ProxyKeysUnavailable => exit::USAGE,
     }
 }
 

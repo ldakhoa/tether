@@ -106,6 +106,7 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     }
 }
 

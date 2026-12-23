@@ -233,7 +233,11 @@ impl Environment {
         if source.len() > 256
             || matches!(
                 source.as_str(),
-                "TETHER_HUB_API_TOKEN" | "TETHER_HUB_API_TOKEN_FILE" | "TETHER_HUB_RUN_TOKEN"
+                "TETHER_HUB_API_TOKEN"
+                    | "TETHER_HUB_API_TOKEN_FILE"
+                    | "TETHER_HUB_RUN_TOKEN"
+                    | tether_hub_link::administration::TOKEN_VARIABLE
+                    | tether_hub_link::administration::TOKEN_FILE_VARIABLE
             )
         {
             return Err(variable());

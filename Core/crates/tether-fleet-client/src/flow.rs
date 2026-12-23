@@ -40,7 +40,11 @@ pub(crate) fn save_draft(
 }
 
 pub const KIND: Opt = Opt::value("kind", "kind", "Fleet simulator or emulator.");
-pub const MODEL: Opt = Opt::value("model", "model", "Exact reported Fleet model.");
+pub const MODEL: Opt = Opt::value(
+    "model",
+    "model",
+    "Exact reported Fleet model, or its key, such as apple/iphone-17-pro.",
+);
 pub const MIN_OS: Opt = Opt::value("min-os", "version", "Inclusive numeric minimum OS version.");
 pub const MAX_OS: Opt = Opt::value("max-os", "version", "Inclusive numeric maximum OS version.");
 pub const CAPABILITIES: Opt = Opt::value(
@@ -126,7 +130,21 @@ pub const OPTIONS: &[Opt] = &[
     ),
     Opt::flag(
         "yes",
-        "Import only. Confirm running the explicitly selected repair agent.",
+        "Import only. Confirm running the explicitly selected repair agent, or --finish-with and what it sends.",
+    ),
+    Opt::value(
+        "finish-with",
+        "agent",
+        "Import only. Have claude-code, codex, antigravity or your own program (absolute path) write the missing steps on a fleet device. Needs --hub, --build and --yes or a terminal.",
+    ),
+    Opt::value(
+        "minutes",
+        "1..60",
+        "Import only. Limit the work of --finish-with on each test (default 20).",
+    ),
+    Opt::flag(
+        "accept-dropped",
+        "Import only. Publish flows whose dropped assertions you have read, after their replay.",
     ),
     Opt::flag(
         "preview",
@@ -139,7 +157,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "limit",
         "1..500",
-        "Import only. Write at most this many new reports and associated flows.",
+        "Import only. Write at most this many new reports and associated flows, or with --finish-with give the agent at most this many tests.",
     ),
     Opt::flag(
         "overwrite",
@@ -251,7 +269,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "queue-seconds",
         "seconds",
-        "Queue each --parallel worker on up to four matching targets for 1 to 300 seconds within the admission timeout.",
+        "Queue each --parallel worker on up to four matching targets for 1 to 3600 seconds within the admission timeout, if the hub allows it.",
     ),
     Opt::value(
         "admission-timeout",
@@ -331,7 +349,10 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     {
         return patch::validate(parsed);
     }
+    // The agent works on a device that is booked like one for flow run.
+    let finishing = mode == Some("import") && parsed.value("finish-with").is_some();
     if mode != Some("run")
+        && !finishing
         && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES, TAG, META]
             .iter()
             .any(|field| parsed.value(field.long).is_some())
@@ -347,7 +368,7 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
         return Err("use --retries once with flow run and a number from 0 to 3".into());
     }
     if let Some(typing) = parsed.value("typing")
-        && (mode != Some("run")
+        && ((mode != Some("run") && !finishing)
             || parsed.values("typing").len() != 1
             || !matches!(typing, "auto" | "direct" | "keys"))
     {
@@ -364,6 +385,9 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     }
     for option in OPTIONS {
         let name = option.long;
+        if finishing && import::BOOKING.contains(&name) {
+            continue;
+        }
         if (parsed.has(name) || parsed.value(name).is_some())
             && matches!(
                 name,
@@ -377,10 +401,16 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
                     | "yes"
                     | "repair-agent"
                     | "agent-timeout"
+                    | "finish-with"
+                    | "minutes"
+                    | "accept-dropped"
             ) != (mode == Some("import"))
         {
             return Err(format!("--{name} does not apply to this flow command"));
         }
+    }
+    if !finishing && (parsed.value("minutes").is_some() || parsed.has("accept-dropped")) {
+        return Err("--minutes and --accept-dropped require --finish-with".into());
     }
     Ok(())
 }
@@ -429,7 +459,11 @@ fn options(parsed: &Parsed) -> Result<(Bindings, Duration), String> {
         format::validate_name(name)?;
         if matches!(
             name.as_str(),
-            "TETHER_HUB_API_TOKEN" | "TETHER_HUB_API_TOKEN_FILE" | "TETHER_HUB_RUN_TOKEN"
+            "TETHER_HUB_API_TOKEN"
+                | "TETHER_HUB_API_TOKEN_FILE"
+                | "TETHER_HUB_RUN_TOKEN"
+                | tether_hub_link::administration::TOKEN_VARIABLE
+                | tether_hub_link::administration::TOKEN_FILE_VARIABLE
         ) {
             return Err(format!("{name} is reserved for fleet access"));
         }
@@ -463,7 +497,7 @@ pub fn run(
         return schema::print();
     }
     if parsed.positionals[0] == "import" {
-        return import::run(parsed, globals.json);
+        return import::run(parsed, globals.json, hub_token);
     }
     // A defaults file named among the inputs (a glob or a folder brings it) is not a flow: `run`
     // leaves it out and `check` checks it as launch defaults.
@@ -620,14 +654,19 @@ pub fn run(
             case
         })
         .collect();
-    let private = flows.iter().any(|flow| {
-        flow.has_launch_variables()
-            || flow
-                .launch_defaults
-                .as_ref()
-                .is_some_and(|defaults| defaults.has_environment())
-            || flow.steps.iter().any(|step| step.secret().is_some())
-    });
+    // Variables the hub adds are as private as a flow's own.
+    let hub_variables = fleet
+        .as_ref()
+        .is_some_and(|fleet| fleet.gets_hub_variables(&flows));
+    let private = hub_variables
+        || flows.iter().any(|flow| {
+            flow.has_launch_variables()
+                || flow
+                    .launch_defaults
+                    .as_ref()
+                    .is_some_and(|defaults| defaults.has_environment())
+                || flow.steps.iter().any(|step| step.secret().is_some())
+        });
     let reporting = if fleet.is_some() {
         run_token.filter(|_| !parsed.has("no-record"))
     } else {

@@ -18,9 +18,14 @@ use crate::fleet::{Shared, now};
 use crate::secrets;
 use crate::store::{Fleet, HostRecord, StateDir, slug};
 
+pub(crate) mod administrator;
 mod logo;
+mod picture;
 pub(crate) mod sign_in_proxy;
+mod uses;
 pub use logo::Logo;
+pub use picture::Picture;
+pub(crate) use uses::TokenUses;
 
 pub const LIFETIME: Duration = Duration::from_secs(7 * 86400);
 const RESET: i64 = 2 * 3600;
@@ -139,6 +144,8 @@ struct Person {
     /// The identities a sign-in proxy vouches for that reach this account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sign_in_proxy: Vec<sign_in_proxy::ProxyIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture: Option<Picture>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,11 +274,7 @@ struct Password {
 
 impl Password {
     fn new(text: &str) -> Result<Self, Error> {
-        if text.chars().count() < 8 || text.len() > 1024 {
-            return Err(Error::Invalid(
-                "Use a password with at least 8 characters and at most 1,024 bytes.",
-            ));
-        }
+        check_password(text)?;
         Ok(Self::derive(text))
     }
 
@@ -946,6 +949,16 @@ impl Failing {
     }
 }
 
+/// Whether an account may have this password.
+pub(crate) fn check_password(text: &str) -> Result<(), Error> {
+    if text.chars().count() < 8 || text.len() > 1024 {
+        return Err(Error::Invalid(
+            "Use a password with at least 8 characters and at most 1,024 bytes.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn address(raw: &str) -> Result<String, Error> {
     let email = raw.trim().to_ascii_lowercase();
     if email.len() > 254
@@ -975,7 +988,8 @@ fn identifier() -> String {
 
 impl Person {
     fn summary(&self) -> Value {
-        json!({"id":self.id, "name":self.name, "email":self.email, "role":self.role, "joined":self.joined})
+        json!({"id":self.id, "name":self.name, "email":self.email, "role":self.role, "joined":self.joined,
+            "picture":self.picture.as_ref().map(|picture| picture.path(&self.id))})
     }
 
     fn revoke(&mut self, hosts: &mut Vec<HostRecord>, mut remove: impl FnMut(&Token) -> bool) {
@@ -1042,6 +1056,7 @@ impl Team {
             device_views: Vec::new(),
             manual_capture: None,
             sign_in_proxy: Vec::new(),
+            picture: None,
         });
         Ok(key)
     }
@@ -1078,7 +1093,7 @@ impl Team {
         result["tokens"] = person.tokens.iter().map(|token| json!({
             "id":token.id, "name":token.name, "created":token.created, "host":token.host, "write":token.write,
             "devices":token.devices, "expires":token.expires, "expired":token.expires.is_some_and(|until| until <= now()),
-            "operations":token.operations(),
+            "operations":token.operations(), "admin":token.administrator(),
         })).collect();
         Ok(result)
     }
@@ -1253,13 +1268,14 @@ impl Team {
     }
 
     /// What the holder of token `hash` may know about it: None for a token that does nothing (any
-    /// more), and for one of the operational history.
+    /// more), for one of the operational history and for an administrator token.
     pub(crate) fn token_status(&self, hash: &str) -> Option<TokenStatus<'_>> {
         self.people.iter().find_map(|owner| {
             let token = owner.tokens.iter().find(|token| {
                 token.hash == hash
                     && token.host.is_none()
                     && !token.operations()
+                    && !token.administrator()
                     && token.expires.is_none_or(|until| until > now())
             })?;
             let changes = owner.role != Role::Viewer;
@@ -1281,8 +1297,10 @@ impl Team {
                 .find(|token| {
                     token.host.is_none()
                         && token.hash == hash
-                        // A token for the operational history reads nothing else.
+                        // A token for the operational history reads nothing else, and an
+                        // administrator's opens only the routes made for it.
                         && !token.operations()
+                        && !token.administrator()
                         && token.expires.is_none_or(|until| until > now())
                         && (!write || (token.write && owner.role != Role::Viewer))
                         && (!devices || (token.devices && owner.role != Role::Viewer))
@@ -1393,6 +1411,11 @@ pub enum Action {
     #[serde(skip)]
     SetLogo(Logo),
     RemoveLogo,
+    // The caller's own picture, which has routes of its own.
+    #[serde(skip)]
+    SetPicture(Picture),
+    #[serde(skip)]
+    RemovePicture,
     DisconnectGrace {
         seconds: u64,
     },
@@ -1458,6 +1481,8 @@ impl Action {
             | Self::Workspace { .. }
             | Self::SetLogo(_)
             | Self::RemoveLogo
+            | Self::SetPicture(_)
+            | Self::RemovePicture
             | Self::DisconnectGrace { .. }
             | Self::ResetDisconnectGrace
             | Self::Invite { .. }
@@ -1492,7 +1517,8 @@ impl Action {
 }
 
 pub enum Reply {
-    SignedIn(String),
+    /// The key of whoever is signed in from here on, and the answer.
+    SignedIn(String, Value),
     Changed(Value),
     Deliver(Box<crate::mail::Delivery>),
 }
@@ -1587,6 +1613,7 @@ pub(crate) fn apply_with_sign_in(
         person.password.upgrade(state, actor, current);
         Ok(actor)
     };
+    let mut answer = json!({});
     let key = match action {
         Action::Setup {
             name,
@@ -1659,7 +1686,7 @@ pub(crate) fn apply_with_sign_in(
         Action::Password { current, password } => {
             let actor = authenticate(&current)?;
             let digest = Password::new(&password)?;
-            state.update(|fleet| {
+            let (key, ended) = state.update(|fleet| {
                 let person = fleet
                     .team
                     .people
@@ -1670,12 +1697,33 @@ pub(crate) fn apply_with_sign_in(
                 person.manual_capture = None;
                 person.key = secrets::random_secret();
                 person.keep_only_sign_in(identity);
+                // Whoever knew the old password could have made one of these for themselves.
+                let mut ended = Vec::new();
+                person.revoke(&mut fleet.hosts, |token| {
+                    let administrator = token.administrator();
+                    if administrator {
+                        ended.push(token.id.clone());
+                    }
+                    administrator
+                });
                 fleet
                     .team
                     .links
                     .retain(|link| link.reset.as_ref() != Some(&person.id));
-                Ok::<_, Error>(person.key.clone())
-            })?
+                Ok::<_, Error>((person.key.clone(), ended))
+            })?;
+            let who = secrets::member_id(&key);
+            for id in &ended {
+                shared.notices.events.record_detail(
+                    crate::journal::Event::AdminTokenRevoked,
+                    None,
+                    crate::journal::Detail::default()
+                        .label(id)
+                        .actor(Some(&who)),
+                );
+            }
+            answer = json!({"admin_tokens_ended": ended.len()});
+            key
         }
         other => {
             let actor = actor.ok_or(Error::SignedOut)?;
@@ -1701,7 +1749,7 @@ pub(crate) fn apply_with_sign_in(
     };
     shared.refresh();
     shared.fleet().team.person(&key)?;
-    Ok(Reply::SignedIn(key))
+    Ok(Reply::SignedIn(key, answer))
 }
 
 fn change(
@@ -1749,6 +1797,14 @@ fn change(
     team.links.retain(|link| link.expires > now());
     match action {
         Action::Profile { name } => person.name = label(&name)?,
+        Action::SetPicture(picture) => {
+            result = json!({"picture": picture.path(&person.id)});
+            person.picture = Some(picture);
+        }
+        Action::RemovePicture => {
+            person.picture = None;
+            result = json!({"picture": null});
+        }
         Action::ManualCapture { member, enabled } => {
             if member != secrets::member_id(actor) {
                 return Err(Error::Forbidden);
@@ -1890,6 +1946,7 @@ fn change(
                     return Err(Error::Invalid("That Mac name is already taken."));
                 }
                 fleet.hosts.push(HostRecord {
+                    device_tags: Default::default(),
                     drain_agents: false,
                     id: id.clone(),
                     name: name.clone(),
@@ -2059,9 +2116,11 @@ fn change(
                     if role != Role::Admin {
                         team.links.retain(|link| link.issuer.as_ref() != Some(id));
                         target.revoke(&mut fleet.hosts, |token| {
-                            // An operations token would work again after a later promotion.
+                            // An operations or administrator token would work again after a
+                            // later promotion.
                             token.host.is_some()
                                 || token.operations()
+                                || token.administrator()
                                 || (role == Role::Viewer && token.devices)
                         });
                     }

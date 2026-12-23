@@ -139,8 +139,17 @@ pub struct Retired {
 #[derive(Debug)]
 pub struct World {
     root: PathBuf,
-    /// Holds the `flock`; closing the file releases it.
-    _lock: File,
+    /// Holds the `flock`.
+    lock: File,
+}
+
+impl Drop for World {
+    /// Gives the folder up at once. Closing the file is not enough: a program that is being
+    /// started at this moment has a copy of it until it runs.
+    fn drop(&mut self) {
+        // SAFETY: `flock` takes the descriptor of a file this value owns.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 impl World {
@@ -184,7 +193,7 @@ impl World {
         let lock = lock(&root.join("worker.lock"))?;
         let world = Self {
             root: root.to_owned(),
-            _lock: lock,
+            lock,
         };
         for folder in [
             world.home(),

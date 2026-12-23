@@ -129,6 +129,31 @@ impl Parsed {
         self.values.entry("hub").or_insert_with(|| vec![origin]);
     }
 
+    /// The options in `keep`, with other positionals: what one command hands to the code of
+    /// another one.
+    pub(crate) fn handed_on(&self, positionals: Vec<String>, keep: &[&str]) -> Self {
+        Self {
+            positionals,
+            values: self
+                .values
+                .iter()
+                .filter(|(name, _)| keep.contains(name))
+                .map(|(name, values)| (*name, values.clone()))
+                .collect(),
+            flags: self
+                .flags
+                .iter()
+                .filter(|name| keep.contains(name))
+                .copied()
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_value(&mut self, name: &'static str, value: String) {
+        self.values.insert(name, vec![value]);
+    }
+
     /// The last value given for `name`.
     pub fn value(&self, name: &str) -> Option<&str> {
         self.values(name).last().map(String::as_str)

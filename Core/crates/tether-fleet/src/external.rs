@@ -1,7 +1,10 @@
-use std::time::Duration;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::{android::Sdk, probe};
 use serde_json::Value;
+use tether_android_host::world::{Announcement, read_announcements};
 use tether_fleet_client::spec::Opt;
 
 pub const OPTIONS: &[Opt] = &[
@@ -45,6 +48,10 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
                 .ok_or("Set ANDROID_AVD_HOME to the local AVD folder.")?;
             return configured(&folder);
         }
+        let own = tools
+            .avds
+            .as_deref()
+            .and_then(|folder| configured(folder).ok());
         let sdk = tools.root.ok_or("Set ANDROID_HOME to the local SDK.")?;
         let adb = |args: &[&str]| {
             let (ok, output) = probe::read(
@@ -54,7 +61,21 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
             )?;
             ok.then_some(output)
         };
-        let listing = adb(&["devices"]).ok_or("Cannot list local adb devices.")?;
+        let list = || adb(&["devices"]).ok_or("Cannot list local adb devices.");
+        let mut listing = list()?;
+        // A worker's emulator announces itself to no adb server, and one that is running already
+        // does not look for it. The command is about to use this one, so tell it.
+        let missing = unlisted(&listing, &own.unwrap_or_default(), &announcements());
+        if !missing.is_empty() && std::env::var_os("ADB_SERVER_SOCKET").is_none() {
+            for port in &missing {
+                announce(server_port(), *port).map_err(|_| "Cannot reach the adb server.")?;
+            }
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(10) && !online(&listing, &missing) {
+                std::thread::sleep(Duration::from_millis(250));
+                listing = list()?;
+            }
+        }
         emulators(&listing, |serial| {
             adb(&["-s", serial, "emu", "avd", "name"])
         })
@@ -71,6 +92,64 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
         let limit = if shutdown { 12 } else { 60 };
         read_simulators(&mut command, shutdown, Duration::from_secs(limit))
     }
+}
+
+/// What the running emulators of this user write about themselves.
+fn announcements() -> Vec<Announcement> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let folder = Path::new(&home).join("Library/Caches/TemporaryItems/avd/running");
+    read_announcements(&[folder])
+        .into_iter()
+        .filter(|found| tether_android_host::process::ProcessIdentity::of(found.pid).is_some())
+        .collect()
+}
+
+/// The adb ports of the running emulators among `own` that adb does not list in any state.
+fn unlisted(listing: &str, own: &[(String, String)], running: &[Announcement]) -> Vec<u16> {
+    running
+        .iter()
+        .filter(|found| {
+            let name = found.avd_name.as_ref();
+            name.is_some_and(|name| own.iter().any(|(own, _)| own == name))
+        })
+        .filter_map(|found| Some((serial(found.adb_port?)?, found.adb_port?)))
+        .filter(|(serial, _)| state(listing, serial).is_none())
+        .map(|(_, port)| port)
+        .collect()
+}
+
+/// adb names an emulator after its console port, right below its adb port.
+fn serial(adb_port: u16) -> Option<String> {
+    Some(format!("emulator-{}", adb_port.checked_sub(1)?))
+}
+
+fn state<'a>(listing: &'a str, serial: &str) -> Option<&'a str> {
+    listing.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        (fields.next() == Some(serial)).then(|| fields.next().unwrap_or_default())
+    })
+}
+
+fn online(listing: &str, ports: &[u16]) -> bool {
+    ports
+        .iter()
+        .all(|port| serial(*port).is_some_and(|serial| state(listing, &serial) == Some("device")))
+}
+
+fn server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(5037)
+}
+
+/// What an emulator itself tells an adb server when it starts. The server does not answer.
+fn announce(server: u16, adb_port: u16) -> std::io::Result<()> {
+    let request = format!("host:emulator:{adb_port}");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", server))?;
+    stream.write_all(format!("{:04x}{request}", request.len()).as_bytes())
 }
 
 fn read_simulators(
@@ -248,6 +327,29 @@ mod tests {
             assert!(emulators(rows, |_| Some(invalid.into())).is_err());
         }
     }
+
+    #[test]
+    fn a_workers_emulator_that_adb_does_not_know_is_announced_to_it() {
+        let running = |name: &str, port| Announcement {
+            avd_name: Some(name.into()),
+            adb_port: Some(port),
+            ..Announcement::default()
+        };
+        let own = [("Fleet-A".to_owned(), String::new())];
+        let all = [running("Fleet-A", 5557), running("Fleet-B", 5559)];
+        let without = "List of devices attached\nemulator-55560 device\n";
+        assert_eq!(unlisted(without, &own, &all), [5557]);
+        let starting = "List of devices attached\nemulator-5556\toffline\n";
+        assert!(unlisted(starting, &own, &all).is_empty());
+        assert!(!online(starting, &[5557]));
+        assert!(online("emulator-5556\tdevice\n", &[5557]));
+
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        announce(server.local_addr().unwrap().port(), 5557).unwrap();
+        let sent = std::io::read_to_string(server.accept().unwrap().0).unwrap();
+        assert_eq!(sent, "0012host:emulator:5557");
+    }
+
     #[test]
     fn simulators_require_the_requested_state_and_an_available_uuid() {
         let id = "00000000-0000-4000-8000-00000000a001";

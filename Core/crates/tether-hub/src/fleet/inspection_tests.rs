@@ -76,6 +76,7 @@ fn mac(shared: &Shared, id: &str) -> mpsc::Receiver<HubMessage> {
 
 fn record(id: &str) -> HostRecord {
     HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: id.into(),
         name: id.into(),
@@ -131,6 +132,7 @@ fn inventory(shared: &Shared, id: &str, connection: u64, first: &str) {
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     });
     shared.set_devices(id, connection, devices.into());
 }

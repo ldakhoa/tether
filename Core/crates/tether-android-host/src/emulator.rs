@@ -23,6 +23,7 @@ use crate::adb::{Adb, private_environment};
 use crate::avd::{Avd, AvdSpec};
 use crate::console::Console;
 use crate::grpc::Grpc;
+use crate::isolation::{self, Isolation};
 use crate::ports::Reservation;
 use crate::process::ProcessIdentity;
 use crate::sdk::Sdk;
@@ -70,6 +71,9 @@ pub struct Emulator {
     log: PathBuf,
     discovery: Vec<PathBuf>,
     heartbeat: Option<JoinHandle<()>>,
+    /// Keeps the guest closed, from [`Emulator::isolate`] on.
+    guard: Option<JoinHandle<()>>,
+    isolation: Isolation,
     stopped: bool,
 }
 
@@ -113,7 +117,17 @@ impl Emulator {
             &sdk.emulator_folder(),
         );
         world.write_marker(&marker)?;
-        let mut command = Command::new(sdk.emulator());
+        let isolation = Isolation::of(spec.block_network);
+        let mut command = if cfg!(target_os = "macos") {
+            let (program, before) = isolation::sandboxed(&sdk.emulator(), &[ports.modem]);
+            let mut command = Command::new(program);
+            command
+                .args(before)
+                .args(["-modem-simulator-port", &ports.modem.to_string()]);
+            command
+        } else {
+            Command::new(sdk.emulator())
+        };
         command
             .args(arguments(&avd.name, ports.console, ports.grpc, spec))
             .env_clear()
@@ -139,9 +153,7 @@ impl Emulator {
             }
         };
         let pid = child.id().map(|pid| pid as i32).unwrap_or(0);
-        if let Some(identity) = ProcessIdentity::of(pid)
-            && marker.proves(&identity)
-        {
+        if let Some(identity) = started(pid, &marker).await {
             marker.process = Some(identity);
             if let Err(error) = world.write_marker(&marker) {
                 // The first marker still names it, but nothing would stop it before the next
@@ -163,6 +175,8 @@ impl Emulator {
             log,
             discovery: world.discovery_folders(),
             heartbeat: None,
+            guard: None,
+            isolation,
             stopped: false,
         };
         emulator.start_heartbeat(options.heartbeat);
@@ -229,8 +243,8 @@ impl Emulator {
     }
 
     /// Waits until the emulator has announced itself and proven its ports, registers it with
-    /// the worker's adb server, and waits until Android says it finished booting and the screen
-    /// shows something.
+    /// the worker's adb server, and waits until Android says it finished booting, its home screen
+    /// is in front and the screen shows something.
     pub async fn wait_for_boot(
         &mut self,
         adb: &Adb,
@@ -292,13 +306,14 @@ impl Emulator {
                         )
                         .await
                         .is_ok_and(|output| output.output().trim() == "1");
-                    if booted && screen_draws(adb, &serial).await {
-                        break;
-                    }
-                    missing = if booted {
+                    missing = if !booted {
+                        "Android has not finished booting"
+                    } else if let Err(missing) = home_shows(adb, &serial).await {
+                        missing
+                    } else if !screen_draws(adb, &serial).await {
                         "its screen shows nothing"
                     } else {
-                        "Android has not finished booting"
+                        break;
                     };
                 }
                 Some(_) => missing = "adb cannot use it yet",
@@ -306,6 +321,37 @@ impl Emulator {
             sleep(Duration::from_millis(1000)).await;
         }
         self.prove().await?;
+        Ok(())
+    }
+
+    pub fn isolation(&self) -> Isolation {
+        self.isolation
+    }
+
+    /// Closes the booted guest to what [`Isolation`] promises, before anyone gets the device, and
+    /// looks every `every` whether it still is: Android's network daemon writes its own rules when
+    /// it restarts. A guest that will not stay closed is ended.
+    pub async fn isolate(&mut self, adb: &Adb, every: Duration) -> Result<(), HostError> {
+        let serial = self.serial();
+        isolation::require(adb, &serial, self.isolation).await?;
+        let (adb, marker) = (adb.clone(), self.marker.clone());
+        let (pid, isolation) = (self.pid, self.isolation);
+        self.guard = Some(tokio::spawn(async move {
+            loop {
+                sleep(every).await;
+                // No answer says nothing about the rules.
+                if !matches!(isolation::close(&adb, &serial, isolation).await, Ok(false)) {
+                    continue;
+                }
+                if let Some(process) =
+                    ProcessIdentity::of(pid).filter(|process| marker.proves(process))
+                {
+                    eprintln!("warning: {serial} lost its network rules; stopping it.");
+                    process.signal(libc::SIGKILL);
+                }
+                return;
+            }
+        }));
         Ok(())
     }
 
@@ -378,8 +424,11 @@ impl Emulator {
         if self.stopped {
             return Ok(());
         }
-        if let Some(heartbeat) = self.heartbeat.take() {
-            heartbeat.abort();
+        for task in [self.heartbeat.take(), self.guard.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
         }
         if matches!(self.child.try_wait(), Ok(None)) {
             // The console's `kill` lets the emulator end cleanly, and goes only to proven ports.
@@ -424,13 +473,29 @@ impl Emulator {
 
 impl Drop for Emulator {
     fn drop(&mut self) {
-        if let Some(heartbeat) = self.heartbeat.take() {
-            heartbeat.abort();
+        for task in [self.heartbeat.take(), self.guard.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
         }
         if !self.stopped && matches!(self.child.try_wait(), Ok(None)) {
             self.signal(libc::SIGKILL);
         }
     }
+}
+
+/// The process `marker` describes, once it runs. On macOS the child is the sandbox's program for a
+/// moment before it becomes the emulator.
+async fn started(pid: i32, marker: &Marker) -> Option<ProcessIdentity> {
+    for _ in 0..40 {
+        let identity = ProcessIdentity::of(pid)?;
+        if marker.proves(&identity) {
+            return Some(identity);
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    None
 }
 
 /// Whether `announcement` and `listening` prove the reserved `ports` ([console, adb, gRPC]).
@@ -504,9 +569,37 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
             ])
             .into_iter()
             .flatten()
+            // A guest that restarts comes back without the rules that isolate it, so the emulator
+            // ends instead. What follows `-qemu` is for the virtual machine, so this is last.
+            .chain(["-qemu", "-no-reboot"])
             .map(str::to_owned),
     )
     .collect()
+}
+
+/// Whether the booted guest shows its home screen. In the sandbox its Bluetooth is turned off
+/// with the same command, seconds before the crash that would open a dialog.
+async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
+    match adb
+        .shell(
+            serial,
+            &home_question(cfg!(target_os = "macos")),
+            Duration::from_secs(15),
+        )
+        .await
+    {
+        Ok(output) => crate::parse::home_shows(&output.output()),
+        Err(_) => Err("Android does not say what it shows"),
+    }
+}
+
+fn home_question(sandboxed: bool) -> String {
+    let home = crate::parse::HOME_QUESTION;
+    if sandboxed {
+        format!("{}; {home}", isolation::TURN_BLUETOOTH_OFF)
+    } else {
+        home.to_owned()
+    }
 }
 
 /// Whether the screen shows more than one colour: a booted system that has not drawn yet sends
@@ -561,6 +654,12 @@ pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    #[test]
+    fn only_a_sandboxed_guest_loses_its_bluetooth() {
+        assert!(home_question(true).starts_with(isolation::TURN_BLUETOOTH_OFF));
+        assert_eq!(home_question(false), crate::parse::HOME_QUESTION);
+    }
 
     /// An SDK whose `emulator/emulator` is a script: it fails unless the worker's marker for its
     /// AVD is already on disk, announces itself like the emulator does, and then keeps running
@@ -1014,7 +1113,8 @@ exec -a "$0" {program} "$0" "$@"
         spec.block_network = true;
         let line = arguments("TetherTest-x", 5600, 8600, &spec).join(" ");
         assert!(line.ends_with(
-            "-wifi-user-mode-options restrict=on -network-user-mode-options restrict=on"
+            "-wifi-user-mode-options restrict=on -network-user-mode-options restrict=on \
+             -qemu -no-reboot"
         ));
     }
 }

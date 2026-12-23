@@ -167,7 +167,7 @@ to start. A waiting ticket lasts only for the live request.
 | Request | Who supplies the choices? | What can change while waiting? |
 | --- | --- | --- |
 | Flow pinned by `--session` or `--device` | The caller selects one target. Duplicate names require a session key. | Filters can reject that choice. They cannot redirect it. Pins exclude `--parallel` and `--queue-seconds`. |
-| MCP `connect_device` with a single `sessionId` | The caller chooses one device from `list_devices`. Pass its revision when present. | Immediate by default. A revision and `waitSeconds` of 1–300 allow waiting for that exact offer. |
+| MCP `connect_device` with a single `sessionId` | The caller chooses one device from `list_devices`. Pass its revision when present. | Immediate by default. A revision and `waitSeconds` allow waiting for that exact offer, up to the hub's [longest wait](fleet-configuration.md#how-long-a-request-waits). |
 | MCP with `alternatives` | The caller explicitly supplies a primary and up to three distinct alternatives from the same listing, each with a revision, plus `waitSeconds`. | The entire list must validate at submission. The hub tries the primary first, then list order. Use the **returned** `sessionId` for every action and disconnect. |
 | Parallel flow | The runner filters and ranks candidates for each worker. Supply a build or a platform. | Without queueing it starts with free matches. With `--queue-seconds` it can wait on busy matches and negotiate automatic refresh. |
 
@@ -271,8 +271,8 @@ each pick. A single sort by CPU would produce different groups.
   wait or reservation conflict can lead to an unused match. Workers share up
   to one spare per worker, then each can refresh once within its deadline.
   Empty initial inventory fails immediately. A lost reply stops the attempt.
-* **Queued parallel flows.** Opt in with 1–300 whole seconds within the admission
-  timeout. The worker count is bounded by parallelism, runnable files and
+* **Queued parallel flows.** Opt in with whole seconds within the admission timeout, up to
+  the hub's longest wait. The worker count is bounded by parallelism, runnable files and
   candidates. If discovery initially finds none, the runner polls once a
   second within the original queue budget. Each worker initially submits up
   to four distinct offers.
@@ -334,7 +334,7 @@ then the host.
 | Worker lifetime | `tether-fleet-client/src/flow/runner/fleet.rs` and its `fleet/admission_tests.rs` cover first claim, preboot deadlines and a dispatched boot. |
 | Explicit MCP choices | `tether-fleet-client/src/fleet_mcp/devices.rs` validates `alternatives` and handles `open_any`. See [Device control](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release). |
 | Selection and dispatch | `tether-hub/src/http/devices.rs` validates `choices` and relays the grant. `tether-hub/src/fleet/queue.rs` implements `WaitGroup` and `open_selected`. See `lost_revision_after_dispatch_never_authorizes_automatic_rediscovery` and `revoked_device_token_cannot_receive_a_late_automatic_grant` in `tether-hub/tests/library/devices.rs`. |
-| Local ownership and approval | `tether-hub-link/src/agent.rs` and `tether-ffi/src/hub_link/agent.rs` handle claim, installation and release. Continue with the [single-circuit trace](#claim-execute-and-release). |
+| Local ownership and approval | `tether-hub-link/src/agent.rs` and `tether-device-agent/src/agent.rs` handle claim, installation and release. Continue with the [single-circuit trace](#claim-execute-and-release). |
 
 ## Claim, execute and release
 

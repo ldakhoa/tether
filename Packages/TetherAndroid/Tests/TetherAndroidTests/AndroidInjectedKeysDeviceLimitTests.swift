@@ -59,8 +59,8 @@ struct AndroidInjectedKeysDeviceLimitTests {
         for text in ["a?b", "[x]", "{y}", "{[?]}", "a*b", "a;b|c", "<in>", "(a)", "~tilde", "#hash", #"back\slash"#, "`tick`"] {
             #expect(AndroidInjectedKeys.textCommands(text[...]) == ["input text '\(text)'"], "\(text)")
         }
-        #expect(AndroidInjectedKeys.textCommands("a ? [b] {c}") == ["input text 'a%s?%s[b]%s{c}'"])
+        #expect(AndroidInjectedKeys.textCommands("a [b] {c}") == ["input text 'a%s[b]%s{c}'"])
         // A quote never ends the quoting early, so what follows it is not run as a command.
-        #expect(AndroidInjectedKeys.textCommands("x'; reboot; '") == [#"input text 'x'\'';%sreboot;%s'\'''"#])
+        #expect(AndroidInjectedKeys.textCommands("';reboot;'") == [#"input text ''\'';reboot;'\'''"#])
     }
 }

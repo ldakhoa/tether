@@ -17,6 +17,7 @@ hub's own refusals; this page gathers them with the rest.
 - [Agents](#agents)
 - [CI and flow runs](#ci-and-flow-runs)
 - [A service does not run](#a-service-does-not-run)
+- [An update does not go through](#an-update-does-not-go-through)
 - [Collect diagnostics](#collect-diagnostics)
 
 ## The hub does not start or refuses requests
@@ -37,6 +38,19 @@ The hub writes to its standard error, one line per event, each starting with a U
 | "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags." | The pool file is not valid, so device control is refused. | Fix the file. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
 | A device's `files` or `ports` is missing from its `capabilities` | Its Mac runs without `--fleet-agent-files` or `--fleet-agent-ports`, or the pool's `allow` list leaves it out. | See [Files and ports of a held device](fleet-files-and-ports.md#when-something-is-refused). |
 | "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub used this folder. | Run that version or a later one, or use another folder. |
+
+`tether hub init` changes nothing until you agree to its plan, and says "Nothing was changed." when
+it stops before that. See [Set up a hub](fleet-operations.md#set-up-a-hub).
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| "Nobody is at a terminal to answer, so give … as well." | `init` runs in a script, or its input or error output is redirected. | Give the options it names, or run it in a terminal. |
+| "… is set up already. …" | The state folder holds settings, an administrator, Macs or join links. | Change settings with `tether hub config set`, or replace them all with `--force`. For another hub, give another `--state-dir`. |
+| "The hub in … has Macs or join links but no administrator. …" | The hub works with shared join links, and an administrator ends them. | Run `tether hub admin init`, then `init` again. |
+| "The setup is not finished. Once that is settled, run … again and it continues." | Something failed while `init` wrote, such as a full disk. The line above says what. | Settle it and run the same command again. |
+| "The password file … can be …. Fix it with chmod 600 …" / "The password file … must hold the password alone, on one line." | The file given with `--admin-password-file` is open to other users, or holds more than the password. | Run the `chmod`, or save the password alone. |
+| "The hub cannot start with --https before it has a certificate. …" | `--service` was given with `--https`, and no certificate is imported. | Run it without `--service`. Its next steps are the import and the command that installs the service. |
+| "The hub is set up, but its service does not run. …" | The hub's settings and administrator are in place; installing the service failed for the reason above the message. | Settle the reason and run the command it prints. Do not run `init` again. |
 
 A request the hub refuses gets an answer that says what it received and what it expected.
 
@@ -195,7 +209,7 @@ one token.
 
 ## Doctor checks
 
-`tether-fleet doctor ios|android|worker|hub` print these checks; `--json` gives each an `id` and a
+`tether-fleet doctor ios|android|worker|workers|hub` print these checks; `--json` gives each an `id` and a
 `status`. A failed check makes the command exit 1, a warning does not.
 
 | Check | Command | Meaning when it is not `ok` | Fix |
@@ -221,10 +235,13 @@ one token.
 | `avd` | `android` | No virtual device is configured | Create one in Device Manager or with `avdmanager` |
 | `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
 | `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
-| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up | Check for a running worker and confirm the guest exited before recovery |
+| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine) | Check for a running worker and confirm the guest exited before recovery |
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
 | `shared_cleanup` | `worker` | A shared device's shutdown is unfinished | [Recover a shared device](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) |
 | `pool_slot_cleanup` | `worker` | The pool slot is marked occupied | Verify the worker ended and its guest is gone before reuse |
+| `slot_parked` | `workers` | A slot of the worker pool is parked | Run the `worker recover` command in the message |
+| `slot_unexpected`, `slot_without_device`, `slot_lost`, `slot_beyond_total`, `slot_stalled` | `workers` | A slot's devices do not fit its record | Do what the message says; see [Compare a worker pool with its records](fleet-cli.md#compare-a-worker-pool-with-its-records) |
+| `pool_record_damaged`, `pool_record_foreign`, `pool_entries` | `workers` | The pool holds a marker or a file that no slot of the workers file accounts for | As above |
 | `hub_health` | `hub --hub` | The hub did not answer as a healthy hub | The message says why: address, certificate or proxy |
 | `service_headers` | `hub --hub` | The file of extra headers is unusable | Fix the file named by `TETHER_FLEET_HEADERS_FILE` |
 
@@ -298,7 +315,7 @@ from before.
 | "The hub did not record this run: it did not accept TETHER_HUB_RUN_TOKEN (wrong, expired or revoked). …" | The token is not valid. | Create a new one. |
 | "… may not record runs. Use a Build write token …" | The token is of another kind. | Use a Build write token. |
 | "--share-video requires fleet reporting with TETHER_HUB_RUN_TOKEN" | Sharing video needs the recording token. | Set the variable. |
-| The run waits in a queue | A device is held by someone else. `--queue-seconds` (1 to 300) and `--admission-timeout` (600 seconds unless changed) decide how long the run waits. | Raise the waits, add devices, or run fewer in parallel. See [Hold a device from an agent](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release). |
+| The run waits in a queue | A device is held by someone else. `--queue-seconds` (at most the hub's [longest wait](fleet-configuration.md#how-long-a-request-waits)) and `--admission-timeout` (600 seconds unless changed) decide how long the run waits. | Raise the waits, add devices, or run fewer in parallel. See [Hold a device from an agent](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release). |
 | A run shows as Cancelled (status `aborted` in the API) | The runner did not report for 180 seconds ("Runner heartbeat expired. Device cleanup is unconfirmed.") or for 24 hours ("The runner stopped reporting."). | Run it again. Cleanup is unconfirmed, so also check the device: see the row below. See [Flow runs](fleet-runs.md). |
 | "Device ownership check timed out." (the run is reported as interrupted) | While a run holds a device, the CLI asks the Mac about once a second, and again before and after the command, to prove the run still holds it, and waits up to five seconds for each answer. When the Mac, the hub or the computer running the CLI is too busy to answer in time, the CLI stops the command, or does not start it, rather than go on with a device the run may no longer hold. | Run it again. If it happens again, run fewer suites or devices on that Mac at once, or give the Mac and the hub more CPU and memory. See [Run an external test suite on a Fleet device](fleet-cli.md#run-an-external-test-suite-on-a-fleet-device). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
@@ -333,6 +350,37 @@ shows what the service printed. See [Start at login](fleet-operations.md#start-a
 | `doctor service` says the Tether app serves the socket | The app and the Mac service use the same socket, and the second to start stops. | Quit the app on that account, or give the service its own `--socket`. |
 | `doctor service` says a file is open to others | A unit, state folder, token file or log has a loose mode. | `tether-fleet doctor --fix permissions`. |
 | The service is gone after a restart of the Mac | macOS asked about the new login item, and it was turned off. | Allow it in System Settings ▸ General ▸ Login Items & Extensions. |
+
+## An update does not go through
+
+What `tether update` and `tether hub host update` say. The word is `reason` in `--json`, and `refused`
+when nothing was started. [What an update does](fleet-operations.md#what-an-update-does) lists the
+stages. Unless the answer says otherwise, the version from before still runs.
+
+| Code | Why | What to do |
+| --- | --- | --- |
+| `app`, `checkout`, `container`, `npx`, `project_package`, `other_tap`, `unknown_install` | Homebrew or npm did not install this Tether, or not as a program of its own. | Do what the message says. See [Installed another way](fleet-operations.md#installed-another-way). |
+| `not_owned`, `manager_missing` | The installation or the package manager belongs to another user, is open to a group or to everyone, or is gone. | Have whoever installed it update it; Tether never uses `sudo`. When it is yours, `chmod go-w` the package's folder, the package manager and the folder that one is in. See [what an update may not do](fleet-security.md#updating-tether-on-a-mac). |
+| `no_service` | No service runs from this installation. | Update it with its package manager. |
+| `updates_off` | The Mac does not take updates from the hub. | At the Mac, install the service again with `--hub-updates`, or run `tether update`. |
+| `too_old`, `host_offline` | Nothing was sent to the Mac. | Update it there once, or connect it. |
+| `hub_here` | The Mac runs from the same installation as the hub. | On that computer, run `tether update --backup <folder>`. |
+| `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
+| `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |
+| `lookup_failed` | The package manager did not answer. | Check that the machine reaches the internet. |
+| `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or the copy did not succeed. | Name a folder with enough space with `--backup`. |
+| `unit_edited`, `service_down`, `restart_due` | A service is not as Tether installed it, does not run, or runs another version than the installed one. | Put it right first; see [A service does not run](#a-service-does-not-run). |
+| `cannot_pause` | The Mac's Tether or its hub is too old to keep devices back during the update. | Run `tether hub host drain-agents` for the Mac, wait until its slots are free, and update with `--now`. |
+| `holds_remain`, `workers_remain` | Agents or workers did not finish in time. | Try later, or with `--now`, which ends the agents' holds. |
+| `insufficient_disk`, `copy_failed` | The present version could not be copied aside. | Free some space. |
+| `install_failed`, `install_timeout`, `wrong_version` | The package manager failed, took too long, or left another version. | At the Mac, read `~/Library/Application Support/Tether/Update/output.log`. |
+| `not_stopped`, `not_started`, `not_joined` | A service did not stop, or the new version did not answer or did not reach its hub. | At the Mac, `tether update --check` and `tether service logs <kind>` say more. |
+| `not_returned`, or `down` is true | The version from before did not start again either. | At the Mac, look at `tether service status`, then run `tether service start` for each service that is stopped. See [Going back by hand](fleet-operations.md#going-back-by-hand). |
+| `interrupted` | The machine restarted, or something ended the updater. | Run `tether update` again. |
+| `state_unusable` | Tether cannot use its private update folder. | Make it yours alone with `chmod 700`. |
+| `outcome_unknown` | The Mac did not say how it ended, or still worked on it after two hours. | Wait until it is connected again; `tether hub status` then says so. For one that is still at work, run `tether update --check` there. |
+
+An agent's request that meets a Mac in the middle of its update answers `updating`. Ask again later.
 
 ## Collect diagnostics
 

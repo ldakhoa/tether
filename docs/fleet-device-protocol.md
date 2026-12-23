@@ -40,7 +40,8 @@ GET /api/v1/devices
 GET /api/v1/devices/{sessionId}?revision={revision}&wait={seconds}
 ```
 
-The second is a WebSocket that speaks the same protocol. `wait` (1 to 300) is optional. The hub
+The second is a WebSocket that speaks the same protocol. `wait` is optional, as for any other
+device. The hub
 answers 403 when it has no device pools. A hub from before lab phones ignores the header and lists
 its virtual devices, so accept only rows whose `kind` is "physical" and that have a `lab` object.
 The hub does not count a lease for such a hold unless the pool sets a limit: end it yourself with
@@ -74,6 +75,12 @@ The first frame comes from the hub once the Mac has the device:
 Instead of `ready`, the hub can send `{"status":"failed","message":"…"}` (the Mac refused) or
 `{"status":"waiting","reason":"load"}` (the Mac is busy; the reason is `load`, `another_starting`,
 `low_memory` or `capacity`). Both end the connection.
+
+A claim of [`any` or `pool`](fleet-api.md#get-apiv1devicesany) gets
+`{"status":"selected","session":"…","revision":"…","cold":false}` in place of `ready`, which names
+the device taken; `cold` says that it had to be started. A program that sent the header
+`tether-routing` also reads `routing`, "list" or "warm": the rule the device was chosen by. An
+older hub leaves it out.
 
 A Mac can have [limits of its own](fleet-sessions.md#limits-of-a-mac). A program that sends the header
 `tether-limit-reasons: 1` with the claim also reads which one is reached: `ios_limit`,

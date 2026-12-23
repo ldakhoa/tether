@@ -125,10 +125,14 @@ pub async fn run(
                     lease_adb: lists(tether_hub_link::protocol::FEATURE_LEASE_ADB),
                     lab_devices: lists(tether_hub_link::lab::FEATURE_LAB_DEVICES),
                     components: lists(tether_hub_link::protocol::FEATURE_COMPONENTS),
+                    updates: lists(tether_hub_link::protocol::FEATURE_UPDATES),
+                    updating: lists(tether_hub_link::protocol::FEATURE_UPDATING),
                     tiers: tether_hub_link::mac::Tiers::from_features(lists),
                     watching_off: lists(tether_hub_link::mac::FEATURE_WATCHING_OFF),
+                    system: tether_hub_link::system::HostSystem::from_features(lists),
                     screen_previews: lists(tether_hub_link::protocol::FEATURE_SCREEN_PREVIEWS),
                     events: lists(tether_hub_link::protocol::FEATURE_EVENTS),
+                    traits: lists(tether_hub_link::device_traits::FEATURE_DEVICE_TRAITS),
                 },
             )
         }
@@ -203,6 +207,9 @@ pub async fn run(
     }
     if features.components {
         supported.push(tether_hub_link::protocol::FEATURE_COMPONENTS.to_owned());
+    }
+    if features.updates {
+        supported.push(tether_hub_link::protocol::FEATURE_UPDATES.to_owned());
     }
     let updates_grace = features.sessions && features.disconnect_grace;
     let mut grace = shared.disconnect_grace.subscribe();
@@ -354,6 +361,7 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             shared.answer_pairing(id, connection, request, Err(reason));
         }
         HostMessage::Components(report) => shared.set_components(id, connection, report),
+        HostMessage::Updates(report) => shared.set_updates(id, connection, report),
         HostMessage::ComponentList(answer) => shared.components.listed(id, answer.checked()),
         HostMessage::Load(report) => shared.set_load(id, connection, report),
         HostMessage::SessionEndAnswer {

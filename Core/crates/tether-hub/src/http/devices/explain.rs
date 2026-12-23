@@ -4,14 +4,22 @@ use super::{
 };
 use serde_json::Map;
 use std::collections::BTreeSet;
+
+use crate::device_tags::FROM_HUB;
 use tether_hub_link::device_filter::{Requirements, device_tags};
+use tether_hub_link::system::{HostSystem, about_a_machine};
 
 /// The most kinds of device an answer lists as `available`.
 const AVAILABLE: usize = 100;
 
-/// One reason a claim would not work now, for a person and for a script.
-fn blocker(code: Code) -> Value {
-    json!({"code": code.word(), "message": code.meaning(), "retryable": code.retryable()})
+/// One reason a claim would not work now, for a person and for a script. The person reads of the
+/// machine that has the device, which is not always a Mac.
+fn blocker(code: Code, system: Option<HostSystem>) -> Value {
+    let message = match system {
+        Some(system) => system.says(code.meaning()),
+        None => about_a_machine(code.meaning()).into(),
+    };
+    json!({"code": code.word(), "message": message, "retryable": code.retryable()})
 }
 
 pub(super) fn fields(uri: &http::Uri) -> Option<Map<String, Value>> {
@@ -46,15 +54,80 @@ impl Evaluation {
     }
 }
 
+/// What the Mac of `row` measured of the trait `key`: one value, or every architecture the device
+/// runs. Empty when it did not say. A disposable device's image names its architecture too, for
+/// a Mac that reports no traits.
+fn measured<'a>(row: &'a Value, key: &str) -> Vec<&'a str> {
+    let image = row["workerImage"].as_str();
+    match key {
+        "abi" => {
+            let listed: Vec<_> = row["traits"]["abi"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if !listed.is_empty() {
+                return listed;
+            }
+            image
+                .filter(|id| id.starts_with("android-"))
+                .and_then(|id| id.rsplit('.').next())
+                .into_iter()
+                .collect()
+        }
+        "image" => image.into_iter().collect(),
+        "gpu" | "form" | "modelKey" | "retention" => {
+            row["traits"][key].as_str().into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The traits the operator's profile declares otherwise than the Mac measured them, in order. A
+/// declaration never replaces a measurement, and the device meets neither value until the
+/// profile is corrected.
+pub(super) fn conflicts(row: &Value) -> Vec<&str> {
+    let Some(declared) = row["declared"].as_object() else {
+        return Vec::new();
+    };
+    declared
+        .iter()
+        .filter(|(key, value)| {
+            let measured = measured(row, key);
+            !measured.is_empty()
+                && value
+                    .as_str()
+                    .is_none_or(|declared| !measured.contains(&declared))
+        })
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
 /// Compares `row`, one device of the listing, with `requested`. Discovery's explanation and a
 /// booking's `require` both decide with this.
 pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
     let mut found = Evaluation::default();
+    let conflicts = conflicts(row);
     for (key, expected) in &requested.traits {
+        let known = measured(row, key);
+        if !known.is_empty() {
+            let conflict = conflicts.contains(&key.as_str());
+            if conflict || !known.contains(&expected.as_str()) {
+                found.missing.push(key.clone());
+            }
+            let mut evidence = json!({"actual": known.join(","), "source": "connector"});
+            if conflict {
+                evidence["declared"] = row["declared"][key].clone();
+                evidence["conflict"] = true.into();
+            }
+            found.evidence.insert(key.clone(), evidence);
+            continue;
+        }
         // A host's single-use mode describes the guest lifecycle.
         // It provides no evidence about host isolation.
         let (actual, source) = match (key.as_str(), expected.as_str()) {
-            ("isolation", "single_use") => {
+            ("isolation", "single_use" | "vm") => {
                 let single = row["capabilities"]
                     .as_array()
                     .is_some_and(|features| features.iter().any(|v| v == "single_use"));
@@ -64,21 +137,6 @@ pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
                 )
             }
             ("isolation", _) => (None, "unknown"),
-            ("image", _) if row["workerImage"].is_string() => {
-                (row["workerImage"].as_str(), "connector")
-            }
-            ("abi", _)
-                if row["workerImage"]
-                    .as_str()
-                    .is_some_and(|v| v.starts_with("android-")) =>
-            {
-                (
-                    row["workerImage"]
-                        .as_str()
-                        .and_then(|v| v.rsplit('.').next()),
-                    "connector",
-                )
-            }
             _ => match row["declared"][key].as_str() {
                 Some(value) => (Some(value), "operator"),
                 None => (None, "unknown"),
@@ -98,10 +156,19 @@ pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
         if !requested.tags.iter().all(|tag| tags.contains(tag.as_str())) {
             found.missing.push("tag".to_owned());
         }
-        found.evidence.insert(
-            "tag".to_owned(),
-            json!({"actual":tags, "source":"connector"}),
-        );
+        // Whose word it is that a tag asked for is there. A Mac's word stands before the hub's.
+        let sources = &row["tagSources"];
+        let hub_alone = |tag: &String| sources[tag] == json!([FROM_HUB]);
+        let source = if requested.tags.iter().any(hub_alone) {
+            "operator"
+        } else {
+            "connector"
+        };
+        let mut evidence = json!({"actual":tags, "source":source});
+        if sources.is_object() {
+            evidence["sources"] = sources.clone();
+        }
+        found.evidence.insert("tag".to_owned(), evidence);
     }
     found
 }
@@ -189,7 +256,8 @@ pub(super) async fn report(
         row["requirements"] = Value::Object(found.evidence);
         row["unknown"] = json!(found.unknown);
         let reason = blockers.first().map_or("available", |code| code.word());
-        row["blockers"] = blockers.iter().copied().map(blocker).collect();
+        let system = HostSystem::from_word(row["hostSystem"].as_str());
+        row["blockers"] = blockers.iter().map(|code| blocker(*code, system)).collect();
         row["status"] = match reason {
             "available" => "ready",
             "requirements" | "mac_not_for_agents" => "incompatible",
@@ -239,6 +307,8 @@ pub(super) async fn report(
     .unwrap_or(("unknown", "Check pool access and refresh discovery."));
     let advice = if status == "busy" && items.iter().any(|row| row["reason"] == "agent_drain") {
         "Agent admission is paused on a matching host. Choose another or wait for the operator to resume it."
+    } else if status == "busy" && items.iter().any(|row| row["reason"] == "updating") {
+        "Tether on a matching host is being updated. Choose another or wait: the host gives out devices again by itself."
     } else if status == "unknown" && items.iter().any(|row| row["reason"] == "unreported") {
         "Check unreported requirements with the operator before claiming."
     } else if missing_runtime == Some(true) {
@@ -282,7 +352,7 @@ fn away_row(session: &str, away: crate::fleet::away::AwayDevice, asked: &Require
         .chain(tag)
         .map(|key| (key.to_owned(), json!({"actual": null, "source": "unknown"})))
         .collect();
-    json!({
+    let mut shown = json!({
         "sessionId": session, "revision": away.revision, "host": away.label,
         "name": row.name, "displayName": row.name, "platform": row.platform,
         "osVersion": row.os_version, "state": "unavailable", "kind": row.kind, "busy": true,
@@ -293,8 +363,13 @@ fn away_row(session: &str, away: crate::fleet::away::AwayDevice, asked: &Require
         "requirements": requirements,
         "status": if away.code == Code::MacNotForAgents { "incompatible" } else { "unknown" },
         "reason": away.code.word(), "missing": [],
-        "blockers": [blocker(away.code)],
-    })
+        // Only a Mac's devices come back: another machine's are for one lease each.
+        "blockers": [blocker(away.code, Some(HostSystem::Mac))],
+    });
+    if let Some(traits) = super::measured_traits(&json!(row.traits)) {
+        shown["traits"] = traits;
+    }
+    shown
 }
 
 /// Whether the system version the caller asked for is on none of the token's Macs; None when the

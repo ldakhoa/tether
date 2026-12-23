@@ -1002,6 +1002,10 @@ impl DeviceAgent for ScopedAgent {
         self.inner.renew().await
     }
 
+    fn stopped(&self) -> bool {
+        self.inner.stopped()
+    }
+
     async fn frame(&self) -> Option<Vec<u8>> {
         self.inner.frame().await
     }

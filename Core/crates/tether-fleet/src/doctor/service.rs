@@ -110,16 +110,17 @@ fn context<'a>(
         identity: Identity::for_program(executable, variable),
         system,
         user: tether_service::user_name(variable),
-        command: command_words(Platform::current()).into(),
+        command: command_words(Platform::current(), Kind::Hub).into(),
     })
 }
 
-/// The words a person runs the service command with here: `tether-hub service` on a Linux
-/// server, where the hub is the only Tether program, `tether service` on a Mac.
-fn command_words(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Systemd => "tether-hub service",
-        Platform::Launchd => "tether service",
+/// The words a person runs the service command with here: `tether service` on a Mac; on a Linux
+/// machine, which has no `tether`, the program that runs the kind.
+fn command_words(platform: Platform, kind: Kind) -> &'static str {
+    match (platform, kind) {
+        (Platform::Launchd, _) => "tether service",
+        (Platform::Systemd, Kind::Workers) => crate::service::PROGRAM,
+        (Platform::Systemd, _) => "tether-hub service",
     }
 }
 
@@ -238,7 +239,7 @@ fn service_findings(context: &Context, entry: &Entry, found: &mut Vec<Finding>) 
             Status::Warning,
             format!(
                 "The {name} service runs an older program than the one installed: {} restart {}.",
-                context.command,
+                command_words(context.platform, kind),
                 kind.word()
             ),
         ),

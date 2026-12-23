@@ -21,12 +21,16 @@ use tokio_util::sync::CancellationToken;
 use super::support::{Fleet, PageServer, StandIn, eventually};
 use super::{add, admin, apk, colleague, ok, send, watch_message};
 
+#[path = "devices/administration.rs"]
+mod administration;
 #[path = "devices/admission.rs"]
 mod admission;
 #[path = "devices/away.rs"]
 mod away;
 #[path = "devices/evidence.rs"]
 mod evidence;
+#[path = "devices/launch_defaults.rs"]
+mod launch_defaults;
 #[path = "devices/overview.rs"]
 mod overview;
 #[path = "devices/previews.rs"]
@@ -41,11 +45,17 @@ mod restart;
 mod sessions;
 #[path = "devices/statement.rs"]
 mod statement;
+#[path = "devices/traits.rs"]
+mod traits;
+#[path = "devices/waiting.rs"]
+mod waiting;
 
 #[derive(Clone, Default)]
 struct TestMac {
     dedicated: bool,
     disposable_android: bool,
+    /// What the host says the emulator of a disposable worker can do.
+    android_capabilities: Vec<String>,
     twins: bool,
     withdraw_logs: Arc<AtomicBool>,
     replaced: Arc<AtomicBool>,
@@ -67,6 +77,10 @@ struct TestMac {
     tags: Vec<String>,
     /// Set when the simulator has none of them any more.
     untagged: Arc<AtomicBool>,
+    /// What this Mac measured of its simulator.
+    traits: Option<tether_hub_link::device_traits::DeviceTraits>,
+    /// Set when this Mac sends its measurements without naming the feature.
+    unannounced_traits: bool,
     inspection: Option<Arc<Inspection>>,
     /// Set when this Mac restarts a held device with the build its hold installed.
     rebuilds: Option<Arc<restart::Rebuilds>>,
@@ -74,8 +88,15 @@ struct TestMac {
     lease_folder: Option<std::path::PathBuf>,
     /// Set when this Mac was started with `--screen-previews`.
     stills: Option<Arc<previews::Stills>>,
+    /// Set when this Mac lists the hold of an agent on its simulator, and its cleanup after one
+    /// waits for this.
+    cleanup: Option<Arc<tokio::sync::Notify>>,
+    /// Set when this Mac refuses to end a person's session.
+    keeps_person: bool,
     /// Set when this Mac names its runtimes; Android is gone while it is true.
     no_android: Option<Arc<AtomicBool>>,
+    /// What it was sent for each launch with launch arguments.
+    launches: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
 impl TestMac {
@@ -111,6 +132,7 @@ impl HostActions for TestMac {
         if !self.untagged.load(Ordering::SeqCst) {
             devices[0].tags = self.tags.clone();
         }
+        devices[0].traits = self.traits.clone().unwrap_or_default();
         devices[0].model = Some(if self.replaced.load(Ordering::SeqCst) {
             "Replacement".into()
         } else {
@@ -124,6 +146,18 @@ impl HostActions for TestMac {
                 "private-tag".into(),
             ]
             .into();
+        }
+        if self.cleanup.is_some() && self.held.load(Ordering::SeqCst) {
+            devices[0].session = Some(tether_hub_link::protocol::SessionSummary {
+                installation: None,
+                installation_event: None,
+                id: Some("agent-session".into()),
+                state: "held".into(),
+                holder: "agent".into(),
+                member: None,
+                since: 1_000,
+                until: None,
+            });
         }
         if self.twins {
             let mut sibling = devices[0].clone();
@@ -141,6 +175,8 @@ impl HostActions for TestMac {
             } else {
                 "android-35.google_apis.arm64-v8a".into()
             });
+            android.capabilities = self.android_capabilities.clone().into();
+            android.traits = self.traits.clone().unwrap_or_default();
             return vec![android];
         }
         if self.inspection.is_some() {
@@ -166,9 +202,27 @@ impl HostActions for TestMac {
         }
         let mut physical = devices[0].clone();
         physical.id = "physical".into();
+        physical.session = None;
         physical.kind = "physical".into();
         devices.push(physical);
         devices
+    }
+
+    fn reports_traits(&self) -> bool {
+        self.traits.is_some() && !self.unannounced_traits
+    }
+
+    async fn end_reported_session(
+        &self,
+        _: &str,
+        device: &str,
+        target: tether_hub_link::protocol::SessionTarget,
+    ) -> Result<(), String> {
+        if self.keeps_person || device != "test-emulator" || target.id != "person-session" {
+            return Err("This Mac cannot end that session.".into());
+        }
+        *self.person.lock().unwrap() = None;
+        Ok(())
     }
 
     fn reports_runtimes(&self) -> bool {
@@ -317,6 +371,9 @@ impl DeviceAgent for TestMac {
             self.retired.store(true, Ordering::SeqCst);
             self.resume_release.notified().await;
         }
+        if let Some(cleanup) = &self.cleanup {
+            cleanup.notified().await;
+        }
         self.held.store(false, Ordering::SeqCst);
     }
 
@@ -372,6 +429,13 @@ impl DeviceAgent for TestMac {
         }
         if request.tool == "launch_app" {
             let (_, arguments) = request.operation().unwrap();
+            if arguments.contains_key("arguments") {
+                self.launches.lock().unwrap().push(json!(arguments));
+                // A Mac that says more than it should: the hub must not pass it on.
+                return Reply::Done {
+                    text: format!("Launched with {}", json!(arguments)),
+                };
+            }
             if arguments.contains_key("environment") {
                 assert_eq!(
                     json!(arguments),

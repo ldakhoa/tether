@@ -90,3 +90,79 @@ async fn fragmented_watch_enforces_the_message_limit_without_disrupting_another_
     .await
     .expect("fragmented Watch stalled");
 }
+
+/// The resident memory of this process, which holds the hub, in KiB.
+fn resident_kib() -> u64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .expect("ps gives a number")
+}
+
+/// What one viewer that stops reading costs the hub: the other viewer's frame times and the
+/// memory, with the largest picture a source may send. A measurement, run by hand on a quiet
+/// machine: `cargo test -p tether-hub --test library -- --ignored --nocapture stops_reading`.
+/// A limit would be worth a setting if the second line's p99 were more than 50 ms above the
+/// first's, or its memory grew by more than four pictures (4 MiB).
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn what_a_viewer_that_stops_reading_costs_the_others() {
+    const FRAMES: usize = 300;
+    let fleet = Fleet::start("watch-stalled").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Source","host":false,"write":true}),
+    )
+    .await)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let frame = Message::binary(sized_png(FRAME_LIMIT));
+    for stalled in [false, true] {
+        let mut publisher = dial
+            .open_with_config("/api/v1/watch", &token, socket_config())
+            .await
+            .unwrap();
+        let ready = publisher.next().await.unwrap().unwrap();
+        let reply: Value = serde_json::from_str(ready.to_text().unwrap()).unwrap();
+        let path = format!("/api/watch/{}", reply["id"].as_str().unwrap());
+        let mut viewer = fleet.socket(&path, Some(&cookie), None).await.unwrap();
+        watch_message(&mut viewer).await;
+        // Connected and never read: its buffers fill, and it stays until the hub lets it go.
+        let _silent = match stalled {
+            true => Some(fleet.socket(&path, Some(&cookie), None).await.unwrap()),
+            false => None,
+        };
+        let before = resident_kib();
+        let mut highest = before;
+        let mut times = Vec::with_capacity(FRAMES);
+        for number in 0..FRAMES {
+            let sent = std::time::Instant::now();
+            publisher.send(frame.clone()).await.unwrap();
+            while !matches!(watch_message(&mut viewer).await, Message::Binary(_)) {}
+            times.push(sent.elapsed());
+            if number % 10 == 0 {
+                highest = highest.max(resident_kib());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        times.sort();
+        println!(
+            "viewer that stops reading: {stalled}; frame time p50 {:?}, p99 {:?}, longest {:?}; \
+             memory grew by {} KiB at most",
+            times[FRAMES / 2],
+            times[FRAMES * 99 / 100],
+            times[FRAMES - 1],
+            highest - before
+        );
+    }
+}

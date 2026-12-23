@@ -1214,6 +1214,9 @@ fn serve(p: &Parsed) -> Built {
         return Err("--screen-previews needs --hub with the hub's address".into());
     }
     check_screen_previews(p)?;
+    if p.has("hub-updates") && (hub.is_none() || is_single_use(p)) {
+        return Err("--hub-updates needs --hub and is not for a single-use worker".into());
+    }
     let session_grace = p
         .value("session-grace")
         .map(|text| tether_hub_link::sessions::parse_grace(text, "--session-grace"))
@@ -1277,6 +1280,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agent_files: p.has("fleet-agent-files"),
         fleet_agent_ports: p.has("fleet-agent-ports"),
         screen_previews: p.has("screen-previews"),
+        hub_updates: p.has("hub-updates"),
         fleet_agents_only: p.has("fleet-agents-only"),
         lab_devices: p.has("lab-devices"),
         components,
@@ -1314,17 +1318,23 @@ fn components(
     joined: bool,
 ) -> Result<crate::serve::ComponentInstalls, String> {
     use crate::serve::ComponentInstalls;
-    let worker = [
+    ComponentInstalls::read(
+        p.value(installs),
+        p.has(ComponentInstalls::ACCEPT),
+        !joined || p.has("demo") || is_single_use(p),
+    )
+}
+
+/// Whether the options start a worker that makes one device of its own.
+fn is_single_use(p: &Parsed) -> bool {
+    [
         "fleet-simulator",
         "fleet-emulator",
         "fleet-baseline",
         "fleet-worker-pool",
-    ];
-    ComponentInstalls::read(
-        p.value(installs),
-        p.has(ComponentInstalls::ACCEPT),
-        !joined || p.has("demo") || worker.iter().any(|option| p.value(option).is_some()),
-    )
+    ]
+    .iter()
+    .any(|option| p.value(option).is_some())
 }
 
 /// `--real-devices` or `--no-real-devices`, if either was given; the daemon chooses otherwise
@@ -1350,9 +1360,56 @@ fn device_sound(p: &Parsed) -> Result<Option<bool>, String> {
 
 fn hub(p: &Parsed) -> Built {
     use tether_hub::command::{
-        ACCESS_OPTIONS, COMPONENT_OPTIONS, Command, ComponentCommand, Settings,
+        ACCESS_OPTIONS, COMPONENT_OPTIONS, Command, ComponentCommand, INIT_OPTIONS, Init, Settings,
+        UPDATE_OPTIONS, UpdateCommand,
     };
     let mut words = p.positionals.clone();
+    let update = words.len() > 1 && words[0] == "host" && words[1] == "update";
+    for (name, takes_value) in UPDATE_OPTIONS {
+        if !p.has(name) && p.value(name).is_none() {
+            continue;
+        }
+        if !update {
+            if *name == "all" {
+                // An option of release as well.
+                continue;
+            }
+            return Err(format!("--{name} goes with host update"));
+        }
+        for value in p.values(name).iter().filter(|_| *takes_value) {
+            words.extend([format!("--{name}"), value.clone()]);
+        }
+        if !takes_value {
+            words.push(format!("--{name}"));
+        }
+    }
+    if update {
+        let operation: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+        UpdateCommand::parse(&operation)?;
+    }
+    let init = words.first().is_some_and(|word| word == "init");
+    for (name, takes_value) in INIT_OPTIONS {
+        if !p.has(name) && p.value(name).is_none() {
+            continue;
+        }
+        if init {
+            words.push(format!("--{name}"));
+            if *takes_value {
+                let text = p.value(name).unwrap_or_default();
+                words.push(if *name == "admin-password-file" {
+                    absolute(text)
+                } else {
+                    text.to_owned()
+                });
+            }
+        } else if !["join", "yes"].contains(name) {
+            // Those two are options of other commands as well.
+            return Err(format!("--{name} goes with init"));
+        }
+    }
+    if init {
+        Init::parse(&words[1..])?;
+    }
     let access = words.first().is_some_and(|word| word == "access");
     let component = words.first().is_some_and(|word| word == "component");
     for (name, takes_value) in COMPONENT_OPTIONS {
@@ -1367,13 +1424,39 @@ fn hub(p: &Parsed) -> Built {
             return Err(format!("--{name} goes with component"));
         }
     }
+    let administration = tether_hub::administration::command::begins(&words);
+    for (name, takes_value) in tether_hub_link::administration::OPTIONS {
+        let given = p.has(name) || p.value(name).is_some();
+        if administration && *takes_value {
+            for value in p.values(name) {
+                words.extend([format!("--{name}"), value.clone()]);
+            }
+        } else if administration && given {
+            words.push(format!("--{name}"));
+        } else if given && *name == "all" && !update {
+            return Err("--all goes with release or host update".into());
+        } else if given && HUB_ADMINISTRATION_OPTIONS.contains(name) {
+            return Err(format!("--{name} goes with release, token or device"));
+        }
+    }
+    if administration {
+        if !p.rest.is_empty() {
+            words.push("--".into());
+            words.extend(p.rest.iter().cloned());
+        }
+        tether_hub::administration::command::parse(&words)?;
+    }
     if component {
         // Its own sentence says more than the list of commands below.
         let operation: Vec<&str> = words[1..].iter().map(String::as_str).collect();
         ComponentCommand::parse(&operation)?;
     }
     for (name, takes_value) in ACCESS_OPTIONS {
-        if component && COMPONENT_OPTIONS.iter().any(|(option, _)| option == name) {
+        let taken = |options: &[(&str, bool)]| options.iter().any(|(option, _)| option == name);
+        if component && taken(COMPONENT_OPTIONS)
+            || init && taken(INIT_OPTIONS)
+            || administration && *name == "yes"
+        {
             continue;
         }
         if p.has(name) || p.value(name).is_some() {
@@ -1390,17 +1473,18 @@ fn hub(p: &Parsed) -> Built {
         words.extend(["--request".to_owned(), file.to_owned()]);
     }
     let command = Command::parse(&words).ok_or(
-        "say what to do: serve, health, status, config, admission test --request <file>, access, logs, events, usage, component list|install|remove, alerts list|check, alerts test <destination>, admin init, host add|list|remove|drain-agents|resume-agents or invite add|list|remove (see `tether hub --help`)",
+        "say what to do: serve, health, status, config, admission test --request <file>, access, logs, events, usage, holds, release, settings, token list|revoke|create, device list|tag, component list|install|remove, launch-defaults check|list, alerts list|check, alerts test <destination>, init, admin init, host add|list|update|remove|drain-agents|resume-agents or invite add|list|remove (see `tether hub --help`)",
     )?.with_log_options(p.value("lines"), p.value("since"), p.value("after"), p.has("follow"))?
-    .with_operations_options(p.value("event"), p.value("host").filter(|_| !component), p.has("csv"), p.value("by"))?;
-    let join = p.has("join");
+    .with_operations_options(p.value("event"), p.value("host").filter(|_| !component && !administration), p.has("csv"), p.value("by"))?;
+    let join = p.has("join") && !init;
     if join && command != Command::Serve {
         return Err("--join goes with serve: tether hub serve --join".into());
     }
     // The Mac's side of --join takes tether serve's options of the same names.
     let mac_option = HUB_MAC_OPTIONS
         .iter()
-        .find(|name| p.has(name) || p.value(name).is_some());
+        .find(|name| p.has(name) || p.value(name).is_some())
+        .filter(|name| !administration || **name != "name");
     if !join && let Some(name) = mac_option {
         return Err(format!(
             "--{name} is for this Mac's side of --join: tether hub serve --join --{name} …"
@@ -1485,7 +1569,7 @@ fn hub(p: &Parsed) -> Built {
         command,
         settings,
         mac,
-        name: p.value("name").map(str::to_owned),
+        name: p.value("name").filter(|_| join).map(str::to_owned),
     }))
     .without_launch())
 }
@@ -1497,6 +1581,19 @@ fn check_screen_previews(p: &Parsed) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The options only `tether hub release`, `tether hub token` and `tether hub device` take.
+const HUB_ADMINISTRATION_OPTIONS: &[&str] = &[
+    "token",
+    "run",
+    "reason",
+    "unused-for",
+    "person",
+    "admin",
+    "days",
+    "set",
+    "clear",
+];
 
 /// The options of `tether hub serve --join` that go to this Mac's side, as `tether serve`'s.
 const HUB_MAC_OPTIONS: &[&str] = &[
@@ -4414,6 +4511,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "With --hub: let the hub's members see small stills of running simulators and emulators that no person holds. Off by default. Not with --fleet-agents-only.",
             ),
             Opt::flag(
+                "hub-updates",
+                "With --hub: let the hub's administrators update Tether on this Mac, to a version they name and nothing else (tether hub host update). Off by default. The Mac installs it with the package manager that installed this one.",
+            ),
+            Opt::flag(
                 "allow-display-sleep",
                 "With --hub: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
             ),
@@ -4638,11 +4739,24 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "install|status|start|stop|restart|logs|print|remove hub|mac|workers [--force] [--json] [--lines <n>] [--follow] [--system] [--log] [<options of the service>]",
         options: &[],
         max_positionals: 0,
-        notes: "A LaunchAgent on macOS, a systemd user unit on Linux, never as root. install checks the options as tether serve, tether hub serve or tether-fleet worker run would, writes the unit, starts it and waits up to 20 seconds for a real answer; when the service does not come up nothing stays installed, and run again it updates and restarts. status exits 0 only when every installed service runs. print shows the unit and changes nothing (--system: a hardened system unit for the hub). remove never deletes state. tether hub service is the same for the hub alone. See docs/fleet-operations.md.",
+        notes: "A LaunchAgent on macOS, a systemd user unit on Linux, never as root. install checks the options as tether serve, tether hub serve or tether-fleet worker run would, writes the unit, starts it and waits up to 20 seconds for a real answer; when the service does not come up nothing stays installed, and run again it updates and restarts. status exits 0 only when every installed service runs. print shows the unit and changes nothing (--system: a hardened system unit for the hub or the workers of a Linux machine). remove never deletes state. tether hub service is the same for the hub alone, tether-fleet service for the workers alone. See docs/fleet-operations.md.",
         example: "tether service install hub --listen 0.0.0.0:48640 --state-dir ~/fleet-hub
   tether service install mac --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether service status --json",
         build: |_| Err("tether service is handled before the command table; run tether service --help.".into()),
+    },
+    Cmd {
+        name: "update",
+        group: Group::Control,
+        summary: "Update a Tether that Homebrew or npm installed and that runs as a service.",
+        usage: "[--version <x.y.z>] [--now] [--backup <folder>] [--check] [--json]",
+        options: &[],
+        max_positionals: 0,
+        notes: "Runs the package manager this copy came from, restarts its services with the new version and goes back to the version before when the new one does not answer within two minutes. Agents get no device of this Mac meanwhile, and the update waits up to an hour for them to finish with theirs; --now does not wait, and the restart ends their holds. A machine that runs the hub needs --backup <folder>. --check changes nothing. The Mac app, a checkout and a container are updated their own way, and the command says how. An administrator updates Macs from the hub with tether hub host update when they run tether serve --hub-updates. See docs/fleet-operations.md.",
+        example: "tether update --check
+  tether update
+  tether update --version 0.7.1 --now",
+        build: |_| Err("tether update is handled before the command table; run tether update --help.".into()),
     },
     Cmd {
         name: "lab",
@@ -4709,16 +4823,34 @@ whether or not tether serve runs; a running host picks up the change on its next
         name: "hub",
         group: Group::Control,
         summary: "Run a fleet hub, alone or with this Mac joined, and manage its Macs and invites.",
-        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--https <ip>] [--trusted-proxies <ips>] [--web-root <path>] [--tunnel <settings.json>] [--lease-max <duration> …] | health | status | logs | events [--event <name>] [--host <mac>] [--csv] | usage [--since 7d] [--by mac|member|token|model] [--csv] | alerts list|check | alerts test <destination> | config list|get|set|unset|check|path | component list|install|remove [ios <version> | android <level>] [--host <mac>]… [--all-hosts] | access import|replace <chain> <key> [<ca>] | access status|rollback|resume | access dns-check|issue|renew|tunnel-check <settings.json> | access issue --staging <settings.json> | access publish-address <settings.json> [--address <ip>] [--dry-run] [--yes] [--allow-shared-range] [--public] [--remove] | admin init | host add|list|remove|drain-agents|resume-agents [<name>] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
+        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--https <ip>] [--trusted-proxies <ips>] [--web-root <path>] [--tunnel <settings.json>] [--lease-max <duration> …] | health | status | logs | events [--event <name>] [--host <mac>] [--csv] | usage [--since 7d] [--by mac|member|token|model] [--csv] | holds | release <hold>…|--token <id>|--run <run>|--host <mac>|--all [--reason <text>] [--yes] | settings | token list | token revoke <id>…|--unused-for <90d>|--person <id> [--yes] | token create --admin --name <name> --days <count> [--person <id>] | device list | device tag <device> [--set <tag,tag> | --clear] | launch-defaults check|list | alerts list|check | alerts test <destination> | config list|get|set|unset|check|path | component list|install|remove [ios <version> | android <level>] [--host <mac>]… [--all-hosts] | access import|replace <chain> <key> [<ca>] | access status|rollback|resume | access dns-check|issue|renew|tunnel-check <settings.json> | access issue --staging <settings.json> | access publish-address <settings.json> [--address <ip>] [--dry-run] [--yes] [--allow-shared-range] [--public] [--remove] | init [--admin-email <email>] [--admin-password-file <file>] [--public-origin <url>] [--listen <address> | --https <ip>] [--join] [--service] [--yes] [--force] | admin init | host add|list|remove|drain-agents|resume-agents [<name>] | host update <name>…|--all [--version <x.y.z>] [--now] [--detach] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
         options: &[
             Opt::flag(
                 "join",
-                "With serve: also join this Mac to the hub, as tether serve --hub does, until Control-C. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving.",
+                "With serve: also join this Mac to the hub, as tether serve --hub does, until Control-C. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving. With init: the service it installs, or the command it prints, joins this Mac.",
+            ),
+            Opt::value(
+                "admin-email",
+                "email",
+                "With init: the email of the first administrator.",
+            ),
+            Opt::value(
+                "admin-password-file",
+                "file",
+                "With init: a file with the first administrator's password on its one line, readable by you alone (chmod 600). There is no option or variable for the password itself.",
+            ),
+            Opt::flag(
+                "service",
+                "With init: also install the hub's service, as tether hub service install does.",
+            ),
+            Opt::flag(
+                "force",
+                "With init: replace the settings of a hub that is set up already. The old file stays beside the new one; accounts, Macs and data are left alone.",
             ),
             Opt::value(
                 "name",
                 "name",
-                "With --join: the name this Mac gets in the hub when it is added (default: its computer name).",
+                "With --join: the name this Mac gets in the hub when it is added (default: its computer name). With token create: the token's name.",
             ),
             Opt::value(
                 "port",
@@ -5078,6 +5210,41 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "The size at which the page is told to save a browser recording, 64 to 2048 (default 512). Or TETHER_HUB_RECORDING_LIMIT; also a setting.",
             ),
             Opt::value(
+                "host-reply-wait",
+                "duration",
+                "How long a request passed on to a Mac's page may take, 5s to 2m (default 30s). Or TETHER_HUB_HOST_REPLY_WAIT; also a setting.",
+            ),
+            Opt::value(
+                "queue-wait",
+                "duration|off",
+                "How long a booking or connection that names no wait waits for a busy device, 1s to 1h or off (default off). Or TETHER_HUB_QUEUE_WAIT; also a setting.",
+            ),
+            Opt::value(
+                "queue-wait-max",
+                "duration",
+                "The longest wait a caller may ask for, 1s to 1h (default 5m). Or TETHER_HUB_QUEUE_WAIT_MAX; also a setting.",
+            ),
+            Opt::value(
+                "routing",
+                "list|warm",
+                "Which of several devices a request gets when it does not say (default list). Or TETHER_HUB_ROUTING; also a setting.",
+            ),
+            Opt::value(
+                "load-history",
+                "days",
+                "Days of each Mac's load samples to keep, 1 to 365 (default 30). Or TETHER_HUB_LOAD_HISTORY; also a setting.",
+            ),
+            Opt::value(
+                "build-unpacked-max",
+                "size",
+                "What an uploaded archive may unpack to, 1MiB to 20GiB (default the build size limit). Or TETHER_HUB_BUILD_UNPACKED_MAX; also a setting.",
+            ),
+            Opt::value(
+                "min-free-disk",
+                "size",
+                "What an upload must leave free on the hub's disk, 0 to 1TiB (default 64MiB). Or TETHER_HUB_MIN_FREE_DISK; also a setting.",
+            ),
+            Opt::value(
                 "admission-command",
                 "path|list|off",
                 "Your own program that decides on each new claim: its absolute path, or a JSON list of the path and its arguments (docs/fleet-admission.md). Default off. Also a setting; no variable.",
@@ -5092,6 +5259,11 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "on|off",
                 "Give agents devices only on Macs that serve agents alone (default off). Or TETHER_HUB_AGENTS_ONLY_MACS; also a setting.",
             ),
+            Opt::value(
+                "admin-tokens",
+                "on|off",
+                "Let administrators make tokens that see and end holds, pause Macs and revoke tokens from another computer (default off). Or TETHER_HUB_ADMIN_TOKENS; also a setting.",
+            ),
             Opt::value("request", "file.json", "With admission test: the request to run the program with."),
             Opt::value(
                 "state-dir",
@@ -5105,8 +5277,8 @@ whether or not tether serve runs; a running host picks up the change on its next
             ),
             Opt::value(
                 "since",
-                "seconds",
-                "For logs or events, start at this time in whole seconds since 1970.",
+                "when",
+                "For logs or events, start this long ago, such as 10m, 2h or 3d, or at a time in whole seconds since 1970. For usage, how long ago (default 7d).",
             ),
             Opt::value(
                 "after",
@@ -5149,11 +5321,24 @@ whether or not tether serve runs; a running host picks up the change on its next
             ),
             Opt::flag(
                 "yes",
-                "With access publish-address: publish without asking. With component remove: remove it.",
+                "With access publish-address: publish without asking. With component remove: remove it. With release or token revoke: go on with more than one. With init: ask nothing that has a default, and go ahead.",
             ),
             Opt::value("event", "name", "For logs or events, show only this event (hub.started, booking.granted, ...)."),
-            Opt::value("host", "mac", "For logs or events, show only the events of this Mac, by name or ID. With component: a Mac to ask (repeat for several)."),
+            Opt::value("host", "mac", "For logs or events, show only the events of this Mac, by name or ID. With component: a Mac to ask (repeat for several). With release: end the holds on this Mac."),
             Opt::flag("all-hosts", "With component: ask every Mac of the fleet."),
+            Opt::flag("all", "With release: end every hold. With host update: every Mac of the fleet, one after the other."),
+            Opt::value("version", "x.y.z", "With host update: the version (default: the hub's own). Never newer than the hub."),
+            Opt::flag("now", "With host update: do not wait for agents. The restart ends their holds."),
+            Opt::flag("detach", "With host update: start it and return. tether hub status says how far it is."),
+            Opt::value("token", "id", "With release: end the holds of this token, by its ID from token list."),
+            Opt::value("run", "run", "With release: end the holds of this run."),
+            Opt::value("reason", "text", "With release: why, for the holders and the event history (up to 200 characters)."),
+            Opt::value("unused-for", "duration", "With token revoke: the tokens nobody used for this long, such as 90d."),
+            Opt::value("person", "id", "With token revoke: this person's tokens. With token create: whose token it is, if there are several administrators."),
+            Opt::flag("admin", "With token create: a token for tether-fleet admin. Needs the setting admin-tokens."),
+            Opt::value("days", "count", "With token create: how many days the token works, 1 to 90."),
+            Opt::value("set", "tag,tag", "With device tag: the tags the device has from the hub, beside those of its Mac (up to 16, or none)."),
+            Opt::flag("clear", "With device tag: take the hub's tags off the device."),
             Opt::value("platform", "ios|android", "With component list: only this platform."),
             Opt::value("tag", "tag", "With component: the kind of Android image: default, google_apis, google_apis_playstore, aosp_atd or google_atd."),
             Opt::value("timeout", "duration", "With component install: how long each Mac may take, waiting included, 5m to 6h (default 20m). Otherwise seconds to wait for Tether's answer."),
@@ -5169,6 +5354,11 @@ The same commands as the tether-hub server program, with the same options and en
 variables (docs/fleet-hub.md lists them):
 
   serve           Run the hub until Control-C.
+  init            Set up a hub: ask for the address people open, how the hub is reached there
+                  and the first administrator, show the plan, then write the settings and
+                  create the administrator. --service installs the service as well. Every
+                  setting is an option here too. Without a terminal it needs --admin-email,
+                  --admin-password-file and --yes. Stopped halfway, it continues when run again.
   admin init      Create the first administrator and switch from shared links to accounts.
   health          Exit 0 if the hub on --listen answers, 1 if not.
   config          The hub's settings file in the state folder: list [--json], get <key>,
@@ -5193,6 +5383,8 @@ variables (docs/fleet-hub.md lists them):
                   --all-hosts, and --timeout from 5m to 6h (20m without it). Waits for every Mac
                   and exits 0 only when each one has it. The hub's component-installs setting
                   and each Mac's own option must both allow it (docs/fleet-macs.md).
+  launch-defaults check|list   Whether launch-defaults.json in the state folder is valid, or
+                  what a launch of each app on a held device gets from it, without the values.
   alerts list     The destinations in alerts.json: name, type, host and alerts, never the URL.
   alerts check    Check alerts.json and its secret files, without sending anything.
   alerts test <destination>   Send a test alert there now.
@@ -5210,6 +5402,10 @@ variables (docs/fleet-hub.md lists them):
   access tunnel-check <settings.json> Check the SSH tunnel's settings offline for --public-origin.
   host add <name>     Add a Mac and print its token, once. host list, host remove <name>.
   host drain-agents <name>   Pause new agent and inspection grants. Use host resume-agents to resume.
+  host update <name>… or --all   Update Tether on Macs that Homebrew or npm installed it on and
+                  that allow it (tether serve --hub-updates), one after the other. Each Mac gives
+                  out no device meanwhile, waits for agents to finish and goes back to the version
+                  before when the new one does not answer. Stops at the first Mac that fails.
   invite add <name>   Add an invite and print its join link, once. invite list, invite remove.
 
 serve --join runs the hub and joins this Mac to it in one command. The first time, it adds this
@@ -5224,7 +5420,8 @@ serve, and --mac-state-dir is tether serve's --state-dir: --state-dir is the hub
 joined, this Mac does not sleep when idle, and neither does its display unless
 --allow-display-sleep is given. Real iPhones, iPads and Android devices connected to this Mac
 are left out unless --real-devices is given.",
-        example: "tether hub serve --join
+        example: "tether hub init --join --service
+  tether hub serve --join
   tether hub logs --lines 20
   tether hub usage --since 7d --by member
   tether hub invite add \"Design team\"
@@ -7105,6 +7302,28 @@ mod tests {
                 "recording-limit",
                 format!("default {}", limits.recording_limit),
             ),
+            ("hub", "host-reply-wait", "default 30s".into()),
+            ("hub", "queue-wait", "default off".into()),
+            ("hub", "queue-wait-max", "default 5m".into()),
+            ("hub", "routing", "default list".into()),
+            (
+                "hub",
+                "load-history",
+                format!("default {}", limits.load_history),
+            ),
+            (
+                "hub",
+                "build-unpacked-max",
+                "default the build size limit".into(),
+            ),
+            (
+                "hub",
+                "min-free-disk",
+                format!(
+                    "default {}",
+                    tether_hub::settings::size_text(limits.min_free_disk)
+                ),
+            ),
             (
                 "hub",
                 "state-dir",
@@ -7262,6 +7481,11 @@ mod tests {
             ),
             (
                 "flow",
+                "minutes",
+                format!("default {}", fleet::FINISH_MINUTES),
+            ),
+            (
+                "flow",
                 "launch-defaults",
                 "Default: launch-defaults.yaml beside the flows.".into(),
             ),
@@ -7288,6 +7512,18 @@ mod tests {
             ("build-run", "configuration", "Default Debug.".into()),
             // The name of a kind of image.
             ("hub", "tag", "default, google_apis,".into()),
+            ("hub", "admin-tokens", "default off".into()),
+            (
+                "hub",
+                "since",
+                match tether_hub::command::Command::parse(&["usage"]) {
+                    Some(tether_hub::command::Command::Usage { since, .. }) => {
+                        format!("(default {}d)", since / 86_400)
+                    }
+                    _ => unreachable!("usage takes no other word"),
+                },
+            ),
+            ("hub", "version", "default: the hub's own".into()),
         ];
         // What a Mac runs at once: `serve` and a hub with `--join` take the same options.
         for key in [
@@ -7550,6 +7786,59 @@ mod tests {
     }
 
     #[test]
+    fn hub_init_takes_its_own_options_and_the_settings() {
+        use tether_hub::command::{Command, Init};
+        let Action::Hub(request) = built(
+            "hub",
+            &[
+                "init",
+                "--join",
+                "--service",
+                "--yes",
+                "--admin-email",
+                "ana@example.com",
+                "--admin-password-file",
+                "/Users/someone/password",
+                "--public-origin",
+                "https://fleet.example.com",
+            ],
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("expected a hub request")
+        };
+        assert_eq!(
+            request.command,
+            Command::Init(Init {
+                admin_email: Some("ana@example.com".into()),
+                admin_password_file: Some("/Users/someone/password".into()),
+                join: true,
+                service: true,
+                yes: true,
+                force: false,
+            })
+        );
+        // The Mac joins when the hub serves, not while it is set up.
+        assert!(request.mac.is_none());
+        assert_eq!(
+            request.settings.get("public-origin"),
+            Some("https://fleet.example.com")
+        );
+        for words in [
+            &["init", "here"][..],
+            &["init", "--name", "Studio"],
+            &["init", "--dry-run"],
+            &["serve", "--service"],
+            &["serve", "--force"],
+            &["admin", "init", "--admin-email", "ana@example.com"],
+            &["access", "status", "--admin-password-file", "/password"],
+        ] {
+            assert!(built("hub", words).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
     fn hub_log_filters_only_apply_to_the_read_only_event_commands() {
         use tether_hub::command::Command;
         for alias in ["logs", "events"] {
@@ -7723,6 +8012,44 @@ mod tests {
     }
 
     #[test]
+    fn hub_host_update_takes_macs_and_a_version_and_its_options_go_nowhere_else() {
+        use tether_hub::command::{Command, UpdateCommand};
+        let words = [
+            "host",
+            "update",
+            "Studio Mac",
+            "Desk Mac",
+            "--version",
+            "0.8.0",
+            "--now",
+            "--detach",
+        ];
+        let Action::Hub(request) = built("hub", &words).unwrap().action else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(
+            request.command,
+            Command::HostUpdate {
+                operation: UpdateCommand::parse(&words[2..]).unwrap(),
+                json: false,
+            }
+        );
+        assert!(built("hub", &["host", "update", "--all"]).is_ok());
+        for refused in [
+            &["host", "update"][..],
+            &["host", "update", "Desk Mac", "--all"],
+            &["host", "update", "--all", "--version", "latest"],
+            &["host", "update", "--all", "--host", "Desk Mac"],
+            &["host", "list", "--all"],
+            &["status", "--now"],
+            &["serve", "--version", "0.8.0"],
+            &["component", "list", "--detach"],
+        ] {
+            assert!(built("hub", refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
     fn hub_passes_the_admission_command_on_as_it_was_typed() {
         for text in [
             "/etc/tether/admission",
@@ -7838,6 +8165,49 @@ mod tests {
                 ..
             }
         ));
+        for words in [
+            &["holds"][..],
+            &["release", "h1", "--reason", "Needed for a release"],
+            &["release", "--host", "Studio Mac", "--yes"],
+            &["settings"],
+            &["token", "list"],
+            &["token", "revoke", "--unused-for", "90d", "--yes"],
+            &["device", "list"],
+            &["device", "tag", "studio-mac/Pixel_9"],
+            &["device", "tag", "studio-mac/Pixel_9", "--set", "ci,gpu"],
+            &["device", "tag", "Test iPhone", "--clear"],
+            &[
+                "token",
+                "create",
+                "--admin",
+                "--name",
+                "Night shift",
+                "--days",
+                "30",
+            ],
+        ] {
+            let Action::Hub(near) = built("hub", words).unwrap().action else {
+                panic!("{words:?} plans a Hub action");
+            };
+            let command = tether_hub::administration::command::parse(words).unwrap();
+            let expected = Command::Administration {
+                command,
+                json: false,
+            };
+            assert_eq!(near.command, expected, "{words:?}");
+            assert_eq!(near.settings, Settings::default(), "{words:?}");
+            assert_eq!(near.name, None, "{words:?}");
+        }
+        for words in [
+            &["release"][..],
+            &["release", "h1", "--all"],
+            &["holds", "--yes"],
+            &["holds", "--clear"],
+            &["device", "tag", "d1", "--set", "ci", "--clear"],
+            &["token", "create", "--name", "Night shift"],
+        ] {
+            assert!(built("hub", words).is_err(), "{words:?}");
+        }
         assert!(built("hub", &["usage", "--event", "hub.started"]).is_err());
         assert!(built("hub", &["logs", "--by", "mac"]).is_err());
         assert!(
@@ -7916,6 +8286,23 @@ mod tests {
                 .unwrap_err()
                 .contains("--allow-ports requires --allow-devices")
         );
+    }
+
+    #[test]
+    fn the_hub_updates_a_mac_only_when_its_owner_says_so() {
+        let allowed = |more: &[&str]| {
+            let words = [&["--hub", "https://fleet.example.com"][..], more].concat();
+            built("serve", &words).map(|plan| match plan.action {
+                Action::Serve(request) => request.hub_updates,
+                _ => panic!("serve plans something else"),
+            })
+        };
+        assert_eq!(allowed(&[]), Ok(false));
+        assert_eq!(allowed(&["--hub-updates"]), Ok(true));
+        assert!(built("serve", &["--hub-updates"]).is_err());
+        assert!(allowed(&["--hub-updates", "--fleet-worker-pool", "pool"]).is_err());
+        // On the hub's own machine the hub goes with it, so the hub never asks.
+        assert!(built("hub", &["serve", "--join", "--hub-updates"]).is_err());
     }
 
     #[test]
@@ -8605,6 +8992,7 @@ mod tests {
                 fleet_agent_files: false,
                 fleet_agent_ports: false,
                 screen_previews: false,
+                hub_updates: false,
                 fleet_agents_only: false,
                 lab_devices: false,
                 components: Default::default(),
@@ -8675,6 +9063,7 @@ mod tests {
                 fleet_agent_files: false,
                 fleet_agent_ports: false,
                 screen_previews: false,
+                hub_updates: false,
                 fleet_agents_only: false,
                 lab_devices: false,
                 components: Default::default(),

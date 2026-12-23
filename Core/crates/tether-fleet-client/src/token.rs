@@ -99,7 +99,16 @@ impl Given {
     /// The token of this command: the file of `--token-file`, else the token in the environment,
     /// else the file the environment names. A file is remembered for [`replacement`].
     pub fn resolve(&self, option: Option<&str>) -> Result<Option<String>, String> {
-        resolve(option, self.value.clone(), self.file.clone())
+        self.resolve_named(option, FILE_VARIABLE)
+    }
+
+    /// The same for a token that has variables of its own; `file_variable` is named in errors.
+    pub fn resolve_named(
+        &self,
+        option: Option<&str>,
+        file_variable: &'static str,
+    ) -> Result<Option<String>, String> {
+        resolve(option, self.value.clone(), self.file.clone(), file_variable)
     }
 }
 
@@ -109,6 +118,7 @@ fn resolve(
     option: Option<&str>,
     value: Option<String>,
     file: Option<OsString>,
+    file_variable: &'static str,
 ) -> Result<Option<String>, String> {
     let (path, setting) = match (option, value, file) {
         (Some(path), _, _) => (
@@ -117,7 +127,7 @@ fn resolve(
             FILE_OPTION,
         ),
         (None, Some(token), _) => return Ok(Some(token)),
-        (None, None, Some(path)) => (PathBuf::from(path), FILE_VARIABLE),
+        (None, None, Some(path)) => (PathBuf::from(path), file_variable),
         (None, None, None) => return Ok(None),
     };
     let file = FILE.get_or_init(|| TokenFile::new(path.clone()));
@@ -211,8 +221,13 @@ mod tests {
 
     #[test]
     fn the_environment_s_token_wins_over_the_file_it_names() {
-        let token = resolve(None, Some("from-value".into()), Some("/nowhere".into()));
+        let token = resolve(
+            None,
+            Some("from-value".into()),
+            Some("/nowhere".into()),
+            FILE_VARIABLE,
+        );
         assert_eq!(token.unwrap().as_deref(), Some("from-value"));
-        assert_eq!(resolve(None, None, None).unwrap(), None);
+        assert_eq!(resolve(None, None, None, FILE_VARIABLE).unwrap(), None);
     }
 }

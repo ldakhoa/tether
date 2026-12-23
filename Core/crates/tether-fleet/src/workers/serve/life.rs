@@ -1,0 +1,688 @@
+//! The life of the worker's one device: a place in the pool, the device, the link to the hub, one
+//! lease or none, and the end. Whatever goes wrong after the place is taken goes through the same
+//! end, which gives the place back only once the device is confirmed gone.
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use tether_android_host::avd::GpuMode;
+use tether_android_host::host::{Fill, Made};
+use tether_android_host::{AndroidHost, LeaseRequest};
+use tether_core::device::{DeviceBackend, DeviceRegistry};
+use tether_core::host::NoObserver;
+use tether_core::model::DeviceState;
+use tether_core::review::ReviewStore;
+use tether_core::tools::{HostPaths, ToolHost};
+use tether_fleet_client::worker::Held;
+use tether_hub_link::baseline::report::{Reporter, android_sdk};
+use tether_hub_link::connector::{Connector, ConnectorConfig};
+use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
+use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
+use tether_hub_link::service_headers::HeaderFile;
+use tether_hub_link::sessions::DEFAULT_GRACE;
+use tether_hub_link::system::HostSystem;
+
+use super::actions::{Host, Measured, Parts as HostParts, row};
+use super::approvals::Approvals;
+use super::events::Output;
+use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
+use super::options::Options;
+use super::signals::Stops;
+use super::slot::{Permit, PoolSlot};
+use crate::workers::plan::Readings;
+use crate::workers::store;
+
+/// The free disk space without which no device is made, whatever else the workers file asks.
+const LEAST_DISK_GB: f64 = 4.0;
+/// How often an unused device's worker looks whether it should give the device up.
+const LOOK: Duration = Duration::from_secs(3);
+/// After this a start is reported as slow.
+const SLOW_START: Duration = Duration::from_secs(120);
+/// The agent whose lease ended still gets the answer to its last request.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+/// How long the end waits for the hub to take the last events.
+const FLUSH: Duration = Duration::from_secs(3);
+/// Files of the agent's tools, gone with the device.
+const FILES: &str = "AgentFiles";
+/// Which agents held the device; it outlives a crash, so the hub's build record can be right.
+const LEASES: &str = "Leases";
+
+/// The emulator host, as far as a worker needs it. Tests put a made-up one here.
+#[async_trait]
+pub trait Machine: Guest + 'static {
+    /// Whether this machine can make the device; changes nothing.
+    fn check(&self, request: &LeaseRequest) -> Result<(), String>;
+    async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String>;
+    async fn start(&self, id: &str) -> Result<Measured, String>;
+    /// It was started and has ended by itself.
+    fn crashed(&self, id: &str) -> bool;
+    /// Deletes the device, waiting for a start under way, and takes no other. An error means it
+    /// may still be there.
+    async fn retire(&self) -> Result<(), String>;
+    fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend>;
+    /// The Android versions there are images for.
+    fn versions(&self) -> Vec<String>;
+}
+
+#[async_trait]
+impl Machine for AndroidHost {
+    fn check(&self, request: &LeaseRequest) -> Result<(), String> {
+        AndroidHost::check(self, request).map_err(|error| error.to_string())
+    }
+
+    async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String> {
+        self.prepare(request, fill)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn start(&self, id: &str) -> Result<Measured, String> {
+        let lease = self.power_on(id).await.map_err(|error| error.to_string())?;
+        let session = self
+            .open_session(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Measured {
+            capabilities: session.capabilities(),
+            gpu: lease.gpu,
+            renderer: lease.renderer,
+        })
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        AndroidHost::crashed(self, id)
+    }
+
+    async fn retire(&self) -> Result<(), String> {
+        self.shut_down().await.map_err(|error| error.to_string())
+    }
+
+    fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
+        self
+    }
+
+    fn versions(&self) -> Vec<String> {
+        let mut versions = tether_android_host::sdk::host_abi()
+            .map(|abi| self.sdk().images(abi))
+            .unwrap_or_default()
+            .iter()
+            .map(|image| format!("Android {} (API {})", image.version(), image.api))
+            .collect::<Vec<_>>();
+        versions.dedup();
+        versions
+    }
+}
+
+/// What the baseline asks this machine for.
+pub fn request(held: &Held) -> LeaseRequest {
+    let (profile, image) = held.baseline.model_and_image();
+    let hardware = held.baseline.hardware();
+    let usual = LeaseRequest::default();
+    LeaseRequest {
+        image: Some(image.trim_end_matches('/').replace('/', ";")),
+        profile: profile.to_owned(),
+        memory_mb: hardware.memory_mb.unwrap_or(usual.memory_mb),
+        cores: hardware.cores.map_or(usual.cores, u32::from),
+        gpu: match hardware.gpu.as_deref() {
+            Some("host") => Some(GpuMode::Hardware),
+            Some("swiftshader_indirect") => Some(GpuMode::Software),
+            _ => None,
+        },
+        ..usual
+    }
+}
+
+/// The least this machine needs before it makes a device. The supervisor's own limits are stricter.
+fn room(readings: &Readings, system: HostSystem) -> Result<(), String> {
+    match (readings.free_disk_gb, readings.pressure) {
+        (Some(disk), Some(_)) if disk < LEAST_DISK_GB => {
+            Err("Free at least 4 GiB on the Fleet worker volume before trying again.".into())
+        }
+        (Some(_), Some(4)) => Err(system
+            .says("The Mac is under critical memory pressure. Retry when memory is available.")
+            .into_owned()),
+        (Some(_), Some(_)) => Ok(()),
+        _ => Err(
+            "Could not verify available storage and memory pressure for the Fleet worker.".into(),
+        ),
+    }
+}
+
+type Read = Arc<dyn Fn() -> Readings + Send + Sync>;
+
+/// What one worker works with.
+pub struct Worker {
+    pub options: Options,
+    pub token: String,
+    pub held: Arc<Held>,
+    pub machine: Arc<dyn Machine>,
+    pub output: Arc<Output>,
+    pub stops: Stops,
+    /// The machine's memory pressure and free disk, now.
+    pub read: Read,
+    pub headers: Arc<HeaderFile>,
+    /// Told of the hub's side once it is there. For tests, which have no hub.
+    #[cfg(test)]
+    pub linked: Option<tokio::sync::mpsc::UnboundedSender<Arc<Host>>>,
+}
+
+/// The events of one device, each with its place in the pool.
+struct Story {
+    output: Arc<Output>,
+    generation: String,
+    slot: String,
+    device: Mutex<Option<String>>,
+}
+
+impl Story {
+    fn say(&self, event: &str, message: &str, more: &[(&str, &str)]) {
+        let device = self
+            .device
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let mut fields = vec![
+            ("worker_generation", self.generation.as_str()),
+            ("pool_slot", self.slot.as_str()),
+        ];
+        if let Some(device) = &device {
+            fields.push(("device", device));
+        }
+        fields.extend(more);
+        self.output.emit(event, message, &fields);
+    }
+
+    fn stalled(&self) {
+        self.say(
+            "boot_stalled",
+            "The device takes longer to start than usual.",
+            &[("stage", "booting")],
+        );
+    }
+}
+
+/// Why an unused device is given up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    Drained,
+    Pressure,
+    Released,
+    Crashed,
+}
+
+impl Cause {
+    fn tell(self, story: &Story, system: HostSystem) {
+        let (event, message) = match self {
+            Self::Drained => (
+                "worker_drained",
+                "Retiring unused device during Fleet pool drain.",
+            ),
+            Self::Pressure => (
+                "worker_pressure",
+                "Retiring unused warm device under critical memory pressure.",
+            ),
+            Self::Released => (
+                "worker_released",
+                "Retiring unused device at the supervisor's request.",
+            ),
+            Self::Crashed => (
+                "worker_crashed",
+                "The unused started device stopped running. Retiring it.",
+            ),
+        };
+        story.say(event, &system.says(message), &[]);
+    }
+}
+
+/// Decides whether a device nobody took yet has to go.
+struct Lookout {
+    warm: bool,
+    answered: usize,
+    asked: bool,
+    down: u8,
+}
+
+impl Lookout {
+    /// The cause, and the turn that a drain or a shortage of memory gives to one worker at a time;
+    /// it lasts until the device is gone.
+    fn look(
+        &mut self,
+        worker: &Worker,
+        holds: &Holds,
+        place: &PoolSlot,
+        device: &str,
+    ) -> Option<(Cause, Option<Permit>)> {
+        let releases = worker.stops.releases();
+        if releases != self.answered {
+            self.answered = releases;
+            self.asked = true;
+        }
+        if self.asked && holds.retire_unused() {
+            return Some((Cause::Released, None));
+        }
+        // Two readings in a row, so that one odd answer costs nobody a device.
+        self.down = if self.warm && worker.machine.crashed(device) {
+            self.down + 1
+        } else {
+            0
+        };
+        if self.down >= 2 && holds.retire_unused() {
+            return Some((Cause::Crashed, None));
+        }
+        let draining = || place.draining().unwrap_or(false);
+        let pressed = || self.warm && (worker.read)().pressure == Some(4);
+        let cause = if draining() {
+            Cause::Drained
+        } else if pressed() {
+            Cause::Pressure
+        } else {
+            return None;
+        };
+        let turn = place.pressure_lock().ok().flatten()?;
+        // The worker before this one may have made the room that was missing.
+        let still = if cause == Cause::Drained {
+            draining()
+        } else {
+            pressed()
+        };
+        (still && holds.retire_unused()).then_some((cause, Some(turn)))
+    }
+}
+
+/// One worker while it has a place in the pool.
+struct Life {
+    worker: Worker,
+    /// Shared with the check before a claim. Only [`Life::end`] gives it back.
+    place: Arc<PoolSlot>,
+    story: Story,
+    system: HostSystem,
+    releases_before: usize,
+    /// What a drain or a shortage of memory took; see [`Lookout::look`].
+    turn: Option<Permit>,
+}
+
+/// Runs the worker's one device from its place in the pool to its end.
+pub async fn live(worker: Worker) -> Result<(), String> {
+    let system = HostSystem::here();
+    let releases_before = worker.stops.releases();
+    let request = request(&worker.held);
+    worker.machine.check(&request)?;
+    room(&(worker.read)(), system)?;
+    let options = &worker.options;
+    let place = PoolSlot::reserve(&options.pool, &options.state, options.warm)?;
+    if let Err(problem) = place.verify_admission() {
+        // Nothing has been made yet: only this worker's own untouched place goes back.
+        place.release()?;
+        return Err(problem);
+    }
+    let story = Story {
+        output: worker.output.clone(),
+        generation: place.generation.clone(),
+        slot: place.number.to_string(),
+        device: Mutex::default(),
+    };
+    story.say("pool_reserved", "Reserved local worker capacity.", &[]);
+    let mut life = Life {
+        worker,
+        place: Arc::new(place),
+        story,
+        system,
+        releases_before,
+        turn: None,
+    };
+    let mut link = None;
+    let lived = life.use_device(&request, &mut link).await;
+    let ended = life.end().await;
+    if let Some(link) = link {
+        link.event_outbox().drained(FLUSH).await;
+        link.stop().await;
+    }
+    lived.and(ended)
+}
+
+impl Life {
+    async fn use_device(
+        &mut self,
+        request: &LeaseRequest,
+        link: &mut Option<Connector>,
+    ) -> Result<(), String> {
+        let made = self.make(request).await?;
+        let id = made.descriptor.id.clone();
+        let mut device = made.descriptor.clone();
+        let measured = if self.worker.options.warm {
+            let Some(measured) = self.warm_up(&id).await? else {
+                return Ok(());
+            };
+            device.state = DeviceState::Booted;
+            Some(measured)
+        } else {
+            None
+        };
+        self.place.verify_admission()?;
+        if self.worker.stops.requested() {
+            return Ok(());
+        }
+        let row = row(
+            &device,
+            &made.image,
+            &made.image.app_abis(),
+            measured.as_ref(),
+        );
+        let watch = LoadWatch::start(SystemLoad::shared(), LOAD_INTERVAL);
+        let holds = self.holds(&id, watch.clone());
+        let host = self.host(holds.clone(), row)?;
+        let config = self.config(watch).await?;
+        // Subscribed before anybody can take the device.
+        let mut standing = holds.standing();
+        self.story.output.emit(
+            "started",
+            &self
+                .system
+                .says("Fleet automation only. This Mac will disconnect after one device lease."),
+            &[],
+        );
+        if let Some(idle) = self.worker.options.idle {
+            self.story.output.emit(
+                "waiting",
+                &format!(
+                    "Unused worker will retire after {} seconds.",
+                    idle.as_secs()
+                ),
+                &[],
+            );
+        }
+        let connector =
+            link.insert(Connector::start(config, host.clone()).map_err(|error| error.to_string())?);
+        self.story.output.link(connector.event_outbox());
+        #[cfg(test)]
+        if let Some(linked) = &self.worker.linked {
+            let _ = linked.send(host);
+        }
+
+        let mut lookout = Lookout {
+            warm: self.worker.options.warm,
+            answered: self.releases_before,
+            asked: false,
+            down: 0,
+        };
+        let mut second = tokio::time::interval(Duration::from_secs(1));
+        second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut looked = Instant::now();
+        let mut starting = None::<Instant>;
+        let mut told_slow = false;
+        let mut claimed = false;
+        let mut stops = self.worker.stops.clone();
+        loop {
+            tokio::select! {
+                // A stop wins over a lease that begins in the same moment: its agent is told that
+                // the device is gone, and gets another one.
+                biased;
+                () = stops.wait() => break,
+                _ = standing.changed() => {
+                    let now = *standing.borrow_and_update();
+                    connector.devices_changed();
+                    if now.claimed && !std::mem::replace(&mut claimed, true) {
+                        self.story.say(
+                            "claimed",
+                            "A lease started on the disposable device.",
+                            &[],
+                        );
+                    }
+                    if now.over {
+                        break;
+                    }
+                }
+                _ = second.tick() => {
+                    let now = Instant::now();
+                    holds.tick(now);
+                    // A device that starts for its agent has no other clock.
+                    if holds.starting() {
+                        let since = *starting.get_or_insert(now);
+                        if now >= since + SLOW_START && !std::mem::replace(&mut told_slow, true) {
+                            self.story.stalled();
+                        }
+                    } else {
+                        starting = None;
+                        told_slow = false;
+                    }
+                    if !claimed && now >= looked + LOOK {
+                        looked = now;
+                        if let Some((cause, turn)) =
+                            lookout.look(&self.worker, &holds, &self.place, &id)
+                        {
+                            self.turn = turn;
+                            cause.tell(&self.story, self.system);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if claimed && !stops.requested() {
+            tokio::select! {
+                () = stops.wait() => {}
+                () = tokio::time::sleep(LAST_WORDS) => {}
+            }
+        }
+        // From here nobody gets the device, and the hub is told so before it goes.
+        holds.end();
+        connector.devices_changed();
+        Ok(())
+    }
+
+    async fn make(&self, request: &LeaseRequest) -> Result<Made, String> {
+        let held = &self.worker.held;
+        let copied = Arc::new(Mutex::new(None));
+        let fill: Option<Fill> = held.baseline.image().map(|_| {
+            let (held, copied) = (held.clone(), copied.clone());
+            Box::new(move |folder: &Path| -> Result<(), String> {
+                let copy = held.copy_to(folder, false)?;
+                *copied.lock().unwrap_or_else(|error| error.into_inner()) = Some(copy);
+                Ok(())
+            }) as Fill
+        });
+        let made = self.worker.machine.make(request, fill).await?;
+        if let Some(copy) = copied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            self.story.say(
+                "baseline_copied",
+                if copy.cloned {
+                    "Copied the saved device."
+                } else {
+                    "Copied every file of the saved device: this volume cannot clone files."
+                },
+                &[
+                    ("copy_ms", &copy.ms.to_string()),
+                    ("cloned", if copy.cloned { "true" } else { "false" }),
+                ],
+            );
+        }
+        let device = &made.descriptor;
+        *self
+            .story
+            .device
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(device.id.clone());
+        self.story.say(
+            "provisioned",
+            &format!("Created {} ({}).", device.name, device.id),
+            &[],
+        );
+        Ok(made)
+    }
+
+    /// Starts the device in its turn; `None` when the worker was stopped meanwhile.
+    async fn warm_up(&self, id: &str) -> Result<Option<Measured>, String> {
+        let mut stops = self.worker.stops.clone();
+        let queued = Instant::now();
+        let turn = tokio::select! {
+            biased;
+            () = stops.wait() => return Ok(None),
+            turn = self.place.warm_boot() => turn?,
+        };
+        let began = Instant::now();
+        let start = self.worker.machine.start(id);
+        tokio::pin!(start);
+        let mut slow = std::pin::pin!(tokio::time::sleep(SLOW_START));
+        let mut told = false;
+        let measured = loop {
+            tokio::select! {
+                // The end gives up the start and waits for it.
+                () = stops.wait() => return Ok(None),
+                measured = &mut start => break measured?,
+                () = &mut slow, if !told => {
+                    told = true;
+                    self.story.stalled();
+                }
+            }
+        };
+        drop(turn);
+        self.story.say(
+            "warmed",
+            "Disposable device booted.",
+            &[
+                ("wait_ms", &(began - queued).as_millis().to_string()),
+                ("boot_ms", &began.elapsed().as_millis().to_string()),
+            ],
+        );
+        Ok(Some(measured))
+    }
+
+    fn holds(&self, device: &str, watch: Arc<LoadWatch>) -> Arc<Holds> {
+        let options = &self.worker.options;
+        let (place, read, system) = (self.place.clone(), self.worker.read.clone(), self.system);
+        let (machine, warm, id) = (self.worker.machine.clone(), options.warm, device.to_owned());
+        Holds::new(Parts {
+            device: device.to_owned(),
+            system: self.system,
+            guest: self.worker.machine.clone(),
+            load: Box::new(move || watch.latest(LOAD_FRESH_FOR).map(|reading| reading.report)),
+            ready: Box::new(move || {
+                place.verify_admission().is_ok()
+                    && room(&read(), system).is_ok()
+                    && (!warm || machine.runs(&id))
+            }),
+            rules: Rules {
+                grace: DEFAULT_GRACE,
+                load_limit: options.load_limit,
+                memory_limit: options.memory_limit,
+                max_lease: options.max_lease,
+            },
+            idle: options.idle,
+        })
+    }
+
+    fn host(&self, holds: Arc<Holds>, device: DeviceSummary) -> Result<Arc<Host>, String> {
+        let worker = &self.worker;
+        let files = private(&worker.options.state, FILES)?;
+        let mut tools = ToolHost::new(
+            DeviceRegistry::new(vec![worker.machine.clone().backend()]),
+            Arc::new(Approvals {
+                allowed: worker.options.allowed.clone(),
+                output: worker.output.clone(),
+            }),
+            Arc::new(NoObserver),
+        );
+        // The hub's circuit is the only way to the device.
+        tools.holds = Some(Arc::new(NoLocalAgents));
+        tools.headless = true;
+        tools.reviews = Arc::new(ReviewStore::new(files.join("Reviews")));
+        tools.paths = HostPaths::for_home(files);
+        Ok(Host::new(HostParts {
+            system: self.system,
+            hub: worker.options.hub.clone(),
+            holds,
+            tools: Arc::new(tools),
+            device,
+            leases: private(&worker.options.state, LEASES)?,
+            runtimes: worker.machine.versions(),
+            baselines: Some(Reporter::new(
+                worker.options.pool.clone(),
+                Some(worker.held.baseline.clone()),
+                android_sdk(),
+            )),
+            output: worker.output.clone(),
+        }))
+    }
+
+    async fn config(&self, watch: Arc<LoadWatch>) -> Result<ConnectorConfig, String> {
+        // The link wants the address of a page. This machine has none and the hub offers none for
+        // it, so whatever connects is let go at once.
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "Cannot listen on this machine's own address.")?;
+        let page = listener
+            .local_addr()
+            .map_err(|_| "Cannot listen on this machine's own address.")?;
+        tokio::spawn(async move {
+            while let Ok((connection, _)) = listener.accept().await {
+                drop(connection);
+            }
+        });
+        let mut config = ConnectorConfig::new(
+            self.worker.options.hub.clone(),
+            self.worker.token.clone(),
+            page,
+        );
+        config.load_watch = Some(watch);
+        config.sessions = true;
+        config.reports_events = true;
+        config.system = self.system;
+        config.service_headers = self.worker.headers.clone();
+        Ok(config)
+    }
+
+    /// The one way out: the device goes, then its place, and only in that order.
+    async fn end(&mut self) -> Result<(), String> {
+        let device = self
+            .story
+            .device
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if device.is_some() {
+            self.story
+                .say("retiring", "Deleting the disposable device.", &[]);
+        }
+        let mut gone = self.worker.machine.retire().await;
+        if gone.is_ok() {
+            gone = self.place.release();
+        }
+        self.turn = None;
+        match (&gone, device) {
+            (Ok(()), Some(device)) => {
+                // The files a tool kept for its agent are nobody's any more.
+                let _ = std::fs::remove_dir_all(self.worker.options.state.join(FILES));
+                self.story
+                    .say("retired", &format!("Deleted {device}."), &[]);
+            }
+            (Ok(()), None) => {}
+            (Err(_), _) => self.story.say(
+                "cleanup_unconfirmed",
+                "Worker retirement unconfirmed. Inspect private state and any pool slot.",
+                &[],
+            ),
+        }
+        gone
+    }
+}
+
+fn private(state: &Path, name: &str) -> Result<PathBuf, String> {
+    let folder = state.join(name);
+    store::ensure_dir(&folder)?;
+    Ok(folder)
+}
+
+/// Removes what the tools of an earlier device kept, when its worker did not get to it.
+pub fn forget_files(state: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(state.join(FILES)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err("Cannot remove the files of an earlier device.".into())
+        }
+        _ => Ok(()),
+    }
+}

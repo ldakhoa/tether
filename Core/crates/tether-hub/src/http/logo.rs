@@ -4,6 +4,7 @@ use super::{
     Body, Shared, account_error, accounts, error, full, json_response, member, not_member, secure,
     session_cookie,
 };
+use bytes::Bytes;
 use http::{HeaderValue, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
@@ -11,7 +12,7 @@ use image::ImageFormat;
 use std::sync::Arc;
 use std::time::Duration;
 
-const MAX_LOGO: usize = 2 * 1024 * 1024;
+const MAX_IMAGE: usize = 2 * 1024 * 1024;
 
 pub(super) fn read(shared: &Shared, request: &Request<Incoming>) -> Response<Body> {
     let Some(reader) = member(shared, request.headers()) else {
@@ -34,6 +35,60 @@ pub(super) fn read(shared: &Shared, request: &Request<Incoming>) -> Response<Bod
     secure(shared, response)
 }
 
+/// What the sender of an image is told when it cannot be taken.
+pub(super) struct Words {
+    pub kind: &'static str,
+    pub large: &'static str,
+    pub interrupted: &'static str,
+}
+
+const WORDS: Words = Words {
+    kind: "Choose a PNG or JPEG logo.",
+    large: "Choose a logo up to 2 MB.",
+    interrupted: "The logo upload was interrupted.",
+};
+
+/// An image as it was sent, not looked into yet.
+pub(super) struct Upload {
+    /// The sender's turn, to keep until the image is prepared.
+    pub turn: accounts::Turn,
+    pub bytes: Bytes,
+    pub format: ImageFormat,
+}
+
+/// Receives a PNG or JPEG from the person with `key`, who sends one at a time.
+pub(super) async fn uploaded(
+    shared: &Shared,
+    key: &str,
+    request: Request<Incoming>,
+    words: &Words,
+) -> Result<Upload, Response<Body>> {
+    let mime = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok());
+    let format = match mime {
+        Some("image/png") => ImageFormat::Png,
+        Some("image/jpeg") => ImageFormat::Jpeg,
+        _ => return Err(error(shared, StatusCode::BAD_REQUEST, words.kind)),
+    };
+    let Some(turn) = shared.sign_ins.member_turn(key).await else {
+        return Err(account_error(shared, accounts::Error::Busy(1)));
+    };
+    let body = Limited::new(request.into_body(), MAX_IMAGE).collect();
+    match tokio::time::timeout(Duration::from_secs(10), body).await {
+        Ok(Ok(body)) => Ok(Upload {
+            turn,
+            bytes: body.to_bytes(),
+            format,
+        }),
+        Ok(Err(e)) if e.is::<http_body_util::LengthLimitError>() => {
+            Err(error(shared, StatusCode::PAYLOAD_TOO_LARGE, words.large))
+        }
+        _ => Err(error(shared, StatusCode::BAD_REQUEST, words.interrupted)),
+    }
+}
+
 pub(super) async fn upload(
     shared: &Arc<Shared>,
     request: Request<Incoming>,
@@ -53,46 +108,14 @@ pub(super) async fn upload(
     {
         return account_error(shared, accounts::Error::Forbidden);
     }
-    let mime = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok());
-    let format = match mime {
-        Some("image/png") => ImageFormat::Png,
-        Some("image/jpeg") => ImageFormat::Jpeg,
-        _ => {
-            return error(
-                shared,
-                StatusCode::BAD_REQUEST,
-                "Choose a PNG or JPEG logo.",
-            );
-        }
-    };
-    let Some(turn) = shared.sign_ins.member_turn(&admin.key).await else {
-        return account_error(shared, accounts::Error::Busy(1));
-    };
-    let body = Limited::new(request.into_body(), MAX_LOGO).collect();
-    let bytes = match tokio::time::timeout(Duration::from_secs(10), body).await {
-        Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(e)) if e.is::<http_body_util::LengthLimitError>() => {
-            return error(
-                shared,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Choose a logo up to 2 MB.",
-            );
-        }
-        _ => {
-            return error(
-                shared,
-                StatusCode::BAD_REQUEST,
-                "The logo upload was interrupted.",
-            );
-        }
+    let upload = match uploaded(shared, &admin.key, request, &WORDS).await {
+        Ok(upload) => upload,
+        Err(refused) => return refused,
     };
     let worker = Arc::clone(shared);
     let changed = tokio::task::spawn_blocking(move || {
-        let _turn = turn;
-        let logo = accounts::Logo::from_upload(&bytes, format)?;
+        let _turn = upload.turn;
+        let logo = accounts::Logo::from_upload(&upload.bytes, upload.format)?;
         // apply checks the original cookie again and the state transaction
         // verifies that this member is still a workspace administrator.
         accounts::apply(

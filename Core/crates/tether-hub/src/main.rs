@@ -3,9 +3,12 @@
 
 use std::process::ExitCode;
 
+use tether_hub::administration::command as administration;
 use tether_hub::command::{
-    self, ACCESS_OPTIONS, COMPONENT_OPTIONS, Command, ComponentCommand, Settings,
+    self, ACCESS_OPTIONS, COMPONENT_OPTIONS, Command, ComponentCommand, INIT_OPTIONS, Init,
+    Settings, UPDATE_OPTIONS, UpdateCommand,
 };
+use tether_hub::init::Front;
 
 const PROGRAM: &str = "tether-hub";
 
@@ -42,16 +45,41 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
             settings.set_option(setting.key, text);
             continue;
         }
-        // `component` has options of its own, `--host` among them, which may repeat.
-        if words.first().is_some_and(|word| word == "component")
-            && let Some((_, takes)) = COMPONENT_OPTIONS
-                .iter()
-                .find(|(name, takes)| flag == format!("--{name}") && (*takes || inline.is_none()))
+        // `component` has options of its own, `--host` among them, which may repeat, and so have
+        // `host update` and `init`.
+        let own: &[(&str, bool)] = match words.as_slice() {
+            [first, ..] if first == "component" => COMPONENT_OPTIONS,
+            [first, second, ..] if first == "host" && second == "update" => UPDATE_OPTIONS,
+            [first, ..] if first == "init" => INIT_OPTIONS,
+            _ => &[],
+        };
+        if let Some((_, takes)) = own
+            .iter()
+            .find(|(name, takes)| flag == format!("--{name}") && (*takes || inline.is_none()))
         {
             let text = if *takes { Some(value(&flag)?) } else { None };
             words.push(flag);
             words.extend(text);
             continue;
+        }
+        // So do the administrator's commands. What follows a lone `--` is no option.
+        if administration::begins(&words)
+            && let Some(name) = flag.strip_prefix("--")
+        {
+            if name.is_empty() && inline.is_none() {
+                words.push(argument);
+                words.extend(arguments);
+                break;
+            }
+            let known = tether_hub_link::administration::OPTIONS
+                .iter()
+                .find(|(option, takes)| *option == name && (*takes || inline.is_none()));
+            if let Some((_, takes)) = known {
+                let text = if *takes { Some(value(&flag)?) } else { None };
+                words.push(flag);
+                words.extend(text);
+                continue;
+            }
         }
         match flag.as_str() {
             "--event" => event = Some(value("--event")?),
@@ -93,11 +121,23 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
         let operation: Vec<&str> = words[1..].iter().map(String::as_str).collect();
         ComponentCommand::parse(&operation)?;
     }
+    if words[0] == "host" && words.get(1).is_some_and(|word| word == "update") {
+        let operation: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+        UpdateCommand::parse(&operation)?;
+    }
+    if words[0] == "init" {
+        Init::parse(&words[1..])?;
+    }
+    if administration::begins(&words) {
+        administration::parse(&words)?;
+    }
     if let Some(file) = request {
         words.extend(["--request".to_owned(), file]);
     }
     let command = match Command::parse(&words) {
         Some(Command::Component { operation, .. }) => Command::Component { operation, json },
+        Some(Command::HostUpdate { operation, .. }) => Command::HostUpdate { operation, json },
+        Some(Command::Administration { command, .. }) => Command::Administration { command, json },
         Some(Command::Status { .. }) => Command::Status { json },
         Some(Command::Logs { options, .. }) => Command::Logs { json, options },
         Some(Command::Usage { csv, since, by, .. }) => Command::Usage {
@@ -112,7 +152,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
         }
         Some(_) if json => {
             return Err(
-                "--json goes with status, access, component, config list, logs, events or usage."
+                "--json goes with status, holds, release, settings, token, device, access, component, host update, config list, logs, events or usage."
                     .into(),
             );
         }
@@ -176,20 +216,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let code = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime.block_on(run(arguments)),
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    };
+    let code = run(arguments);
     if let Some(capture) = capture {
         capture.finish();
     }
     code
 }
 
-async fn run(arguments: Vec<String>) -> ExitCode {
+fn run(arguments: Vec<String>) -> ExitCode {
     let (command, settings) = match parse(arguments.into_iter()) {
         Ok(Invocation::Help) => {
             print!("{}", command::usage(PROGRAM));
@@ -202,7 +236,49 @@ async fn run(arguments: Vec<String>) -> ExitCode {
         }
     };
     let settings = settings.with_environment(|name| std::env::var(name).ok());
-    match command::run(&command, &settings, PROGRAM, &mut std::io::stdout()).await {
+    if let Command::Init(init) = &command {
+        let front = Front {
+            program: PROGRAM,
+            joins: false,
+            install: &|words| tether_hub::service::run(words, &serve_settings),
+        };
+        return match tether_hub::init::run(init, &settings, &front, &mut std::io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("{}", problem.message());
+                ExitCode::from(u8::try_from(problem.status()).unwrap_or(1))
+            }
+        };
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Command::Administration { command, json } = &command {
+        let done = runtime.block_on(administration::run(
+            command,
+            &settings,
+            *json,
+            &mut std::io::stdout(),
+        ));
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(failure) => {
+                eprintln!("{}", failure.message);
+                ExitCode::from(if failure.usage { 2 } else { 1 })
+            }
+        };
+    }
+    let ran = runtime.block_on(command::run(
+        &command,
+        &settings,
+        PROGRAM,
+        &mut std::io::stdout(),
+    ));
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -262,6 +338,104 @@ mod tests {
                 "--remove",
                 "--public",
             ],
+        ] {
+            assert!(read(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn init_takes_its_options_and_every_setting() {
+        let read = |arguments: &[&str]| parse(arguments.iter().map(|word| (*word).to_owned()));
+        let Ok(Invocation::Run(Command::Init(init), settings)) = read(&[
+            "init",
+            "--admin-email=ana@example.com",
+            "--public-origin",
+            "https://fleet.example.com",
+            "--admin-password-file",
+            "/Users/someone/password",
+            "--lease-max=2h",
+            "--yes",
+            "--force",
+        ]) else {
+            panic!("expected init");
+        };
+        assert_eq!(
+            init,
+            Init {
+                admin_email: Some("ana@example.com".into()),
+                admin_password_file: Some("/Users/someone/password".into()),
+                yes: true,
+                force: true,
+                ..Init::default()
+            }
+        );
+        assert_eq!(
+            settings.get("public-origin"),
+            Some("https://fleet.example.com")
+        );
+        assert_eq!(settings.get("lease-max"), Some("2h"));
+        for arguments in [
+            &["init", "here"][..],
+            &["init", "--admin-email"],
+            &["init", "--admin-email="],
+            &["init", "--admin-password", "a secret of mine"],
+            &["init", "--yes=1"],
+            &["init", "--json"],
+            &["serve", "--force"],
+            &["serve", "--admin-email", "ana@example.com"],
+            &["admin", "init", "--force"],
+        ] {
+            assert!(read(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn administration_takes_options_of_its_own() {
+        let read = |arguments: &[&str]| parse(arguments.iter().map(|word| (*word).to_owned()));
+        for arguments in [
+            &["holds", "--json"][..],
+            &[
+                "release",
+                "h1",
+                "--reason",
+                "Needed",
+                "--state-dir",
+                "/Users/someone/hub",
+            ],
+            &["release", "--host=studio-mac", "--yes"],
+            &["token", "revoke", "--unused-for", "90d", "--yes"],
+            &["token", "revoke", "--", "--an-id"],
+            &["device", "list", "--json"],
+            &["device", "tag", "studio-mac/Pixel_9", "--set", "ci,gpu"],
+            &["device", "tag", "studio-mac/Pixel_9", "--clear"],
+            &[
+                "token",
+                "create",
+                "--admin",
+                "--name",
+                "Night shift",
+                "--days",
+                "30",
+            ],
+        ] {
+            assert!(
+                matches!(
+                    read(arguments),
+                    Ok(Invocation::Run(Command::Administration { .. }, _))
+                ),
+                "{arguments:?}"
+            );
+        }
+        for arguments in [
+            &["release"][..],
+            &["device"],
+            &["device", "tag", "d1", "--set", "Not a tag"],
+            &["device", "tag", "d1", "--set", "ci", "--clear"],
+            &["release", "--all", "--follow"],
+            &["release", "--all", "--lines", "3"],
+            &["holds", "--csv"],
+            &["status", "--reason", "Needed"],
+            &["token", "create", "--name", "Night shift", "--days", "30"],
         ] {
             assert!(read(arguments).is_err(), "{arguments:?}");
         }

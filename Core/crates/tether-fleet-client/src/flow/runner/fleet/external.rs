@@ -11,7 +11,7 @@ use tether_hub_link::refusal::Code;
 
 use super::{Device, Fleet, LOST, Row, request, wait};
 use crate::flow::{
-    fleet::Signals,
+    fleet::{ALL_BUSY, NO_MATCH, NO_TIER, Signals},
     record::{
         junit::{CommandResult, Preparation, publish_command},
         metadata,
@@ -236,6 +236,8 @@ fn driver(args: &[String], native: &str, row: &Row) -> Command {
         crate::token::VARIABLE,
         crate::token::FILE_VARIABLE,
         "TETHER_HUB_RUN_TOKEN",
+        tether_hub_link::administration::TOKEN_VARIABLE,
+        tether_hub_link::administration::TOKEN_FILE_VARIABLE,
         "TETHER_HUB_TOKEN",
         "TETHER_DEVICE",
         "ANDROID_SERIAL",
@@ -254,8 +256,11 @@ fn driver(args: &[String], native: &str, row: &Row) -> Command {
 /// The code of a fixed sentence that kept the command from running, or stopped it. Where that is
 /// neither a refusal nor a missing device the status stays 2: a 1 would look like the command's
 /// own.
-fn fault(message: &str) -> Problem {
+pub(super) fn fault(message: &str) -> Problem {
     let code = match message {
+        NO_MATCH => Code::NoSuchDevice,
+        ALL_BUSY => Code::DeviceBusy,
+        NO_TIER => Code::ServiceTierUnavailable,
         super::EXPIRED => Code::QueueExpired,
         super::QUEUE_FULL => Code::QueueFull,
         super::TAKEN => Code::DeviceBusy,
@@ -563,6 +568,14 @@ pub fn external(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_nobody_has_or_lends_keeps_its_exit_status_as_a_sentence() {
+        assert_eq!(fault(NO_MATCH).exit_status(), exit::REFUSED);
+        assert_eq!(fault(NO_TIER).exit_status(), exit::REFUSED);
+        assert_eq!(fault(ALL_BUSY).exit_status(), exit::NO_DEVICE);
+        assert_eq!(fault("Something else.").exit_status(), exit::USAGE);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

@@ -130,8 +130,10 @@ includes a `revision`, also pass it to `connect_device`. If the hub has seen the
 disappear, its reported identity change or the Mac reconnect, a stale revision prevents
 a new claim. List devices again and review the new choice.
 
-To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MCP
-`connect_device`. Omit it for immediate admission. The hub starts with the oldest request
+To wait for a pinned device, pass its revision and `waitSeconds` to MCP
+`connect_device`, up to the hub's [longest wait](fleet-configuration.md#how-long-a-request-waits).
+Omit it for immediate admission, or for the wait in the device's `queueWaitSeconds` when the hub's
+operator set one; 0 never waits. The hub starts with the oldest request
 for that device on the current Mac connection. After a queued grant, the
 same account's remaining requests move behind other accounts already waiting
 for that device. Each account keeps its own request order across tokens.
@@ -159,7 +161,9 @@ alternatives for a pinned request. More than three alternatives require the
 never silently drops choices. Each Mac still enforces its per-account limit.
 
 The hub validates the entire list against the token's current pool grants
-before queueing. By default it tries the primary first, then candidates in list order.
+before queueing. By default it tries the primary first, then candidates in list order, unless the
+operator set [`routing`](fleet-configuration.md#how-long-a-request-waits) to `warm`. `routing:
+"list"` keeps the order either way, and the answer of `connect_device` says which rule was used.
 
 To let the hub choose a warm worker, add `routing: "warm"` to `connect_device`
 with at least one alternative. On the WebSocket pool route put `&routing=warm`
@@ -208,6 +212,12 @@ For a test launch on an iPhone or iPad simulator, pass `environment` with the ap
 build. For example, use `"environment": {"QA_FIXTURE":"empty"}`. This restarts the app
 with fresh Mac approval. [Fleet launch variables](flows.md#fleet-launch-variables)
 describe allowed names and values. End capture first. Keep secrets out of the request.
+
+The hub's operator can give an app [launch defaults](fleet-configuration.md#launch-defaults),
+such as the address of a staging server. A `launch_app` of that app gets them without naming them,
+what you pass wins, and the answer ends with a line that names what the hub added. An app that
+gets any is restarted if it runs, so `terminate_running: false` is refused. If such a launch fails,
+the answer is a sentence of the hub for that kind of failure, not the Mac's own text.
 
 `launch_app` also takes `arguments` (named strings, numbers or booleans, restarting the app, with the same rules as
 a flow's launch) and `wait_seconds` (1 to 120, default 30), how long to wait for the app to draw. It returns as soon
@@ -264,6 +274,12 @@ connection. One-off HTTP inspections use the same reservation. A second agent,
 even with the same token, must wait for release and try again. The device list
 reports `busy: true` during this interval, including while the Mac is deciding
 whether to grant control. The Mac still checks ownership, permissions and load.
+If the device stops by itself during the hold, the next call says so: the reply has the code
+[`device_stopped`](fleet-api.md#codes), the step did not run or did not finish, and the hold has
+ended. Nothing is tried again. Connect to a device again and check what the last step left behind.
+Without another call the hold ends five minutes after the device stopped. A Mac from before this
+answers with the step's own error instead.
+
 If the Mac reports that the device disappeared or its identity changed, the
 hub cancels that device’s agent connection or inspection. A change in boot
 state alone keeps the reservation. During explicit release, a retiring
@@ -515,6 +531,9 @@ other bytes. One approval at the Mac covers the whole action. Clearing app data 
 time, so `--allow` on the host cannot answer it: someone at the Mac, or at the terminal that
 runs `tether serve`, approves it.
 
+The launch of a restart gets no [launch defaults](fleet-configuration.md#launch-defaults) of the
+hub; for an app that has some, the answer says so, and `launch_app` starts it with them.
+
 It is refused before anything restarts when the hold installed no build or another one, the
 build is gone from the library, the Mac's Tether is too old (it says so), capture is on, or the
 Mac would not start the device now (it is cleaning up, or a Mac reserved for agents is at its
@@ -538,11 +557,34 @@ happens to the device when the hold ends during one is in
 
 ### Choosing by tag
 
-A Mac's owner can give its devices [tags](fleet-macs.md#tags). `--tag ci,office` on `devices list`,
+A Mac's owner can give its devices [tags](fleet-macs.md#tags), and an administrator can add some [from
+the hub](fleet-macs.md#tags-from-the-hub). `--tag ci,office` on `devices list`,
 `devices explain`, `connect` and `flow run` keeps the devices that carry all of them, and `require` takes
-`tag=ci,tag=office` beside the traits below. A tag is the Mac's own statement and never stands in for a
-profile. To limit a token to tagged devices of a Mac, add `"tags": ["ci"]` to that Mac's entry in
+`tag=ci,tag=office` beside the traits below. A tag never stands in for a profile. To limit a token to tagged devices of a Mac, add `"tags": ["ci"]` to that Mac's entry in
 `device-pools.json`: it narrows the grant and never widens it.
+
+### What the Mac measures
+
+An updated Mac reports what it read of each simulator and emulator, from the device, its image or
+its own hardware. `devices list --json`, `devices explain` and the MCP tools show it as `traits`:
+
+| Trait | Values | Where it comes from |
+| --- | --- | --- |
+| `abi` | `arm64-v8a`, `x86_64`, `arm64`, … | Android: what the running guest says, or its image while it is off. Simulators: the runtime. A device that runs several lists its own first and meets each. |
+| `gpu` | `hardware`, `software` | Android: the renderer the running guest names. Simulators: `hardware` on a Mac with a Metal device. |
+| `form` | `phone`, `tablet`, `foldable`, `watch`, `tv`, `headset` | The device type, or the guest and its configured screen and hinge. |
+| `modelKey` | `apple/iphone-17-pro`, `google/pixel-9`, `generic/android-phone` | The model under one name on every Mac. |
+| `retention` | `discarded`, `kept` | `discarded` for a guest that is deleted after one lease. It says nothing else about the guest. |
+
+```sh
+tether-fleet devices explain --require 'form=foldable,gpu=hardware,retention=discarded' --json
+tether-fleet devices list --model apple/iphone-17-pro --json
+```
+
+A trait the Mac could not measure is left out, never guessed. An emulator that is off has no `gpu`,
+and one that has just booted gets it a moment after its first listing. A Mac from before these
+traits reports none. `require` then answers `unreported` and a booking is refused, unless the operator
+declared the trait in a profile.
 
 ### Device profiles
 
@@ -576,6 +618,11 @@ element could be
 Use one entry per session ID. The hub rejects malformed traits and any
 attempt to declare isolation. Restart the hub to apply a policy change.
 Matching requires the same pool grant, session ID, model and OS version.
+A declaration never replaces what the [Mac measured](#what-the-mac-measures). When the two differ,
+the device's `conflicts` names the trait, and the device meets neither value until you correct the
+profile. A profile written for an older Mac may use other words: `gpu=metal` and `abi=arm64` on an
+emulator conflict with the measured `hardware` and `arm64-v8a`. Remove what the Mac now measures.
+`modelKey` can be declared; `retention` cannot.
 Refresh declarations whenever the image or host changes. They are visible
 to authorized device clients. Never include private names or credentials.
 [Check readiness](fleet-cli.md#check-a-request-before-claiming) before booking.

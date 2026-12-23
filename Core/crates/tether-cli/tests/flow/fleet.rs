@@ -13,6 +13,9 @@ use tokio::time::timeout;
 
 use super::*;
 
+#[path = "finish.rs"]
+mod finish;
+
 const CONTROL: &str = "test-fleet-device-token";
 const REPORT: &str = "test-fleet-report-token";
 const RUN: &str = "00000000-0000-4000-8000-00000000a001";
@@ -30,8 +33,18 @@ struct Hub {
     listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
     build: Value,
+    /// The `items` of the hub's launch defaults; none when null.
+    launch_defaults: Value,
+    /// Lists no launch defaults, and gives an app a variable from this launch on, counted from 1.
+    variables_from: Option<usize>,
+    /// Those launches fail on the Mac.
+    fails_with_variables: bool,
+    /// Those launches wait for another device's first `back`, which waits for their release.
+    beside_another: bool,
     elements: Vec<Value>,
     edit_on_release: Option<PathBuf>,
+    /// The screen is empty in every hold after this many.
+    elements_in_holds: usize,
     refuse: &'static str,
     /// The HTTP status the hub answers `refuse` with.
     refuse_status: u16,
@@ -53,7 +66,12 @@ impl Default for Hub {
             devices: vec![row("A")],
             elements: Vec::new(),
             edit_on_release: None,
+            elements_in_holds: usize::MAX,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
+            launch_defaults: Value::Null,
+            variables_from: None,
+            fails_with_variables: false,
+            beside_another: false,
             refuse: "",
             refuse_status: 403,
             refusal: PRIVATE,
@@ -91,6 +109,27 @@ impl Hub {
 
     fn log(&self, action: &str, value: Value) {
         self.log.lock().unwrap().push((action.into(), value));
+    }
+
+    fn count(&self, action: &str) -> usize {
+        let log = self.log.lock().unwrap();
+        log.iter()
+            .filter(|(path, _)| path.ends_with(action))
+            .count()
+    }
+
+    fn holds(&self) -> usize {
+        self.count(":hold")
+    }
+
+    async fn seen(&self, action: &str) {
+        timeout(Duration::from_secs(5), async {
+            while self.count(action) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing {action}"));
     }
 
     async fn device(&self, socket: Socket, id: &str) {
@@ -176,6 +215,32 @@ impl Hub {
                     "check_flow" => Reply::Done {
                         text: "flow-ready".into(),
                     },
+                    "launch_app" if !self.launch_defaults.is_null() => Reply::Done {
+                        text: format!("Launched.\n{HUB_ADDED}"),
+                    },
+                    "launch_app"
+                        if (self.variables_from)
+                            .is_some_and(|first| self.count(":launch_app") >= first) =>
+                    {
+                        if self.beside_another {
+                            self.seen(":go_back").await;
+                        }
+                        if self.fails_with_variables {
+                            Reply::Failed {
+                                message: format!("{PRIVATE}\n{HUB_ADDED_TO_FAILED}"),
+                            }
+                        } else {
+                            Reply::Done {
+                                text: format!("Launched.\n{HUB_ADDED}"),
+                            }
+                        }
+                    }
+                    "go_back" if self.beside_another => {
+                        self.seen(":disconnect_device").await;
+                        Reply::Done {
+                            text: PRIVATE.into(),
+                        }
+                    }
                     agent::PREPARE_NETWORK => {
                         assert!(request.arguments.is_empty());
                         Reply::Done {
@@ -241,10 +306,17 @@ impl Hub {
                         mime: "image/png".into(),
                         data: STANDARD.encode(TINY_PNG),
                     },
-                    "query_ui_tree" => Reply::Done {
-                        text: json!({"screen":{"width":320,"height":480},"elements":self.elements})
-                            .to_string(),
-                    },
+                    "query_ui_tree" => {
+                        let elements: &[Value] = if self.holds() > self.elements_in_holds {
+                            &[]
+                        } else {
+                            &self.elements
+                        };
+                        Reply::Done {
+                            text: json!({"screen":{"width":320,"height":480},"elements":elements})
+                                .to_string(),
+                        }
+                    }
                     _ => {
                         assert!(request.operation().is_some() || request.build_id().is_some());
                         Reply::Done {
@@ -285,6 +357,17 @@ impl Hub {
         assert!(headers.contains(&format!("authorization: bearer {token}\r\n")));
         if let Some(id) = path.strip_prefix("/api/v1/devices/") {
             self.device(socket, id).await;
+            return;
+        }
+        // A run that launches an app asks what the hub adds to it. The traces leave this out.
+        if path == "/api/v1/launch-defaults" {
+            let items = if self.launch_defaults.is_null() {
+                json!([])
+            } else {
+                self.launch_defaults.clone()
+            };
+            let data = json!({ "items": items }).to_string();
+            socket.write_all(format!("HTTP/1.1 200 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
             return;
         }
         let length = headers
@@ -368,6 +451,16 @@ impl Hub {
     }
 
     fn run(self, world: &World, args: &[&str], env: &[(&str, &str)]) -> (Ran, Trace) {
+        self.command(world, "run", args, env)
+    }
+
+    fn command(
+        self,
+        world: &World,
+        verb: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (Ran, Trace) {
         let hub = Arc::new(self);
         let server = hub.clone();
         let listener = world
@@ -394,7 +487,7 @@ impl Hub {
                 job.unwrap();
             }
         });
-        let mut words = vec!["flow", "run", "--hub", &origin, "--verbose", "--json"];
+        let mut words = vec!["flow", verb, "--hub", &origin, "--verbose", "--json"];
         words.extend_from_slice(args);
         let mut vars = vec![
             ("TETHER_HUB_API_TOKEN", CONTROL),
@@ -653,6 +746,210 @@ fn fleet_launch_settings_check_ios_before_install_and_hide_the_entire_run() {
     assert_eq!(refused.code, 2);
     assert!(trace.actions().is_empty());
     assert!(!refused.stdout.contains(PRIVATE) && !refused.stderr.contains(PRIVATE));
+}
+
+const HUB_ADDED: &str = "Launch defaults from the hub: variables APP_TOKEN.";
+const HUB_ADDED_TO_FAILED: &str =
+    "Launch defaults from the hub were part of this launch: variables APP_TOKEN.";
+
+#[test]
+fn a_launch_the_hub_gives_variables_is_private_and_its_record_names_them() {
+    let world = allow();
+    file(&world, "launch.yaml", "steps: [launchApp]");
+    let hub = Hub {
+        launch_defaults: json!([{
+            "app": "com.example.Notes",
+            "arguments": [],
+            "environment": ["APP_TOKEN"],
+        }]),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "launch.yaml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    assert_eq!(trace.payload("/flows/0")["steps"][0]["message"], HUB_ADDED);
+    // Variables may show on screen: no screen leaves the device, asked for or not.
+    assert!(
+        !trace.paths().iter().any(|path| path.contains("screenshot")),
+        "{trace:?}"
+    );
+}
+
+/// What the hub got of `trace` after its last launch of an app.
+fn after_the_last_launch(trace: &Trace) -> &[(String, Value)] {
+    let launch = (trace.0.iter())
+        .rposition(|(path, _)| path.ends_with(":launch_app"))
+        .unwrap();
+    &trace.0[launch + 1..]
+}
+
+#[test]
+fn a_variable_the_hub_adds_during_a_run_ends_it_and_nothing_more_is_shared() {
+    let world = allow();
+    file(&world, "first.yaml", "steps: [launchApp, back]");
+    file(&world, "second.yaml", "steps: [launchApp, {button: home}]");
+    file(&world, "third.yaml", "steps: [{button: home}]");
+    let hub = Hub {
+        variables_from: Some(2),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "first.yaml",
+            "second.yaml",
+            "third.yaml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--retries",
+            "2",
+            "--share-live",
+            "--share-screenshots",
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    // The first flow began before the variable was there and is shared as asked.
+    assert!(trace.actions().contains(&"A:screenshot"), "{trace:?}");
+    assert!(trace.actions().contains(&"A:share_live"), "{trace:?}");
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    let later = after_the_last_launch(&trace);
+    let paths: Vec<&str> = later
+        .iter()
+        .map(|(path, _)| path.as_str())
+        // The upload of the first flow's video may have been under way.
+        .filter(|path| !path.contains("/flows/0/video/"))
+        .collect();
+    let report = |suffix: &str| format!("/api/v1/runs/{RUN}/{suffix}");
+    assert_eq!(
+        paths,
+        [
+            "A:disconnect_device",
+            &report("flows/1"),
+            &report("flows/2"),
+            &report("finish"),
+        ],
+        "{trace:?}"
+    );
+    let result = trace.payload("/flows/1");
+    assert_eq!(result["failureKind"], "environment");
+    assert_eq!(result["steps"].as_array().unwrap().len(), 1);
+    let reason = result["steps"][0]["message"].as_str().unwrap();
+    assert!(reason.contains("private from its first step"), "{reason}");
+    for (path, payload) in later {
+        let text = payload.to_string();
+        for part in ["deviceId", "deviceName", "screenshot", "videoPending"] {
+            assert!(!text.contains(part), "{path}: {text}");
+        }
+    }
+    let finish = trace.payload("/finish");
+    assert_eq!(finish["status"], "aborted");
+    assert_eq!(finish["exitCode"], 2);
+    assert_eq!(finish["errorMessage"], reason);
+    let flows = ran.json()["flows"].clone();
+    assert_eq!(flows[1]["steps"][0]["note"], HUB_ADDED);
+    assert_eq!(flows[2]["steps"], json!([]));
+    for flow in [&flows[1], &flows[2]] {
+        assert_eq!(flow["problem"]["kind"], "environment");
+        let message = flow["problem"]["message"].as_str().unwrap();
+        assert!(message.ends_with(reason), "{message}");
+        assert!(flow.get("attempts").is_none(), "{flow}");
+    }
+}
+
+#[test]
+fn a_variable_on_one_device_ends_the_flows_of_the_others_before_their_next_step() {
+    let world = allow();
+    file(&world, "launch.yaml", "steps: [launchApp, {button: home}]");
+    file(&world, "other.yaml", "steps: [back, {button: home}]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        variables_from: Some(1),
+        beside_another: true,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "launch.yaml",
+            "other.yaml",
+            "--parallel",
+            "2",
+            "--build",
+            "7",
+            "--share-live",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    let sent = |tool: &str| {
+        (trace.actions().iter())
+            .filter(|action| action.ends_with(tool))
+            .count()
+    };
+    assert_eq!(sent(":press_button"), 0, "{trace:?}");
+    assert_eq!(sent(":screenshot"), 0, "{trace:?}");
+    assert_eq!(sent(":disconnect_device"), 2, "{trace:?}");
+    let other = trace.payload("/flows/1");
+    assert_eq!(other["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(other["steps"][0]["status"], "passed");
+    assert_eq!(other["failureKind"], "environment");
+    for suffix in ["/flows/0", "/flows/1"] {
+        assert!(trace.payload(suffix).get("deviceId").is_none(), "{trace:?}");
+    }
+}
+
+#[test]
+fn a_failed_launch_with_a_variable_of_the_hub_ends_the_run_too() {
+    let world = allow();
+    file(&world, "launch.yaml", "steps: [launchApp, back]");
+    file(&world, "next.yaml", "steps: [back]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        variables_from: Some(1),
+        fails_with_variables: true,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "launch.yaml",
+            "next.yaml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--share-live",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    assert_eq!(trace.actions().last(), Some(&"A:disconnect_device"));
+    assert!(!trace.actions().contains(&"A:go_back"), "{trace:?}");
+    assert!(!trace.actions().contains(&"A:screenshot"), "{trace:?}");
+    let flow = ran.json()["flows"][0].clone();
+    assert_eq!(flow["steps"][0]["note"], HUB_ADDED_TO_FAILED);
+    let message = flow["problem"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("may have reached the device")
+            && message.contains("The hub added variables"),
+        "{message}"
+    );
 }
 
 #[test]

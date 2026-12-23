@@ -584,6 +584,11 @@ pub fn run_with_hub_tokens(args: &[String], hub_token: &Given, run_token: Option
     if let Some((words, only)) = service::words(args) {
         return service::run(words, only);
     }
+    if let [first, words @ ..] = args
+        && first == "update"
+    {
+        return service::update(words);
+    }
     let mut args = args.to_vec();
     let capture = match service::log_capture(&mut args) {
         Ok(capture) => capture,

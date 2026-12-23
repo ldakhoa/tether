@@ -36,10 +36,62 @@ impl SystemImage {
         format!("system-images;{};{};{}", self.platform, self.tag, self.abi)
     }
 
-    /// The folder relative to the SDK, as an AVD's `image.sysdir.1` names it.
+    /// The folder relative to the SDK, as an AVD's `image.sysdir.1` names it, and the id by which
+    /// a saved device names its image.
     pub fn relative_folder(&self) -> String {
         format!("system-images/{}/{}/{}/", self.platform, self.tag, self.abi)
     }
+
+    /// The Android version of the image, as the Mac app names it for the same API level.
+    pub fn version(&self) -> String {
+        android_version(self.api)
+    }
+
+    /// The ABIs whose apps run on this image, which may translate some: Google's images for
+    /// x86_64 usually run arm64 apps too. The image's own ABI alone when it does not say.
+    pub fn app_abis(&self) -> Vec<String> {
+        let own = vec![self.abi.clone()];
+        let Ok(text) = fs::read_to_string(self.folder.join("build.prop")) else {
+            return own;
+        };
+        text.lines()
+            .find_map(|line| {
+                line.strip_prefix("ro.system.product.cpu.abilist=")
+                    .or_else(|| line.strip_prefix("ro.product.cpu.abilist="))
+            })
+            .map(|list| {
+                list.split(',')
+                    .map(|abi| abi.trim().to_owned())
+                    .filter(|abi| !abi.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|list| !list.is_empty())
+            .unwrap_or(own)
+    }
+}
+
+fn android_version(api: u32) -> String {
+    match api {
+        21 => "5.0",
+        22 => "5.1",
+        23 => "6.0",
+        24 => "7.0",
+        25 => "7.1",
+        26 => "8.0",
+        27 => "8.1",
+        28 => "9",
+        29 => "10",
+        30 => "11",
+        31 => "12",
+        32 => "12L",
+        33 => "13",
+        34 => "14",
+        35 => "15",
+        36 => "16",
+        37 => "17",
+        _ => return format!("API {api}"),
+    }
+    .to_owned()
 }
 
 /// The ABI of system images this machine runs without translation.
@@ -387,6 +439,26 @@ pub(crate) mod tests {
                 .platform,
             "android-35-ext19"
         );
+    }
+
+    #[test]
+    fn an_image_says_its_version_and_whose_apps_it_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = fake_sdk(folder.path());
+        let image = sdk.image(Some("35"), "arm64-v8a").unwrap();
+        assert_eq!(image.version(), "15");
+        assert_eq!(android_version(99), "API 99");
+        // Without a build.prop, the ABI in its folder's name.
+        assert_eq!(image.app_abis(), ["arm64-v8a"]);
+        let properties = image.folder.join("build.prop");
+        fs::write(&properties, "ro.a=b\nro.system.product.cpu.abilist=\n").unwrap();
+        assert_eq!(image.app_abis(), ["arm64-v8a"]);
+        fs::write(
+            &properties,
+            "ro.a=b\nro.system.product.cpu.abilist=x86_64, arm64-v8a\n",
+        )
+        .unwrap();
+        assert_eq!(image.app_abis(), ["x86_64", "arm64-v8a"]);
     }
 
     #[test]

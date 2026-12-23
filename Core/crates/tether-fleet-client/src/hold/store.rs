@@ -50,6 +50,9 @@ pub(super) struct Record {
     pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// What the machine runs, when it is not a Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_system: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

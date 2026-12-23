@@ -10,7 +10,6 @@ mod tunnel;
 mod upstream;
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::conditions::ConnShape;
 use crate::device::DeviceState;
 use crate::engine::Inner;
+use crate::model::Bind;
 use crate::policy;
 use crate::setup;
 use body::ProxyBody;
@@ -38,8 +38,8 @@ use upstream::{Proto, Target, TlsTarget, Upstream};
 pub(crate) struct Conn {
     pub inner: Arc<Inner>,
     pub device: Arc<DeviceState>,
-    /// The client's address, for the target policy.
-    pub client: IpAddr,
+    /// Whether the proxy may connect to this Mac's loopback for this client.
+    pub reaches_loopback: bool,
     /// Cancelled when the listener stops, or when network conditions drop the connection;
     /// ends every task of the connection.
     pub token: CancellationToken,
@@ -65,6 +65,7 @@ pub(crate) fn spawn_listener(
     inner: Arc<Inner>,
     device: Arc<DeviceState>,
     listener: TcpListener,
+    bind: Bind,
     token: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -104,7 +105,7 @@ pub(crate) fn spawn_listener(
             let conn = Conn {
                 inner: Arc::clone(&inner),
                 device: Arc::clone(&device),
-                client: peer.ip().to_canonical(),
+                reaches_loopback: policy::reaches_loopback(bind, peer.ip()),
                 token: token.clone(),
                 shape,
             };

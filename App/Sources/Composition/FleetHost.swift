@@ -210,7 +210,7 @@ struct FleetHosting: Sendable {
             let shutdownStore = try SessionShutdownStore(state: state)
             let usb = FleetUSBDevices(registry: registry)
             await registry.observeLifecycle(usb)
-            let devices = DeviceRegistry(backends: backends + [usb])
+            let devices = DeviceRegistry(backends: backends + [usb], stops: registry.stops)
             await devices.start()
             await devices.refresh()
             let sharing = await HostSessions(registry: devices, shutdownStore: shutdownStore, deviceScope: usb.scope)

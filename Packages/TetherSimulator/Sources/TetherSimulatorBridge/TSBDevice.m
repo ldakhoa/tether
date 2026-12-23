@@ -15,6 +15,31 @@ static NSString *_Nullable TSBStringOrNil(id value) {
     return [value isKindOfClass:NSString.class] ? value : nil;
 }
 
+static NSArray<NSString *> *TSBStrings(id value) {
+    if (![value isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSString *> *strings = [NSMutableArray array];
+    for (id entry in (NSArray *)value) {
+        NSString *string = TSBStringOrNil(entry);
+        if (string) [strings addObject:string];
+    }
+    return [strings copy];
+}
+
+/// The built-in screens a device type's `capabilities.plist` lists, without booting a device.
+static NSUInteger TSBIntegratedScreenCount(id value) {
+    if (![value isKindOfClass:NSDictionary.class]) return 0;
+    id capabilities = ((NSDictionary *)value)[@"capabilities"];
+    if (![capabilities isKindOfClass:NSDictionary.class]) return 0;
+    id displays = ((NSDictionary *)capabilities)[@"displays"];
+    if (![displays isKindOfClass:NSArray.class]) return 0;
+    NSUInteger count = 0;
+    for (id display in (NSArray *)displays) {
+        if (![display isKindOfClass:NSDictionary.class]) continue;
+        if ([TSBStringOrNil(((NSDictionary *)display)[@"displayType"]) isEqualToString:@"integrated"]) count += 1;
+    }
+    return count;
+}
+
 // MARK: - TSBDeviceInfo
 
 @implementation TSBDeviceInfo
@@ -22,6 +47,7 @@ static NSString *_Nullable TSBStringOrNil(id value) {
 - (instancetype)initWithSimDevice:(id)simDevice {
     self = [super init];
     if (!self) return nil;
+    _runtimeArchitectures = @[];
     id<TSBSimDevice> device = simDevice;
     @try {
         _udid = [device.UDID.UUIDString copy] ?: @"";
@@ -35,6 +61,7 @@ static NSString *_Nullable TSBStringOrNil(id value) {
             if ([runtime respondsToSelector:@selector(versionString)]) _runtimeVersion = [TSBStringOrNil(runtime.versionString) copy];
             if ([runtime respondsToSelector:@selector(platformIdentifier)]) _runtimePlatformIdentifier = [TSBStringOrNil(runtime.platformIdentifier) copy];
             if ([runtime respondsToSelector:@selector(buildVersionString)]) _runtimeBuild = [TSBStringOrNil(runtime.buildVersionString) copy];
+            if ([runtime respondsToSelector:@selector(supportedArchStrings)]) _runtimeArchitectures = TSBStrings(runtime.supportedArchStrings);
             if ([runtime respondsToSelector:@selector(root)]) {
                 id root = runtime.root;
                 if ([root isKindOfClass:NSURL.class]) _runtimeRoot = [[(NSURL *)root path] copy];
@@ -53,6 +80,7 @@ static NSString *_Nullable TSBStringOrNil(id value) {
             if ([type respondsToSelector:@selector(productFamily)]) _productFamily = [TSBStringOrNil(type.productFamily) copy];
             if ([type respondsToSelector:@selector(modelIdentifier)]) _modelIdentifier = [TSBStringOrNil(type.modelIdentifier) copy];
             if ([type respondsToSelector:@selector(mainScreenScale)]) _mainScreenScale = type.mainScreenScale;
+            if ([type respondsToSelector:@selector(capabilities)]) _integratedScreenCount = TSBIntegratedScreenCount(type.capabilities);
             if ([type respondsToSelector:@selector(supportsFeature:)]) {
                 _supportsFaceID = [type supportsFeature:@"com.apple.pearl-id"];
                 _supportsTouchID = [type supportsFeature:@"com.apple.touch-id"];

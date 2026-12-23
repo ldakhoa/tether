@@ -57,6 +57,7 @@ tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-h
                                               # join a team's fleet hub (docs/fleet-macs.md)
 tether lab enroll <id> --tags ci              # lend a real phone to the fleet's agents (docs/fleet-lab-phones.md)
 tether hub serve --join                       # run a fleet hub with this Mac joined
+tether hub init --join --service              # set up a fleet hub, its administrator and its service
 tether hub admin init                         # set up individual accounts on the hub machine
 tether hub invite add "Design team"           # shared access on a hub without accounts
 tether hub status                             # the hub's Macs, their load and devices

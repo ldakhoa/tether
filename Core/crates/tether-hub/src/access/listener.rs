@@ -20,7 +20,8 @@ const BIND: &str =
     "Give --https a loopback or private IP on this computer. The port comes from --public-origin.";
 const WRONG_ORIGIN: &str = "The certificate selection belongs to another public origin.";
 
-fn bind_address(input: &str) -> Result<IpAddr, &'static str> {
+/// The address of `--https`: loopback or a private one.
+pub(crate) fn bind_address(input: &str) -> Result<IpAddr, &'static str> {
     let address = input.parse::<IpAddr>().map_err(|_| BIND)?;
     let private = match address {
         IpAddr::V4(ip) => {
@@ -118,18 +119,29 @@ pub(crate) struct Ready {
     active: Live,
 }
 
-/// The settings and the imported certificate of `--https`, checked without listening; None
-/// without it. `config check` stops here.
-pub(crate) fn ready(settings: &Settings, config: &HubConfig) -> Result<Option<Ready>, String> {
+/// Where `--https` would serve, from the settings alone; None without it.
+pub(crate) fn place(
+    settings: &Settings,
+    config: &HubConfig,
+) -> Result<Option<(Origin, SocketAddr)>, String> {
     let Some(input) = settings.get("https") else {
         return Ok(None);
     };
     if !config.listen.ip().is_loopback() {
         return Err("Keep the HTTP --listen address on loopback when using --https.".into());
     }
-    let dir = state(settings)?;
     let origin = public(settings)?;
     let address = SocketAddr::new(bind_address(input)?, origin.port);
+    Ok(Some((origin, address)))
+}
+
+/// The settings and the imported certificate of `--https`, checked without listening; None
+/// without it. `config check` stops here.
+pub(crate) fn ready(settings: &Settings, config: &HubConfig) -> Result<Option<Ready>, String> {
+    let Some((origin, address)) = place(settings, config)? else {
+        return Ok(None);
+    };
+    let dir = state(settings)?;
     let active = Live::checked(read_version(&dir, &origin)?, &origin)?;
     Ok(Some(Ready {
         dir,

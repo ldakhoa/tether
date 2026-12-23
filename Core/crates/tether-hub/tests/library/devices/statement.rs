@@ -1,6 +1,7 @@
 //! What a Mac says of its devices, through the real routes: its tags choose a device in the list,
 //! in `explain` and in a booking, a tier it does not take is visible before anything is asked of
 //! it, and live views it turned off are refused.
+use tether_hub_link::device_traits::DeviceTraits;
 use tether_hub_link::mac::Tiers;
 
 use super::*;
@@ -197,5 +198,119 @@ async fn tags_tiers_and_watching_travel_from_a_mac_to_every_answer() {
     assert!(old.get("serviceTiers").is_none() && old.get("watching").is_none());
     assert!(list("?tag=ci").await.is_empty());
     mac.stop().await;
+    fleet.stop().await;
+}
+
+/// A disposable worker on a Linux machine, through the same routes: every list names its system,
+/// its measured facts answer `--require`, no browser opens it, and no sentence calls it a Mac.
+#[tokio::test]
+async fn a_linux_machine_is_listed_as_one_and_is_never_called_a_mac() {
+    let mut fleet = Fleet::start("linux-statement").await;
+    let cookie = admin(&fleet).await;
+    let key = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Control","host":false,"write":false,"devices":true}),
+    )
+    .await)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let auth = format!("Bearer {key}");
+    let page = PageServer::start("linux").await;
+    let host = fleet.add_mac("Rack");
+    let worker = TestMac {
+        disposable_android: true,
+        android_capabilities: vec!["abi_x86_64".into()],
+        traits: Some(DeviceTraits {
+            abi: vec!["x86_64".into()],
+            gpu: Some("software".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // The image of an x86_64 machine.
+    worker.replaced.store(true, Ordering::SeqCst);
+    let link = fleet
+        .connect_configured(&host, &page, Arc::new(worker), |config| {
+            config.sessions = true;
+            config.load_source = Some(super::super::support::SteadyLoad::new(20, 20));
+            config.system = tether_hub_link::system::HostSystem::LinuxX86;
+        })
+        .await;
+    let explain = async |query: &str| {
+        ok(fleet
+            .send(
+                "GET",
+                &format!("/api/v1/devices/explain?{query}"),
+                &[("authorization", &auth)],
+                "",
+            )
+            .await)
+    };
+    eventually("the worker's load", async || {
+        explain("platform=android").await["status"] == "ready"
+    })
+    .await;
+
+    let met = explain(
+        "require=abi=x86_64,gpu=software,image=android-35.google_apis.x86_64,isolation=single_use",
+    )
+    .await;
+    assert_eq!(met["status"], "ready", "{met}");
+    assert_eq!(met["items"][0]["hostSystem"], "linux-x86_64");
+    assert_eq!(
+        met["items"][0]["requirements"]["gpu"],
+        json!({"actual":"software","source":"connector"})
+    );
+    assert_eq!(met["hosts"][0]["system"], "linux-x86_64");
+    assert_eq!(
+        explain("require=gpu=hardware").await["status"],
+        "incompatible"
+    );
+    // What stands in the way is told of a machine. `unreported` says "The Mac" of a Mac.
+    let unknown = explain("require=play_services=yes").await;
+    let message = &unknown["items"][0]["blockers"][0]["message"];
+    assert_eq!(
+        message,
+        "The machine did not report something the requirements ask about."
+    );
+
+    let snapshot = ok(fleet.get("/api/fleet", &cookie).await);
+    let row = &snapshot["hosts"][0];
+    assert_eq!(row["system"], "linux-x86_64");
+    assert_eq!(row["browser_disabled"], true);
+    let id = row["id"].as_str().unwrap();
+    for (accept, says) in [
+        ("text/html", "This is not a Mac"),
+        (
+            "application/json",
+            "This machine is reserved for automation",
+        ),
+    ] {
+        let answer = fleet
+            .send(
+                "GET",
+                &format!("/h/{id}/"),
+                &[("cookie", &cookie), ("accept", accept)],
+                "",
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        assert!(answer.text().contains(says), "{}", answer.text());
+    }
+    let pairing = send(
+        &fleet,
+        &cookie,
+        "POST",
+        &format!("/api/hosts/{id}/pairing"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(pairing.status, StatusCode::FORBIDDEN);
+    assert!(pairing.text().contains("This machine is reserved"));
+    link.stop().await;
     fleet.stop().await;
 }

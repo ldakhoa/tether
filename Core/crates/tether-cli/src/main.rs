@@ -9,6 +9,8 @@ fn main() {
         std::env::remove_var(token::VARIABLE);
         std::env::remove_var(token::FILE_VARIABLE);
         std::env::remove_var("TETHER_HUB_RUN_TOKEN");
+        std::env::remove_var(tether_hub_link::administration::TOKEN_VARIABLE);
+        std::env::remove_var(tether_hub_link::administration::TOKEN_FILE_VARIABLE);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(tether_cli::run_with_hub_tokens(

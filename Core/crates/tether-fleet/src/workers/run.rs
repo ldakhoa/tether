@@ -126,13 +126,16 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Holds each target's baseline, so that nothing removes it.
+/// Holds each target's baseline, so that nothing removes it. Refuses one these workers cannot run.
 fn baselines(file: &WorkersFile) -> Result<Vec<Held>, String> {
     file.targets
         .iter()
         .map(|target| {
-            hold(&file.pool, &target.baseline)
-                .map_err(|error| format!("Baseline {}: {error}", target.id()))
+            let held = hold(&file.pool, &target.baseline)
+                .map_err(|error| format!("Baseline {}: {error}", target.id()))?;
+            file.serves(held.baseline.platform())
+                .map_err(|refusal| format!("{} {refusal}", target.id()))?;
+            Ok(held)
         })
         .collect()
 }
@@ -503,7 +506,7 @@ impl Supervisor {
         pid.is_some_and(|pid| child::signal(pid, signal))
     }
 
-    /// The Mac restarted since this slot's worker started, so nothing of that generation runs.
+    /// The machine restarted since this slot's worker started, so nothing of that generation runs.
     /// The same checked steps as `worker recover` remove exactly the one logged device; anything
     /// unexpected parks the slot. No process id from the old boot session is ever signalled.
     fn recover_after_restart(&mut self, index: usize, now: u64) {
@@ -518,7 +521,7 @@ impl Supervisor {
                 self.say(
                     "recovered_after_restart",
                     &format!(
-                        "Slot {slot}: the Mac restarted; removed what its worker left. It is free."
+                        "Slot {slot}: this machine restarted; removed what its worker left. It is free."
                     ),
                     json!({"slot": slot}),
                 );
@@ -901,7 +904,7 @@ impl Supervisor {
                 "hub_refused",
                 format!(
                     "Slot {slot}: the hub refused this worker, so nobody can book its device. \
-                     Check the token for this Mac; the worker asks the hub again."
+                     Check the token in the slot's file; the worker asks the hub again."
                 ),
             ),
             HubLink::Failed => (

@@ -91,7 +91,12 @@ pub struct AndroidSession {
     /// One screen read or paste at a time: Android allows one UiAutomation client, and the
     /// helper shares the clipboard.
     ui: tokio::sync::Mutex<()>,
+    /// How old a key may get before Android drops it.
+    stale_after: Duration,
 }
+
+/// Android's own limit. `input` says nothing of a dropped key and succeeds.
+const STALE_KEY: Duration = Duration::from_secs(10);
 
 impl std::fmt::Debug for AndroidSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -157,6 +162,7 @@ impl AndroidSession {
                 next_identifier: 1,
                 ..State::default()
             })),
+            stale_after: STALE_KEY,
         })
     }
 
@@ -195,6 +201,20 @@ impl AndroidSession {
             operation,
         )
         .await
+    }
+
+    /// Runs an `input` command that types. Its keys carry the time it started and are taken one
+    /// after the other, so one that ends within the limit had no key dropped for its age.
+    async fn check_keys(&self, command: &str, operation: &str) -> DeviceResult<()> {
+        let started = Instant::now();
+        self.check(command, operation).await?;
+        if started.elapsed() < self.stale_after {
+            return Ok(());
+        }
+        Err(DeviceError::TimedOut(format!(
+            "Android to take the keys, which it drops when they are {} seconds old",
+            STALE_KEY.as_secs()
+        )))
     }
 
     async fn shell(&self, command: &str, limit: Duration) -> DeviceResult<crate::adb::ShellOutput> {
@@ -678,20 +698,10 @@ impl DeviceSession for AndroidSession {
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
-        let printable_ascii = text.chars().all(|c| (' '..='~').contains(&c));
-        if let Some(grpc) = &self.grpc
-            && printable_ascii
-        {
-            let characters: Vec<char> = text.chars().collect();
-            let mut typed = 0;
-            for piece in characters.chunks(64) {
-                if let Err(error) = grpc.send_text(&piece.iter().collect::<String>()).await {
-                    return Err(not_arrived(typed, characters.len(), error.into()));
-                }
-                typed += piece.len();
-            }
-            return Ok(());
-        }
+        // Never as the emulator's own keyboard events over gRPC: it sends a whole text in one
+        // burst, and Linux drops everything a reader has not taken once 64 events wait, about 15
+        // characters. Neither the emulator nor Android reports that. `input` answers when the
+        // focused window has taken each key, or when Android dropped it: see `check_keys`.
         let lines_are_ascii = text.chars().all(|c| c == '\n' || (' '..='~').contains(&c));
         if !lines_are_ascii {
             // `input text` drops what is not ASCII without a word, so only the helper types it.
@@ -722,7 +732,7 @@ impl DeviceSession for AndroidSession {
         let mut typed = 0;
         for (index, line) in text.split('\n').enumerate() {
             if index > 0 {
-                self.check("input keyevent 66", "pressing Enter")
+                self.check_keys("input keyevent 66", "pressing Enter")
                     .await
                     .map_err(|error| not_arrived(typed, total, error))?;
                 typed += 1;
@@ -731,7 +741,7 @@ impl DeviceSession for AndroidSession {
                 .into_iter()
                 .zip(text_pieces(line))
             {
-                self.check(&command, "typing")
+                self.check_keys(&command, "typing")
                     .await
                     .map_err(|error| not_arrived(typed, total, error))?;
                 typed += piece;
@@ -1689,7 +1699,7 @@ fn not_arrived(typed: usize, total: usize, error: DeviceError) -> DeviceError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -1789,7 +1799,7 @@ mod tests {
     }
 
     /// A session over a fake device that answers the open probe and then `answer`.
-    async fn session_with(
+    pub async fn session_with(
         answer: impl Fn(&str) -> Reply + Send + Sync + 'static,
         grpc_port: Option<u16>,
         console_port: Option<u16>,
@@ -2144,6 +2154,29 @@ mod tests {
             typed,
             ["input text 'a%sb'", "input keyevent 66", "input text 'c'"]
         );
+    }
+
+    #[tokio::test]
+    async fn text_android_may_have_dropped_for_its_age_is_not_called_typed() {
+        let (mut session, adb) = session_with(|_| Reply::ok(""), None, None).await;
+        session.stale_after = Duration::ZERO;
+        let error = session.type_text("a\nb").await.unwrap_err().to_string();
+        assert!(
+            error.starts_with("At least 0 of 3 characters were typed"),
+            "{error}"
+        );
+        assert!(error.contains("10 seconds old"), "{error}");
+        assert!(!adb.saw("input keyevent 66"), "{:?}", adb.commands());
+    }
+
+    #[tokio::test]
+    async fn text_does_not_go_through_the_emulators_keyboard() {
+        let (port, calls) = crate::grpc::tests::fake_grpc("secret").await;
+        let (session, adb) = session_with(|_| Reply::ok(""), Some(port), None).await;
+        session.type_text("someone@example.com").await.unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(adb.saw("input text 'someone@ex'"));
+        assert!(adb.saw("input text 'ample.com'"));
     }
 
     #[tokio::test]

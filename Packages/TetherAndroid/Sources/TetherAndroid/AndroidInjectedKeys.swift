@@ -26,8 +26,26 @@ final class AndroidInjectedKeys: Sendable {
             : "input keycombination " + (modifiers + [keyCode]).map(String.init).joined(separator: " ")
     }
 
-    /// The most one `input text` is given: the device's shell limits how long an argument may be.
-    static let textCommandLength = 500
+    /// The most one `input text` is given. All its keys carry the time it started, and Android
+    /// drops a key that is ten seconds old. While the keyboard app starts for the first time, 30
+    /// characters can take that long.
+    static let textCommandLength = 10
+    static let staleKeyAge = Duration.seconds(10)
+
+    /// Runs an `input` command that types. `input` says nothing of a key that Android dropped and
+    /// succeeds, but the keys are taken one after the other, so a command that ends within the
+    /// limit had none dropped for its age.
+    static func type(
+        _ command: String, operation: String, over adb: any AdbTransport, staleAfter limit: Duration = staleKeyAge
+    ) async throws {
+        let started = ContinuousClock.now
+        try await adb.check(command, operation: operation)
+        guard ContinuousClock.now - started < limit else {
+            throw DeviceError.operationFailed(
+                "Android took too long over the typed keys and drops those that are \(staleKeyAge.components.seconds) "
+                    + "seconds old, so part of the text may be missing. Read the field before typing again.")
+        }
+    }
 
     /// The commands that type `line`, which holds no line break. `input text` reads `%s` as a
     /// space, so a `%s` in the text itself is split between two commands.

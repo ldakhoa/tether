@@ -387,6 +387,7 @@ impl StandIn {
                 unavailable_reason: None,
                 lab: None,
                 tags: Vec::new(),
+                traits: Default::default(),
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
@@ -744,10 +745,15 @@ impl Fleet {
             .map(|(socket, _)| socket)
     }
 
+    /// Stops the hub, and waits until its address is free: a program that another test starts at
+    /// this moment holds the open sockets of this one for an instant.
     pub async fn stop(&mut self) {
-        if let Some(hub) = self.hub.take() {
-            hub.shutdown().await;
-        }
+        let Some(hub) = self.hub.take() else { return };
+        hub.shutdown().await;
+        eventually("the hub's address is free", async || {
+            std::net::TcpListener::bind(self.address).is_ok()
+        })
+        .await;
     }
 
     pub async fn restart(&mut self) {

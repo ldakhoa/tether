@@ -49,8 +49,14 @@ pub fn parse_tags(text: &str, option: &str) -> Result<Vec<String>, String> {
     if text.trim() == NONE {
         return Ok(Vec::new());
     }
+    named_tags(&entries(text), option)
+}
+
+/// Checks `names` as the tags of one device: valid, once each, at most [`MAX_TAGS`]. `option` is
+/// what the error calls them.
+pub fn named_tags(names: &[&str], option: &str) -> Result<Vec<String>, String> {
     let mut tags = Vec::new();
-    for tag in entries(text) {
+    for &tag in names {
         if !valid_tag(tag) || tag == NONE {
             return Err(format!(
                 "{option} expects tags separated by commas, such as ci,gpu: a lowercase letter or digit, then letters, digits, dots, underscores or hyphens, at most {MAX_TAG_LENGTH} characters each, or none"

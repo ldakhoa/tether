@@ -15,6 +15,10 @@ use async_trait::async_trait;
 use tether_hub_link::baseline::Baseline;
 use tether_hub_link::baseline::report::{self, Report, Reporter};
 use tether_hub_link::connector::FleetAdmission;
+use tether_hub_link::device_traits::{
+    DeviceTraits, GPU_HARDWARE, ModelSource, RETENTION_DISCARDED, RETENTION_KEPT, gpu_of_renderer,
+    model_key,
+};
 use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch};
@@ -29,58 +33,72 @@ use tether_hub_link::{
 
 use crate::{on_runtime, runtime};
 
-mod agent;
 mod lab;
 #[cfg(test)]
 mod lab_path_tests;
-mod lease_files;
-mod ports;
+mod reports;
+mod swift;
 
-pub use ports::{FfiDevicePorts, FfiLoopbackSocket};
+pub use swift::{FfiDevicePorts, FfiLoopbackSocket};
 
-/// Adds what the Mac itself knows of an emulator's processor. A device on a cable says nothing,
-/// and neither does an emulator on an Intel Mac, whose image may translate ARM code.
+/// The `abi_…` capability of an emulator, read from the same measured trait as `abi`, so that the
+/// two agree. A device on a cable says nothing, and neither does an emulator whose guest or
+/// image was not read or that runs both kinds of code.
 fn with_abi(
     mut capabilities: tether_hub_link::device_filter::DeviceCapabilities,
     kind: &str,
+    traits: &DeviceTraits,
 ) -> tether_hub_link::device_filter::DeviceCapabilities {
-    if cfg!(target_arch = "aarch64") && kind == "emulator" {
-        capabilities.insert(tether_hub_link::device_filter::ARM64_ONLY);
+    if kind == "emulator"
+        && let Some(name) = traits.abi_capability()
+    {
+        capabilities.insert(name);
     }
     capabilities
 }
 
-// Keep transport names independent of the native option-set bit order. A
-// provider feature absent from this table is never inferred from the OS.
-fn device_capabilities(mask: u32) -> tether_hub_link::device_filter::DeviceCapabilities {
-    use tether_core::model::Capabilities as C;
-    let supported = C(mask);
-    [
-        (C::DISPLAY, "display"),
-        (C::TOUCH, "touch"),
-        (C::KEYBOARD, "keyboard"),
-        (C::HARDWARE_BUTTONS, "hardware_buttons"),
-        (C::UI_TREE, "ui_tree"),
-        (C::APPS, "apps"),
-        (C::OPEN_URL, "open_url"),
-        (C::MULTI_TOUCH, "multi_touch"),
-        (C::SYSTEM_ACTIONS, "system_actions"),
-        (C::APP_DATA, "app_data"),
-        (C::DIAGNOSTIC_REPORTS, "diagnostic_reports"),
-        (C::LOGS, "logs"),
-        (C::ROTATION, "rotation"),
-        (C::SETTINGS, "settings"),
-        (C::LOCATION, "location"),
-        (C::FOLDABLE, "foldable"),
-        (C::DIGITAL_CROWN, "digital_crown"),
-        (C::ACTION_BUTTON, "action_button"),
-        (C::EMULATOR_EVENTS, "emulator_events"),
-    ]
-    .into_iter()
-    .filter(|(bit, _)| supported.contains(*bit))
-    .map(|(_, name)| name.to_string())
-    .collect::<Vec<_>>()
-    .into()
+/// The traits of one device from what the Swift host read of it. `single_use` says that this Mac
+/// deletes the device after one lease.
+fn traits_of(device: &FfiHubDevice, single_use: bool) -> DeviceTraits {
+    let facts = &device.facts;
+    let named = device.model.as_deref();
+    let model_key = match device.kind.as_str() {
+        "simulator" => facts
+            .device_type
+            .as_deref()
+            .and_then(|id| model_key(ModelSource::SimulatorType(id)))
+            .or_else(|| model_key(ModelSource::AppleName(named?))),
+        "emulator" => facts.device_type.as_deref().and_then(|profile| {
+            model_key(ModelSource::Android {
+                maker: facts.maker.as_deref(),
+                model: profile,
+                form: facts.form.as_deref(),
+            })
+        }),
+        "physical" if device.platform.eq_ignore_ascii_case("android") => {
+            named.and_then(|label| model_key(ModelSource::AndroidLabel(label)))
+        }
+        _ => named.and_then(|name| model_key(ModelSource::AppleName(name))),
+    };
+    let gpu = if facts.metal && device.kind == "simulator" {
+        Some(GPU_HARDWARE)
+    } else {
+        facts.renderer.as_deref().and_then(gpu_of_renderer)
+    };
+    DeviceTraits {
+        abi: facts.architectures.clone(),
+        gpu: gpu.map(str::to_owned),
+        form: facts.form.clone(),
+        model_key,
+        retention: Some(
+            if single_use {
+                RETENTION_DISCARDED
+            } else {
+                RETENTION_KEPT
+            }
+            .to_owned(),
+        ),
+    }
 }
 
 /// How to reach the hub and the page server the hub's circuits go to. It is not `Debug`: the
@@ -131,6 +149,13 @@ pub struct FfiHubLinkConfig {
     /// installed runtime or image is checked for use.
     #[uniffi(default = None)]
     pub component_state_dir: Option<String>,
+    /// Whether this Mac's Tether is updated by `tether update`: it was started by `tether serve`,
+    /// not by the app or as a disposable worker. The hub then hears about updates.
+    #[uniffi(default = false)]
+    pub reports_updates: bool,
+    /// `tether serve --hub-updates`: the hub may ask for one.
+    #[uniffi(default = false)]
+    pub hub_updates: bool,
     /// The private worker pool of a disposable worker started from a baseline, whose baselines
     /// it reports to the hub.
     #[uniffi(default = None)]
@@ -176,6 +201,17 @@ fn components(
     }))
 }
 
+/// What the hub hears about updates of Tether on this Mac, and whether it may ask for one.
+fn updates(reports: bool, allowed: bool) -> Result<Option<tether_hub_link::UpdateOptions>, String> {
+    let options = reports
+        .then(|| tether_hub_link::UpdateOptions::of_this_program(allowed))
+        .flatten();
+    if allowed && options.is_none() {
+        return Err("Updates from the hub need tether serve and a home folder.".into());
+    }
+    Ok(options)
+}
+
 /// Checks a hub address as the link will read it and returns the hub's origin, such as
 /// `https://fleet.example.com`, or a sentence saying what is wrong with it.
 #[uniffi::export]
@@ -217,6 +253,32 @@ pub struct FfiHubDevice {
     /// The tags this Mac gives the device in its settings.
     #[uniffi(default = [])]
     pub tags: Vec<String>,
+    /// What the host read of the device itself.
+    pub facts: FfiDeviceFacts,
+}
+
+/// What the Swift host read of a device, before Rust gives it the fleet's words
+/// (`tether_hub_link::device_traits`). Everything it did not read is left empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDeviceFacts {
+    /// A simulator's device type identifier, or an emulator's hardware profile (`pixel_9`).
+    #[uniffi(default = None)]
+    pub device_type: Option<String>,
+    /// An emulator's maker, when its configuration names one.
+    #[uniffi(default = None)]
+    pub maker: Option<String>,
+    /// `phone`, `tablet`, `foldable`, `watch`, `tv` or `headset`.
+    #[uniffi(default = None)]
+    pub form: Option<String>,
+    /// The architectures the device runs code for, its own first.
+    #[uniffi(default = [])]
+    pub architectures: Vec<String>,
+    /// What a running Android guest says draws its screen. It stays on this Mac.
+    #[uniffi(default = None)]
+    pub renderer: Option<String>,
+    /// A simulator on a Mac with a Metal device, which draws on it.
+    #[uniffi(default = false)]
+    pub metal: bool,
 }
 
 /// A device waiting for its turn to start on this Mac.
@@ -249,6 +311,13 @@ pub struct FfiLoadReading {
 #[derive(uniffi::Object)]
 pub struct FfiLoadWatch {
     watch: Arc<LoadWatch>,
+}
+
+/// What a fleet agent reads when the device it holds stopped by itself. The hub and the client
+/// know the answer by these words.
+#[uniffi::export]
+pub fn device_stopped_sentence() -> String {
+    tether_hub_link::agent::DEVICE_STOPPED.into()
 }
 
 #[uniffi::export]
@@ -613,6 +682,10 @@ impl HostActions for Actions {
         true
     }
 
+    fn reports_traits(&self) -> bool {
+        true
+    }
+
     fn agents_only(&self) -> bool {
         self.0.agents_only()
     }
@@ -642,16 +715,18 @@ impl HostActions for Actions {
         device: String,
         size: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn tether_hub_link::agent::DeviceAgent>> {
-        agent::open(
-            self.0.clone(),
-            self.1.clone()?,
+        tether_device_agent::open(tether_device_agent::Opening {
+            host: Arc::new(swift::Sessions(self.0.clone())),
+            tools: self.1.clone()?,
             device,
-            size,
-            self.3.as_ref().map(|lab| lab.host.clone()),
-            self.4,
-            self.5.clone(),
-            self.6,
-        )
+            watch_size: size,
+            lab: self.3.as_ref().map(|lab| lab.host.clone()),
+            watching: self.4,
+            ports: self.5.clone().map(|ports| {
+                Arc::new(swift::Ports(ports)) as Arc<dyn tether_device_agent::DevicePorts>
+            }),
+            start_seconds: self.6,
+        })
     }
 
     async fn start_pairing(
@@ -681,16 +756,24 @@ impl HostActions for Actions {
     }
 
     async fn devices(&self) -> Vec<DeviceSummary> {
+        let single_use = self.0.single_use();
         let rows = self
             .0
             .devices()
             .await
             .into_iter()
             // Keep opaque IDs intact until the connector can check all rows.
-            .map(|device| DeviceSummary {
+            .map(|device| (traits_of(&device, single_use), device))
+            .map(|(traits, device)| DeviceSummary {
                 id: device.id,
                 name: device.name,
-                capabilities: with_abi(device_capabilities(device.capabilities), &device.kind),
+                capabilities: with_abi(
+                    tether_device_agent::device_capabilities(tether_core::model::Capabilities(
+                        device.capabilities,
+                    )),
+                    &device.kind,
+                    &traits,
+                ),
                 kind: device.kind,
                 platform: device.platform,
                 os_version: device.os_version,
@@ -706,6 +789,7 @@ impl HostActions for Actions {
                 unavailable_reason: device.unavailable_reason,
                 lab: None,
                 tags: device.tags,
+                traits,
             })
             .collect();
         match &self.3 {
@@ -833,6 +917,10 @@ impl HostActions for Actions {
 #[derive(uniffi::Object)]
 pub struct FfiHubLink {
     connector: Mutex<Option<Connector>>,
+    /// What this Mac tells of its devices, on its way to the connector.
+    reports: Arc<reports::Reports>,
+    /// The lab, whose phones the hub knows by their alias only.
+    phones: Option<Arc<tether_core::lab::LabHost>>,
 }
 
 #[uniffi::export]
@@ -882,8 +970,11 @@ impl FfiHubLink {
             config.component_state_dir.as_deref(),
         )
         .map_err(|message| FfiHubLinkError::Refused { message })?;
+        connector_config.updates = updates(config.reports_updates, config.hub_updates)
+            .map_err(|message| FfiHubLinkError::Refused { message })?;
         let _entered = runtime().enter();
         let tools = agents.map(|server| server.tool_host());
+        let reports = Arc::new(reports::Reports::default());
         // Lab phones only for a Mac that serves agents: the hub then decides who may hold them.
         let lab = match config
             .lab_state_dir
@@ -891,7 +982,7 @@ impl FfiHubLink {
             .filter(|_| tools.as_ref().is_some_and(|tools| tools.holds.is_some()))
         {
             Some(dir) => Some(
-                lab::Lab::start(dir, config.lab_auto_enroll, host.clone())
+                lab::Lab::start(dir, config.lab_auto_enroll, host.clone(), reports.clone())
                     .map_err(|message| FfiHubLinkError::Refused { message })?,
             ),
             None => None,
@@ -923,6 +1014,7 @@ impl FfiHubLink {
             }
             _ => None,
         };
+        let phones = lab.as_ref().map(|lab| lab.host.clone());
         let actions = Actions(
             host,
             tools,
@@ -938,8 +1030,11 @@ impl FfiHubLink {
                 message: error.to_string(),
             }
         })?;
+        reports.connect(connector.event_outbox());
         Ok(Arc::new(Self {
             connector: Mutex::new(Some(connector)),
+            reports,
+            phones,
         }))
     }
 
@@ -962,7 +1057,8 @@ impl FfiHubLink {
     /// Reports an event to the hub, such as `warmed` or `cleanup_unconfirmed` (the snake-case
     /// names of `HostEventKind`), about device `device`, with a short code `reason` and a number
     /// `count`, at `at` in seconds since 1970 or now. It waits, within a bound, while the link is
-    /// down; a name this version does not know is ignored. Never blocks.
+    /// down; a name this version does not know is ignored. Every attempt of a cleanup may be
+    /// reported: the hub hears of the few that matter. Never blocks.
     pub fn report_event(
         &self,
         event: String,
@@ -986,15 +1082,17 @@ impl FfiHubLink {
                     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
                 })
         });
-        if let Some(connector) = self.lock().as_ref() {
-            connector.report_event(tether_hub_link::protocol::HostEvent {
-                event: kind,
-                at,
-                device,
-                reason,
-                count,
-            });
-        }
+        let device = device.map(|id| match &self.phones {
+            Some(phones) => reports::hub_name(phones, id),
+            None => id,
+        });
+        self.reports.push(tether_hub_link::protocol::HostEvent {
+            event: kind,
+            at,
+            device,
+            reason,
+            count,
+        });
     }
 
     /// Waits at most `timeout_ms` until the events reported so far were written to the hub, so
@@ -1152,6 +1250,13 @@ mod tests {
                 model: Some("iPhone 17 Pro".into()),
                 unavailable_reason: None,
                 tags: vec!["ci".into()],
+                facts: FfiDeviceFacts {
+                    device_type: Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".into()),
+                    form: Some("phone".into()),
+                    architectures: vec!["arm64".into()],
+                    metal: true,
+                    ..Default::default()
+                },
             }]
         }
 
@@ -1239,6 +1344,8 @@ mod tests {
             component_installs: None,
             accept_android_licenses: false,
             component_state_dir: None,
+            reports_updates: false,
+            hub_updates: false,
             baseline_pool: None,
             baseline_pin: None,
         }
@@ -1255,6 +1362,15 @@ mod tests {
             }
         }
         assert!(components(Some("everyone"), false, None).is_err());
+    }
+
+    #[test]
+    fn a_hub_may_ask_for_an_update_only_where_the_owner_allows_it() {
+        assert!(updates(false, false).unwrap().is_none());
+        assert!(updates(false, true).is_err());
+        if let Some(options) = updates(true, false).unwrap() {
+            assert!(!options.allowed);
+        }
     }
 
     #[test]
@@ -1354,23 +1470,91 @@ mod tests {
     }
 
     #[test]
-    fn native_inventory_features_match_the_public_vocabulary() {
-        use tether_hub_link::device_filter::{ARM64_ONLY, DEVICE_CAPABILITIES, DeviceCapabilities};
-        assert_eq!(
-            super::with_abi(DeviceCapabilities::default(), "emulator").contains(ARM64_ONLY),
-            cfg!(target_arch = "aarch64")
+    fn traits_are_what_the_host_read_and_nothing_else() {
+        let device = |kind: &str, platform: &str, model: Option<&str>, facts| FfiHubDevice {
+            id: "a".into(),
+            name: "Test device".into(),
+            kind: kind.into(),
+            platform: platform.into(),
+            os_version: None,
+            service_tier: None,
+            worker_image: None,
+            capabilities: 0,
+            state: "booted".into(),
+            session: None,
+            start: None,
+            model: model.map(str::to_owned),
+            unavailable_reason: None,
+            tags: Vec::new(),
+            facts,
+        };
+        let facts = |device_type: &str| FfiDeviceFacts {
+            device_type: Some(device_type.into()),
+            ..Default::default()
+        };
+        let simulator = super::traits_of(
+            &device(
+                "simulator",
+                "iOS",
+                Some("iPhone 17 Pro"),
+                FfiDeviceFacts {
+                    metal: true,
+                    architectures: vec!["arm64".into()],
+                    form: Some("phone".into()),
+                    ..facts("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
+                },
+            ),
+            false,
         );
-        assert!(!super::with_abi(DeviceCapabilities::default(), "simulator").contains(ARM64_ONLY));
-        assert!(device_capabilities(0).is_empty());
-        assert!(device_capabilities(1 << 31).is_empty());
-        let flags = DEVICE_CAPABILITIES
-            .iter()
-            .filter(|&&name| name != ARM64_ONLY);
-        for (bit, &name) in flags.enumerate() {
-            assert_eq!(
-                device_capabilities(1 << bit),
-                DeviceCapabilities::from(vec![name.to_owned()])
-            );
+        assert_eq!(
+            serde_json::to_value(simulator).unwrap(),
+            serde_json::json!({"abi":["arm64"],"gpu":"hardware","form":"phone",
+                "model_key":"apple/iphone-17-pro","retention":"kept"})
+        );
+        // An emulator that is off: no renderer, so no word about its graphics.
+        let mut off = device("emulator", "android", Some("Pixel 9"), facts("pixel_9"));
+        let traits = super::traits_of(&off, true);
+        assert_eq!(traits.model_key.as_deref(), Some("google/pixel-9"));
+        assert_eq!(traits.retention.as_deref(), Some("discarded"));
+        assert!(traits.gpu.is_none() && traits.form.is_none() && traits.abi.is_empty());
+        off.facts.renderer = Some("Mesa, llvmpipe (LLVM 17), OpenGL ES 3.2".into());
+        assert_eq!(
+            super::traits_of(&off, true).gpu.as_deref(),
+            Some("software")
+        );
+        // A real phone gets the key of the same model as a simulator, and its graphics,
+        // architecture and form were not read.
+        let phone = device("physical", "iOS", Some("iPhone 17 Pro"), Default::default());
+        assert_eq!(
+            super::traits_of(&phone, false),
+            super::DeviceTraits {
+                model_key: Some("apple/iphone-17-pro".into()),
+                retention: Some("kept".into()),
+                ..Default::default()
+            }
+        );
+        let unnamed = device("physical", "iOS", Some("iPhone18,1"), Default::default());
+        assert_eq!(super::traits_of(&unnamed, false).model_key, None);
+    }
+
+    #[test]
+    fn one_architecture_is_named_as_a_capability() {
+        use tether_hub_link::device_filter::{ARM64_ONLY, DeviceCapabilities};
+        // The capability follows the measured architectures and nothing else.
+        for (kind, abi, only) in [
+            ("emulator", &["arm64-v8a"][..], true),
+            ("emulator", &["arm64-v8a", "armeabi-v7a", "armeabi"], true),
+            ("emulator", &["arm64-v8a", "x86_64"], false),
+            ("emulator", &["x86_64"], false),
+            ("emulator", &[], false),
+            ("simulator", &["arm64"], false),
+        ] {
+            let traits = super::DeviceTraits {
+                abi: abi.iter().map(|&name| name.to_owned()).collect(),
+                ..Default::default()
+            };
+            let known = super::with_abi(DeviceCapabilities::default(), kind, &traits);
+            assert_eq!(known.contains(ARM64_ONLY), only, "{kind} {abi:?}");
         }
     }
 

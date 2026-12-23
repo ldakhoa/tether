@@ -57,6 +57,12 @@ supervisor. `worker run` exits with 13 when a drain leaves a worker running or a
 [One supervisor for a Mac's workers](fleet-disposable-workers.md#one-supervisor-for-a-macs-workers)
 and [A parked worker slot](fleet-operations.md#a-parked-worker-slot).
 
+On [a Linux machine](fleet-disposable-workers.md#workers-on-a-linux-machine) the same commands keep
+Android emulators ready. The supervisor starts one `tether-fleet worker serve` per device there;
+`tether-fleet worker serve --help` lists its options. `tether-fleet service
+install|status|start|stop|restart|logs|print|remove` runs the supervisor as a service of this user;
+see [Workers of a Linux machine](fleet-operations.md#workers-of-a-linux-machine).
+
 ## Check a host locally
 
 ```sh
@@ -66,6 +72,7 @@ tether-fleet doctor android --serve  # can this machine serve emulators without 
 tether-fleet doctor hub --listen 48641 --json  # only the local hub port
 tether-fleet doctor hub --hub https://fleet.example.com --json
 tether-fleet doctor worker --state-dir "$STATE" --json
+tether-fleet doctor workers ~/FleetWorkers/workers.json  # a pool against its records
 tether-fleet doctor net-filter       # require a working filter, skip the hub port check
 tether-fleet doctor service --json   # the services `tether service` installed
 ```
@@ -129,6 +136,41 @@ It does not contact the hub, take a lock or invoke device tools. Exit 0
 means no such markers were observed at that instant. Verify process exit,
 device inventory and ownership [before recovery](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). The daemon
 rechecks its own admission conditions independently.
+
+### Compare a worker pool with its records
+
+```sh
+tether-fleet doctor workers ~/FleetWorkers/workers.json
+tether-fleet doctor workers ~/FleetWorkers/workers.json --json
+```
+
+looks at every slot of a [supervisor's](fleet-disposable-workers.md#one-supervisor-for-a-macs-workers)
+workers file and says where the devices in the pool's private folders and the supervisor's records
+do not agree. Run it on the machine that hosts the devices, as the account of the supervisor, which
+may run meanwhile. Each finding says what is there and what to do next, with the full command:
+
+| Check | Status | What it found |
+| --- | --- | --- |
+| `slot_parked` | fail | The slot is parked. The message has the reason, what is left on the slot and the `tether-fleet worker recover` command for it. |
+| `slot_unexpected` | fail | A free slot holds a device or other traces that no record knows. `worker recover` takes parked slots only, so this one is yours to look at and remove. |
+| `slot_without_device` | fail | A ready or held slot has no device, or another one than its worker made. |
+| `slot_lost` | fail | A slot is in use in its record, but no worker and no supervisor runs. |
+| `slot_beyond_total` | fail, or warning while a worker runs there | A slot above `limits.total` still holds something. |
+| `slot_stalled` | warning | A phase takes much longer than usual (`limits.stalled_after`, `limits.stalled_factor`). |
+| `slot_unfollowed`, `slot_unknown`, `slot_in_use` | warning | A process runs on the slot that the supervisor does not follow. |
+| `pool_record_damaged` | fail | A pool slot is marked occupied without a record Tether can read. |
+| `pool_record_foreign` | warning | A worker of none of this file's slots occupies a pool slot. That is right when several share the pool. |
+| `pool_entries` | warning | The pool folder holds things that are not Tether's. They are counted, not named. |
+| `workers_file`, `pool`, `pool_records` | fail | The workers file, the pool or its records cannot be read. |
+
+`supervisor` says whether one runs, and `slots` lists the slots that fit their records. The check
+opens and lists folders and asks `ps` whether an emulator runs. It changes nothing, starts nothing
+and does not contact the hub. While a supervisor runs, a difference is looked at again after two
+seconds, at most twice, so that a device that is just being made or removed is not reported. The
+[saved devices](fleet-disposable-workers.md#save-a-device-you-set-up), preparations and recipes in
+a pool belong there. Exits 1 when a check fails.
+
+### The platform checks
 
 `tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
 availability of iOS runtimes. No available iOS runtime is a failure. If a runtime is available
@@ -461,7 +503,9 @@ Fleet agents can resolve, install and launch library builds by ID on iOS
 and iPadOS simulators or Android emulators. A watchOS, tvOS or visionOS
 simulator does not qualify for an iOS build by simulator kind alone.
 
-`ios` includes iPadOS. `--model` matches the exact reported model, including case.
+`ios` includes iPadOS. `--model` matches the exact reported model, including case, or its
+[key](fleet-device-control.md#what-the-mac-measures), such as `apple/iphone-17-pro`, which is the
+same on every Mac.
 OS versions compare numerically with inclusive bounds and zero-filled missing
 components. For example, `18.10` is newer than `18.9` and `--max-os 18` means
 at most `18.0.0`. A device missing required data is excluded. The supported
@@ -481,7 +525,9 @@ filter. Older Macs report no device features. A device may support more after
 boot than the provider can confirm at discovery. For example, a native iOS
 simulator can report `app_data` while stopped. Its display needs a live
 session, so filtering on `display` would exclude it. `abi_arm64` marks an emulator on a Mac with
-Apple silicon, which runs `arm64-v8a` native code only. Android requires a
+Apple silicon, which runs `arm64-v8a` native code only, and `abi_x86_64` one on a Linux machine
+with an Intel or AMD processor whose image runs no ARM code. Both come from the same measurement as
+the `abi` trait. Android requires a
 configured hinge and a second display or display region for `foldable`.
 See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 
@@ -549,16 +595,18 @@ Reported features describe support. Only the Mac can confirm availability
 and approvals. A check never queues or boots a device. Claim with the returned
 revision and handle refusal even after a ready response.
 
-For an exact inventory check, add `--require 'abi=arm64,form=phone,metro=yes'`
+For an exact inventory check, add `--require 'abi=arm64-v8a,form=phone,metro=yes'`
 to `devices explain`. Use the same string in the dashboard's **Device traits**
 field, or as `require` in HTTP and MCP. Use public labels only. Supported label
-keys are `form`, `abi`, `image`, `gpu` and `network`. Use yes or no for
+keys are `form`, `abi`, `image`, `gpu`, `modelKey`, `retention` and `network`. An updated Mac
+[measures](fleet-device-control.md#what-the-mac-measures) most of them. Use yes or no for
 `metro`, `adb` and `play_services`. Use `tag=ci` for a [tag](fleet-macs.md#tags), once for each tag
 the device must carry. Matching is case-sensitive. The JSON
 report identifies the source and actual value for each requested trait.
 For example, use `--require 'image=android-35.google_apis.arm64-v8a'`
 to match the exact Android catalog ID. A single-use worker can report
-`workerImage` and the Android ABI directly. For a required installed image,
+`workerImage` and the Android ABI directly, and a running one on a Linux machine
+its `gpu` (`host` or `software`). For a required installed image,
 check that the source is `connector` and pass the same session ID and
 revision when claiming.
 [Operator declarations](fleet-device-control.md#device-profiles) describe the
@@ -567,7 +615,9 @@ They do not change automatic routing, enable a tunnel or establish isolation.
 
 Use `isolation=single_use` to check the connector's single-use mode.
 A disposable guest still runs on the host. A request for `isolation=host`
-remains unknown without independent proof. Stop on unknown requirements.
+remains unknown without independent proof, and nothing meets `isolation=vm`: no
+device has [a virtual machine of its own](fleet-disposable-workers.md#what-a-fresh-guest-is-and-is-not).
+Stop on unknown requirements.
 
 ### Recover a reservation
 
@@ -591,7 +641,10 @@ If the create response is lost, check status. Repeating creation with identical
 parameters returns the existing receipt. Changed parameters conflict. While
 `pending`, poll status or run `tether-fleet bookings cancel "$request"`.
 While queued, `queuePosition` starts at one and can change as accounts take turns.
-The optional queue wait is 0–300 seconds. Zero asks for immediate admission.
+The optional queue wait is 0 seconds up to the hub's
+[longest wait](fleet-configuration.md#how-long-a-request-waits), 300 unless its operator raised
+it. Zero asks for immediate admission. Left out, the hub's `queue-wait` applies, which is zero
+unless its operator set one.
 
 To wait for admission on an existing ticket, use
 `tether-fleet bookings status "$request" --wait-seconds 5` or Fleet MCP
@@ -809,7 +862,9 @@ the queue, and the Mac still checks ownership and local capacity.
 [flow selection, admission, sharing and cleanup](flows.md#run-on-a-fleet) and the
 [offline importer](flows.md#import-a-mobile-yaml-suite). For XCUITest, Espresso or Appium,
 [review source files](flows.md#review-a-code-suite-offline) without executing them. Code
-imports return reports with gaps (exit 1), never runnable YAML.
+imports return reports with gaps (exit 1), never runnable YAML. To have your own agent write what
+is missing on a Fleet device, use
+[`flow import --finish-with`](flows.md#finish-an-import-with-your-own-agent).
 
 On an Android emulator, Fleet turns off airplane mode on boot and checks it before each file.
 If the Mac can't confirm it is off, no steps run on that worker. This does not change proxy
@@ -1513,7 +1568,8 @@ tether-fleet device disconnect phone
 `connect NAME` chooses a device with the same filters as `devices list` (`--platform`, `--kind`,
 `--model`, `--min-os`, `--max-os`, `--capabilities`, `--device`, and `--require` as for
 `devices explain`), or the one given by `--session` and `--revision`, books it and attaches it.
-It prefers a free booted device; a busy one is taken only with `--wait SECONDS`, and `--boot`
+It prefers a free booted device; a busy one is taken only with a wait, from `--wait SECONDS` or
+from the hub's `queue-wait`, and `--boot`
 boots it if it is shut down. To attach a reservation you made with `bookings create`, pass
 `--booking ID --session ID --revision REV`. When the device is held, `connect` prints its name,
 session, booking and time left, and returns. `--lease-seconds` is the time to ask for, up to the
@@ -1638,19 +1694,21 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | --- | --- | --- |
 | 0 | Done. | |
 | 1 | The device or the client could not do the action, or a test failed. Part of an action may have happened: look at the device before you repeat it. | `action_failed`, `input_unavailable`, `too_many_builds`, `preload_failed`, `install_failed`, `install_timeout`, `remove_failed`, `component_stopped` |
-| 2 | The command or its settings are wrong, or the hub could not finish. | `usage`, `method_not_allowed`, `request_timeout`, `wrong_host`, `too_early`, `too_many_requests`, `internal`, `bad_gateway`, `unavailable`, `gateway_timeout`, `storage_full`, `hub_busy`, `hub_stopping`, `hub_unavailable`, `admission_unavailable`, `keys_unavailable` |
+| 2 | The command or its settings are wrong, or the hub could not finish. | `usage`, `confirmation_needed`, `method_not_allowed`, `request_timeout`, `wrong_host`, `too_early`, `too_many_requests`, `internal`, `bad_gateway`, `unavailable`, `gateway_timeout`, `storage_full`, `disk_reserve`, `hub_busy`, `hub_stopping`, `hub_unavailable`, `admission_unavailable`, `keys_unavailable` |
 | 3 | The hub could not be reached, or the connection broke before its answer arrived. | `hub_unreachable`, `connection_lost` |
 | 4 | Someone at the Mac declined the step. | `declined` |
 | 5 | Only `tether`: the running Tether does not have the tool. | |
 | 6 | Only `tether`: another Tether runs already. | |
 | 7 | Nobody at the Mac could approve the step. | `nobody_here` |
-| 8 | The hold has ended, or it ended during the action and its outcome is unknown: check the device rather than repeat the action. | `hold_ended`, `interrupted`, `outcome_unknown`, `cancelled` |
+| 8 | The hold has ended, or it ended during the action and its outcome is unknown: check the device rather than repeat the action. | `hold_ended`, `ended_by_operator`, `device_stopped`, `interrupted`, `outcome_unknown`, `cancelled` |
 | 9 | No device session on this machine has that name. | `no_session` |
 | 10 | Refused: the token, a device pool or a policy does not allow it, or it is not possible as asked. The same command is refused again, except with `session_busy`, `component_busy` and `component_in_use`. | every other code |
-| 11 | There was no device to have before the wait ended. | `host_offline`, `platform_unavailable`, `agent_drain`, `host_pressure`, `load_unknown`, `device_busy`, `host_full`, `queued`, `held`, `ios_limit`, `android_limit`, `running_limit`, `agent_limit`, `memory_budget`, `account_full`, `queue_full`, `account_queue_full`, `holder_limit`, `queue_expired`, `attach_expired`, `device_releasing`, `not_ready` |
+| 11 | There was no device to have before the wait ended. | `host_offline`, `platform_unavailable`, `agent_drain`, `updating`, `host_pressure`, `load_unknown`, `device_busy`, `host_full`, `queued`, `held`, `ios_limit`, `android_limit`, `running_limit`, `agent_limit`, `memory_budget`, `account_full`, `queue_full`, `account_queue_full`, `holder_limit`, `queue_expired`, `attach_expired`, `device_releasing`, `not_ready` |
 | 12 | Only `run`: the hold ended while the command was running, or could no longer be confirmed. The command was stopped. | |
 
 `flow run` and `runs import` report on tests and use only 0, 1 and 2, as their sections say.
+`flow import --finish-with` ends with 1 when at least one test is not finished, and with a status
+from the table when one cause, such as no free device, kept every open test from going on.
 `tether-fleet run -- <command>` ends with the command's own status when that is not zero, so a
 command that exits with 10 looks like a refusal; the sentence on standard error tells them apart.
 `doctor`, `setup` and `worker` have their own statuses, described with them.

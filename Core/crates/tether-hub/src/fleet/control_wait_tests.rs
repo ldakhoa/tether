@@ -24,6 +24,7 @@ fn connect(shared: &Shared) -> (u64, mpsc::Receiver<HubMessage>) {
     let (sender, receiver) = mpsc::channel(1);
     let connection = shared.attach_host(
         &HostRecord {
+            device_tags: Default::default(),
             drain_agents: false,
             id: "mac".into(),
             name: "Mac".into(),

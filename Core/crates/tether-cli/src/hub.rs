@@ -15,7 +15,9 @@ use std::path::Path;
 use serde_json::json;
 use tether_hub::admin;
 use tether_hub::command::{self, Command, Settings, StopSignals};
+use tether_hub::init::Front;
 use tether_mcp::SOCKET_ENVIRONMENT_KEY;
+use tether_service::Kind;
 
 use crate::app::{Machine, shell_word};
 use crate::render::print_json;
@@ -44,6 +46,25 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
         .settings
         .clone()
         .with_environment(|name| std::env::var(name).ok());
+    // Before there is a runtime: installing a service asks the new hub on one of its own.
+    if let Command::Init(init) = &request.command {
+        if json_output {
+            eprintln!("tether: --json does not go with init.");
+            return exit::USAGE;
+        }
+        let front = Front {
+            program: PROGRAM,
+            joins: cfg!(target_os = "macos"),
+            install: &|words| crate::service::run(words, Some(Kind::Hub)),
+        };
+        return match tether_hub::init::run(init, &settings, &front, &mut io::stdout()) {
+            Ok(()) => exit::OK,
+            Err(problem) => {
+                eprintln!("tether: {}", problem.message());
+                problem.status()
+            }
+        };
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -62,6 +83,22 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
             options,
             json_output,
         ))
+    } else if let Command::Administration { command, .. } = &request.command {
+        runtime
+            .block_on(tether_hub::administration::command::run(
+                command,
+                &settings,
+                json_output,
+                &mut io::stdout(),
+            ))
+            .map_err(|failure| {
+                let code = if failure.usage {
+                    exit::USAGE
+                } else {
+                    exit::FAILED
+                };
+                Failure::new(code, failure.message)
+            })
     } else {
         // Hub diagnostics follow the global --json.
         let mut command = request.command.clone();
@@ -70,6 +107,7 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
         | Command::Config(command::Config::List { json })
         | Command::Usage { json, .. }
         | Command::Component { json, .. }
+        | Command::HostUpdate { json, .. }
         | Command::Access { json, .. } = &mut command
         {
             *json = json_output;
@@ -307,6 +345,7 @@ mod tests {
     fn local(added: bool) -> admin::LocalHost {
         admin::LocalHost {
             record: HostRecord {
+                device_tags: Default::default(),
                 drain_agents: false,
                 id: "test-mac".into(),
                 name: "Test Mac".into(),

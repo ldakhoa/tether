@@ -91,6 +91,35 @@ struct DescriptorTests {
         #expect(descriptor.backendID == "simulator")
     }
 
+    @Test func factsComeFromTheDeviceTypeAndItsRuntime() throws {
+        var record = Self.record()
+        let bare = try #require(SimulatorMapping.descriptor(for: record)?.facts)
+        #expect(bare.deviceType == "com.apple.CoreSimulator.SimDeviceType.iPhone-17")
+        // Nothing was read of its screens, the runtime or this Mac's graphics.
+        #expect(bare.form == nil)
+        #expect(bare.architectures.isEmpty && !bare.metal && bare.renderer == nil)
+        record.runtimeArchitectures = ["arm64"]
+        record.integratedScreenCount = 1
+        record.hasMetal = true
+        record.state = 1
+        let read = try #require(SimulatorMapping.descriptor(for: record)?.facts)
+        #expect(read.architectures == ["arm64"] && read.metal && read.form == .phone)
+    }
+
+    @Test(arguments: [
+        ("iPhone", 1, DeviceFacts.Form.phone), ("iPhone", 2, .foldable), ("iPad", 1, .tablet),
+        ("Apple Watch", 1, .watch), ("Apple TV", 0, .tv), ("Apple Vision", 0, .headset),
+    ] as [(String, UInt, DeviceFacts.Form)])
+    func formFollowsTheProductFamily(family: String, screens: UInt, form: DeviceFacts.Form) {
+        #expect(SimulatorMapping.form(productFamily: family, integratedScreens: screens) == form)
+    }
+
+    @Test func anUnknownFamilyHasNoForm() {
+        #expect(SimulatorMapping.form(productFamily: nil, integratedScreens: 1) == nil)
+        #expect(SimulatorMapping.form(productFamily: "iPhone", integratedScreens: 0) == nil)
+        #expect(SimulatorMapping.form(productFamily: "Apple Toaster", integratedScreens: 2) == nil)
+    }
+
     @Test func announcedFeaturesSurviveBootAndExcludeLiveOnlyServices() throws {
         let stopped = try #require(SimulatorMapping.descriptor(for: Self.record(state: 1))?.inventoryCapabilities)
         #expect(stopped.isSuperset(of: [.uiTree, .apps, .settings, .logs, .location]))

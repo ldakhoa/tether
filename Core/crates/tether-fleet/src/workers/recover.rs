@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, Mode, mkdirat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::Signal;
+use tether_android_host::world::{World as AndroidWorld, is_worker_avd_name};
 use tether_fleet_client::worker::Platform;
 
 use super::child::{self, Reader};
@@ -17,6 +18,7 @@ use super::run::{
     EMPTY_REQUEST_MS, RECORD_DAMAGED, beyond_total_sentence, load_slot, save_slot,
     slots_beyond_total, supervisor_running, take_locks_patiently, worker_running,
 };
+use super::serve::WORLD;
 use super::slots::{PastEvent, SlotRecord, State};
 use super::store::{self, DirLock};
 use super::{now_ms, paths};
@@ -24,7 +26,7 @@ use super::{now_ms, paths};
 pub const SIMULATORS: &str = "FleetDevices";
 pub const EMULATORS: &str = "FleetAVDs";
 /// The files of a saved device while a worker makes its own simulator from them. Never started.
-const SEED: &str = "FleetSeed";
+pub const SEED: &str = "FleetSeed";
 const PENDING: &str = ".tether-pending";
 const DELETE_WAIT: Duration = Duration::from_secs(120);
 const STOP_WAIT: Duration = Duration::from_secs(60);
@@ -38,6 +40,17 @@ pub trait Guests {
     fn delete_simulator(&self, set: &Path, udid: &str) -> Result<(), String>;
     /// The process of a running emulator for this AVD name.
     fn emulator_process(&self, avd: &str) -> Result<Option<i32>, String>;
+    /// Removes the whole folder of a `tether-fleet worker serve`: it stops the processes that
+    /// worker started and deletes its device, both proven by what the worker wrote down first.
+    fn remove_world(&self, world: &Path) -> Result<(), String> {
+        let (open, recovery) = AndroidWorld::open(world).map_err(|error| error.to_string())?;
+        if !recovery.kept.is_empty() || !open.worker_avds().is_empty() {
+            return Err("The Android device or a process of its worker is still there.".into());
+        }
+        // The lock inside goes last, with the folder.
+        std::fs::remove_dir_all(world)
+            .map_err(|_| "Cannot remove the files of the Android device.".into())
+    }
 }
 
 pub struct System;
@@ -174,6 +187,8 @@ pub enum Guest {
         avd: bool,
         pid: Option<i32>,
     },
+    /// The folder of a `tether-fleet worker serve`, and the Android device in it.
+    World(Option<String>),
 }
 
 /// Whose private storage is inspected, for the messages.
@@ -248,6 +263,31 @@ fn entries(path: &Path) -> Result<Option<Vec<(String, bool)>>, String> {
     Ok(Some(names))
 }
 
+/// The one AVD among the entries of an Android home: its name, and whether its `.ini` file and
+/// its folder are there.
+fn android_device(
+    owner: &str,
+    entries: Vec<(String, bool)>,
+    is_worker_name: fn(&str) -> bool,
+) -> Result<Option<(String, bool, bool)>, String> {
+    let unexpected =
+        || format!("{owner}'s Android home holds something unexpected. Inspect it by hand.");
+    let mut found = None::<(String, bool, bool)>;
+    for (entry, dir) in entries {
+        let (stem, is_avd) = match (entry.strip_suffix(".avd"), entry.strip_suffix(".ini")) {
+            (Some(stem), _) if dir => (stem, true),
+            (_, Some(stem)) if !dir => (stem, false),
+            _ => return Err(unexpected()),
+        };
+        if !is_worker_name(stem) || found.as_ref().is_some_and(|(name, ..)| name != stem) {
+            return Err(unexpected());
+        }
+        let (_, ini, avd) = found.get_or_insert_with(|| (stem.to_owned(), false, false));
+        *(if is_avd { avd } else { ini }) = true;
+    }
+    Ok(found)
+}
+
 /// Looks at the private storage of one state folder. The one guest in it must be `logged`, the
 /// device its worker said it created; without such an ID only `unlogged_allowed` lets it pass.
 pub fn storage(
@@ -298,33 +338,10 @@ pub fn storage(
                 "{owner} holds both a simulator and an emulator. Inspect it by hand."
             ));
         }
-        let mut name = None::<String>;
-        let (mut ini, mut avd) = (false, false);
-        for (entry, dir) in names {
-            let (stem, is_avd) = match (entry.strip_suffix(".avd"), entry.strip_suffix(".ini")) {
-                (Some(stem), _) if dir => (stem.to_owned(), true),
-                (_, Some(stem)) if !dir => (stem.to_owned(), false),
-                _ => {
-                    return Err(format!(
-                        "{owner}'s Android home holds something unexpected. Inspect it by hand."
-                    ));
-                }
-            };
-            if !stem.strip_prefix("Fleet-CI-").is_some_and(is_uuid)
-                || name.as_ref().is_some_and(|n| *n != stem)
-            {
-                return Err(format!(
-                    "{owner}'s Android home holds something unexpected. Inspect it by hand."
-                ));
-            }
-            if is_avd {
-                avd = true
-            } else {
-                ini = true
-            }
-            name = Some(stem);
-        }
-        if let Some(name) = name {
+        let device = android_device(owner, names, |name| {
+            name.strip_prefix("Fleet-CI-").is_some_and(is_uuid)
+        })?;
+        if let Some((name, ini, avd)) = device {
             // An AVD's device ID is its name.
             if !logged.map_or(unlogged_allowed, |device| device == name) {
                 return Err(format!(
@@ -346,6 +363,24 @@ pub fn storage(
                 pid: None,
             };
         }
+    }
+    let world = state.join(WORLD);
+    if entries(&world)?.is_some() {
+        if guest != Guest::None {
+            return Err(format!(
+                "{owner} holds the devices of two kinds of worker. Inspect it by hand."
+            ));
+        }
+        let names = entries(&world.join("avd"))?.unwrap_or_default();
+        let device = android_device(owner, names, is_worker_avd_name)?.map(|(name, ..)| name);
+        if let Some(name) = &device
+            && !logged.map_or(unlogged_allowed, |device| device == name)
+        {
+            return Err(format!(
+                "{owner}'s Android device is not the one its worker created. Inspect it by hand."
+            ));
+        }
+        guest = Guest::World(device);
     }
     let seed = match entries(&state.join(SEED))? {
         None => None,
@@ -433,6 +468,7 @@ fn inspect(
             Guest::None => false,
             Guest::Simulator(_) => true,
             Guest::Emulator { name, .. } => !name.is_empty(),
+            Guest::World(device) => device.is_some(),
         };
     Ok(Plan {
         unlogged,
@@ -489,6 +525,14 @@ fn describe(plan: &Plan) -> Vec<String> {
             if pid.is_some() { ", still running" } else { "" }
         )),
         Guest::Emulator { .. } => lines.push(format!("Slot {}: an empty Android home.", plan.slot)),
+        Guest::World(Some(name)) => lines.push(format!(
+            "Slot {}: Android device {name} and what its worker started.",
+            plan.slot
+        )),
+        Guest::World(None) => lines.push(format!(
+            "Slot {}: a worker's Android folder without a device.",
+            plan.slot
+        )),
     }
     if plan.unlogged {
         lines.push(
@@ -585,6 +629,9 @@ pub fn remove_guest(
             }
             remove_entry(state, EMULATORS, true)?;
         }
+        Guest::World(_) => guests
+            .remove_world(&state.join(WORLD))
+            .map_err(|error| format!("{error} {kept}"))?,
     }
     if found.pending {
         remove_entry(&state.join(SIMULATORS), PENDING, true)
@@ -699,6 +746,7 @@ fn checked(
         removed = match &plan.storage.guest {
             Guest::Simulator(id) => Some(id.clone()),
             Guest::Emulator { name, .. } if !name.is_empty() => Some(name.clone()),
+            Guest::World(device) => device.clone(),
             _ => None,
         };
     }
@@ -807,12 +855,53 @@ pub fn left_nothing(file: &WorkersFile, slot: u8, guests: &dyn Guests) -> bool {
     if worker_running(file, slot, None) {
         return false;
     }
-    inspect(file, slot, &SlotRecord::default(), false, guests).is_ok_and(|plan| {
-        plan.storage.guest == Guest::None
-            && plan.storage.seed.is_none()
-            && plan.pool_slot.is_none()
-            && !plan.storage.pending
-            && plan.leftovers.is_empty()
+    inspect(file, slot, &SlotRecord::default(), false, guests).is_ok_and(|plan| empty_plan(&plan))
+}
+
+fn empty_plan(plan: &Plan) -> bool {
+    plan.storage.guest == Guest::None
+        && plan.storage.seed.is_none()
+        && plan.pool_slot.is_none()
+        && !plan.storage.pending
+        && plan.leftovers.is_empty()
+}
+
+/// What `look` finds on one slot.
+pub struct Left {
+    /// There is a simulator or an Android device.
+    pub device: bool,
+    /// Neither a device nor any other trace of a worker.
+    pub nothing: bool,
+    /// What there is, as `recover` describes it.
+    pub lines: Vec<String>,
+}
+
+/// What `recover` would report for a slot, without its locks: it only opens and lists, so it may
+/// look at a slot that is in use. An error is what recovery would stop at.
+pub fn look(
+    file: &WorkersFile,
+    slot: u8,
+    record: &SlotRecord,
+    guests: &dyn Guests,
+) -> Result<Left, String> {
+    // A free slot has no worker whose log could name a device.
+    let record = if record.state.busy() {
+        completed(file, slot, record)
+    } else {
+        record.clone()
+    };
+    let mut plan = inspect(file, slot, &record, true, guests)?;
+    // `recover` itself warns before it removes such a device.
+    plan.unlogged = false;
+    Ok(Left {
+        device: match &plan.storage.guest {
+            Guest::None => false,
+            Guest::Simulator(_) => true,
+            Guest::Emulator { name, .. } => !name.is_empty(),
+            Guest::World(device) => device.is_some(),
+        },
+        nothing: empty_plan(&plan),
+        lines: describe(&plan),
     })
 }
 
@@ -1021,12 +1110,12 @@ fn stop_unsupervised(file: &WorkersFile, busy: &[u8]) -> Result<bool, String> {
     Ok(finished)
 }
 
-// The pool's records are extended attributes without a `user.` prefix, which only macOS accepts.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     use rustix::fs::{XattrFlags, fsetxattr};
     use serde_json::json;
@@ -1056,6 +1145,7 @@ mod tests {
 
     const GENERATION: &str = "0F1E2D3C-0000-4000-8000-00000000A001";
     const UDID: &str = "00000000-0000-0000-0000-00000000A001";
+    const ANDROID: &str = "Fleet-CI-00000000-0000-4000-8000-00000000A00E";
 
     struct World {
         _root: tempfile::TempDir,
@@ -1074,7 +1164,8 @@ mod tests {
 
     /// A parked slot 1 whose worker reserved pool slot 2 and created one simulator.
     fn world() -> World {
-        let root = tempfile::tempdir().unwrap();
+        // Short: an adb socket has to fit below it.
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let base = root.path().canonicalize().unwrap();
         private(&base);
         let file: WorkersFile =
@@ -1278,6 +1369,73 @@ mod tests {
         assert!(!left_nothing(&w.file, 1, &fake));
     }
 
+    /// Turns the parked slot into one of `tether-fleet worker serve`, with this device.
+    fn as_linux_worker(w: &World, device: &str) -> PathBuf {
+        let state = w.file.daemon_state(1);
+        std::fs::remove_dir_all(state.join(SIMULATORS)).unwrap();
+        let world = state.join(WORLD);
+        for path in [&world, &world.join("avd"), &world.join("avd/x.avd")] {
+            private(path);
+        }
+        let avd = world.join("avd");
+        std::fs::rename(avd.join("x.avd"), avd.join(format!("{device}.avd"))).unwrap();
+        std::fs::write(avd.join(format!("{device}.ini")), "").unwrap();
+        let mut record = load_slot(&w.file, 1);
+        record.device = Some(device.to_owned());
+        save_slot(&w.file, 1, &record).unwrap();
+        world
+    }
+
+    #[test]
+    fn the_android_folder_of_a_worker_goes_with_its_one_device() {
+        let w = world();
+        let world = as_linux_worker(&w, ANDROID);
+        let fake = Fake::default();
+        let lines = recover(&w.file, 1, false, &fake).unwrap();
+        assert!(lines[0].contains(ANDROID), "{lines:?}");
+        assert!(world.join("avd").join(format!("{ANDROID}.ini")).exists());
+        recover(&w.file, 1, true, &fake).unwrap();
+        assert!(!world.exists());
+        assert_eq!(load_slot(&w.file, 1).state, State::Free);
+        assert!(!w.file.pool.join("2").join(marker::OCCUPIED).exists());
+        assert!(left_nothing(&w.file, 1, &fake));
+    }
+
+    #[test]
+    fn an_android_folder_with_anything_else_in_it_stays() {
+        // Not the device the worker said it made.
+        let w = world();
+        let world = as_linux_worker(&w, ANDROID);
+        let mut record = load_slot(&w.file, 1);
+        record.device = Some("Fleet-CI-00000000-0000-4000-8000-00000000A00F".into());
+        save_slot(&w.file, 1, &record).unwrap();
+        refused(&w, &Fake::default(), "is not the one its worker created");
+        assert!(world.exists());
+        // Somebody else's device beside it.
+        let w = super::tests::world();
+        let world = as_linux_worker(&w, ANDROID);
+        private(&world.join("avd/Pixel_9.avd"));
+        refused(&w, &Fake::default(), "holds something unexpected");
+        // A worker that still has the folder.
+        let w = super::tests::world();
+        let world = as_linux_worker(&w, ANDROID);
+        let (_held, _) = AndroidWorld::open(&w.file.state.join("elsewhere")).unwrap();
+        std::fs::remove_dir_all(&world).unwrap();
+        std::fs::rename(w.file.state.join("elsewhere"), &world).unwrap();
+        assert!(recover(&w.file, 1, true, &Fake::default()).is_err());
+        assert!(world.exists());
+        // And a simulator set beside it.
+        let w = super::tests::world();
+        as_linux_worker(&w, ANDROID);
+        let set = w.file.daemon_state(1).join(SIMULATORS);
+        private(&set);
+        private(&set.join(UDID));
+        let mut record = load_slot(&w.file, 1);
+        record.device = Some(UDID.into());
+        save_slot(&w.file, 1, &record).unwrap();
+        refused(&w, &Fake::default(), "two kinds of worker");
+    }
+
     #[test]
     fn a_simctl_that_hangs_is_given_up_on_and_killed() {
         let root = tempfile::tempdir().unwrap();
@@ -1438,21 +1596,31 @@ mod tests {
 
     #[test]
     fn the_real_process_list_finds_an_emulator_and_not_a_program_that_names_its_device() {
-        use std::os::unix::process::CommandExt;
         let avd = format!("Fleet-CI-test-{}", std::process::id());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Android SDK");
+        std::fs::create_dir(&folder).unwrap();
         let run = |program: &str| {
-            // A shell that waits for input: it leaves its arguments as they were, for `ps`.
-            Command::new("/bin/bash")
-                .arg0(program)
+            // A shell that waits for input: it leaves its arguments as they were, for `ps`. Started
+            // through a link, since Linux names a process after the path it was started by.
+            let program = folder.join(program);
+            std::os::unix::fs::symlink("/bin/bash", &program).unwrap();
+            Command::new(program)
                 .args(["-c", "read -r line", "-avd", &avd])
                 .stdin(Stdio::piped())
                 .spawn()
                 .unwrap()
         };
-        let mut viewer = run("/Users/someone/bin/viewer");
+        let mut viewer = run("viewer");
         let alone = System.emulator_process(&avd);
-        let mut emulator = run("/Users/someone/Android SDK/qemu-system-aarch64");
-        let both = System.emulator_process(&avd);
+        let mut emulator = run("qemu-system-aarch64");
+        // Linux can show a process that has just begun without its arguments.
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut both = System.emulator_process(&avd);
+        while both == Ok(None) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            both = System.emulator_process(&avd);
+        }
         for child in [&mut viewer, &mut emulator] {
             let _ = child.kill();
             let _ = child.wait();

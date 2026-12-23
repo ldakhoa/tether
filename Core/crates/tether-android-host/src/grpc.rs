@@ -198,14 +198,6 @@ pub fn key_name_request(name: &str, kind: KeyEventType) -> Vec<u8> {
     writer.data
 }
 
-/// Printable ASCII the emulator turns into key presses.
-pub fn text_request(text: &str) -> Vec<u8> {
-    let mut writer = ProtoWriter::default();
-    writer.varint(2, KeyEventType::Press as u64);
-    writer.string(5, text);
-    writer.data
-}
-
 /// The GPS receiver's position. `passiveUpdate` is false so the emulator does not put back a fix
 /// of its own.
 pub fn gps_request(latitude: f64, longitude: f64, altitude: f64) -> Vec<u8> {
@@ -405,10 +397,6 @@ impl Grpc {
             .map(drop)
     }
 
-    pub async fn send_text(&self, text: &str) -> Result<(), HostError> {
-        self.unary("sendKey", &text_request(text)).await.map(drop)
-    }
-
     pub async fn set_gps(
         &self,
         latitude: f64,
@@ -543,17 +531,17 @@ pub(crate) mod tests {
         let status = grpc.status().await.unwrap();
         assert!(status.booted);
         assert_eq!(status.version, "37.3.10");
-        grpc.send_text("hello").await.unwrap();
+        grpc.send_key_name("GoHome").await.unwrap();
         let calls = calls.lock().unwrap();
         assert_eq!(calls[1].0, "sendKey");
-        assert_eq!(calls[1].1, text_request("hello"));
+        assert_eq!(calls[1].1, key_name_request("GoHome", KeyEventType::Press));
     }
 
     #[tokio::test]
     async fn a_wrong_token_is_an_error() {
         let (port, calls) = fake_grpc("token").await;
         let grpc = Grpc::new(port, Some("guess".into()));
-        let error = grpc.send_text("x").await.unwrap_err();
+        let error = grpc.send_key_name("GoHome").await.unwrap_err();
         assert!(error.to_string().contains("bad token"), "{error}");
         assert!(calls.lock().unwrap().is_empty());
     }

@@ -94,6 +94,7 @@ async fn the_guide_describes_every_route_the_hub_answers() {
     if let Some(file) = std::env::var_os("TETHER_API_CONTRACT_DUMP") {
         std::fs::write(file, dump(&table, &seen, &probes)).unwrap();
     }
+    problems.extend(reached_by_administrator_tokens(&probes));
     let guide = Guide::parse(&guide_text());
     problems.extend(compare(&table, &seen, &probes, &guide, full));
     problems.extend(scan_sources(&guide));
@@ -103,6 +104,29 @@ async fn the_guide_describes_every_route_the_hub_answers() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// What differs between the routes an administrator token reaches and the list of those it may.
+/// A route that answers a caller with no sign-in at all is open to everyone and is left out.
+fn reached_by_administrator_tokens(probes: &BTreeMap<(String, Who), u16>) -> Vec<String> {
+    let allowed = BTreeSet::from(routes::FOR_ADMINISTRATOR_TOKENS);
+    let refused = |id: &str, who| matches!(probes[&(id.to_owned(), who)], 401 | 403);
+    let reached: BTreeSet<&str> = probes
+        .keys()
+        .filter(|(_, who)| *who == Who::AdminToken)
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !refused(id, Who::AdminToken) && refused(id, Who::Nobody))
+        .collect();
+    let mut problems: Vec<String> = reached
+        .difference(&allowed)
+        .map(|id| format!("{id}: an administrator token reaches it and must not"))
+        .collect();
+    problems.extend(
+        allowed
+            .difference(&reached)
+            .map(|id| format!("{id}: an administrator token should reach it and is refused")),
+    );
+    problems
 }
 
 // MARK: Comparing
@@ -236,8 +260,11 @@ fn compare(
                     "/api/account/",
                     "/api/components",
                     "/api/hosts/",
+                    "/api/v1/people/",
                 ];
-                let column = if id.starts_with("GET /api/operations/") {
+                let column = if id.contains(" /api/v1/admin/") {
+                    6
+                } else if id.starts_with("GET /api/operations/") {
                     5
                 } else if reads
                     .iter()
@@ -254,6 +281,7 @@ fn compare(
                     " /api/grid",
                     " /api/components",
                     " /api/hosts/",
+                    " /api/v1/profile/",
                 ]
                 .iter()
                 .any(|path| id.contains(path))
@@ -265,6 +293,7 @@ fn compare(
                     "/api/v1/bookings",
                     "/api/v1/lease",
                     "/api/v1/baselines",
+                    "/api/v1/launch-defaults",
                     "/api/v1/token",
                     "/api/v1/status",
                 ]

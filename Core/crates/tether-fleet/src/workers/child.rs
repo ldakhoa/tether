@@ -33,6 +33,11 @@ pub const PASSED: &[&str] = &[
     "SSL_CERT_DIR",
     // The path of a private file, for a hub behind an access proxy.
     "TETHER_HUB_HEADERS_FILE",
+    // The path of the screen reader a worker without a Mac installs on its emulator.
+    "TETHER_ANDROID_AGENT_DEX",
+    // Read by debug builds alone, for checks beside other people's emulators.
+    #[cfg(debug_assertions)]
+    "TETHER_FLEET_TEST_NAMES",
 ];
 /// A worker's process begins within this time after its record was written.
 const SPAWN_WINDOW_MS: u64 = 60_000;
@@ -117,8 +122,12 @@ pub fn arguments(
     warm: bool,
     idle_secs: u64,
 ) -> Vec<String> {
-    let mut args = vec![
-        "serve".to_owned(),
+    let mut args = if file.own_worker() {
+        vec!["worker".to_owned(), "serve".into()]
+    } else {
+        vec!["serve".to_owned()]
+    };
+    args.extend([
         "--json".into(),
         "--socket".into(),
         socket(file, slot).to_string_lossy().into_owned(),
@@ -127,7 +136,7 @@ pub fn arguments(
         "--fleet-agent-access".into(),
         "--fleet-agents-only".into(),
         "--detached".into(),
-        // Several workers share this Mac, perhaps with someone's own Tether, and only one process
+        // Several workers share this machine, perhaps with someone's own Tether, and only one process
         // can have the usual browser port. The hub reaches a worker over the worker's own link.
         "--port".into(),
         "0".into(),
@@ -137,7 +146,7 @@ pub fn arguments(
         file.pool.to_string_lossy().into_owned(),
         "--fleet-baseline".into(),
         baseline.to_owned(),
-    ];
+    ]);
     if warm {
         args.extend([
             "--fleet-worker-warm".into(),
@@ -213,7 +222,7 @@ pub fn spawn(
     }
     command.spawn().map_err(|_| {
         format!(
-            "Cannot start the worker for slot {slot}. Check daemon in the workers file, or the tether command."
+            "Cannot start the worker for slot {slot}. Check daemon in the workers file, or the program next to tether-fleet."
         )
     })
 }
@@ -249,12 +258,38 @@ fn began_at(pid: i32) -> Option<u64> {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The same on Linux, which keeps the time since the machine started: how long the process has
+/// run, taken from now.
+#[cfg(target_os = "linux")]
+fn began_at(pid: i32) -> Option<u64> {
+    let started = started_after_boot(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+    // SAFETY: takes a constant and returns a number.
+    let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let uptime = uptime.split_whitespace().next()?.parse::<f64>().ok()?;
+    let ran = ((uptime * 1000.0) as u64).saturating_sub(started * 1000 / ticks.max(1));
+    super::now_ms().checked_sub(ran)
+}
+
+/// When a process started, in clock ticks after the machine did, from the text of its `stat`
+/// file. `None` for a process that ended and waits to be collected. Its name, in brackets, can
+/// hold spaces and brackets, so the fields count from the last one.
+#[cfg(any(target_os = "linux", test))]
+fn started_after_boot(stat: &str) -> Option<u64> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if matches!(fields.next()?, "Z" | "X" | "x") {
+        return None;
+    }
+    // The state is the third field and the start time the 22nd.
+    fields.nth(18)?.parse().ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn began_at(_: i32) -> Option<u64> {
     None
 }
 
-/// The process of a slot's worker, while it runs. macOS reuses process numbers, so the number
+/// The process of a slot's worker, while it runs. Systems reuse process numbers, so the number
 /// alone names nobody: it is the worker only if that process began right after its record was
 /// written. Anything else at that number is a stranger and is never waited for or signalled.
 pub fn worker(record: &SlotRecord) -> Option<i32> {
@@ -367,7 +402,20 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_linux_process_says_when_it_started_unless_it_has_ended() {
+        let stat = |state: &str| {
+            format!(
+                "41 (a (b) c) {state} 1 41 41 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 1 2 3"
+            )
+        };
+        assert_eq!(started_after_boot(&stat("S")), Some(987_654));
+        assert_eq!(started_after_boot(&stat("Z")), None);
+        assert_eq!(started_after_boot("41 (short) S 1"), None);
+        assert_eq!(started_after_boot(""), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_worker_is_known_by_when_it_began_and_not_by_its_number_alone() {
         let now = crate::workers::now_ms();
@@ -453,6 +501,26 @@ mod tests {
         );
         assert!(args.windows(2).any(|w| w == ["--allow", "tap"]));
         assert!(!args.iter().any(|a| a.contains("token")));
+    }
+
+    #[test]
+    fn a_worker_without_a_mac_gets_the_same_arguments_and_reads_them_all() {
+        let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
+            "hub":"https://hub.example.com","pool":"/srv/pool","state":"/srv/state",
+            "tokens":"/srv/tokens","daemon":"/usr/local/bin/tether-fleet",
+            "limits":{"approve":["install_app","clear_app_data"]},
+            "targets":[{"baseline":"pixel@1","ready":1}]}))
+        .unwrap();
+        for warm in [true, false] {
+            let args = arguments(&file, 2, "pixel@1", warm, 900);
+            assert_eq!(args[..2], ["worker", "serve"]);
+            assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
+        }
+        let mut refused = file.clone();
+        refused.limits.approve = vec!["install.app".into()];
+        assert!(
+            crate::workers::serve::accepts(&arguments(&refused, 2, "pixel@1", true, 900)).is_err()
+        );
     }
 
     #[test]

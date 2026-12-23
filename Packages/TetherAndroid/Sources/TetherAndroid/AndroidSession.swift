@@ -109,6 +109,8 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     let foldableSpec: AndroidFoldableSpec?
     /// True when `cmd device_state state <id>` can switch postures on a foldable.
     private let supportsDeviceStateOverride: Bool
+    /// What an emulator that is leased out is kept from; nil for every other device.
+    let isolation: EmulatorIsolation?
     let emulatorVersion: String
     /// The Android API level (`ro.build.version.sdk`); 0 when it could not be read.
     let apiLevel: Int
@@ -129,6 +131,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         console: EmulatorConsole?,
         agent: AndroidAgentClient?,
         injectedKeys: AndroidInjectedKeys? = nil,
+        isolation: EmulatorIsolation? = nil,
         androidDisplay: AndroidDisplay?,
         pollingDisplay: AdbPollingDisplay?,
         pixelSize: CGSize,
@@ -153,6 +156,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         self.console = console
         self.agent = agent
         self.injectedKeys = injectedKeys
+        self.isolation = isolation
         self.pollingDisplay = pollingDisplay
         self.foldableSpec = foldableSpec
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
@@ -418,6 +422,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             console: console,
             agent: agent,
             injectedKeys: injectedKeys,
+            isolation: owner?.isolation,
             androidDisplay: androidDisplay,
             pollingDisplay: polling,
             pixelSize: pixelSize,
@@ -1404,8 +1409,8 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     /// Whether text goes onto the emulator's clipboard and is pasted rather than typed. The guest's
     /// `input text` takes about 20 ms a character, and the paste helper below takes the text on its
     /// command line, which the guest limits.
-    static func pastesWholeText(bytes: Int, injectsKeys: Bool) -> Bool {
-        bytes > (injectsKeys ? 200 : 64 * 1024)
+    static func pastesWholeText(bytes: Int, typedByInput: Bool) -> Bool {
+        bytes > (typedByInput ? 200 : 64 * 1024)
     }
 
     var typing: AndroidTyping {
@@ -1457,12 +1462,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         switch try typing.route(for: text) {
         case .emulatorKeys:
             guard let controller else { break }
-            var remaining = Substring(text)
-            while !remaining.isEmpty {
-                let piece = remaining.prefix(64)
-                remaining = remaining.dropFirst(piece.count)
-                try await controller.sendText(String(piece))
-            }
+            try await controller.sendText(text)
             return
         case .emulatorClipboard:
             for piece in EmulatorController.clipboardPieces(text) {
@@ -1488,9 +1488,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             break
         }
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            if line.offset > 0 { try await adb.check("input keyevent 66", operation: "pressing Enter") }
+            if line.offset > 0 {
+                try await AndroidInjectedKeys.type("input keyevent 66", operation: "pressing Enter", over: adb)
+            }
             for command in AndroidInjectedKeys.textCommands(line.element) {
-                try await adb.check(command, operation: "typing")
+                try await AndroidInjectedKeys.type(command, operation: "typing", over: adb)
             }
         }
     }

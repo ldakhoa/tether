@@ -10,7 +10,9 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tether_core::model::{DeviceError, UiElement};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{Instant, timeout};
+use tokio::net::UnixStream;
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::HostError;
 use crate::adb::Adb;
@@ -21,6 +23,9 @@ pub const REMOTE_HASH: &str = "/data/local/tmp/tether-agent.sha256";
 /// The largest hierarchy the reader may send, as in the Swift client.
 const MAX_HIERARCHY: usize = 4 * 1024 * 1024;
 const DEX_FILE: &str = "TetherAndroidAgent.dex";
+/// How long a read waits for the reader before it to let go of UiAutomation. The reader ends by
+/// itself within 4 s when nothing reaches it any more.
+const RELEASE_LIMIT: Duration = Duration::from_secs(6);
 
 /// Where the on-device reader is on this machine: `TETHER_ANDROID_AGENT_DEX`, else beside the
 /// running program. `None` means every read uses `uiautomator`.
@@ -56,6 +61,20 @@ pub struct Agent {
     dex: Option<PathBuf>,
     installed: AtomicBool,
     warned: AtomicBool,
+    last: Mutex<LastRead>,
+}
+
+/// What this session's last read may have left on the device: Android allows one UiAutomation
+/// client, and lists it until its process has gone.
+#[derive(Debug, Default)]
+enum LastRead {
+    /// It was seen to be gone, or there was none.
+    #[default]
+    Gone,
+    /// It was started, and nothing says yet that it is gone.
+    Started,
+    /// It answered and was told to quit; the stream ends with its process.
+    Quitting(UnixStream),
 }
 
 impl Agent {
@@ -64,6 +83,7 @@ impl Agent {
             dex,
             installed: AtomicBool::new(false),
             warned: AtomicBool::new(false),
+            last: Mutex::default(),
         }
     }
 
@@ -112,9 +132,10 @@ impl Agent {
         serial: &str,
         geometry: Geometry,
     ) -> Result<UiElement, DeviceError> {
+        let mut last = self.last.lock().await;
         if self.dex.is_some() {
-            check_availability(adb, serial).await?;
-            match self.read_with_agent(adb, serial).await {
+            check_availability(adb, serial, &mut last, RELEASE_LIMIT).await?;
+            match self.read_with_agent(adb, serial, &mut last).await {
                 Ok(xml) => match tree(&xml, geometry) {
                     Ok(root) if !root.children.is_empty() => return Ok(root),
                     Ok(_) => self.fell_back("Empty Android hierarchy."),
@@ -125,8 +146,9 @@ impl Agent {
                     self.fell_back(&error.to_string());
                 }
             }
-            check_availability(adb, serial).await?;
+            check_availability(adb, serial, &mut last, RELEASE_LIMIT).await?;
         }
+        *last = LastRead::Started;
         let (xml, rotation) = dump(adb, serial).await?;
         let mut current = geometry;
         current.orientation = crate::parse::orientation(i64::from(rotation));
@@ -141,8 +163,15 @@ impl Agent {
         }
     }
 
-    async fn read_with_agent(&self, adb: &Adb, serial: &str) -> Result<String, HostError> {
+    async fn read_with_agent(
+        &self,
+        adb: &Adb,
+        serial: &str,
+        last: &mut LastRead,
+    ) -> Result<String, HostError> {
         self.deploy(adb, serial).await?;
+        // Until it has answered: a read that fails or is given up leaves its process behind.
+        *last = LastRead::Started;
         let command =
             format!("exec:CLASSPATH={REMOTE_DEX} app_process / dev.tether.agent.HierarchyReader");
         let work = async {
@@ -162,7 +191,9 @@ impl Agent {
             }
             let mut xml = vec![0u8; length];
             stream.read_exact(&mut xml).await?;
-            let _ = stream.write_all(b"Q").await;
+            if stream.write_all(b"Q").await.is_ok() {
+                *last = LastRead::Quitting(stream);
+            }
             Ok(String::from_utf8_lossy(&xml).into_owned())
         };
         adb.gated_run(async {
@@ -174,21 +205,45 @@ impl Agent {
     }
 }
 
-/// Refuses while another tool holds Android's UiAutomation, which allows one client.
-async fn check_availability(adb: &Adb, serial: &str) -> Result<(), DeviceError> {
-    let output = adb
-        .shell(
-            serial,
-            "dumpsys accessibility | grep -i -m1 '^ *Ui *Automation\\['",
-            Duration::from_secs(2),
-        )
-        .await?;
-    if !output.output().trim().is_empty() {
-        return Err(DeviceError::OperationFailed(
-            "Another tool is using Android UiAutomation. Retry when it finishes.".into(),
-        ));
+/// Refuses while another tool holds Android's UiAutomation, which allows one client. This
+/// session's own last read is not another tool: its end is waited for first.
+async fn check_availability(
+    adb: &Adb,
+    serial: &str,
+    last: &mut LastRead,
+    limit: Duration,
+) -> Result<(), DeviceError> {
+    let deadline = Instant::now() + limit;
+    let own = !matches!(last, LastRead::Gone);
+    if let LastRead::Quitting(stream) = last {
+        let mut rest = [0u8; 64];
+        let _ = timeout(limit, async {
+            while stream.read(&mut rest).await.is_ok_and(|read| read > 0) {}
+        })
+        .await;
+        *last = LastRead::Started;
     }
-    Ok(())
+    loop {
+        let output = adb
+            .shell(
+                serial,
+                "dumpsys accessibility | grep -i -m1 '^ *Ui *Automation\\['",
+                Duration::from_secs(2),
+            )
+            .await?;
+        if output.output().trim().is_empty() {
+            *last = LastRead::Gone;
+            return Ok(());
+        }
+        if !own || Instant::now() >= deadline {
+            // Whatever is still there now is not the last read.
+            *last = LastRead::Gone;
+            return Err(DeviceError::OperationFailed(
+                "Another tool is using Android UiAutomation. Retry when it finishes.".into(),
+            ));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Puts `dex` on the device unless its hash file says the same file is there.
@@ -273,4 +328,75 @@ pub async fn dump(adb: &Adb, serial: &str) -> Result<(String, u8), DeviceError> 
     Err(DeviceError::OperationFailed(
         "uiautomator could not read the screen. Wait for the Android window to settle and try again.".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_adb::{FakeAdb, Reply};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    const LISTED: &str = "    Ui Automation[eventTypes=TYPES_ALL_MASK]\n";
+
+    /// A device whose UiAutomation is listed for the first `busy` questions.
+    async fn device(busy: usize) -> (FakeAdb, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let fake = FakeAdb::start(move |command| {
+            assert!(command.contains("dumpsys accessibility"), "{command}");
+            let turn = count.fetch_add(1, Ordering::SeqCst);
+            Reply::ok(if turn < busy { LISTED } else { "" })
+        })
+        .await;
+        (fake, asked)
+    }
+
+    #[tokio::test]
+    async fn a_read_waits_for_the_one_before_it_to_let_go() {
+        let (fake, asked) = device(3).await;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let mut last = LastRead::Quitting(ours);
+        let questions = asked.clone();
+        let ending = tokio::spawn(async move {
+            sleep(Duration::from_millis(200)).await;
+            // Nothing is asked while the last reader's process still runs.
+            assert_eq!(questions.load(Ordering::SeqCst), 0);
+            theirs.shutdown().await.unwrap();
+        });
+        check_availability(&fake.adb(), "emulator-5600", &mut last, RELEASE_LIMIT)
+            .await
+            .unwrap();
+        ending.await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        assert!(matches!(last, LastRead::Gone));
+    }
+
+    #[tokio::test]
+    async fn another_tool_is_refused_at_once() {
+        let (fake, asked) = device(usize::MAX).await;
+        let error = check_availability(
+            &fake.adb(),
+            "emulator-5600",
+            &mut LastRead::Gone,
+            RELEASE_LIMIT,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Another tool"), "{error}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_took_over_from_the_last_read_is_refused_in_the_end() {
+        let (fake, asked) = device(usize::MAX).await;
+        let mut last = LastRead::Started;
+        let limit = Duration::from_millis(300);
+        let error = check_availability(&fake.adb(), "emulator-5600", &mut last, limit)
+            .await
+            .unwrap_err();
+        assert!(asked.load(Ordering::SeqCst) > 1);
+        assert!(error.to_string().contains("Another tool"), "{error}");
+        assert!(matches!(last, LastRead::Gone));
+    }
 }

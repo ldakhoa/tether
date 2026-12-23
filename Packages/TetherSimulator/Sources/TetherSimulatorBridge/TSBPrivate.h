@@ -32,6 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)modelIdentifier;
 - (float)mainScreenScale;
 - (BOOL)supportsFeature:(NSString *)feature;
+/// The device type's `capabilities.plist`.
+- (nullable NSDictionary *)capabilities;
 @end
 
 @protocol TSBSimRuntime <NSObject>
@@ -39,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)versionString;
 - (NSString *)platformIdentifier;
 - (NSString *)buildVersionString;
+/// The architectures the runtime's processes run as, such as "arm64".
+- (nullable NSArray *)supportedArchStrings;
 /// The runtime's root folder, as a path or a file URL.
 - (id)root;
 @end

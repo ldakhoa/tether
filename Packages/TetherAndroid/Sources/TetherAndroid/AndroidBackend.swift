@@ -39,6 +39,10 @@ public final class AndroidBackend: DeviceBackend {
         var listedAVDs = false
         var invalidPointers: Set<String> = []
         var booted: Set<Int32> = []
+        /// What each booted guest said of itself, by the emulator's process.
+        var guests: [Int32: AndroidGuestFacts] = [:]
+        /// How often each guest was asked. One that never answers is not asked for ever.
+        var guestReads: [Int32: Int] = [:]
         var booting: [String: LaunchPorts] = [:]
         /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
         var copying: Set<String> = []
@@ -129,7 +133,31 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     public func devices() async throws -> [DeviceDescriptor] {
-        try await inventory(discover: { AndroidSDK.runningEmulators() }, checkBoot: Self.hasFinishedBooting).devices
+        let found = try await inventory(discover: { AndroidSDK.runningEmulators() }, checkBoot: Self.hasFinishedBooting)
+        readGuests(found.running)
+        return found.devices
+    }
+
+    /// Asks each booted guest once what it runs and draws with. The listing does not wait for the
+    /// answer: a later one shows it.
+    private func readGuests(_ running: [RunningEmulator]) {
+        let unread = state.withLock { state in
+            running.filter { emulator in
+                let pid = emulator.processID
+                let reads = state.guestReads[pid] ?? 0
+                guard state.booted.contains(pid), state.guests[pid] == nil, reads < 3 else { return false }
+                state.guestReads[pid] = reads + 1
+                return true
+            }
+        }
+        for emulator in unread {
+            Task { [weak self] in
+                guard let facts = await AndroidGuestFacts.read(emulator), let self else { return }
+                self.state.withLock { state in
+                    if state.booted.contains(emulator.processID) { state.guests[emulator.processID] = facts }
+                }
+            }
+        }
     }
 
     private func inventory(
@@ -169,10 +197,13 @@ public final class AndroidBackend: DeviceBackend {
             for await pid in group { if let pid { finished.insert(pid) } }
             return finished
         }
-        let booted = state.withLock { state -> Set<Int32> in
+        let (booted, guests) = state.withLock { state -> (Set<Int32>, [Int32: AndroidGuestFacts]) in
             state.booted.formUnion(finished)
             state.booted.formIntersection(running.map(\.processID))
-            return state.booted
+            let booted = state.booted
+            state.guests = state.guests.filter { booted.contains($0.key) }
+            state.guestReads = state.guestReads.filter { booted.contains($0.key) }
+            return (booted, state.guests)
         }
 
         var descriptors: [DeviceDescriptor] = []
@@ -182,24 +213,25 @@ public final class AndroidBackend: DeviceBackend {
             descriptors.append(
                 Self.descriptor(
                     for: avd, emulator: emulator, isBooted: emulator.map { booted.contains($0.processID) } ?? false,
-                    isStarting: bootingNames.contains(avd.name)))
+                    isStarting: bootingNames.contains(avd.name), guest: emulator.flatMap { guests[$0.processID] }))
             seen.insert(avd.name)
         }
         // Emulators whose AVD lives elsewhere (another ANDROID_AVD_HOME).
         for emulator in running where !seen.contains(emulator.avdName) {
-            descriptors.append(
-                DeviceDescriptor(
-                    id: DeviceID(emulator.avdName), name: emulator.avdName.replacingOccurrences(of: "_", with: " "),
-                    kind: .emulator, platform: .android, osVersion: "", modelName: "Android Emulator",
-                    state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
-                    inventoryCapabilities: Self.inventoryCapabilities(foldable: false)))
+            var descriptor = DeviceDescriptor(
+                id: DeviceID(emulator.avdName), name: emulator.avdName.replacingOccurrences(of: "_", with: " "),
+                kind: .emulator, platform: .android, osVersion: "", modelName: "Android Emulator",
+                state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
+                inventoryCapabilities: Self.inventoryCapabilities(foldable: false))
+            descriptor.facts = guests[emulator.processID].map(DeviceFacts.init(guest:))
+            descriptors.append(descriptor)
         }
         return (descriptors, running, avds)
     }
 
     // The interactive UI may infer a posture from a name. Scheduling needs
     // explicit hinge support and a known second screen or display region.
-    private static func hasFoldableHardware(_ avd: AVD) -> Bool {
+    static func hasFoldableHardware(_ avd: AVD) -> Bool {
         guard avd.config["hw.sensor.hinge"]?.lowercased() == "yes",
               let hinges = avd.config["hw.sensor.hinge.count"].flatMap(Int.init), hinges > 0,
               let spec = avd.foldableSpec else { return false }
@@ -210,6 +242,10 @@ public final class AndroidBackend: DeviceBackend {
         case let .displayRegion(full, _, region): sizes = [full, region.size]
         }
         return sizes.allSatisfy { $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 }
+    }
+
+    static func facts(for avd: AVD, guest: AndroidGuestFacts?) -> DeviceFacts {
+        DeviceFacts(avd: avd, hinge: hasFoldableHardware(avd), guest: guest)
     }
 
     // Location, multi-touch and emulator events require a live controller,
@@ -223,7 +259,9 @@ public final class AndroidBackend: DeviceBackend {
         return caps
     }
 
-    static func descriptor(for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool) -> DeviceDescriptor {
+    static func descriptor(
+        for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool, guest: AndroidGuestFacts? = nil
+    ) -> DeviceDescriptor {
         var state: DeviceState = emulator == nil ? (isStarting ? .booting : .shutdown) : (isBooted ? .booted : .booting)
         var reason: String?
         if emulator == nil && !isStarting {
@@ -241,10 +279,15 @@ public final class AndroidBackend: DeviceBackend {
             modelName: avd.modelName, modelIdentifier: avd.config["hw.device.name"], state: state,
             backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor,
             inventoryCapabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
+        let answer = state == .booted ? guest : nil
         let installed = AVD.generation(of: avd.folderURL)
         // The same name may be running from another AVD home or a console-only listing.
         if emulator == nil || emulator?.avdGeneration == installed {
             descriptor.emulatorGeneration = installed
+            descriptor.facts = facts(for: avd, guest: answer)
+        } else {
+            // Another AVD's configuration says nothing about this guest.
+            descriptor.facts = answer.map(DeviceFacts.init(guest:))
         }
         return descriptor
     }
@@ -349,7 +392,7 @@ public final class AndroidBackend: DeviceBackend {
                                          coldBoot: coldBoot, idleSeconds: idleSeconds)
         // Never adopt an existing guest. After a successful boot the task ends
         // with the child or backend. Failed starts must also be able to expire.
-        let owner = OwnedEmulator(name: avd.name, process: process, ports: ports)
+        let owner = OwnedEmulator(name: avd.name, process: process, ports: ports, isolation: nil)
         let heartbeat = idleSeconds.map { seconds in
             DedicatedEmulator.startHeartbeat(owner, idleSeconds: seconds) { [weak self] in self != nil }
         }
@@ -377,10 +420,11 @@ public final class AndroidBackend: DeviceBackend {
 
         var all: [Int] { [console, console + 1, grpc] }
 
-        static func select(consoles: [Int], grpcBase: String?, occupied: Set<Int>, available: (Int) -> Bool) throws -> Self {
+        static func select(consoles: [Int], grpcBase: String?, occupied: Set<Int>, available: (Int) -> Bool,
+                           usable: (_ console: Int) -> Bool = { _ in true }) throws -> Self {
             let candidates = consoles.filter { (1024...65534).contains($0) }
             func free(_ port: Int) -> Bool { !occupied.contains(port) && available(port) }
-            guard let console = candidates.first(where: { free($0) && free($0 + 1) }) else {
+            guard let console = candidates.first(where: { free($0) && free($0 + 1) && usable($0) }) else {
                 throw DeviceError.operationFailed("No emulator console and adb port pair is available.")
             }
             let base: Int
@@ -479,6 +523,19 @@ public final class AndroidBackend: DeviceBackend {
         var connection: (any AdbTransport)?
         defer { connection?.close() }
         return await hasFinishedBooting(emulator, connection: &connection)
+    }
+
+    /// True once it finished booting and its home screen is in front, so an app can start. For the
+    /// emulators in the sandbox only: turns their Bluetooth off with the same command, seconds
+    /// before the crash that would open a dialog.
+    static func showsHome(_ emulator: RunningEmulator) async -> Bool {
+        var connection: (any AdbTransport)?
+        defer { connection?.close() }
+        guard await hasFinishedBooting(emulator, connection: &connection), let connection,
+            let answer = try? await connection.shell(
+                "\(EmulatorIsolation.turnBluetoothOff); \(AndroidParsing.homeQuestion)", timeout: .seconds(15))
+        else { return false }
+        return AndroidParsing.homeShows(answer.output)
     }
 
     static func hasFinishedBooting(_ emulator: RunningEmulator, connection: inout (any AdbTransport)?) async -> Bool {

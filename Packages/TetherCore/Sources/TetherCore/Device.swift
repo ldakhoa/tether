@@ -101,6 +101,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// Local identity of an Android virtual device. Its name alone can be reused on deletion.
     /// Omitted from the device descriptions sent to agents and paired browsers.
     public var emulatorGeneration: String?
+    /// What the backend read of the device itself. Nil on older snapshots and for a backend that
+    /// reads nothing.
+    public var facts: DeviceFacts?
 
     public init(
         id: DeviceID,
@@ -226,6 +229,9 @@ public enum DeviceError: Error, Sendable, Equatable, LocalizedError {
     case backendUnavailable(String)
     case timedOut(String)
     case operationFailed(String)
+
+    /// The message of a start whose simulator runs with another service tier than it asked for.
+    public static let serviceTierNotConfirmed = "The simulator did not confirm the requested service tier."
 
     public var errorDescription: String? {
         switch self {

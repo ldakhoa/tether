@@ -2080,6 +2080,8 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
 mod capture;
 #[path = "accounts/mail.rs"]
 mod mail;
+#[path = "accounts/picture.rs"]
+mod picture;
 #[path = "accounts/refusals.rs"]
 mod refusals;
 

@@ -62,6 +62,8 @@ pub struct Request {
     pub fleet_agent_ports: bool,
     /// `--screen-previews`: answer the hub with small stills of devices no person holds.
     pub screen_previews: bool,
+    /// `--hub-updates`: the hub's administrators may update Tether on this Mac.
+    pub hub_updates: bool,
     pub fleet_agents_only: bool,
     /// `--lab-devices`: offer enrolled lab phones to the hub's agents.
     pub lab_devices: bool,
@@ -331,6 +333,9 @@ pub fn plan(
         }
         if request.screen_previews {
             arguments.push("--screen-previews".into());
+        }
+        if request.hub_updates {
+            arguments.push("--hub-updates".into());
         }
         if request.fleet_agents_only {
             arguments.push("--fleet-agents-only".into());
@@ -1021,6 +1026,7 @@ mod tests {
                 fleet_agent_files: false,
                 fleet_agent_ports: false,
                 screen_previews: false,
+                hub_updates: false,
                 fleet_agents_only: false,
                 lab_devices: false,
                 components: Default::default(),
@@ -1126,6 +1132,7 @@ mod tests {
                 fleet_agent_files: true,
                 fleet_agent_ports: true,
                 screen_previews: true,
+                hub_updates: true,
                 ..Request::default()
             },
             false,
@@ -1139,7 +1146,9 @@ mod tests {
                 "--fleet-agent-files",
                 "--fleet-agent-ports"
             ]));
-        assert!(files.arguments.iter().any(|arg| arg == "--screen-previews"));
+        for flag in ["--screen-previews", "--hub-updates"] {
+            assert!(files.arguments.iter().any(|arg| arg == flag), "{flag}");
+        }
         let without = plan(
             &Request {
                 hub: Some("https://fleet.example.com".into()),
@@ -1155,6 +1164,7 @@ mod tests {
             arg == "--fleet-agent-files"
                 || arg == "--fleet-agent-ports"
                 || arg == "--screen-previews"
+                || arg == "--hub-updates"
         }));
 
         let dedicated = plan(

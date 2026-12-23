@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{Reply, Request, VIDEO_BYTES, VIDEO_CHUNK};
+use tokio_util::sync::CancellationToken;
 
 use crate::http_client::{
     HttpClient,
@@ -65,7 +66,14 @@ fn warn(warned: &AtomicBool, error: VideoUploadError) {
 }
 
 impl Uploads {
-    pub fn start(origin: &str, token: Option<&str>, run: String) -> Option<Self> {
+    /// Uploads the clips it is given, one after another, until the run ends or `withheld` is
+    /// cancelled: then a clip under way stops and the waiting ones are dropped.
+    pub fn start(
+        origin: &str,
+        token: Option<&str>,
+        run: String,
+        withheld: CancellationToken,
+    ) -> Option<Self> {
         let client = HttpClient::hub(origin, "--hub", token).ok()?;
         let (sender, queue) = mpsc::sync_channel::<Clip>(16);
         let (finished, done) = mpsc::channel();
@@ -78,11 +86,14 @@ impl Uploads {
         let stop = cancelled.clone();
         std::thread::Builder::new()
             .spawn(move || {
+                let stopped = || stop.load(Ordering::Relaxed) || withheld.is_cancelled();
                 for clip in queue {
-                    if stop.load(Ordering::Relaxed) {
+                    if stopped() {
                         break;
                     }
-                    if let Err(error) = clip.upload(&client, &run, &stop) {
+                    if let Err(error) = clip.upload(&client, &run, &stopped)
+                        && !withheld.is_cancelled()
+                    {
                         warn(&warned, error);
                     }
                 }
@@ -120,14 +131,14 @@ impl Clip {
         index: usize,
     ) -> Result<(), VideoUploadError> {
         self.index = index;
-        self.upload(client, run, &AtomicBool::new(false))
+        self.upload(client, run, &|| false)
     }
 
     fn upload(
         mut self,
         client: &HttpClient,
         run: &str,
-        cancelled: &AtomicBool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(), VideoUploadError> {
         let path = format!("/api/v1/runs/{run}/flows/{}/video", self.index);
         let ack = |result: bytes::Bytes, sequence: Option<u64>| {
@@ -149,7 +160,7 @@ impl Clip {
         let mut next = 0;
         let transfer = (|| {
             while self.bytes > 0 {
-                if cancelled.load(Ordering::Relaxed) {
+                if cancelled() {
                     return Err(Transfer);
                 }
                 let length = self.bytes.min(VIDEO_CHUNK);
@@ -168,7 +179,7 @@ impl Clip {
         if transfer == Err(StorageFull) {
             return transfer;
         }
-        let reason = if cancelled.load(Ordering::Relaxed) {
+        let reason = if cancelled() {
             "cancelled"
         } else if transfer.is_err() {
             "truncated"

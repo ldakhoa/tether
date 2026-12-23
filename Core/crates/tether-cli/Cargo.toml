@@ -31,6 +31,7 @@ tether-hub = { path = "../tether-hub" }
 tether-hub-link = { path = "../tether-hub-link" }
 tether-mcp = { path = "../tether-mcp" }
 tether-service = { path = "../tether-service" }
+tether-update = { path = "../tether-update" }
 tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
 

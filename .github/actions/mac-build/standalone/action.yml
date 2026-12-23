@@ -20,7 +20,7 @@ runs:
         trap 'kill "$hub_pid" 2>/dev/null || true; sed -E "s/#[^\"]+/#redacted/g" "$state/log"' EXIT
         for _ in $(seq 60); do
           if build/standalone/bin/tether hub status --state-dir "$state/hub" --json \
-            | jq -e '[.. | .connected? | select(. == true)] | length == 1'; then exit 0; fi
+            | jq -e '[.hosts[]? | select(.connected)] | length == 1'; then exit 0; fi
           sleep 1
         done
         echo 'The Mac did not join its own hub.' >&2

@@ -7,6 +7,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use tether_fleet_client::worker::{Baseline, private_dir};
 
+use crate::workers::marker::ATTRIBUTE;
+use crate::workers::serve::WORLD;
 use crate::workers::{host, now_ms};
 
 fn shared_cleanup(state: &OwnedFd) -> Check {
@@ -49,7 +51,11 @@ fn baselines(pool: &Path) -> Option<Check> {
         .filter_map(|one| Some((one.id(), installed.stale(one, None, now)?)))
         .collect::<Vec<_>>();
     Some(match stale.as_slice() {
-        [] => Check::new(id, Status::Ok, "Every baseline of this pool fits this Mac."),
+        [] => Check::new(
+            id,
+            Status::Ok,
+            "Every baseline of this pool fits this machine.",
+        ),
         [(name, reason), rest @ ..] => Check::new(
             id,
             Status::Warning,
@@ -170,16 +176,28 @@ pub(super) fn checks(path: &Path, slot: Option<&Path>) -> Option<Vec<Check>> {
 }
 
 fn guest_checks(state: &OwnedFd) -> Vec<Check> {
-    let android = match statat(state, "FleetAVDs", AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => {
-            Check::new("emulator_cleanup", Status::Ok, "No FleetAVDs entry found.")
-        }
-        Ok(_) => Check::new(
+    let there = |name: &str| match statat(state, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(false),
+        other => other.map(|_| true),
+    };
+    // A Mac's worker keeps its emulator in the first, a worker without a Mac in the second.
+    let android = match (there("FleetAVDs"), there(WORLD)) {
+        (Ok(false), Ok(false)) => Check::new(
+            "emulator_cleanup",
+            Status::Ok,
+            "No FleetAVDs or FleetWorld entry found.",
+        ),
+        (_, Ok(true)) => Check::new(
+            "emulator_cleanup",
+            Status::Fail,
+            "FleetWorld exists. Check for an active worker, then use tether-fleet worker recover.",
+        ),
+        (Ok(true), _) => Check::new(
             "emulator_cleanup",
             Status::Fail,
             "FleetAVDs exists. Check for an active worker and verify guest exit and ownership before recovery.",
         ),
-        Err(_) => Check::new(
+        _ => Check::new(
             "emulator_cleanup",
             Status::Fail,
             "Cannot check the private Android home.",
@@ -289,8 +307,7 @@ fn identity(fd: &OwnedFd) -> Option<String> {
 // renumbered. Never print untrusted xattr bytes or paths.
 fn state_record(state: &OwnedFd, marker: &OwnedFd) -> Option<String> {
     let mut buffer = [0u8; 192];
-    let count =
-        rustix::fs::fgetxattr(marker, "dev.tether.fleet.worker.v1", &mut buffer[..]).ok()?;
+    let count = rustix::fs::fgetxattr(marker, ATTRIBUTE, &mut buffer[..]).ok()?;
     let record = std::str::from_utf8(&buffer[..count]).ok()?;
     let parts: Vec<_> = record.split(':').collect();
     (parts.len() == 8

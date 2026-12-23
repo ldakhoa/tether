@@ -497,6 +497,11 @@ public protocol NetworkRoutingSession: DeviceSession {
     /// shares the Mac's network, and "10.0.2.2" for an Android emulator.
     var networkProxyHost: String { get }
 
+    /// The one port of this Mac's loopback where the device can reach a proxy, for an emulator that
+    /// is kept from everything else there. The proxy must not lead such a device to the loopback
+    /// either. Nil for a device that reaches any port.
+    var networkProxyPort: UInt16? { get }
+
     /// After `setNetworkRoute` put the device on a route: the one step a person must still do on
     /// the device before HTTPS can be read, in one sentence, when the session could not trust the
     /// certificate itself. Nil when there is none.
@@ -520,5 +525,6 @@ public protocol NetworkRoutingSession: DeviceSession {
 
 extension NetworkRoutingSession {
     public var networkProxyHost: String { "127.0.0.1" }
+    public var networkProxyPort: UInt16? { nil }
     public var networkCertificateStep: String? { nil }
 }

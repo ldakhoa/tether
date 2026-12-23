@@ -19,7 +19,7 @@
 //! A setting that is [`Apply::Live`] reaches a running hub when the file changes; the others are
 //! read once, when the hub starts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,6 +30,9 @@ pub use tether_hub_link::settings::{Apply, Fingerprint, Setting, Source, VERSION
 use crate::admission_command::Program;
 pub use crate::components::Allowed;
 use crate::store::{StateDir, write_json};
+
+mod view;
+pub(crate) use view::write_view;
 
 /// The file in the state folder.
 pub const FILE: &str = "settings.json";
@@ -53,7 +56,9 @@ pub struct Applied {
     pub program: Option<Arc<Program>>,
     /// The settings an option or a variable gave, by key: the file cannot change them.
     pub pinned: BTreeMap<&'static str, String>,
-    /// What the file held at start of the settings that need a restart, by key.
+    /// The ones of these that a variable gave.
+    pub variables: BTreeSet<&'static str>,
+    /// What the file held at start of the settings nothing else gave, by key.
     pub file: BTreeMap<&'static str, String>,
     /// The settings that differ from their default and are not paths, by key: what `status` shows.
     pub shown: BTreeMap<String, String>,
@@ -318,6 +323,14 @@ pub static TABLE: &[Setting] = &[
         |text, label| switch(text, label).map(|_| ())
     ),
     setting!(
+        "admin-tokens",
+        Some("TETHER_HUB_ADMIN_TOKENS"),
+        "off",
+        Live,
+        "On: administrators can make tokens that see and end holds, pause Macs and revoke tokens from another computer. On or off.",
+        |text, label| switch(text, label).map(|_| ())
+    ),
+    setting!(
         "recording-limit",
         Some("TETHER_HUB_RECORDING_LIMIT"),
         "512",
@@ -325,6 +338,63 @@ pub static TABLE: &[Setting] = &[
         "The size in MiB at which the page is told to save a browser recording, 64 to 2048.",
         |text, label| count(text, label, RECORDING_LIMIT.0, RECORDING_LIMIT.1, false).map(|_| ()),
         number
+    ),
+    setting!(
+        "host-reply-wait",
+        Some("TETHER_HUB_HOST_REPLY_WAIT"),
+        "30s",
+        Live,
+        "How long a request passed on to a Mac's page may take before the hub answers that the Mac did not, 5s to 2m. Device operations keep their own longer limits.",
+        |text, label| span(text, label, HOST_REPLY_WAIT.0, HOST_REPLY_WAIT.1).map(|_| ())
+    ),
+    setting!(
+        "queue-wait",
+        Some("TETHER_HUB_QUEUE_WAIT"),
+        "off",
+        Live,
+        "How long a booking or connection that names no wait waits for a busy device, 1s to 1h, or off.",
+        |text, label| queue_wait(text, label).map(|_| ())
+    ),
+    setting!(
+        "queue-wait-max",
+        Some("TETHER_HUB_QUEUE_WAIT_MAX"),
+        "5m",
+        Live,
+        "The longest wait a caller may ask for, 1s to 1h.",
+        |text, label| span(text, label, QUEUE_WAIT_MAX.0, QUEUE_WAIT_MAX.1).map(|_| ())
+    ),
+    setting!(
+        "routing",
+        Some("TETHER_HUB_ROUTING"),
+        "list",
+        Live,
+        "Which of several devices a request gets when it does not say: list (the order given) or warm (a started one first).",
+        |text, label| routing(text, label).map(|_| ())
+    ),
+    setting!(
+        "load-history",
+        Some("TETHER_HUB_LOAD_HISTORY"),
+        "30",
+        Live,
+        "Days of each Mac's load samples to keep, 1 to 365.",
+        |text, label| count(text, label, LOAD_HISTORY.0, LOAD_HISTORY.1, false).map(|_| ()),
+        number
+    ),
+    setting!(
+        "build-unpacked-max",
+        Some("TETHER_HUB_BUILD_UNPACKED_MAX"),
+        "the build size limit",
+        Live,
+        "What an uploaded archive may unpack to, 1MiB to 20GiB.",
+        |text, label| size(text, label, BUILD_UNPACKED_MAX.0, BUILD_UNPACKED_MAX.1).map(|_| ())
+    ),
+    setting!(
+        "min-free-disk",
+        Some("TETHER_HUB_MIN_FREE_DISK"),
+        "64MiB",
+        Live,
+        "What an upload must leave free on the hub's disk, 0 to 1TiB.",
+        |text, label| size(text, label, MIN_FREE_DISK.0, MIN_FREE_DISK.1).map(|_| ())
     ),
 ];
 
@@ -356,6 +426,19 @@ pub const BOOKING_RECORDS: (u64, u64) = (3600, 24 * 3600);
 pub const ADMISSION_TIMEOUT: (u64, u64) = (1, 60);
 /// MiB, from 64 MiB to the 2 GiB the hub takes of an upload unless told otherwise.
 pub const RECORDING_LIMIT: (u64, u64) = (64, 2048);
+pub const HOST_REPLY_WAIT: (u64, u64) = (5, 120);
+pub const QUEUE_WAIT: (u64, u64) = (1, tether_hub_link::dial::LONGEST_WAIT_SECONDS);
+pub const QUEUE_WAIT_MAX: (u64, u64) = QUEUE_WAIT;
+/// Days.
+pub const LOAD_HISTORY: (u64, u64) = (1, 365);
+/// Bytes.
+pub const BUILD_UNPACKED_MAX: (u64, u64) = (MIB, 20 * GIB);
+/// Bytes.
+pub const MIN_FREE_DISK: (u64, u64) = (0, TIB);
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+const TIB: u64 = 1024 * GIB;
 
 // MARK: Reading values
 
@@ -389,6 +472,57 @@ pub fn span_text(seconds: u64) -> String {
         format!("{}m", seconds / 60)
     } else {
         format!("{seconds}s")
+    }
+}
+
+/// `text` as bytes: a whole number of them, or a number with `KiB`, `MiB`, `GiB` or `TiB`,
+/// from `min` to `max`.
+fn size(text: &str, label: &str, min: u64, max: u64) -> Result<u64, String> {
+    let (digits, unit) = [("KiB", 1024), ("MiB", MIB), ("GiB", GIB), ("TiB", TIB)]
+        .into_iter()
+        .find_map(|(suffix, unit)| Some((text.strip_suffix(suffix)?, unit)))
+        .unwrap_or((text, 1));
+    let bytes = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse::<u64>().ok())
+        .flatten()
+        .and_then(|number| number.checked_mul(unit));
+    match bytes {
+        Some(bytes) if (min..=max).contains(&bytes) => Ok(bytes),
+        _ => Err(format!(
+            "{label} expects a size from {} to {}, such as 500MiB or 2GiB",
+            size_text(min),
+            size_text(max)
+        )),
+    }
+}
+
+/// `bytes` in the largest unit that divides them: `1GiB`, `64MiB`, `0`.
+pub fn size_text(bytes: u64) -> String {
+    [("TiB", TIB), ("GiB", GIB), ("MiB", MIB), ("KiB", 1024)]
+        .into_iter()
+        .find(|(_, unit)| bytes != 0 && bytes.is_multiple_of(*unit))
+        .map_or_else(
+            || bytes.to_string(),
+            |(suffix, unit)| format!("{}{suffix}", bytes / unit),
+        )
+}
+
+/// The wait a caller that names none gets, or nothing for `off`.
+fn queue_wait(text: &str, label: &str) -> Result<Option<u64>, String> {
+    if text.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    span(text, label, QUEUE_WAIT.0, QUEUE_WAIT.1)
+        .map(Some)
+        .map_err(|error| format!("{error}, or off"))
+}
+
+/// Whether `text` asks for started devices first.
+fn routing(text: &str, label: &str) -> Result<bool, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "list" => Ok(false),
+        "warm" => Ok(true),
+        _ => Err(format!("{label} expects list or warm")),
     }
 }
 
@@ -521,8 +655,25 @@ pub struct Limits {
     pub admission_timeout: u64,
     /// Whether agents get devices only on Macs that serve agents alone.
     pub agents_only_macs: bool,
+    /// Whether administrator tokens work and can be made.
+    pub admin_tokens: bool,
     /// The size at which the page saves a browser recording, in MiB.
     pub recording_limit: u64,
+    /// How long a request passed on to a Mac's page may take, in seconds.
+    pub host_reply_wait: u64,
+    /// The wait of a booking or connection that names none, in seconds; `None` is none.
+    pub queue_wait: Option<u64>,
+    /// The longest wait a caller may ask for, in seconds.
+    pub queue_wait_max: u64,
+    /// Whether a request that may take one of several devices, and does not say which way, gets
+    /// a started one first.
+    pub warm_routing: bool,
+    /// How long load samples are kept, in days.
+    pub load_history: u64,
+    /// What an uploaded archive may unpack to, in bytes; `None` is the build size limit.
+    pub build_unpacked_max: Option<u64>,
+    /// What an upload must leave free on the hub's disk, in bytes.
+    pub min_free_disk: u64,
 }
 
 impl Default for Limits {
@@ -540,7 +691,15 @@ impl Default for Limits {
             component_android: Allowed::Any,
             admission_timeout: 5,
             agents_only_macs: false,
+            admin_tokens: false,
             recording_limit: 512,
+            host_reply_wait: 30,
+            queue_wait: None,
+            queue_wait_max: 300,
+            warm_routing: false,
+            load_history: 30,
+            build_unpacked_max: None,
+            min_free_disk: 64 * MIB,
         }
     }
 }
@@ -594,8 +753,35 @@ impl Limits {
         if let Some((text, label)) = value("agents-only-macs") {
             limits.agents_only_macs = switch(&text, &label)?;
         }
+        if let Some((text, label)) = value("admin-tokens") {
+            limits.admin_tokens = switch(&text, &label)?;
+        }
         if let Some(Some(mib)) = number("recording-limit", RECORDING_LIMIT, false)? {
             limits.recording_limit = mib;
+        }
+        if let Some(wait) = seconds("host-reply-wait", HOST_REPLY_WAIT)? {
+            limits.host_reply_wait = wait;
+        }
+        if let Some((text, label)) = value("queue-wait") {
+            limits.queue_wait = queue_wait(&text, &label)?;
+        }
+        if let Some(max) = seconds("queue-wait-max", QUEUE_WAIT_MAX)? {
+            limits.queue_wait_max = max;
+        }
+        if let Some((text, label)) = value("routing") {
+            limits.warm_routing = routing(&text, &label)?;
+        }
+        if let Some(Some(days)) = number("load-history", LOAD_HISTORY, false)? {
+            limits.load_history = days;
+        }
+        let bytes = |key: &str, (min, max): (u64, u64)| {
+            value(key)
+                .map(|(text, label)| size(&text, &label, min, max))
+                .transpose()
+        };
+        limits.build_unpacked_max = bytes("build-unpacked-max", BUILD_UNPACKED_MAX)?;
+        if let Some(free) = bytes("min-free-disk", MIN_FREE_DISK)? {
+            limits.min_free_disk = free;
         }
         if let Some(default) = limits.lease_default
             && default > limits.lease_max
@@ -608,6 +794,18 @@ impl Limits {
                 span_text(default),
                 name("lease-max"),
                 span_text(limits.lease_max)
+            ));
+        }
+        if let Some(wait) = limits.queue_wait
+            && wait > limits.queue_wait_max
+        {
+            let name = |key: &str| value(key).map_or_else(|| key.to_owned(), |(_, label)| label);
+            return Err(format!(
+                "{} ({}) is longer than {} ({}). Lower the wait or raise the maximum.",
+                name("queue-wait"),
+                span_text(wait),
+                name("queue-wait-max"),
+                span_text(limits.queue_wait_max)
             ));
         }
         Ok(limits)
@@ -686,9 +884,49 @@ impl Limits {
             if self.agents_only_macs { "on" } else { "off" }.to_owned(),
         );
         add(
+            "admin-tokens",
+            self.admin_tokens != default.admin_tokens,
+            if self.admin_tokens { "on" } else { "off" }.to_owned(),
+        );
+        add(
             "recording-limit",
             self.recording_limit != default.recording_limit,
             self.recording_limit.to_string(),
+        );
+        add(
+            "host-reply-wait",
+            self.host_reply_wait != default.host_reply_wait,
+            span_text(self.host_reply_wait),
+        );
+        add(
+            "queue-wait",
+            self.queue_wait != default.queue_wait,
+            self.queue_wait.map(span_text).unwrap_or_default(),
+        );
+        add(
+            "queue-wait-max",
+            self.queue_wait_max != default.queue_wait_max,
+            span_text(self.queue_wait_max),
+        );
+        add(
+            "routing",
+            self.warm_routing != default.warm_routing,
+            if self.warm_routing { "warm" } else { "list" }.to_owned(),
+        );
+        add(
+            "load-history",
+            self.load_history != default.load_history,
+            self.load_history.to_string(),
+        );
+        add(
+            "build-unpacked-max",
+            self.build_unpacked_max != default.build_unpacked_max,
+            self.build_unpacked_max.map(size_text).unwrap_or_default(),
+        );
+        add(
+            "min-free-disk",
+            self.min_free_disk != default.min_free_disk,
+            size_text(self.min_free_disk),
         );
         shown
     }
@@ -710,10 +948,13 @@ pub struct Live {
     limits: Limits,
     program: Option<Arc<Program>>,
     pinned: BTreeMap<&'static str, String>,
+    variables: BTreeSet<&'static str>,
     /// What `status` shows of the settings that need a restart, from start.
     restart: BTreeMap<String, String>,
-    /// What the file held of them at start.
+    /// What the file held of them at start, and what it holds now of the others.
     file: BTreeMap<&'static str, String>,
+    /// The settings whose value in the file waits for a restart, by key.
+    waiting: Vec<String>,
     seen: Option<Fingerprint>,
     /// Why the file is refused, while it is.
     failing: Option<String>,
@@ -755,8 +996,10 @@ impl Live {
             limits: applied.limits,
             program: applied.program,
             pinned: applied.pinned,
+            variables: applied.variables,
             restart,
             file: applied.file,
+            waiting: Vec::new(),
             seen: applied.seen,
             failing: None,
         }
@@ -837,7 +1080,7 @@ impl Live {
                 changed.dedup();
                 // A setting that needs a restart waits when the file says something other than
                 // it did at start. One that an option or a variable gave would not change.
-                let restart = TABLE
+                let restart: Vec<String> = TABLE
                     .iter()
                     .filter(|setting| setting.apply == Apply::Restart && setting.file)
                     .filter(|setting| !self.pinned.contains_key(setting.key))
@@ -849,8 +1092,15 @@ impl Live {
                     })
                     .map(|setting| setting.key.to_owned())
                     .collect();
+                for setting in TABLE.iter().filter(|s| s.apply == Apply::Live) {
+                    match file.get(setting.key) {
+                        Some(text) => self.file.insert(setting.key, text.clone()),
+                        None => self.file.remove(setting.key),
+                    };
+                }
                 self.limits = limits;
                 self.program = program;
+                self.waiting.clone_from(&restart);
                 self.failing = None;
                 Followed::Applied {
                     limits: changed,
@@ -998,12 +1248,29 @@ mod tests {
             ("admission-timeout", "0", "1s to 1m"),
             ("admission-timeout", "61s", "1s to 1m"),
             ("agents-only-macs", "yes", "on or off"),
+            ("admin-tokens", "1", "on or off"),
             ("admission-command", "admit", "absolute path"),
             ("admission-command", "", "absolute path"),
             ("admission-command", "[]", "absolute path"),
             ("admission-command", "[\"/bin/x\", 1]", "absolute path"),
             ("recording-limit", "63", "64 to 2048"),
             ("recording-limit", "2049", "64 to 2048"),
+            ("host-reply-wait", "4s", "5s to 2m"),
+            ("host-reply-wait", "121", "5s to 2m"),
+            ("queue-wait", "0", "1s to 1h, such as 90s or 5m, or off"),
+            ("queue-wait", "61m", "1s to 1h"),
+            ("queue-wait-max", "0", "1s to 1h"),
+            ("queue-wait-max", "off", "1s to 1h"),
+            ("queue-wait-max", "2h", "1s to 1h"),
+            ("routing", "random", "list or warm"),
+            ("load-history", "0", "1 to 365"),
+            ("load-history", "366", "1 to 365"),
+            ("load-history", "30d", "1 to 365"),
+            ("build-unpacked-max", "1023KiB", "1MiB to 20GiB"),
+            ("build-unpacked-max", "21GiB", "1MiB to 20GiB"),
+            ("build-unpacked-max", "1GB", "1MiB to 20GiB"),
+            ("min-free-disk", "2TiB", "0 to 1TiB"),
+            ("min-free-disk", "-1", "0 to 1TiB"),
         ] {
             let setting = find(key).unwrap();
             let error = (setting.check)(value, &option(setting)).unwrap_err();
@@ -1024,11 +1291,28 @@ mod tests {
             ("component-android", "none"),
             ("admission-timeout", "60"),
             ("agents-only-macs", "on"),
+            ("admin-tokens", "on"),
             ("admission-command", "off"),
             ("admission-command", "/opt/my rules/admit"),
             ("admission-command", "[\"/opt/admit\", \"--pool\", \"a b\"]"),
             ("recording-limit", "64"),
             ("recording-limit", "2048"),
+            ("host-reply-wait", "5s"),
+            ("host-reply-wait", "2m"),
+            ("queue-wait", "off"),
+            ("queue-wait", "1s"),
+            ("queue-wait", "1h"),
+            ("queue-wait-max", "1"),
+            ("queue-wait-max", "1h"),
+            ("routing", "list"),
+            ("routing", "warm"),
+            ("load-history", "1"),
+            ("load-history", "365"),
+            ("build-unpacked-max", "1MiB"),
+            ("build-unpacked-max", "20GiB"),
+            ("min-free-disk", "0"),
+            ("min-free-disk", "1TiB"),
+            ("min-free-disk", "1048576"),
         ] {
             let setting = find(key).unwrap();
             (setting.check)(value, &option(setting)).unwrap();
@@ -1045,6 +1329,59 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains("--lease-default (2h) is longer than --lease-max (1h)"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn every_added_setting_defaults_to_what_the_hub_did_before_and_is_shown_as_typed() {
+        let limits = Limits::default();
+        assert_eq!(
+            (
+                limits.host_reply_wait,
+                limits.queue_wait,
+                limits.queue_wait_max,
+                limits.warm_routing,
+                limits.load_history,
+                limits.build_unpacked_max,
+                limits.min_free_disk
+            ),
+            (30, None, 300, false, 30, None, 64 * MIB)
+        );
+        let given = [
+            ("host-reply-wait", "45s"),
+            ("queue-wait", "2m"),
+            ("queue-wait-max", "1h"),
+            ("routing", "warm"),
+            ("load-history", "90"),
+            ("build-unpacked-max", "2GiB"),
+            ("min-free-disk", "1GiB"),
+        ];
+        let set = Limits::from_values(|key| {
+            given
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, text)| ((*text).to_owned(), key.to_owned()))
+        })
+        .unwrap();
+        let shown = set.shown();
+        for (key, text) in given {
+            assert_eq!(shown[key], text);
+        }
+        assert_eq!(shown.len(), given.len());
+        assert_eq!(size_text(1536), "1536");
+        assert_eq!(size_text(2048), "2KiB");
+    }
+
+    #[test]
+    fn a_wait_longer_than_the_maximum_is_refused() {
+        let error = Limits::from_values(|key| match key {
+            "queue-wait" => Some(("10m".into(), "--queue-wait".into())),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("--queue-wait (10m) is longer than queue-wait-max (5m)"),
             "{error}"
         );
     }
@@ -1210,11 +1547,24 @@ mod tests {
             ("booking-records", BOOKING_RECORDS, BOOKING_RECORDS),
             ("admission-timeout", ADMISSION_TIMEOUT, ADMISSION_TIMEOUT),
             ("recording-limit", RECORDING_LIMIT, RECORDING_LIMIT),
+            ("host-reply-wait", HOST_REPLY_WAIT, HOST_REPLY_WAIT),
+            ("queue-wait", QUEUE_WAIT, QUEUE_WAIT),
+            ("queue-wait-max", QUEUE_WAIT_MAX, QUEUE_WAIT_MAX),
+            ("load-history", LOAD_HISTORY, LOAD_HISTORY),
+            ("build-unpacked-max", BUILD_UNPACKED_MAX, BUILD_UNPACKED_MAX),
+            ("min-free-disk", MIN_FREE_DISK, MIN_FREE_DISK),
         ] {
             let setting = find(key).unwrap();
-            let seconds = !key.starts_with("queue")
-                && key != "devices-per-account"
-                && key != "recording-limit";
+            let seconds = !matches!(
+                key,
+                "queue-per-mac"
+                    | "queue-per-account"
+                    | "devices-per-account"
+                    | "recording-limit"
+                    | "load-history"
+                    | "build-unpacked-max"
+                    | "min-free-disk"
+            );
             let text = |value: u64| {
                 if seconds {
                     format!("{value}s")
@@ -1223,7 +1573,7 @@ mod tests {
                 }
             };
             let (min, max) = (below.0, above.1);
-            for outside in [min - 1, max + 1] {
+            for outside in [min.checked_sub(1), Some(max + 1)].into_iter().flatten() {
                 let table = (setting.check)(&text(outside), &option(setting));
                 let limits =
                     Limits::from_values(|k| (k == key).then(|| (text(outside), option_label(key))));

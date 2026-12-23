@@ -1,9 +1,11 @@
 mod code;
 mod commands;
 mod files;
+mod finish;
 mod promote;
 mod repair;
 mod stage;
+pub(super) use finish::BOOKING;
 pub(super) use promote::Promotion;
 #[cfg(test)]
 mod tests;
@@ -57,6 +59,7 @@ enum Action {
 
 fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
     let format = parsed.value("from").unwrap_or_default();
+    let finishing = parsed.value("finish-with").is_some();
     if parsed.values("from").len() != 1
         || !matches!(format, FORMAT | "xcuitest" | "espresso" | "appium")
     {
@@ -65,7 +68,7 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
     if format != FORMAT && parsed.value("env").is_some() {
         return Err("Code migration does not evaluate variables. Omit --env.".into());
     }
-    if parsed.values("out").len() > 1 || parsed.value("device").is_some() {
+    if parsed.values("out").len() > 1 || (parsed.value("device").is_some() && !finishing) {
         return Err("Import is offline. Specify at most one --out and no device.".into());
     }
     let resume = parsed.has("resume");
@@ -85,7 +88,11 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
             .filter(|n| (1..=500).contains(n) && parsed.values("limit").len() == 1)
             .ok_or("Specify --limit once from 1 to 500.")?,
     };
-    let repair = repair::Agent::parse(parsed)?;
+    let repair = if finishing {
+        None
+    } else {
+        repair::Agent::parse(parsed)?
+    };
     let env = Environment::cli(parsed.values("env"))?;
     let paths = files::discover(&parsed.positionals[1..], parsed.value("out"), format)?;
     let mut outcomes = Vec::new();
@@ -103,12 +110,23 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
         outcomes.push(outcome);
     }
     if !preview {
-        files::publish(&mut outcomes, overwrite, resume, limit, repair.as_ref())?;
+        let mode = match (finishing, resume, overwrite) {
+            (true, ..) => files::Writing::Finish,
+            (_, true, _) => files::Writing::Resume,
+            (_, _, true) => files::Writing::Overwrite,
+            _ => files::Writing::New,
+        };
+        // With --finish-with, --limit counts the tests given to the agent.
+        let limit = if finishing { outcomes.len() } else { limit };
+        files::publish(&mut outcomes, mode, limit, repair.as_ref())?;
     }
     Ok(outcomes)
 }
 
-pub(super) fn run(parsed: &Parsed, as_json: bool) -> i32 {
+pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
+    if parsed.value("finish-with").is_some() {
+        return finish::run(parsed, as_json, token);
+    }
     let outcomes = match import(parsed) {
         Ok(outcomes) => outcomes,
         Err(error) => {

@@ -19,6 +19,7 @@ mod fake_adb;
 pub mod gate;
 pub mod grpc;
 pub mod host;
+pub mod isolation;
 pub mod parse;
 pub mod ports;
 pub mod process;
@@ -31,6 +32,7 @@ pub mod world;
 use tether_core::model::DeviceError;
 
 pub use host::{AndroidHost, HostOptions, Lease, LeaseRequest};
+pub use isolation::Isolation;
 pub use world::{Recovery, World};
 
 /// What can go wrong below the device session. A session turns these into [`DeviceError`]s.

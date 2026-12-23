@@ -193,6 +193,41 @@ pub fn foreground_package(text: &str) -> Option<String> {
     None
 }
 
+/// Asks an emulator that says it finished booting for what [`home_shows`] reads.
+pub const HOME_QUESTION: &str = "echo set_up=$(settings get global device_provisioned); \
+     echo home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
+     -c android.intent.category.HOME | tail -n 1); dumpsys window | grep mCurrentFocus";
+
+/// Whether a booted device shows its home screen, from the answer to [`HOME_QUESTION`]; what is
+/// missing otherwise. `sys.boot_completed` comes seconds earlier: Android then still unlocks the
+/// user behind a stand-in home screen, sets the device up and starts the real one. Until that is
+/// up, an app does not start or is covered by it, and keys go astray.
+pub fn home_shows(text: &str) -> Result<(), &'static str> {
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(key))
+            .map(str::trim)
+    };
+    if value("set_up=") == Some("0") {
+        return Err("Android is still setting the device up");
+    }
+    let home = value("home=").and_then(|home| home.split_once('/'));
+    let Some((package, activity)) = home else {
+        return Err("Android does not name its home screen yet");
+    };
+    if activity.ends_with(".FallbackHome") {
+        return Err("Android has not unlocked its user yet");
+    }
+    let focused = text.lines().any(|line| {
+        line.contains("mCurrentFocus=") && foreground_package(line).as_deref() == Some(package)
+    });
+    if focused {
+        Ok(())
+    } else {
+        Err("its home screen is not in front")
+    }
+}
+
 /// Whether the on-screen keyboard is up, from `dumpsys input_method` ("mInputShown=true",
 /// "mImeWindowVis=0x3", bit 1 visible). `None` when the output says nothing about it.
 pub fn keyboard_shown(text: &str) -> Option<bool> {
@@ -691,8 +726,10 @@ pub fn shell_quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// The most one `input text` is given: the device's shell limits an argument's length.
-pub const TEXT_COMMAND_LENGTH: usize = 500;
+/// The most one `input text` is given. All its keys carry the time it started, and Android drops
+/// a key that is ten seconds old. While the keyboard app starts for the first time, 30 characters
+/// can take that long.
+pub const TEXT_COMMAND_LENGTH: usize = 10;
 
 /// The `input text` commands that type `line`, which holds no line break. `input text` reads
 /// `%s` as a space, so a `%s` in the text itself is split between two commands.
@@ -1162,6 +1199,40 @@ mod tests {
     }
 
     #[test]
+    fn a_device_is_ready_once_its_real_home_screen_is_in_front() {
+        let answer = |set_up: &str, home: &str, focus: &str| {
+            home_shows(&format!(
+                "set_up={set_up}\nhome={home}\n  mCurrentFocus={focus}\n"
+            ))
+        };
+        let launcher = "com.example.launcher/.Launcher";
+        let shown = "Window{d56fc85 u0 com.example.launcher/com.example.launcher.Launcher}";
+        assert_eq!(answer("1", launcher, shown), Ok(()));
+        // What a new emulator says in the seconds after `sys.boot_completed`, in this order.
+        let stand_in = "Window{4d1dafe u0 com.android.settings/com.android.settings.FallbackHome}";
+        for (set_up, home, focus) in [
+            ("0", "com.android.settings/.FallbackHome", stand_in),
+            ("1", "com.android.settings/.FallbackHome", stand_in),
+            ("0", "com.example.setup/.DefaultActivity", "null"),
+            ("1", launcher, "null"),
+            ("1", launcher, "Window{1f u0 ImmersiveModeConfirmation}"),
+            (
+                "1",
+                launcher,
+                "Window{2f u0 Application Not Responding: com.android.systemui}",
+            ),
+            ("1", launcher, "Window{3f u0 com.example.app/.Main}"),
+            ("1", "No activity found", "null"),
+        ] {
+            assert!(
+                answer(set_up, home, focus).is_err(),
+                "{set_up} {home} {focus}"
+            );
+        }
+        assert!(home_shows("").is_err());
+    }
+
+    #[test]
     fn tells_whether_the_keyboard_shows() {
         assert_eq!(keyboard_shown("mInputShown=true"), Some(true));
         assert_eq!(
@@ -1258,7 +1329,13 @@ mod tests {
             text_commands("it's"),
             vec!["input text 'it'\\''s'".to_owned()]
         );
-        assert_eq!(text_commands(&"x".repeat(501)).len(), 2);
+        assert_eq!(
+            text_commands(&"x".repeat(TEXT_COMMAND_LENGTH + 1)),
+            vec![
+                format!("input text '{}'", "x".repeat(TEXT_COMMAND_LENGTH)),
+                "input text 'x'".to_owned()
+            ]
+        );
     }
 
     #[test]

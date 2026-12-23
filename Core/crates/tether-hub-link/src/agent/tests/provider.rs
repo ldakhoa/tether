@@ -53,6 +53,7 @@ impl HostActions for Provider {
             capabilities: Default::default(),
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         }]
     }
 

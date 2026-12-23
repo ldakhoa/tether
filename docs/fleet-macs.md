@@ -179,23 +179,53 @@ tether-fleet flow run flows/*.yaml --platform ios --tag ci
 A booking takes the same text in `--require`, and HTTP and MCP take it in `require`.
 
 **Whose word a tag is.** A tag of a Mac is that Mac's own statement, and the hub does not check that it
-is true. It never counts as a [device profile](fleet-device-control.md#device-profiles), which the hub's
-operator declares, and no profile trait can be met by a tag. The tags of a [lab
-phone](fleet-lab-phones.md) come from its enrolment on the Mac.
+is true. A tag from the hub is an administrator's. Neither counts as a [device
+profile](fleet-device-control.md#device-profiles), and no profile trait can be met by a tag. The tags of
+a [lab phone](fleet-lab-phones.md) come from its enrolment on the Mac.
 
-| Where | Tags of a Mac | Tags of a lab phone |
-| --- | --- | --- |
-| `--tag`, `--require tag=…`, a booking's `require` | match | match |
-| `lab_phones: ["tag:…"]` in `device-pools.json` | do not count | give access |
-| `tags: […]` in `device-pools.json` | must all be there | do not count |
+| Where | Tags of a Mac | Tags from the hub | Tags of a lab phone |
+| --- | --- | --- | --- |
+| `--tag`, `--require tag=…`, a booking's `require` | match | match | match |
+| `lab_phones: ["tag:…"]` in `device-pools.json` | do not count | do not count | give access |
+| `tags: […]` in `device-pools.json` | must all be there | count like the Mac's | do not count |
 
 The first row only chooses among devices the token may already use. In the pool file, `tags` can only
-narrow a grant, so a Mac cannot give a token access to anything by adding a tag. It can take its
-devices out of such a grant, or put them in, so use it to sort work and not to separate teams that do
-not trust the Mac's owner.
+narrow a grant, so neither a Mac nor an administrator token can open a Mac to a token by adding a tag.
+Either can take devices out of such a grant, or put them in, so use it to sort work and not to separate
+teams that do not trust the Mac's owner.
 
 When a Mac connects again with other tags, the hub records one `worker.tags-changed` event with the
 number of devices, never the tags. After a restart of the hub the first connection records none.
+
+### Tags from the hub
+
+An administrator can give one device tags without touching its Mac:
+
+```sh
+tether hub device list
+tether hub device tag "Studio Mac/Pixel 9" --set nightly,gpu
+tether hub device tag "Studio Mac/Pixel 9"
+tether hub device tag "Studio Mac/Pixel 9" --clear
+```
+
+`tether-fleet admin` takes the same words [from another computer](fleet-hub.md#from-another-computer).
+`--set` replaces the device's tags from the hub, at most 16, and leaves those of its Mac; `device list`
+shows both. A tag both give counts once and stays while either gives it.
+
+A device is named by its ID or name, with its Mac's in front when several share it, or by its session
+ID. It can be off or away. One the hub has never seen is named `<mac>/<device id>`, and the answer says
+that the tags wait for it, so a slip shows.
+
+The hub keeps the tags for that ID on that Mac, over restarts and absences, until they are cleared or the
+Mac is removed. When a device is deleted and one of another kind, model or system takes its ID, the tags
+do not count for it: `device list` says `for another device`, and you set them again or clear them. The
+same goes for a simulator or emulator whose system changes. A device made anew just like the last one
+cannot be told from it and keeps the tags. Up to 256 devices of a Mac can have tags from the hub.
+[Single-use devices](fleet-disposable-workers.md) take none; give them tags in their Mac's settings.
+
+A change ends no hold. What waits is decided by the new tags at once. A booking ends with `requirements`
+when its device no longer has a tag it asked for in `--require`, and with `pool_refused` when the token's
+pool no longer covers the device. A direct connection that waits gives up the devices its pool lost.
 
 ### Staying awake
 
@@ -375,7 +405,8 @@ reported; a Mac that is not connected says when it was last seen. The page refre
 seconds without moving: every card keeps its shape whatever it shows.
 
 **Resources** in the navigation (or `#resources` at the end of the address) charts the
-processor and memory use of every Mac that is connected or was seen in the last 30 days, over the
+processor and memory use of every Mac that is connected or was seen within the history the hub
+keeps (30 days by default), over the
 last hour, 6 hours, 24 hours (the default) or 7 days, so a slow afternoon can be looked at the next
 day. The dashed lines mark 70% and 80%, and a gap means the Mac sent nothing then. Each point is
 the average of one minute (1 hour), 5 minutes (6 hours), 10 minutes (24 hours) or an hour (7
@@ -394,8 +425,10 @@ out of use, Macs connected, bookings waiting. When a device leaves the list of a
 The hub keeps one sample per Mac per minute (the average and highest processor and memory use,
 the total memory, free and all devices, and whether one was starting) in `hub.sqlite3` in its
 state folder, an SQLite database only its user can read, beside `hub.json`. It removes samples
-older than 30 days every hour. A month of one Mac takes about 4.4 MB, so a fleet of 20 Macs keeps
-under 100 MB. The hub writes each minute once it is over, and the minute it is in when it stops;
+older than [`load-history`](fleet-configuration.md#the-hub) (30 days unless set, 1 to 365) every
+hour. A month of one Mac takes about 4.4 MB, so a fleet of 20 Macs keeps under 100 MB for 30 days
+and about 1.1 GB for a year. A shorter history does not shrink the file: SQLite uses the freed
+pages again. The hub writes each minute once it is over, and the minute it is in when it stops;
 a hub stopped without warning loses at most that minute. This database also indexes builds,
 comments, recordings and runs. **Do not delete it to clear load history.** Back up the whole
 state folder, including `library/`, with the hub stopped for a consistent snapshot.
@@ -467,9 +500,16 @@ Tags, service tiers and `watching` work the same way:
 | From before them | With them | The Mac's devices have no tags, so a request for a tag passes them over. The hub takes the Mac to accept every tier and live views, as it does. |
 | With them | From before them | The hub shows no tags and refuses `tag` and `require=tag=…` as unknown. The Mac still offers only what it is set to, and itself refuses a tier it does not accept and a live view. |
 
+[Tags from the hub](#tags-from-the-hub) need nothing of the Mac. A hub from before them does not know
+them and drops them the next time it writes its records.
+
 A Mac also sends each device's model, and why an unavailable device is unavailable; a hub from
 before ignores both, and a Mac from before sends neither, so the fleet page finds its devices by
 name and system alone and calls an unavailable one just that.
+
+[Updating a Mac from the hub](fleet-operations.md#the-macs) needs a Mac and a hub that both know it.
+A Mac from before is `skipped` as too old. With an older hub, `tether update` at the Mac needs
+`--now`, because that hub cannot keep the Mac's devices back meanwhile.
 
 [Previews](fleet-sessions.md#previews) need a Mac and a hub that both know them. An older hub never
 asks for one, and the fleet page offers none for an older Mac.

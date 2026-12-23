@@ -32,17 +32,20 @@ use crate::{fleet::CircuitError, library, secrets};
 
 mod admitting;
 mod booking;
-pub(crate) use booking::Bookings;
+pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release};
 mod channel;
 pub(crate) use channel::LeaseKeys;
 mod baselines;
 mod explain;
 mod inspect;
+mod launching;
 mod live;
 mod outbound;
+mod retagged;
 mod slots;
 pub(crate) use slots::DirectHolds;
 mod token;
+mod waiting;
 
 type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
 
@@ -87,6 +90,23 @@ fn targets_of(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
     let mut targets = visible(shared, hash, real)?;
     targets.retain(|target| !target.excluded);
     Some(targets)
+}
+
+/// The traits of a listing's device under the names the API uses.
+fn measured_traits(traits: &Value) -> Option<Value> {
+    let mut shown = serde_json::Map::new();
+    for (stored, name) in [
+        ("abi", "abi"),
+        ("gpu", "gpu"),
+        ("form", "form"),
+        ("model_key", "modelKey"),
+        ("retention", "retention"),
+    ] {
+        if let Some(value) = traits.get(stored) {
+            shown.insert(name.to_owned(), value.clone());
+        }
+    }
+    (!shown.is_empty()).then_some(Value::Object(shown))
 }
 
 /// [`targets_of`] with the devices `agents-only-macs` leaves out, marked as `excluded`. They can
@@ -155,6 +175,10 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             if let Some(tags) = entry.get("tags") {
                 summary["tags"] = tags.clone();
             }
+            // Whose word each tag is, left out when all are the Mac's.
+            if let Some(sources) = entry.get("tag_sources") {
+                summary["tagSources"] = sources.clone();
+            }
             if entry["kind"] == "simulator"
                 && let Some(tiers) = host.get("service_tiers")
             {
@@ -162,6 +186,9 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             }
             if host["watching"] == false {
                 summary["watching"] = false.into();
+            }
+            if let Some(system) = host.get("system") {
+                summary["hostSystem"] = system.clone();
             }
             // Left out at the usual six minutes.
             if !real && let Some(seconds) = host["capacity"]["start_seconds"].as_u64() {
@@ -173,6 +200,11 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             if host["agent_draining"] == true {
                 summary["busy"] = true.into();
                 summary["agentDraining"] = true.into();
+                summary["agentHeld"] = (entry["agent_held"] == true).into();
+            }
+            if host["agent_updating"] == true {
+                summary["busy"] = true.into();
+                summary["updating"] = true.into();
                 summary["agentHeld"] = (entry["agent_held"] == true).into();
             }
             if host["single_use"] == true
@@ -190,9 +222,24 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             if let Some(declared) = entry.get("declared") {
                 summary["declared"] = declared.clone();
             }
+            // What the Mac measured, left out when it measures nothing.
+            if let Some(traits) = measured_traits(&entry["traits"]) {
+                summary["traits"] = traits;
+            }
+            // Where the operator's word and the Mac's measurement differ, for the operator to
+            // correct: the device meets neither value until then.
+            let conflicts = explain::conflicts(&summary);
+            if !conflicts.is_empty() {
+                summary["conflicts"] = json!(conflicts);
+            }
             if real {
                 // Tags, lab state and why the phone is absent; nothing that identifies it.
                 summary["lab"] = entry["lab"].clone();
+            }
+            // What a request that names no wait queues for. Left out when the hub has it
+            // queue for nothing.
+            if let Some(wait) = shared.limits().queue_wait {
+                summary["queueWaitSeconds"] = wait.into();
             }
             // Left out at the usual five minutes.
             if let Some(idle) = host.get("agent_idle_seconds") {
@@ -248,11 +295,12 @@ fn wait_budget(query: Option<&str>, revision: &str) -> Option<Duration> {
 
 fn wait_duration(field: &str) -> Option<Duration> {
     let digits = field.strip_prefix("wait=")?;
-    if digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let seconds = digits.parse::<u64>().ok()?;
-    (1..=300)
+    // The most any hub takes; the `queue-wait-max` setting is applied to the request.
+    (1..=crate::settings::QUEUE_WAIT_MAX.1)
         .contains(&seconds)
         .then(|| Duration::from_secs(seconds))
 }
@@ -360,13 +408,13 @@ fn remaining_wait(headers: &http::HeaderMap, mode: QueueMode, wait: Duration) ->
     let digits = value.as_bytes();
     if mode != QueueMode::Automatic
         || values.next().is_some()
-        || digits.len() > 6
+        || digits.len() > 7
         || !digits.iter().all(u8::is_ascii_digit)
     {
         return None;
     }
     let ms = value.to_str().ok()?.parse::<u64>().ok()?;
-    (1..=300_000)
+    (1..=crate::settings::QUEUE_WAIT_MAX.1 * 1000)
         .contains(&ms)
         .then(|| wait.min(Duration::from_millis(ms)))
 }
@@ -466,6 +514,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     if request.uri().path() == "/api/v1/baselines" {
         return baselines::list(&shared, &hash);
     }
+    // The apps and the names of what a launch of each gets, never the values.
+    if request.uri().path() == "/api/v1/launch-defaults" {
+        return json_response(&shared, StatusCode::OK, shared.launch_defaults().names());
+    }
     let Some(real) = real_devices(headers) else {
         return error(
             &shared,
@@ -482,6 +534,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             None,
         );
     }
+    // From before the devices are listed, so that no change of their tags is missed.
+    let mut tag_changes = shared.tags_changed();
     let Some(mut devices) = visible(&shared, &hash, real) else {
         return not_allowed(&shared, &hash);
     };
@@ -538,6 +592,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     } else {
         HashSet::new()
     };
+    let mut told = None;
     let (targets, wait, mode, mut seen) = if flexible {
         let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
         let mode = match (modes.next(), modes.next()) {
@@ -572,7 +627,9 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 );
             }
         };
-        if prefer_warm {
+        let routing = waiting::routing(&shared.limits(), headers, prefer_warm);
+        told = routing.told;
+        if routing.warm {
             booking::prefer_warm(&shared, &hash, &mut targets);
         }
         (targets, wait, mode, seen)
@@ -619,6 +676,18 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     let Some(slots) = refresh_slots(headers, mode, seen.len()) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue refresh.");
     };
+    let wait = match waiting::connect_wait(&shared.limits(), headers, wait) {
+        Ok(wait) => wait,
+        Err(sentence) => {
+            return refuse(
+                &shared,
+                StatusCode::BAD_REQUEST,
+                Code::WaitTooLong,
+                &sentence,
+                None,
+            );
+        }
+    };
     let Some(wait) = remaining_wait(headers, mode, wait) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue budget.");
     };
@@ -643,6 +712,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     };
     let deadline = deadline.map(|deadline| deadline + asked.elapsed());
     let knows_limits = knows_limits(headers);
+    let operator = (holding.as_ref()).map_or_else(Default::default, |holding| holding.operator());
     tokio::spawn(async move {
         let _permit = request.extensions().get::<ConnectionPermit>().cloned();
         let Ok(Ok(upgraded)) = timeout(Duration::from_secs(5), hyper::upgrade::on(request)).await
@@ -670,6 +740,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 .chain(extra.iter().filter_map(|slot| slot.get()))
         };
         let candidates = || all().map(Target::identity);
+        // The candidates, by place, that a change of tags took from the token meanwhile.
+        let mut withdrawn = HashSet::new();
         let slot = shared.direct_holds.enter(&hash, deadline.is_some());
         let admission = if let Some(until) = deadline {
             // One wait budget per account, even when CI rotates credentials.
@@ -689,7 +761,20 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     _ = shared.shutdown.cancelled() => return,
                     _ = revoked(&shared, &hash) => return,
                     _ = client.read_u8() => return,
+                    _ = operator.asked() => {
+                        tell_ended(&mut client, &operator).await;
+                        return;
+                    }
                     result = &mut waiting => break result,
+                    Ok(()) = tag_changes.changed() => {
+                        withdrawn = retagged::withdrawn(&shared, &hash, real, all());
+                        for (place, target) in all().enumerate() {
+                            if withdrawn.contains(&place) {
+                                waiting.remove(target.identity());
+                            }
+                        }
+                        continue;
+                    }
                     _ = tokio::time::sleep(Duration::from_secs(2)), if refresh => {}
                 }
                 // No concurrent dispatch during the exchange. A stalled peer
@@ -746,6 +831,17 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         if !shared.allows_device_agent(&hash) {
             return;
         }
+        // The change may have come together with the grant, of which the Mac knows nothing yet.
+        if tag_changes.has_changed().unwrap_or(false) {
+            withdrawn = retagged::withdrawn(&shared, &hash, real, all());
+        }
+        let admission = admission.and_then(|(index, lease)| {
+            if withdrawn.contains(&index) {
+                Err(CircuitError::NotConnected)
+            } else {
+                Ok((index, lease))
+            }
+        });
         let (index, lease) = match admission {
             Ok(lease) => {
                 slot.holds();
@@ -766,12 +862,47 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 return;
             }
         };
+        // Places count, so a withdrawn candidate keeps its own, with a revision no device has.
+        let withdrawn = &withdrawn;
+        let offered = || {
+            candidates()
+                .enumerate()
+                .map(move |(place, (host, device, revision))| {
+                    let revision = if withdrawn.contains(&place) {
+                        ""
+                    } else {
+                        revision
+                    };
+                    (host, device, revision)
+                })
+        };
+        let limit = |place: usize| all().nth(place).and_then(|target| target.lease_limit);
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
             _ = revoked(&shared, &hash) => return,
             _ = client.read_u8() => return,
-            result = lease.open_selected(index, candidates(), flexible, deadline, |i| all().nth(i).and_then(|t| t.lease_limit)) => result,
+            // The Mac may prepare the device already. It hears of the end as it does when the
+            // client leaves, and the release waits for its word.
+            _ = operator.asked() => {
+                tell_ended(&mut client, &operator).await;
+                return;
+            }
+            result = lease.open_selected(index, offered(), flexible, deadline, limit, |place, lease| {
+                let (Some(holding), Some(target)) = (&holding, all().nth(place)) else {
+                    return;
+                };
+                // From here on only the Mac can say that the device is free again.
+                let release = Arc::<crate::fleet::Release>::default();
+                lease.release = Some(release.clone());
+                lease.opening();
+                holding.placed(crate::fleet::holders::Place {
+                    host: target.host.clone(),
+                    device: target.device.clone(),
+                    until: lease.expires_at,
+                    release,
+                });
+            }) => result,
         };
         let (index, lease, circuit, cold) = match opened {
             Ok(selected) => selected,
@@ -813,7 +944,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = lease.disconnected.cancelled() => {}
             _ = expiry => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target, RelayMode::Direct(cold, knows_limits), &lease, client, Circuit::new(circuit.socket)) => {}
+            // The relay tells the client between two requests. One that runs is cut off after a
+            // moment, and its outcome stays unknown to the client, as it is.
+            _ = async {
+                operator.asked().await;
+                tokio::time::sleep(OPERATOR_GRACE).await;
+            } => {}
+            _ = relay(&shared, &hash, target, RelayMode::Direct(cold.map(|cold| (cold, told)), knows_limits, &operator), &lease, client, Circuit::new(circuit.socket)) => {}
         }
     });
     let mut response = switching(accept);
@@ -858,6 +995,18 @@ async fn refuse_admission(
     let _ = timeout(Duration::from_secs(5), send(client, &reply, MAX_REQUEST)).await;
 }
 
+/// How long an action that runs while an administrator ends its hold may still take.
+const OPERATOR_GRACE: Duration = Duration::from_secs(3);
+
+/// The definite answer of a wait or a hold an administrator ended: nothing was sent for whatever
+/// the client asks next.
+async fn tell_ended(client: &mut Circuit, operator: &crate::fleet::holders::OperatorEnd) {
+    let reply = Reply::Failed {
+        message: operator.message(),
+    };
+    let _ = timeout(Duration::from_secs(2), send(client, &reply, MAX_REQUEST)).await;
+}
+
 async fn revoked(shared: &Shared, hash: &str) {
     while shared.allows_device_agent(hash) {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -866,7 +1015,13 @@ async fn revoked(shared: &Shared, hash: &str) {
 
 /// Both with whether the client knows the reasons of a Mac's limits ([`knows_limits`]).
 enum RelayMode<'a> {
-    Direct(Option<bool>, bool),
+    /// For a request that could get any of several devices: whether the one it got was cold, and
+    /// the rule it was chosen by, if the client asked for it.
+    Direct(
+        Option<(bool, Option<&'static str>)>,
+        bool,
+        &'a crate::fleet::holders::OperatorEnd,
+    ),
     Booking(&'a booking::Measurements, bool),
 }
 
@@ -883,10 +1038,12 @@ async fn relay(
     if std::env::var_os("TETHER_TEST_FLEET_WIRE").as_deref() == Some("1".as_ref()) {
         Circuit::trace_agent_pair(&mut client, &mut host);
     }
-    let (cold, measurements, knows_limits) = match mode {
-        RelayMode::Direct(cold, knows) => (cold, None, knows),
-        RelayMode::Booking(sample, knows) => (None, Some(sample), knows),
+    let (selected, measurements, knows_limits, operator) = match mode {
+        RelayMode::Direct(selected, knows, operator) => (selected, None, knows, Some(operator)),
+        RelayMode::Booking(sample, knows) => (None, Some(sample), knows, None),
     };
+    // A booking is ended through its own `stop`.
+    let ended = || operator.filter(|operator| operator.is_asked());
     let platform = build_platform(&target.summary);
     let restarts = target.summary["restartWithBuild"] == true;
     let owner = shared.device_owner(hash).unwrap_or_default();
@@ -899,6 +1056,7 @@ async fn relay(
     };
     let permitted = || {
         measurements.is_none_or(|m| !m.stop.is_cancelled())
+            && ended().is_none()
             && shared.allows_device_agent(hash)
             && !lease.expired()
             && !lease.disconnected.is_cancelled()
@@ -906,17 +1064,21 @@ async fn relay(
     // The Mac can finish a pending claim between revocation polls. Check
     // again before publishing a grant or a refusal that could prompt retry.
     if !permitted() {
+        if let Some(operator) = ended() {
+            tell_ended(&mut client, operator).await;
+        }
         return Ok(());
     }
     let session = target.summary["sessionId"].as_str().unwrap();
     let ready = matches!(hello, Reply::Ready);
-    let reply = if let Some(cold) = cold
+    let reply = if let Some((cold, rule)) = selected
         && ready
     {
         Reply::Selected {
             cold,
             session: session.into(),
             revision: target.revision.clone(),
+            routing: rule.map(str::to_owned),
         }
     } else if matches!(
         hello,
@@ -961,6 +1123,8 @@ async fn relay(
         crate::sessions::direct(shared, facts, lease.expires_at, || {
             if shared.shutdown.is_cancelled() {
                 "ended"
+            } else if ended().is_some() {
+                "ended-by-administrator"
             } else if !shared.allows_device_agent(hash) {
                 "revoked"
             } else if lease.expired() {
@@ -984,18 +1148,36 @@ async fn relay(
     loop {
         // What the Mac reports of the hold's lease channel counts as activity, as it does there.
         let mut idle = tokio::time::Instant::now() + idle_limit;
-        let (mut request, timer) = tether_hub_link::lease::activity::until(
-            &mut idle,
-            idle_limit,
-            Some(channel_scope.activity()),
-            watch.next(&mut client, &mut host, permitted, measurements),
-        )
-        .await??;
+        let (mut request, timer) = tokio::select! {
+            biased;
+            // Nothing runs now, so the client can be told for certain.
+            operator = async {
+                match operator {
+                    Some(operator) => {
+                        operator.asked().await;
+                        operator
+                    }
+                    None => std::future::pending().await,
+                }
+            } => {
+                tell_ended(&mut client, operator).await;
+                return Ok(());
+            }
+            next = tether_hub_link::lease::activity::until(
+                &mut idle,
+                idle_limit,
+                Some(channel_scope.activity()),
+                watch.next(&mut client, &mut host, permitted, measurements),
+            ) => next??,
+        };
         if tokio::time::Instant::now() >= idle {
             return Ok(());
         }
         timer.mark("dequeued");
         if !permitted() {
+            if let Some(operator) = ended() {
+                tell_ended(&mut client, operator).await;
+            }
             return Ok(());
         }
         if let Some(reply) = watch
@@ -1064,11 +1246,12 @@ async fn relay(
             _ = client.read_u8() => return Ok(()),
             result = ask_device(shared, &owner, (platform, lease, restarts), request, &mut host, &timer, permitted) => result?,
         };
-        let host_reply = matches!(reply, Answer::Host(_));
+        let host_reply = matches!(reply, Answer::Host(_) | Answer::Noted(_));
         agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
                 Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST).await,
+                Answer::Noted(reply) => send(&mut writer, &reply, agent::MAX_REPLY).await,
                 // The answer to a disconnect is short, and says whether the Mac cleaned up.
                 Answer::Host(size) if disconnect && size as usize <= MAX_REQUEST => {
                     let mut answer = vec![0; size as usize];
@@ -1107,6 +1290,8 @@ fn build_platform(summary: &Value) -> Option<Platform> {
 enum Answer {
     Host(u32),
     Local(Reply),
+    /// The Mac's answer, read by the hub to add to it.
+    Noted(Reply),
 }
 
 async fn ask_device(
@@ -1235,8 +1420,8 @@ async fn ask_device(
         let Some(platform) = platform else {
             return Ok(unsupported());
         };
-        let arm64 = lease.arm64_only();
-        let result = transfer_build(shared, owner, (platform, arm64), &request, host, permitted);
+        let abi = lease.only_abi();
+        let result = transfer_build(shared, owner, (platform, abi), &request, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -1261,6 +1446,24 @@ async fn ask_device(
                 }));
             }
         }
+        if request.tool == "launch_app" {
+            let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
+            let defaults = shared.launch_defaults();
+            let variables = platform == Some(Platform::Ios);
+            let launched = launching::with_defaults(
+                &defaults,
+                variables,
+                &mut request,
+                limit,
+                host,
+                &permitted,
+            );
+            if let Some(reply) = launched.await? {
+                timer.mark("sent");
+                timer.mark("header");
+                return Ok(Answer::Noted(reply));
+            }
+        }
         let mut writer = outbound::Writer::new(host, permitted);
         agent::with_deadline(
             Duration::from_secs(5),
@@ -1270,6 +1473,12 @@ async fn ask_device(
     }
     timer.mark("sent");
     let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
+    if request.tool == agent::RESTART_WITH_BUILD
+        && let Some(app) = request.arguments.get("bundle_id").and_then(Value::as_str)
+        && shared.launch_defaults().lists(app)
+    {
+        return Ok(Answer::Noted(launching::not_applied(limit, host).await?));
+    }
     let size = agent::with_deadline(limit, host.read_u32()).await??;
     timer.mark("header");
     Ok(Answer::Host(size))
@@ -1286,11 +1495,14 @@ pub(super) struct LibraryFile {
 }
 
 impl LibraryFile {
-    /// Why a device cannot run this build, when the hub knows.
-    pub(super) fn refusal(&self, arm64_only: bool) -> Option<String> {
+    /// Why a device cannot run this build, when the hub knows. `only` is the one ABI the device
+    /// runs; an x86_64 device may run 32-bit x86 code too.
+    pub(super) fn refusal(&self, only: Option<&str>) -> Option<String> {
         let abis = self.abis.as_deref().filter(|list| !list.is_empty())?;
-        (arm64_only && !abis.split(',').any(|abi| abi == "arm64-v8a")).then(|| {
-            format!("This APK has native code for {abis} only, and this device needs arm64-v8a.")
+        let only = only?;
+        let runs = |abi: &str| abi == only || (only == "x86_64" && abi == "x86");
+        (!abis.split(',').any(runs)).then(|| {
+            format!("This APK has native code for {abis} only, and this device needs {only}.")
         })
     }
 }
@@ -1338,7 +1550,7 @@ pub(super) async fn library_file(
 async fn transfer_build(
     shared: &Arc<Shared>,
     owner: &str,
-    (platform, arm64_only): (Platform, bool),
+    (platform, abi): (Platform, Option<&'static str>),
     request: &agent::Request,
     host: &mut Circuit,
     permitted: impl Fn() -> bool + Unpin,
@@ -1362,7 +1574,7 @@ async fn transfer_build(
         Ok(item) => item,
         Err(reason) => return refuse(reason),
     };
-    if let Some(reason) = item.refusal(arm64_only) {
+    if let Some(reason) = item.refusal(abi) {
         return refuse(&reason);
     }
     let bytes = item.bytes;
@@ -1449,7 +1661,8 @@ fn queue_wait_is_bounded_and_requires_the_exact_revision() {
         "wait=1",
         "revision=old&wait=2",
         "revision=new&wait=0",
-        "revision=new&wait=301",
+        "revision=new&wait=3601",
+        "revision=new&wait=00001",
         "revision=new&wait=+2",
         "revision=new&wait=2&wait=3",
         "revision=new&other=1",
@@ -1562,7 +1775,7 @@ fn remaining_wait_is_bounded_unambiguous_and_cannot_extend_the_queue() {
     let budget = Duration::from_secs(1);
     let check = |headers: &http::HeaderMap| remaining_wait(headers, QueueMode::Automatic, budget);
     assert_eq!(check(&headers), Some(budget));
-    for invalid in ["", "0", "300001", "1.5", "+1", " 3", "1,2", "0000001"] {
+    for invalid in ["", "0", "3600001", "1.5", "+1", " 3", "1,2", "00000001"] {
         headers.insert(QUEUE_REMAINING_HEADER, invalid.parse().unwrap());
         assert_eq!(check(&headers), None);
     }
@@ -1619,7 +1832,7 @@ mod abi_tests {
     use super::LibraryFile;
 
     #[test]
-    fn refuses_native_code_only_where_the_device_is_known_to_need_arm64() {
+    fn refuses_native_code_only_where_the_device_is_known_to_run_one_abi() {
         let item = |abis: Option<&str>| LibraryFile {
             name: "file".into(),
             bytes: 1,
@@ -1628,14 +1841,24 @@ mod abi_tests {
             abis: abis.map(str::to_owned),
         };
         assert_eq!(
-            item(Some("armeabi-v7a,x86_64")).refusal(true).as_deref(),
+            item(Some("armeabi-v7a,x86_64"))
+                .refusal(Some("arm64-v8a"))
+                .as_deref(),
             Some(
                 "This APK has native code for armeabi-v7a,x86_64 only, and this device needs arm64-v8a."
             )
         );
         for runs in [None, Some(""), Some("arm64-v8a"), Some("arm64-v8a,x86_64")] {
-            assert_eq!(item(runs).refusal(true), None, "{runs:?}");
+            assert_eq!(item(runs).refusal(Some("arm64-v8a")), None, "{runs:?}");
         }
-        assert_eq!(item(Some("x86_64")).refusal(false), None);
+        assert_eq!(item(Some("x86_64")).refusal(None), None);
+        // An emulator of an x86_64 image.
+        assert_eq!(
+            item(Some("arm64-v8a")).refusal(Some("x86_64")).as_deref(),
+            Some("This APK has native code for arm64-v8a only, and this device needs x86_64.")
+        );
+        for runs in [None, Some(""), Some("x86"), Some("arm64-v8a,x86_64")] {
+            assert_eq!(item(runs).refusal(Some("x86_64")), None, "{runs:?}");
+        }
     }
 }

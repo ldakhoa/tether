@@ -2888,6 +2888,15 @@ async fn press_return(session: &dyn DeviceSession, done: &str) -> Result<(), Too
 pub(crate) const UNFOCUSED_PAGE: &str =
     "no field's value changed in a page where no field reports keyboard focus";
 
+/// What a host that answers a held device with a bare receipt still says when `reply`, a
+/// `type_text` answer, reports a page that took nothing: a fixed sentence without the typed
+/// text, which a flow fails on as it does on the answer itself.
+pub fn page_dropped_receipt(reply: &str) -> Option<&'static str> {
+    reply.contains(UNFOCUSED_PAGE).then_some(
+        "Sent the keystrokes, but no field's value changed in a page where no field reports keyboard focus, so the text may not have been typed. Tap a field in the page first, then check the screen.",
+    )
+}
+
 /// How often, and how far apart, the page is read again before the text counts as not taken: a
 /// web page can report a new value well after the keys arrived.
 const PAGE_REREADS: u32 = 4;
@@ -2966,6 +2975,16 @@ async fn type_text(
     let report = executor.report;
     let device = session.device().id;
     let sent = typed_receipt(clear, text);
+    // A simulator refuses such text only when it comes to type it, after the field is cleared. A
+    // keyboard layout has checked its text already and may enter more.
+    if clear
+        && hardware.is_none()
+        && typing == TypingRoute::Keys
+        && session.device().kind == DeviceKind::Simulator
+        && crate::keyboard::keystrokes_for(text).is_none()
+    {
+        return Err(ToolFailure::Failed(crate::flow::KEYS_US_ONLY.into()));
+    }
     if let Some(hardware) = hardware {
         if clear {
             clear_with_layout(session, hardware.layout, executor, &device).await?;

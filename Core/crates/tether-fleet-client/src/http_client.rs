@@ -60,6 +60,9 @@ pub(crate) const BOOKING_TIMEOUT: Duration =
     UPLOAD_TIMEOUT.saturating_add(tether_hub_link::metadata::LONGEST_DECISION);
 /// How long a renewal waits.
 pub(crate) const RENEWAL_TIMEOUT: Duration = UPLOAD_TIMEOUT;
+/// The longest answer to an administrator, such as a page of events, and how long it may take.
+const ADMINISTRATION_LIMIT: usize = 8 * 1024 * 1024;
+const ADMINISTRATION_TIMEOUT: Duration = Duration::from_secs(30);
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many more times a request is sent when the hub had no turn for it. The hub says so with
 /// 503, `Retry-After` and its own mark only before it has done anything with the request, so
@@ -83,6 +86,15 @@ struct HubRequest<'a> {
     limit: usize,
     upload_length: Option<u64>,
     video_chunk: Option<u64>,
+}
+
+/// What the hub answered to [`HttpClient::administer`].
+pub struct HubAnswer {
+    pub status: u16,
+    /// Why the hub refused, when the status is not a success.
+    pub refusal: Refusal,
+    /// The answer's JSON, or null for a refusal that had none.
+    pub answer: serde_json::Value,
 }
 
 type Payload = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -423,6 +435,55 @@ impl HttpClient {
     ) -> Result<Bytes, Problem> {
         self.runtime
             .block_on(self.get_hub_async(path, accept, limit))
+    }
+
+    /// Sends one administrator's request. Every answer the hub gave comes back with its status,
+    /// refusals included, because a refusal can say what matched. A change is sent once: when no
+    /// answer comes, nobody here knows whether it was done.
+    pub fn administer(
+        &self,
+        verb: tether_hub_link::administration::Verb,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<HubAnswer, Problem> {
+        use tether_hub_link::administration::Verb;
+        let method = match verb {
+            Verb::Get => Method::GET,
+            Verb::Post => Method::POST,
+            Verb::Put => Method::PUT,
+        };
+        let request = HubRequest {
+            path,
+            mime: "application/json",
+            accept: "application/json",
+            limit: ADMINISTRATION_LIMIT,
+            upload_length: None,
+            video_chunk: None,
+        };
+        let body = Bytes::from(body.unwrap_or_default());
+        let reply = self
+            .runtime
+            .block_on(self.ask(method, body, ADMINISTRATION_TIMEOUT, request))
+            .map_err(|error| describe(error, ADMINISTRATION_TIMEOUT))?;
+        let status = reply.status;
+        if reply.sign_in.is_some() || reply.refusal.required_version.is_some() {
+            // Neither is an answer to this request: `expect` has the words for both.
+            return Err(match expect(reply, StatusCode::OK) {
+                Err(problem) => problem,
+                Ok(_) => describe(RpcError::Closed, ADMINISTRATION_TIMEOUT),
+            });
+        }
+        let answer = match serde_json::from_slice(&reply.body) {
+            Ok(answer) => answer,
+            // A refusal without words is told by its status.
+            Err(_) if !status.is_success() => serde_json::Value::Null,
+            Err(error) => return Err(describe(io(error), ADMINISTRATION_TIMEOUT)),
+        };
+        Ok(HubAnswer {
+            status: status.as_u16(),
+            refusal: reply.refusal,
+            answer,
+        })
     }
 
     /// Asks the hub once for its device list, to learn whether the token may control devices. The

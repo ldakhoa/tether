@@ -121,15 +121,17 @@ Each check cleans up only the simulator or emulator it creates.
   `TetherLookin`, `TetherViewProbe` or a device's accessibility elements), `TetherViewProbe` (the
   library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace (18 crates). `tether-core` (tools, approvals, flows, MCP logic),
+- `Core/`: the Rust workspace (20 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
   `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-android-host` (Android emulators on a
-  Linux or macOS machine without the app), `tether-components` (installs iOS runtimes and Android
-  images on a Mac), `tether-fleet` (standalone remote Fleet CLI),
+  Linux or macOS machine without the app), `tether-device-agent` (what a hub may do with a device
+  it holds, shared by the Mac and a Linux machine), `tether-fleet` (standalone remote Fleet CLI),
   `tether-fleet-client` (HTTP client, Fleet API, Fleet MCP and flow runner shared by `tether` and
   `tether-fleet`), `tether-service` (runs the hub, a Mac and its workers as services of the
-  logged-in user), `tether-remote`, `tether-remote-ffi` (for the iOS app), `tether-remote-wasm`
-  (for the browser client), `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
+  logged-in user), `tether-update` (updates Tether and restarts those services),
+  `tether-components` (installs iOS runtimes and Android images), `tether-remote`,
+  `tether-remote-ffi` (for the iOS app), `tether-remote-wasm` (for the browser client),
+  `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
   `tether-net` (the HTTP and HTTPS capture proxy), `tether-reach` (shared touch-inspection records),
   `tether-hub` (the self-hosted fleet hub, which builds for Linux too and must not depend on
   `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), and

@@ -63,6 +63,17 @@ pub fn nothing_installed(sentence: &str) -> bool {
     ) || INSTALL_NOT_SENT.contains(&sentence)
 }
 
+/// What a Mac answers to a request it does not know, or that holds an argument it does not know.
+pub const UNSUPPORTED: &str = "Unsupported device operation or arguments.";
+/// What a Mac answers to an operation that a person declined or whose hold ended first.
+pub const OPERATION_DENIED: &str = "The Mac denied this operation or the hold ended.";
+/// What a Mac answers to arguments whose values it does not take.
+pub const ARGUMENTS_REFUSED: &str = "Check the device tool's arguments.";
+/// What a Mac answers to an operation that was cancelled.
+pub const OPERATION_CANCELLED: &str = "Cancelled.";
+/// What a Mac answers to the launch of an app that a simulator or an emulator does not have.
+pub const LAUNCH_NOT_INSTALLED: &str = "This app is not installed on the device, so nothing was launched. Install it first, or check the app ID.";
+
 /// The Mac's answers to `open_url` and `terminate_app` on a held device. Only these fixed
 /// sentences leave the Mac.
 pub const APP_CONTROL_DECLINED: &str =
@@ -70,6 +81,10 @@ pub const APP_CONTROL_DECLINED: &str =
 pub const APP_CONTROL_NOBODY: &str = "Nobody at the Mac could be asked to approve this step, so it did not run. On the Mac, run `tether serve` in a terminal someone watches, or start it with `--allow open_url`.";
 pub const APP_CONTROL_HOLD_ENDED: &str =
     "The hold ended before this step ran. Nothing was changed on the device.";
+/// The Mac's answer to the first request after the held device stopped by itself, and the end of
+/// the hold: whatever was asked for was not done, or it cannot be told whether it was. Nothing
+/// is tried again.
+pub const DEVICE_STOPPED: &str = "The device stopped by itself during the hold, so this step did not run or did not finish. The hold has ended. Take a device again before you go on.";
 pub const APP_CONTROL_FILE_URL: &str = "A held device does not open a file: address, because it can name a file on the Mac. Use another address.";
 pub const APP_CONTROL_NOT_INSTALLED: &str = "Only an app a person installed can be ended. This one is a system app, is not installed on the device, or its app list could not be read. Nothing was ended.";
 /// What a client says when a Mac refuses a typing choice it does not know.
@@ -530,6 +545,10 @@ pub enum Reply {
         cold: bool,
         session: String,
         revision: String,
+        /// How the hub chose, `list` or `warm`, for a client that sent
+        /// [`crate::dial::ROUTING_HEADER`]. Absent from an older hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing: Option<String>,
     },
     Waiting {
         reason: Admission,
@@ -617,7 +636,14 @@ pub struct Rebuilt {
 #[async_trait::async_trait]
 pub trait DeviceAgent: Send + Sync + 'static {
     async fn claim(&self) -> Result<(), ClaimError>;
+    /// Whether the hold goes on. It does after the device stopped by itself, until the holder has
+    /// heard of that ([`Self::stopped`]).
     async fn renew(&self) -> bool;
+    /// Whether the held device stopped by itself, as the last [`Self::renew`] learnt it. It stays
+    /// true for this hold, also when someone starts the device again.
+    fn stopped(&self) -> bool {
+        false
+    }
     async fn frame(&self) -> Option<Vec<u8>>;
     /// The last nonempty frame was flushed to the Watch circuit. Called
     /// before the next capture or tool call, never for local video samples.
@@ -711,6 +737,9 @@ const RENEW_INTERVAL: Duration = Duration::from_secs(3);
 /// pending: every device call checks the hold again, and a read's reply waits for its own check.
 const RENEWAL_LIMIT: Duration = Duration::from_secs(20);
 
+/// How long a hold whose device stopped by itself waits for a request to say so to.
+const STOPPED_WAITS: Duration = IDLE;
+
 /// A read's reply waits for an ownership check, but never past this much after the read's own
 /// limit, so it still reaches the hub within [`Request::host_reply_limit`].
 const READ_FENCE_AFTER_LIMIT: Duration = Duration::from_secs(4);
@@ -757,6 +786,8 @@ enum SessionEnd {
     PeerDuringCall,
     PeerDuringFrame,
     Idle,
+    /// The device stopped by itself and the holder has heard of it, or did not ask in time.
+    DeviceStopped,
     ReadDenied,
     FrameUnverified,
     SessionTimeout,
@@ -828,6 +859,12 @@ pub(crate) async fn serve_idle(
     }
 }
 
+fn stopped_reply() -> Reply {
+    Reply::Failed {
+        message: DEVICE_STOPPED.into(),
+    }
+}
+
 async fn run_claimed(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     agent: &dyn DeviceAgent,
@@ -836,9 +873,17 @@ async fn run_claimed(
     trace: &mut local::LeaseTrace,
 ) -> SessionEnd {
     let refresh = async {
+        let mut stopped = None;
         loop {
             tokio::time::sleep(RENEW_INTERVAL).await;
             match trace.renew(RENEWAL_LIMIT, agent.renew()).await {
+                // The holder hears of it with its next request. The device is of no use to it, so
+                // the hold does not wait for that as long as an idle one may.
+                Ok(true) if agent.stopped() => {
+                    if stopped.get_or_insert_with(Instant::now).elapsed() >= STOPPED_WAITS {
+                        return SessionEnd::DeviceStopped;
+                    }
+                }
                 Ok(true) => {}
                 Ok(false) => return SessionEnd::RenewalDenied,
                 Err(_) => return SessionEnd::RenewalTimeout,
@@ -994,6 +1039,12 @@ async fn run_claimed(
                     request.tool.as_str(),
                     "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
                 );
+            // Nothing more reaches a device that stopped by itself, nor one that someone started
+            // again: what the holder did on it may be gone.
+            if agent.stopped() {
+                timeout(REPLY_WRITE, send(stream, &stopped_reply(), MAX_REPLY)).await??;
+                return Ok(SessionEnd::DeviceStopped);
+            }
             let limit = request.operation_limit(agent.start_seconds());
             let fence_by = Instant::now() + limit + READ_FENCE_AFTER_LIMIT;
             let operation = async {
@@ -1067,8 +1118,16 @@ async fn run_claimed(
                     return Ok(SessionEnd::ReadDenied);
                 }
             }
+            // The provider refuses a step on a stopped device before it does anything, and a step
+            // that was under way fails. A read that got through says nothing about a device that
+            // has stopped since.
+            let lost = agent.stopped() && (reading || matches!(reply, Reply::Failed { .. }));
+            let reply = if lost { stopped_reply() } else { reply };
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
             timer.mark("replied");
+            if lost {
+                return Ok(SessionEnd::DeviceStopped);
+            }
             idle = Instant::now() + idle_limit;
         }
     };

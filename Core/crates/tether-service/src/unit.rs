@@ -309,12 +309,120 @@ fn systemd(unit: &Unit) -> String {
     }
     // After a crash again ten seconds later; after a clean stop not until `start` or the next
     // login. A stop sends SIGTERM to every process of the unit and waits for all of them, so the
-    // daemon finishes retiring devices even when the program that started it has died.
+    // daemon finishes retiring devices even when the program that started it has died. Workers
+    // differ: see [`WORKERS_KEEP_THEIR_LEASES`].
+    let processes = if unit.kind == Kind::Workers {
+        WORKERS_KEEP_THEIR_LEASES
+    } else {
+        "KillMode=control-group"
+    };
     text.push_str(&format!(
-        "Restart=on-failure\nRestartSec=10\nTimeoutStopSec={}\nKillMode=control-group\nUMask=0077\nNoNewPrivileges=yes\nStandardOutput=journal\nStandardError=journal\n\n[Install]\nWantedBy=default.target\n",
+        "Restart=on-failure\nRestartSec=10\nTimeoutStopSec={}\n{processes}\nUMask=0077\nNoNewPrivileges=yes\nStandardOutput=journal\nStandardError=journal\n\n[Install]\nWantedBy=default.target\n",
         unit.kind.stop_timeout_for(&unit.arguments).as_secs()
     ));
     text
+}
+
+/// A signal for the workers' service is for the supervisor alone: it drains, and a worker whose
+/// device someone holds finishes that lease, as it does when the supervisor itself is killed and
+/// starts again. With `control-group` every worker and emulator would end with it. For the same
+/// reason one emulator that the kernel stops for lack of memory does not stop the service.
+const WORKERS_KEEP_THEIR_LEASES: &str = "KillMode=process\nOOMPolicy=continue";
+
+/// The folder of the workers in a system unit: systemd's `StateDirectory=tether-fleet`. The
+/// workers file and the pool, state and tokens folders it names are inside.
+pub const SYSTEM_WORKERS_DIR: &str = "/var/lib/tether-fleet";
+/// Where the unit looks for the Android SDK when the environment names none.
+const SYSTEM_ANDROID_SDK: &str = "/opt/android-sdk";
+/// Home folders: a system unit hides them from its service, or they are on another machine.
+const HIDDEN: &[&str] = &["/home", "/root", "/run/user", "/Users"];
+/// What the workers take from the environment of the command that prints the unit.
+const SYSTEM_WORKERS_KEEP: &[&str] = &[
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "TETHER_ANDROID_AGENT_DEX",
+    "TETHER_HUB_HEADERS_FILE",
+];
+
+/// A hardened systemd system unit for the disposable Android workers of a Linux machine, run by a
+/// dedicated user. The only device it may open is `/dev/kvm`. Tether never installs it.
+pub fn render_system_workers(
+    program: &str,
+    arguments: &[String],
+    environment: &[(String, String)],
+) -> Result<String, String> {
+    check_text("The program's path", program)?;
+    let mut kept: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .filter(|(name, _)| SYSTEM_WORKERS_KEEP.contains(name))
+        .collect();
+    if !kept
+        .iter()
+        .any(|(name, _)| matches!(*name, "ANDROID_HOME" | "ANDROID_SDK_ROOT"))
+    {
+        kept.push(("ANDROID_HOME", SYSTEM_ANDROID_SDK));
+    }
+    let hidden = |path: &str| {
+        HIDDEN
+            .iter()
+            .any(|folder| std::path::Path::new(path).starts_with(folder))
+    };
+    if hidden(program) {
+        return Err(format!(
+            "A system unit cannot run {program}: it sees no home folders. Install tether-fleet outside them, for example in /usr/local/bin."
+        ));
+    }
+    for (name, value) in &kept {
+        check_text(name, value)?;
+        if hidden(value) {
+            return Err(format!(
+                "{name} is {value}, and a system unit sees no home folders. Set {name} to a path outside them on the machine that will run the workers."
+            ));
+        }
+    }
+    let mut text = format!(
+        "# A hardened system unit for the Tether fleet workers of a Linux machine. Tether never\n\
+         # installs it. As root:\n\
+         #   useradd --system --home-dir {SYSTEM_WORKERS_DIR} --shell /usr/sbin/nologin --groups kvm tether-fleet\n\
+         #   install -d -m 0700 -o tether-fleet -g tether-fleet {SYSTEM_WORKERS_DIR}\n\
+         #   save this as /etc/systemd/system/tether-fleet-workers.service\n\
+         # As tether-fleet, with the same ANDROID_HOME: tether-fleet worker setup and check. The\n\
+         # workers file and its pool, state and tokens folders belong in {SYSTEM_WORKERS_DIR}. Then:\n\
+         #   systemctl daemon-reload && systemctl enable --now tether-fleet-workers\n\
+         # Emulators draw in software. For baselines with --gpu host, add DeviceAllow=char-drm rw and\n\
+         # the group of /dev/dri/renderD128.\n\
+         [Unit]\nDescription={}\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\nUser=tether-fleet\nGroup=tether-fleet\nSupplementaryGroups=kvm\nExecStart=",
+        description(Kind::Workers)
+    );
+    let mut words = vec![systemd_quoted(program, true)];
+    for argument in arguments {
+        check_text("An option", argument)?;
+        words.push(systemd_quoted(argument, true));
+    }
+    text.push_str(&words.join(" "));
+    text.push('\n');
+    for (name, value) in kept {
+        text.push_str(&format!(
+            "Environment={}\n",
+            systemd_quoted(&format!("{name}={value}"), false)
+        ));
+    }
+    // No MemoryDenyWriteExecute and no @resources filter: an emulator writes the code it runs and
+    // sets the priority of its threads. ProtectClock would allow a second device.
+    text.push_str(&format!(
+        "StateDirectory=tether-fleet\nStateDirectoryMode=0700\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec={}\n{WORKERS_KEEP_THEIR_LEASES}\nUMask=0077\n\
+         DevicePolicy=closed\nDeviceAllow=/dev/kvm rw\n\
+         NoNewPrivileges=yes\nCapabilityBoundingSet=\nAmbientCapabilities=\n\
+         ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n\
+         ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\n\
+         ProtectHostname=yes\nProtectProc=invisible\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n\
+         RestrictNamespaces=yes\nRestrictRealtime=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n\
+         SystemCallArchitectures=native\nSystemCallFilter=@system-service\nSystemCallErrorNumber=EPERM\n\n\
+         [Install]\nWantedBy=multi-user.target\n",
+        Kind::Workers.stop_timeout().as_secs()
+    ));
+    Ok(text)
 }
 
 /// The state folder of the hub in a system unit: systemd's `StateDirectory=tether-hub`.
@@ -661,8 +769,62 @@ mod tests {
             let text = render(Platform::Launchd, &unit(kind)).unwrap();
             assert!(text.contains("<key>AbandonProcessGroup</key>\n  <true/>"));
             let text = render(Platform::Systemd, &unit(kind)).unwrap();
-            assert!(text.contains("KillMode=control-group\n"));
+            let workers = kind == Kind::Workers;
+            assert_eq!(text.contains("KillMode=control-group\n"), !workers);
+            assert_eq!(
+                text.contains("KillMode=process\nOOMPolicy=continue\n"),
+                workers
+            );
         }
+    }
+
+    /// The emulators of a leased device run arbitrary apps: the unit gives them the one device
+    /// they need and a folder of their own.
+    #[test]
+    fn the_system_unit_of_workers_opens_kvm_and_nothing_else() {
+        let file = format!("{SYSTEM_WORKERS_DIR}/workers.json");
+        let arguments = ["worker".to_owned(), "run".to_owned(), file];
+        let program = "/usr/local/bin/tether-fleet";
+        let text = render_system_workers(
+            program,
+            &arguments,
+            &[
+                ("LANG".into(), "C.UTF-8".into()),
+                ("TETHER_HUB_LISTEN".into(), "0.0.0.0:1".into()),
+            ],
+        )
+        .unwrap();
+        for line in [
+            "User=tether-fleet\n",
+            "SupplementaryGroups=kvm\n",
+            "DevicePolicy=closed\nDeviceAllow=/dev/kvm rw\n",
+            "ProtectSystem=strict\nProtectHome=yes\n",
+            "NoNewPrivileges=yes\nCapabilityBoundingSet=\n",
+            "StateDirectory=tether-fleet\nStateDirectoryMode=0700\n",
+            "KillMode=process\nOOMPolicy=continue\n",
+            "TimeoutStopSec=1800\n",
+            "Environment=\"ANDROID_HOME=/opt/android-sdk\"\n",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        // Either would keep the emulator from starting, the third would open /dev/rtc.
+        for line in ["PrivateDevices", "MemoryDenyWriteExecute", "ProtectClock"] {
+            assert!(!text.contains(line), "{line}");
+        }
+        assert_eq!(text.matches("\nDeviceAllow=").count(), 1);
+        assert!(!text.contains("LANG=") && !text.contains("TETHER_HUB_LISTEN"));
+        let read = parse(Platform::Systemd, &text).unwrap();
+        assert_eq!(read.program, std::path::Path::new(program));
+        assert_eq!(read.arguments, arguments);
+
+        let sdk = |path: &str| vec![("ANDROID_HOME".to_owned(), path.to_owned())];
+        let text = render_system_workers(program, &arguments, &sdk("/srv/sdk")).unwrap();
+        assert!(text.contains("\"ANDROID_HOME=/srv/sdk\""));
+        assert!(!text.contains(SYSTEM_ANDROID_SDK));
+        let refused = render_system_workers(program, &arguments, &sdk("/home/someone/Sdk"));
+        assert!(refused.unwrap_err().contains("ANDROID_HOME"));
+        let refused = render_system_workers("/home/someone/tether-fleet", &arguments, &[]);
+        assert!(refused.unwrap_err().contains("/usr/local/bin"));
     }
 
     /// A hub that joins this Mac runs the Mac's daemon: launchd and systemd give it the

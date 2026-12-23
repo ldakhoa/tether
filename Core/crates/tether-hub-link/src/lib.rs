@@ -11,6 +11,7 @@
 //! it never reads what passes through them: the browser and the Mac speak Tether's encrypted
 //! remote protocol end to end, so the hub forwards ciphertext for the stream and input.
 
+pub mod administration;
 pub mod admission;
 pub mod agent;
 pub mod baseline;
@@ -19,10 +20,13 @@ pub mod capacity;
 pub mod client;
 pub mod components;
 pub mod connector;
+pub mod device_events;
 pub mod device_filter;
+pub mod device_traits;
 pub mod dial;
 pub mod health;
 pub mod lab;
+pub mod launch_defaults;
 pub mod lease;
 pub mod load;
 pub mod mac;
@@ -35,7 +39,10 @@ pub mod refusal;
 pub mod service_headers;
 pub mod sessions;
 pub mod settings;
+pub mod since;
+pub mod system;
 pub mod tls;
+pub mod updates;
 pub mod watch;
 
 pub use byte_stream::WsByteStream;
@@ -50,3 +57,4 @@ pub use protocol::{
     DeviceSummary, HostMessage, HubMessage, LoadReport, MemberRef, PROTOCOL_VERSION, SessionSummary,
 };
 pub use service_headers::ServiceHeaders;
+pub use updates::UpdateOptions;

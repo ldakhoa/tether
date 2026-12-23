@@ -106,6 +106,9 @@ pub(crate) fn queued(shared: &Shared, facts: &Facts, position: Option<usize>, pr
 
 /// The device was granted after `queue_ms`.
 pub(crate) fn granted(shared: &Shared, facts: &Facts, queue_ms: u64) {
+    let booking = Some(facts.booking.as_str());
+    let reports = &shared.operations.reports;
+    reports.held(&facts.host, &facts.device, booking, crate::fleet::now());
     shared.notices.events.record_detail(
         Event::BookingGranted,
         None,
@@ -180,6 +183,13 @@ pub(crate) fn ended(shared: &Shared, facts: &Facts, ending: Ending) {
         .events
         .record_detail(event, None, facts.detail().reason(code));
     if granted {
+        let reports = &shared.operations.reports;
+        reports.let_go(
+            &facts.host,
+            &facts.device,
+            &facts.booking,
+            crate::fleet::now(),
+        );
         shared.operations.finished(facts, ending, code);
     } else if ending.outcome != "cancelled" && ending.outcome != "ended" {
         shared.operations.refused(facts.token.as_deref(), code);

@@ -159,47 +159,29 @@ fn hardware(words: &[&str]) -> Result<Hardware, String> {
     Ok(hardware)
 }
 
-/// A recipe this Mac cannot run would only fail every start. The daemon checks again where the
-/// emulator is made, in case the pool moves to a smaller Mac.
+/// A recipe this machine cannot run would only fail every start. The worker checks again where the
+/// emulator is made, in case the pool moves to a smaller machine.
 fn fits_this_mac(hardware: &Hardware) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if hardware.cores.is_some_and(|n| usize::from(n) > cores) {
-        return Err(format!("This Mac has {cores} cores; ask for no more."));
+        return Err(format!("This machine has {cores} cores; ask for no more."));
     }
-    // Off a Mac, or when macOS does not answer, the worker's own check is the one that counts.
+    // When the system does not answer, the worker's own check is the one that counts.
     if let Some(wanted) = hardware.memory_mb
         && let Some(total) = physical_memory_mb()
     {
         let half = total / 2;
         if u64::from(wanted) > half {
             return Err(format!(
-                "Ask for at most half of this Mac's memory ({half} MB) for one emulator."
+                "Ask for at most half of this machine's memory ({half} MB) for one emulator."
             ));
         }
     }
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
 fn physical_memory_mb() -> Option<u64> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn physical_memory_mb() -> Option<u64> {
-    let mut bytes: u64 = 0;
-    let mut size = std::mem::size_of::<u64>();
-    // SAFETY: the name is a NUL-terminated literal and the output buffer is a u64 of `size` bytes.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut bytes).cast(),
-            &raw mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (status == 0 && bytes > 0).then_some(bytes >> 20)
+    tether_hub_link::load::physical_memory().map(|bytes| bytes >> 20)
 }
 
 #[cfg(test)]

@@ -26,6 +26,9 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// Boots with options. A backend without any ignores them: the default calls `boot(_:)`.
     func boot(_ id: DeviceID, options: BootOptions) async throws
     func shutdown(_ id: DeviceID) async throws
+    /// Whether the service that ran `device` ended after `date`, and every device in it with it.
+    /// Asked when a device stopped by itself; answers at once, and false when it cannot tell.
+    func serviceEnded(for device: DeviceDescriptor, after date: Date) -> Bool
 
     /// Opens a connection to a booted device. Throws `DeviceError.notBooted` otherwise.
     func openSession(for id: DeviceID) async throws -> any DeviceSession
@@ -99,6 +102,8 @@ extension DeviceBackend {
     public func shutdown(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("shutting down")
     }
+
+    public func serviceEnded(for device: DeviceDescriptor, after date: Date) -> Bool { false }
 
     public var supportsDeviceManagement: Bool { false }
 

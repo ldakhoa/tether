@@ -31,7 +31,7 @@ const DIRECT_UNKNOWN: &str =
 const DIRECT_NOT_LISTED: &str = "Direct typing needs the app under test in front, listed by this Mac's operator in TETHER_SIMULATOR_TEXT_APPS. Nothing was typed.";
 const DIRECT_ELSEWHERE: &str =
     "This device does not support direct typing outside an iOS or iPadOS simulator.";
-const KEYS_US_ONLY: &str =
+pub(crate) const KEYS_US_ONLY: &str =
     "Typing with keys enters US keyboard characters only. Use auto typing for this text.";
 
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {

@@ -29,6 +29,7 @@ pub fn add_host(state: &StateDir, name: &str) -> Result<(HostRecord, String), Ad
     let id = slug(name).ok_or(AdminError::Name)?;
     let token = secrets::host_token();
     let record = HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: id.clone(),
         name: name.trim().to_owned(),

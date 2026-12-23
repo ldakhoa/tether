@@ -24,6 +24,10 @@ pub const LEASE_CAPABILITIES: &[&str] = &["files", "ports", "adb"];
 /// Mac with Apple silicon.
 pub const ARM64_ONLY: &str = "abi_arm64";
 
+/// An Android device that runs native code for Intel processors and none for ARM: an emulator on
+/// an x86_64 machine whose system image translates no ARM code.
+pub const X86_ONLY: &str = "abi_x86_64";
+
 /// Report only features the provider knows before claiming this exact device.
 /// This describes support, never permission or the success of a future call.
 pub const DEVICE_CAPABILITIES: &[&str] = &[
@@ -47,6 +51,7 @@ pub const DEVICE_CAPABILITIES: &[&str] = &[
     "action_button",
     "emulator_events",
     ARM64_ONLY,
+    X86_ONLY,
 ];
 
 /// A stable, bounded set even when a newer adapter announces unknown values.
@@ -73,6 +78,16 @@ impl DeviceCapabilities {
 
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains(name)
+    }
+
+    /// Whether both sets are the same once `names` are left out of each.
+    pub fn same_except(&self, other: &Self, names: &[&str]) -> bool {
+        let rest = |set: &Self| -> Vec<String> {
+            (set.0.iter().filter(|one| !names.contains(&one.as_str())))
+                .cloned()
+                .collect()
+        };
+        rest(self) == rest(other)
     }
 
     pub fn insert(&mut self, name: &str) {
@@ -103,7 +118,11 @@ pub fn profile_traits(
                     })
             }
             "metro" | "adb" | "play_services" => matches!(value, "yes" | "no"),
-            "isolation" => matches!(value, "single_use" | "host"),
+            // No host gives a lease a virtual machine of its own, so `vm` is a valid question that
+            // no device answers.
+            "isolation" => matches!(value, "single_use" | "host" | "vm"),
+            "modelKey" => crate::device_traits::valid_model_key(value),
+            "retention" => crate::device_traits::valid_retention(value),
             _ => false,
         };
         if !valid || fields.insert(key.to_owned(), value.to_owned()).is_some() {
@@ -305,6 +324,7 @@ impl DeviceFilter {
                 item["platform"].as_str(),
                 item["kind"].as_str(),
                 item["model"].as_str(),
+                item["traits"]["modelKey"].as_str(),
                 item["osVersion"].as_str(),
                 item["capabilities"].as_array().map_or(&[], Vec::as_slice),
             )
@@ -320,11 +340,14 @@ impl DeviceFilter {
                 .is_none_or(|tier| takes_tier(item, tier))
     }
 
+    /// A wanted model is the exact label of the device or its normalised key. A label never holds
+    /// a key's form by accident: keys are `maker/model` in lowercase.
     pub fn matches_metadata(
         &self,
         platform: Option<&str>,
         kind: Option<&str>,
         model: Option<&str>,
+        model_key: Option<&str>,
         os: Option<&str>,
         capabilities: &[Value],
     ) -> bool {
@@ -345,7 +368,7 @@ impl DeviceFilter {
             || self
                 .model
                 .as_deref()
-                .is_some_and(|required| model != Some(required))
+                .is_some_and(|required| model != Some(required) && model_key != Some(required))
         {
             return false;
         }
@@ -447,6 +470,45 @@ mod tests {
             let mut changed = item.clone();
             changed["osVersion"] = json!(os);
             assert!(!filter.matches(&changed));
+        }
+    }
+
+    #[test]
+    fn a_model_is_its_label_or_its_key() {
+        let item = json!({"model": "iPhone 17 Pro", "traits": {"modelKey": "apple/iphone-17-pro"}});
+        let filter = |model: &str| {
+            DeviceFilter::parse(json!({ "model": model }).as_object().unwrap()).unwrap()
+        };
+        assert!(filter("iPhone 17 Pro").matches(&item));
+        assert!(filter("apple/iphone-17-pro").matches(&item));
+        for other in ["iphone 17 pro", "iphone-17-pro", "apple/iphone-17"] {
+            assert!(!filter(other).matches(&item), "{other}");
+        }
+        // An older Mac gives the label alone.
+        let old = json!({"model": "iPhone 17 Pro"});
+        assert!(filter("iPhone 17 Pro").matches(&old));
+        assert!(!filter("apple/iphone-17-pro").matches(&old));
+    }
+
+    #[test]
+    fn measured_traits_have_a_closed_vocabulary_and_a_vm_is_a_valid_question() {
+        for good in [
+            "modelKey=google/pixel-9",
+            "retention=kept",
+            "retention=discarded,form=watch",
+            "isolation=vm",
+        ] {
+            assert!(profile_traits(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "modelKey=Pixel 9",
+            "modelKey=pixel-9",
+            "modelKey=google/Pixel-9",
+            "model_key=google/pixel-9",
+            "retention=forever",
+            "form=a/b",
+        ] {
+            assert!(profile_traits(bad).is_err(), "{bad}");
         }
     }
 

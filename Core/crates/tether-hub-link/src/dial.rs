@@ -274,6 +274,10 @@ pub struct Dialer {
     metadata_ignored: Arc<AtomicBool>,
     /// The claims are a flow run's own.
     flow: bool,
+    /// A claim that names no wait wants none ([`NO_WAIT_HEADER`]).
+    no_wait: bool,
+    /// Devices are wanted in the order given, whatever the hub prefers ([`ROUTING_HEADER`]).
+    listed: bool,
 }
 
 /// Automatic parallel jobs can use the surviving subset of an inventory
@@ -316,6 +320,16 @@ enum Refresh {
 pub const QUEUE_REFRESH_HEADER: &str = "tether-queue-refresh";
 pub const QUEUE_REMAINING_HEADER: &str = "tether-queue-remaining-ms";
 pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
+/// Sent with a connection that names no wait and wants none, so that a hub's `queue-wait` does not
+/// apply to it. An older hub ignores it, and does not wait anyway.
+pub const NO_WAIT_HEADER: &str = "tether-no-wait";
+/// Sent with a request for any of several devices: `list` for the order given, `ask` when the
+/// caller leaves the choice to the hub. A hub that knows the header names the rule it used in its
+/// answer; an older hub ignores it and keeps the order given.
+pub const ROUTING_HEADER: &str = "tether-routing";
+/// The longest wait any hub takes for a claim or a booking, in seconds. A hub allows less unless
+/// its `queue-wait-max` says so.
+pub const LONGEST_WAIT_SECONDS: u64 = 3600;
 
 impl Dialer {
     pub fn new(address: HubAddress) -> Result<Self, DialError> {
@@ -336,6 +350,8 @@ impl Dialer {
             metadata: None,
             metadata_ignored: Arc::default(),
             flow: false,
+            no_wait: false,
+            listed: false,
         })
     }
 
@@ -374,6 +390,18 @@ impl Dialer {
     /// Says that the claims are a flow run's own.
     pub fn for_flow(mut self) -> Self {
         self.flow = true;
+        self
+    }
+
+    /// A claim that names no wait does not wait, also on a hub with a `queue-wait`.
+    pub fn without_wait(mut self) -> Self {
+        self.no_wait = true;
+        self
+    }
+
+    /// Several devices are tried in the order given, also on a hub that prefers started ones.
+    pub fn in_listed_order(mut self) -> Self {
+        self.listed = true;
         self
     }
 
@@ -585,6 +613,20 @@ impl Dialer {
         };
         let request = if claim && self.flow {
             request.header(metadata::FLOW_HEADER, "1")
+        } else {
+            request
+        };
+        let request = if claim && self.no_wait {
+            request.header(NO_WAIT_HEADER, "1")
+        } else {
+            request
+        };
+        let several = matches!(
+            path.split('?').next(),
+            Some("/api/v1/devices/any" | "/api/v1/devices/pool")
+        );
+        let request = if several {
+            request.header(ROUTING_HEADER, if self.listed { "list" } else { "ask" })
         } else {
             request
         };

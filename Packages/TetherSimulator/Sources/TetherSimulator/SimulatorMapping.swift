@@ -18,6 +18,12 @@ struct SimulatorRecord: Hashable, Sendable {
     var productFamily: String?
     var modelIdentifier: String?
     var mainScreenScale: Double
+    /// The architectures its runtime supports.
+    var runtimeArchitectures: [String] = []
+    /// The built-in screens of its device type; 0 when unknown.
+    var integratedScreenCount: UInt = 0
+    /// Whether this Mac has a Metal device, which every simulator draws with.
+    var hasMetal: Bool = false
     /// This boot was started slim (recorded by Tether; CoreSimulator does not say).
     var isSlim: Bool = false
     var serviceTier: SimulatorServiceTier?
@@ -76,7 +82,7 @@ enum SimulatorMapping {
         else { return nil }
         let state = state(raw: record.state)
         let osVersion = record.runtimeVersion ?? osVersion(fromRuntimeIdentifier: record.runtimeIdentifier) ?? ""
-        return DeviceDescriptor(
+        var descriptor = DeviceDescriptor(
             id: DeviceID(record.udid),
             name: record.name,
             kind: .simulator,
@@ -96,6 +102,32 @@ enum SimulatorMapping {
             isTemporary: record.isTemporary,
             inventoryCapabilities: inventoryCapabilities(for: platform)
         )
+        descriptor.facts = facts(for: record)
+        return descriptor
+    }
+
+    static func facts(for record: SimulatorRecord) -> DeviceFacts {
+        DeviceFacts(
+            deviceType: record.deviceTypeIdentifier,
+            form: form(productFamily: record.productFamily, integratedScreens: record.integratedScreenCount),
+            architectures: record.runtimeArchitectures, metal: record.hasMetal)
+    }
+
+    /// The shape from the device type's product family; two built-in screens make a foldable. An
+    /// iPhone or iPad whose screens could not be read may be one, so it has no form.
+    static func form(productFamily: String?, integratedScreens: UInt) -> DeviceFacts.Form? {
+        switch productFamily {
+        case "iPhone", "iPad":
+            switch integratedScreens {
+            case 0: nil
+            case 1: productFamily == "iPhone" ? .phone : .tablet
+            default: .foldable
+            }
+        case "Apple Watch": .watch
+        case "Apple TV": .tv
+        case "Apple Vision": .headset
+        default: nil
+        }
     }
 
     /// Descriptors for every available simulator, sorted by name then newest OS first.

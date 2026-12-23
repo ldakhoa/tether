@@ -32,9 +32,13 @@ pub(super) async fn settings(
             if header_text(&headers, &header::CONTENT_TYPE)
                 .is_some_and(|value| value.starts_with("multipart/")) =>
         {
-            let input = timeout(Duration::from_secs(10), multipart(request, &folder, 0))
-                .await
-                .map_err(|_| invalid("Incomplete settings form."))??;
+            let keep = shared.limits().min_free_disk;
+            let input = timeout(
+                Duration::from_secs(10),
+                multipart(request, &folder, 0, keep),
+            )
+            .await
+            .map_err(|_| invalid("Incomplete settings form."))??;
             Some(input.fields)
         }
         Method::PATCH if crate::http::other_type(&request) => {
@@ -61,7 +65,7 @@ pub(super) async fn settings(
             library::discard(&database, &folder)?;
             Ok(reply)
         } else {
-            let disk = Disk::inspect(worker.history.path())?;
+            let disk = Disk::inspect(worker.history.path())?.keeping(worker.limits().min_free_disk);
             let mut reply = video::settings(&worker.history.database(), disk)?;
             reply["team_name"] = json!(worker.fleet().team.workspace());
             Ok(reply)
@@ -208,6 +212,7 @@ pub(super) async fn handle(
             };
             return target.append(&mut database, &actor, &folder, chunk, now, || {
                 Disk::inspect(worker.history.path())
+                    .map(|disk| disk.keeping(worker.limits().min_free_disk))
             });
         }
         let fields = serde_json::from_slice::<Value>(&data)

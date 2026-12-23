@@ -13,6 +13,7 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     )
     .unwrap();
     let host = HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: "test".into(),
         name: "Test".into(),
@@ -88,6 +89,7 @@ pub(super) fn agent_host(
 ) -> (mpsc::Receiver<HubMessage>, HashMap<String, String>) {
     let (sender, receiver) = mpsc::channel(4);
     let record = HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: id.into(),
         name: id.into(),
@@ -130,6 +132,7 @@ pub(super) fn agent_host(
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     });
     shared.set_devices(id, connection, devices.into());
     (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
@@ -302,8 +305,14 @@ async fn only_unsent_flexible_opens_can_change_macs() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         load(99.0);
         let deadline = flexible.map(|s| tokio::time::Instant::now() + Duration::from_secs(s));
-        let mut opened =
-            Box::pin(lease.open_selected(0, choices(), flexible.is_some(), deadline, |_| None));
+        let mut opened = Box::pin(lease.open_selected(
+            0,
+            choices(),
+            flexible.is_some(),
+            deadline,
+            |_| None,
+            |_, _| {},
+        ));
         if flexible == Some(3) {
             let message = tokio::select! {
                 _ = &mut opened => panic!("second Mac should receive the open"),
@@ -871,6 +880,7 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         let (sender, receiver) = mpsc::channel(1);
         shared.attach_host(
             &HostRecord {
+                device_tags: Default::default(),
                 drain_agents: false,
                 id: "lab".into(),
                 name: "Lab".into(),
@@ -1051,8 +1061,14 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         shared.set_devices("one", lease.connection, vec![]);
         let deadline = flexible.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
-        let mut open =
-            Box::pin(lease.open_selected(0, choices.into_iter(), flexible, deadline, |_| None));
+        let mut open = Box::pin(lease.open_selected(
+            0,
+            choices.into_iter(),
+            flexible,
+            deadline,
+            |_| None,
+            |_, _| {},
+        ));
         if flexible {
             tokio::select! {
                 _ = &mut open => panic!("available sibling should receive the request"),
@@ -1188,6 +1204,7 @@ async fn member_confirmation_requires_current_mac_unique_device_and_live_roster(
     {
         let mut registry = lock(&shared.registry);
         registry.fleet.hosts.push(HostRecord {
+            device_tags: Default::default(),
             drain_agents: false,
             id: "mac".into(),
             name: "mac".into(),
@@ -1654,16 +1671,27 @@ async fn slow_claim_uses_reselected_host_limit_and_never_replays() {
     shared.set_devices("one", lease.connection, vec![]);
     let deadline = Instant::now() + Duration::from_secs(6);
     advance(Duration::from_secs(5)).await;
-    let mut open =
-        Box::pin(
-            lease.open_selected(0, choices.into_iter(), true, Some(deadline), |i| {
-                Some(Duration::from_secs([1, 3, 9][i]))
-            }),
-        );
+    let asked = std::sync::Mutex::new(Vec::new());
+    let mut open = Box::pin(lease.open_selected(
+        0,
+        choices.into_iter(),
+        true,
+        Some(deadline),
+        |i| Some(Duration::from_secs([1, 3, 9][i])),
+        |i, lease| {
+            assert_eq!(
+                lease.expires_at,
+                Some(Instant::now() + Duration::from_secs(3))
+            );
+            asked.lock().unwrap().push(i);
+        },
+    ));
     let message = tokio::select! {
         _ = &mut open => panic!("expected fallback before dispatch"),
         message = second.recv() => message.unwrap(),
     };
+    // Not the first Mac, which was never asked.
+    assert_eq!(*asked.lock().unwrap(), [1]);
     let HubMessage::OpenAgentCircuit { circuit, .. } = message else {
         panic!()
     };
@@ -1925,10 +1953,14 @@ async fn pending_circuit_rejects_changed_device_or_new_owner_before_the_waiter_r
             .await
             .unwrap();
         let connection = lease.connection;
-        let mut open =
-            Box::pin(
-                lease.open_selected(index, choices.into_iter(), true, Some(deadline), |_| None),
-            );
+        let mut open = Box::pin(lease.open_selected(
+            index,
+            choices.into_iter(),
+            true,
+            Some(deadline),
+            |_| None,
+            |_, _| {},
+        ));
         assert!(open.as_mut().now_or_never().is_none());
         let message = first.try_recv().unwrap();
         let HubMessage::OpenAgentCircuit { circuit, .. } = &message else {

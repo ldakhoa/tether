@@ -176,6 +176,22 @@ impl Sessions {
         }
     }
 
+    /// What people hold now, for an administrator: each with the Mac's id for the session, and
+    /// whether the Mac is away.
+    pub(crate) fn of_people(&self) -> Vec<(Facts, Option<String>, i64, bool)> {
+        (self.state().people.values())
+            .map(|person| {
+                let away = person.away.is_some();
+                (
+                    person.facts.clone(),
+                    person.session.clone(),
+                    person.since,
+                    away,
+                )
+            })
+            .collect()
+    }
+
     /// The people's sessions whose Mac stayed away too long.
     pub(crate) fn lost(&self, at: i64) -> Vec<Ended> {
         self.state()
@@ -223,6 +239,9 @@ pub(crate) fn direct<F: Fn() -> &'static str>(
     until: Option<tokio::time::Instant>,
     why: F,
 ) -> DirectHold<'_, F> {
+    // What the Mac says of the device from now on belongs to no booking.
+    let reports = &shared.operations.reports;
+    reports.held(&facts.host, &facts.device, None, now());
     let mut state = shared.device_sessions.state();
     state.next += 1;
     let id = state.next;

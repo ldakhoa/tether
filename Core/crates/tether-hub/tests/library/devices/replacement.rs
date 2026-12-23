@@ -1127,7 +1127,7 @@ async fn prefer_warm_requires_an_explicit_pool_and_keeps_order_by_default() {
         );
         let reply = agent::receive(&mut stream, MAX_REPLY).await.unwrap();
         assert!(
-            matches!(reply, Reply::Selected{session,revision,cold} if rows[expected]["sessionId"]==session && rows[expected]["revision"]==revision && cold==(expected==0))
+            matches!(reply, Reply::Selected{session,revision,cold,..} if rows[expected]["sessionId"]==session && rows[expected]["revision"]==revision && cold==(expected==0))
         );
         drop(stream);
         eventually("winner released", async || {

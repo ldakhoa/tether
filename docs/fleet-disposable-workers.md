@@ -10,7 +10,8 @@ one private file; a supervisor starts one `tether serve` worker per device, read
 writes and starts the next device when one is used or retired. Each worker is its own process with
 its own private state folder, host token and log, so one stuck device never holds up another. The
 single-daemon way in [Limit simultaneous disposable workers](#limit-simultaneous-disposable-workers)
-still works and is what the supervisor runs underneath.
+still works and is what the supervisor runs underneath. The supervisor also runs on
+[a Linux machine](#workers-on-a-linux-machine), for Android.
 
 ### The workers file
 
@@ -90,8 +91,8 @@ the file, the pool, the tokens and the baselines, prints the worker command it w
 starts nothing.
 
 `run` stays in the foreground and logs to standard error (`--json` for one JSON event per line).
-One supervisor runs per pool: a second refuses to start. The supervisor runs on the Mac that hosts
-the devices; on other systems `run` says it needs macOS. `check` and `run` name slots above a
+One supervisor runs per pool: a second refuses to start. The supervisor runs on the machine that
+hosts the devices. `check` and `run` name slots above a
 lowered `total` whose records say something is still there: nobody follows or counts them until
 `total` is raised again or `worker recover` frees them.
 
@@ -204,6 +205,10 @@ folders and takes the generation and device from the worker's log. Without that 
 the slot's pool record for you to inspect. The supervisor rewrites `status.json` when something
 other than the time changed, and at least every 10 seconds.
 
+`tether-fleet doctor workers` with the same file goes one step further: it compares the slots'
+records with the devices that are really in their folders. See
+[Compare a worker pool with its records](fleet-cli.md#compare-a-worker-pool-with-its-records).
+
 ### Learned started counts
 
 With `"started": "learn"`, the supervisor records each lease (baseline and time, nothing about
@@ -304,14 +309,71 @@ on standard error never runs into an event.
 
 A worker gets a short, fixed environment: the token, a system `PATH`, and, when set, `HOME`,
 `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `DEVELOPER_DIR`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`,
-`ANDROID_SDK_HOME`, `ANDROID_ADB_SERVER_PORT`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and
-`TETHER_HUB_HEADERS_FILE` (see [Fleet behind a proxy](fleet-proxy.md)).
+`ANDROID_SDK_HOME`, `ANDROID_ADB_SERVER_PORT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`TETHER_ANDROID_AGENT_DEX` and `TETHER_HUB_HEADERS_FILE` (see
+[Fleet behind a proxy](fleet-proxy.md)).
 
 ### Older workers
 
 The supervisor needs workers of this version to give back an unused device (`SIGUSR1`). It never
 sends that signal to a worker that did not announce it accepts it; it treats an older worker's
 unused device as held during a drain.
+
+## Workers on a Linux machine
+
+A Linux machine with KVM keeps disposable Android emulators ready in the same way, with
+`tether-fleet` alone. The workers file, the pool, baselines, `status`, `recover`, drains and limits
+work as above. The supervisor starts `tether-fleet worker serve` in place of `tether serve`;
+[its options and what it does not offer](fleet-configuration.md#an-android-worker-without-a-mac)
+are in the configuration guide.
+
+The machine needs an Android SDK with `platform-tools`, `emulator` and a system image for its
+processor, `/dev/kvm` open to the account that runs the workers (usually the group `kvm`), and a
+local file system for the pool that keeps extended attributes of users (ext4, XFS and Btrfs do;
+`tmpfs` only on newer kernels). It needs no JDK, no command-line tools and no display. Nothing is
+downloaded.
+
+Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
+for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
+answer:
+
+```json
+{
+  "version": 1,
+  "hub": "https://fleet.example.com",
+  "pool": "/var/lib/tether-fleet/pool",
+  "state": "/var/lib/tether-fleet/state",
+  "tokens": "/var/lib/tether-fleet/tokens",
+  "limits": { "total": 2, "ios": 0, "android": 2, "approve": ["install_app"] },
+  "targets": [
+    { "baseline": "pixel@1", "ready": 2, "started": 1 }
+  ]
+}
+```
+
+```sh
+tether-fleet doctor android --serve
+tether-fleet worker setup /var/lib/tether-fleet/workers.json
+tether-fleet baseline create /var/lib/tether-fleet/pool pixel@1 \
+  --android phone@system-images/android-35/google_apis/x86_64/
+tether-fleet worker check /var/lib/tether-fleet/workers.json
+tether-fleet worker run /var/lib/tether-fleet/workers.json
+```
+
+`check` adds the lines of `doctor android --serve` that a worker needs. A target for iOS is refused
+with a sentence that says it needs a Mac. To keep the supervisor running, see
+[Workers of a Linux machine](fleet-operations.md#workers-of-a-linux-machine).
+
+What differs from a Mac:
+
+- Memory pressure comes from what is left and from how long programs waited for memory
+  (`/proc/pressure/memory`): a warning below 10 percent free, critical below 5.
+- `baseline prepare` and `save` need a Mac. A saved device's files are copied with a reflink on
+  Btrfs and XFS, and in full on ext4.
+- A worker keeps its emulator in `FleetWorld` in the slot's state folder. A killed worker leaves
+  it, the slot is parked and `worker recover` removes it.
+- An agent that asks to shut the device down while it is still starting is refused, and can release
+  the lease instead.
 
 ## Limit simultaneous disposable workers
 
@@ -431,7 +493,8 @@ see all copies as one device. The simulator or emulator itself gets a new ID eac
 The saved files are in `.tether-images` in the pool, readable by the worker's account alone, and never
 leave this Mac. A saved device is never started or changed: each worker compares the name, size, date and
 permissions of every file with the record while it copies them, and starts only the copy. On an APFS volume the copy is a clone, which
-takes a moment and no space until something changes. A volume that cannot clone gets a full copy, if
+takes a moment and no space until something changes; on Linux, Btrfs and XFS (made with `reflink=1`,
+the default) do the same, and ext4 does not. A volume that cannot clone gets a full copy, if
 the free disk space allows it, and the worker's `baseline_copied` event says so and how long it took.
 A daemon from before saved devices refuses such a baseline instead of making an empty device.
 
@@ -591,6 +654,24 @@ Use `rmdir` only on the original empty marker for that slot. Never remove
 a changed or nonempty marker or delete the pool recursively. If ownership
 or cleanup cannot be established, leave it quarantined.
 
+## What a fresh guest is, and is not
+
+A disposable worker gives each lease a new simulator or emulator and deletes it afterwards. Fleet
+reports that as the capability `single_use`, `isolation=single_use` and
+[`retention=discarded`](fleet-device-control.md#what-the-mac-measures). It is not a fresh machine:
+
+| | New for each lease | Shared with the Mac and later leases |
+| --- | --- | --- |
+| iOS simulator | Its apps, app data, settings and keychain | The macOS account its apps run as, with that account's files, the runtime, the network and the kernel |
+| Android emulator | Its disk: apps, data and settings | The emulator program, the system image, the SDK, ADB, the network and the macOS account that runs them |
+
+A worker that starts from a [saved device](#save-a-device-you-set-up) gives each lease a new copy of
+it, with the accounts and data saved in it. An app in a simulator is a process of the Mac. An Android guest runs in a virtual machine for its
+emulator, but the worker, its tools and its files are outside it, on the Mac. So
+`--require isolation=vm` matches no device. For jobs that must not share a machine, give each group
+its own Mac or macOS installation, with its own token. See
+[what an installed build can reach](fleet-security.md#what-an-installed-build-can-reach).
+
 ## Disposable workers
 
 **Single-use iOS simulator (experimental).** Use a dedicated macOS account and
@@ -658,6 +739,11 @@ The SpringBoard check passes once accessibility names the app in front. Some
 simulator boots never name one although the home screen is up. Once
 accessibility has answered that no app is in front, the check also passes when
 something on the screen answers an accessibility hit test.
+
+An Android emulator is offered once its real home screen is in front. Android
+says it finished booting some seconds before that, on a busy machine more than
+twenty, while it still unlocks its user and sets the device up. An app started
+in that time does not come up or ends behind the home screen.
 
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command
@@ -812,6 +898,27 @@ of these exact IDs will also be hidden. Use another ID for developer AVDs.
 Only the dedicated backend checks ownership of the worker process.
 These filters do not isolate the Android SDK, ADB or other software running
 under the same account. Keep unrelated users and jobs on separate accounts.
+
+The emulator runs in a sandbox (`sandbox-exec`) that allows everything but
+connections to the Mac itself, so an app in it reaches neither another
+emulator's console, adb or gRPC port nor an adb server at `10.0.2.2`. Only
+port 8081, for a Metro bundler on the Mac, port 53 and two ports of the
+emulator's own (its console port + 4000 and + 4001) stay open. A rule in Android
+closes its adb daemon to the apps on it. The worker sets the rule before it
+offers the device and looks for it every 30 seconds; without it the device is
+not offered, or is stopped. See
+[What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
+What follows from this:
+
+- The emulator has a temporary folder of its own.
+- It has no Bluetooth. The emulated radio is a program the sandbox keeps it from,
+  and Android's Bluetooth app crashes without one, with a dialog in front of the
+  app under test. So the worker disables that app before it offers the device:
+  Bluetooth stays off, whoever turns it on.
+- Restarting Android ends the emulator, and with it the lease.
+- The emulator does not announce itself to an adb server. `tether-fleet run`
+  tells the one it uses. For adb commands of your own, start the adb server after
+  the emulator, or run them through `tether-fleet run`.
 
 Dedicated workers require an Android Emulator supporting
 `-idle-grpc-timeout` (tested with 37.3.10). The daemon requests a 120-second

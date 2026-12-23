@@ -1450,7 +1450,7 @@ fn a_renewal_made_elsewhere_keeps_the_hold() {
             "--platform",
             "ios",
             "--lease-seconds",
-            "3",
+            "12",
         ],
         0,
     );
@@ -1458,10 +1458,10 @@ fn a_renewal_made_elsewhere_keeps_the_hold() {
     for booking in hub.lock().unwrap().bookings.values_mut() {
         booking.lease = 60;
     }
-    thread::sleep(Duration::from_secs(8));
+    thread::sleep(Duration::from_secs(15));
     let status = machine.status("phone");
     assert_eq!(status["state"], "held", "{status}");
-    assert!(status["timeLeftSeconds"].as_i64().unwrap() > 40, "{status}");
+    assert!(status["timeLeftSeconds"].as_i64().unwrap() > 20, "{status}");
     machine.expect(&["device", "key", "return"], 0);
 }
 

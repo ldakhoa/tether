@@ -21,11 +21,12 @@
 //! | log level     | `--log-level`     | `TETHER_HUB_LOG_LEVEL`     | `info` (`error`, `debug`)       |
 
 use std::collections::BTreeMap;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tether_hub_link::administration;
 pub use tether_hub_link::health::{listen_address, local_address};
 pub use tether_hub_link::settings::Config;
 use tether_hub_link::settings::Configured;
@@ -33,10 +34,12 @@ use tether_hub_link::settings::Configured;
 pub use crate::access::{OPTIONS as ACCESS_OPTIONS, Operation as AccessOperation};
 use crate::admin::{self, AdminError};
 pub use crate::components::{ComponentCommand, OPTIONS as COMPONENT_OPTIONS};
+pub use crate::init::{Init, OPTIONS as INIT_OPTIONS};
 pub use crate::journal::Options as LogOptions;
 use crate::settings::{self, Applied, Limits, Source, TABLE};
 pub use crate::sign_in_proxy::Operation as SignInProxyOperation;
 use crate::store::StateDir;
+pub use crate::updates::{OPTIONS as UPDATE_OPTIONS, UpdateCommand};
 use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
 
 /// The environment variable of each setting.
@@ -62,11 +65,27 @@ Usage:
   {program} health                  Exit 0 if the hub on --listen answers, 1 if not
   {program} status [--json]         The Macs: connected or not, load, last seen, devices,
                                     and the bookings held and waiting
-  {program} logs [--lines <n>] [--follow] [--since <unix-seconds> | --after <cursor>]
+  {program} logs [--lines <n>] [--follow] [--since <unix-seconds|2h> | --after <cursor>]
              [--event <name>] [--host <mac>] [--json | --csv]
                                     Operational events, kept across restarts (alias: events)
   {program} usage [--since <7d|24h>] [--by mac|member|token|model] [--json | --csv]
                                     Bookings, device time, refusals and waits
+  {program} holds [--json]          Who holds a device or waits for one
+  {program} release <hold>… | --token <id> | --run <run> | --host <mac> | --all
+             [--reason <text>] [--yes] [--json]
+                                    End holds, and wait until the Macs have cleaned up; more
+                                    than one needs --yes
+  {program} settings [--json]       Every setting of the running hub, and its source
+  {program} token list [--json]     Every token: whose it is, when it was used last, its end
+  {program} token revoke <id>… | --unused-for <90d> | --person <id> [--yes] [--json]
+                                    Put -- before an id that begins with a dash
+  {program} token create --admin --name <name> --days <1 to 90> [--person <id>] [--json]
+                                    A token for tether-fleet admin on another computer, shown
+                                    once; needs the setting admin-tokens
+  {program} device list [--json]    The devices, with their Macs' tags and the hub's own
+  {program} device tag <device> [--set <tag,tag> | --clear] [--json]
+                                    The tags of one device, by its session ID or
+                                    <mac>/<device>: read them, or give it the hub's own
   {program} config list [--json]    Every setting, its value and where the value comes from
   {program} config get <key>        The value a setting has now
   {program} config set <key> <value>
@@ -78,6 +97,9 @@ Usage:
                                     its decision, without booking anything
   {program} access import|replace <chain.pem> <key.pem> [<ca.pem>] --public-origin <https-url>
   {program} access status|rollback|resume [--json]
+  {program} launch-defaults check|list
+                                    Whether launch-defaults.json is valid, or what a launch of
+                                    each app gets from it, without the values
   {program} alerts list|check       The alert destinations in alerts.json, or whether it is valid
   {program} alerts test <name>      Send a test alert to one destination now
   {program} access dns-check|issue|renew <settings.json> --public-origin <https-url>
@@ -91,6 +113,10 @@ Usage:
   {program} sign-in-proxy link <email> <subject> | unlink <email>
                                     People signing in through a company sign-in proxy
                                     (sign-in-proxy.json in the state folder)
+  {program} init [--admin-email <email>] [--admin-password-file <file>] [--public-origin <url>]
+             [--listen <address> | --https <ip>] [--join] [--service] [--yes] [--force]
+                                    Set up a hub: its settings, the first administrator and,
+                                    when asked, its service. Asks for what no option gives
   {program} admin init              Set up the first administrator on this machine
   {program} component list [--platform ios|android] [--host <mac>…] [--json]
   {program} component install ios <version> | android <level> [--tag <tag>]
@@ -103,6 +129,9 @@ Usage:
   {program} host list
   {program} host drain-agents <name>   Pause new agent and inspection grants
   {program} host resume-agents <name>  Allow new agent and inspection grants
+  {program} host update <name>… | --all [--version <x.y.z>] [--now] [--detach] [--json]
+                                    Update Tether on Macs that allow it (tether serve
+                                    --hub-updates), one after the other, to the hub's version
   {program} host remove <name>      Remove a Mac; a connected one is disconnected
   {program} invite add <name>       Add an invite and print its join link (shown once)
   {program} invite list
@@ -178,6 +207,8 @@ fn wrap(text: &str, indent: usize) -> Vec<String> {
 /// What to do: the words after the program's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// `init`: the first setup of a hub (see [`crate::init`]).
+    Init(Init),
     AdminInit,
     Serve,
     Health,
@@ -211,6 +242,8 @@ pub enum Command {
     AdmissionTest(PathBuf),
     /// `alerts list|check|test <name>`: the destinations in `alerts.json`.
     Alerts(AlertsOperation),
+    /// `launch-defaults check|list`: the hub's `launch-defaults.json`.
+    LaunchDefaults(LaunchDefaultsOperation),
     HostAdd(String),
     HostList,
     HostDrain {
@@ -218,9 +251,26 @@ pub enum Command {
         drain: bool,
     },
     HostRemove(String),
+    /// `host update`: Tether itself on the Macs of the running hub.
+    HostUpdate {
+        operation: UpdateCommand,
+        json: bool,
+    },
     InviteAdd(String),
     InviteList,
     InviteRemove(String),
+    /// `holds`, `release`, `settings`, `token` and `device`: what an administrator does without the page.
+    Administration {
+        command: administration::Command,
+        json: bool,
+    },
+}
+
+/// What `launch-defaults` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchDefaultsOperation {
+    Check,
+    List,
 }
 
 /// What `alerts` does.
@@ -237,6 +287,7 @@ impl Command {
         let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
         let joined = |name: &[&str]| (!name.is_empty()).then(|| name.join(" "));
         Some(match words.as_slice() {
+            ["init", options @ ..] => Self::Init(Init::parse(options).ok()?),
             ["admin", "init"] => Self::AdminInit,
             ["serve"] => Self::Serve,
             ["health"] => Self::Health,
@@ -249,6 +300,12 @@ impl Command {
                 operation: ComponentCommand::parse(operation).ok()?,
                 json: false,
             },
+            [word, ..] if administration::begins(word, administration::Side::Near) => {
+                Self::Administration {
+                    command: crate::administration::command::parse(&words).ok()?,
+                    json: false,
+                }
+            }
             ["sign-in-proxy", operation @ ..] => {
                 Self::SignInProxy(SignInProxyOperation::parse(operation)?)
             }
@@ -264,6 +321,8 @@ impl Command {
                 since: crate::operations::usage::DEFAULT_SINCE,
                 by: Default::default(),
             },
+            ["launch-defaults", "check"] => Self::LaunchDefaults(LaunchDefaultsOperation::Check),
+            ["launch-defaults", "list"] => Self::LaunchDefaults(LaunchDefaultsOperation::List),
             ["alerts", "list"] => Self::Alerts(AlertsOperation::List),
             ["alerts", "check"] => Self::Alerts(AlertsOperation::Check),
             ["alerts", "test", name] => Self::Alerts(AlertsOperation::Test((*name).to_owned())),
@@ -276,6 +335,10 @@ impl Command {
             ] => Self::HostDrain {
                 name: joined(name)?,
                 drain: *action == "drain-agents",
+            },
+            ["host", "update", operation @ ..] => Self::HostUpdate {
+                operation: UpdateCommand::parse(operation).ok()?,
+                json: false,
             },
             ["host", "remove", name @ ..] => Self::HostRemove(joined(name)?),
             ["invite", "add", name @ ..] => Self::InviteAdd(joined(name)?),
@@ -425,6 +488,25 @@ impl Settings {
             .map(|value| (value.as_str(), Source::File))
     }
 
+    /// What an option or a variable gave, except the state folder.
+    pub(crate) fn given(&self) -> impl Iterator<Item = (&'static str, &str, Source)> {
+        self.values
+            .iter()
+            .map(|(key, (value, source))| (*key, value.as_str(), *source))
+    }
+
+    /// The state folder, when an option or a variable named it: a command that is printed or
+    /// installed has to name it too.
+    pub(crate) fn named_folder(&self) -> Option<&Path> {
+        self.state_source.and(self.state_dir.as_deref())
+    }
+
+    /// These settings with `values` as what the file holds, whatever the folder has.
+    pub(crate) fn with_file_values(mut self, values: BTreeMap<String, String>) -> Self {
+        self.file = Some(values);
+        self
+    }
+
     /// Fills each setting no option gave from its environment variable, and the state folder from
     /// its defaults. `variable` reads the environment; an empty value counts as none.
     pub fn with_environment(mut self, variable: impl Fn(&str) -> Option<String>) -> Self {
@@ -558,9 +640,13 @@ impl Settings {
                 _ => None,
             })
             .collect();
+        let variables = TABLE
+            .iter()
+            .filter(|setting| matches!(self.effective(setting.key), Some((_, Source::Variable))))
+            .map(|setting| setting.key)
+            .collect();
         let file = TABLE
             .iter()
-            .filter(|setting| setting.apply == settings::Apply::Restart)
             .filter_map(|setting| match self.effective(setting.key) {
                 Some((value, Source::File)) => Some((setting.key, value.to_owned())),
                 _ => None,
@@ -596,6 +682,7 @@ impl Settings {
                 limits,
                 program: self.admission_program()?,
                 pinned,
+                variables,
                 file,
                 shown: settings::shown(|key| self.get(key).map(str::to_owned)),
                 seen: self.seen,
@@ -655,11 +742,10 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
 }
 
 fn initialize_admin(state: &StateDir) -> Result<(), String> {
-    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
-    let input = io::stdin();
-    if !input.is_terminal() || !io::stderr().is_terminal() {
+    use crate::prompt::Ask;
+    let Some(mut terminal) = crate::prompt::Terminal::open() else {
         return Err("Run admin init in an interactive terminal on the hub machine.".into());
-    }
+    };
     if state
         .load()
         .map_err(|error| error.to_string())?
@@ -667,35 +753,18 @@ fn initialize_admin(state: &StateDir) -> Result<(), String> {
     {
         return Err(crate::accounts::Error::Initialized.to_string());
     }
-    eprintln!("Creating an administrator disables existing join links and signs out their users.");
-    eprint!("Administrator email: ");
-    let mut email = String::new();
-    input
-        .read_line(&mut email)
-        .map_err(|error| error.to_string())?;
-    let settings = tcgetattr(&input).map_err(|error| error.to_string())?;
-    let mut hidden = settings.clone();
-    hidden.local_modes.remove(LocalModes::ECHO);
-    let mut password = String::new();
-    tcsetattr(&input, OptionalActions::Flush, &hidden).map_err(|error| error.to_string())?;
-    eprint!("Password (at least 8 characters): ");
-    let read = input.read_line(&mut password);
-    tcsetattr(&input, OptionalActions::Flush, &settings).map_err(|error| error.to_string())?;
-    eprintln!();
-    read.map_err(|error| error.to_string())?;
-    crate::accounts::initialize(
-        state,
-        "Administrator",
-        &email,
-        password.trim_end_matches(['\r', '\n']),
-    )
-    .map(|_| ())
-    .map_err(for_the_operator)
+    terminal
+        .say("Creating an administrator disables existing join links and signs out their users.");
+    let email = terminal.line("Administrator email: ")?;
+    let password = terminal.hidden("Password (at least 8 characters): ")?;
+    crate::accounts::initialize(state, "Administrator", &email, &password)
+        .map(|_| ())
+        .map_err(for_the_operator)
 }
 
 /// An account error as the hub machine's operator reads it: a failure to save names the file
 /// and the cause, which a person on the fleet page is not told.
-fn for_the_operator(error: crate::accounts::Error) -> String {
+pub(crate) fn for_the_operator(error: crate::accounts::Error) -> String {
     match error {
         crate::accounts::Error::Store(cause) => cause.to_string(),
         other => other.to_string(),
@@ -737,6 +806,8 @@ pub async fn run(
 ) -> Result<(), String> {
     match command {
         Command::Config(config) => config_command(config, settings, out),
+        // It may install a service, which only the program itself knows how to describe.
+        Command::Init(_) => Err(format!("Run {program} init as a command of its own.")),
         Command::AdminInit => {
             initialize_admin(&settings.open_state()?)?;
             writeln!(out, "Administrator created. Sign in on the fleet page.")
@@ -764,6 +835,14 @@ pub async fn run(
             };
             crate::alerts::command(operation, folder, out).await
         }
+        Command::LaunchDefaults(operation) => {
+            let Some(folder) = &settings.state_dir else {
+                return Err(format!(
+                    "Give the hub's state folder with --state-dir or {STATE_DIR_VARIABLE}."
+                ));
+            };
+            crate::launch_defaults::command(*operation, folder, out)
+        }
         Command::AdmissionTest(file) => {
             let settings = settings
                 .clone()
@@ -787,6 +866,20 @@ pub async fn run(
                 ));
             };
             operation.run(folder, *json, out).await
+        }
+        Command::HostUpdate { operation, json } => {
+            let Some(folder) = &settings.state_dir else {
+                return Err(format!(
+                    "Give the hub's state folder with --state-dir or {STATE_DIR_VARIABLE}."
+                ));
+            };
+            operation.run(folder, *json, out).await
+        }
+        // The programs call it themselves, for the exit status of a refusal.
+        Command::Administration { command, json } => {
+            crate::administration::command::run(command, settings, *json, out)
+                .await
+                .map_err(|failure| failure.message)
         }
         Command::Status { json } | Command::Logs { json, .. } | Command::Usage { json, .. } => {
             let Some(folder) = &settings.state_dir else {
@@ -880,17 +973,21 @@ fn admin_command(
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     match command {
-        Command::AdminInit
+        Command::Init(_)
+        | Command::AdminInit
         | Command::Serve
         | Command::Health
         | Command::Status { .. }
         | Command::Access { .. }
         | Command::SignInProxy(_)
         | Command::Component { .. }
+        | Command::HostUpdate { .. }
         | Command::AdmissionTest(_)
         | Command::Config(_)
         | Command::Logs { .. }
         | Command::Usage { .. }
+        | Command::Administration { .. }
+        | Command::LaunchDefaults(_)
         | Command::Alerts(_) => {
             unreachable!("run handles the commands that do not open the state themselves")
         }
@@ -928,8 +1025,7 @@ fn admin_command(
         }
         Command::HostDrain { name, drain } => {
             let record = admin::drain_agents(state, name, *drain)?;
-            let action = if *drain { "draining" } else { "enabled" };
-            writeln!(out, "{}\tagents {action}", record.id)?;
+            crate::administration::hosts::write_drain(&record.id, *drain, out)?;
         }
         Command::HostRemove(name) => {
             let record = admin::remove_host(state, name)?;
@@ -1367,7 +1463,15 @@ mod tests {
             ("component-android", "34", "35:google_apis", "none"),
             ("admission-timeout", "2s", "3s", "4s"),
             ("agents-only-macs", "on", "off", "on"),
+            ("admin-tokens", "on", "off", "on"),
             ("recording-limit", "100", "200", "300"),
+            ("host-reply-wait", "10s", "20s", "40s"),
+            ("queue-wait", "10s", "20s", "40s"),
+            ("queue-wait-max", "10m", "20m", "30m"),
+            ("routing", "warm", "list", "warm"),
+            ("load-history", "10", "20", "40"),
+            ("build-unpacked-max", "1GiB", "2GiB", "3GiB"),
+            ("min-free-disk", "1MiB", "2MiB", "3MiB"),
         ];
         // admission-command has no variable; see `the_admission_program_comes_only_from...`.
         let live = |setting: &settings::Setting| setting.file && setting.variable.is_some();

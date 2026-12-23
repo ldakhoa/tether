@@ -69,6 +69,8 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         set { childHandle.withLock { $0 = newValue } }
     }
     private var state: DeviceState = .shutdown
+    /// What the running guest said of itself; nil while it does not run.
+    private var guestFacts: DeviceFacts?
     private var busy = false
     private var bootTask: Task<Void, Error>?
     private var stoppingBoot = false
@@ -160,18 +162,22 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         guard !retired else { return [] }
         try files.verify()
         if state == .booted { try process?.verify() }
+        return [row(state)]
+    }
+
+    private func row(_ state: DeviceState) -> DeviceDescriptor {
         var row = created
         row.state = state
-        return [row]
+        if state == .booted, let guestFacts { row.facts = guestFacts }
+        return row
     }
 
     nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { changes.stream() }
 
     private func publish(_ next: DeviceState) {
         state = next
-        var row = created
-        row.state = next
-        changes.send(retired ? [] : [row])
+        if next != .booted { guestFacts = nil }
+        changes.send(retired ? [] : [row(next)])
     }
 
     private func begin(_ target: DeviceID) throws {
@@ -210,9 +216,12 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
             try await BootWatch.run(stalled: { [bootStalled, id = created.id] in bootStalled(id) }) {
                 try await child.waitForBoot()
             }
+            // Before the device is offered, so that a lease can ask for what the guest says.
+            let facts = await child.facts()
             try Task.checkCancellation()
             try files.verify()
             try child.verify()
+            guestFacts = facts
             publish(.booted)
         } catch {
             publish(.unavailable)

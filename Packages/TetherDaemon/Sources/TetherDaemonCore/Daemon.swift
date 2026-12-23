@@ -462,6 +462,8 @@ public enum Daemon {
                         .init(installs: $0, acceptAndroidLicenses: options.acceptAndroidLicenses,
                               stateDirectory: state.path)
                     },
+                    // The supervisor of a disposable worker is what an update restarts.
+                    updates: options.makesItsDevice ? nil : options.hubUpdates ? .fromHub : .local,
                     previews: options.screenPreviews ? registry : nil,
                     baseline: options.fleetBaselinePin.flatMap { pin in
                         options.fleetWorkerPool.map { .init(pool: $0.path(percentEncoded: false), pin: pin) }

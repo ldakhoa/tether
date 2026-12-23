@@ -27,6 +27,7 @@ fn hub() -> (tempfile::TempDir, Arc<Shared>, Member) {
 
 fn mac() -> HostRecord {
     HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: "mac".into(),
         name: "Mac".into(),

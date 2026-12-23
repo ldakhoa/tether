@@ -21,12 +21,21 @@ fn ingest(
     name: &str,
     limit: u64,
 ) -> std::result::Result<(Metadata, Vec<u8>), String> {
+    ingest_unpacked(bytes, name, limit, limit)
+}
+
+fn ingest_unpacked(
+    bytes: &[u8],
+    name: &str,
+    limit: u64,
+    unpacked: u64,
+) -> std::result::Result<(Metadata, Vec<u8>), String> {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("input");
     let output = temp.path().join("output");
     fs::write(&input, bytes).unwrap();
     File::create(&output).unwrap();
-    let metadata = prepare(&input, name, &output, limit)?;
+    let metadata = prepare(&input, name, &output, limit, unpacked)?;
     Ok((metadata, fs::read(output).unwrap()))
 }
 
@@ -203,6 +212,29 @@ fn rejects_tar_links_duplicate_entries_and_excessive_expansion() {
     }
     let tar = tarball(&[("Demo.app/Program", EntryType::Regular, &[0; 128 * 1024])]);
     assert_eq!(ingest(&tar, "Demo.tgz", 4096).unwrap_err(), TOO_LARGE);
+}
+
+#[test]
+fn what_an_archive_unpacks_to_has_a_bound_of_its_own() {
+    // Contents that compress to almost nothing: the upload is small, what it unpacks to is not.
+    let manifest = ("AndroidManifest.xml", 0o644, MANIFEST);
+    let mut compressed = ZipArchiveWriter::new(Vec::new());
+    for (name, mode, mut data) in [manifest, ("asset", 0o644, &[0; 256 * 1024][..])] {
+        write_file(&mut compressed, name, mode, &mut data).unwrap();
+    }
+    let apk = compressed.finish().unwrap();
+    let limit = 64 * 1024;
+    assert!((apk.len() as u64) < limit);
+    assert_eq!(
+        ingest_unpacked(&apk, "Test.apk", limit, limit).unwrap_err(),
+        TOO_LARGE
+    );
+    // A higher bound for the contents than for the upload lets it in; a lower one still holds.
+    assert!(ingest_unpacked(&apk, "Test.apk", limit, LIMIT).is_ok());
+    assert_eq!(
+        ingest_unpacked(&apk, "Test.apk", LIMIT, 128 * 1024).unwrap_err(),
+        TOO_LARGE
+    );
 }
 
 #[test]

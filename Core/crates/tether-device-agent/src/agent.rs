@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,7 +11,7 @@ use tether_core::device_holds::DeviceHolds;
 use tether_core::host::AgentClient;
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState, Point, Size};
 use tether_core::terminal::NOBODY_HERE_PREFIX;
-use tether_core::tools::exec::observe_gesture;
+use tether_core::tools::exec::{observe_gesture, page_dropped_receipt};
 use tether_core::tools::reach;
 use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
 use tether_core::tools::session::{BuildRestartFailure, BuildRestartStep};
@@ -19,22 +20,19 @@ use tether_hub_link::agent::build::Staged;
 use tether_hub_link::agent::local;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
-    Admission, CAPTURE_READY, ClaimError, DeviceAgent, INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL,
-    NETWORK_READY, PREPARE_CAPTURE, PREPARE_NETWORK, RESTART_DECLINED, RESTART_NEEDS_APPROVAL,
-    RESTART_NO_TURN, RESTART_UNANSWERED, Rebuilt, Reply, Request, VIDEO_BYTES, VIDEO_CHUNK,
-    VIDEO_READ, VIDEO_START, VIDEO_STOP,
+    ARGUMENTS_REFUSED, Admission, CAPTURE_READY, ClaimError, DEVICE_STOPPED, DeviceAgent,
+    INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL, LAUNCH_NOT_INSTALLED, NETWORK_READY,
+    OPERATION_CANCELLED, OPERATION_DENIED, PREPARE_CAPTURE, PREPARE_NETWORK, RESTART_DECLINED,
+    RESTART_NEEDS_APPROVAL, RESTART_NO_TURN, RESTART_UNANSWERED, Rebuilt, Reply, Request,
+    UNSUPPORTED, VIDEO_BYTES, VIDEO_CHUNK, VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
 use tether_hub_link::capacity::StartLimit;
 use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
 use tokio_util::sync::CancellationToken;
 
-use crate::device_holds::FfiStartAnswer;
-
-use super::lease_files::link_end;
-use super::ports::FfiDevicePorts;
-use super::{
-    FfiAgentAccess, FfiAgentRequest, FfiFlowVideoRequest, FfiFlowVideoResult, FfiHubLinkHost,
-};
+use crate::host::{AgentHost, HoldAnswer, HoldRequest, StartAnswer, VideoAnswer, VideoRequest};
+use crate::lease_files::link_end;
+use crate::ports::DevicePorts;
 
 tokio::task_local! {
     static FLOW_START: FlowStart;
@@ -48,13 +46,16 @@ struct FlowStart {
 }
 
 struct Lease {
-    host: Arc<dyn FfiHubLinkHost>,
+    host: Arc<dyn AgentHost>,
     device: String,
     owner: String,
-    /// Set when `device` is an enrolled lab phone. The Swift host's device sessions hold it as
+    /// Set when `device` is an enrolled lab phone. The machine's device sessions hold it as
     /// they hold a simulator; the lab checks the phone and marks it before that hold, and cleans
     /// it after the device sessions let it go.
     lab: Option<LabLease>,
+    /// Whether the device sessions said that the device stopped by itself. Never taken back: a
+    /// device that runs again is not the one this hold worked on.
+    stopped: AtomicBool,
 }
 
 const LAB_HOLD_ENDED: &str = "The lab hold ended.";
@@ -67,17 +68,17 @@ struct LabLease {
 }
 
 impl Lease {
-    async fn access(&self, request: FfiAgentRequest) -> Result<(), ClaimError> {
+    async fn access(&self, request: HoldRequest) -> Result<(), ClaimError> {
         if let Some(lab) = &self.lab {
             match request {
-                FfiAgentRequest::Claim => {
+                HoldRequest::Claim => {
                     // The lab check and its hold marker come first, so a phone that is not
                     // ready is never held, and a host stopped from here on cleans it.
                     lab.host
                         .begin_hold(&lab.alias, &self.owner)
                         .await
                         .map_err(|sentence| ClaimError::Refused(sentence.into()))?;
-                    let granted = self.swift(request).await;
+                    let granted = self.sessions(request).await;
                     if granted.is_err() {
                         lab.host.abort_hold(&lab.alias, &self.owner);
                     }
@@ -87,32 +88,41 @@ impl Lease {
                         waiting => waiting,
                     });
                 }
-                FfiAgentRequest::Renew | FfiAgentRequest::VerifyBooted => {
-                    if !lab.host.holds(&self.device, &self.owner) {
+                HoldRequest::Renew | HoldRequest::VerifyBooted => {
+                    // The lab lets go of a phone that is gone for a minute. The device sessions
+                    // keep the hold of one that stopped until its holder has heard of it.
+                    if !lab.host.holds(&self.device, &self.owner)
+                        && !self.stopped.load(Ordering::SeqCst)
+                    {
                         return Err(ClaimError::Refused(LAB_HOLD_ENDED.into()));
                     }
-                    return self.swift(FfiAgentRequest::Renew).await;
+                    return self.sessions(HoldRequest::Renew).await;
                 }
                 _ => return Err(ClaimError::Refused(LAB_STAYS_ON.into())),
             }
         }
-        self.swift(request).await
+        self.sessions(request).await
     }
 
-    /// The Swift host's device sessions: the one hold of a device, real or virtual.
-    async fn swift(&self, request: FfiAgentRequest) -> Result<(), ClaimError> {
+    /// The machine's device sessions: the one hold of a device, real or virtual.
+    async fn sessions(&self, request: HoldRequest) -> Result<(), ClaimError> {
         match self
             .host
-            .agent_access(self.device.clone(), self.owner.clone(), request)
+            .access(self.device.clone(), self.owner.clone(), request)
             .await
         {
-            FfiAgentAccess::Granted => Ok(()),
-            FfiAgentAccess::Refused { message } => Err(ClaimError::Refused(message)),
-            FfiAgentAccess::Load => Err(ClaimError::Waiting(Admission::Load)),
-            FfiAgentAccess::AnotherStarting => Err(ClaimError::Waiting(Admission::AnotherStarting)),
-            FfiAgentAccess::LowMemory => Err(ClaimError::Waiting(Admission::LowMemory)),
-            FfiAgentAccess::Capacity => Err(ClaimError::Waiting(Admission::Capacity)),
-            FfiAgentAccess::Limit { reason } => {
+            HoldAnswer::Granted => Ok(()),
+            HoldAnswer::Refused { message } => {
+                if message == DEVICE_STOPPED {
+                    self.stopped.store(true, Ordering::SeqCst);
+                }
+                Err(ClaimError::Refused(message))
+            }
+            HoldAnswer::Load => Err(ClaimError::Waiting(Admission::Load)),
+            HoldAnswer::AnotherStarting => Err(ClaimError::Waiting(Admission::AnotherStarting)),
+            HoldAnswer::LowMemory => Err(ClaimError::Waiting(Admission::LowMemory)),
+            HoldAnswer::Capacity => Err(ClaimError::Waiting(Admission::Capacity)),
+            HoldAnswer::Limit { reason } => {
                 let typed = FLOW_START
                     .try_with(|start| start.limits)
                     .unwrap_or_default();
@@ -131,7 +141,7 @@ impl DeviceHolds for Lease {
         if device_id != self.device {
             return Err("Another device was requested.".into());
         }
-        self.access(FfiAgentRequest::Renew)
+        self.access(HoldRequest::Renew)
             .await
             .map_err(|error| error.to_string())
     }
@@ -148,17 +158,17 @@ impl DeviceHolds for Lease {
         let Ok(restart) = FLOW_START.try_with(|start| start.restart) else {
             return match self
                 .host
-                .begin_agent_start(self.device.clone(), self.owner.clone())
+                .begin_start(self.device.clone(), self.owner.clone())
                 .await
             {
-                FfiStartAnswer::Go { note } => Ok(note),
-                FfiStartAnswer::Refused { sentence } => Err(sentence),
+                StartAnswer::Go { note } => Ok(note),
+                StartAnswer::Refused { sentence } => Err(sentence),
             };
         };
         let request = if restart {
-            FfiAgentRequest::BeginFlowRestart
+            HoldRequest::BeginFlowRestart
         } else {
-            FfiAgentRequest::BeginFlowStart
+            HoldRequest::BeginFlowStart
         };
         match self.access(request).await {
             Ok(()) => Ok(None),
@@ -175,13 +185,13 @@ impl DeviceHolds for Lease {
             return Some("Another device was requested.".into());
         }
         self.host
-            .agent_start_refusal(self.device.clone(), self.owner.clone(), restart)
+            .start_refusal(self.device.clone(), self.owner.clone(), restart)
             .await
     }
 
     async fn end_start(&self, device_id: &str) {
         self.host
-            .end_agent_start(device_id.into(), self.owner.clone())
+            .end_start(device_id.into(), self.owner.clone())
             .await;
     }
 }
@@ -196,7 +206,7 @@ struct RemoteAgent {
     /// Whether this Mac lets anyone watch its devices live.
     watching: bool,
     /// None unless the Mac's owner lets agents use the ports of their devices.
-    ports: Option<Arc<dyn FfiDevicePorts>>,
+    ports: Option<Arc<dyn DevicePorts>>,
     start_seconds: u64,
 }
 
@@ -228,17 +238,36 @@ impl Screen {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn open(
-    host: Arc<dyn FfiHubLinkHost>,
-    tools: Arc<ToolHost>,
-    device: String,
-    watch_size: FrameSize,
-    lab: Option<Arc<tether_core::lab::LabHost>>,
-    watching: bool,
-    ports: Option<Arc<dyn FfiDevicePorts>>,
-    start_seconds: u64,
-) -> Option<Arc<dyn DeviceAgent>> {
+/// What [`open`] needs for one hold's agent.
+pub struct Opening {
+    pub host: Arc<dyn AgentHost>,
+    pub tools: Arc<ToolHost>,
+    /// The device as the hub names it: its ID, or a lab phone's alias.
+    pub device: String,
+    pub watch_size: FrameSize,
+    /// The enrolled lab phones, on a Mac that offers them.
+    pub lab: Option<Arc<tether_core::lab::LabHost>>,
+    /// Whether anyone may watch this machine's devices live.
+    pub watching: bool,
+    /// None unless the machine's owner lets agents use the ports of their devices.
+    pub ports: Option<Arc<dyn DevicePorts>>,
+    /// The longest one start may take on this machine.
+    pub start_seconds: u64,
+}
+
+/// The agent for one hold of `device`, which the hub claims before it uses it. None when this
+/// machine does not manage holds, or has no such lab phone.
+pub fn open(opening: Opening) -> Option<Arc<dyn DeviceAgent>> {
+    let Opening {
+        host,
+        tools,
+        device,
+        watch_size,
+        lab,
+        watching,
+        ports,
+        start_seconds,
+    } = opening;
     // Fleet requires a Mac configured to manage device holds.
     tools.holds.as_ref()?;
     let client = AgentClient::new("Fleet agent");
@@ -268,6 +297,7 @@ pub(super) fn open(
         device: device.clone(),
         owner: client.id.clone(),
         lab,
+        stopped: AtomicBool::new(false),
     });
     let session = ToolSession::new(tools.clone(), client).pin_device(device, lease.clone(), held);
     Some(Arc::new(RemoteAgent {
@@ -297,6 +327,15 @@ fn install_reply(result: Result<ToolOutput, ToolFailure>) -> Reply {
         _ => failed("Install failed. Check the build, device and approval on the Mac."),
     }
 }
+
+/// Whether a device's list of apps does not have `app`.
+fn missing_from(apps: &[tether_core::model::AppInfo], app: &str) -> bool {
+    // A device always has apps of its system: an empty list is one that could not be read.
+    !apps.is_empty() && apps.iter().all(|item| item.bundle_id != app)
+}
+
+/// How long a launch that failed may take to find out whether the app is there.
+const APP_LIST_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether `app` is on the device and did not come with its system.
 fn by_a_person(apps: &[tether_core::model::AppInfo], app: &str) -> bool {
@@ -431,14 +470,14 @@ fn failed(reason: &str) -> Reply {
     }
 }
 
-fn video_request(request: &Request) -> Option<FfiFlowVideoRequest> {
+fn video_request(request: &Request) -> Option<VideoRequest> {
     match request.tool.as_str() {
-        VIDEO_START if request.arguments.is_empty() => Some(FfiFlowVideoRequest::Start),
-        VIDEO_STOP if request.arguments.is_empty() => Some(FfiFlowVideoRequest::Stop),
+        VIDEO_START if request.arguments.is_empty() => Some(VideoRequest::Start),
+        VIDEO_STOP if request.arguments.is_empty() => Some(VideoRequest::Stop),
         VIDEO_READ if request.arguments.len() == 1 => {
             let index = request.arguments.get("seq")?.as_u64()?;
             let offset = index.checked_mul(VIDEO_CHUNK)?;
-            (offset < VIDEO_BYTES).then_some(FfiFlowVideoRequest::Read {
+            (offset < VIDEO_BYTES).then_some(VideoRequest::Read {
                 offset,
                 limit: VIDEO_CHUNK,
             })
@@ -452,6 +491,33 @@ impl RemoteAgent {
     /// simulator or emulator, or the enrolled lab phone this lease holds now.
     async fn device(&self) -> Option<tether_core::model::DeviceDescriptor> {
         self.session.pinned_device(&self.lease.device).await
+    }
+
+    /// Whether the list of apps of a running simulator or emulator does not have `app`. False
+    /// when the list cannot be read: then nothing is claimed about the app. The list of a real
+    /// phone leaves out apps of its system, so a phone is not asked.
+    async fn lacks(&self, app: &str, cancel: CancellationToken) -> bool {
+        let device = self.device().await;
+        if !device.is_some_and(|device| {
+            device.is_booted()
+                && matches!(device.kind, DeviceKind::Simulator | DeviceKind::Emulator)
+        }) {
+            return false;
+        }
+        let read = async {
+            let session = (self.tools.registry)
+                .session(&self.lease.device)
+                .await
+                .ok()?;
+            session.installed_apps().await.ok()
+        };
+        let apps = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            _ = tokio::time::sleep(APP_LIST_LIMIT) => None,
+            apps = with_cancellation(cancel.clone(), read) => apps,
+        };
+        apps.is_some_and(|apps| missing_from(&apps, app))
     }
 
     /// What the hub hears when the device is missing.
@@ -471,7 +537,7 @@ impl RemoteAgent {
                 self.session.prepare_flow_network().await
             }
         });
-        let result = tokio::time::timeout(std::time::Duration::from_secs(8), prepare).await;
+        let result = tokio::time::timeout(Duration::from_secs(8), prepare).await;
         if matches!(result, Ok(Ok(()))) && !cancel.is_cancelled() {
             Ok(())
         } else if capture {
@@ -485,12 +551,12 @@ impl RemoteAgent {
         }
     }
 
-    async fn video(&self, request: FfiFlowVideoRequest, cancel: CancellationToken) -> Reply {
+    async fn video(&self, request: VideoRequest, cancel: CancellationToken) -> Reply {
         let unavailable = || failed("No flow video available.");
         if !self.renew().await || cancel.is_cancelled() {
             return unavailable();
         }
-        if matches!(request, FfiFlowVideoRequest::Start) {
+        if matches!(request, VideoRequest::Start) {
             *self.screen.lock().unwrap() = None;
             if self.frame().await.is_none() {
                 return Reply::Done {
@@ -500,7 +566,7 @@ impl RemoteAgent {
             if cancel.is_cancelled() {
                 return unavailable();
             }
-        } else if matches!(request, FfiFlowVideoRequest::Stop) {
+        } else if matches!(request, VideoRequest::Stop) {
             self.recording.store(false, Ordering::Relaxed);
         }
         match self
@@ -509,20 +575,16 @@ impl RemoteAgent {
             .flow_video(self.lease.device.clone(), self.lease.owner.clone(), request)
             .await
         {
-            FfiFlowVideoResult::Started => {
+            VideoAnswer::Started => {
                 self.recording.store(true, Ordering::Relaxed);
                 Reply::Done {
                     text: "video-started".into(),
                 }
             }
-            FfiFlowVideoResult::Finished { bytes, limited }
-                if (1..=VIDEO_BYTES).contains(&bytes) =>
-            {
+            VideoAnswer::Finished { bytes, limited } if (1..=VIDEO_BYTES).contains(&bytes) => {
                 Reply::FlowVideo { bytes, limited }
             }
-            FfiFlowVideoResult::Chunk { data }
-                if (1..=VIDEO_CHUNK).contains(&(data.len() as u64)) =>
-            {
+            VideoAnswer::Chunk { data } if (1..=VIDEO_CHUNK).contains(&(data.len() as u64)) => {
                 Reply::VideoChunk {
                     data: STANDARD.encode(data),
                 }
@@ -545,7 +607,7 @@ impl DeviceAgent for RemoteAgent {
     async fn claim(&self) -> Result<(), ClaimError> {
         if self.lease.lab.is_some() {
             // The lab checks the phone and writes its hold marker before anything touches it.
-            self.lease.access(FfiAgentRequest::Claim).await?;
+            self.lease.access(HoldRequest::Claim).await?;
             if self.device().await.is_none() {
                 self.release().await;
                 return Err(self.missing().into());
@@ -555,11 +617,20 @@ impl DeviceAgent for RemoteAgent {
         if self.device().await.is_none() {
             return Err(self.missing().into());
         }
-        self.lease.access(FfiAgentRequest::Claim).await
+        self.lease.access(HoldRequest::Claim).await
     }
 
     async fn renew(&self) -> bool {
-        self.lease.access(FfiAgentRequest::Renew).await.is_ok()
+        match self.lease.access(HoldRequest::Renew).await {
+            Ok(()) => true,
+            // The hold stays until its holder has heard why it ends.
+            Err(ClaimError::Refused(message)) => message == DEVICE_STOPPED,
+            Err(ClaimError::Waiting(_)) => false,
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.lease.stopped.load(Ordering::SeqCst)
     }
 
     async fn frame(&self) -> Option<Vec<u8>> {
@@ -624,7 +695,7 @@ impl DeviceAgent for RemoteAgent {
         // cleaning. The cleanup runs on its own once the device sessions finished theirs.
         self.lease
             .host
-            .release_agent(self.lease.device.clone(), self.lease.owner.clone())
+            .release(self.lease.device.clone(), self.lease.owner.clone())
             .await;
         self.session.close().await;
         if let Some(lab) = &self.lease.lab
@@ -641,7 +712,7 @@ impl DeviceAgent for RemoteAgent {
         if self.lease.lab.is_some() {
             return None;
         }
-        Some(super::lease_files::device(
+        Some(crate::lease_files::device(
             self.tools.clone(),
             self.session.client(),
             self.lease.device.clone(),
@@ -654,11 +725,7 @@ impl DeviceAgent for RemoteAgent {
         let device = &self.lease.device;
         if !tether_core::tools::call::exact_app_id(app)
             || cancel.is_cancelled()
-            || self
-                .lease
-                .access(FfiAgentRequest::VerifyBooted)
-                .await
-                .is_err()
+            || self.lease.access(HoldRequest::VerifyBooted).await.is_err()
             || !self.device().await.is_some_and(|d| d.is_booted())
         {
             return false;
@@ -770,9 +837,9 @@ impl DeviceAgent for RemoteAgent {
             // The Mac verifies the exact virtual registration, expected state
             // and named lease together. Never authorize using the hub inventory.
             let verify = if request.tool == local::CHECK_SHUTDOWN {
-                FfiAgentRequest::VerifyShutdown
+                HoldRequest::VerifyShutdown
             } else {
-                FfiAgentRequest::VerifyBooted
+                HoldRequest::VerifyBooted
             };
             if request.arguments.len() == 1
                 && let Some(nonce) = request.arguments.get("nonce").and_then(Value::as_str)
@@ -806,7 +873,7 @@ impl DeviceAgent for RemoteAgent {
             return failed(tether_hub_link::agent::APP_CONTROL_FILE_URL);
         }
         let Some((tool, mut arguments)) = request.operation() else {
-            return failed("Unsupported device operation or arguments.");
+            return failed(UNSUPPORTED);
         };
         if tool == "terminate_app" {
             // Only an app the person installed. The Mac reads the device's own list, not the hub's.
@@ -814,12 +881,7 @@ impl DeviceAgent for RemoteAgent {
                 .get("bundle_id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if self
-                .lease
-                .access(FfiAgentRequest::VerifyBooted)
-                .await
-                .is_err()
-            {
+            if self.lease.access(HoldRequest::VerifyBooted).await.is_err() {
                 return failed(tether_hub_link::agent::APP_CONTROL_HOLD_ENDED);
             }
             if !self.installed(app, cancel.clone()).await {
@@ -854,6 +916,7 @@ impl DeviceAgent for RemoteAgent {
         } else {
             None
         };
+        let ended = cancel.clone();
         let call = observe_gesture(with_cancellation(cancel, async {
             if let Some(tier) = tier {
                 self.session
@@ -901,10 +964,10 @@ impl DeviceAgent for RemoteAgent {
         let output = match result {
             Ok(output) if !output.is_error => output,
             Err(ToolFailure::Denied(_)) => {
-                return failed("The Mac denied this operation or the hold ended.");
+                return failed(OPERATION_DENIED);
             }
-            Err(ToolFailure::Invalid(_)) => return failed("Check the device tool's arguments."),
-            Err(ToolFailure::Cancelled) => return failed("Cancelled."),
+            Err(ToolFailure::Invalid(_)) => return failed(ARGUMENTS_REFUSED),
+            Err(ToolFailure::Cancelled) => return failed(OPERATION_CANCELLED),
             other => {
                 if tool == "boot_device"
                     && let Err(ToolFailure::Failed(message)) = &other
@@ -939,6 +1002,12 @@ impl DeviceAgent for RemoteAgent {
                     if let Some(reason) = reach::remote_reason(message, &arguments) {
                         return failed(&reason);
                     }
+                }
+                if tool == "launch_app"
+                    && let Some(app) = arguments.get("bundle_id").and_then(Value::as_str)
+                    && self.lacks(app, ended).await
+                {
+                    return failed(LAUNCH_NOT_INSTALLED);
                 }
                 return failed(
                     "The device operation failed. Check the device state and refresh the UI tree.",
@@ -999,8 +1068,18 @@ impl DeviceAgent for RemoteAgent {
                 }
                 Reply::Done { text }
             }
-            _ => Reply::delivered(verified),
+            _ => delivered(tool, &output.joined_text(), verified),
         }
+    }
+}
+
+/// The reply to an action that was sent.
+fn delivered(tool: &str, output: &str, verified: Option<bool>) -> Reply {
+    match page_dropped_receipt(output) {
+        Some(receipt) if tool == "type_text" => Reply::Done {
+            text: receipt.into(),
+        },
+        _ => Reply::delivered(verified),
     }
 }
 
@@ -1014,7 +1093,7 @@ fn refuses_tier(message: &str) -> bool {
 mod video_tests {
     use super::*;
 
-    fn parse(tool: &str, arguments: Value) -> Option<FfiFlowVideoRequest> {
+    fn parse(tool: &str, arguments: Value) -> Option<VideoRequest> {
         video_request(&Request {
             tool: tool.into(),
             arguments: arguments.as_object().unwrap().clone(),
@@ -1025,11 +1104,11 @@ mod video_tests {
     fn accepts_only_path_free_recording_commands_and_checked_chunk_offsets() {
         assert!(matches!(
             parse(VIDEO_START, json!({})),
-            Some(FfiFlowVideoRequest::Start)
+            Some(VideoRequest::Start)
         ));
         assert!(matches!(
             parse(VIDEO_STOP, json!({})),
-            Some(FfiFlowVideoRequest::Stop)
+            Some(VideoRequest::Stop)
         ));
         for tool in [VIDEO_START, VIDEO_STOP, VIDEO_READ] {
             assert!(parse(tool, json!({"path":"movie.mp4"})).is_none());
@@ -1047,7 +1126,7 @@ mod video_tests {
         }
         assert!(
             matches!(parse(VIDEO_READ, json!({"seq":VIDEO_BYTES / VIDEO_CHUNK - 1})),
-            Some(FfiFlowVideoRequest::Read {offset,limit}) if offset == VIDEO_BYTES - VIDEO_CHUNK && limit == VIDEO_CHUNK)
+            Some(VideoRequest::Read {offset,limit}) if offset == VIDEO_BYTES - VIDEO_CHUNK && limit == VIDEO_CHUNK)
         );
     }
 
@@ -1156,7 +1235,7 @@ mod video_tests {
             arguments: Default::default(),
         };
         // The hub waits this much longer than the Mac's circuit does.
-        let after_circuit = std::time::Duration::from_secs(15);
+        let after_circuit = Duration::from_secs(15);
         let limit = tether_core::tools::remote::FLEET_INSTALL_LIMIT;
         assert!(limit + after_circuit < request.host_reply_limit(360));
     }
@@ -1228,7 +1307,7 @@ mod app_control_tests {
     #[test]
     fn a_refused_service_tier_is_known_by_the_words_swift_uses() {
         let swift =
-            include_str!("../../../../../Packages/TetherCore/Sources/TetherCore/DeviceOffer.swift");
+            include_str!("../../../../Packages/TetherCore/Sources/TetherCore/DeviceOffer.swift");
         let refusal = swift
             .split_once("refusal = \"")
             .and_then(|(_, rest)| rest.split_once('"'))
@@ -1244,7 +1323,7 @@ mod app_control_tests {
     }
 
     #[test]
-    fn only_an_app_a_person_installed_can_be_ended() {
+    fn only_an_app_a_person_installed_can_be_ended_and_a_missing_app_is_told_from_a_system_one() {
         let app = |id: &str, system| tether_core::model::AppInfo {
             bundle_id: id.into(),
             name: "Test".into(),
@@ -1261,6 +1340,10 @@ mod app_control_tests {
         assert!(by_a_person(&apps, "com.example.Notes"));
         assert!(!by_a_person(&apps, "com.apple.Preferences"));
         assert!(!by_a_person(&apps, "com.example.Missing"));
+        assert!(missing_from(&apps, "com.example.Missing"));
+        assert!(!missing_from(&apps, "com.example.Notes"));
+        assert!(!missing_from(&apps, "com.apple.Preferences"));
+        assert!(!missing_from(&[], "com.example.Missing"));
     }
 
     #[test]
@@ -1307,6 +1390,28 @@ mod app_control_tests {
                 tether_hub_link::refusal::input_path(missing.sentence),
                 Some(*path)
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod delivered_tests {
+    use super::*;
+
+    #[test]
+    fn typing_a_page_dropped_is_said_without_the_text() {
+        let answer = "Sent the keystrokes for \"made-up-secret\", but no field's value changed in a page where no field reports keyboard focus, so the text may not have been typed.";
+        let Reply::Done { text } = delivered("type_text", answer, None) else {
+            panic!("expected a receipt");
+        };
+        assert!(!text.contains("made-up-secret"), "{text}");
+        // The runner of a flow looks for the same words in the receipt as in the answer.
+        assert!(page_dropped_receipt(&text).is_some(), "{text}");
+        for (tool, answer) in [("type_text", "Typed \"a\"."), ("press_key", answer)] {
+            let Reply::Done { text } = delivered(tool, answer, None) else {
+                panic!("expected a receipt");
+            };
+            assert_eq!(text, "Done.");
         }
     }
 }
