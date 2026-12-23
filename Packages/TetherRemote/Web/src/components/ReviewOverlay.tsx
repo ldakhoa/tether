@@ -810,6 +810,7 @@ export function ReviewOverlay({
                   <MacTooltip label={`Save Changes to ${editingReviewId}`} side="top">
                     <button
                       type="button"
+                      aria-label={`Save Changes to ${editingReviewId}`}
                       className="px-4 h-[38px] rounded-full bg-accent text-white text-[12px] font-semibold hover:brightness-110 disabled:opacity-45 transition"
                       disabled={notes.length === 0 || submitting}
                       onClick={onSend}

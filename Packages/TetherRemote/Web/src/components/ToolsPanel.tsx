@@ -549,9 +549,11 @@ export function ToolsPanel({
       )}
 
       <MacTooltipGroup disabled={!shown}>
-      <header className="flex flex-none items-center justify-center h-[52px] px-2">
+      {/* A scrollable glass surface paints into a sibling canvas. Anchor both
+          to the centered header when the inspector grows past the tab width. */}
+      <header className="relative isolate flex h-[52px] w-[calc(100%-1rem)] max-w-[366px] flex-none self-center items-center">
         <div
-          className="capsule w-full max-w-[366px] min-w-0 gap-0 overflow-x-auto no-scrollbar"
+          className="capsule w-full min-w-0 gap-0 overflow-x-auto no-scrollbar"
           role="tablist"
           aria-label="Inspector"
         >
@@ -791,7 +793,7 @@ export function ToolsPanel({
           aria-labelledby="tab-logs"
           hidden={activeTab !== 'logs'}
         >
-          {hasLogs && hasReports && (
+          {shown && activeTab === 'logs' && hasLogs && hasReports && (
             <MacSegmentedControl
               value={readingReports ? 'diagnostics' : 'logs'}
               options={REPORT_SECTIONS}

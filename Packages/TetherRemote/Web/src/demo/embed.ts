@@ -29,11 +29,6 @@ function onPageOrStage(target: EventTarget | null): boolean {
   return target.closest('.stage') !== null;
 }
 
-const STYLE = `
-.stage, .canvas-surface { touch-action: pan-y pinch-zoom !important; }
-html, body { overscroll-behavior: auto; }
-`;
-
 export function installEmbedGuards(): void {
   // Capture on the window runs before any of the page's handlers; stopping the event there keeps
   // them from calling preventDefault, and the browser scrolls as it would without them.
@@ -46,7 +41,4 @@ export function installEmbedGuards(): void {
     if (!onPageOrStage(event.target) || wantsKeys()) return;
     event.stopPropagation();
   }, { capture: true });
-  const style = document.createElement('style');
-  style.textContent = STYLE;
-  document.head.append(style);
 }

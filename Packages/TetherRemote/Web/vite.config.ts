@@ -5,6 +5,7 @@ import { readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
+import { glassAssets } from './scripts/glassAssets.ts';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -67,7 +68,7 @@ export default defineConfig(({ command, mode }) => {
   if (mode === 'demo') {
     return {
       resolve: { dedupe },
-      plugins: [tailwindcss(), react(), demoHost()],
+      plugins: [glassAssets(), tailwindcss(), react(), demoHost()],
       // Relative addresses: the folder works from any path of any static host.
       base: './',
       publicDir: false,
@@ -87,7 +88,7 @@ export default defineConfig(({ command, mode }) => {
   const target = `http://localhost:${command === 'serve' ? hostPort() : 0}`;
   return {
     resolve: { dedupe },
-    plugins: [tailwindcss(), react()],
+    plugins: [glassAssets(), tailwindcss(), react()],
     // Every address in the built page is relative to the page, so the same files work where
     // WebClientServer serves them, at the root, and under a prefix such as a fleet hub's
     // `/h/<id>/`.

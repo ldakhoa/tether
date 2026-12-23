@@ -6,6 +6,7 @@ import { Check, Copy, Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Screenshot } from '../types.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { GlassControls } from '../ui/WindowGlass.tsx';
 
 interface ScreenshotDialogProps {
   screenshot: Screenshot | null;
@@ -62,7 +63,7 @@ export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onC
             {screenshot?.filename ?? ''}
           </span>
           {screenshot?.framed && (
-            <div className="flex items-center gap-1.5 text-[11.5px] flex-none">
+            <GlassControls className="flex items-center gap-1.5 text-[11.5px] flex-none">
               <span>Include Device Frame</span>
               <MacSwitch
                 id="screenshot-frame"
@@ -70,7 +71,7 @@ export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onC
                 ariaLabel="Include Device Frame"
                 onCheckedChange={onWithFrameChange}
               />
-            </div>
+            </GlassControls>
           )}
         </div>
         <div className="flex items-center gap-2 flex-none">

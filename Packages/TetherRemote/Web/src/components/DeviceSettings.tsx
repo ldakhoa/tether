@@ -4,7 +4,7 @@
 
 import { Popover } from '@base-ui/react/popover';
 import { Loader2, Square, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
@@ -36,6 +36,7 @@ import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { GlassAppearance, GlassControls } from '../ui/WindowGlass.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { EmulatorEvents } from './EmulatorEvents.tsx';
 import { EmulatorSnapshots } from './EmulatorSnapshots.tsx';
@@ -140,6 +141,7 @@ function optionLabel(choice: string, isAndroid = false, isTextSize = false) {
 }
 
 export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSettingsProps) {
+  const glass = useContext(GlassAppearance) !== null;
   const isAndroid = device.platform === 'android';
   const [state, setState] = useState<Snapshot | null>(null);
   const [busy, setBusy] = useState(true);
@@ -208,6 +210,30 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
     });
   }, [state, isAndroid]);
 
+  // Keep the location editor outside the sampled controls. Keys let the
+  // settings move without dropping a draft when glass changes.
+  const utilities = (
+    <Fragment key="utilities">
+      {device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs') && (
+        <SimulatorControls callTool={callTool} toolNames={toolNames} />
+      )}
+      {device.kind === 'emulator' && device.platform === 'android' && (
+        <SimulatorControls callTool={callTool} toolNames={toolNames} memoryWarningOnly />
+      )}
+      <SimulationControls device={device} mirror={mirror} callTool={callTool} toolNames={toolNames} />
+    </Fragment>
+  );
+  const locationCard = location?.supported && (
+    <LocationControls
+      key="location"
+      deviceId={device.id}
+      setting={location}
+      toolNames={toolNames}
+      busy={busy}
+      sync={sync}
+    />
+  );
+
   return (
     <>
       <div className="flex flex-1 flex-col gap-2.5 min-h-0 overflow-y-auto thin-scroll pb-2">
@@ -216,13 +242,7 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
             {error}
           </p>
         )}
-        {device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs') && (
-          <SimulatorControls callTool={callTool} toolNames={toolNames} />
-        )}
-        {device.kind === 'emulator' && device.platform === 'android' && (
-          <SimulatorControls callTool={callTool} toolNames={toolNames} memoryWarningOnly />
-        )}
-        <SimulationControls device={device} mirror={mirror} callTool={callTool} toolNames={toolNames} />
+        {!glass && utilities}
         {state?.readError && (
           <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words">
             {state.readError}
@@ -236,53 +256,57 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
         )}
         {state && settings && (
           <>
-            {visibleDisplayFields.length > 0 && (
-              <section
-                className="mac-card px-2.5 divide-y divide-separator aria-busy:[&_[data-disabled]]:opacity-100"
-                aria-label="Display and Accessibility"
-                aria-busy={busy}
-              >
-                {visibleDisplayFields.map(([key, appleLabel, androidLabel, icon]) => {
-                  const setting = state.settings[key];
-                  return setting && (
-                    <SettingRow
-                      key={key}
-                      icon={icon}
-                      label={isAndroid ? androidLabel : appleLabel}
-                      setting={setting}
-                      editable={canChange}
-                      busy={busy}
-                      isAndroid={isAndroid}
-                      isTextSize={key === 'text_size'}
-                      mode={
-                        key === 'liquid_glass'
-                          ? (state.liquidGlassTintOnly ? 'tint' : 'percent')
-                          : key === 'text_size'
-                            ? 'choices-slider'
-                            : 'auto'
-                      }
-                      onApply={(value) => apply(key, value)}
-                    />
-                  );
-                })}
-              </section>
-            )}
+            <GlassControls className="contents">
+              {visibleDisplayFields.length > 0 && (
+                <section
+                  className="mac-card px-2.5 divide-y divide-separator aria-busy:[&_[data-disabled]]:opacity-100"
+                  aria-label="Display and Accessibility"
+                  aria-busy={busy}
+                >
+                  {visibleDisplayFields.map(([key, appleLabel, androidLabel, icon]) => {
+                    const setting = state.settings[key];
+                    return setting && (
+                      <SettingRow
+                        key={key}
+                        icon={icon}
+                        label={isAndroid ? androidLabel : appleLabel}
+                        setting={setting}
+                        editable={canChange}
+                        busy={busy}
+                        isAndroid={isAndroid}
+                        isTextSize={key === 'text_size'}
+                        segmented={glass && (key === 'appearance' || (key === 'liquid_glass' && state.liquidGlassTintOnly))}
+                        mode={
+                          key === 'liquid_glass'
+                            ? (state.liquidGlassTintOnly ? 'tint' : 'percent')
+                            : key === 'text_size'
+                              ? 'choices-slider'
+                              : 'auto'
+                        }
+                        onApply={(value) => apply(key, value)}
+                      />
+                    );
+                  })}
+                </section>
+              )}
 
-            {volume && (volume.supported || volume.value !== null) && (
-              <section className="mac-card px-2.5 aria-busy:[&_[data-disabled]]:opacity-100" aria-label="Sound" aria-busy={busy}>
-                <SettingRow
-                  icon="speaker"
-                  label={isAndroid ? 'Media Volume' : 'Sound'}
-                  setting={volume}
-                  editable={canChange}
-                  busy={busy}
-                  isAndroid={isAndroid}
-                  isTextSize={false}
-                  mode="percent"
-                  onApply={(value) => apply('volume', value)}
-                />
-              </section>
-            )}
+              {volume && (volume.supported || volume.value !== null) && (
+                <section className="mac-card px-2.5 aria-busy:[&_[data-disabled]]:opacity-100" aria-label="Sound" aria-busy={busy}>
+                  <SettingRow
+                    icon="speaker"
+                    label={isAndroid ? 'Media Volume' : 'Sound'}
+                    setting={volume}
+                    editable={canChange}
+                    busy={busy}
+                    isAndroid={isAndroid}
+                    isTextSize={false}
+                    mode="percent"
+                    onApply={(value) => apply('volume', value)}
+                  />
+                </section>
+              )}
+            </GlassControls>
+            {glass && locationCard}
 
             {[settings.battery_level, settings.charger, settings.battery_status, settings.battery_health].some(shown) && (
               <BatteryControls
@@ -329,16 +353,7 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
               />
             )}
 
-            {location && location.supported && (
-              <LocationControls
-                deviceId={device.id}
-                setting={location}
-                toolNames={toolNames}
-                busy={busy}
-                sync={sync}
-              />
-            )}
-
+            {!glass && locationCard}
             {state.locale && state.locale.supported && toolNames.has('set_device_language') && (
               <LocaleControls
                 locale={state.locale}
@@ -352,6 +367,7 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
             )}
           </>
         )}
+        {glass && (state || !busy) && utilities}
       </div>
 
       <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
@@ -376,14 +392,14 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
 
 function SettingLabel({ icon, label }: { icon: string; label: string }) {
   return (
-    <span className="inline-flex items-center gap-2 min-w-0">
+    <span className="inline-flex items-center gap-2 min-w-0" data-lg-ignore="">
       <Icon name={icon} className="icon w-[15px] h-[15px] text-secondary" />
       <span className="text-[12px] text-primary truncate">{label}</span>
     </span>
   );
 }
 
-function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSize, mode, onApply }: {
+function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSize, mode, segmented, onApply }: {
   icon: string;
   label: string;
   setting: Setting;
@@ -392,6 +408,7 @@ function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSiz
   isAndroid: boolean;
   isTextSize: boolean;
   mode: 'auto' | 'tint' | 'percent' | 'choices-slider';
+  segmented?: boolean;
   onApply: (value: string | number | boolean) => void;
 }) {
   const { value, choices } = setting;
@@ -446,8 +463,25 @@ function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSiz
       label: mode === 'tint' ? (option === '0' ? 'Clear' : 'Tinted') : optionLabel(option, isAndroid, isTextSize),
     }));
     const current = value !== null ? String(value) : null;
+    const choose = (next: string) => onApply(mode === 'tint' ? Number(next) : next);
+    if (segmented && current !== null && options.length === 2 && options.some(item => item.value === current)) {
+      return (
+        <div className="flex items-center justify-between gap-2 py-1">
+          <SettingLabel icon={icon} label={label} />
+          <div className="w-[54%] min-w-[120px]">
+            <MacSegmentedControl
+              ariaLabel={label}
+              options={options}
+              value={current}
+              disabled={busy}
+              onChange={(next) => { if (next !== current) choose(next); }}
+            />
+          </div>
+        </div>
+      );
+    }
     return (
-      <div className="flex items-center justify-between gap-2 min-h-[35px] py-1">
+      <div className="flex items-center justify-between gap-2 min-h-[35px] py-1" data-lg-ignore="">
         <SettingLabel icon={icon} label={label} />
         <MacSelect
           variant="inline"
@@ -457,7 +491,7 @@ function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSiz
           placeholder="Unknown"
           disabled={busy}
           className="max-w-[54%]"
-          onValueChange={(next) => onApply(mode === 'tint' ? Number(next) : next)}
+          onValueChange={choose}
         />
       </div>
     );

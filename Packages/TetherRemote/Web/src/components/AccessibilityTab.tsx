@@ -19,6 +19,7 @@ import type {
 } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { GlassControls } from '../ui/WindowGlass.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { ElementControls } from './ElementControls.tsx';
 import { ReadingOrder } from './ReadingOrder.tsx';
@@ -192,39 +193,26 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
 
   return (
     <div className="flex flex-1 flex-col gap-3 min-h-0 overflow-y-auto thin-scroll pb-3">
-      <MacSegmentedControl
-        ariaLabel="Section"
-        value={section}
-        options={[{ value: 'audit', label: 'Audit' }, { value: 'reader', label: reader },
-          ...(toolNames.has('assert_ui') ? [{ value: 'elements' as const, label: 'Elements' }] : [])]}
-        onChange={(next) => {
-          if (next === 'reader') {
-            setReaderOpened(true);
-            onHighlightChange(null);
-          }
-          if (next === 'elements') onHighlightChange(null);
-          setSection(next);
-        }}
-      />
-
-      {section === 'elements' && <ElementControls callTool={callTool} toolNames={toolNames} />}
-
-      {readerOpened && (
-        <ReadingOrder
-          active={section === 'reader'}
-          reader={reader}
-          callTool={callTool}
-          onTap={onTap}
-          onHighlightChange={onHighlightChange}
+      <GlassControls className="contents">
+        <MacSegmentedControl
+          ariaLabel="Section"
+          value={section}
+          options={[{ value: 'audit', label: 'Audit' }, { value: 'reader', label: reader },
+            ...(toolNames.has('assert_ui') ? [{ value: 'elements' as const, label: 'Elements' }] : [])]}
+          onChange={(next) => {
+            if (next === 'reader') {
+              setReaderOpened(true);
+              onHighlightChange(null);
+            }
+            if (next === 'elements') onHighlightChange(null);
+            setSection(next);
+          }}
         />
-      )}
-
-      {section === 'audit' && (
-        <>
+        {section === 'audit' && (
           <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit options">
             <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
               <MacTooltip label="Temporarily switches to the largest accessibility text size, audits, and restores it">
-                <span className="inline-flex items-center gap-2 text-[12px] text-primary">
+                <span className="inline-flex items-center gap-2 text-[12px] text-primary" data-lg-ignore="">
                   <Type className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
                   Largest Text Size
                 </span>
@@ -238,7 +226,7 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
             </div>
 
             <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
-              <span className="inline-flex items-center gap-2 text-[12px] text-primary">
+              <span className="inline-flex items-center gap-2 text-[12px] text-primary" data-lg-ignore="">
                 <Contrast className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
                 Check Contrast
               </span>
@@ -250,7 +238,7 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
               />
             </div>
 
-            <div className="py-2.5">
+            <div className="py-2.5" data-lg-ignore="">
               <button
                 type="button"
                 className="push-button primary w-full h-[28px]"
@@ -268,7 +256,23 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
               </button>
             </div>
           </section>
+        )}
+      </GlassControls>
 
+      {section === 'elements' && <ElementControls callTool={callTool} toolNames={toolNames} />}
+
+      {readerOpened && (
+        <ReadingOrder
+          active={section === 'reader'}
+          reader={reader}
+          callTool={callTool}
+          onTap={onTap}
+          onHighlightChange={onHighlightChange}
+        />
+      )}
+
+      {section === 'audit' && (
+        <>
           {error && (
             <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words" role="alert">
               {error}

@@ -7,6 +7,13 @@
    semantic tokens aligned with TetherTheme, Tailwind CSS v4 utilities, and Base UI primitives.
    Zero runtime <style> injection, zero inline style attributes, 100% compatible with style-src 'self'. */
 
+/* Glass controls can mount before the renderer loads. An unplaced canvas
+   would otherwise add 300 × 150 pixels to a pane for the first frame. */
+[data-lg-canvas] {
+  width: 0;
+  height: 0;
+}
+
 @theme {
   --color-canvas: var(--canvas-background);
   --color-window: var(--window-background);
@@ -862,42 +869,56 @@
   /* MARK: Window & Resize Handles */
 
   .window {
+    --pane-inset: 0px;
     display: flex;
     height: 100%;
     background: var(--canvas-background);
   }
 
+  /* The optional material loads its own CSS asynchronously. */
+  .window-light { display: none; }
+
   .window[data-sidebar="hidden"] .sidebar {
     display: none;
   }
 
-  .sidebar {
+  /* Keep the canvas toolbars below the resize handles and floating shadows. */
+  .window > main {
+    isolation: isolate;
+  }
+
+  .sidebar,
+  .inspector {
     position: relative;
+    z-index: 1;
     display: flex;
     flex: none;
     flex-direction: column;
-    width: var(--sidebar-width);
     min-height: 0;
     background: var(--sidebar-background);
+  }
+
+  .sidebar {
+    width: var(--sidebar-width);
     border-right: 1px solid var(--separator);
   }
 
+  .window[data-compact="false"] .sidebar {
+    margin: var(--pane-inset);
+    margin-right: 0;
+  }
+
   .inspector {
-    position: relative;
-    display: flex;
-    flex: none;
-    flex-direction: column;
     width: var(--inspector-width);
     min-width: 0;
-    min-height: 0;
+    margin: var(--pane-inset);
+    margin-left: 0;
     border-left: 1px solid var(--separator);
-    background: var(--sidebar-background);
   }
 
   .resize-handle {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    inset-block: 0;
     z-index: 6;
     width: 7px;
     cursor: col-resize;
@@ -1936,11 +1957,12 @@
 
   .settings-layout {
     display: flex;
-    min-height: 340px;
-    max-height: calc(100vh - 64px);
+    /* Keep the tabs and Done button still as the pane or search results change. */
+    height: min(600px, calc(100dvh - 64px));
   }
 
   .settings-layout > :last-child {
+    min-height: 0;
     padding: 20px 20px 16px;
   }
 
@@ -1950,6 +1972,7 @@
     flex-direction: column;
     gap: 2px;
     width: 168px;
+    overflow-y: auto;
     padding: 16px 10px;
     border-right: 0.5px solid var(--separator);
     background: var(--sidebar-background);
@@ -1985,17 +2008,16 @@
     gap: 12px;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
   }
 
   /* Settings ▸ Appearance, laid out as the Mac's pane (TetherTheme's ThemeSettingsView): the
      appearance choice under its heading, then the "Theme" heading with a search field over a
      grid of theme cards. */
-  /* Tall enough that the window keeps its size while a search narrows the grid. */
   .appearance-pane {
     display: flex;
     flex-direction: column;
     gap: 22px;
-    min-height: min(640px, calc(100vh - 210px));
   }
 
   .appearance-section {
@@ -2006,8 +2028,8 @@
   }
 
   .appearance-choice {
-    width: 280px;
-    max-width: 100%;
+    width: min(280px, 100%);
+    white-space: nowrap;
   }
 
   .settings-heading {
@@ -2370,22 +2392,14 @@
 
   .window[data-compact="true"] .sidebar {
     position: fixed;
-    top: 8px;
-    bottom: 8px;
-    left: 8px;
+    inset: var(--pane-inset) auto var(--pane-inset) var(--pane-inset);
     z-index: 25;
     display: flex;
     width: min(var(--sidebar-width), calc(100vw - 48px));
-    border: 0.5px solid var(--popover-border);
-    border-radius: var(--radius-sheet);
-    background: color-mix(in srgb, var(--sidebar-background) 88%, transparent);
-    box-shadow: var(--popover-shadow);
     visibility: hidden;
     opacity: 0;
     transform: translateX(-12px);
     transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s linear 160ms;
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
   }
 
   .window[data-compact="true"] .sidebar .status-dot {
@@ -2455,6 +2469,7 @@
   .inspector {
     width: auto !important;
     height: min(46%, 430px);
+    margin: 0 var(--pane-inset) var(--pane-inset);
     border-top: 1px solid var(--separator);
     border-left: 0;
   }
@@ -2503,8 +2518,10 @@
   .window { flex-direction: row; }
   .window .inspector {
     width: min(45vw, 300px) !important;
-    height: 100%;
-    border-top: none;
+    height: auto;
+    margin: var(--pane-inset);
+    margin-left: 0;
+    border-top: 0;
     border-left: 1px solid var(--separator);
   }
 }

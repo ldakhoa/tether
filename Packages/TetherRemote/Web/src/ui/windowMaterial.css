@@ -1,0 +1,245 @@
+/* Keep the canvas full size. This layer supplies the window light under the
+   material without capturing the mirrored device or making it a GPU input. */
+:root[data-window-material="glass"] {
+  --rim: color-mix(in srgb, var(--primary-text) 9%, transparent);
+  --quiet-ink: color-mix(in srgb, var(--primary-text) 44%, var(--secondary-text));
+  --glass-sheen: inset 0 1px .5px rgb(255 255 255 / .28), inset 0 0 0 .5px var(--rim);
+}
+/* Keep the Mac's neutral window colours separate from its action tint.
+   Named Tether palettes continue to supply their own surfaces. */
+:root[data-window-material]:not([data-palette]) {
+  --sidebar-background: light-dark(#f3f2f1, #262524);
+  --canvas-background: light-dark(#fff, #1e1e1e);
+  --card-background: light-dark(#ecebea, #302f2e);
+  --slider-track: light-dark(#0002, #fff2);
+  --switch-track: light-dark(#0002, #fff2);
+}
+[data-window-material] #window {
+  --pane-inset: 8px;
+  position: relative;
+  isolation: isolate;
+}
+[data-window-material] .window-light {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--canvas-background);
+}
+[data-window-material] #window > main,
+[data-window-material] #window .stage {
+  background-color: transparent;
+}
+[data-window-material] #window :is(.sidebar, .inspector) {
+  border: 0.5px solid var(--rim);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--glass-highlight), 0 2px 7px -2px light-dark(rgb(0 0 0 / 0.10), rgb(0 0 0 / 0.28));
+}
+[data-window-material] .resize-handle {
+  inset-block: 16px;
+}
+[data-window-material] #window[data-compact="true"] .sidebar {
+  box-shadow: var(--popover-shadow);
+}
+[data-window-material] :is(.sidebar, .inspector) .mac-card {
+  background: var(--card-background);
+  border-color: transparent;
+}
+[data-window-material] .sidebar [data-device-id][aria-current="true"] {
+  border-radius: 9px;
+  background: var(--selection);
+}
+[data-window-material] :is(.sidebar,.inspector) :is(.text-secondary,.inspector-status) {
+  color: color-mix(in srgb, var(--primary-text) 23%, var(--secondary-text));
+}
+[data-window-material] .mac-popover {
+  border-radius: 15px;
+  background-color: color-mix(in srgb, var(--popover-background) 68%, var(--elevated-background));
+  box-shadow: var(--glass-sheen), var(--popover-shadow);
+}
+[data-window-material] .mac-popover [role^="menuitem"] {
+  border-radius: 10px;
+}
+
+/* WebKit can present a worker canvas after the first frame is reported.
+   Keep a light backing under it so commands stay visible throughout. */
+[data-window-material] :is(.capsule, .glass-button, .mac-filter-field, #mcp-pill)[data-lg-entered]:not([data-lg-fallback]) {
+  background: color-mix(in srgb, var(--glass) 55%, transparent);
+  border-color: var(--rim);
+  box-shadow: inset 0 0 0 .5px var(--rim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-window-material] #mcp-pill {
+  --glass-action: var(--accent);
+  background: var(--accent);
+}
+/* Compensate for the bright specular layer behind the white MCP label. */
+:root[data-window-material]:not([data-palette]) #mcp-pill[data-lg-appearance="light"] {
+  --glass-action: #0052af;
+  background: var(--accent-text);
+}
+:root[data-window-material]:not([data-palette]) #mcp-pill[data-lg-appearance="dark"] {
+  background: #086ed5;
+}
+[data-window-material] [data-lg-entered].mac-filter-field:focus-within {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+/* Use stronger ink on neutral glass. Pressed, offline and recording
+   buttons keep the foreground paired with their own status colour. */
+[data-window-material] [data-lg-entered]:is(.titlebar-capsule, [role="tablist"]) button:where(:not(:disabled, [aria-pressed="true"], [data-offline])),
+[data-window-material] [data-lg-entered].glass-button {
+  color: var(--quiet-ink);
+}
+[data-window-material] [data-lg-entered] button:is(:hover, :focus-visible, [aria-selected="true"]):not(:disabled, [aria-pressed="true"], [data-offline]),
+[data-window-material] [data-lg-entered].glass-button:is(:hover, [aria-pressed="true"]) {
+  color: var(--primary-text);
+}
+[data-window-material] [data-lg-entered].capsule :is(.capsule-button, [role="tab"], .bg-transparent):hover:not(:disabled, [aria-pressed="true"], [data-offline]) {
+  background: transparent;
+}
+[data-window-material] [data-lg-entered].capsule [role="tab"][aria-selected="true"] {
+  background: color-mix(in srgb, var(--pressed-fill) 40%, transparent);
+}
+[data-window-material] [data-lg-entered].capsule button[aria-pressed="true"] {
+  box-shadow: var(--glass-sheen), 0 1px 3px rgb(0 0 0 / .11);
+}
+/* The transparent edge of a lens can extend beyond the visible control.
+   Keep that artwork out of the horizontal scroll area of the inspector. */
+[data-window-material] [data-lg-scene] .mac-card,
+[data-window-material] .appearance-section,
+[data-window-material] .mac-filter-field[data-lg-surface] {
+  overflow: clip;
+}
+[data-window-material] #panel-accessibility [data-lg-segmented] {
+  flex: none;
+  overflow: clip;
+}
+/* Use the component library's own geometry and lens motion at Mac control size. */
+[data-window-material] [data-lg-scene] {
+  --lg-switch-width: 44px;
+  --lg-switch-height: 20px;
+  --lg-switch-thumb-width: 26px;
+  --lg-slider-height: 28px;
+  --lg-slider-track-height: 5px;
+  --lg-slider-thumb-width: 24px;
+  --lg-slider-thumb-height: 16px;
+  --lg-slider-fill: var(--accent);
+  --lg-switch-off: light-dark(#c7c7ca, #59595e);
+  /* The selected glass brightens in dark mode. Use the accent on that
+     surface with enough contrast for a 12 px label. */
+  --lg-segment-selected-color: light-dark(
+    color-mix(in srgb, var(--accent-text) 84%, var(--primary-text)),
+    color-mix(in srgb, var(--accent-text) 50%, white)
+  );
+  --lg-segment-height: 24px;
+  --lg-segment-padding: 5px;
+}
+/* Keep the library's oversize touch scrollers local to each control. */
+[data-window-material] [data-lg-padded] > .lg-pad { contain: strict; }
+/* WebKit exposes GestureEvent on some Macs. The library's touch scroller
+   then sits over the radio buttons. A mouse should hit the buttons directly. */
+@media (hover: hover) and (pointer: fine) {
+  [data-window-material] [data-lg-padded] > .lg-pad { pointer-events: none; }
+}
+[data-window-material] [aria-busy="true"] :is([data-lg-segment]:disabled, [data-lg-switch]:disabled, [data-lg-slider][data-disabled]) {
+  opacity: 1;
+}
+[data-window-material] [data-lg-segmented] {
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (pointer: coarse) {
+  [data-window-material] [data-lg-scene] {
+    --lg-switch-width: 54px;
+    --lg-switch-height: 24px;
+    --lg-switch-thumb-width: 32px;
+    --lg-slider-height: 34px;
+    --lg-slider-thumb-width: 30px;
+    --lg-slider-thumb-height: 20px;
+    --lg-segment-height: 38px;
+  }
+}
+
+/* A 44 × 20 switch and a smaller slider knob share a 16 px face.
+   The hit region extends past the visual track into the setting row. */
+[data-window-material] .mac-switch {
+  width: 44px;
+  height: 20px;
+  box-shadow: none;
+  touch-action: pan-y;
+}
+[data-window-material] .mac-switch::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+[data-window-material] .mac-switch[data-checked] {
+  background: light-dark(#34c759, #30d158);
+}
+[data-window-material] .mac-switch-thumb {
+  position: relative;
+  width: 26px;
+  height: 16px;
+}
+[data-window-material] .mac-switch-thumb[data-checked] {
+  transform: translateX(14px);
+}
+[data-window-material] .mac-slider-control {
+  height: 26px;
+}
+[data-window-material] .mac-slider-track {
+  height: 5px;
+}
+[data-window-material] .mac-slider-thumb {
+  width: 24px;
+  height: 16px;
+}
+[data-window-material] .mac-slider-ticks {
+  inset-inline: 11px;
+  bottom: 3px;
+}
+[data-window-material] .mac-slider-tick {
+  width: 2px;
+  height: 2px;
+}
+[data-window-material] :is(.mac-switch-thumb, .mac-slider-thumb) {
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / .18), 0 0 0 .5px rgb(0 0 0 / .05);
+}
+@media (pointer: coarse) {
+  [data-window-material] .mac-switch {
+    width: 54px;
+    height: 24px;
+  }
+  [data-window-material] .mac-switch-thumb {
+    width: 32px;
+    height: 20px;
+  }
+  [data-window-material] .mac-switch-thumb[data-checked] {
+    transform: translateX(18px);
+  }
+  [data-window-material] .mac-slider-thumb {
+    width: 30px;
+    height: 20px;
+  }
+  [data-window-material] .mac-slider-control {
+    height: 32px;
+  }
+  [data-window-material] .mac-slider-ticks {
+    inset-inline: 14px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-window-material] :is(.capsule-button, .glass-button) {
+    transition: scale 200ms cubic-bezier(0.22, 1, 0.36, 1), color 130ms, background-color 130ms;
+  }
+  [data-window-material] :is(.glass-button, .capsule-button):active:not(:disabled) {
+    scale: 1.08;
+    transform: none;
+  }
+  [data-window-material] .mac-slider-thumb[data-dragging] {
+    transform: none;
+    box-shadow: var(--glass-sheen), 0 2px 6px rgb(0 0 0 / .18);
+  }
+}
