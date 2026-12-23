@@ -52,7 +52,7 @@ jobs:
     name: Prepare Release bindings
     needs: plan
     if: github.event_name != 'pull_request' && needs.plan.outputs.share == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     outputs:
       fingerprint: ${{ steps.products.outputs.fingerprint }}
@@ -79,7 +79,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' &&
           (needs.bindings.result == 'success' || needs.plan.outputs.share == 'false') }}
     name: ${{ matrix.name }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: ${{ github.event_name == 'pull_request' && 180 || 60 }}
     strategy:
       fail-fast: false

@@ -1,5 +1,5 @@
 name: Prepare a Mac build
-description: Set up Node, identify the SDK and prepare Cargo when needed.
+description: Select Xcode, set up Node, identify the SDK and prepare Cargo when needed.
 inputs:
   rust:
     description: Prepare all Rust targets, just the native client, or defer setup until a cache miss
@@ -11,6 +11,13 @@ outputs:
 runs:
   using: composite
   steps:
+    # The xcode-27 image carries several versions, and its default is not the newest release.
+    - name: Select Xcode
+      shell: bash
+      run: |
+        sudo xcode-select --switch /Applications/Xcode_27.2.app
+        xcodebuild -version
+
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         package-manager-cache: false
