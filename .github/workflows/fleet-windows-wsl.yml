@@ -4,6 +4,8 @@
 name: Fleet Windows worker
 
 on:
+  push:
+    branches: [feature/fleet-windows-wsl]
   pull_request:
     branches: [main]
     paths:
