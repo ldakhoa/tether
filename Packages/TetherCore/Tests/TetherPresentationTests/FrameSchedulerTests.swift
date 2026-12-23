@@ -165,7 +165,8 @@ struct FrameSchedulerTests {
         }
         #expect(held[600..<660].allSatisfy { $0 == 0 })
         for frames in [540..<600, 660..<720] {
-            #expect(abs(held[frames].reduce(0, +) / 60 - 0.004) < 0.001)
+            let average: TimeInterval = held[frames].reduce(0, +) / 60
+            #expect(abs(average - 0.004) < 0.001)
         }
     }
 
@@ -185,8 +186,11 @@ struct FrameSchedulerTests {
     /// How far from even the times of these frames are: the steps from one to the next that nine in ten stay under.
     private static func unevenness(_ times: [TimeInterval], of stream: Stream, seconds: Range<Double>) -> TimeInterval {
         let start = stream.frames[0].arrival
-        let steps = (1..<times.count).filter { seconds.contains(stream.frames[$0].arrival - start) }.map {
-            abs((times[$0] - times[$0 - 1]) - (stream.frames[$0].source - stream.frames[$0 - 1].source))
+        var steps: [TimeInterval] = []
+        for number in 1..<times.count where seconds.contains(stream.frames[number].arrival - start) {
+            let shown = times[number] - times[number - 1]
+            let drawn = stream.frames[number].source - stream.frames[number - 1].source
+            steps.append(abs(shown - drawn))
         }
         return percentile(steps, 0.9)
     }
