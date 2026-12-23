@@ -24,7 +24,7 @@ class FakeCanvas {
   getContext(_kind: string, options?: Record<string, unknown>) {
     this.contexts.push(options);
     const colorSpace = this.supportsP3 ? options?.colorSpace ?? 'srgb' : 'srgb';
-    return { getContextAttributes: () => ({ colorSpace }) };
+    return this.document.saysAttributes ? { getContextAttributes: () => ({ colorSpace }) } : {};
   }
   remove() { this.removed = true; }
 }
@@ -32,6 +32,8 @@ class FakeCanvas {
 class FakeDocument {
   made: FakeCanvas[] = [];
   supportsP3: boolean;
+  /** Whether a context says what it was made with: not every browser has `getContextAttributes`. */
+  saysAttributes = true;
   constructor(supportsP3: boolean) { this.supportsP3 = supportsP3; }
   createElement() {
     const canvas = new FakeCanvas(this, this.supportsP3);
@@ -121,3 +123,12 @@ test('an sRGB screen, or a browser without Display P3 canvases, keeps the page c
     assert.equal(canvases.isWide, false);
   });
 });
+
+test('a browser that does not say what its contexts are keeps the page canvas', () => withScreen('p3', () => {
+  const { document, base, canvases } = page(true);
+  document.saysAttributes = false;
+  for (let picture = 0; picture < 3; picture += 1) assert.equal(canvases.show(true).canvas, base as never);
+  assert.equal(document.made.length, 1);
+  assert.equal(base.placed, undefined);
+  assert.equal(canvases.isWide, false);
+}));

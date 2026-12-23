@@ -79,7 +79,8 @@ export class ScreenCanvases {
     }
     canvas.hidden = true;
     const context = canvas.getContext('2d', { ...CONTEXT_OPTIONS, colorSpace: 'display-p3' });
-    if (!context || context.getContextAttributes().colorSpace !== 'display-p3') {
+    // Not every browser says what it made. One that does not is taken for one that made sRGB.
+    if (!context || context.getContextAttributes?.()?.colorSpace !== 'display-p3') {
       this.#wide = null;
       return null;
     }
