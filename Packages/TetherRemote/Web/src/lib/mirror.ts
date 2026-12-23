@@ -84,8 +84,8 @@ const MAX_DECODE_WAIT_MS = 100;
  * busy computer longer than decoding a burst does, and starting it again would take as long again.
  */
 const MAX_DECODER_START_MS = 1000;
-/** The most frames given to the decoder whose sizes are kept until they come out. */
-const MAX_DECODING = 64;
+/** How often a decoder is started again without having given a picture before it counts as failed. */
+const MAX_DECODER_STARTS = 3;
 const MAX_DECODER_FAILURES = 3;
 
 export { screenCanvas } from './screenCanvases.ts';
@@ -380,6 +380,8 @@ export class Mirror {
   #sizes = new Map<number, { size: number; receivedUs: number }>();
   /** Whether the decoder has given a picture since it was last started. */
   #decoderStarted = false;
+  /** How many starts in a row the browser's decoder was given up on before it gave a picture. */
+  #failedStarts = 0;
   #counters: MirrorCounters = newCounters();
   #drawnSinceFrame = false;
   #presenter = new Presenter<PendingPicture>();
@@ -1503,6 +1505,12 @@ export class Mirror {
           this.#drop(size);
           return;
         }
+        if (!this.#decoderStarted && !(decoder instanceof SoftwareVideoDecoder)
+          && ++this.#failedStarts >= MAX_DECODER_STARTS) {
+          bench?.frameDropped(frame.captureTimeUs, 'error');
+          this.#decoderFailed(new Error('The video decoder gives no pictures.'), size, true);
+          return;
+        }
         counters.resets += 1;
         bench?.decoderReset();
         decoder.reset();
@@ -1527,7 +1535,7 @@ export class Mirror {
     this.#awaitingKeyframe = false;
     counters.decoding += 1;
     this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
-    if (this.#sizes.size > MAX_DECODING) {
+    if (this.#sizes.size > this.#mostDecoding()) {
       const first = this.#sizes.entries().next().value;
       if (first) {
         const [oldest, entry] = first;
@@ -1576,9 +1584,18 @@ export class Mirror {
     this.#sizes.clear();
   }
 
+  /**
+   * The most frames given to the decoder whose sizes are kept until they come out: more than come
+   * while a decoder starts, so that only time decides whether it takes too long. A step of a
+   * simulator's display can have two pictures.
+   */
+  #mostDecoding(): number {
+    return Math.max(64, Math.ceil(2 * this.#streamFps * MAX_DECODER_START_MS / 1000));
+  }
+
   /** Whether the decoder is starting or getting through a burst of frames, rather than falling behind. */
   #catchingUp(decoder: VideoDecoder | SoftwareVideoDecoder): boolean {
-    if (decoder instanceof SoftwareVideoDecoder || decoder.decodeQueueSize >= MAX_DECODING) return false;
+    if (decoder instanceof SoftwareVideoDecoder || decoder.decodeQueueSize >= this.#mostDecoding()) return false;
     const oldest = this.#sizes.values().next().value;
     return oldest !== undefined
       && performance.now() - oldest.receivedUs / 1000 < (this.#decoderStarted ? MAX_DECODE_WAIT_MS : MAX_DECODER_START_MS);
@@ -1623,6 +1640,7 @@ export class Mirror {
         output: (picture) => {
           if (this.#decoder === decoder) {
             this.#decoderStarted = true;
+            this.#failedStarts = 0;
             this.#decoded(picture.timestamp, {
               source: picture,
               width: picture.displayWidth,
@@ -1646,13 +1664,14 @@ export class Mirror {
     this.#config = config;
   }
 
-  #decoderFailed(error: unknown, size = 0): void {
+  /** `forGood` says that starting the decoder again would not help. */
+  #decoderFailed(error: unknown, size = 0, forGood = false): void {
     console.warn('video decoder', error);
     this.#discardDecoding('error');
     this.#resetDecoder();
     this.#failures += 1;
     const unsupported = error instanceof Error && error.name === 'NotSupportedError';
-    if (unsupported || this.#failures >= MAX_DECODER_FAILURES) {
+    if (forGood || unsupported || this.#failures >= MAX_DECODER_FAILURES) {
       if (!this.#useSoftware && hasSoftwareH264()) {
         this.#useSoftware = true;
         this.#failures = 0;
@@ -1690,6 +1709,7 @@ export class Mirror {
       }
     }
     this.#decoder = null;
+    this.#failedStarts = 0;
     this.#config = null;
     this.#jpegDecode?.abort();
     this.#jpegDecode = null;

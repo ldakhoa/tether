@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import {
   MJPEG_PROTOCOL_VERSION,
@@ -447,18 +447,22 @@ test('A hardware decoder works through what a stalled link delivers at once, and
   });
 });
 
-test('A decoder that is slow to start is not started over and over', async (t) => {
-  // On a busy computer a hardware decoder can take 200 ms to give its first picture. Every reset
-  // costs that again, so a page that resets one still starting would never show the device.
+/**
+ * What a page does whose decoder gives its first picture `startMs` after it was started, and stays
+ * as slow after each reset, while the host sends `frames` pictures at `fps`.
+ */
+async function withSlowDecoder(t: TestContext, { startMs, fps, frames }: { startMs: number; fps: number; frames: number }) {
+  t.mock.method(console, 'warn', () => {});
   let now = 1_000;
   t.mock.method(performance, 'now', () => now);
   let deliver!: (frame: object) => void;
   let dropped = 0;
+  let starts = 0;
+  let software = false;
   let decoder!: NativeDecoder;
   class NativeDecoder {
     state = 'unconfigured';
     readyAt = 0;
-    starts = 0;
     given: number[] = [];
     output: (picture: object) => void;
     constructor({ output }: { output: (picture: object) => void }) {
@@ -468,8 +472,8 @@ test('A decoder that is slow to start is not started over and over', async (t) =
     get decodeQueueSize() { return this.given.length; }
     configure() {
       this.state = 'configured';
-      this.readyAt = now + 200;
-      this.starts += 1;
+      this.readyAt = now + startMs;
+      starts += 1;
     }
     reset() { this.given = []; }
     decode(chunk: { timestamp: number }) { this.given.push(chunk.timestamp); }
@@ -509,6 +513,7 @@ test('A decoder that is slow to start is not started over and over', async (t) =
     window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
     ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    Worker: class { postMessage() {} terminate() {} }, ImageData: class {}, createImageBitmap: async () => ({}),
   }, async () => {
     const mirror = new Mirror({
       connection: connection as never,
@@ -520,9 +525,9 @@ test('A decoder that is slow to start is not started over and over', async (t) =
     try {
       await mirror.show('DEV-1');
       let keyframe = true;
-      for (let count = 0; count < 180; count += 1) {
-        now += 1000 / 60;
-        decoder?.run();
+      for (let count = 0; count < frames; count += 1) {
+        now += 1000 / fps;
+        if (decoder?.state === 'configured') decoder.run();
         const before = dropped;
         deliver({
           type: 'videoFrame', streamId: 1, keyframe, captureTimeUs: Math.round(now * 1000),
@@ -531,9 +536,27 @@ test('A decoder that is slow to start is not started over and over', async (t) =
         // The host answers a dropped frame with a keyframe.
         keyframe = dropped > before;
       }
-      assert.deepEqual({ starts: decoder.starts, dropped }, { starts: 1, dropped: 0 });
+      software = mirror.softwareDecoding;
     } finally {
       mirror.destroy();
     }
   });
+  return { starts, dropped, software };
+}
+
+test('A decoder that is slow to start is not started over and over', async (t) => {
+  // On a busy computer a hardware decoder can take 200 ms to give its first picture, and more. Every
+  // reset costs that again, so a page that resets one still starting would never show the device.
+  assert.deepEqual(await withSlowDecoder(t, { startMs: 200, fps: 60, frames: 180 }),
+    { starts: 1, dropped: 0, software: false });
+});
+
+test('A decoder may take its second to start, however many pictures come meanwhile', async (t) => {
+  assert.deepEqual(await withSlowDecoder(t, { startMs: 750, fps: 120, frames: 600 }),
+    { starts: 1, dropped: 0, software: false });
+});
+
+test('A decoder that never gives a picture is started three times, and then the page has its own decode', async (t) => {
+  const { starts, software } = await withSlowDecoder(t, { startMs: Infinity, fps: 120, frames: 600 });
+  assert.deepEqual({ starts, software }, { starts: 3, software: true });
 });
