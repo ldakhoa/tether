@@ -1420,8 +1420,8 @@ async fn ask_device(
         let Some(platform) = platform else {
             return Ok(unsupported());
         };
-        let abi = lease.only_abi();
-        let result = transfer_build(shared, owner, (platform, abi), &request, host, permitted);
+        let abis = lease.abis();
+        let result = transfer_build(shared, owner, (platform, &abis), &request, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -1495,14 +1495,21 @@ pub(super) struct LibraryFile {
 }
 
 impl LibraryFile {
-    /// Why a device cannot run this build, when the hub knows. `only` is the one ABI the device
-    /// runs; an x86_64 device may run 32-bit x86 code too.
-    pub(super) fn refusal(&self, only: Option<&str>) -> Option<String> {
+    /// Why a device cannot run this build, when the hub knows. `device` lists the ABIs the device
+    /// runs, and is empty when its host does not say; an x86_64 device may run 32-bit x86 code
+    /// without naming it.
+    pub(super) fn refusal(&self, device: &[String]) -> Option<String> {
         let abis = self.abis.as_deref().filter(|list| !list.is_empty())?;
-        let only = only?;
-        let runs = |abi: &str| abi == only || (only == "x86_64" && abi == "x86");
-        (!abis.split(',').any(runs)).then(|| {
-            format!("This APK has native code for {abis} only, and this device needs {only}.")
+        let runs = |abi: &str| {
+            device
+                .iter()
+                .any(|own| own == abi || (own == "x86_64" && abi == "x86"))
+        };
+        (!device.is_empty() && !abis.split(',').any(runs)).then(|| {
+            format!(
+                "This APK has native code for {abis} only, and this device needs {}.",
+                device.join(" or ")
+            )
         })
     }
 }
@@ -1550,7 +1557,7 @@ pub(super) async fn library_file(
 async fn transfer_build(
     shared: &Arc<Shared>,
     owner: &str,
-    (platform, abi): (Platform, Option<&'static str>),
+    (platform, abis): (Platform, &[String]),
     request: &agent::Request,
     host: &mut Circuit,
     permitted: impl Fn() -> bool + Unpin,
@@ -1574,7 +1581,7 @@ async fn transfer_build(
         Ok(item) => item,
         Err(reason) => return refuse(reason),
     };
-    if let Some(reason) = item.refusal(abi) {
+    if let Some(reason) = item.refusal(abis) {
         return refuse(&reason);
     }
     let bytes = item.bytes;
@@ -1832,7 +1839,7 @@ mod abi_tests {
     use super::LibraryFile;
 
     #[test]
-    fn refuses_native_code_only_where_the_device_is_known_to_run_one_abi() {
+    fn refuses_native_code_that_a_device_is_known_not_to_run() {
         let item = |abis: Option<&str>| LibraryFile {
             name: "file".into(),
             bytes: 1,
@@ -1840,25 +1847,35 @@ mod abi_tests {
             digest: None,
             abis: abis.map(str::to_owned),
         };
+        let device = |abis: &[&str]| abis.iter().map(|abi| (*abi).to_owned()).collect::<Vec<_>>();
+        let arm = device(&["arm64-v8a"]);
         assert_eq!(
-            item(Some("armeabi-v7a,x86_64"))
-                .refusal(Some("arm64-v8a"))
-                .as_deref(),
+            item(Some("armeabi-v7a,x86_64")).refusal(&arm).as_deref(),
             Some(
                 "This APK has native code for armeabi-v7a,x86_64 only, and this device needs arm64-v8a."
             )
         );
         for runs in [None, Some(""), Some("arm64-v8a"), Some("arm64-v8a,x86_64")] {
-            assert_eq!(item(runs).refusal(Some("arm64-v8a")), None, "{runs:?}");
+            assert_eq!(item(runs).refusal(&arm), None, "{runs:?}");
         }
-        assert_eq!(item(Some("x86_64")).refusal(None), None);
+        assert_eq!(item(Some("x86_64")).refusal(&[]), None);
         // An emulator of an x86_64 image.
+        let intel = device(&["x86_64"]);
         assert_eq!(
-            item(Some("arm64-v8a")).refusal(Some("x86_64")).as_deref(),
+            item(Some("arm64-v8a")).refusal(&intel).as_deref(),
             Some("This APK has native code for arm64-v8a only, and this device needs x86_64.")
         );
         for runs in [None, Some(""), Some("x86"), Some("arm64-v8a,x86_64")] {
-            assert_eq!(item(runs).refusal(Some("x86_64")), None, "{runs:?}");
+            assert_eq!(item(runs).refusal(&intel), None, "{runs:?}");
         }
+        // One whose image also translates ARM code.
+        let both = device(&["x86_64", "arm64-v8a"]);
+        assert_eq!(item(Some("arm64-v8a")).refusal(&both), None);
+        assert_eq!(
+            item(Some("armeabi-v7a")).refusal(&both).as_deref(),
+            Some(
+                "This APK has native code for armeabi-v7a only, and this device needs x86_64 or arm64-v8a."
+            )
+        );
     }
 }

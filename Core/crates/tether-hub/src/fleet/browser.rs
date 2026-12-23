@@ -37,15 +37,22 @@ pub(crate) enum Capture {
 }
 
 impl Shared {
-    /// The one ABI whose native code this device runs, when its host says so. None is a device
-    /// that runs more than one, or whose host does not say.
-    pub(crate) fn only_abi(&self, id: &str, device: &str) -> Option<&'static str> {
+    /// The ABIs whose native code this device runs, its own first; none when its host does not
+    /// say. The capability for a single ABI comes before the measured list, because an older
+    /// image also lists 32-bit code that its processor does not run.
+    pub(crate) fn abis(&self, id: &str, device: &str) -> Vec<String> {
         use tether_hub_link::device_filter::{ARM64_ONLY, X86_ONLY};
         let hosts = lock(&self.hosts);
-        let row = (hosts.get(id)?.devices.iter()).find(|row| row.id == device)?;
+        let row = hosts
+            .get(id)
+            .and_then(|host| host.devices.iter().find(|row| row.id == device));
+        let Some(row) = row else {
+            return Vec::new();
+        };
         [(ARM64_ONLY, "arm64-v8a"), (X86_ONLY, "x86_64")]
             .into_iter()
-            .find_map(|(name, abi)| row.capabilities.contains(name).then_some(abi))
+            .find(|(name, _)| row.capabilities.contains(name))
+            .map_or_else(|| row.traits.abi.clone(), |(_, abi)| vec![abi.to_owned()])
     }
 
     pub(crate) fn manual_capture(

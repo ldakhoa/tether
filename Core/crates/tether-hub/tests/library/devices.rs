@@ -1594,6 +1594,85 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
     fleet.stop().await;
 }
 
+/// A device whose image translates another processor's code runs more than one ABI. A build that
+/// holds none of them is refused by the hub, which names both sides, and nothing is sent.
+#[tokio::test]
+async fn a_build_without_code_for_any_abi_of_the_device_is_refused_before_it_is_sent() {
+    let mut fleet = Fleet::start("foreign-abi").await;
+    let admin = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Device","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let auth = format!("Bearer {key}");
+    // The first has no native code, and runs anywhere.
+    add(&fleet, &admin).await;
+    let foreign = super::multipart("notes.apk", &super::apk_with(&["armeabi-v7a"]), &[]);
+    ok(super::upload(&fleet, &admin, "/api/v1/builds", foreign).await);
+    let actions = Arc::new(TestMac {
+        disposable_android: true,
+        traits: Some(tether_hub_link::device_traits::DeviceTraits {
+            abi: vec!["x86_64".into(), "arm64-v8a".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let page = PageServer::start("mac").await;
+    let host = fleet
+        .connect_actions(&fleet.add_mac("Worker"), &page, actions.clone(), true)
+        .await;
+    let devices = async || {
+        ok(fleet
+            .send("GET", "/api/v1/devices", &[("authorization", &auth)], "")
+            .await)
+    };
+    eventually("the emulator with its ABIs", async || {
+        devices().await["items"][0]["traits"]["abi"] == json!(["x86_64", "arm64-v8a"])
+    })
+    .await;
+    let listed = devices().await;
+    let session = listed["items"][0]["sessionId"].as_str().unwrap();
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut stream = WsByteStream::new(
+        dial.open(&format!("/api/v1/devices/{session}"), key)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    let mut install = async |id: u32| {
+        let request = Request {
+            tool: "install_app".into(),
+            arguments: json!({"buildId":id}).as_object().unwrap().clone(),
+        };
+        agent::send(&mut stream, &request, MAX_REQUEST)
+            .await
+            .unwrap();
+        agent::receive::<Reply>(&mut stream, MAX_REPLY)
+            .await
+            .unwrap()
+    };
+    let Reply::Failed { message } = install(2).await else {
+        panic!("a build for 32-bit ARM alone was installed")
+    };
+    assert_eq!(
+        message,
+        "This APK has native code for armeabi-v7a only, and this device needs x86_64 or arm64-v8a."
+    );
+    assert_eq!(actions.install_calls.load(Ordering::SeqCst), 0);
+    assert!(matches!(install(1).await, Reply::Done { .. }));
+    drop(stream);
+    host.stop().await;
+    fleet.stop().await;
+}
+
 /// Sending a stored build to a device reads a file the hub already has, so it does not wait for
 /// the turns of uploads, even when stalled uploads hold every one of them.
 #[tokio::test]

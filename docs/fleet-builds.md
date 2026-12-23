@@ -27,8 +27,9 @@ a publisher's signature or make an untrusted app safe to run.
 An APK is accepted whatever native code it holds, and the build's answer lists its ABIs in `abis`.
 An emulator on a Mac with Apple silicon runs `arm64-v8a` only, so installing an APK whose native
 libraries lack it is refused before anything is sent: "This APK has native code for x86_64 only,
-and this device needs arm64-v8a." Include `arm64-v8a` in the build. A Mac running an earlier
-version does not say what its emulators run, and the install is then left to the emulator.
+and this device needs arm64-v8a." Include `arm64-v8a` in the build. The same holds for a device that
+runs several, and the sentence then names them all. A Mac running an earlier version does not say
+what its emulators run, and the install is then left to the emulator.
 
 The hub finds an app by its identifier for that platform, or adds it. An app can have different
 identifiers for iOS and Android. Choose **Manage App** to move a platform to another app, separate

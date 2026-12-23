@@ -424,9 +424,9 @@ impl<'a> AgentLease<'a> {
         host.single_use || self.shared.pools.disposable_qa(mac, self.host, row)
     }
 
-    /// The one ABI the held device runs, when its host says so.
-    pub(crate) fn only_abi(&self) -> Option<&'static str> {
-        self.shared.only_abi(self.host, self.device)
+    /// The ABIs whose native code the held device runs; none when its host does not say.
+    pub(crate) fn abis(&self) -> Vec<String> {
+        self.shared.abis(self.host, self.device)
     }
 
     /// Whether this Mac, on the connection that holds the lease, does the app control that the

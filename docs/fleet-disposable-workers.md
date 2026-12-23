@@ -380,10 +380,12 @@ What differs from a Mac:
 On an x86_64 processor the emulators run x86_64 images, so the baseline names
 `system-images/android-35/google_apis/x86_64/`. Everything else is as above.
 
-- **Your app needs x86_64 code, or none.** The device list says `abi_x86_64`. A build whose native
-  libraries are for ARM alone is refused before it is installed, with a sentence that names the
-  processor it was built for. Build the libraries for both (`arm64-v8a` and `x86_64`), or book such a
-  build a device on a Mac or an ARM machine with `--capabilities single_use,abi_arm64`.
+- **Your app needs native code the image runs, or none.** The device list names it in `traits.abi`.
+  Google's images for API 35 run `x86_64` and also translate `arm64-v8a`; an image that translates
+  nothing is marked `abi_x86_64`. A build that holds none of them is refused before it is sent:
+  "This APK has native code for armeabi-v7a only, and this device needs x86_64 or arm64-v8a."
+  Translated code runs slower, so build the libraries for both, or book such a build a device on a
+  Mac or an ARM machine with `--capabilities single_use,abi_arm64`.
 - **Virtualization has to be on.** `tether-fleet doctor android --serve` says whether `/dev/kvm` opens.
   On your own hardware switch on VT-x or AMD-V in the firmware. A rented virtual machine needs nested
   virtualization, which many plans leave out.
