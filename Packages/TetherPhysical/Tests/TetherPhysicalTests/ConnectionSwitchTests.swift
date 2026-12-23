@@ -403,12 +403,23 @@ struct ConnectionSwitchTests {
         firstListingDelay: .milliseconds(10), settleInterval: .milliseconds(30), settleWindow: .milliseconds(600), tick: .milliseconds(10)
     )
 
+    /// Whether `condition` came true; only one that never would takes the whole half minute.
+    private static func reaches(_ condition: () -> Bool) async throws -> Bool {
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .seconds(30) {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     private func backend(
         _ deviceCtl: FakeDeviceCtl, capture: FakeCaptureSource, pollInterval: Duration = .seconds(3600),
-        captureRetry: Duration = .seconds(3600)
+        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow
     ) -> PhysicalDeviceBackend {
         var timing = Self.fastTiming
         timing.captureRetry = captureRetry
+        timing.settleWindow = settleWindow
         return PhysicalDeviceBackend(
             options: PhysicalBackendOptions(pollInterval: pollInterval),
             deviceCtl: DeviceCtl(runner: deviceCtl.runner),
@@ -763,7 +774,7 @@ struct ConnectionSwitchTests {
 
     @Test func aUSBNotificationKeepsListingUntilTheTransportChanges() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         let first = try #require(await iterator.next())
@@ -771,8 +782,7 @@ struct ConnectionSwitchTests {
 
         // CoreDevice still lists the phone on Wi-Fi for a while after the cable goes in.
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(deviceCtl.listCount >= 3)
+        #expect(try await Self.reaches { deviceCtl.listCount >= 3 })
         deviceCtl.setTransport("wired")
 
         let next = try #require(await iterator.next())
@@ -798,15 +808,18 @@ struct ConnectionSwitchTests {
 
     @Test func listingStopsWhenNothingChangesWithinTheWindow() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        // Long enough for a few listings, which take a busy Mac a good part of a second each.
+        let window = Duration.seconds(3)
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: window)
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
 
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(900))
+        #expect(try await Self.reaches { deviceCtl.listCount > 3 })
+        // The window began before now, and a listing it still allowed is over a second after it.
+        try await Task.sleep(for: window + .seconds(1))
         let afterWindow = deviceCtl.listCount
-        #expect(afterWindow > 3)
         try await Task.sleep(for: .milliseconds(200))
         #expect(deviceCtl.listCount == afterWindow)
     }
@@ -918,14 +931,15 @@ struct ConnectionSwitchTests {
         var streams: Bool { (session.display as? PollingDisplay)?.receivingVideo == true }
         var capture: FakeCapture? { session.display as? FakeCapture }
 
-        /// Whether `condition` came true; only one that never would takes the whole half minute.
         func reaches(_ condition: () -> Bool) async throws -> Bool {
-            let start = ContinuousClock.now
-            while ContinuousClock.now - start < .seconds(30) {
-                if condition() { return true }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            return condition()
+            try await ConnectionSwitchTests.reaches(condition)
+        }
+
+        /// Ends the pauses of the refused streams once so many of them wait. With pauses too long to end by
+        /// themselves, no Mac is too slow to notice that all of them wait at the same time.
+        func endStreamPauses(of refused: Int) async throws {
+            #expect(try await reaches { session.mirror.withLock { $0.displayStream.policy.failures.count } == refused })
+            session.mirror.withLock { $0.displayStream.policy.forgetFailures() }
         }
 
         func close() async {
@@ -1181,8 +1195,13 @@ struct ConnectionSwitchTests {
         let phone = try await StreamingPhone(capture: captures, stream: stream) {
             $0.captureFirstPicture = .milliseconds(200)
             $0.captureRetry = .zero
-            $0.streamRetry = .milliseconds(500)
+            $0.streamRetry = .seconds(3600)
         }
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        try await phone.endStreamPauses(of: 2)
+        // Refused again, they wait without the capture.
+        #expect(try await phone.reaches { stream.startCount == 4 })
+        try await phone.endStreamPauses(of: 2)
         #expect(try await phone.reaches { phone.streams })
         #expect(stream.startCount == 5)
         #expect(captures.openCount == 1)
@@ -1430,7 +1449,11 @@ struct ConnectionSwitchTests {
         let captures = FakeCaptureSource(available: false)
         // Each profile this Mac decodes is refused once.
         let stream = FakeStreamSource(decodes444 ? [.refuses, .refuses] : [.refuses])
-        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444)
+        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444) {
+            $0.streamRetry = .seconds(3600)
+        }
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        try await phone.endStreamPauses(of: decodes444 ? 2 : 1)
         #expect(try await phone.reaches { phone.streams })
         #expect(stream.profiles == (decodes444 ? [.remoteDesktop, .standard, .remoteDesktop] : [.standard, .standard]))
         #expect(captures.openCount == 1)
