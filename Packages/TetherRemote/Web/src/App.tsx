@@ -771,6 +771,8 @@ function RemoteApp() {
       }
       shownRegistrationRef.current = nextRegistration;
       mirror.show(device.id, device, intent === 'preview');
+    } else if (device) {
+      mirror.updateDevice(device);
     }
   }, []);
 

@@ -838,6 +838,8 @@ const CanvasDevice = memo(function CanvasDevice({
     }
   }, [streamable, hold, takingOver, id, connection, protocol, codecPreference, intent]);
 
+  useEffect(() => engineRef.current?.mirror.updateDevice(device), [device]);
+
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
     engineRef.current?.mirror.setDisplayScale(zoom);

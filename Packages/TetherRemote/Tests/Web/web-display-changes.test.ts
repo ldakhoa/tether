@@ -18,6 +18,10 @@ class Page {
   picturePixels = { displayWidth: 120, displayHeight: 240 };
   /** The style of the canvas the mirror draws on. */
   canvasStyle: Record<string, string> = {};
+  /** Whether the device is drawn around its screen. */
+  drawsFrame = false;
+  /** How often a mirror said that something about it changed. */
+  changes = 0;
   /** The length of the device's screen: no stream has more pixels. */
   native = Infinity;
   /** What the host's answers to requests for a stream wait for. */
@@ -148,6 +152,8 @@ class Page {
       codecPreference: 'h264',
       followsDisplayRate: true,
       inUse: () => this.touching,
+      frame: this.drawsFrame ? { body: { hidden: true, style: { setProperty() {} } } as never } : {},
+      onChange: () => { this.changes += 1; },
     });
   }
 
@@ -541,6 +547,44 @@ test('the place of the picture is the canvas\'s, which is not quite the screen\'
     assert.deepEqual(place, { ...screen, x: screen.x - 0.5, width: screen.width + 1 });
     assert.deepEqual([page.canvasStyle.left, page.canvasStyle.width], [`${place.x}px`, `${place.width}px`]);
     assert.deepEqual(mirror.frame, screen, 'touches and highlights keep the screen\'s place');
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('a device whose looks change is drawn anew on the stream it has', async (t) => {
+  const page = new Page(t);
+  page.drawsFrame = true;
+  const device = {
+    id: 'DEV-1', platform: 'ios', kind: 'physical', name: 'Test iPhone', state: 'booted', canBoot: false,
+    modelIdentifier: 'iPhone18,2', enclosureColor: '8',
+  } as const;
+  const mirror = await page.live(undefined, undefined, device);
+  const metal = () => mirror.screenshotFrame('portrait')!.shape.metal;
+  try {
+    await page.pass(t, 1000);
+    const { requests: { length: requests }, changes } = page;
+    const first = metal();
+    // The same list again.
+    mirror.updateDevice({ ...device });
+    assert.equal(page.changes, changes);
+    // Another device, such as the one the page goes to next, is not this one.
+    mirror.updateDevice({ ...device, id: 'DEV-2', enclosureColor: '9' });
+    assert.equal(metal(), first);
+
+    mirror.updateDevice({ ...device, enclosureColor: '9' });
+    assert.notEqual(metal(), first);
+    assert.equal(page.changes, changes + 1);
+    assert.equal(mirror.recordingFrame()!.frame!.shape.metal, metal(), 'a recording is framed in the new colour');
+
+    const place = mirror.frame!;
+    mirror.updateDevice({ ...device, modelIdentifier: 'iPhone10,1' });
+    assert.notDeepEqual(mirror.frame, place, 'the frame of another model leaves the screen another place');
+    mirror.updateDevice(device);
+    assert.deepEqual(mirror.frame, place);
+    await page.pass(t, 1000);
+    assert.equal(page.requests.length, requests, 'the stream was started again');
+    assert.equal(mirror.status, 'live');
   } finally {
     mirror.destroy();
   }

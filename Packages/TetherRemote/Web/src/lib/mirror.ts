@@ -88,6 +88,9 @@ const MAX_DECODER_START_MS = 1000;
 const MAX_DECODER_STARTS = 3;
 const MAX_DECODER_FAILURES = 3;
 
+/** What a device is drawn from (`DeviceHint`). */
+const LOOKS = ['platform', 'name', 'modelName', 'modelIdentifier', 'enclosureColor'] as const;
+
 export { screenCanvas } from './screenCanvases.ts';
 
 /**
@@ -946,6 +949,17 @@ export class Mirror {
       if (this.#pendingStart === start) this.#pendingStart = null;
     }
     if (document.visibilityState !== 'visible') this.#scheduleRelease();
+  }
+
+  /**
+   * Takes what the host now says of the device shown: its colour, or the model that decides its
+   * frame. The device is drawn anew; the stream goes on.
+   */
+  updateDevice(device: Device): void {
+    const old = this.#device;
+    if (device.id !== this.deviceId || device === old) return;
+    this.#device = device;
+    if (!old || LOOKS.some((key) => device[key] !== old[key])) this.#changed();
   }
 
   /**
