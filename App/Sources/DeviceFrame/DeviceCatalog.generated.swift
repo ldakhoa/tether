@@ -440,7 +440,7 @@ enum DeviceCatalogData {
         pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460, wideColor: true,
         screenCornerRadius: 62, bodyCornerRadius: 80,
         insetTop: 18, insetLeft: 18, insetBottom: 18, insetRight: 18,
-        bandWidth: 4.3, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
+        bandWidth: 4.3, cutout: .island(width: 94.7, height: 36.7, top: 14), homeButtonDiameter: nil,
         buttons: [.init(edge: .left, center: 177, length: 34, control: .mute, holds: false), .init(edge: .left, center: 253, length: 64, control: .volumeUp, holds: false), .init(edge: .left, center: 332, length: 64, control: .volumeDown, holds: false), .init(edge: .right, center: 312.5, length: 101, control: .lock, holds: true)],
         defaultMetalRGB: 0x9C9B9B, enclosureColors: ["1": 0x232224, "2": 0x9C9B9B, "6": 0x543036, "9": 0xB0BDCF]
     ),
@@ -451,7 +451,7 @@ enum DeviceCatalogData {
         pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460, wideColor: true,
         screenCornerRadius: 62, bodyCornerRadius: 80,
         insetTop: 18, insetLeft: 18, insetBottom: 18, insetRight: 18,
-        bandWidth: 4.3, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
+        bandWidth: 4.3, cutout: .island(width: 94.7, height: 36.7, top: 14), homeButtonDiameter: nil,
         buttons: [.init(edge: .left, center: 197, length: 34, control: .mute, holds: false), .init(edge: .left, center: 300, length: 64, control: .volumeUp, holds: false), .init(edge: .left, center: 386, length: 64, control: .volumeDown, holds: false), .init(edge: .right, center: 343.5, length: 101, control: .lock, holds: true)],
         defaultMetalRGB: 0x9C9B9B, enclosureColors: ["1": 0x232224, "2": 0x9C9B9B, "6": 0x543036, "9": 0xB0BDCF]
     ),

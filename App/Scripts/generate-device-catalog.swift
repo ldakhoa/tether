@@ -494,7 +494,9 @@ for item in deviceTypePaths {
     // Cutout: Dynamic Island or measured notch from sensorBarImage PDF.
     var cutout = CutoutEntry(kind: "none", width: 0, height: 0, top: 0)
     if hasDI {
-        // Resting Dynamic Island pill: 125 × 36.7 pt across all Dynamic Island iPhones.
+        // Resting Dynamic Island pill: 125 × 36.7 pt, and 94.7 pt wide on iPhone 18 Pro and
+        // 18 Pro Max. The profiles do not hold it; it is the area UIKit keeps clear on a simulator
+        // of each model.
         // Top offset: 11.0 pt on 14 Pro / 15 / 16 (59 pt safe area), 14.0 pt on 16 Pro / 17 /
         // 17 Pro / 18 Pro (62 pt safe area), 20.0 pt on iPhone Air (68 pt safe area).
         let islandTop: Double
@@ -505,7 +507,8 @@ for item in deviceTypePaths {
         } else {
             islandTop = 11.0
         }
-        cutout = CutoutEntry(kind: "island", width: 125.0, height: 36.7, top: islandTop)
+        let islandWidth = ["iPhone19,2", "iPhone19,3"].contains(mid) ? 94.7 : 125.0
+        cutout = CutoutEntry(kind: "island", width: islandWidth, height: 36.7, top: islandTop)
     } else if !isIPad && !hasHomeButton {
         if let barName = prof["sensorBarImage"] as? String,
            let measured = measureNotchFromSensorBar("\(res)/\(barName).pdf") {

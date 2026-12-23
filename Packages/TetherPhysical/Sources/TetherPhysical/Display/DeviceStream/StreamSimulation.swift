@@ -36,6 +36,8 @@ struct StreamSimulation {
         var receiverPeakWaiting = 0
         var refreshRequests = 0
         var acknowledgements = 0
+        /// When the device began to send fewer pictures because it was told of many packets lost in a row.
+        var slowedAt: Double?
         var statistics: DeviceStreamStatistics?
 
         func percentile(_ values: [Double], _ fraction: Double) -> Double {
@@ -50,7 +52,6 @@ struct StreamSimulation {
     var conditions = NetworkConditions()
     var seconds = 5.0
     var decode = true
-    var markerPerPicture = false
     var framesPerSecond = 60.0
     /// Windows of time, in seconds from the start, in which the screen does not change: the device
     /// sends no pictures unless it is asked for a fresh one, and its sender reports go on.
@@ -60,14 +61,18 @@ struct StreamSimulation {
         var result = Result()
         let sender: UInt32 = 0x5eed_0001
         var receiver = DeviceStreamReceiver(sender: sender, receiver: 0x0bad_cafe, profile: profile, tiles: tiles)
-        var packetizer = SyntheticPacketizer(sequence: UInt16(truncatingIfNeeded: conditions.seed &* 7919), source: sender,
-                                             markerPerPicture: markerPerPicture, profile: profile, screen: screen)
+        var packetizer = SyntheticPacketizer(sequence: UInt16(truncatingIfNeeded: conditions.seed &* 7919), source: sender, tiles: tiles,
+                                             profile: profile, screen: screen)
         var link = ImpairedLink(conditions)
         let decoder = decode ? StreamDecoder(tiles: tiles, screen: screen) : nil
         var queue = EventQueue()
         var wantKey = true
-        // Per timestamp: frame index, datagrams sent, datagrams delivered, key.
-        var sent: [UInt32: (index: Int, total: Int, delivered: Set<UInt16>, key: Bool)] = [:]
+        // Per timestamp: frame index, datagrams sent, datagrams delivered (by their header), key, and the
+        // frame that each of the four marks of the picture was last sent with.
+        var sent: [UInt32: (index: Int, total: Int, delivered: Set<Data>, key: Bool, marks: [Int])] = [:]
+        var marks = [0, 0, 0, 0]
+        // How many packets the first source sent: a device's reports count no others.
+        var reported: UInt32 = 0
         // Frames not (yet) delivered whole, by index.
         var incomplete = Set<Int>()
         var lastShownKeyIndex: Int?
@@ -85,9 +90,8 @@ struct StreamSimulation {
         func deliver(_ datagram: Data, at time: Double) {
             if datagram.count >= 12 {
                 let timestamp = datagram[4..<8].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-                let number = UInt16(datagram[2]) << 8 | UInt16(datagram[3])
                 if var record = sent[timestamp] {
-                    record.delivered.insert(number)
+                    record.delivered.insert(datagram.prefix(12))
                     if record.delivered.count == record.total { incomplete.remove(record.index) }
                     sent[timestamp] = record
                 }
@@ -132,9 +136,8 @@ struct StreamSimulation {
                 }
                 if let surface = shownSurface {
                     result.shownSize = PanelResolution(width: surface.width, height: surface.height)
-                    let marks = SyntheticEncoder.marks(in: surface)
-                    let right = marks.enumerated().allSatisfy { strip, mark in
-                        mark.map { $0.frame == record.index & 0xffff && $0.strip == strip } ?? false
+                    let right = SyntheticEncoder.marks(in: surface).enumerated().allSatisfy { strip, mark in
+                        mark.map { $0.frame == record.marks[strip] & 0xffff && $0.strip == strip } ?? false
                     }
                     if !right { result.wrongPictures += 1 }
                 }
@@ -158,6 +161,9 @@ struct StreamSimulation {
                         for words in packets {
                             if words.first.map({ $0 >> 16 & 0xff == 206 }) == true { wantKey = true }
                             if words.first.map({ $0 >> 16 & 0xff == 204 && $0 & 0xffff == 3 }) == true { result.acknowledgements += 1 }
+                            if let lost = RTCPFeedback.lostInARow(inReceiverControl: words), lost >= 5, result.slowedAt == nil {
+                                result.slowedAt = now
+                            }
                         }
                     }
                 }
@@ -169,7 +175,7 @@ struct StreamSimulation {
                     nextSecond += 1
                     if case .downgrade = adaptation.second(receiver.statistics, at: now) { result.downgrades += 1 }
                 }
-                result.receiverPeakWaiting = max(result.receiverPeakWaiting, receiver.buffer.waitingCount)
+                result.receiverPeakWaiting = max(result.receiverPeakWaiting, receiver.waitingPackets)
             }
         }
 
@@ -181,22 +187,26 @@ struct StreamSimulation {
             if frameTime >= nextReport {
                 nextReport += 1
                 queue.add(frameTime + conditions.latency, .datagram(Self.senderReport(
-                    from: sender, at: frameTime, clock: clock, packets: UInt32(truncatingIfNeeded: result.packetsSent))))
+                    from: sender, at: frameTime, clock: clock, packets: reported)))
             }
             // A device asked for a fresh picture codes the screen again even when it is still.
             if !wantKey, still.contains(where: { $0.contains(frameTime) }) { continue }
+            // Told of five packets lost in a row, an iPhone sends about 40 pictures a second instead of 60.
+            if !wantKey, result.slowedAt != nil, index % 3 == 2 { continue }
             let key = wantKey
             wantKey = false
             guard let pictures = source.frame(index, key: key) else { continue }
             let timestamp = clock
             let datagrams = packetizer.packets(pictures, timestamp: timestamp)
-            sent[timestamp] = (index, datagrams.count, [], key)
+            for mark in marks.indices where pictures.count != marks.count || !pictures[mark].isEmpty { marks[mark] = index }
+            sent[timestamp] = (index, datagrams.count, [], key, marks)
             incomplete.insert(index)
             result.framesSent += 1
             if key { result.keyFramesSent += 1 }
             for (offset, datagram) in datagrams.enumerated() {
                 let departure = frameTime + Double(offset) * 0.000_02
                 result.packetsSent += 1
+                if SyntheticPacketizer.source(of: datagram) == sender { reported &+= 1 }
                 let droppedBefore = link.dropped
                 let deliveries = link.send(datagram, at: departure)
                 // One that is only held back to come later is not lost.
@@ -210,7 +220,7 @@ struct StreamSimulation {
         // The last frames are still on their way.
         advance(to: Double(frames) / framesPerSecond + 0.05)
         result.packetsDropped = link.dropped
-        result.packetsReordered = receiver.buffer.counters.reordered
+        result.packetsReordered = receiver.total(\.reordered)
         result.refreshRequests = receiver.refreshRequests
         result.statistics = receiver.statistics
         return result

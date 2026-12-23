@@ -456,7 +456,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         guard PhysicalMapping.record(for: listed)?.descriptor.connection == .usb,
             listed.featureIdentifiers.contains("com.apple.coredevice.feature.startmediastream"),
             let address = PhysicalMapping.tunnelAddress(of: listed) else { return false }
+        let size = panel.info.pixelSize
         let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id,
+                                 screen: PanelResolution(width: Int(size.width), height: Int(size.height)),
                                  ledger: streamLedger, starter: streamStarter?(.standard))
         guard let target = mirror.withLock({ $0.panel == panel ? $0.polling : nil }) else { return true }
         mirror.withLock { $0.streamingPanel = panel.id }

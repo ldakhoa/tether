@@ -590,7 +590,9 @@ struct SessionCard: View {
             framesPerSecond = (display as? PollingDisplay)?.framesPerSecond
                 ?? Double(now.count - last.count) / ((now.time - last.time) / .seconds(1))
             last = now
-            if mirror.device.kind == .physical, mirror.capabilities.contains(.foldable), !Task.isCancelled {
+            // A real device's mirror can change its source and keep its display, and it says how the
+            // source is doing: "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB".
+            if mirror.device.kind == .physical, !Task.isCancelled {
                 let current = await mirror.diagnostics()
                 if !Task.isCancelled { diagnostics = current }
             }

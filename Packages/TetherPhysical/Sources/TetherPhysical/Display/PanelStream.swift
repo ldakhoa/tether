@@ -53,6 +53,8 @@ struct PanelStream: Sendable {
     let identifier: String
     let address: String
     let panel: Int
+    /// The panel's size in pixels, to cut the padding of the coded pictures off.
+    let screen: PanelResolution
     /// Where the helper records the stream, so that the next one can stop it when this one was slow to.
     let ledger: StreamLedger
     /// Starts the stream in tests; nil starts it with the helper.
@@ -62,7 +64,7 @@ struct PanelStream: Sendable {
     func run(attached: @escaping @Sendable () -> Bool, receive: @escaping @Sendable (DisplayFrame) -> Bool) async -> Bool {
         let starter = starter ?? HelperStreamStarter(helper: helper, arguments: ["--stream", identifier, String(panel)],
                                                      options: ["--ledger", ledger.folder.path])
-        let connection = DeviceStreamConnection(address: address, starter: starter, monitor: monitor)
+        let connection = DeviceStreamConnection(address: address, starter: starter, screen: screen, monitor: monitor)
         return await connection.run(attached: attached, receive: receive)
     }
 }

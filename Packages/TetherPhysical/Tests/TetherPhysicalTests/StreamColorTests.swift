@@ -25,7 +25,7 @@ struct StreamColorTests {
         let units = try #require(encoder.frame(0, key: true))
         return StreamFrame(timestamp: 1, pictures: units.enumerated().map {
             StreamPicture(tile: $0.offset, units: $0.element, trailer: nil, isRandomAccess: true)
-        }, arrival: 0, packets: 1, bytes: 1)
+        }, isFresh: true, arrival: 0, packets: 1, bytes: 1)
     }
 
     private func display() -> PollingDisplay {
@@ -88,6 +88,38 @@ struct StreamColorTests {
         }
         // Drawn into the same few surfaces in turn.
         #expect(seen.count == 3)
+    }
+
+    /// A frame that is not shown can be the last to bring a strip; the next picture has to show it.
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
+    func aStripThatIsLeftOutKeepsItsLastPicture() throws {
+        let encoder = try #require(SyntheticEncoder(width: Self.screen.width, height: Self.screen.height, tiles: 4, chroma444: true,
+                                                    bitsPerSecond: 2_000_000))
+        encoder.unchanged = { $0 == 1 ? [1, 2] : [1, 2, 3] }
+        let decoder = StreamDecoder(tiles: 4, screen: Self.screen)
+        var seen: [[Int?]] = []
+        for (index, display, superseded) in [(0, true, []), (1, false, [0]), (2, true, [])] as [(Int, Bool, Set<Int>)] {
+            let units = try #require(encoder.frame(index, key: index == 0))
+            let pictures = units.enumerated().filter { !$0.element.isEmpty }.map {
+                StreamPicture(tile: $0.offset, units: $0.element, trailer: nil, isRandomAccess: index == 0 && $0.offset == 0)
+            }
+            let frame = StreamFrame(timestamp: UInt32(index), pictures: pictures, isFresh: index == 0, arrival: 0, packets: 1, bytes: 1)
+            let result = decoder.decode(frame, display: display, superseded: superseded) {
+                seen.append(SyntheticEncoder.marks(in: $0).map { $0?.frame })
+            }
+            #expect(result == .decoded)
+        }
+        #expect(seen == [[0, 0, 0, 0], [2, 0, 0, 1]])
+    }
+
+    /// Without the first picture of every strip there is nothing whole to show.
+    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
+    func aPictureThatMissesAStripIsNotShown() throws {
+        let whole = try Self.pictures(.remoteDesktop, primaries: nil)
+        let frame = StreamFrame(timestamp: 1, pictures: Array(whole.pictures.dropLast()), isFresh: false, arrival: 0, packets: 1, bytes: 1)
+        var shown = 0
+        let result = StreamDecoder(tiles: 4, screen: Self.screen).decode(frame, display: true) { _ in shown += 1 }
+        #expect(result == .failed && shown == 0)
     }
 
     /// Pictures that are still shown are not drawn over: the one that finds no free surface is

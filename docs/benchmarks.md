@@ -334,10 +334,11 @@ The charts are drawn by [`benchmarks/chart.py`](benchmarks/chart.py) from the nu
 
 How evenly, how soon and at what cost the pictures of a mirrored device reach the display.
 
-**No device took part.** [`Tools/MirrorBench`](../Tools/MirrorBench/README.md) plays numbered
-pictures with made-up arrival times, the same ones through every way of showing them. The numbers
-say what Tether does with the frames it gets. How long a device takes to draw, encode and send a
-frame is not in them, and none of them is a measurement of a phone.
+**No device took part**, except in [one section](#a-real-iphone-on-a-cable).
+[`Tools/MirrorBench`](../Tools/MirrorBench/README.md) plays numbered pictures with made-up arrival
+times, the same ones through every way of showing them. The numbers say what Tether does with the
+frames it gets. How long a device takes to draw, encode and send a frame is not in them, and no
+number outside that section is a measurement of a phone.
 
 - *Before* is how Tether showed frames up to version 0.7.0: Core Animation gets each one from the
   main thread as soon as it arrives. *Now* is the app's present way: a thread of its own hands
@@ -554,27 +555,75 @@ turns. Drags give the mean of the runs; taps, 30 in a run, and the long list giv
 
 |  | Before | Now |
 | --- | ---: | ---: |
-| Drag on a screen that moves: a new position in the simulator to the page's refresh, mean (ms) | 28.5 | 20.6 |
-| … 95th percentile (ms) | 34.5 | 25.4 |
-| … positions that the page showed | 98.1% | 98.6% |
-| Drag from a still screen: the same, mean (ms) | 21.1 | 17.5 |
-| … 95th percentile (ms) | 29.9 | 28.8 |
-| … positions that the page showed | 98.7% | 96.8% |
-| Tap on a screen that moves to its answer on the page, median (ms) | 42.2 | 32.3 |
-| … 95th percentile (ms) | 55.9 | 45.1 |
-| … slowest (ms) | 64.3 | 54.1 |
-| Tap on a still screen to its answer on the page, median (ms) | 43.4 | 30.2 |
-| … 95th percentile (ms) | 57.5 | 39.5 |
-| … slowest (ms) | 62.0 | 46.1 |
-| A long list dragged without a pause: capture to the page's refresh, median (ms) | 24.7 | 18.3 |
-| … 95th percentile (ms) | 28.0 | 24.3 |
-| … repeated pictures of 1,200, mean (worst run) | 24 (54) | 23 (38) |
+| Drag on a screen that moves: a new position in the simulator to the page's refresh, mean (ms) | 28.4 | 20.1 |
+| … 95th percentile (ms) | 36.5 | 22.7 |
+| … positions that the page showed | 99.1% | 99.0% |
+| Drag from a still screen: the same, mean (ms) | 18.8 | 17.4 |
+| … 95th percentile (ms) | 28.8 | 27.8 |
+| … positions that the page showed | 97.8% | 97.5% |
+| Tap on a screen that moves to its answer on the page, median (ms) | 40.5 | 33.8 |
+| … 95th percentile (ms) | 56.8 | 44.1 |
+| … slowest of a run (ms) | 64.6 | 51.0 |
+| Tap on a still screen to its answer on the page, median (ms) | 43.5 | 28.1 |
+| … 95th percentile (ms) | 54.3 | 39.2 |
+| … slowest of a run (ms) | 57.6 | 44.0 |
+| A long list dragged without a pause: capture to the page's refresh, median (ms) | 27.3 | 17.6 |
+| … 95th percentile (ms) | 30.5 | 22.0 |
+| … repeated pictures of 1,200, mean (worst run) | 25 (31) | 27 (48) |
+| An animation that nobody touches: capture to ready in the page, mean (ms) | 10.7 | 8.9 |
+| … capture to the page's refresh, mean (ms) | 19.4 | 24.1 |
 
 The rows on drags compare the page with a record of every picture the simulator published in the
 meantime, which the benchmark script does not keep. While someone touches the device the page shows
-a picture as soon as it can, so a drag that starts from a still screen passes over about two more
-positions in a hundred than before, and shows the others sooner. The long list leaves out some of
-its own refreshes; those count as repeated pictures too.
+a picture as soon as it can. In eight earlier runs a drag that started from a still screen passed
+over two more positions in a hundred than before; in these there was no clear difference. The long
+list leaves out some of its own refreshes; those count as repeated pictures too.
+
+The pictures of an animation were ready sooner and still reached their refresh later. That depends
+on the place in the refresh again, and on how long the page holds a picture for an even rhythm: in
+the eight earlier runs the two means were 24.5 and 25.4 ms.
+
+### A real iPhone on a cable
+
+An iPhone 18 Pro Max and an iPhone Duo, both with iOS 27.2.1, showed a web page that moves without a
+pause, at 60 pictures a second. `tether-physical mirror-stats`, and `tether-physical stream` for the
+iPhone Duo, wrote down when each picture arrived, for 20 seconds a run, ten runs of each source by
+turns. `MirrorBench --recording` then played those times back to the app's presenter on the same
+Mac. The misses are modelled for a 60 Hz display, [as for the app](#in-the-app), and are not a film
+of the two screens. The numbers are medians of the runs; a range is the lowest and the highest run.
+
+The iPhone Duo, folded, so that its cover display is mirrored:
+
+|  | Display stream, 4:4:4, ten runs | Display stream, 4:2:0, ten runs |
+| --- | ---: | ---: |
+| Pictures a second | 60.00 (59.77–60.00) | 60.00 (59.99–60.00) |
+| Pictures that never came, all runs | 5 | 0 |
+| Spread of the arrival, one standard deviation (ms) | 1.1 (0.9–2.0) | 0.7 (0.6–0.9) |
+| Missed of 1,200, shown on arrival | 24.7 (23.1–34.0) | 19.9 (19.0–30.4) |
+| Missed of 1,200, Tether's schedule | 1.4 (0.7–4.3) | 1.4 (1.2–2.4) |
+
+The iPhone 18 Pro Max:
+
+|  | Display stream, 4:2:0, six runs | Display stream, 4:2:0, four runs with stalls | macOS screen stream, ten runs |
+| --- | ---: | ---: | ---: |
+| Pictures a second | 60.00 | 55.7 | 59.99 |
+| Pictures that never came, all runs | 3 | 467 | 3 |
+| Spread of the arrival, one standard deviation (ms) | 1.6 (0.9–2.0) | 11.1 (11.0–15.9) | 1.3 (1.1–1.6) |
+| Missed of 1,200, shown on arrival | 32.0 (24.5–33.7) | 135–192 | 30.8 (23.8–38.7) |
+| Missed of 1,200, Tether's schedule | 2.0 (1.1–2.7) | 50.6 (43–88) | 4.2 (3.1–4.8) |
+
+- All twenty runs of the iPhone Duo came over the cable, which the byte counts of the Mac's network
+  interfaces confirm. The five pictures that never came belong to one run. The macOS screen stream
+  gave no picture of the folded device.
+- The inner screen of the iPhone Duo had one run of 14 seconds in 4:2:0, with the same page: 60
+  pictures a second and no packet lost. In the Mac app, after four and a half minutes of the same
+  page, the display still got 59.9 new pictures a second. Neither has a row in the table.
+- The display stream of the iPhone 18 Pro Max was measured in its 4:2:0 profile only. The version
+  measured did not show the 4:4:4 one.
+- The runs with stalls came between runs of the macOS screen stream. Opening that stream takes the
+  device off USB for a moment, and on the iPhone Duo the display stream then went on over Wi-Fi with
+  the cable still plugged in, with the same stalls. That is the likely reason here too, but these
+  runs did not record which way the pictures took.
 
 ### What these numbers do not say about a real device
 

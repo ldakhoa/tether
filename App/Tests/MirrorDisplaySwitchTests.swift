@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 import TetherCore
 import TetherCoreTesting
@@ -187,6 +188,32 @@ struct MirrorDisplaySwitchTests {
         try await waitUntil { mirror.display === live }
         #expect(mirror.capabilities == session.capabilities)
         #expect(mirror.phase == .live)
+    }
+
+    /// The mirror of a device on USB or Wi-Fi starts with screenshots and goes over to the device's
+    /// own stream in the same display. The inspector must not keep the first answer.
+    @Test func theInspectorFollowsTheSourceOfARealDevicesPicture() async throws {
+        let device = DeviceDescriptor(
+            id: "00000000-0000-0000-0000-00000000A001", name: "Test iPhone", kind: .physical, platform: .iOS, osVersion: "27.0",
+            modelName: "iPhone", state: .booted, backendID: "test", connection: .usb)
+        let registry = DeviceRegistry(backends: [FakeBackend(id: "test", devices: [device])])
+        _ = await registry.refresh()
+        let session = try #require(try await registry.session(for: device.id) as? FakeSession)
+        session.setMirrorSource("Screenshots · USB")
+        let mirror = MirrorModel(device: device, registry: registry)
+        mirror.connect()
+        try await waitUntil { mirror.phase == .live }
+
+        let hosting = NSHostingView(rootView: SessionCard(mirror: mirror))
+        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        hosting.layoutSubtreeIfNeeded()
+        try await waitUntil { session.mirrorSourceReads.contains("Screenshots · USB") }
+        session.setMirrorSource("HEVC · 60 fps · USB")
+        try await waitUntil { session.mirrorSourceReads.last == "HEVC · 60 fps · USB" }
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
