@@ -65,6 +65,18 @@ struct DeviceFidelityTests {
         }
     }
 
+    /// The widths UIKit keeps clear on each model.
+    @Test(arguments: [
+        ("iPhone 17 Pro", "iPhone18,1", CGSize(width: 402, height: 874), 125),
+        ("iPhone 17 Pro Max", "iPhone18,2", CGSize(width: 440, height: 956), 125),
+        ("iPhone 18 Pro", "iPhone19,2", CGSize(width: 402, height: 874), 94.7),
+        ("iPhone 18 Pro Max", "iPhone19,3", CGSize(width: 440, height: 956), 94.7),
+    ])
+    func theDynamicIslandHasTheWidthOfItsModel(name: String, identifier: String, screen: CGSize, width: CGFloat) {
+        let shape = DeviceShapeCatalog.shape(for: Self.makeDevice(name, identifier), screenSize: screen)
+        #expect(shape.cutout == .island(size: CGSize(width: width, height: 36.7), top: 14))
+    }
+
     @Test func distinctModelsGetTheirOwnProportionsAndButtons() {
         let pm17 = DeviceShapeCatalog.shape(
             for: Self.makeDevice("iPhone 17 Pro Max", "iPhone18,2"),
