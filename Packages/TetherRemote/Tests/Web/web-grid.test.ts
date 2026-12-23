@@ -483,6 +483,49 @@ test('early painting releases the picture now but counts it only on refresh, nev
   assert.equal(skipped.mock.callCount(), 1);
 });
 
+test('while a simulator is touched, its answers are painted over the ticks, which count as passed over', async (t) => {
+  const f = await session(t);
+  const { mirror } = f.tile(false);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const opening = mirror.show('phone', { ...device(0), id: 'phone' });
+  const reply = started(f.requests()[0], 1);
+  reply.result.info.codec = 'h264';
+  f.deliver(reply);
+  await opening;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const shown = t.mock.method(f.connection, 'frameDisplayed');
+  const skipped = t.mock.method(f.connection, 'frameSkipped');
+  let painted = 0;
+  const tickUs = (index: number) => Math.round(index * 1_000_000 / 60);
+  // The screen was still: the stream begins with a tick that has an answer.
+  for (let index = 0; index < 60; index += 1) {
+    if (index === 40) {
+      shown.mock.resetCalls();
+      skipped.mock.resetCalls();
+      painted = 0;
+    }
+    const start = index * 1000 / 60;
+    const decode = (afterMs: number, captureTimeUs: number) => {
+      now = start + afterMs;
+      f.deliver({ ...frame(1), captureTimeUs });
+      Decoder.instances[0].deliver(() => { painted += 1; });
+    };
+    mirror.inputSent();
+    decode(2, tickUs(index));
+    now = start + 6;
+    t.mock.timers.tick(4);
+    if (index >= 40) assert.equal(painted, (index - 40) * 2 + 1);
+    decode(7, tickUs(index) + 5000);
+    if (index >= 40) assert.equal(painted, (index - 40) * 2 + 2);
+    now = start + 10;
+    f.refresh(now);
+  }
+  const answers = Array.from({ length: 20 }, (_, n) => [1, tickUs(40 + n) + 5000, 3]);
+  assert.deepEqual(shown.mock.calls.map((call) => call.arguments), answers);
+  assert.equal(skipped.mock.callCount(), 20);
+});
+
 test('canvas mirrors keep both platforms at full rate and accept deltas after a short absence', async (t) => {
   const f = await session(t);
   const ios = f.tile(false).mirror;

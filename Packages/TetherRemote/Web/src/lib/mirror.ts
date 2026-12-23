@@ -1724,7 +1724,9 @@ export class Mirror {
       }
       this.#switchingDevice = false;
     }
-    const pushedOut = this.#presenter.add(captureUs, value, now, { hidden });
+    // A simulator draws 60 times a second, and can publish a step again with the app's own change.
+    const stepMs = this.#device?.kind === 'simulator' ? 1000 / Math.min(this.#streamFps, 60) : 0;
+    const pushedOut = this.#presenter.add(captureUs, value, now, { hidden, stepMs });
     this.#skip(pushedOut);
     if (!hidden) this.#paintEarly(now);
     this.#schedulePresent();

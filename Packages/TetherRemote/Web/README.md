@@ -1550,8 +1550,8 @@ with a simulated stream and display:
 - On a flat 60 FPS H.264 simulator or emulator screen, the canvas can start drawing between
   refreshes. Once the stream cadence matches the display within 5%, the presenter can submit
   one waiting frame due by the next refresh. It spaces paints by at least three quarters of a
-  refresh interval on this path and reserves that refresh so another arrival cannot overwrite
-  the picture. It waits for the usual callback after a missing step or if a late sample
+  refresh interval on this path and, outside input, reserves that refresh so another arrival
+  cannot overwrite the picture. It waits for the usual callback after a missing step or if a late sample
   expiring before the callback could make that picture overdue. During input, a pair of
   frames can arrive together after the first missed its refresh. If both arrive in the
   first three quarters of the interval, the second belongs to the next refresh and their
@@ -1562,10 +1562,13 @@ with a simulated stream and display:
   next refresh separately.
   Replay models the refresh decision without the early paint.
 - A simulator can publish a step twice: the tick, then a few milliseconds later the app's
-  answer to the touch. During input the host sends both, so the picture painted early may be
-  one that its answer follows before the refresh. The page then paints the answer over it at
-  once, whatever the time since the last paint, and counts the covered picture as passed over.
-  When both wait already, it paints the newer one. Neither takes the timeline off its line.
+  answer to the touch. The page gives the presenter the stream's step (`stepMs`), so a frame less
+  than half a step after the one before is the second picture of that step, from the stream's first
+  frame on. It neither moves the timeline nor asks for a longer delay. During input the host sends
+  both pictures, and the page paints the answer when it comes: over its tick, or for the next
+  refresh when the display has shown the tick. There it takes no refresh from the next tick, which
+  is painted over it, or instead of it, as soon as it is due. A covered picture counts as passed
+  over.
 - At the callback, a single picture that rounded up to a two-step gap can still fill the
   otherwise empty refresh if the captures were less than 1.75 steps apart and the source
   matches the display rate. The next arrival still corrects the timeline as usual.

@@ -233,6 +233,9 @@ check('early painting preserves 60 distinct pictures per second at every refresh
   }
 });
 
+/** What the page says of a simulator's frames: it can publish a step twice. */
+const simulator = { stepMs: 1000 / 60 };
+
 function steadyPresenter(refreshMs = 1000 / 60) {
   const presenter = new Presenter<number>();
   for (let i = 0; i < 30; i++) {
@@ -278,7 +281,7 @@ check('during a gesture the answer to a touch is painted over the tick it belong
   touched.interacted(501, 5);
   touched.add(500_000, 30, 502);
   assert.equal(touched.takeEarly(506)?.show.value, 30);
-  touched.add(504_000, 31, 507);
+  touched.add(504_000, 31, 507, simulator);
   assert.equal(touched.earlyDelayMs(507), 0);
   assert.equal(touched.takeEarly(507)?.show.value, 31);
   assert.equal(touched.length, 0);
@@ -300,7 +303,7 @@ check('of two waiting pictures of the same tick, the newer one is painted', () =
   const presenter = steadyPresenter();
   presenter.interacted(501, 5);
   presenter.add(500_000, 30, 502);
-  presenter.add(504_000, 31, 505);
+  presenter.add(504_000, 31, 505, simulator);
   const early = presenter.takeEarly(506);
   assert.equal(early?.show.value, 31);
   assert.deepEqual(early?.skipped.map((frame) => frame.value), [30]);
@@ -317,7 +320,7 @@ check('a simulator that publishes every tick twice keeps its timeline and shows 
     // The person drags; the tick shows the old position, the app's answer follows 5 ms later.
     presenter.interacted(tick, 5);
     for (const [captured, value] of [[tick, i - 0.5], [tick + 5, i]]) {
-      presenter.add(captured * 1000, value, captured + 2);
+      presenter.add(captured * 1000, value, captured + 2, simulator);
       const wait = presenter.earlyDelayMs(captured + 2);
       if (wait === null || captured + 2 + wait >= tick + 9.5) continue;
       painted = presenter.takeEarly(captured + 2 + wait + 0.01)?.show.value ?? painted;
@@ -328,6 +331,112 @@ check('a simulator that publishes every tick twice keeps its timeline and shows 
   }
   // Each refresh shows the answer to the touch of its own tick.
   assert.deepEqual(shown.slice(-200), Array.from({ length: 200 }, (_, n) => 130 + n));
+});
+
+interface Drag {
+  hz?: number;
+  phaseMs: number;
+  /** Every how many ticks the app's answer comes as a second picture (0: never). */
+  secondEvery: number;
+  stepMs?: number;
+}
+
+/**
+ * Three seconds of a drag on a simulator whose screen was still before, with what `Mirror` paints
+ * between refreshes. Returns how long after it was published each step's last picture, or a later
+ * one, was on the display, and the refreshes that showed nothing new.
+ */
+function dragFromRest({ hz = 60, phaseMs, secondEvery, stepMs = simulator.stepMs }: Drag): { lags: number[]; repeats: number } {
+  const presenter = new Presenter<number>();
+  const next = random(Math.round(phaseMs * 100) + secondEvery);
+  const pictures: Array<{ made: number; ready: number; last: boolean }> = [];
+  for (let step = 0; step < 180; step += 1) {
+    const made = 50 + step * 1000 / 60 + next();
+    const answered = secondEvery > 0 && step % secondEvery === 0;
+    pictures.push({ made, ready: made + 5 + next(), last: !answered });
+    if (answered) pictures.push({ made: made + 5 + next(), ready: made + 11 + next(), last: true });
+  }
+  const refreshMs = 1000 / hz;
+  const shownAt: number[] = [];
+  const painted: Array<{ at: number; index: number }> = [];
+  let added = 0;
+  let timer = Infinity;
+  let shown = -1;
+  let repeats = 0;
+  const paintEarly = (now: number, afterRefresh = false) => {
+    const wait = timer === Infinity ? presenter.earlyDelayMs(now) : null;
+    if (wait === null) return;
+    if (afterRefresh || wait > 0) {
+      timer = now + Math.max(0.5, Math.ceil(wait));
+      return;
+    }
+    const early = presenter.takeEarly(now);
+    if (early) painted.push({ at: now, index: early.show.value });
+  };
+  for (let refresh = phaseMs; added < pictures.length; refresh += refreshMs) {
+    for (;;) {
+      const now = Math.min(timer, pictures[added]?.ready ?? Infinity);
+      if (now >= refresh) break;
+      presenter.interacted(now, 5);
+      if (now === timer) timer = Infinity;
+      else presenter.add(pictures[added].made * 1000, added++, now, { stepMs });
+      // The early paint is for a display that keeps the stream's pace.
+      if (hz === 60) paintEarly(now);
+    }
+    // The display takes what was painted before this refresh.
+    const before = shown;
+    while (painted.length && painted[0].at < refresh) shown = painted.shift()!.index;
+    if (refresh > pictures[0].ready + refreshMs && shown === before) repeats += 1;
+    for (let index = shownAt.length; index <= shown; index += 1) shownAt.push(refresh);
+    timer = Infinity;
+    const show = presenter.refresh(refresh, refresh + 0.3).show;
+    if (show) painted.push({ at: refresh + 0.3, index: show.value });
+    if (hz === 60 && presenter.length) paintEarly(refresh + 0.3, true);
+  }
+  return { lags: shownAt.flatMap((at, index) => (pictures[index].last ? [at - pictures[index].made] : [])), repeats };
+}
+
+const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+
+for (const hz of [60, 120]) {
+  check(`a drag from a still screen answers as soon when ticks have second pictures, at ${hz} Hz`, () => {
+    const run = (secondEvery: number, stepMs?: number) => {
+      const runs = Array.from({ length: 16 }, (_, k) => dragFromRest({ hz, phaseMs: k / 16 * 1000 / hz, secondEvery, stepMs }));
+      return { lag: mean(runs.flatMap((drag) => drag.lags)), repeats: mean(runs.map((drag) => drag.repeats)) };
+    };
+    const plain = run(0);
+    for (const secondEvery of [1, 2, 4]) {
+      const drag = run(secondEvery);
+      const label = `every ${secondEvery}: ${JSON.stringify(drag)}, without any ${JSON.stringify(plain)}`;
+      assert.ok(drag.lag <= plain.lag + 1, label);
+      assert.ok(drag.repeats <= plain.repeats + 1, label);
+    }
+  });
+}
+
+check('a second picture that missed the refresh of its tick takes none from the next tick', () => {
+  const step = 1000 / 60;
+  const touched = steadyPresenter();
+  touched.interacted(501, 5);
+  touched.add(500_000, 30, 506);
+  assert.equal(touched.takeEarly(506)?.show.value, 30);
+  assert.equal(touched.refresh(510).show, null);
+  // The answer comes when the display has just shown its tick: it is painted for the next refresh,
+  touched.add(505_000, 31, 511, simulator);
+  assert.ok(touched.earlyDelayMs(511)! > 0, 'not on top of the tick being shown');
+  assert.equal(touched.takeEarly(519)?.show.value, 31);
+  // and the next tick, which shows it as well, is painted over it.
+  touched.add((500 + step) * 1000, 32, 500 + step + 6);
+  assert.equal(touched.earlyDelayMs(500 + step + 6), 0);
+  assert.equal(touched.takeEarly(500 + step + 6)?.show.value, 32);
+  assert.deepEqual(touched.refresh(510 + step), { show: null, skipped: [] });
+
+  // When both wait, the tick is painted and the answer before it passed over.
+  touched.add((505 + step) * 1000, 33, 511 + step, simulator);
+  touched.add((500 + 2 * step) * 1000, 34, 505.5 + 2 * step);
+  const early = touched.takeEarly(505.5 + 2 * step);
+  assert.equal(early?.show.value, 34);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [33]);
 });
 
 check('a later frame in the queue does not delay the single picture due next', () => {
@@ -384,11 +493,13 @@ check('after an early paint, an older update cannot reserve the next refresh dur
   presenter.add(501_000, 31, 508);
   assert.equal(presenter.refresh(510).show, null);
   presenter.add(516_667, 32, 520);
-  assert.equal(presenter.takeEarly(520), null);
+  const next = presenter.takeEarly(520);
+  assert.equal(next?.show.value, 32);
+  assert.deepEqual(next?.skipped.map(f => f.value), [31]);
+  // The newest picture is the one the refresh finds painted.
   presenter.add(518_000, 33, 523);
-  const next = presenter.refresh(527);
-  assert.equal(next.show?.value, 33);
-  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+  assert.equal(presenter.takeEarly(523)?.show.value, 33);
+  assert.deepEqual(presenter.refresh(527), { show: null, skipped: [] });
 });
 
 check('closely spaced captures across an occupied refresh leave room for a newer update', () => {
@@ -399,11 +510,12 @@ check('closely spaced captures across an occupied refresh leave room for a newer
   presenter.add(505_000, 31, 508);
   assert.equal(presenter.refresh(510).show, null);
   presenter.add(513_000, 32, 519);
-  assert.equal(presenter.takeEarly(519), null);
+  const next = presenter.takeEarly(519);
+  assert.equal(next?.show.value, 32);
+  assert.deepEqual(next?.skipped.map(f => f.value), [31]);
   presenter.add(516_667, 33, 522);
-  const next = presenter.refresh(527);
-  assert.equal(next.show?.value, 33);
-  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+  assert.equal(presenter.takeEarly(522)?.show.value, 33);
+  assert.deepEqual(presenter.refresh(527), { show: null, skipped: [] });
 });
 
 check('a late pair outside the interaction window still waits for the refresh', () => {
