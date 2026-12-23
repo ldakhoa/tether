@@ -88,23 +88,25 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
-        // The fleet's device sessions end and are cleaned up alongside the rest: that can take
-        // longer than quitting waits, and must not hold up taking simulators off the proxy.
-        async let fleetStopped: Void = fleet.stop(quitting: true)
-        await host.stopCaptures()
-        // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
-        // seconds for this; what it misses stays on the record and goes at the next launch.
-        await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
-        // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
-        if Preferences.stopsSimulatorsOnQuit() {
-            let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
-            await withTaskGroup(of: Void.self) { group in
-                for device in running {
-                    group.addTask { try? await registry.shutdown(device.id) }
+        await LiveServices.stopChildren {
+            // The fleet's device sessions end and are cleaned up alongside the rest: that can take
+            // longer than quitting waits, and must not hold up taking simulators off the proxy.
+            async let fleetStopped: Void = fleet.stop(quitting: true)
+            await host.stopCaptures()
+            // Simulators an agent made as temporary go with the app, by id. Quitting waits only a
+            // few seconds for this; what it misses stays on the record and goes at the next launch.
+            await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
+            // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
+            if Preferences.stopsSimulatorsOnQuit() {
+                let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
+                await withTaskGroup(of: Void.self) { group in
+                    for device in running {
+                        group.addTask { try? await registry.shutdown(device.id) }
+                    }
                 }
             }
+            await fleetStopped
         }
-        await fleetStopped
     }
     // `tether headless --no-notifications` posts none, and asks for no permission.
     let notifications: any HandoffNotificationCenter = LaunchOptions.current.headless?.postsNotifications == false
@@ -212,6 +214,18 @@ enum LiveServices {
             mirror: .automatic,
             asksForCameraAccess: true
         )
+    }
+
+    /// Stops what the app started for real iPhones and iPads and would outlive it (the watch on a
+    /// foldable's displays, the test runner's `xcodebuild`) while `steps`, the rest of quitting,
+    /// runs. A child can take seconds to stop, and must not hold up taking simulators off the
+    /// proxy; none of the steps needs a command on a real device.
+    static func stopChildren(
+        _ children: ChildProcesses = .shared, while steps: @Sendable () async -> Void
+    ) async {
+        async let stopped: Void = children.stopAll()
+        await steps()
+        await stopped
     }
 
     /// The recorder's options from the Capture settings, read when each recording starts.

@@ -7,6 +7,8 @@ struct DeviceCtl: Sendable {
     /// Extra environment, e.g. `DEVELOPER_DIR`.
     var environment: [String: String] = [:]
     var streamsDisplayChanges = false
+    /// Where the watch on a device's displays is on record: it runs until it is told to stop.
+    var children: ChildProcesses = .shared
     var panelPreview: URL?
     /// Starts a process and waits for it. Tests replace it to see the arguments `xcrun` is given
     /// without running anything.
@@ -22,7 +24,7 @@ struct DeviceCtl: Sendable {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             guard streamsDisplayChanges else { continuation.finish(); return }
             let child = ChildProcess(Subprocess.xcrun, arguments: ["devicectl", "device", "info", "displays", "--device", deviceID, "--stream"],
-                environment: environment, outputLimit: 0) { _ in continuation.yield(()) }
+                environment: environment, outputLimit: 0, registry: children) { _ in continuation.yield(()) }
             do { try child.start() } catch { continuation.finish(); return }
             let task = Task {
                 _ = await child.waitForExit()
