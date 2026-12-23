@@ -328,6 +328,8 @@ Use [fleet-flow](../.github/actions/fleet-flow/action.yml) in a **trusted** Linu
 after checkout and compilation of the app. The runner needs Bash and `jq`. By default the
 action installs `tether-fleet` from its own locked source, so provide Rust and a C compiler
 as well. Set `install: 'false'` to use a compatible, trusted `tether-fleet` already on `PATH`.
+On a Linux runner, [`install: release`](#install-the-client-from-a-release) downloads a
+release's program instead.
 In a different repository replace the local `uses:` value with the action's repository and
 path pinned to a reviewed full commit SHA. Do not use a local action checked out from an
 untrusted PR. Keep the origin and both credentials in protected environment secrets and
@@ -356,6 +358,24 @@ Choose one source:
 - `build: latest`: supply `app-id`, `platform` (`ios` or `android`) and optionally `label`.
   For branch selection use the same exact label on upload and lookup. The label is not proof
   of source revision. For reproducible jobs use an ID instead. See [build selection](fleet-cli.md#upload-a-build).
+
+#### Install the client from a release
+
+On an x86_64 or arm64 Linux runner, releases after 0.7.0 save the Rust toolchain and the build:
+
+```yaml title="Inputs that use a release"
+    install: release
+    version: '0.8.0'
+    sha256: <the archive's line in the release's SHA256SUMS, without the file name>
+```
+
+`sha256` is that of the archive for the runner's processor,
+`tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` or
+`…-aarch64-unknown-linux-musl.tar.gz`. A matrix over both needs one value for each. Copy it when you
+choose the version, so that the job accepts that file and no other. If the download fails, the
+checksum differs or the program is not that version, the step fails; it never uses another client.
+The action and the client are versioned apart, so keep the action pinned to a commit that goes with
+the release. The runner needs `curl`, `tar` and `sha256sum`.
 
 Choose which Macs may run the job with `worker-policy`.
 
