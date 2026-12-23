@@ -129,7 +129,7 @@ struct DeviceStreamReceiver {
         // Repeats and packets that came too late to use do not count as received in the report.
         if buffer.counters.duplicates + buffer.counters.late == ignored, let highest = buffer.highest {
             let number = highest + Int64(Int16(bitPattern: packet.sequence &- UInt16(truncatingIfNeeded: highest)))
-            reception.packet(extendedSequence: number, timestamp: packet.timestamp, arrival: time)
+            reception.packet(extendedSequence: number - RTPReorderBuffer.firstCycle, timestamp: packet.timestamp, arrival: time)
             overdue.packet(of: packet.timestamp, at: time)
             lastArrival = time
         }

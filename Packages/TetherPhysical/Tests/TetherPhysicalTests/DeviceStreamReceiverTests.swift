@@ -424,6 +424,28 @@ struct RTCPFeedbackTests {
         #expect(words.count == 11 && words[0] == 0x81c9_0007 && words[8] == 0x81ca_0002)
     }
 
+    /// The highest sequence number in the report that goes out, with the wraps above it (RFC 3550,
+    /// section 6.4.1): a sender takes a wrong count of wraps for packets it never sent.
+    @Test(arguments: [
+        ([5, 6, 7], 7),
+        ([65534, 65535, 0, 1], 0x1_0001),
+        // The first packet to arrive overtook the one before it, which is then too late to use.
+        ([0, 65535, 1], 1),
+        ([1, 0, 2], 2),
+    ] as [([UInt16], UInt32)])
+    func theReportCountsWrapsFromZero(sequences: [UInt16], highest: UInt32) throws {
+        var receiver = DeviceStreamReceiver(sender: StreamSamples.sender, receiver: 9, profile: .standard, tiles: 1, features: StreamFeatureList(""))
+        for (index, sequence) in sequences.enumerated() {
+            let datagram = StillScreenTests.datagram(sequence, time: UInt32(index) * 400, StreamSamples.slice(19))
+            _ = datagram.withUnsafeBytes { receiver.receive($0, at: Double(index) / 60) }
+        }
+        let feedback = receiver.tick(at: 1).feedback
+        let report = try #require(feedback.first { $0[0] == 0x81c9_0007 })
+        #expect(report[2] == StreamSamples.sender)
+        #expect(report[3] == 0)
+        #expect(report[4] == highest)
+    }
+
     @Test func jitterGrowsWithUnevenArrival() {
         var statistics = ReceptionStatistics()
         for index in 0..<200 {

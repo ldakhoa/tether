@@ -68,6 +68,10 @@ struct RTPReorderBuffer {
         var resynchronized = 0
     }
 
+    /// What the extended number of the first packet starts from, so that the packets that were sent
+    /// before it and arrive after it have numbers above zero. RFC 3550 counts from zero.
+    static let firstCycle: Int64 = 65536
+
     var reorderPackets = 48
     var reorderDelay = 0.030
     var capacity = 4096
@@ -94,7 +98,7 @@ struct RTPReorderBuffer {
         if let highest {
             number = highest + Int64(Int16(bitPattern: packet.sequence &- UInt16(truncatingIfNeeded: highest)))
         } else {
-            number = Int64(packet.sequence) + 65536
+            number = Int64(packet.sequence) + Self.firstCycle
         }
         guard let next else {
             self.next = number
