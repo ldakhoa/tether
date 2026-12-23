@@ -333,6 +333,12 @@ local file system for the pool that keeps extended attributes of users (ext4, XF
 `tmpfs` only on newer kernels). It needs no JDK, no command-line tools and no display. Nothing is
 downloaded.
 
+Give the account `/dev/kvm` through the group (`sudo usermod -aG kvm <account>`, then log in again) or
+through a udev rule. An access list set with `setfacl` does not last: each time a virtual machine
+starts, the kernel announces the device again and udev resets the list, so the first emulator starts
+and the next ones are refused. A start that fails this way says that this user cannot open
+`/dev/kvm`.
+
 Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
 for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
 answer:
