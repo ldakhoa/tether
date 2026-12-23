@@ -31,15 +31,17 @@ import TetherCoreTesting
         #expect(statistics.longestDelayMicros >= 40_000)
         let sequences = frames.map(\.sequence)
         #expect(sequences == sequences.sorted())
-        // The display keeps only its newest picture, so of a burst only the last frame is seen;
-        // what is seen still carries the time it was drawn, a whole number of intervals after the
-        // frame before it, with gaps of at least three intervals where a burst was.
+        // The display keeps only its newest picture, so how many frames of a burst are seen depends
+        // on how soon the reader takes them. What is seen carries the time it was drawn, a whole
+        // number of intervals after the frame before it.
         let drawn = frames.map { $0.sourceTime ?? .nan }
         let intervals = zip(drawn, drawn.dropFirst()).map { ($1 - $0) * 60 }
         for interval in intervals {
             #expect(interval >= 0.98 && abs(interval - interval.rounded()) < 0.02, "drawn \(interval) intervals apart")
         }
-        #expect(intervals.contains { $0 > 2.5 }, "longest gap \(intervals.max() ?? 0) intervals")
+        // Nothing arrives while a burst is held back: three frames and the one they come with.
+        let pauses = zip(frames, frames.dropFirst()).map { ($1.arrivalTime - $0.arrivalTime) * 60 }
+        #expect(pauses.contains { $0 > 3 }, "longest pause \(pauses.max() ?? 0) intervals")
     }
 
     @Test func stampedJitterKeepsTheTimeEachFrameWasDrawn() async {
