@@ -158,6 +158,8 @@ struct StreamFrameAssembler {
                 }
                 return offset == bytes.count
             case 49:
+                // The two header bytes, the fragment's own, and at least one of the unit.
+                guard bytes.count >= 4 else { return false }
                 let flags = bytes[2]
                 guard flags & 63 < 48, flags & 192 != 192 else { return false }
                 if flags & 128 != 0 {

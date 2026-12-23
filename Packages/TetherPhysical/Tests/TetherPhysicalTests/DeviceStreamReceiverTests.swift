@@ -385,6 +385,34 @@ struct StreamFrameAssemblerTests {
         #expect(result9 != nil)
     }
 
+    /// Each time the unit's bytes are all there, and one more fragment brings none: RFC 7798 has no such.
+    @Test(arguments: ["start", "middle", "end"])
+    func refusesAFragmentWithoutAPayload(empty: String) {
+        let key = StreamSamples.slice(19, body: Array(repeating: 5, count: 100))
+        var parts = StreamSamples.fragments(of: key, size: 40)
+        func fragment(_ part: Data, flags: UInt8, body: Bool) -> Data {
+            Data([part[0], part[1], (part[2] & 63) | flags]) + (body ? part.dropFirst(3) : Data())
+        }
+        switch empty {
+        case "start":
+            parts.insert(fragment(parts[0], flags: 128, body: false), at: 0)
+            parts[1] = fragment(parts[1], flags: 0, body: true)
+        case "middle":
+            parts.insert(fragment(parts[1], flags: 0, body: false), at: 1)
+        default:
+            parts.append(fragment(parts[2], flags: 64, body: false))
+            parts[2] = fragment(parts[2], flags: 0, body: true)
+        }
+        var assembler = StreamFrameAssembler(tiles: 1, features: features)
+        let refused = run(&assembler, parts.enumerated().map {
+            StreamSamples.packet(UInt16($0.offset), $0.element, time: 5, marker: $0.offset == parts.count - 1)
+        })
+        #expect(refused.isEmpty)
+        #expect(assembler.counters.damaged == 1)
+        let next = run(&assembler, StreamSamples.packets(frames: [[[key]]], firstSequence: 9, size: 40, firstTime: 6))
+        #expect(next.count == 1)
+    }
+
     @Test func aLatePacketCannotJoinTheNextFrame() {
         var assembler = StreamFrameAssembler(tiles: 1, features: features)
         let frames = StreamSamples.packets(frames: [[[StreamSamples.slice(19)]], [[StreamSamples.slice(1)]]])
