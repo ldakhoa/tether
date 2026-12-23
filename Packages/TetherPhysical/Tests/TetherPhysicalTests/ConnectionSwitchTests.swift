@@ -147,6 +147,54 @@ struct ConnectionSwitchTests {
         }
     }
 
+    /// A second phone with the name of the first is listed while the first one's screen is looked for.
+    /// The options leave it out, and still its screen is not taken for the first one's.
+    @Test func aSourceIsMatchedAgainstTheDevicesKnownAtEachLook() async throws {
+        let twins = Mutex(false)
+        let runner: DeviceCtl.Runner = { _, arguments, _, _ in
+            let flag = try #require(arguments.firstIndex(of: "--json-output"))
+            var root = try #require(JSONSerialization.jsonObject(with: FakeDeviceCtl.listing(transport: "wired")) as? [String: Any])
+            var result = try #require(root["result"] as? [String: Any])
+            var devices = try #require(result["devices"] as? [[String: Any]])
+            if twins.withLock({ $0 }) {
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: devices[0]), as: UTF8.self)
+                    .replacingOccurrences(of: "00000000A001", with: "00000000A009")
+                devices.append(try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+            }
+            result["devices"] = devices
+            root["result"] = result
+            try JSONSerialization.data(withJSONObject: root).write(to: URL(fileURLWithPath: arguments[flag + 1]))
+            return ProcessOutput(status: 0, standardOutput: Data(), standardError: Data())
+        }
+        let udid = "00000000-000000000000A001"
+        let backend = PhysicalDeviceBackend(options: PhysicalBackendOptions(onlyUDIDs: [udid]), deviceCtl: DeviceCtl(runner: runner))
+        let known = backend.knownDevices
+        #expect(try await backend.devices().count == 1)
+        #expect(known.others(than: Self.phone).isEmpty)
+
+        // The source appears only after the second listing.
+        let appeared = Mutex(false)
+        let search = Task {
+            try await ScreenCaptureSources.find(
+                udid: udid, coreDeviceID: Fixture.phoneID, name: "Test iPhone", wait: .seconds(3), every: .milliseconds(10),
+                sources: { appeared.withLock { $0 } ? [(uniqueID: "unrelated-id", name: "Test iPhone")] : [] },
+                others: { known.others(than: Self.phone) })
+        }
+        twins.withLock { $0 = true }
+        #expect(try await backend.devices().count == 1)
+        #expect(known.others(than: Self.phone).map(\.name) == ["Test iPhone"])
+        appeared.withLock { $0 = true }
+        await #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) { try await search.value }
+
+        // And without it, by the name.
+        twins.withLock { $0 = false }
+        _ = try await backend.devices()
+        let found = try await ScreenCaptureSources.find(
+            udid: udid, coreDeviceID: Fixture.phoneID, name: "Test iPhone", wait: .zero,
+            sources: { [(uniqueID: "unrelated-id", name: "Test iPhone")] }, others: { known.others(than: Self.phone) })
+        #expect(found.key == .name)
+    }
+
     /// Stands in for the USB screen-capture stream.
     final class FakeCapture: OnDemandDisplay, DeviceAudioPreview {
         let info = DisplayInfo(pixelSize: CGSize(width: 1320, height: 2868), scale: 3)

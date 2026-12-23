@@ -318,23 +318,59 @@ struct DisplayMappingTests {
         #expect(!ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "abcdeg"))
     }
 
-    @Test func captureSourceMatchesByUDIDThenCoreDeviceIDThenAUniqueName() {
+    @Test func captureSourceMatchesByUDIDThenCoreDeviceIDThenAUniqueName() throws {
         let sources = [(uniqueID: "other-id", name: "Test iPad"), (uniqueID: "unrelated-id", name: "Test iPhone")]
         let udid = "00000000-0000A001"
         let coreID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
         // The UDID wins when a source has it.
-        let withUDID = ScreenCaptureSources.match(sources + [(uniqueID: "000000000000a001", name: "x")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(withUDID?.index == 2 && withUDID?.key == .udid)
+        let withUDID = try ScreenCaptureSources.match(sources + [(uniqueID: "000000000000a001", name: "x")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withUDID.index == 2 && withUDID.key == .udid)
         // Newer devices name the source with a UUID: the CoreDevice identifier.
-        let withID = ScreenCaptureSources.match(sources + [(uniqueID: coreID.lowercased(), name: "y")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(withID?.index == 2 && withID?.key == .coreDeviceID)
+        let withID = try ScreenCaptureSources.match(sources + [(uniqueID: coreID.lowercased(), name: "y")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withID.index == 2 && withID.key == .coreDeviceID)
         // Otherwise the one source named like the device.
-        let byName = ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: coreID, name: "Test iPhone")
-        #expect(byName?.index == 1 && byName?.key == .name)
+        let byName = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(byName.index == 1 && byName.key == .name)
         // Never a guess between two sources with the same name, or without a name.
-        #expect(ScreenCaptureSources.match(sources + [(uniqueID: "third-id", name: "Test iPhone")], udid: udid, name: "Test iPhone") == nil)
-        #expect(ScreenCaptureSources.match(sources, udid: udid, name: nil) == nil)
-        #expect(ScreenCaptureSources.match(sources, udid: udid, name: "Missing") == nil)
+        #expect(throws: ScreenCaptureSources.NoMatch.severalSourcesNamed) {
+            try ScreenCaptureSources.match(sources + [(uniqueID: "third-id", name: "Test iPhone")], udid: udid, name: "Test iPhone")
+        }
+        #expect(throws: ScreenCaptureSources.NoMatch.nameless) { try ScreenCaptureSources.match(sources, udid: udid, name: nil) }
+        #expect(throws: ScreenCaptureSources.NoMatch.notListed) { try ScreenCaptureSources.match(sources, udid: udid, name: "Missing") }
+    }
+
+    /// Two phones called the same, and only the other one's screen is on the cable.
+    @Test func aCaptureSourceIsNotTakenByANameThatAnotherDeviceHas() throws {
+        typealias Known = ScreenCaptureSources.KnownDevice
+        let udid = "00000000-0000A001"
+        let sources = [(uniqueID: "unrelated-id", name: "Anna\u{2019}s iPhone")]
+        func match(_ others: [Known]) throws -> ScreenCaptureSources.MatchKey {
+            let found = try ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: "core-1", name: "Anna's iPhone", others: others)
+            return found.key
+        }
+        // As a person reads them: the kind of apostrophe, the case and the spaces do not tell them apart.
+        for name in ["Anna's iPhone", "Anna\u{2019}s\u{a0}iPhone ", "anna's iphone"] {
+            #expect(throws: ScreenCaptureSources.NoMatch.nameOfAnotherDevice) {
+                try match([Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: name)])
+            }
+        }
+        #expect(try match([Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPad")]) == .name)
+        // The same phone under an identifier from an earlier pairing.
+        #expect(try match([Known(udid: "000000000000a001", coreDeviceID: "core-0", name: "Anna's iPhone")]) == .name)
+        // Its own identifier needs no name.
+        let own = try ScreenCaptureSources.match([(uniqueID: "000000000000A001", name: "Anna's iPhone")], udid: udid, name: "Anna's iPhone",
+                                                 others: [Known(udid: "00000000-0000A002", coreDeviceID: "core-2", name: "Anna's iPhone")])
+        #expect(own.key == .udid)
+    }
+
+    /// The other phone was renamed since it was listed, but its source has its identifier.
+    @Test(arguments: ["00000000-0000A002", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"])
+    func aCaptureSourceWithAnotherDevicesIdentifierIsNeverTaken(identifier: String) {
+        let other = ScreenCaptureSources.KnownDevice(udid: "00000000-0000A002", coreDeviceID: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", name: "Old name")
+        #expect(throws: ScreenCaptureSources.NoMatch.sourceOfAnotherDevice) {
+            try ScreenCaptureSources.match([(uniqueID: identifier.lowercased(), name: "Test iPhone")], udid: "00000000-0000A001",
+                                           name: "Test iPhone", others: [other])
+        }
     }
 }
 

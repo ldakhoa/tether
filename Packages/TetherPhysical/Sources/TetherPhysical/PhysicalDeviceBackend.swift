@@ -199,6 +199,19 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var streamSteady: Duration = .seconds(10)
     }
 
+    /// Every real device in the last listing, also those the options leave out: their screens must
+    /// not be taken for that of a device with the same name.
+    final class KnownDevices: Sendable {
+        private let listed = Mutex<[ScreenCaptureSources.KnownDevice]>([])
+
+        func others(than id: DeviceID) -> [ScreenCaptureSources.KnownDevice] {
+            listed.withLock { $0.filter { $0.coreDeviceID != id.rawValue } }
+        }
+
+        fileprivate func set(_ devices: [ScreenCaptureSources.KnownDevice]) { listed.withLock { $0 = devices } }
+    }
+
+    let knownDevices = KnownDevices()
     let timing: WatchTiming
     /// Opens a device's live USB stream for a session; tests replace it.
     let captureOpener: PhysicalDeviceSession.CaptureOpener
@@ -237,7 +250,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.deviceCtl = DeviceCtl(environment: options.environment, streamsDisplayChanges: true,
             panelPreview: Self.panelPreview(bundle: Bundle.main.bundleURL, executable: Bundle.main.executableURL))
         self.timing = WatchTiming()
-        self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess, known: knownDevices)
         self.streamStarter = nil
         self.decodes444 = DeviceStreamSupport.decodes444InHardware
         self.streamLedgers = Self.streamLedgers
@@ -264,7 +277,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.options = options
         self.deviceCtl = deviceCtl
         self.timing = timing
-        self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess, known: knownDevices)
         self.streamStarter = streamStarter
         self.decodes444 = decodes444
         self.streamLedgers = streamLedgers ?? Self.streamLedgers
@@ -281,12 +294,12 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         StreamLedger(folder: streamLedgers.appending(path: id.rawValue))
     }
 
-    static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
+    private static func screenCaptureOpener(asksForAccess: Bool, known: KnownDevices) -> PhysicalDeviceSession.CaptureOpener {
         { record, fallbackInfo in
             guard let udid = record.udid else { return nil }
             return await ScreenCaptureDisplay.open(
                 udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name,
-                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess
+                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess, others: { known.others(than: record.descriptor.id) }
             )
         }
     }
@@ -341,6 +354,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let started = ContinuousClock.now
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
         let only = options.onlyUDIDs
+        knownDevices.set(list.devices.compactMap { PhysicalMapping.record(for: $0) }.map {
+            ScreenCaptureSources.KnownDevice(udid: $0.udid, coreDeviceID: $0.descriptor.id.rawValue, name: $0.descriptor.name)
+        })
         var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
         for device in list.devices {
             guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
