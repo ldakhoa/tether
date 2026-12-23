@@ -519,7 +519,7 @@ interface Reason {
 
 /** Sent as `x-tether-client`, so that a hub can say when this client is too old for it. The version
  *  is Tether's own; a test compares them. */
-export const CLIENT = 'fleet-node/0.7.0';
+export const CLIENT = 'fleet-node/0.8.0';
 
 /** A question before several holds end names twenty of them. */
 const LONGEST_REFUSAL = 64 * 1024;
