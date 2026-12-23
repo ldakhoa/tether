@@ -1361,6 +1361,48 @@ struct ConnectionSwitchTests {
         await phone.close()
     }
 
+    /// The cable is pulled or plugged in, and the stream's own look at the devices is the first to see it.
+    @Test(arguments: [("wired", "localNetwork"), ("localNetwork", "wired")])
+    func aStreamStartsOverTheConnectionTheDeviceIsOnNow(before: String, after: String) async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource()
+        let phone = try await StreamingPhone(transport: before, capture: captures, stream: stream) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { phone.streams })
+        await phone.leave()
+        #expect(try await phone.reaches { !phone.session.isStreaming })
+        phone.deviceCtl.setTransport(after)
+        phone.watch()
+        #expect(try await phone.reaches { stream.startCount == 2 && phone.streams })
+        #expect(phone.session.device.connection == (after == "wired" ? .usb : .wifi))
+        #expect(try await phone.reaches { phone.session.mirrorDescription.hasSuffix(after == "wired" ? "USB" : "Wi-Fi") })
+        // Nothing counted against the sharper profile.
+        #expect(stream.profiles == [.remoteDesktop, .remoteDesktop])
+        #expect(phone.session.mirror.withLock { $0.displayStream.policy.failures.isEmpty })
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
+    @Test func aFoldableThatLeftTheCableIsNotCaptured() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource(size: (704, 1000))
+        let phone = try await StreamingPhone(capture: captures, stream: stream, panel: "inner")
+        #expect(try await phone.reaches { phone.streams })
+        await phone.leave()
+        #expect(try await phone.reaches { !phone.session.isStreaming })
+        phone.deviceCtl.setTransport("localNetwork")
+        phone.watch()
+        #expect(try await phone.reaches { phone.session.device.connection == .wifi })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(stream.startCount == 1)
+        #expect(captures.openCount == 0)
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "Screenshots" })
+
+        try await phone.move(to: "wired")
+        #expect(try await phone.reaches { phone.streams })
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
     @Test func aDeviceOverAConnectionOfAnUnknownKindStreams() async throws {
         let stream = FakeStreamSource()
         let phone = try await StreamingPhone(transport: "somethingNew", capture: FakeCaptureSource(), stream: stream)

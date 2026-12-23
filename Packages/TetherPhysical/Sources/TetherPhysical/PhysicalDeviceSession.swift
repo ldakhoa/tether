@@ -426,8 +426,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     private func streamCoreDevice(_ panel: ActiveDisplay, helper: URL) async -> Bool {
         guard let devices = try? await deviceCtl.run(["list", "devices"], as: DeviceListResult.self,
             operation: "locate the video tunnel", timeout: .seconds(5)),
-            let listed = devices.devices.first(where: { $0.identifier == device.id.rawValue }),
-            PhysicalMapping.record(for: listed)?.descriptor.connection == .usb,
+            let listed = devices.devices.first(where: { $0.identifier == device.id.rawValue }) else { return false }
+        // `streamPanels` waits for the cable by itself.
+        if follows(listed, awayFrom: .usb) { return true }
+        guard PhysicalMapping.record(for: listed)?.descriptor.connection == .usb,
             listed.featureIdentifiers.contains("com.apple.coredevice.feature.startmediastream"),
             let address = PhysicalMapping.tunnelAddress(of: listed) else { return false }
         let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id,

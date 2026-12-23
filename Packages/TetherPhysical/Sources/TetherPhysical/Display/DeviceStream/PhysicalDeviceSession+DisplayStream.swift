@@ -196,7 +196,11 @@ extension PhysicalDeviceSession {
                 mirror.displayStream.starting = false
             }
         }
-        guard let (address, displayID) = await streamTarget() else {
+        let (address, displayID): (String, Int)
+        switch await streamTarget(over: connection) {
+        case .found(let found, let display): (address, displayID) = (found, display)
+        case .moved: return .unwanted
+        case .unreachable:
             guard !Task.isCancelled, isWanted(display, over: connection) else { return .unwanted }
             return .stopped(reason: "The device's display service could not be reached", time: HostClock.now)
         }
@@ -275,16 +279,36 @@ extension PhysicalDeviceSession {
         }
     }
 
-    /// The device's address on the CoreDevice tunnel and the identifier of its main display.
-    private func streamTarget() async -> (address: String, display: Int)? {
+    private enum StreamTarget {
+        /// The device's address on the CoreDevice tunnel and the identifier of its main display.
+        case found(address: String, display: Int)
+        /// The device is on another connection than the session knew, which follows it now.
+        case moved
+        case unreachable
+    }
+
+    /// Looks up where the device can be reached, for a stream meant to run over `connection`.
+    private func streamTarget(over connection: DeviceConnection) async -> StreamTarget {
         guard let devices = try? await deviceCtl.run(["list", "devices"], as: DeviceListResult.self,
                                                      operation: "locate the video tunnel", timeout: .seconds(5)),
-              let listed = devices.devices.first(where: { $0.identifier == device.id.rawValue }),
-              PhysicalMapping.offersDisplayStream(features: listed.featureIdentifiers),
+              let listed = devices.devices.first(where: { $0.identifier == device.id.rawValue }) else { return .unreachable }
+        // The tunnel goes over the cable or the air whichever the session believes, and what is allowed
+        // and measured depends on that: no stream starts before the session knows.
+        if follows(listed, awayFrom: connection) { return .moved }
+        guard PhysicalMapping.offersDisplayStream(features: listed.featureIdentifiers),
               let address = PhysicalMapping.tunnelAddress(of: listed),
               let displays = try? await readDisplays(timeout: .seconds(10)),
-              let display = displays.primary?.displayId else { return nil }
-        return (address, display)
+              let display = displays.primary?.displayId else { return .unreachable }
+        return .found(address: address, display: display)
+    }
+
+    /// Has the session follow a device that is listed on another connection than `connection`. False
+    /// when it is still there, or its connection is of a kind that says nothing.
+    func follows(_ listed: DCDevice, awayFrom connection: DeviceConnection) -> Bool {
+        guard let descriptor = PhysicalMapping.record(for: listed)?.descriptor, let now = descriptor.connection,
+              now != connection else { return false }
+        follow(descriptor)
+        return true
     }
 
     /// The mirror's source in a few words from what the running stream measured, for example
