@@ -1358,13 +1358,19 @@ the combined frame and gesture distributions. `--trace` saves the raw timeline a
 
 ### The timeline in the page
 
-On a 60 FPS H.264 simulator stream, the host watches for repeated pairs of display updates
-within one third of a frame interval. After two pairs within 200 ms, it gives each new tick
-up to one third of an interval to collect its second update. The wait ends as soon as the
-second update arrives. The latest picture then goes
-through normal rate limiting. This prevents extra compositor callbacks from consuming the
-encoder's burst allowance. The window expires after 200 ms without another pair and resets
-on a display change or keyframe request.
+A simulator publishes an animation's tick and what the app changed in it as two updates, usually
+2 to 6 ms apart. On a 60 FPS H.264 simulator stream the host watches for such pairs, up to half a
+frame interval apart. After two of them within 200 ms it encodes each tick once: as soon as the
+tick's second update arrives, or when that is half a millisecond later than it came in 95% of
+the last 24 pairs. A second update after that goes with the next tick. Without this rule the extra
+updates use up the encoder's burst allowance, which a source at the stream's own rate never gives
+back, and every later picture waits up to a whole interval for its turn. The rule ends after 200 ms
+without another pair and resets on a display change or keyframe request.
+
+While the viewer touches the simulator, and for a second after the last input, both updates of a tick
+are encoded, so the answer to a touch does not wait for the other update. They go a quarter of an
+interval apart, or as long as the encoder has lately taken for a picture, and the allowance comes back
+at 90 pictures a second. An encoder that takes more than half an interval keeps to one picture a tick.
 
 With `?bench` in the address, `src/lib/bench.ts` records what happened to every video frame and
 exposes `globalThis.tetherBench`. Without it nothing is recorded and no animation-frame loop runs;

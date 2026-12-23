@@ -124,6 +124,8 @@ actor StreamPipeline {
     private var allowsQueuedTouches = false
     // VideoToolbox can finish pending callbacks while its session is being invalidated.
     private let videoStopped = Mutex(false)
+    /// When the viewer last touched the device or pressed a key or button of it.
+    private let lastInput = Mutex<ContinuousClock.Instant?>(nil)
     private let sequence = SequenceCounter()
     private let statistics = StreamStatistics()
     /// Receives a line of statistics once a second while the stream runs; nil for none.
@@ -621,6 +623,7 @@ actor StreamPipeline {
                 restingEncoder?.encoder.invalidate()
                 restingEncoder = nil
                 codec = .mjpeg
+                pacer.reset()
             }
         }
         if codec == .mjpeg {
@@ -801,6 +804,8 @@ actor StreamPipeline {
         restingEncoder?.encoder.invalidate()
         restingEncoder = nil
         codec = .mjpeg
+        // What the pacer has learned of a simulator's ticks is for H.264 only.
+        pacer.reset()
         mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
         sendFormat(info())
         statisticsLog?("stream \(streamID): moved to JPEG: \(Self.describe(reason))")
@@ -921,6 +926,11 @@ actor StreamPipeline {
         if let access { access.whileValid(send) } else { send() }
     }
 
+    /// The viewer's input is on its way to the device: what it changes is wanted at once.
+    nonisolated func inputArrived() {
+        lastInput.withLock { $0 = .now }
+    }
+
     private var congestionLimit: Int {
         Int(bitrate.queueLimitBytes())
     }
@@ -939,7 +949,10 @@ actor StreamPipeline {
         let fps = self.fps(for: frame.pixelSize)
         if fps != pacer.fps { pacer.setRate(fps) }
         if fps == 60, codec == .h264, session.device.kind == .simulator {
-            pacer.simulatorUpdate(at: .now)
+            let now = ContinuousClock.now
+            // As long as the page itself goes on putting quickness first after an input.
+            let touched = lastInput.withLock { $0 }.map { now - $0 < .seconds(1) } ?? false
+            pacer.simulatorUpdate(at: now, touched: touched, encodeTime: encoder?.encodeTime ?? .zero)
         }
         lastArrivalMicros = arrivedMicros
         refillSharpenings()

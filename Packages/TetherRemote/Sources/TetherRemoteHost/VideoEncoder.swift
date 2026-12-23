@@ -69,6 +69,10 @@ final class VideoEncoder: @unchecked Sendable {
     private let gaveFrame = Atomic(false)
     /// Whether a frame has come out of this encoder.
     var hasGivenFrame: Bool { gaveFrame.load(ordering: .relaxed) }
+    private let encodeTimes = Mutex<Duration?>(nil)
+    /// How long a picture takes on its way through the encoder, over the last pictures; zero before
+    /// the first has come out.
+    var encodeTime: Duration { encodeTimes.withLock { $0 } ?? .zero }
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
@@ -266,6 +270,7 @@ final class VideoEncoder: @unchecked Sendable {
             DispatchQueue.global().async { lost?(report) }
             return
         }
+        let begun = ContinuousClock.now
         var source: Unmanaged<CVPixelBuffer>?
         let surfaceRef = unsafeBitCast(surface, to: IOSurfaceRef.self)
         guard CVPixelBufferCreateWithIOSurface(nil, surfaceRef, nil, &source) == kCVReturnSuccess, let source = source?.takeRetainedValue() else {
@@ -317,6 +322,8 @@ final class VideoEncoder: @unchecked Sendable {
                 return
             }
             self?.gaveFrame.store(true, ordering: .relaxed)
+            let time = ContinuousClock.now - begun
+            self?.encodeTimes.withLock { $0 = $0.map { $0 + (time - $0) / 8 } ?? time }
             output(frame)
         }
         guard status == noErr else {

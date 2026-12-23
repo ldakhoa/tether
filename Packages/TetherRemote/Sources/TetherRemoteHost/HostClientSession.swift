@@ -323,11 +323,14 @@ actor HostClientSession {
             newestFold[deviceID] = requestID
             runningFolds[deviceID]?.cancel()
             input.send(message, to: deviceID, grant: grant)
-        case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _),
-             .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
+        case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _):
+            for stream in streams.values where stream.deviceID == deviceID { stream.inputArrived() }
+            input.send(message, to: deviceID, grant: grant)
+        case .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
             input.send(message, to: deviceID, grant: grant)
         case .foldableTouches(let streamID, _, _):
             guard let stream = streams[streamID] else { return }
+            stream.inputArrived()
             input.send(message, to: stream.deviceID, grant: grant)
         case .listTools(let requestID):
             listTools(requestID: requestID)

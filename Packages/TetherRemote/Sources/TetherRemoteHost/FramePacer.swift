@@ -11,8 +11,9 @@ import Foundation
 /// - Spacing: at least half an interval since the last encode. This coalesces closely spaced
 ///   compositor updates and leaves room for jitter at the stream's target rate.
 ///
-/// A simulator that repeatedly publishes two updates per tick also gets a short window in
-/// which the second update can replace the first. A single update still has a deadline.
+/// A simulator that repeatedly publishes two updates a tick is sampled once a tick, after the
+/// second. A tick without one still has a deadline. While the viewer touches the simulator, each
+/// update goes as soon as the encoder is free: the answer to a touch does not wait for company.
 struct FramePacer {
     private(set) var fps: Int
     private(set) var interval: Duration
@@ -24,10 +25,16 @@ struct FramePacer {
     /// The credit as of `creditTime`.
     private var credit: Double
     private var creditTime: ContinuousClock.Instant?
-    private var lastUpdate: ContinuousClock.Instant?
+    /// The update that began the simulator's present tick, and whether the tick was encoded.
+    private var tick: ContinuousClock.Instant?
+    private var tickEncoded = false
+    /// How long after the first update of their tick the last second ones came.
+    private var pairLags: [Duration] = []
     private var lastPair: ContinuousClock.Instant?
     private var pairingUntil: ContinuousClock.Instant?
     private var collectUntil: ContinuousClock.Instant?
+    /// The least time between two encodes while the viewer touches the simulator, else nil.
+    private var touchedGap: Duration?
 
     init(fps: Int) {
         let fps = max(fps, 1)
@@ -46,25 +53,53 @@ struct FramePacer {
         minimumGap = next.minimumGap
         burst = next.burst
         credit = min(credit, burst)
+        touchedGap = nil
     }
 
-    /// CoreSimulator can publish an animation tick and the app's update a few milliseconds
-    /// apart. Once these pairs recur, sample both together, before they exhaust the burst
-    /// and leave the stream waiting for credit at an arbitrary point between ticks.
-    mutating func simulatorUpdate(at now: ContinuousClock.Instant) {
-        let span = interval / 3
+    /// CoreSimulator publishes an animation's tick and what the app changed in it as two updates,
+    /// a few milliseconds apart. Encoding both spends the credit, which a source at the stream's
+    /// own rate never gives back: the stream would go on at an arbitrary place between two ticks,
+    /// with every picture late. So once pairs recur, each tick is encoded once: when its second
+    /// update comes, or when that is later than it has been in nearly all of the last ticks. A
+    /// second update that comes after that goes with the next tick.
+    ///
+    /// `touched` says that the viewer is touching the simulator, or was a moment ago. Then both
+    /// updates of a tick are encoded, a quarter of an interval apart or as long as the encoder
+    /// needs for a picture (`encodeTime`), and the credit comes back half as fast again, which
+    /// covers what a simulator publishes. An encoder that needs more than half an interval has no
+    /// time for them.
+    mutating func simulatorUpdate(
+        at now: ContinuousClock.Instant, touched: Bool = false, encodeTime: Duration = .zero
+    ) {
         let window = interval * 12
-        defer { lastUpdate = now }
-        guard let lastUpdate else { return }
-        if now - lastUpdate <= span {
-            // The second picture has arrived. Its deadline was for a missing partner,
-            // so only the normal spacing and rate limits can still hold it back.
-            collectUntil = nil
-            if let lastPair, now - lastPair < window { pairingUntil = now + window }
-            lastPair = now
-        } else if let pairingUntil, now < pairingUntil {
-            collectUntil = now + span
+        collectUntil = nil
+        let quick = touched && encodeTime <= interval / 2
+        touchedGap = quick ? max(interval / 4, encodeTime) : nil
+        // Two updates half an interval apart are one pair or two ticks. The longer reach while pairs
+        // recur keeps the stream from changing its mind from tick to tick.
+        guard let tick, now - tick < interval * (isPairing(at: now) ? 0.6 : 0.5) else {
+            tick = now
+            tickEncoded = false
+            if !quick, isPairing(at: now) { collectUntil = now + partnerWait }
+            return
         }
+        pairLags.append(now - tick)
+        if pairLags.count > 24 { pairLags.removeFirst() }
+        if let lastPair, now - lastPair < window { pairingUntil = now + window }
+        lastPair = now
+        // Some of the credit is kept for the ticks, whose distance varies.
+        if !quick, tickEncoded, isPairing(at: now) || credit(at: now) < 3 { collectUntil = tick + interval * 1.1 }
+    }
+
+    private func isPairing(at now: ContinuousClock.Instant) -> Bool {
+        pairingUntil.map { now < $0 } ?? false
+    }
+
+    /// How long a tick waits for its second update.
+    private var partnerWait: Duration {
+        guard !pairLags.isEmpty else { return interval / 3 }
+        let usual = pairLags.sorted()[min(pairLags.count - 1, pairLags.count * 95 / 100)]
+        return min(usual + .microseconds(500), interval * 0.6)
     }
 
     /// Nil when a picture may be encoded at `now`, else how long it has to wait.
@@ -72,10 +107,11 @@ struct FramePacer {
         guard let lastEncode else { return nil }
         var wait = Duration.zero
         if let collectUntil, collectUntil > now { wait = collectUntil - now }
-        if now < lastEncode + minimumGap { wait = max(wait, lastEncode + minimumGap - now) }
+        let gap = touchedGap ?? minimumGap
+        if now < lastEncode + gap { wait = max(wait, lastEncode + gap - now) }
         let available = credit(at: now)
         // A hair short (rounding, after a wait of exactly the shortfall) counts as enough.
-        if available < 0.999 { wait = max(wait, interval * (1 - available)) }
+        if available < 0.999 { wait = max(wait, interval * (1 - available) / refill) }
         return wait > .zero ? wait : nil
     }
 
@@ -85,20 +121,26 @@ struct FramePacer {
         credit = max(credit(at: now) - 1, 0)
         creditTime = now
         lastEncode = now
+        tickEncoded = true
     }
 
     /// Lets the next picture go at once (a keyframe the client asked for).
     mutating func reset() {
         lastEncode = nil
-        lastUpdate = nil
+        tick = nil
+        pairLags = []
         lastPair = nil
         pairingUntil = nil
         collectUntil = nil
+        touchedGap = nil
     }
 
     private func credit(at now: ContinuousClock.Instant) -> Double {
         guard let creditTime else { return credit }
-        return min(burst, credit + max(0, (now - creditTime) / interval))
+        return min(burst, credit + max(0, (now - creditTime) / interval) * refill)
     }
+
+    /// How much faster than the stream's rate the credit comes back.
+    private var refill: Double { touchedGap == nil ? 1 : 1.5 }
 }
 #endif
