@@ -1763,6 +1763,8 @@ export class Mirror {
     }
     const decision = this.#presenter.takeEarly(now);
     if (!decision) return;
+    // A picture painted for this refresh that a newer one now covers was never shown.
+    this.#finishPresentation(false);
     this.#skip(decision.skipped);
     this.#show(decision.show, undefined, bench ? this.#presenter.addedDelayMs(now) : undefined);
   }

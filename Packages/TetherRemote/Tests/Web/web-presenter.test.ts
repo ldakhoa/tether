@@ -273,6 +273,63 @@ check('a second arrival cannot overwrite a submitted picture, and clearing a str
   assert.equal(presenter.refresh(543).show?.value, 0);
 });
 
+check('during a gesture the answer to a touch is painted over the tick it belongs to', () => {
+  const touched = steadyPresenter();
+  touched.interacted(501, 5);
+  touched.add(500_000, 30, 502);
+  assert.equal(touched.takeEarly(506)?.show.value, 30);
+  touched.add(504_000, 31, 507);
+  assert.equal(touched.earlyDelayMs(507), 0);
+  assert.equal(touched.takeEarly(507)?.show.value, 31);
+  assert.equal(touched.length, 0);
+  assert.deepEqual(touched.refresh(510), { show: null, skipped: [] });
+  // The next tick goes on as usual.
+  touched.add(516_667, 32, 519);
+  assert.equal(touched.takeEarly(520)?.show.value, 32);
+  touched.add(533_333, 33, 525);
+  assert.equal(touched.takeEarly(525), null, 'the next step keeps its own refresh');
+
+  const watched = steadyPresenter();
+  watched.add(500_000, 30, 502);
+  assert.equal(watched.takeEarly(506)?.show.value, 30);
+  watched.add(504_000, 31, 507);
+  assert.equal(watched.takeEarly(507), null, 'nobody waits for an answer');
+});
+
+check('of two waiting pictures of the same tick, the newer one is painted', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  presenter.add(500_000, 30, 502);
+  presenter.add(504_000, 31, 505);
+  const early = presenter.takeEarly(506);
+  assert.equal(early?.show.value, 31);
+  assert.deepEqual(early?.skipped.map((frame) => frame.value), [30]);
+});
+
+check('a simulator that publishes every tick twice keeps its timeline and shows every answer', () => {
+  const presenter = steadyPresenter();
+  const step = 1000 / 60;
+  const shown: number[] = [];
+  let painted: number | undefined;
+  let latest: number | undefined;
+  for (let i = 30; i < 330; i++) {
+    const tick = i * step;
+    // The person drags; the tick shows the old position, the app's answer follows 5 ms later.
+    presenter.interacted(tick, 5);
+    for (const [captured, value] of [[tick, i - 0.5], [tick + 5, i]]) {
+      presenter.add(captured * 1000, value, captured + 2);
+      const wait = presenter.earlyDelayMs(captured + 2);
+      if (wait === null || captured + 2 + wait >= tick + 9.5) continue;
+      painted = presenter.takeEarly(captured + 2 + wait + 0.01)?.show.value ?? painted;
+    }
+    if (painted !== undefined && painted !== latest) shown.push(latest = painted);
+    const late = presenter.refresh(tick + 10).show?.value;
+    if (late !== undefined) painted = late;
+  }
+  // Each refresh shows the answer to the touch of its own tick.
+  assert.deepEqual(shown.slice(-200), Array.from({ length: 200 }, (_, n) => 130 + n));
+});
+
 check('a later frame in the queue does not delay the single picture due next', () => {
   const presenter = new Presenter<number>();
   const step = 1000 / 60;

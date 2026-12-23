@@ -24,12 +24,14 @@
 //   A frame within half an interval of the step the frame before took is a newer picture of that
 //   step (a source that published a step twice, the second time late): it takes the same place, so
 //   that the refresh shows it and passes over the older picture, rather than taking the next step
-//   and being passed over itself. A frame that comes right behind one that jumped a step, and
-//   nearer to that step, shows that the one before was late: that one moves back to the step it
-//   jumped over, one interval before the new one, which takes its step, so that a late frame is
-//   shown on the source's cadence rather than where its late stamp put it. Until a line has a dozen
-//   frames, frames are placed at their capture times, and their steps are counted from the median
-//   gap between them: one step, unless a gap is within a quarter of two median gaps or longer.
+//   and being passed over itself. A simulator does that whenever the app's own change follows the
+//   display's tick, which says nothing against a line that keeps the display's pace. A frame that
+//   comes right behind one that jumped a step, and nearer to that step, shows that the one before
+//   was late: that one moves back to the step it jumped over, one interval before the new one,
+//   which takes its step, so that a late frame is shown on the source's cadence rather than where
+//   its late stamp put it. Until a line has a dozen frames, frames are placed at their capture
+//   times, and their steps are counted from the median gap between them: one step, unless a gap is
+//   within a quarter of two median gaps or longer.
 //   A gap of more than five frames of the cadence is a pause and starts a new line at once: a host
 //   that sends a still picture again to sharpen it does so a tenth of a second apart, and those
 //   pictures must not count as late frames of the movement that follows.
@@ -282,6 +284,8 @@ export class Presenter<T> {
   #lastRefresh: number | null = null;
   #submitted = false;
   #lastDrawMs = -Infinity;
+  /** The place on the timeline of the picture last painted between two refreshes. */
+  #paintedMs = -Infinity;
 
   // The delay. A frame is due at its place on the timeline plus an offset, which also holds the
   // difference between the host's clock and the page's and the time it takes a frame to arrive.
@@ -421,7 +425,10 @@ export class Presenter<T> {
     const dueThrough = next - offset;
     if (this.#queue[0].timelineMs > dueThrough) return null;
     let index: 0 | 1 = 0;
-    if (this.#queue.length > 1 && this.#queue[1].timelineMs <= dueThrough) {
+    if (this.#queue.length === 2 && this.#queue[1].timelineMs - this.#queue[0].timelineMs < this.#refreshMs / 2) {
+      // Two pictures of the same step: the newer one has all that the older one shows.
+      index = 1;
+    } else if (this.#queue.length > 1 && this.#queue[1].timelineMs <= dueThrough) {
       // Input can delay delivery until just after a refresh. If its picture
       // and the next one then arrive together, the first already missed its
       // slot. Paint the second now instead of waiting a full refresh to skip
@@ -443,19 +450,35 @@ export class Presenter<T> {
     return index;
   }
 
+  /**
+   * Whether the waiting picture is a newer one of the step that has just been painted for the next
+   * refresh. A simulator can publish its display's tick and, a few milliseconds later, what the app
+   * made of a touch. The page would show the tick, and pass over the answer when the next tick comes.
+   * So while the person's hand is on the device, the answer is painted over the tick.
+   */
+  #replacesPainted(nowMs: number): boolean {
+    return this.#submitted && this.#queue.length === 1 && this.#lastRefresh !== null && this.#matchesRefresh()
+      && nowMs < this.#lastRefresh + this.#refreshMs && nowMs - this.#interactedAt < this.#interactiveHold
+      && this.#queue[0].timelineMs - this.#paintedMs < this.#refreshMs / 2;
+  }
+
   earlyDelayMs(nowMs: number): number | null {
+    if (this.#replacesPainted(nowMs)) return 0;
     if (this.#earlyIndex(nowMs) === null) return null;
     // Don't follow a late frame with a second paint only a few milliseconds later.
     return Math.max(0, this.#lastDrawMs + this.#refreshMs * EARLY_SPACING - nowMs);
   }
 
   takeEarly(nowMs: number): { show: QueuedFrame<T>; skipped: QueuedFrame<T>[] } | null {
+    if (this.#replacesPainted(nowMs)) return { show: this.#queue.shift()!, skipped: [] };
     const index = this.#earlyIndex(nowMs);
     if (index === null || nowMs < this.#lastDrawMs + this.#refreshMs * EARLY_SPACING) return null;
     this.#submitted = true;
     this.#lastDrawMs = nowMs;
     const skipped = index === 1 ? this.#queue.splice(0, 1) : [];
-    return { show: this.#queue.shift()!, skipped };
+    const show = this.#queue.shift()!;
+    this.#paintedMs = show.timelineMs;
+    return { show, skipped };
   }
 
   #matchesRefresh(): boolean {
@@ -531,6 +554,7 @@ export class Presenter<T> {
   clear(): QueuedFrame<T>[] {
     this.#submitted = false;
     this.#lastDrawMs = -Infinity;
+    this.#paintedMs = -Infinity;
     const dropped = this.#queue;
     this.#queue = [];
     this.#captures = [];
@@ -658,6 +682,8 @@ export class Presenter<T> {
       if (!jumped && gap > line.period / 2 && line.period > this.#refreshMs * (1 + CADENCE_TOLERANCE)) {
         return { timeline: this.#restart(capture), previous: null };
       }
+      // At the display's own pace a step has one refresh, however many pictures the source gives it.
+      if (this.#matchesRefresh()) return { timeline: at(lastStep), previous: null };
       return { timeline: this.#misfit(capture, at(lastStep)), previous: null };
     }
     // Never more steps than the gap since that frame holds: the line's own error must not count as

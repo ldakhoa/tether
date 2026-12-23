@@ -1555,6 +1555,11 @@ with a simulated stream and display:
   them so a newer update can still win. The benchmark measures the draw and the
   next refresh separately.
   Replay models the refresh decision without the early paint.
+- A simulator can publish a step twice: the tick, then a few milliseconds later the app's
+  answer to the touch. During input the host sends both, so the picture painted early may be
+  one that its answer follows before the refresh. The page then paints the answer over it at
+  once, whatever the time since the last paint, and counts the covered picture as passed over.
+  When both wait already, it paints the newer one. Neither takes the timeline off its line.
 - At the callback, a single picture that rounded up to a two-step gap can still fill the
   otherwise empty refresh if the captures were less than 1.75 steps apart and the source
   matches the display rate. The next arrival still corrects the timeline as usual.
