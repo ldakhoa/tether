@@ -750,10 +750,7 @@ impl Fleet {
     pub async fn stop(&mut self) {
         let Some(hub) = self.hub.take() else { return };
         hub.shutdown().await;
-        eventually("the hub's address is free", async || {
-            std::net::TcpListener::bind(self.address).is_ok()
-        })
-        .await;
+        eventually("the hub's address is free", async || is_free(self.address)).await;
     }
 
     pub async fn restart(&mut self) {
@@ -807,8 +804,16 @@ fn free_address() -> SocketAddr {
             let port = FIRST + (start.wrapping_add(next)) % COUNT;
             SocketAddr::from(([127, 0, 0, 1], port))
         })
-        .find(|address| std::net::TcpListener::bind(address).is_ok())
+        .find(|address| is_free(*address))
         .expect("a free port")
+}
+
+/// Whether nothing listens on `address`. This connects instead of listening there for a moment:
+/// a program that another test starts at that moment would hold the listening socket until it
+/// runs, and the hub that is about to listen there would find its address in use.
+fn is_free(address: SocketAddr) -> bool {
+    std::net::TcpStream::connect(address)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 impl Drop for Fleet {
