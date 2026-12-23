@@ -188,28 +188,40 @@ fn another_component_waits_and_is_busy_at_its_limit() {
     assert_eq!(mac.tools.changes().len(), 1);
 }
 
+// The deadline includes inventory and process startup. Give the stand-ins time to
+// start their child or write the partial image even on a busy test runner.
+const INSTALLER_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn assert_child_stopped(mac: &Mac) {
+    let path = mac.tools.folder().join("child");
+    let child = fs::read_to_string(&path).expect("the installer must have started its child");
+    let alive = rustix::process::test_kill_process(
+        rustix::process::Pid::from_raw(child.trim().parse().unwrap()).unwrap(),
+    );
+    assert!(alive.is_err(), "the installer's own child still runs");
+    fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn a_timeout_and_a_stop_end_the_installer_and_everything_it_started() {
     let mac = Mac::new();
     mac.tools.mode("slow");
     let refusal = mac
-        .install_with(&ios("26.0"), Duration::from_millis(900), None)
+        .install_with(&ios("26.0"), INSTALLER_TIMEOUT, None)
         .unwrap_err();
     assert_eq!(refusal.reason, Reason::InstallTimeout);
     assert!(refusal.started);
-    let child = fs::read_to_string(mac.tools.folder().join("child")).unwrap();
-    let alive = rustix::process::test_kill_process(
-        rustix::process::Pid::from_raw(child.trim().parse().unwrap()).unwrap(),
-    );
-    assert!(alive.is_err(), "the installer's own child still runs");
+    assert_child_stopped(&mac);
     assert!(mac.list(Platform::Ios).unwrap().is_empty());
 
     std::thread::scope(|scope| {
         let running = scope.spawn(|| mac.install(&ios("18.5")));
         mac.tools
             .wait_for_call("xcodebuild -downloadPlatform iOS -buildVersion 18.5");
+        mac.tools.wait_for_download();
         mac.cancel.set();
         assert_eq!(Mac::reason(running.join().unwrap()), Reason::Stopped);
+        assert_child_stopped(&mac);
     });
 }
 
@@ -217,7 +229,7 @@ fn a_timeout_and_a_stop_end_the_installer_and_everything_it_started() {
 fn a_killed_android_installer_leaves_nothing_that_counts_as_installed() {
     let mac = Mac::new();
     mac.tools.mode("slow");
-    let timeout = mac.install_with(&android("35"), Duration::from_millis(900), None);
+    let timeout = mac.install_with(&android("35"), INSTALLER_TIMEOUT, None);
     assert_eq!(Mac::reason(timeout), Reason::InstallTimeout);
     let row = &mac.list(Platform::Android).unwrap()[0];
     assert_eq!((row.state, row.installed_at), (RowState::Incomplete, None));
