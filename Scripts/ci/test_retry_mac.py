@@ -11,7 +11,7 @@ class RetryMac(unittest.TestCase):
         self.run = dict(id=10, path=".github/workflows/swift.yml", event="pull_request",
                         run_attempt=1, status="completed", conclusion="failure",
                         pull_requests=[dict(number=7)], head_sha="abc")
-        self.job = dict(id=20, name="macOS checks", labels=["macos-26"], run_attempt=1,
+        self.job = dict(id=20, name="macOS checks", labels=["xcode-27"], run_attempt=1,
                         status="completed", conclusion="cancelled", runner_id=0, steps=[],
                         check_run_url="https://example.com/check-runs/30")
         self.jobs = [self.job, dict(conclusion="success"), dict(conclusion="skipped")]

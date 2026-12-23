@@ -63,8 +63,9 @@ sections below it say how simulators, emulators and foldables are managed.
 
 Apple and Google release new systems every year, and Tether drives some of Apple's tools through
 private interfaces that can change with them. Tether needs macOS 26 or later. The automated checks
-run on GitHub's `macos-26` runners with their default Xcode, so a newer Xcode or system can work
-before any check covers it.
+build and test the app and the Swift packages with Xcode 27.2 on GitHub's `xcode-27` runners. The
+live simulator tests run on its `macos-26` runners with their default Xcode. A newer Xcode or
+system can work before any check covers it.
 
 "Experimental" means that the part is built and may work, but is not exercised by the checks and
 has not been confirmed on that hardware or version. Treat a failure there as a bug to report, not
