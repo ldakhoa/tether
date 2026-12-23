@@ -113,6 +113,8 @@ actor StreamPipeline {
     private var clientDropped: UInt32 = 0
     /// The latency the client last reported, until the bitrate has been adapted to it.
     private var clientLatencyMs: Float = 0
+    /// Whether the client last reported that no frame came, until the bitrate has been adapted to it.
+    private var clientIdle = false
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
 
@@ -519,6 +521,7 @@ actor StreamPipeline {
         clientBacklog = UInt64(feedback.backlogBytes)
         clientDropped = feedback.framesDropped
         clientLatencyMs = feedback.latencyMs
+        clientIdle = feedback.framesReceived == 0
         statistics.update { counts in
             counts.feedback = "client received \(feedback.framesReceived) dropped \(feedback.framesDropped) "
                 + "backlog \(feedback.backlogBytes / 1024) KB latency \(Int(feedback.latencyMs.rounded())) ms"
@@ -1079,10 +1082,12 @@ actor StreamPipeline {
             sendQueueBytes: UInt64(link.channel.queuedBytes),
             clientBacklogBytes: clientBacklog,
             clientDroppedFrames: clientDropped,
-            clientLatencyMs: clientLatencyMs
+            clientLatencyMs: clientLatencyMs,
+            clientIdle: clientIdle
         )
         clientDropped = 0
         clientLatencyMs = 0
+        clientIdle = false
         let previous = bitrate.bitrateBps()
         if let target = bitrate.observe(nowUs: RemoteClock.nowMicros(), observation: observation) {
             encoder?.setBitrate(Int(target))

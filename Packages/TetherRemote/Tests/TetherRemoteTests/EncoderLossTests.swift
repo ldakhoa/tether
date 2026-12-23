@@ -161,6 +161,43 @@ extension EncoderHookTests {
             #expect(try decoder.decode(redrawn) != nil)
         }
 
+        @Test func aStillScreenDoesNotUnlearnTheRateThatFilledTheLink() async throws {
+            let lines = Mutex<[String]>([])
+            let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
+            defer { loop.server.stop() }
+            let (client, stream, info) = try await Self.start(loop)
+            defer { client.close(.closedByClient) }
+            _ = try await Watched(stream).frames(1)
+            /// The target the stream's last line of statistics gives, in Mb/s.
+            let targets = {
+                lines.withLock { lines in
+                    lines.filter { $0.hasPrefix("stream \(info.streamId): source ") }.compactMap { line in
+                        line.firstMatch(of: /at ([0-9.]+) Mb\/s/).flatMap { Double($0.1) }
+                    }
+                }
+            }
+            let report = { (received: UInt32, dropped: UInt32) in
+                client.send(.feedback(StreamFeedback(
+                    streamId: info.streamId, framesReceived: received, framesDropped: dropped, latencyMs: 0, backlogBytes: 0
+                )))
+            }
+            // Start well above the least there is, so that a step down and up can be told.
+            for _ in 0..<4 {
+                report(1, 0)
+                try await Task.sleep(for: .milliseconds(1050))
+            }
+            report(0, 1)
+            try await Task.sleep(for: .milliseconds(1050))
+            let filled = try #require(targets().last)
+            for _ in 0..<3 {
+                report(0, 0)
+                try await Task.sleep(for: .milliseconds(1050))
+            }
+            #expect(targets().last == filled)
+            report(1, 0)
+            try await eventually("the target to rise") { (targets().last ?? 0) > filled }
+        }
+
         @Test func anEncoderThatFailsOnceIsReplaced() async throws {
             Self.simulate { index, _ in index == 0 ? .failed(-12903) : nil }
             defer { Self.stopSimulating() }

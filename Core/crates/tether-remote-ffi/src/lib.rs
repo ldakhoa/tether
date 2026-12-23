@@ -832,6 +832,7 @@ pub struct LinkObservation {
     pub client_backlog_bytes: u64,
     pub client_dropped_frames: u32,
     pub client_latency_ms: f32,
+    pub client_idle: bool,
 }
 
 // MARK: - Errors

@@ -3,8 +3,9 @@
 //! Back off by a quarter when data piles up in the host's send queue, the client reports a
 //! backlog or drops, or its frames come later than they did: what waits in the network's own
 //! buffers shows only there. Probe for a quarter more bandwidth per clear second, but slowly near
-//! the rate that last filled the link, which would only fill it again. The starting point scales
-//! with the picture size and frame rate.
+//! the rate that last filled the link, which would only fill it again. A second in which no frame
+//! came says nothing of the link, so it neither raises the target past that rate nor forgets it. The
+//! starting point scales with the picture size and frame rate.
 
 use std::collections::VecDeque;
 
@@ -32,6 +33,8 @@ pub struct LinkObservation {
     /// How long after their capture the client's frames came, or 0 when it has not said since the
     /// last call.
     pub client_latency_ms: f32,
+    /// Whether the client has said since the last call that no frame came in the time it reports on.
+    pub client_idle: bool,
 }
 
 const DECREASE_INTERVAL_US: u64 = 250_000;
@@ -97,6 +100,9 @@ impl BitrateController {
         let next = if congested && since >= DECREASE_INTERVAL_US {
             self.note_congestion(now_us);
             (self.current_bps as f64 * 0.75) as u32
+        } else if observation.client_idle && self.filled_at_bps.is_some() {
+            // A still screen loads no link: only frames can show that it carries more by now.
+            return None;
         } else if !congested && since >= INCREASE_INTERVAL_US {
             self.raised()
         } else {
@@ -225,6 +231,52 @@ mod tests {
         assert!((4..=8).contains(&to_the_same_rate), "{to_the_same_rate}");
         // A link that carries more after all is soon used in full.
         assert!(clear_seconds_to(&mut controller, 20, 60_000_000) <= 10);
+    }
+
+    #[test]
+    fn seconds_without_frames_keep_the_rate_that_filled_the_link() {
+        let second = |second: u64| second * 1_000_000;
+        let idle = LinkObservation {
+            client_idle: true,
+            ..Default::default()
+        };
+        let congested = LinkObservation {
+            send_queue_bytes: 10_000_000,
+            ..Default::default()
+        };
+        let mut controller = BitrateController::new(1206, 2622, 60);
+        controller.start_at(8_000_000);
+        assert_eq!(controller.observe(second(1), congested), Some(6_000_000));
+        let mut moving = controller.clone();
+        for at in 2..62 {
+            assert_eq!(controller.observe(second(at), idle), None);
+            moving.observe(second(at), LinkObservation::default());
+        }
+        assert_eq!(controller.bitrate_bps(), 6_000_000);
+        assert_eq!(moving.bitrate_bps(), 80_000_000);
+
+        // Frames again: at once to 85 % of the rate that filled the link, and slowly past it.
+        controller.observe(second(62), LinkObservation::default());
+        assert_eq!(controller.bitrate_bps(), 6_800_000);
+        controller.observe(second(63), LinkObservation::default());
+        assert_eq!(controller.bitrate_bps(), 7_072_000);
+        // An idle second is no excuse for a queue.
+        let queued = LinkObservation {
+            client_idle: true,
+            ..congested
+        };
+        assert_eq!(controller.observe(second(64), queued), Some(5_304_000));
+    }
+
+    #[test]
+    fn seconds_without_frames_raise_the_target_while_nothing_has_filled_the_link() {
+        let mut controller = BitrateController::new(1206, 2622, 60);
+        controller.start_at(8_000_000);
+        let idle = LinkObservation {
+            client_idle: true,
+            ..Default::default()
+        };
+        assert_eq!(controller.observe(1_000_000, idle), Some(10_000_000));
     }
 
     #[test]
