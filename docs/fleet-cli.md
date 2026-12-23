@@ -13,8 +13,27 @@ next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it
 [standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
 found after installing, the package is 0.6.1 or older: build the client as below.
 
-For a Linux runner, an Intel Mac, or a machine that has nothing else of Tether, build the client
-alone. With a Rust toolchain and a C compiler, run one of these from the repository root:
+On Linux, releases after 0.7.0 carry the client as a program that needs neither Rust nor a C
+compiler: one archive for x86_64 and one for arm64, each linked statically, so that it runs on any
+distribution. Download the archive for the machine and `SHA256SUMS` from the
+[release](https://github.com/ldakhoa/tether/releases), check it and unpack it:
+
+```sh
+version=0.8.0                      # the release
+target=x86_64-unknown-linux-musl   # on arm64: aarch64-unknown-linux-musl
+archive=tether-fleet-$version-$target.tar.gz
+base=https://github.com/ldakhoa/tether/releases/download/v$version
+curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS"
+grep " $archive\$" SHA256SUMS | sha256sum -c -
+mkdir -p ~/.local && tar -xzf "$archive" -C ~/.local bin/tether-fleet
+~/.local/bin/tether-fleet --version
+```
+
+The program checks the hub's certificate against the system's certificate store. A minimal
+container image may have none: install its CA certificates package (`ca-certificates` on Debian).
+
+For an Intel Mac, an older release, or to build what is not released yet, build the client alone.
+With a Rust toolchain and a C compiler, run one of these from the repository root:
 
 ```sh
 make install-fleet-cli                    # ~/.local/bin/tether-fleet (override PREFIX if needed)
