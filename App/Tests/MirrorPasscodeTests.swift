@@ -75,6 +75,14 @@ struct MirrorPasscodeTests {
         } catch is CancellationError {}
     }
 
+    @MainActor @Test func nonNumericEntryIsRejectedBeforeSendingAnyKeys() async throws {
+        let value = try #require(Passcode("12a4"))
+        do {
+            try await MirrorPasscode.enter(value) { _ in Issue.record("Unexpected key") }
+            Issue.record("Expected a numeric passcode error")
+        } catch DeviceError.unsupported {}
+    }
+
     @MainActor @Test func stopsImmediatelyOnFailureOrCancellation() async throws {
         let value = try #require(Passcode("0123"))
         var digits: [Int] = []

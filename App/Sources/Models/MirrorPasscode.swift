@@ -36,7 +36,7 @@ extension MirrorPasscode {
 
     @MainActor
     static func enter(_ value: Passcode, send: (Int) async throws -> Void) async throws {
-        guard value.isNumeric else { throw Failure.invalid }
+        guard value.isNumeric else { throw DeviceError.unsupported("a non-numeric lock screen key") }
         for byte in value.withText({ $0.utf8 }) {
             try Task.checkCancellation()
             try await send(Int(byte - 48))
