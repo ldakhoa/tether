@@ -631,6 +631,8 @@ function RemoteApp() {
     toastTimerRef.current = setTimeout(() => setToastMessage(''), 6000);
   }, []);
 
+  const pictureRect = useCallback(() => mirrorRef.current?.pictureFrame ?? null, [mirrorRef]);
+
   // Element highlight layout over either the 2D flat/bent screen or the 3D foldable surface.
   const layoutHighlight = useCallback(() => {
     const mirror = mirrorRef.current;
@@ -3443,6 +3445,7 @@ function RemoteApp() {
             highlightRef={highlightRef}
             mirrorStatus={mirrorView.status}
             screenRect={screenGeometry.rect}
+            pictureRect={pictureRect}
             screenRadius={screenGeometry.radius}
             uprightPoints={uprightPoints}
             extraHighlights={extraHighlights}

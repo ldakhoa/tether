@@ -536,8 +536,14 @@ export class Mirror {
     return this.#streamId;
   }
 
+  /** Where the device's screen is on the stage: the place its points are measured in. */
   get frame(): Rect | null {
     return this.#screenRect;
+  }
+
+  /** Where the picture's pixels are on the stage: up to a pixel or two off `frame` (`picturePlace`). */
+  get pictureFrame(): Rect | null {
+    return this.isModel3D ? this.screenBounds : this.#bend ? this.#screenRect : this.#picturePlace();
   }
 
   /** Bounding rectangle of the visible screen in stage CSS coordinates, supporting both 2D and 3D Duo. */
@@ -1962,10 +1968,14 @@ export class Mirror {
 
   /** Puts the canvas on the screen's place, at the picture's own size where that is as good as the same. */
   #placePicture(): void {
+    const rect = this.#picturePlace();
+    if (rect) place(this.#canvas, rect);
+  }
+
+  #picturePlace(): Rect | null {
     const screen = this.#screenRect;
-    if (!screen) return;
-    place(this.#canvas, this.#displayScale === 1
-      ? picturePlace(screen, this.#canvas, globalThis.devicePixelRatio) : screen);
+    return screen && this.#displayScale === 1
+      ? picturePlace(screen, this.#canvas, globalThis.devicePixelRatio) : screen;
   }
 
   layout(): void {

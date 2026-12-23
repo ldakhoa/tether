@@ -14,6 +14,10 @@ class Page {
   /** What the host says of itself. */
   config: object = {};
   stage = { clientWidth: 600, clientHeight: 800 };
+  /** The size of the pictures the decoder gives. */
+  picturePixels = { displayWidth: 120, displayHeight: 240 };
+  /** The style of the canvas the mirror draws on. */
+  canvasStyle: Record<string, string> = {};
   /** The length of the device's screen: no stream has more pixels. */
   native = Infinity;
   /** What the host's answers to requests for a stream wait for. */
@@ -43,7 +47,7 @@ class Page {
         page.decoder = {
           fail: () => error(Object.assign(new Error('Unsupported profile'), { name: 'NotSupportedError' })),
           show: (primaries = 'bt709') => output({
-            timestamp: page.#timestamp, displayWidth: 120, displayHeight: 240, colorSpace: { primaries }, close() {},
+            timestamp: page.#timestamp, ...page.picturePixels, colorSpace: { primaries }, close() {},
           }),
         };
       }
@@ -139,7 +143,7 @@ class Page {
     return new Mirror({
       connection: connection as never,
       protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
-      canvas: { getContext: () => context, style: {}, hidden: true, width: 0, height: 0 } as never,
+      canvas: { getContext: () => context, style: this.canvasStyle, hidden: true, width: 0, height: 0 } as never,
       stage: { id: stageId, dataset: {}, ...this.stage } as never,
       codecPreference: 'h264',
       followsDisplayRate: true,
@@ -518,6 +522,25 @@ test('the stream of a recording that ends during a flow goes back to the size sh
     release();
     await page.pass(t, 1000);
     assert.deepEqual(page.requests.slice(before).map(({ maxLongSide }) => maxLongSide), [shown]);
+  } finally {
+    mirror.destroy();
+  }
+});
+
+test('the place of the picture is the canvas\'s, which is not quite the screen\'s', async (t) => {
+  const page = new Page(t);
+  page.pixelRatio = 2;
+  const mirror = await page.live();
+  try {
+    const screen = mirror.frame!;
+    // Until the host sends the size asked for, the picture is scaled to the screen.
+    assert.deepEqual(mirror.pictureFrame, screen);
+    page.picturePixels = { displayWidth: screen.width * 2 + 2, displayHeight: screen.height * 2 };
+    page.picture();
+    const place = mirror.pictureFrame!;
+    assert.deepEqual(place, { ...screen, x: screen.x - 0.5, width: screen.width + 1 });
+    assert.deepEqual([page.canvasStyle.left, page.canvasStyle.width], [`${place.x}px`, `${place.width}px`]);
+    assert.deepEqual(mirror.frame, screen, 'touches and highlights keep the screen\'s place');
   } finally {
     mirror.destroy();
   }

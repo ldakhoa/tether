@@ -63,6 +63,8 @@ async function copyText(text: string): Promise<boolean> {
 interface MagnifierLayerProps {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   screenRect: Rect;
+  /** Where the canvas's pixels are now, which is not quite `screenRect`. */
+  pictureRect: () => Rect | null;
   uprightPoints: Size;
   onStop: () => void;
 }
@@ -71,7 +73,7 @@ interface MagnifierLayerProps {
  * Over the whole stage while the Magnifier is on. The loupe follows the pointer; click or Return
  * copies the colour, the arrow keys move by one pixel (ten with Shift), + and − zoom, Esc ends.
  */
-export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }: MagnifierLayerProps) {
+export function MagnifierLayer({ canvasRef, screenRect, pictureRect, uprightPoints, onStop }: MagnifierLayerProps) {
   const detail = parseDetail(usePreference(MAGNIFIER_DETAIL_KEY));
   const [pixel, setPixel] = useState<Point | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -199,7 +201,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
       x: event.clientX - bounds.left + event.currentTarget.scrollLeft,
       y: event.clientY - bounds.top + event.currentTarget.scrollTop,
     };
-    setPixel(size ? pixelAt(point, screenRect, size) : null);
+    setPixel(size ? pixelAt(point, pictureRect() ?? screenRect, size) : null);
   }
 
   const color = colorRef.current;
@@ -216,7 +218,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
   const infoHeight = 12 + 17 + lines.length * 14;
   let frame: Rect | null = null;
   if (visible && size) {
-    const pointer = pagePointOfPixel(visible, screenRect, size);
+    const pointer = pagePointOfPixel(visible, pictureRect() ?? screenRect, size);
     frame = loupeFrame(
       { width: LOUPE_SIDE, height: LOUPE_SIDE + LOUPE_INFO_GAP + infoHeight },
       pointer,

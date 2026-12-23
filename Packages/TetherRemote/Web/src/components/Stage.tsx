@@ -57,6 +57,8 @@ interface StageProps {
   highlightRef: Ref<HTMLDivElement>;
   mirrorStatus: MirrorStatus;
   screenRect: Rect | null;
+  /** Where the picture's pixels are now, for the Magnifier (`Mirror.pictureFrame`). */
+  pictureRect: () => Rect | null;
   screenRadius: string;
   uprightPoints: Size | null;
   extraHighlights: Array<{ rect: Rect; severity?: AccessibilitySeverity }>;
@@ -253,6 +255,7 @@ export function Stage({
   highlightRef,
   mirrorStatus,
   screenRect,
+  pictureRect,
   screenRadius,
   uprightPoints,
   extraHighlights,
@@ -481,8 +484,8 @@ export function Stage({
 
       {mode === 'magnify' && mirrorStatus === 'live' && screenRect && uprightPoints
         && canvasRef && typeof canvasRef === 'object' && (
-        <MagnifierLayer canvasRef={canvasRef} screenRect={screenRect} uprightPoints={uprightPoints}
-          onStop={onStopMeasuring} />
+        <MagnifierLayer canvasRef={canvasRef} screenRect={screenRect} pictureRect={pictureRect}
+          uprightPoints={uprightPoints} onStop={onStopMeasuring} />
       )}
 
       {mode === 'review' && reviewOverlay}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { picturePlace } from '../../Web/src/lib/frame.ts';
 import {
   LOUPE_CELL_COUNTS,
   LOUPE_SIDE,
@@ -55,6 +56,24 @@ test('a point on the page finds the device pixel under it', () => {
   assert.deepEqual(pagePointOfPixel({ x: 0, y: 0 }, screen, pixels), { x: 100 + 1 / 6, y: 50 + 1 / 6 });
   assert.deepEqual(nudgePixel({ x: 0, y: 5 }, -10, 1, pixels), { x: 0, y: 6 });
   assert.deepEqual(nudgePixel(null, 1, 0, pixels), { x: 301, y: 600 });
+});
+
+test('a picture drawn on whole pixels of the display is read where it is drawn', () => {
+  // 188.3 by 409.4 CSS pixels at a pixel ratio of 2: the host sent 378 by 820, drawn from 20 on.
+  const screen = { x: 20.35, y: 12.2, width: 188.3, height: 409.4 };
+  const pixels = { width: 378, height: 820 };
+  const drawn = picturePlace(screen, pixels, 2);
+  assert.deepEqual(pixelAt({ x: 27.25, y: 12.25 }, drawn, pixels), { x: 14, y: 0 });
+  assert.equal(pixelAt({ x: 27.25, y: 12.25 }, screen, pixels)?.x, 13, 'the place of the screen is not that of its pixels');
+  // Each pixel of the picture is one of the display's, in both directions, and also for a pointer
+  // on whole CSS pixels, which is exactly between two of them.
+  for (let column = 0; column < pixels.width; column += 1) {
+    const pixel = { x: column, y: column };
+    const middle = pagePointOfPixel(pixel, drawn, pixels);
+    assert.ok(Math.abs(middle.x - (20.25 + column / 2)) + Math.abs(middle.y - (12.25 + column / 2)) < 1e-9);
+    assert.deepEqual(pixelAt(middle, drawn, pixels), pixel);
+    assert.deepEqual(pixelAt({ x: 20 + column / 2, y: 12 + column / 2 }, drawn, pixels), pixel);
+  }
 });
 
 test('the colour and position read as on the Mac', () => {

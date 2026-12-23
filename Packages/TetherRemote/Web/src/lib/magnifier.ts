@@ -59,13 +59,12 @@ export function loupeFrame(size: Size, pointer: Point, area: Rect): Rect {
  */
 export function pixelAt(point: Point, screen: Rect, pixels: Size): Point | null {
   if (!(screen.width > 0 && screen.height > 0 && pixels.width > 0 && pixels.height > 0)) return null;
-  const fx = (point.x - screen.x) / screen.width;
-  const fy = (point.y - screen.y) / screen.height;
-  if (fx < 0 || fy < 0 || fx > 1 || fy > 1) return null;
-  return {
-    x: Math.min(pixels.width - 1, Math.floor(fx * pixels.width)),
-    y: Math.min(pixels.height - 1, Math.floor(fy * pixels.height)),
-  };
+  // Multiplied first: a pointer is often exactly between two pixels, where a rounded quotient could
+  // fall on the wrong side.
+  const x = ((point.x - screen.x) * pixels.width) / screen.width;
+  const y = ((point.y - screen.y) * pixels.height) / screen.height;
+  if (x < 0 || y < 0 || x > pixels.width || y > pixels.height) return null;
+  return { x: Math.min(pixels.width - 1, Math.floor(x)), y: Math.min(pixels.height - 1, Math.floor(y)) };
 }
 
 /** The middle of a device pixel on the page. */
