@@ -1,0 +1,132 @@
+import { hubRequest, segment } from './hubRequest.ts';
+
+export interface Hold {
+  id: string;
+  kind: 'booking' | 'token' | 'flow' | 'person';
+  state: 'held' | 'waiting' | 'ending';
+  host: string | null;
+  host_name: string | null;
+  device: string | null;
+  device_name: string | null;
+  holder: string | null;
+  token: string | null;
+  person: string | null;
+  run: string | null;
+  booking: string | null;
+  label: string | null;
+  agent_label: string | null;
+  since: number;
+  until: number | null;
+}
+
+export interface Release {
+  id: string;
+  settled: boolean;
+  items: (Hold & { result: 'released' | 'cleaning' | 'unreachable' | 'refused'; message?: string })[];
+}
+
+interface Booking {
+  booking: string;
+  token: string | null;
+  tokenName: string | null;
+  memberName: string | null;
+  run: string | null;
+  mac: string | null;
+  macName: string | null;
+  device: string | null;
+  model: string | null;
+  platform: string | null;
+  label: string | null;
+  agentLabel?: string;
+  meta?: Record<string, string>;
+  status: string;
+  created: number;
+  priority: number;
+  code?: string | null;
+  position?: number | null;
+  waitingSeconds?: number;
+  heldSeconds?: number;
+  leftSeconds?: number | null;
+}
+
+export interface Orders {
+  held: { total: number; items: Booking[] };
+  waiting: { total: number; items: Booking[] };
+}
+
+interface Connection {
+  token: { id: string; name: string };
+  status: string;
+  sessionId: string | null;
+  device: { name: string | null; host: string | null; platform: string | null; model: string | null } | null;
+  expiresAt: number | null;
+  agentLabel?: string;
+}
+
+export interface MyBooking extends Connection {
+  kind: 'booking';
+  requestId: string;
+  label: string | null;
+  runId: string | null;
+  reason: string | null;
+  code: string | null;
+  queuePosition: number | null;
+  leaseSeconds: number | null;
+  maxLeaseSeconds: number;
+  attachBy: number | null;
+}
+
+export interface MyBookings {
+  items: MyBooking[];
+  direct: (Connection & { kind: 'direct'; startedAt: number })[];
+}
+
+export function sessionViews(admin: boolean, viewer: boolean) {
+  const views = [{ value: 'list', label: 'List' }, { value: 'grid', label: 'Live Grid' }];
+  if (!viewer) views.push({ value: 'mine', label: 'My bookings' });
+  if (admin) views.push({ value: 'holds', label: 'Holds' }, { value: 'bookings', label: 'Bookings' });
+  return views;
+}
+
+export function describeHold(row: Hold) {
+  return [row.holder ?? row.token ?? row.person ?? 'Unknown holder',
+    row.device_name ?? row.device ?? 'Any device', row.host_name ?? row.host ?? 'Any Mac'].join(' · ');
+}
+
+export function releaseGroups(holds: Hold[], chosen: Hold) {
+  const active = holds.filter(row => row.state !== 'ending');
+  const groups = [{ value: 'one', label: 'This hold', rows: [chosen] }];
+  for (const key of ['token', 'run', 'host'] as const) {
+    if (!chosen[key]) continue;
+    const rows = active.filter(row => row[key] === chosen[key]);
+    const name = key === 'host' ? chosen.host_name ?? chosen.host : chosen[key];
+    if (rows.length > 1) groups.push({ value: key, label: `${key === 'host' ? 'Mac' : key === 'run' ? 'Run' : 'Token'} ${name} (${rows.length})`, rows });
+  }
+  if (active.length > 1) groups.push({ value: 'all', label: `All holds and requests (${active.length})`, rows: active });
+  return groups;
+}
+
+// Pin even a whole Mac or run to the holds the administrator actually reviewed.
+// The hub rejects the entire request if one of these IDs has gone away.
+export function releaseReviewed(rows: Hold[], reason: string) {
+  if (!rows.length || rows.some(row => !row.id || row.state === 'ending')) throw new Error('Refresh the holds before releasing them.');
+  return hubRequest<Release>('/api/v1/admin/holds/release', { body: {
+    holds: rows.map(row => row.id), ...(rows.length > 1 && { yes: true }),
+    ...(reason.trim() && { reason: reason.trim() }),
+  } });
+}
+
+export function canRenew(row: MyBooking) {
+  return row.status === 'attached' && (row.leaseSeconds ?? 0) < row.maxLeaseSeconds;
+}
+
+export function changeBooking(row: MyBooking, change: 'cancel' | 'renew', total?: number) {
+  if (row.kind !== 'booking' || !row.token.id) throw new Error('Choose a booking with a device token.');
+  if (change === 'renew' && (!canRenew(row) || !total || !Number.isInteger(total)
+      || total <= (row.leaseSeconds ?? 0) || total > row.maxLeaseSeconds)) {
+    throw new Error('Choose a longer total within the booking limit.');
+  }
+  return hubRequest<{ status: string; reason?: string; expiresAt?: number }>(
+    `/api/account/bookings/${segment(row.requestId)}/${change}`,
+    { body: { tokenId: row.token.id, ...(change === 'renew' && { leaseSeconds: total }) } });
+}
