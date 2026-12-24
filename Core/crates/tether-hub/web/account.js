@@ -5,9 +5,15 @@ const roles = { admin: 'Admin', developer: 'Developer', qa: 'QA', viewer: 'Viewe
 const route = location.pathname;
 const terminalPage = route === '/cli-login';
 const linkAction = route === '/accept' || route === '/reset';
-const secret = linkAction ? location.hash.slice(1) : '';
-if (linkAction) history.replaceState(null, '', route);
+const confirmAddress = route === '/confirm-email';
+const secret = linkAction || confirmAddress ? location.hash.slice(1) : '';
+if (linkAction || confirmAddress) history.replaceState(null, '', route);
 let profile;
+let pendingAddress;
+let addressRequests = [];
+let proxyLinked = false;
+let company;
+let signOutUrl;
 let workspaceName;
 let workspaceLogo = null;
 let otherSessions = 0;
@@ -66,18 +72,22 @@ function connectSettingsDashboard(draw, features) {
 function publishSettings() {
   if (!dashboard) return;
   const title = byId('title').textContent;
-  if (!profile || linkAction || terminalPage || byId('tabs').hidden) {
+  if (!profile || linkAction || confirmAddress || terminalPage || byId('tabs').hidden) {
     dashboard({ view: 'access', title });
     return;
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
-  dashboard({ view: 'settings', title, workspace: workspaceName, logo: workspaceLogo, member: profile.name, role: roles[profile.role],
+  dashboard({ view: 'settings', title, workspace: workspaceName, logo: workspaceLogo, member: profile.name, picture: profile.picture, role: roles[profile.role],
     leave: () => byId('sign-out').click(),
     profile: enhancedProfile && !byId('profile').hidden ? { id: profile.id, name: profile.name, email: profile.email,
-      role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile } : null,
+      role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile,
+      pendingAddress, proxyLinked, company, picture: profile.picture } : null,
+    hubEmail: profile.email,
     hub: enhancedHub && location.hash === '#hub' && profile.role === 'admin' ? profile.id : null,
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
+    addressReview: enhancedMembers && location.hash === '#team' && profile.role === 'admin'
+      ? { owner: profile.id, items: addressRequests, save: saveProfile } : null,
     members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
     tokens: enhancedTokens && location.hash === '#tokens' ? tokenSettings : null,
     hooks: enhancedHooks && location.hash === '#hooks' && profile.role !== 'viewer' ? { owner: profile.id, request: requestHooks } : null,
@@ -92,7 +102,9 @@ function announce(text, failed = false) {
 async function request(action, fields = {}) {
   const upload = action === 'upload_logo';
   const administrator = action === 'administrator_token';
-  const url = administrator ? '/api/v1/admin/tokens' : upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account';
+  const from = !action && !linkAction && !confirmAddress && (terminalPage || location.search)
+    ? '?path=' + encodeURIComponent(terminalPage ? '/cli-login' : returnPath()) : '';
+  const url = administrator ? '/api/v1/admin/tokens' : upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account' + from;
   const response = await fetch(url, {
     cache: 'no-store', redirect: 'error', mode: 'same-origin',
     ...(action ? { method: 'POST', headers: { 'Content-Type': upload ? fields.file.type : 'application/json' },
@@ -151,20 +163,36 @@ byId('copy').addEventListener('click', async () => {
   }
 });
 
+async function savePicture(file) {
+  const response = await fetch('/api/v1/profile/picture', {
+    mode: 'same-origin', cache: 'no-store', redirect: 'error',
+    ...(file ? { method: 'PUT', headers: { 'Content-Type': file.type }, body: file } : { method: 'DELETE' }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw Error(result?.error || 'Could not update your picture. Check your profile before trying again.');
+  return result;
+}
+
 async function saveProfile(fields) {
   if (busy) throw new Error('Wait for the previous change to finish.');
   busy = true;
   announce('');
   try {
     const { action, ...values } = fields;
-    const result = await request(action, values);
+    const result = action === 'picture' ? await savePicture(values.file) : await request(action, values);
     if (action === 'leave') {
-      location.replace('/');
+      location.replace(signOutUrl || '/');
       return '';
     }
     try { await load(); }
     catch { return 'Saved. Reload the page to see the latest account details.'; }
+    if (action === 'picture') return values.file ? 'Picture saved.' : 'Picture removed.';
     if (action === 'sign_out_others') return result.ended === 1 ? 'Ended 1 other session.' : `Ended ${result.ended} other sessions.`;
+    if (action === 'change_email') return result.confirm === 'email' ? 'Check the new mailbox for a confirmation link.' : 'Waiting for another administrator.';
+    if (action === 'cancel_email_change') return 'Address request cancelled.';
+    if (action === 'approve_email_change') return 'Address approved.';
+    if (action === 'refuse_email_change') return 'Address request declined.';
+    if (action === 'password' && result.admin_tokens_ended) return 'Password changed. Administrator tokens ended · ' + result.admin_tokens_ended;
     return action === 'password' ? 'Password changed.' : 'Display name saved.';
   } finally { busy = false; }
 }
@@ -208,12 +236,16 @@ async function submit(control, action, fields, redirect = false, onError = messa
       throw error;
     }
     if (redirect) {
-      if (terminalPage && action === 'sign_in') {
+      if ((terminalPage || confirmAddress) && action === 'sign_in') {
         byId('entry').reset();
         await load();
         return true;
       }
-      location.replace(action === 'leave' ? '/' : returnPath());
+      if (action === 'accept' && route === '/accept' && byId('choose-picture-after-join').checked === true) {
+        location.replace('/account#profile');
+        return true;
+      }
+      location.replace(action === 'leave' ? signOutUrl || '/' : returnPath());
       return true;
     }
     const accepted = result.delivery === 'accepted';
@@ -272,6 +304,56 @@ logoFile.onchange = async () => {
 };
 byId('remove-logo').onclick = () => submit(byId('remove-logo'), 'remove_logo', {});
 
+// Only the configured proxy may send the browser outside the hub.
+function companyUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return !url.username && !url.password && (url.protocol === 'https:' || local) ? url.href : null;
+  } catch { return null; }
+}
+
+async function proxyRequest(fields) {
+  const response = await fetch('/api/account/sign-in-proxy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+    redirect: 'error', mode: 'same-origin', cache: 'no-store',
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw Error(data?.error || 'Company sign-in is unavailable on this hub.');
+  return data;
+}
+
+function companyEntry(data) {
+  const details = byId('company');
+  const button = byId('company-sign-in');
+  const notice = byId('company-note');
+  const signIn = companyUrl(data.signInUrl);
+  const reason = value => ({
+    needs_link: 'Sign in with your password and link your company account under Profile.',
+    email_not_verified: 'Your company has not verified your email address.',
+    removed: 'This account has been removed. Contact your administrator.',
+    not_invited: 'Your account needs an invitation.',
+  })[value];
+  details.hidden = false;
+  details.open = !!signIn || !!data.reason;
+  notice.textContent = reason(data.reason) || 'Use this if your team has a sign-in proxy.';
+  button.onclick = async () => {
+    if (busy) return;
+    busy = button.disabled = true;
+    try {
+      const result = await proxyRequest({ action: 'sign_in' });
+      if (result.signedIn) {
+        if (terminalPage) await load();
+        else location.replace(returnPath());
+      } else if (reason(result.reason)) announce(reason(result.reason), true);
+      else if (signIn) location.replace(signIn);
+      else announce('Open the hub through your company’s sign-in page, or sign in with your password.', true);
+    } catch (error) { announce(error.message, true); }
+    finally { busy = button.disabled = false; }
+  };
+}
+
 function entry(data) {
   drawLogo(null);
   const reset = route === '/reset';
@@ -279,6 +361,7 @@ function entry(data) {
   const signIn = !linkAction && data.initialized;
   const available = linkAction ? Boolean(secret) : setup || signIn;
   const form = byId('entry');
+  byId('picture-after-join').hidden = route !== '/accept';
   byId('access').hidden = false;
   byId('tabs').hidden = true;
   for (const id of ['profile', 'tokens', 'team', 'hooks', 'defaults', 'hub']) byId(id).hidden = true;
@@ -286,7 +369,7 @@ function entry(data) {
   byId('title').textContent = reset ? 'Reset password' : linkAction ? 'Join the fleet' : setup ? 'Set up accounts' : 'Sign in';
   byId('explanation').textContent = !available ? (linkAction ? 'Open the complete link your administrator sent you.' : 'Ask the person running this hub to set up accounts on the hub machine.')
     : setup ? 'Create the first administrator. This disables existing join links and signs out everyone using them.'
-      : signIn ? 'Use your fleet email and password.' : 'Choose a password with at least 8 characters.';
+      : signIn ? 'Use your fleet email and password. If you started the hub with tether lend, set a password on that computer with tether hub admin init.' : 'Choose a password with at least 8 characters.';
   for (const [id, hidden] of [['display-name', signIn || reset], ['email', linkAction]]) {
     byId(id).hidden = hidden;
     byId(id).querySelector('input').disabled = hidden;
@@ -295,6 +378,7 @@ function entry(data) {
   form.querySelector('button').textContent = setup ? 'Create Administrator' : signIn ? 'Sign In' : reset ? 'Reset Password' : 'Join Fleet';
   bind(form, linkAction ? 'accept' : setup ? 'setup' : 'sign_in', values => linkAction ? { ...values, name: values.name || '', secret } : values, true);
   publishSettings();
+  if (signIn && !confirmAddress) companyEntry(data);
   if (terminalPage && signIn) {
     byId('terminal').hidden = false;
     byId('terminal-owner').textContent = 'Sign in above to check your code.';
@@ -460,6 +544,31 @@ async function terminalSignIn() {
   code.focus();
 }
 
+function showAddressConfirmation() {
+  byId('tabs').hidden = byId('entry').hidden = byId('explanation').hidden = true;
+  byId('access').hidden = byId('confirm-address').hidden = false;
+  byId('title').textContent = 'Confirm your new email address';
+  const apply = byId('address-apply');
+  const detail = byId('address-impact');
+  apply.hidden = !secret || pendingAddress?.confirm !== 'email';
+  detail.textContent = apply.hidden
+    ? 'Open the complete link in the new mailbox while signed in to the account that requested it.'
+    : 'Change ' + profile.email + ' to ' + pendingAddress.email + '? Your other browsers will sign out and unused invitation and reset links will stop working.';
+  apply.onclick = async () => {
+    if (apply.hidden || apply.disabled) return;
+    apply.disabled = true;
+    try {
+      const result = await request('confirm_email', { secret });
+      detail.textContent = 'Your address is now ' + result.email + '.';
+      apply.hidden = true;
+      announce('Email address confirmed.');
+    } catch (error) {
+      announce(error.message + ' Check your profile before trying again.', true);
+    }
+  };
+  publishSettings();
+}
+
 function roleOptions(select, role) {
   select.replaceChildren(...Object.entries(roles).map(([value, name]) => new Option(name, value, false, value === role)));
 }
@@ -532,7 +641,7 @@ function drawPendingLinks(links, resets, members) {
 
 function drawTeam(members) {
   teamMembers = members.map(member => ({
-    id: member.id, name: member.name, email: member.email, role: member.role, joined: date(member.joined),
+    id: member.id, name: member.name, picture: member.picture, email: member.email, role: member.role, joined: date(member.joined),
     emailDelivery,
     change: member.id === profile.id ? null : (control, action, role, emailLink, onError) =>
       submit(control, action, { id: member.id, ...(action === 'role' && { role }),
@@ -764,7 +873,7 @@ const tabAudience = { '#hub': 'Hub settings are only for administrators.', '#tea
 let roleNote = '';
 
 function showTab() {
-  if (!profile || linkAction || terminalPage) return;
+  if (!profile || linkAction || confirmAddress || terminalPage) return;
   const tabs = byId('tabs').querySelectorAll('a');
   const selected = Array.from(tabs).find(tab => !tab.hidden && tab.hash === location.hash) || tabs[0];
   const refused = Array.from(tabs).find(tab => tab.hidden && tab.hash === location.hash && tabAudience[tab.hash]);
@@ -808,6 +917,18 @@ function drawGrace(policy) {
 async function load() {
   const data = await request();
   profile = data.profile;
+  pendingAddress = data.email_change;
+  addressRequests = data.email_changes ?? [];
+  proxyLinked = !!data.linkedSignIns?.length;
+  signOutUrl = companyUrl(data.signOutUrl);
+  company = Array.isArray(data.linkedSignIns) ? {
+    links: data.linkedSignIns, proxySession: data.proxySession === true,
+    change: async (action, password) => {
+      await proxyRequest({ action, password });
+      await load();
+    },
+  } : null;
+  byId('company').hidden = true;
   emailDelivery = profile?.role === 'admin' && !!data.members && data.email_delivery === true;
   byId('invite-delivery').hidden = !emailDelivery;
   byId('invite-email-link').checked = false;
@@ -824,6 +945,7 @@ async function load() {
   otherSessions = data.other_sessions ?? 0;
   if (!profile || linkAction) { entry(data); return; }
   if (terminalPage) { await terminalSignIn(); return; }
+  if (confirmAddress) { showAddressConfirmation(); return; }
   byId('tabs').hidden = false;
   byId('tabs').querySelector('[href="#team"]').hidden = !data.members;
   byId('tabs').querySelector('[href="#defaults"]').hidden = profile.role !== 'admin';

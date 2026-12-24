@@ -33,8 +33,19 @@
       <label id="display-name">Name<input name="name" autocomplete="nickname" maxlength="60" required></label>
       <label id="email">Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <label id="picture-after-join" class="email-option" hidden><input type="checkbox" id="choose-picture-after-join">Add a profile picture after joining</label>
       <button type="submit" class="primary">Sign in</button>
     </form>
+    <details id="company" hidden>
+      <summary>Company sign-in</summary>
+      <p class="detail" id="company-note"></p>
+      <button type="button" id="company-sign-in">Sign in through your company</button>
+    </details>
+    <div id="confirm-address" hidden>
+      <p id="address-impact" class="detail"></p>
+      <button type="button" id="address-apply" class="primary" hidden>Confirm address</button>
+      <a href="/account#profile">Back to profile</a>
+    </div>
     <div id="terminal" hidden>
       <h2 id="terminal-heading">Command-line sign-in</h2>
       <p class="detail" id="terminal-owner"></p>
@@ -86,7 +97,7 @@
     </section>
     <section>
       <h2>Change password</h2>
-      <p class="detail">Changing your password signs you out on other browsers. Your tokens keep working.</p>
+      <p class="detail">Changing your password signs you out on other browsers. Your administrator tokens will end. Other tokens keep working.</p>
       <form id="password-form" method="post">
         <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
         <label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -130,6 +141,7 @@
       <h2 id="pending-title" tabindex="-1">Pending invitations</h2>
       <ul id="invitations" aria-labelledby="pending-title"></ul>
     </section>
+    <div id="address-requests"></div>
     <section><h2 id="members-title" tabindex="-1">Members</h2><div id="member-filter"></div><ul id="members" aria-labelledby="members-title"></ul></section>
   </div>
   <div id="hub" hidden></div>

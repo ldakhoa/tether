@@ -1513,8 +1513,28 @@ for (const [field, key] of [[groupingField, 'group'], [availabilityField, 'avail
 }
 
 document.getElementById('leave').addEventListener('click', async () => {
-  await post('/api/leave', {});
-  await refresh();
+  const leave = document.getElementById('leave');
+  if (leave.disabled) return;
+  leave.disabled = true;
+  try {
+    let target;
+    if (lastFleet?.accounts) {
+      try {
+        const response = await fetch('/api/account', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+        const address = response.ok && (await response.json()).signOutUrl;
+        if (address) {
+          const url = new URL(address);
+          const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          if (!url.username && !url.password && (url.protocol === 'https:' || local)) target = url.href;
+        }
+      } catch { /* A missing proxy address must not prevent local sign-out. */ }
+    }
+    const result = await post('/api/leave', {});
+    if (!result.ok) { say(await errorText(result, 'Could not sign out.')); return; }
+    if (target) location.replace(target);
+    else await refresh();
+  } catch { say(NO_ANSWER_CHANGE); }
+  finally { leave.disabled = false; }
 });
 
 if (typeof addEventListener === 'function') {
