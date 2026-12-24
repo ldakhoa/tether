@@ -19,6 +19,8 @@ final class FleetCreation: HubDeviceMaker {
         var make: Making
         /// Whether the pool takes no new devices.
         var draining: @Sendable () -> Bool
+        /// Whether the pool has a free place for a simulator, or else an emulator.
+        var hasRoom: @Sendable (_ simulator: Bool) -> Bool = { _ in true }
         /// Why nothing may start on this Mac now.
         var shortage: @Sendable () -> HubCreationFailure?
         /// Whether the registry shows the device `id`, started.
@@ -85,6 +87,28 @@ final class FleetCreation: HubDeviceMaker {
         }
     }
 
+    /// Whether a device with this system is an emulator. Its ID is the folder of an image.
+    static func isEmulator(_ runtime: OSRuntime.ID) -> Bool { runtime.hasPrefix("system-images/") }
+
+    /// Takes the place in the pool as well, so that of two workers asked at the same moment for
+    /// the last one, only one begins.
+    func noRoom(emulator: Bool) -> HubCreationFailure? {
+        if let reason = refusal() { return reason }
+        // Under the lock, so that nothing is taken once `finish()` has given everything back.
+        let refused = state.withLock { state -> (reason: HubCreationFailure?, error: (any Error)?)? in
+            guard state.isOpen else { return (.busy, nil) }
+            do {
+                try place.reserve(simulator: !emulator)
+                return nil
+            } catch { return (nil, error) }
+        }
+        guard let refused else { return nil }
+        if let error = refused.error { output.refused(error) }
+        return refused.reason ?? refusal() ?? .poolFull
+    }
+
+    func isFull(emulator: Bool) -> Bool { steps.draining() || !steps.hasRoom(!emulator) }
+
     func create(template: DeviceTemplate.ID, runtime: OSRuntime.ID) async throws(HubCreationFailure) -> DeviceID {
         let task = state.withLock { state -> Task<Result<DeviceID, HubCreationFailure>, Never>? in
             guard state.isOpen else { return nil }
@@ -100,13 +124,16 @@ final class FleetCreation: HubDeviceMaker {
     }
 
     private func make(template: DeviceTemplate.ID, runtime: OSRuntime.ID) async -> Result<DeviceID, HubCreationFailure> {
-        if let reason = refusal() { return .failure(reason) }
+        if let reason = refusal() {
+            giveBack()
+            return .failure(reason)
+        }
         let began = Mutex(false)
         do {
             // Told like any other device that is slow to make. The work goes on.
             let made = try await BootWatch.run(limit: steps.usual, stalled: { [output] in output.creationStalled(.create) }) {
                 try await steps.make(template, runtime) { [place] in
-                    do { try place.reserve() } catch { throw PlaceRefused(cause: error) }
+                    do { try place.reserve(simulator: !Self.isEmulator(runtime)) } catch { throw PlaceRefused(cause: error) }
                     began.withLock { $0 = true }
                 }
             }
@@ -119,15 +146,20 @@ final class FleetCreation: HubDeviceMaker {
             return .failure(.poolFull)
         } catch let undone as FleetProvisioningUndone {
             output.refused(undone.cause)
-            do { try place.release() } catch {
-                output.refused(error)
-                state.withLock { $0.isUnconfirmed = true }
-            }
+            giveBack()
             return .failure(refusal() ?? .create)
         } catch {
             output.refused(error)
-            if began.withLock({ $0 }) { state.withLock { $0.isUnconfirmed = true } }
+            if began.withLock({ $0 }) { state.withLock { $0.isUnconfirmed = true } } else { giveBack() }
             return .failure(refusal() ?? .create)
+        }
+    }
+
+    /// Frees the place when nothing was made in it.
+    private func giveBack() {
+        do { try place.release() } catch {
+            output.refused(error)
+            state.withLock { $0.isUnconfirmed = true }
         }
     }
 
@@ -214,8 +246,10 @@ final class FleetCreation: HubDeviceMaker {
         let (making, booting) = state.withLock { ($0.making, $0.booting) }
         _ = await making?.value
         _ = await booting?.value
-        if state.withLock({ $0.isUnconfirmed }) { return .unconfirmed }
-        return slot.made.map(Ending.made) ?? .nothingMade
+        if let made = slot.made { return .made(made) }
+        // Unless something may be left, the place that was taken for an order goes back.
+        if !state.withLock({ $0.isUnconfirmed }) { giveBack() }
+        return state.withLock { $0.isUnconfirmed } ? .unconfirmed : .nothingMade
     }
 
     /// Ends the worker once nobody may ask for a device any more: the pool is being emptied, or

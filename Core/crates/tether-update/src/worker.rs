@@ -14,7 +14,7 @@ use tether_service::{Kind, Service, files, log};
 
 use crate::package::{INSTALL_LIMIT, Package, Tools};
 use crate::state::{Folder, LinkNote, Managed, State, now};
-use crate::{Noted, Outcome, Progress, Reason, Stage, Version, copy};
+use crate::{Noted, Outcome, Progress, Reason, Stage, Version, copy, supervised};
 
 const POLL: Duration = Duration::from_secs(1);
 
@@ -33,6 +33,9 @@ pub struct Limits {
     pub answer: Duration,
     /// For a service to have kept running before it counts as up.
     pub steady: Duration,
+    /// For a new worker of each target to be connected to the hub. Devices start one at a time,
+    /// and each may take minutes.
+    pub workers: Duration,
 }
 
 impl Default for Limits {
@@ -42,6 +45,7 @@ impl Default for Limits {
             pause: Duration::from_secs(60),
             answer: Duration::from_secs(120),
             steady: Duration::from_secs(5),
+            workers: Duration::from_secs(20 * 60),
         }
     }
 }
@@ -355,6 +359,7 @@ impl Machine<'_> {
         }
         // The supervisor starts programs of the package for as long as it runs. It lets its
         // own workers finish.
+        self.note_answering(state)?;
         for managed in state.services.iter().filter(|service| service.on) {
             let Some(service) = managed.service() else {
                 continue;
@@ -403,6 +408,55 @@ impl Machine<'_> {
             .find(|note| belongs_to(self.context.system, note.pid, pid))
     }
 
+    /// Remembers which targets of the supervisors here answer, before the first is stopped. When
+    /// this stage is begun again a supervisor may be on its way out, so the first word stays.
+    fn note_answering(&self, state: &mut State) -> Result<(), Failure> {
+        for managed in state.services.iter_mut().filter(|service| service.on) {
+            if let Some(service) = managed.service()
+                && service.kind == Kind::Workers
+                && managed.answering.is_empty()
+                && let Some(targets) = self.targets(&service)
+            {
+                managed.answering = targets.answering;
+            }
+        }
+        if self.save(state) {
+            Ok(())
+        } else {
+            Err(plain(Reason::StateUnusable))
+        }
+    }
+
+    /// What the supervisor of a workers service says about its targets now.
+    fn targets(&self, service: &Service) -> Option<supervised::Targets> {
+        let installed = ops::entry(self.context, service).installed?;
+        supervised::targets(&installed, self.pid(service)?)
+    }
+
+    /// Waits until each target that had a worker connected to the hub has one again.
+    fn wait_for_workers(&self, managed: &Managed, service: &Service) -> Result<(), Failure> {
+        let mut waited = Duration::ZERO;
+        loop {
+            let now = self.targets(service).unwrap_or_default();
+            let missing = |target: &&String| !now.answering.contains(target);
+            let Some(target) = managed.answering.iter().find(missing) else {
+                return Ok(());
+            };
+            let gone = self.pid(service).is_none();
+            if gone || now.stopped.contains(target) || waited >= self.limits.workers {
+                return Err((
+                    Reason::NotJoined,
+                    Some(format!(
+                        "The workers service: no worker of {target} is connected to the hub{}",
+                        self.last_words(service)
+                    )),
+                ));
+            }
+            self.context.system.sleep(POLL);
+            waited += POLL;
+        }
+    }
+
     fn is_joined(&self, service: &Service, goal: Option<&Goal>) -> bool {
         self.link(service).is_some_and(|note| note.connected)
             || goal.is_some_and(|goal| ops::has_reached(self.context, service, goal))
@@ -432,6 +486,9 @@ impl Machine<'_> {
                 };
                 if self.pid(&service).is_none() {
                     continue;
+                }
+                if service.kind == Kind::Workers {
+                    free &= self.workers_are_free(&state.progress.id, waited);
                 }
                 if Self::joins(&service, &installed) {
                     let id = &state.progress.id;
@@ -478,6 +535,22 @@ impl Machine<'_> {
             self.context.system.sleep(POLL);
             waited += POLL;
         }
+    }
+
+    /// Whether no agent holds a device of the workers here, by the hub's own count for each. A
+    /// worker that says nothing about it is left to its supervisor, which lets it finish.
+    fn workers_are_free(&self, update: &str, waited: Duration) -> bool {
+        self.folder
+            .links(&|pid| self.context.system.alive(pid))
+            .iter()
+            .filter(|note| note.worker && note.connected && note.pauses)
+            .all(|note| match &note.noted {
+                Some(Noted {
+                    id,
+                    holds: Some(holds),
+                }) if id == update => *holds == 0,
+                _ => waited >= self.limits.pause,
+            })
     }
 
     fn hub_state(&self, installed: &Installed) -> PathBuf {
@@ -611,6 +684,7 @@ impl Machine<'_> {
             if runs.is_some_and(|runs| Version::parse(&runs) != Some(to)) {
                 return Err((Reason::WrongVersion, None));
             }
+            self.wait_for_workers(&managed, &service)?;
             came.push((service, up.pid));
         }
         for (service, pid) in came {

@@ -8,7 +8,7 @@
 //!
 //! The command line of a disposable worker ([`is_worker`]) says all of what it offers, so a setting
 //! made for the ordinary Mac cannot change it. From the variables and the file it takes only what
-//! protects the Mac it runs on ([`PROTECT_KEYS`]).
+//! protects the Mac it runs on, and the tier its emulator starts with ([`PROTECT_KEYS`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -135,6 +135,14 @@ pub const TABLE: &[Setting] = &[
         |text, label| mac::parse_tier(text, label).map(drop),
     ),
     Setting::new(
+        "android-service-tier",
+        Some("TETHER_SERVE_ANDROID_SERVICE_TIER"),
+        capacity::OFF,
+        Apply::Restart,
+        "The service tier of an Android emulator's start that names none: stock, lean or slim. Off: emulators keep their apps, and no request may choose a tier for one.",
+        |text, label| one_of(text, label, &[capacity::OFF, "stock", "lean", "slim"]),
+    ),
+    Setting::new(
         "slim-keep",
         Some("TETHER_SERVE_SLIM_KEEP"),
         NONE,
@@ -159,6 +167,14 @@ pub const TABLE: &[Setting] = &[
         "on",
         Apply::Restart,
         "Whether anyone may open a live view of this Mac's devices. Off: a device can still be held and used.",
+        on_off,
+    ),
+    Setting::new(
+        "simulator-window",
+        Some("TETHER_SERVE_SIMULATOR_WINDOW"),
+        "off",
+        Apply::Restart,
+        "Whether Simulator.app opens, behind other windows, for a simulator that Tether starts.",
         on_off,
     ),
     Setting::new(
@@ -368,7 +384,7 @@ pub const TABLE: &[Setting] = &[
         Some("TETHER_SERVE_ANDROID_GRPC_PORT"),
         capacity::AUTO,
         Apply::Restart,
-        "The one gRPC port of the Android emulators Tether starts, 1024 to 65535, so that only one emulator runs at a time; or auto, a free one.",
+        "The first gRPC port of the Android emulators Tether starts, 1024 to 65535, with the next free port two higher for each further one, up to 30 above it; or auto, a free one.",
         capacity::check_port,
     ),
     Setting::new(
@@ -459,6 +475,7 @@ pub const OFFER_KEYS: &[&str] = &[
     "slim-keep",
     "slim-disable",
     "watching",
+    "simulator-window",
     "ios-devices",
     "android-devices",
     "running-devices",
@@ -485,8 +502,14 @@ pub const OFFER_KEYS: &[&str] = &[
 ];
 
 /// The settings that keep the Mac itself working. A disposable worker fills the same disk and memory
-/// as any other device, so it takes these too.
-pub const PROTECT_KEYS: &[&str] = &["free-disk", "pressure", "warm-pressure", "warm-free-memory"];
+/// as any other device, so it takes these too, with the tier its emulator starts with.
+pub const PROTECT_KEYS: &[&str] = &[
+    "free-disk",
+    "pressure",
+    "warm-pressure",
+    "warm-free-memory",
+    "android-service-tier",
+];
 
 /// Settings whose variables are older than the file. The daemon always ignored a wrong one, so a wrong
 /// one stops no start.
@@ -588,20 +611,16 @@ fn check_disabled(text: &str, label: &str) -> Result<(), String> {
 
 /// The settings that are only right together.
 fn together(lookup: Lookup) -> Result<(), String> {
-    if let Some((port, by)) = lookup("android-grpc-port")
-        && port.trim() != capacity::AUTO
-        && let Some((count, label)) = lookup("android-devices")
-        && count.trim().parse::<u32>().is_ok_and(|count| count > 1)
-    {
-        return Err(format!(
-            "{label} is {}, and with {by} only one emulator runs at a time",
-            count.trim()
-        ));
-    }
     let Some((tiers, label)) = lookup("service-tiers") else {
         return Ok(());
     };
     let accepted = Tiers::parse(&tiers, &label)?;
+    if let Some((tier, given)) = lookup("android-service-tier")
+        && tier.trim() != capacity::OFF
+        && !accepted.accepts(tier.trim())
+    {
+        return Err(format!("{given} is {tier}, which {label} leaves out"));
+    }
     let (tier, given) = match lookup("service-tier") {
         Some((tier, label)) => (tier, Some(label)),
         None => ("stock".to_owned(), None),
@@ -818,6 +837,14 @@ fn apply(
         }
     }
     request.settings = settings;
+    if let Some((text, label)) = lookup("simulator-window")
+        && text == "on"
+        && request.device_set.is_some()
+    {
+        return Err(format!(
+            "{label} opens Simulator.app, which shows the simulators of the default device set, and --device-set names another; use one of them"
+        ));
+    }
 
     if let Some((text, label)) = lookup("real-devices") {
         request.real_devices = match text.as_str() {
@@ -838,13 +865,19 @@ fn apply(
     if let Some((text, _)) = lookup("device-sound") {
         request.device_sound = Some(text == "on");
     }
-    if request.screen_previews
-        && let Some((text, label)) = lookup("watching")
+    if let Some((text, label)) = lookup("watching")
         && text == "off"
     {
-        return Err(format!(
-            "--screen-previews shows this Mac's devices on the fleet page, and {label} is off so that nobody sees them live; use one of them"
-        ));
+        if request.screen_previews {
+            return Err(format!(
+                "--screen-previews shows this Mac's devices on the fleet page, and {label} is off so that nobody sees them live; use one of them"
+            ));
+        }
+        if request.fleet_agent_screen {
+            return Err(format!(
+                "--fleet-agent-screen shows an agent's program the device it holds, and {label} is off so that nobody sees one live; use one of them"
+            ));
+        }
     }
     if let Some((text, label)) = lookup("session-grace") {
         request.session_grace = Some(sessions::parse_grace(&text, &label)?.as_secs());
@@ -1002,9 +1035,11 @@ mod tests {
             ("android-tags", ["one", "two", "three"]),
             ("service-tiers", ["stock", "stock,lean", "stock,slim"]),
             ("service-tier", ["lean", "slim", "stock"]),
+            ("android-service-tier", ["lean", "slim", "stock"]),
             ("slim-keep", ["push", "siri", "news,push"]),
             ("slim-disable", ["apsd", "swcd", "navd"]),
             ("watching", ["off", "on", "off"]),
+            ("simulator-window", ["on", "off", "on"]),
             ("real-devices", ["on", "off", "on"]),
             ("device-sound", ["on", "off", "on"]),
             ("session-grace", ["60", "120", "180"]),
@@ -1122,12 +1157,14 @@ mod tests {
             ("android-tags", vec!["", "é"]),
             ("service-tiers", vec!["", "fast", "slim,slim"]),
             ("service-tier", vec!["", "all", "reduced"]),
+            ("android-service-tier", vec!["", "all", "on"]),
             ("slim-keep", vec!["", "com.apple.apsd", "push,push"]),
             (
                 "slim-disable",
                 vec!["", "launchd", "gamed", "com.apple.sharingd"],
             ),
             ("watching", vec!["", "yes"]),
+            ("simulator-window", vec!["", "yes"]),
             ("real-devices", vec!["", "yes"]),
             ("device-sound", vec!["", "loud"]),
             ("session-grace", vec!["", "9s", "25h"]),
@@ -1254,23 +1291,13 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_emulator_port_leaves_room_for_one_emulator() {
+    fn the_first_emulator_port_goes_with_several_emulators() {
         let bench = Bench::new();
         bench.config(&["set", "android-devices", "3"]).unwrap();
-        let error = bench
-            .config(&["set", "android-grpc-port", "9000"])
-            .unwrap_err();
-        assert!(
-            error.contains("only one emulator runs at a time"),
-            "{error}"
-        );
-        bench.config(&["set", "android-devices", "1"]).unwrap();
         bench.config(&["set", "android-grpc-port", "9000"]).unwrap();
-        let request = with_option(bench.request(), "android-devices", "2");
-        let error = bench.resolve(&request).unwrap_err();
-        assert!(error.contains("--android-devices is 2"), "{error}");
-        let request = with_option(request, "android-grpc-port", "auto");
-        bench.resolve(&request).unwrap();
+        let settings = bench.resolve(&bench.request()).unwrap().0.settings;
+        assert_eq!(settings["android-devices"], "3");
+        assert_eq!(settings["android-grpc-port"], "9000");
     }
 
     fn write_file(bench: &Bench, settings: &serde_json::Value) {
@@ -1377,6 +1404,24 @@ mod tests {
             ),
             "{error}"
         );
+        // An emulator's tier is one of them too, and off is none.
+        let mut request = bench.request();
+        request
+            .settings
+            .insert("android-service-tier", "stock".into());
+        let error = bench.resolve(&request).unwrap_err();
+        assert!(
+            error.contains(
+                "--android-service-tier is stock, which service-tiers in serve-settings.json leaves out"
+            ),
+            "{error}"
+        );
+        for allowed in ["slim", "off"] {
+            request
+                .settings
+                .insert("android-service-tier", allowed.into());
+            assert!(bench.resolve(&request).is_ok(), "{allowed}");
+        }
     }
 
     #[test]
@@ -1600,7 +1645,30 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_whose_live_views_are_off_offers_no_previews() {
+    fn a_simulator_window_is_off_and_needs_the_default_device_set() {
+        let mut bench = Bench::new();
+        let other_set = Request {
+            device_set: Some("/tmp/set".into()),
+            ..bench.request()
+        };
+        let (resolved, _) = bench.resolve(&bench.request()).unwrap();
+        assert!(!resolved.settings.contains_key("simulator-window"));
+        assert!(bench.resolve(&other_set).is_ok());
+
+        bench.config(&["set", "simulator-window", "on"]).unwrap();
+        let (resolved, _) = bench.resolve(&bench.request()).unwrap();
+        assert_eq!(resolved.settings["simulator-window"], "on");
+        let refusal = bench.resolve(&other_set).unwrap_err();
+        assert!(refusal.contains("--device-set"), "{refusal}");
+        // What wins over the file counts here too.
+        bench
+            .variables
+            .insert("TETHER_SERVE_SIMULATOR_WINDOW", "off".into());
+        assert!(bench.resolve(&other_set).is_ok());
+    }
+
+    #[test]
+    fn a_mac_whose_live_views_are_off_offers_no_previews_and_no_screens() {
         let mut bench = Bench::new();
         let previews = Request {
             screen_previews: true,
@@ -1611,10 +1679,20 @@ mod tests {
         let refusal = bench.resolve(&previews).unwrap_err();
         assert!(refusal.starts_with("--screen-previews"), "{refusal}");
         assert!(refusal.contains("watching"), "{refusal}");
+        let screens = Request {
+            hub: Some("https://fleet.example.com".into()),
+            fleet_agent_access: true,
+            fleet_agent_screen: true,
+            ..bench.request()
+        };
+        let refusal = bench.resolve(&screens).unwrap_err();
+        assert!(refusal.starts_with("--fleet-agent-screen"), "{refusal}");
+        assert!(refusal.contains("watching"), "{refusal}");
         assert!(bench.resolve(&bench.request()).is_ok());
         // What wins over the file counts here too.
         bench.variables.insert("TETHER_SERVE_WATCHING", "on".into());
         assert!(bench.resolve(&previews).is_ok());
+        assert!(bench.resolve(&screens).is_ok());
     }
 
     #[test]

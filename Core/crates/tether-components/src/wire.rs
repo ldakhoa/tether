@@ -56,6 +56,9 @@ pub struct Row {
     /// since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<u64>,
+    /// Whether Tether installed it because a booking on the fleet hub needed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_booking: bool,
     #[serde(default)]
     pub devices: Devices,
 }
@@ -98,7 +101,7 @@ pub struct Request {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
-    /// On whose behalf: `administrator`. The Mac's policy decides which it serves.
+    /// On whose behalf: `administrator` or `booking`. The Mac's policy decides which it serves.
     pub origin: String,
     /// The time limit; the Mac keeps it within its own range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +147,9 @@ pub struct Run {
     pub refusal: Option<Refusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// How many seconds before the report it ended. None while it runs, and from older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ago: Option<u64>,
 }
 
 /// What a Mac says about itself when it connects and whenever something changes.
@@ -156,6 +162,10 @@ pub struct Report {
     pub licences: bool,
     #[serde(default)]
     pub runs: Vec<Run>,
+    /// The hub link's mark of this computer, which its workers send too: what is installed here is
+    /// there for them. Never shown to anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl Report {
@@ -249,6 +259,9 @@ impl std::fmt::Display for Row {
         write!(f, ", {}", crate::reason::gigabytes(self.size_bytes))?;
         match (self.state, self.installed_at) {
             (RowState::Incomplete, _) => write!(f, ", not usable (unfinished)")?,
+            (_, Some(at)) if self.for_booking => {
+                write!(f, ", installed by Tether for a booking on {}", date(at))?;
+            }
             (_, Some(at)) => write!(f, ", installed by Tether on {}", date(at))?,
             (_, None) => write!(f, ", not installed by Tether")?,
         }
@@ -290,6 +303,7 @@ mod tests {
             size_bytes: 1,
             state: RowState::Installed,
             installed_at: None,
+            for_booking: false,
             devices: Devices::default(),
         }
         .checked();
@@ -306,6 +320,7 @@ mod tests {
             outcome: None,
             refusal: None,
             size_bytes: None,
+            ended_ago: None,
         };
         let mut runs = vec![run("bad id")];
         runs.extend((0..50).map(|n| run(&format!("r{n}"))));
@@ -313,6 +328,7 @@ mod tests {
             policy: "administrators".into(),
             licences: false,
             runs,
+            machine: None,
         }
         .checked();
         assert_eq!(report.runs.len(), 32);

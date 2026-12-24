@@ -1,3 +1,4 @@
+use super::downloads::{self, Offer, Switch};
 use super::{
     Body, Code, DeviceFilter, Response, Runs, Shared, StatusCode, Target, Value, error, json,
     json_response, secrets, stored_file,
@@ -6,6 +7,9 @@ use serde_json::Map;
 use std::collections::BTreeSet;
 
 use crate::device_tags::FROM_HUB;
+use crate::fleet::viewer::Viewer;
+use tether_components::Component;
+use tether_hub_link::choice::Match;
 use tether_hub_link::device_filter::{Requirements, device_tags};
 use tether_hub_link::system::{HostSystem, about_a_machine};
 
@@ -178,15 +182,16 @@ pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
     found
 }
 
-/// The answer for the token `hash`. With `real`, `devices` are the lab phones its pool names.
+/// The answer for `viewer`. With `real`, `devices` are the lab phones its pool names.
 pub(super) async fn report(
     shared: &std::sync::Arc<Shared>,
     devices: Vec<Target>,
     mut fields: Map<String, Value>,
-    hash: &str,
+    viewer: impl Into<Viewer<'_>>,
     owner: Option<&str>,
     real: bool,
 ) -> Response<Body> {
+    let viewer = viewer.into();
     let session = fields.remove("sessionId");
     let revision = fields.remove("revision");
     if (revision.is_some() && session.is_none())
@@ -244,6 +249,7 @@ pub(super) async fn report(
         .map(|target| (target.host.clone(), target.summary.clone()))
         .collect();
     let rows = crate::operations::usage::with_connect_figures(shared, rows).await;
+    let newest = newest_baseline(&rows, &fields, &checks, &requested);
     let mut items = Vec::new();
     for (target, mut row) in devices.into_iter().zip(rows) {
         if session.as_ref().is_some_and(|id| row["sessionId"] != *id) {
@@ -254,6 +260,11 @@ pub(super) async fn report(
             .filter(|(_, check)| !check.matches(&row))
             .map(|(key, _)| key.clone())
             .collect();
+        if missing.is_empty()
+            && newest.is_some_and(|newest| row["baseline"]["version"].as_u64() != Some(newest))
+        {
+            missing.push("baseline".to_owned());
+        }
         let mut found = evaluate(&row, &requested);
         for key in std::mem::take(&mut found.missing) {
             if !missing.contains(&key) {
@@ -304,7 +315,7 @@ pub(super) async fn report(
     }
     if real {
         items.extend(
-            refused_phones(shared, hash)
+            refused_phones(shared, viewer)
                 .into_iter()
                 .filter(|row| session.as_ref().is_none_or(|id| row["sessionId"] == *id)),
         );
@@ -312,25 +323,30 @@ pub(super) async fn report(
     // A device this token listed earlier, whose Mac or platform is away.
     if items.is_empty()
         && let Some(id) = session.as_ref().and_then(Value::as_str)
-        && let Some(away) = shared.away_device(hash, id, revision.as_ref().and_then(Value::as_str))
+        && let Some(away) =
+            shared.away_device(viewer, id, revision.as_ref().and_then(Value::as_str))
     {
         items.push(away_row(id, away, &requested));
     }
     let unmatched = items.iter().all(|row| row["status"] == "incompatible");
     let missing_runtime = unmatched
-        .then(|| missing_runtime(shared, hash, &fields))
+        .then(|| missing_runtime(shared, viewer, &fields))
         .flatten();
     // A lab phone cannot be made, and a caller who named a session means that one.
-    let creatable = if unmatched && !real && session.is_none() {
-        creatable(shared, hash, |row| {
-            checks.iter().all(|(_, check)| check.matches(row))
-                && evaluate(row, &requested).unmet().next().is_none()
-                && (build.as_ref())
-                    .is_none_or(|build| build.mismatch(Runs::of(row).as_ref()).is_none())
-        })
+    let fits = |row: &Value| {
+        checks.iter().all(|(_, check)| check.matches(row))
+            && evaluate(row, &requested).unmet().next().is_none()
+            && (build.as_ref()).is_none_or(|build| build.mismatch(Runs::of(row).as_ref()).is_none())
+    };
+    let could_be_made = unmatched && !real && session.is_none();
+    let creatable = if could_be_made {
+        creatable(shared, viewer, fits)
     } else {
         Vec::new()
     };
+    let downloadable = (could_be_made && creatable.is_empty())
+        .then(|| downloadable(shared, viewer, &fields, &requested, fits))
+        .flatten();
     let (status, advice) = [
         (
             "ready",
@@ -365,6 +381,9 @@ pub(super) async fn report(
     let lacking;
     let advice = if !creatable.is_empty() {
         "No device fits, but a Mac can make one. Book it with match.create, or with --create."
+    } else if let Some(found) = &downloadable {
+        lacking = found.advice();
+        lacking.as_str()
     } else if status == "busy" && needs_a_person {
         "A lab phone needs someone at its Mac. Choose another, or ask the operator to look at it."
     } else if status == "incompatible"
@@ -396,8 +415,8 @@ pub(super) async fn report(
     };
     let mut answer = json!({
         "status": status, "advice": advice, "items": items,
-        "slots": super::token::slots_of(shared, hash, owner),
-        "hosts": shared.agent_hosts(hash),
+        "slots": super::token::slots_of(shared, viewer, owner),
+        "hosts": shared.agent_hosts(viewer),
     });
     if unmatched {
         answer["available"] = available
@@ -411,15 +430,39 @@ pub(super) async fn report(
         if !creatable.is_empty() {
             answer["creatable"] = creatable.into();
         }
+        if let Some(found) = &downloadable {
+            answer["downloadable"] = found.shown();
+        }
     }
     json_response(shared, StatusCode::OK, answer)
 }
 
+/// The version that a baseline asked for by its name alone means: the newest among the devices
+/// that are what the caller asks for otherwise.
+fn newest_baseline(
+    rows: &[Value],
+    fields: &Map<String, Value>,
+    checks: &[(String, DeviceFilter)],
+    requested: &Requirements,
+) -> Option<u64> {
+    let wanted = fields.get("baseline")?.as_str()?;
+    if wanted.contains('@') {
+        return None;
+    }
+    rows.iter()
+        .filter(|row| {
+            checks.iter().all(|(_, check)| check.matches(row))
+                && evaluate(row, requested).unmet().next().is_none()
+        })
+        .filter_map(|row| row["baseline"]["version"].as_u64())
+        .max()
+}
+
 /// The devices that `fits` and that a Mac could make for a booking, each once, and whether one could
 /// be made now. Those of one Mac come with the newest systems first.
-fn creatable(shared: &Shared, hash: &str, fits: impl Fn(&Value) -> bool) -> Vec<Value> {
+fn creatable(shared: &Shared, viewer: Viewer<'_>, fits: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
-    for maker in super::catalog::makers(shared, hash).unwrap_or_default() {
+    for maker in super::catalog::makers(shared, viewer).unwrap_or_default() {
         for entry in &maker.catalog.report.entries {
             let Some((row, _)) = maker.describe(shared, entry).filter(|(row, _)| fits(row)) else {
                 continue;
@@ -439,6 +482,102 @@ fn creatable(shared: &Shared, hash: &str, fits: impl Fn(&Value) -> bool) -> Vec<
         }
     }
     found
+}
+
+/// A system that no Mac of the token has and that would let one make what is asked for.
+struct Downloadable {
+    component: Component,
+    /// On how many computers it would.
+    macs: usize,
+    /// Who does not let a booking install it, on all of them.
+    missing: Option<Switch>,
+}
+
+impl Downloadable {
+    fn shown(&self) -> Value {
+        let mut shown = json!({
+            "platform": self.component.platform().as_str(), "version": self.component.version(),
+            "macs": self.macs, "missing": self.missing.map(Switch::word),
+        });
+        if let Some(tag) = self.component.tag() {
+            shown["tag"] = tag.as_str().into();
+        }
+        shown
+    }
+
+    fn advice(&self) -> String {
+        let system = &self.component;
+        match self.missing {
+            None => format!(
+                "No Mac of your pools has {system}, but one can install it and make the device. \
+                 Book it with match.create and match.allowDownload, or with --create and \
+                 --allow-download."
+            ),
+            Some(switch) => format!(
+                "No Mac of your pools has {system}. {} A booking with --allow-download could have \
+                 it installed then.",
+                switch.sentence()
+            ),
+        }
+    }
+}
+
+/// Whether installing one system would let a Mac of the token make a device that `fits`. This looks
+/// only at what the Macs said before, and asks nobody for anything.
+fn downloadable(
+    shared: &Shared,
+    viewer: Viewer<'_>,
+    fields: &Map<String, Value>,
+    requested: &Requirements,
+    fits: impl Fn(&Value) -> bool,
+) -> Option<Downloadable> {
+    let field = |name: &str| fields.get(name).and_then(Value::as_str).map(str::to_owned);
+    let asked = Match {
+        platform: field("platform"),
+        kind: field("kind"),
+        // A filter has no field for one version: the oldest that would do is what is installed.
+        os_version: field("minOs"),
+        image: requested.traits.get("image").cloned(),
+        image_tag: field("imageTag"),
+        ..Match::default()
+    };
+    let components = asked.components();
+    let makers = super::catalog::makers(shared, viewer).unwrap_or_default();
+    let offers = downloads::offers(shared, &makers, &components);
+    let fitting: Vec<&Offer> = (offers.iter())
+        .filter(|offer| {
+            let maker = &offer.maker;
+            (maker.catalog.report.entries.iter()).any(|entry| {
+                maker
+                    .describe(shared, entry)
+                    .is_some_and(|(row, _)| fits(&row))
+            })
+        })
+        .collect();
+    let of = |component: &Component, allowed: bool| {
+        let macs: BTreeSet<&str> = fitting
+            .iter()
+            .filter(|offer| offer.component == *component && offer.installer.is_ok() == allowed)
+            .map(|offer| (offer.maker.catalog.report.machine.as_deref()).unwrap_or(&offer.maker.id))
+            .collect();
+        macs.len()
+    };
+    let allowed = fitting.iter().find(|offer| offer.installer.is_ok());
+    let missing = (fitting.iter())
+        .filter_map(|offer| offer.installer.as_ref().err())
+        .max()
+        .copied();
+    let found = match allowed {
+        Some(offer) => offer,
+        None => {
+            (fitting.iter()).find(|offer| offer.installer.as_ref().err() == missing.as_ref())?
+        }
+    };
+    Some(Downloadable {
+        component: found.component.clone(),
+        macs: of(&found.component, allowed.is_some()),
+        missing: missing.filter(|_| allowed.is_none()),
+    })
 }
 
 /// The system the caller asked for, in words: `iOS 26.1 or later`. The filter was read before, so
@@ -462,9 +601,9 @@ fn system_asked_for(fields: &Map<String, Value>) -> String {
 /// The lab phones of the Macs this token may use that its pool does not name, in the form of the
 /// listed ones. Each is only its alias, its platform and that reason: what else the Mac says of a
 /// phone is for those who may have it. No revision, so nothing can be asked of it.
-fn refused_phones(shared: &Shared, hash: &str) -> Vec<Value> {
+fn refused_phones(shared: &Shared, viewer: Viewer<'_>) -> Vec<Value> {
     let mut rows = Vec::new();
-    for host in shared.agent_listing(hash) {
+    for host in shared.agent_listing(viewer) {
         let (Some(id), true) = (host["id"].as_str(), host["device_agent"] == true) else {
             continue;
         };
@@ -522,7 +661,11 @@ fn away_row(session: &str, away: crate::fleet::away::AwayDevice, asked: &Require
 
 /// Whether the system version the caller asked for is on none of the token's Macs; None when the
 /// caller named no system or a Mac does not say what it has.
-fn missing_runtime(shared: &Shared, hash: &str, fields: &Map<String, Value>) -> Option<bool> {
+fn missing_runtime(
+    shared: &Shared,
+    viewer: Viewer<'_>,
+    fields: &Map<String, Value>,
+) -> Option<bool> {
     let system: Map<String, Value> = fields
         .iter()
         .filter(|(key, _)| matches!(key.as_str(), "platform" | "minOs" | "maxOs"))
@@ -532,7 +675,7 @@ fn missing_runtime(shared: &Shared, hash: &str, fields: &Map<String, Value>) -> 
         return None;
     }
     let filter = DeviceFilter::parse(&system).ok()?;
-    shared.missing_runtime(hash, |system, version| {
+    shared.missing_runtime(viewer, |system, version| {
         filter.matches(&json!({"platform": system, "osVersion": version}))
     })
 }

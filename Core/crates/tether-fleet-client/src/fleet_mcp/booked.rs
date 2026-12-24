@@ -9,11 +9,13 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
 use tether_hub_link::choice::{self, Candidate, Match};
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
+use tether_hub_link::names;
 use tether_hub_link::refusal::Code;
 use tokio_util::sync::CancellationToken;
 
 use super::Fleet;
-use super::devices::{Devices, coded, valid_session};
+use super::devices::{Devices, Install, coded, valid_session};
+use super::standing::{Short, asked, look};
 use crate::caller::{self, Run};
 use crate::choosing;
 use crate::http_client::HttpClient;
@@ -24,10 +26,20 @@ const USUAL_CEILING: u64 = 3600;
 
 /// Whether `arguments` ask for something only a booking has, or name a booking without its device.
 pub(super) fn needed(arguments: &Map<String, Value>) -> bool {
-    ["match", "serviceTier", "label", "retention"]
+    ["match", "device", "os", "serviceTier", "label", "retention"]
         .iter()
         .any(|field| arguments.contains_key(*field))
         || arguments.contains_key("bookingId") && !arguments.contains_key("sessionId")
+}
+
+/// Whether `arguments` read as a request for a device. One that does not is refused, and must not
+/// cost a request that waits its place in line.
+pub(super) fn reads(arguments: &Map<String, Value>, physical: bool) -> bool {
+    if !needed(arguments) {
+        return (arguments.get("sessionId").and_then(Value::as_str)).is_some_and(valid_session);
+    }
+    let mut arguments = arguments.clone();
+    (physical || short(&mut arguments).is_ok()) && plan(arguments, physical, None).is_ok()
 }
 
 /// What the hub is asked, and what stays for the attach.
@@ -37,11 +49,16 @@ struct Plan {
     selection: Option<Value>,
     /// None leaves the wait to the hub.
     wait: Option<u64>,
-    /// `typing`, `capture` and `preloadBuildId`.
+    /// `typing`, `capture`, `preloadBuildId`, and `installUrl` with its digest.
     rest: Map<String, Value>,
 }
 
-fn plan(mut arguments: Map<String, Value>, physical: bool) -> Result<Plan, &'static str> {
+/// `baseline` is what a virtual device starts from when `match` does not say.
+fn plan(
+    mut arguments: Map<String, Value>,
+    physical: bool,
+    baseline: Option<&str>,
+) -> Result<Plan, &'static str> {
     const FIELDS: &str = "Check the fields of connect_device.";
     if arguments.contains_key("reset") {
         return Err("reset needs a device that is held already.");
@@ -51,7 +68,13 @@ fn plan(mut arguments: Map<String, Value>, physical: bool) -> Result<Plan, &'sta
             .as_str()
             .filter(|id| tether_hub_link::dial::booking_timestamp(id).is_some())
             .ok_or("Check the bookingId.")?;
-        let known = ["typing", "capture", "preloadBuildId"];
+        let known = [
+            "typing",
+            "capture",
+            "preloadBuildId",
+            "installUrl",
+            "installSha256",
+        ];
         if arguments.keys().any(|key| !known.contains(&key.as_str())) {
             return Err("A bookingId fixes the device and how it is held. Leave out the rest.");
         }
@@ -77,10 +100,14 @@ fn plan(mut arguments: Map<String, Value>, physical: bool) -> Result<Plan, &'sta
                 let fields = wanted.as_object_mut().ok_or(FIELDS)?;
                 fields.insert("kind".into(), json!(choice::REAL_DEVICE));
             }
-            let wanted: Match = serde_json::from_value(wanted).map_err(|_| FIELDS)?;
+            let mut wanted: Match = serde_json::from_value(wanted).map_err(|_| FIELDS)?;
             if wanted.read()?.real && !physical {
                 return Err("This server claims virtual devices only.");
             }
+            if !physical && !wanted.create && wanted.baseline.is_none() {
+                wanted.baseline = baseline.map(str::to_owned);
+            }
+            choosing::check(&wanted)?;
             json!({"match": wanted})
         }
         None if physical => {
@@ -149,10 +176,14 @@ fn plan(mut arguments: Map<String, Value>, physical: bool) -> Result<Plan, &'sta
             selection["metadata"] = json!(pairs);
         }
     }
-    if arguments
-        .keys()
-        .any(|key| !["typing", "capture", "preloadBuildId"].contains(&key.as_str()))
-    {
+    let kept = [
+        "typing",
+        "capture",
+        "preloadBuildId",
+        "installUrl",
+        "installSha256",
+    ];
+    if arguments.keys().any(|key| !kept.contains(&key.as_str())) {
         return Err("Use match, or sessionId with its revision and alternatives, not both.");
     }
     Ok(Plan {
@@ -163,8 +194,91 @@ fn plan(mut arguments: Map<String, Value>, physical: bool) -> Result<Plan, &'sta
     })
 }
 
+/// Reads `device` and `os`, the short way to say which device. What they leave out is what
+/// `borrow` leaves out: the newest system, any phone, and a device that may be made. The rest of
+/// `match` still narrows it.
+fn short(arguments: &mut Map<String, Value>) -> Result<Option<Short>, &'static str> {
+    if !(arguments.contains_key("device") || arguments.contains_key("os")) {
+        return Ok(None);
+    }
+    let whole = asked(arguments);
+    let look = look(arguments.remove("waitSeconds").as_ref())?;
+    // Nothing is installed before the device has started, and it starts once it is held.
+    if ["preloadBuildId", "installUrl", "installSha256"]
+        .iter()
+        .any(|key| arguments.contains_key(*key))
+    {
+        return Err(
+            "preloadBuildId and installUrl do not go with device or os. Install the build once the device is there.",
+        );
+    }
+    let device = arguments.remove("device");
+    let os = arguments.remove("os");
+    let wanted = arguments.entry("match").or_insert_with(|| json!({}));
+    let Some(wanted) = wanted.as_object_mut() else {
+        return Err("Check the fields of connect_device.");
+    };
+    if ["device", "os"].iter().any(|key| wanted.contains_key(*key)) {
+        return Err("Give device and os beside match, not in it.");
+    }
+    match device {
+        Some(device) => {
+            wanted.insert("device".into(), device);
+        }
+        None if wanted.contains_key("platform") => {
+            if !["model", "form"]
+                .iter()
+                .any(|key| wanted.contains_key(*key))
+            {
+                wanted.insert("form".into(), json!("phone"));
+            }
+        }
+        None => return Err("os needs a device, or a platform in match."),
+    }
+    if !["osVersion", "minOs", "maxOs"]
+        .iter()
+        .any(|key| wanted.contains_key(*key))
+    {
+        wanted.insert("os".into(), os.unwrap_or_else(|| json!(names::NEWEST)));
+    } else if os.is_some() {
+        return Err("Give os, or osVersion, minOs and maxOs, not both.");
+    }
+    if !wanted.contains_key("baseline") {
+        wanted.entry("create").or_insert(json!(true));
+    }
+    Ok(Some(Short { asked: whole, look }))
+}
+
+/// Checks that the hub reads all of `selection`, and adds what every booking of this server has.
+pub(super) fn prepare(
+    client: &HttpClient,
+    mut selection: Value,
+    run: Option<Run>,
+) -> Result<Value, Problem> {
+    let known = crate::library::token_status(client);
+    let status = match known {
+        Ok(status) if choosing::names(&status, choosing::BY_MATCH) => status,
+        Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
+        _ => {
+            return Err(choosing::too_old("match, serviceTier, retention and label"));
+        }
+    };
+    if selection.get("retention").is_some() && !choosing::names(&status, choosing::KEEPS_NOTHING) {
+        return Err(choosing::too_old("retention"));
+    }
+    if let Some((_, field)) = choosing::unknown_to(&status, &selection["match"]) {
+        return Err(choosing::too_old(field));
+    }
+    // As long as the hub allows, as a hold without a booking: an idle one ends sooner.
+    selection["leaseSeconds"] = json!(choosing::ceiling(&status).unwrap_or(USUAL_CEILING));
+    if let Some(run) = caller::run_to_book(client, run)? {
+        selection["runId"] = json!(run);
+    }
+    Ok(selection)
+}
+
 /// Makes the booking and waits until its device is there.
-fn reserve(
+pub(crate) fn reserve(
     client: &HttpClient,
     id: &str,
     selection: Option<Value>,
@@ -174,30 +288,7 @@ fn reserve(
 ) -> Result<Value, Problem> {
     let selection = match selection {
         None => None,
-        Some(mut selection) => {
-            let known = crate::library::token_status(client);
-            let status = match known {
-                Ok(status) if choosing::names(&status, choosing::BY_MATCH) => status,
-                Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
-                _ => {
-                    return Err(choosing::too_old("match, serviceTier, retention and label"));
-                }
-            };
-            if selection.get("retention").is_some()
-                && !choosing::names(&status, choosing::KEEPS_NOTHING)
-            {
-                return Err(choosing::too_old("retention"));
-            }
-            if let Some((_, field)) = choosing::unknown_to(&status, &selection["match"]) {
-                return Err(choosing::too_old(field));
-            }
-            // As long as the hub allows, as a hold without a booking: an idle one ends sooner.
-            selection["leaseSeconds"] = json!(choosing::ceiling(&status).unwrap_or(USUAL_CEILING));
-            if let Some(run) = caller::run_to_book(client, run)? {
-                selection["runId"] = json!(run);
-            }
-            Some(selection)
-        }
+        Some(selection) => Some(prepare(client, selection, run)?),
     };
     crate::library::reserve(client, id, selection, wait, &|| cancel.is_cancelled())
 }
@@ -205,16 +296,21 @@ fn reserve(
 impl Fleet {
     pub(super) async fn connect_booked(
         &self,
-        devices: &Devices,
-        arguments: Map<String, Value>,
+        devices: &Arc<Devices>,
+        mut arguments: Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, McpError> {
+        let short = if self.physical {
+            None
+        } else {
+            short(&mut arguments).map_err(|message| McpError::invalid_params(message, None))?
+        };
         let Plan {
             booking,
             selection,
             wait,
             rest,
-        } = plan(arguments, self.physical)
+        } = plan(arguments, self.physical, self.baseline.as_deref())
             .map_err(|message| McpError::invalid_params(message, None))?;
         if devices.shares_live()
             && (selection.as_ref()).is_some_and(|asked| asked.get("retention").is_some())
@@ -227,6 +323,18 @@ impl Fleet {
         if let Some(occupied) = devices.occupied() {
             return Ok(occupied);
         }
+        if let (Some(short), Some(selection)) = (short, &selection) {
+            let selection = selection.clone();
+            return self
+                .stand_in_line(devices, short, booking, selection, rest, cancel)
+                .await;
+        }
+        // Downloaded before the booking is made: a download that fails books nothing.
+        let mut rest = rest;
+        let install = match devices.fetch_install(&mut rest, cancel).await {
+            Ok(install) => install,
+            Err(answer) => return *answer,
+        };
         let stopped = || McpError::internal_error("Fleet reader stopped.", None);
         let made_here = selection.is_some();
         let (client, id, token) = (self.client.clone(), booking.clone(), cancel.clone());
@@ -240,46 +348,82 @@ impl Fleet {
             Ok(receipt) => receipt,
             Err(problem) => return Ok(coded(problem.message(), &problem.refusal)),
         };
-        if !receipt["sessionId"].as_str().is_some_and(valid_session) {
-            return Ok(coded(
-                "This hub does not say which device a booking has. Pass its sessionId and revision too.",
-                &Code::HubTooOld.into(),
-            ));
-        }
-        let mut attach = rest;
-        for key in ["sessionId", "revision"] {
-            attach.insert(key.into(), receipt[key].clone());
-        }
-        attach.insert("bookingId".into(), json!(booking));
-        let tier = receipt["serviceTier"]["asked"].is_object();
-        if tier {
-            attach.insert(
-                "serviceTier".into(),
-                receipt["serviceTier"]["asked"].clone(),
-            );
-        }
-        let result = devices.call("connect_device", attach, cancel).await;
-        let held = matches!(&result, Ok(result) if result.is_error != Some(true));
-        let client = self.client.clone();
-        if !held {
-            if made_here {
-                cancel_booking(client, booking).await;
-            }
-            return result;
-        }
-        // The idle and start limits of this Mac, which a caller that listed nothing lacks.
-        if let Ok(Ok(page)) = tokio::task::spawn_blocking(move || {
-            crate::library::list(&client, "devices", &Map::new())
-        })
-        .await
-        {
-            devices.note_idle_limits(&page.to_string());
-        }
-        result.map(|result| described(result, devices, &booking, &receipt, tier))
+        let how = How {
+            rest,
+            install,
+            made_here,
+        };
+        attach(&self.client, devices, booking, &receipt, how, cancel).await
     }
 }
 
-async fn cancel_booking(client: Arc<HttpClient>, id: String) {
+/// How the device of a booking is attached.
+pub(super) struct How {
+    /// The fields of the call that no booking has.
+    pub rest: Map<String, Value>,
+    /// Installed once the device is held.
+    pub install: Option<Install>,
+    /// The booking was made for this call, and ends when it cannot be attached.
+    pub made_here: bool,
+}
+
+/// Attaches the device of a booking that has one.
+pub(super) async fn attach(
+    client: &Arc<HttpClient>,
+    devices: &Devices,
+    booking: String,
+    receipt: &Value,
+    how: How,
+    cancel: &CancellationToken,
+) -> Result<CallToolResult, McpError> {
+    let How {
+        rest,
+        install,
+        made_here,
+    } = how;
+    if !receipt["sessionId"].as_str().is_some_and(valid_session) {
+        return Ok(coded(
+            "This hub does not say which device a booking has. Pass its sessionId and revision too.",
+            &Code::HubTooOld.into(),
+        ));
+    }
+    let mut attach = rest;
+    for key in ["sessionId", "revision"] {
+        attach.insert(key.into(), receipt[key].clone());
+    }
+    attach.insert("bookingId".into(), json!(booking));
+    let tier = receipt["serviceTier"]["asked"].is_object();
+    if tier {
+        attach.insert(
+            "serviceTier".into(),
+            receipt["serviceTier"]["asked"].clone(),
+        );
+    }
+    if receipt["retention"].is_string() {
+        attach.insert("retention".into(), receipt["retention"].clone());
+    }
+    let result = devices
+        .call_installing("connect_device", attach, install, cancel)
+        .await;
+    let held = matches!(&result, Ok(result) if result.is_error != Some(true));
+    let client = client.clone();
+    if !held {
+        if made_here {
+            cancel_booking(client, booking).await;
+        }
+        return result;
+    }
+    // The idle and start limits of this Mac, which a caller that listed nothing lacks.
+    if let Ok(Ok(page)) =
+        tokio::task::spawn_blocking(move || crate::library::list(&client, "devices", &Map::new()))
+            .await
+    {
+        devices.note_idle_limits(&page.to_string());
+    }
+    result.map(|result| described(result, devices, &booking, receipt, tier))
+}
+
+pub(super) async fn cancel_booking(client: Arc<HttpClient>, id: String) {
     let _ = tokio::task::spawn_blocking(move || {
         crate::library::booking(&client, "cancel", &id, Value::Null)
     })
@@ -324,7 +468,26 @@ mod tests {
     fn read(arguments: Value, physical: bool) -> Result<(Option<Value>, Value), &'static str> {
         let arguments = arguments.as_object().unwrap().clone();
         assert!(needed(&arguments), "{arguments:?}");
-        plan(arguments, physical).map(|plan| (plan.selection, Value::Object(plan.rest)))
+        plan(arguments, physical, None).map(|plan| (plan.selection, Value::Object(plan.rest)))
+    }
+
+    #[test]
+    fn the_servers_own_baseline_fills_a_match_that_names_none() {
+        let start = |wanted: Value, physical| {
+            let arguments = json!({"match": wanted}).as_object().unwrap().clone();
+            let plan = plan(arguments, physical, Some("shop")).unwrap();
+            plan.selection.unwrap()["match"]["baseline"].clone()
+        };
+        assert_eq!(start(json!({"platform":"ios"}), false), "shop");
+        assert_eq!(start(json!({"baseline":"phone@2"}), false), "phone@2");
+        // A device made for the booking starts from nothing, and a phone is what it is.
+        assert_eq!(start(json!({"create":true}), false), Value::Null);
+        assert_eq!(start(json!({}), true), Value::Null);
+        // A named device is taken as it is.
+        let (id, revision) = ("a".repeat(43), "r".repeat(43));
+        let named = json!({"sessionId":id,"revision":revision,"label":"One"});
+        let plan = plan(named.as_object().unwrap().clone(), false, Some("shop")).unwrap();
+        assert!(plan.selection.unwrap().get("match").is_none());
     }
 
     #[test]
@@ -379,6 +542,66 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_enough_and_has_the_defaults_of_borrow() {
+        let read = |value: Value| {
+            let mut arguments = value.as_object().unwrap().clone();
+            assert!(needed(&arguments));
+            let short = short(&mut arguments)?.unwrap();
+            let plan = plan(arguments, false, None)?;
+            Ok::<_, &'static str>((short.look, plan.selection.unwrap(), plan.rest))
+        };
+        let (look, asked, rest) = read(json!({"device":"iPhone 17 Pro","os":"27.1",
+            "label":"Checkout","typing":"keys"}))
+        .unwrap();
+        assert_eq!(look, 45);
+        assert_eq!(
+            asked,
+            json!({"match":{"device":"iPhone 17 Pro","os":"27.1","create":true},"label":"Checkout"})
+        );
+        assert_eq!(Value::Object(rest), json!({"typing":"keys"}));
+        let (look, asked, _) = read(json!({"device":"Pixel 9","waitSeconds":0,
+            "match":{"pool":"ci","create":false}}))
+        .unwrap();
+        assert_eq!(look, 0);
+        assert_eq!(
+            asked["match"],
+            json!({"device":"Pixel 9","os":"newest","pool":"ci"})
+        );
+        let (_, asked, _) = read(json!({"os":"16","match":{"platform":"android"}})).unwrap();
+        assert_eq!(
+            asked["match"],
+            json!({"platform":"android","form":"phone","os":"16","create":true})
+        );
+        let (_, asked, _) = read(json!({"device":"iPhone 17","os":"27.1",
+            "match":{"allowDownload":true}}))
+        .unwrap();
+        assert_eq!(
+            asked["match"],
+            json!({"device":"iPhone 17","os":"27.1","create":true,"allowDownload":true})
+        );
+        let good = json!({"device":"iPhone 17"});
+        assert!(reads(good.as_object().unwrap(), false));
+        assert!(!reads(good.as_object().unwrap(), true));
+        for wrong in [
+            json!({"os":"27"}),
+            json!({"device":"iPhone 17","waitSeconds":600}),
+            json!({"device":"iPhone 17","os":"27","match":{"minOs":"26"}}),
+            json!({"device":"iPhone 17","match":{"device":"iPhone 16"}}),
+            json!({"device":"iPhone 17","match":{"model":"iPhone 17"}}),
+            json!({"device":"iPhone 17","sessionId":"a".repeat(43)}),
+            json!({"device":17}),
+            json!({"device":"iPhone 17","match":{"allowDownload":true}}),
+            json!({"device":"iPhone 17","os":"27.1","match":{"create":false,"allowDownload":true}}),
+            json!({"device":"iPhone 17","preloadBuildId":7}),
+            json!({"device":"Pixel 9","installUrl":"https://example.com/app.apk"}),
+            json!({"device":"iPhone 17","os":"new"}),
+        ] {
+            assert!(read(wrong.clone()).is_err(), "{wrong}");
+            assert!(!reads(wrong.as_object().unwrap(), false), "{wrong}");
+        }
+    }
+
+    #[test]
     fn only_a_server_for_real_phones_asks_for_one() {
         assert!(read(json!({"match":{"kind":"device"}}), false).is_err());
         let (asked, _) = read(json!({"match":{"platform":"ios"}}), true).unwrap();
@@ -399,6 +622,8 @@ mod tests {
             json!({"match":{},"alternatives":[]}),
             json!({"match":{"color":"red"}}),
             json!({"match":{"create":"yes"}}),
+            json!({"match":{"osVersion":"27.1","allowDownload":true}}),
+            json!({"match":{"minOs":"27.1","create":true,"allowDownload":true}}),
             json!({"match":{"create":true,"baseline":"shop"}}),
             json!({"match":{},"waitSeconds":3601}),
             json!({"match":{},"waitSeconds":-1}),

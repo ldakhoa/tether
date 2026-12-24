@@ -45,6 +45,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let networkRouteDirectory: URL?
     private let reportBootStage: @Sendable (SimulatorBootStage) -> Void
     private let bootStalled: @Sendable (DeviceID, SimulatorBootStage) -> Void
+    private let started: @Sendable (DeviceID) -> Void
     private let bootsSlim: @Sendable () -> Bool
     private let slimChoices: SimulatorSlimChoices
     let serviceRecovery: SimulatorServiceRecovery?
@@ -67,6 +68,8 @@ public final class SimulatorBackend: DeviceBackend {
     ///   initial stage before opening a device. Dedicated sets receive their own events.
     /// - Parameter bootStalled: Called once for a boot that is not over after `BootWatch.usual`,
     ///   with the stage it is in. The boot goes on.
+    /// - Parameter started: Called once a boot that this backend began is ready. A device that was
+    ///   booted or booting already calls nothing.
     /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
     ///   the options had asked for it. For a host whose own setting decides (the standalone host's
     ///   Slim Simulators); the app passes the choice in each boot's options instead.
@@ -82,6 +85,7 @@ public final class SimulatorBackend: DeviceBackend {
         dedicatedSet: (any DedicatedSimulatorSet)? = nil,
         sharedBootStage: @escaping @Sendable (SimulatorBootStage) -> Void = { _ in },
         bootStalled: @escaping @Sendable (DeviceID, SimulatorBootStage) -> Void = { _, _ in },
+        started: @escaping @Sendable (DeviceID) -> Void = { _ in },
         bootsSlim: @escaping @Sendable () -> Bool = { false },
         slimChoices: SimulatorSlimChoices = .standard,
         serviceRecovery: SimulatorServiceRecovery? = nil,
@@ -97,6 +101,7 @@ public final class SimulatorBackend: DeviceBackend {
             self.reportBootStage = sharedBootStage
         }
         self.bootStalled = bootStalled
+        self.started = started
         self.networkRouteDirectory = networkRouteDirectory
         self.bootsSlim = bootsSlim
         self.slimChoices = slimChoices
@@ -272,15 +277,16 @@ public final class SimulatorBackend: DeviceBackend {
         let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? start.tier : nil
         let slim = start.slim && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
         let services = tier.map { SimulatorSlimBoot.services(for: $0, disable: policy.disable) }
-            ?? (slim ? SimulatorSlimBoot.slimServices(keep: policy.keep, disable: policy.disable) : [])
+            ?? (slim ? SimulatorSlimBoot.slimServices(keep: policy.keep.intersection(SimulatorServiceTier.Feature.simulator), disable: policy.disable) : [])
         // A time set for the whole start takes the place of the time each stage has of its own.
         let allowed = options.timeouts?.limit(for: .simulator, slim: slim || (tier.map { $0.name != .stock } ?? false))
         let deadline = allowed.map { began + .seconds($0) }
         func time(_ standard: Duration) -> Duration { deadline.map { max(.zero, $0 - .now) } ?? standard }
         var startedSlim = false
+        var startsHere = true
         switch SimulatorMapping.state(raw: info.state) {
         case .booted, .booting:
-            break
+            startsHere = false
         case .shuttingDown:
             try await waitForState(of: device, timeout: time(.seconds(120))) { $0 == .shutdown }
             startedSlim = try await startBoot(device, services: services, required: tier != nil, timeout: time(.seconds(300)))
@@ -319,6 +325,7 @@ public final class SimulatorBackend: DeviceBackend {
         try await waitForUserInterface(of: device, scale: info.mainScreenScale, until: screen.interface(at: .now))
         reportBootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
+        if startsHere { started(id) }
     }
 
     public func shutdown(_ id: DeviceID) async throws {

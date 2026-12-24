@@ -68,6 +68,29 @@ pub fn on_slot(kind: HostEventKind, now: u64, slot: u8, record: &SlotRecord) -> 
     }
 }
 
+/// What changed in what the workers of a slot refuse to use, since `before`: nothing while it is
+/// the same, however many workers find it again. A worker that refuses its folders ends before it
+/// has a link of its own.
+pub fn refusals(before: Option<&str>, now: u64, slot: u8, record: &SlotRecord) -> Vec<HostEvent> {
+    let after = record.refused.as_deref();
+    if before == after {
+        return Vec::new();
+    }
+    [
+        (HostEventKind::HostRefusalEnded, before),
+        (HostEventKind::HostRefused, after),
+    ]
+    .into_iter()
+    .filter_map(|(kind, reason)| {
+        Some(HostEvent {
+            device: None,
+            reason: Some(reason?.to_owned()),
+            ..on_slot(kind, now, slot, record)
+        })
+    })
+    .collect()
+}
+
 /// `kind` at `now` about the whole pool, with its counts.
 pub fn counted(kind: HostEventKind, now: u64, reason: &str, counts: &[(&str, usize)]) -> HostEvent {
     let counts = counts
@@ -128,6 +151,35 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use serde_json::json;
+
+    #[test]
+    fn a_refusal_is_told_once_and_again_when_it_is_over() {
+        let mut record = SlotRecord {
+            device: Some("Test-1".into()),
+            ..SlotRecord::default()
+        };
+        let mut told = |after: Option<&str>| -> Vec<_> {
+            let before = std::mem::replace(&mut record.refused, after.map(str::to_owned));
+            refusals(before.as_deref(), 5_000, 3, &record)
+                .into_iter()
+                .map(|event| {
+                    assert_eq!((event.at, event.device), (5, None));
+                    assert_eq!(event.more.unwrap().slot, Some(3));
+                    (event.event, event.reason.unwrap())
+                })
+                .collect()
+        };
+        let refused = |reason: &str| (HostEventKind::HostRefused, reason.to_owned());
+        let ended = |reason: &str| (HostEventKind::HostRefusalEnded, reason.to_owned());
+        assert!(told(None).is_empty());
+        assert_eq!(told(Some("folder-open")), [refused("folder-open")]);
+        assert!(told(Some("folder-open")).is_empty());
+        assert_eq!(
+            told(Some("device-set")),
+            [ended("folder-open"), refused("device-set")]
+        );
+        assert_eq!(told(None), [ended("device-set")]);
+    }
 
     #[test]
     fn events_wait_for_a_spool_that_cannot_be_written_and_the_oldest_make_room() {

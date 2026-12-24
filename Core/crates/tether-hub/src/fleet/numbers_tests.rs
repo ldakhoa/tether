@@ -1,4 +1,4 @@
-use super::numbers::{REMOVED_EACH, REMOVED_KEPT};
+use super::numbers::REMOVED_EACH;
 use super::*;
 use serde_json::{Value, json};
 use tether_hub_link::protocol::{HostEvent, HostEventKind};
@@ -218,9 +218,45 @@ fn removed_devices_are_bounded_and_forgotten_after_an_hour() {
 
     // An hour later the next list of any Mac drops them.
     let hosts = lock(&shared.hosts);
-    let later = now() + REMOVED_KEPT;
-    shared.remembered.changed("mac", &hosts["mac"], &[], later);
+    let later = now() + 3600;
+    shared
+        .remembered
+        .changed("mac", &hosts["mac"], &[], later, Some(3600));
     drop(hosts);
+    assert!(removed(&shared, "mac", None).is_empty());
+}
+
+#[test]
+fn how_long_a_removed_device_stays_listed_is_a_setting_that_can_be_off() {
+    let (_folder, shared) = hub();
+    let mac = connect(&shared, "mac", sessions());
+    let kept = |removed_devices| {
+        shared.set_limits(crate::settings::Limits {
+            removed_devices,
+            ..Default::default()
+        });
+    };
+    let gone = |mac| {
+        shared.set_devices("mac", mac, vec![phone("one", json!({}))]);
+        shared.set_devices("mac", mac, vec![]);
+    };
+    kept(Some(60));
+    gone(mac);
+    assert_eq!(removed(&shared, "mac", None).len(), 1);
+    // A minute later it is no longer listed.
+    let hosts = lock(&shared.hosts);
+    shared
+        .remembered
+        .changed("mac", &hosts["mac"], &[], now() + 60, Some(60));
+    drop(hosts);
+    assert!(removed(&shared, "mac", None).is_empty());
+
+    // Turned off, what was listed is not shown, and nothing new is remembered.
+    gone(mac);
+    kept(None);
+    assert!(removed(&shared, "mac", None).is_empty());
+    gone(mac);
+    kept(Some(3600));
     assert!(removed(&shared, "mac", None).is_empty());
 }
 

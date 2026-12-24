@@ -115,10 +115,14 @@ pub async fn run(
                     device_agent: lists(FEATURE_DEVICE_AGENT),
                     app_control: lists(tether_hub_link::protocol::FEATURE_APP_CONTROL),
                     service_except: lists(tether_hub_link::protocol::FEATURE_SERVICE_EXCEPT),
+                    android_tiers: lists(tether_hub_link::protocol::FEATURE_ANDROID_TIERS),
                     guest_tools: lists(tether_hub_link::protocol::FEATURE_GUEST_TOOLS),
+                    flow_network: lists(tether_hub_link::protocol::FEATURE_FLOW_NETWORK),
                     restart_with_build: lists(
                         tether_hub_link::protocol::FEATURE_RESTART_WITH_BUILD,
                     ),
+                    restart_settings: lists(tether_hub_link::protocol::FEATURE_RESTART_SETTINGS),
+                    saves_baselines: lists(tether_hub_link::protocol::FEATURE_SAVE_BASELINE),
                     agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
                     single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
                     lease_idle: lists(tether_hub_link::protocol::FEATURE_LEASE_IDLE),
@@ -126,8 +130,11 @@ pub async fn run(
                     creates: lists(tether_hub_link::protocol::FEATURE_CREATE_DEVICE),
                     lease_files: lists(tether_hub_link::protocol::FEATURE_LEASE_FILES),
                     lease_ports: lists(tether_hub_link::protocol::FEATURE_LEASE_PORTS),
+                    lease_port_list: lists(tether_hub_link::protocol::FEATURE_LEASE_PORT_LIST),
                     lease_adb: lists(tether_hub_link::protocol::FEATURE_LEASE_ADB),
                     lease_commands: lists(tether_hub_link::protocol::FEATURE_LEASE_COMMANDS),
+                    lease_screen: lists(tether_hub_link::protocol::FEATURE_LEASE_SCREEN),
+                    lease_egress: lists(tether_hub_link::protocol::FEATURE_LEASE_EGRESS),
                     lab_devices: lists(tether_hub_link::lab::FEATURE_LAB_DEVICES),
                     lab_builds: lists(tether_hub_link::lab::FEATURE_LAB_BUILDS),
                     components: lists(tether_hub_link::protocol::FEATURE_COMPONENTS),
@@ -300,6 +307,7 @@ pub async fn run(
                             Ok(HostMessage::Events { events, dropped }) => {
                                 if reports_events {
                                     shared.note_warmed(&record.id, connection, &events);
+                                    crate::http::saves_ended(&shared, &events);
                                     shared.operations.reports.receive(
                                         &shared.notices.events,
                                         &crate::operations::host_events::Sender {
@@ -406,6 +414,9 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
         }
         HostMessage::ScreenPreviewAnswer { request, jpeg } => {
             shared.answer_preview(id, connection, request, jpeg.as_deref());
+        }
+        HostMessage::BaselineRemoval { request, answer } => {
+            shared.answer_removal(id, connection, request, answer);
         }
         // A repeated hello, or a newer Mac's message this hub does not know: neither needs an
         // answer, and the link stays up.

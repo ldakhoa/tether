@@ -125,17 +125,21 @@ import TetherCore
         let server = try RecordingAdbServer()
         defer { server.close() }
         let refusals = Mutex(0)
+        let ends = Mutex(0)
         let backend = AndroidPhysicalBackend(server: AdbServerClient(
-            port: server.port, adbExecutable: { nil }, refused: { refusals.withLock { $0 += 1 } }
+            port: server.port, adbExecutable: { nil }, refused: { refusals.withLock { $0 += 1 } },
+            accepted: { ends.withLock { $0 += 1 } }
         ))
         _ = try await backend.devices()
         #expect(refusals.withLock { $0 } == 0)
+        #expect(ends.withLock { $0 } == 0, "nothing was refused before")
         for expected in 1...2 {
             server.speaksAdb.withLock { $0 = false }
             for _ in 0..<2 { await #expect(throws: DeviceError.self) { _ = try await backend.devices() } }
             #expect(refusals.withLock { $0 } == expected)
             server.speaksAdb.withLock { $0 = true }
-            #expect(try await backend.devices().count == 2)
+            for _ in 0..<2 { #expect(try await backend.devices().count == 2) }
+            #expect(ends.withLock { $0 } == expected)
         }
     }
 }

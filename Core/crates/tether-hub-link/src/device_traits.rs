@@ -165,7 +165,7 @@ pub fn model_key(source: ModelSource<'_>) -> Option<String> {
 }
 
 /// Lowercase words joined by single dashes. A plus is part of a name ("8+" is not "8").
-fn slug(text: &str) -> String {
+pub fn slug(text: &str) -> String {
     let mut words = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

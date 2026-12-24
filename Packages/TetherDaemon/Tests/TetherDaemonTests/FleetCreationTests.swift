@@ -11,7 +11,7 @@ import TetherHubLink
 struct FleetCreationTests {
     private static let phone = (template: "fake.iphone-17", runtime: "fake.ios-26-3")
 
-    /// A worker with a pool of one place on made-up devices.
+    /// A worker with a pool of one place, unless told otherwise, on made-up devices.
     private final class Bench: Sendable {
         let root: URL
         let source = FakeBackend()
@@ -22,20 +22,22 @@ struct FleetCreationTests {
         let ended = Mutex(0)
 
         /// - Parameters:
+        ///   - places: the pool's folders below its numbered places.
         ///   - overloaded: what the Mac says of its load, one answer for each look.
         ///   - making: runs right before the device is made, after its place was taken.
         init(
-            draining: Bool = false, shortage: HubCreationFailure? = nil, overloaded: [Bool] = [],
+            places: [String] = ["1"], draining: Bool = false, shortage: HubCreationFailure? = nil, overloaded: [Bool] = [],
             patience: Duration = .seconds(30), usual: Duration = .seconds(60), making: @escaping @Sendable () async throws -> Void = {}
         ) throws {
             let root = FileManager.default.temporaryDirectory.appending(path: "FleetCreation-" + UUID().uuidString)
-            for folder in [root, root.appending(path: "pool"), root.appending(path: "pool/1"), root.appending(path: "state")] {
+            let folders = ["", "pool", "state"] + places.map { "pool/" + $0 }
+            for folder in folders.map({ $0.isEmpty ? root : root.appending(path: $0) }) {
                 try FileManager.default.createDirectory(
                     at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
             self.root = root
-            place = FleetWorkerPlace(taking: {
-                try FleetWorkerPool(root.appending(path: "pool"), state: root.appending(path: "state"), simulator: true)
+            place = FleetWorkerPlace(taking: { simulator in
+                try FleetWorkerPool(root.appending(path: "pool"), state: root.appending(path: "state"), simulator: simulator)
             }, reserved: { _ in })
             let registry = DeviceRegistry(backends: [slot])
             let looks = Mutex(overloaded)
@@ -48,7 +50,9 @@ struct FleetCreationTests {
                     return try await FleetSimulatorSlot.create(
                         on: source, templateID: template, runtimeID: runtime, syncs: { false })
                 },
-                draining: { draining }, shortage: { shortage },
+                draining: { draining },
+                hasRoom: { (try? FleetWorkerPool.hasRoom(at: root.appending(path: "pool"), simulator: $0)) == true },
+                shortage: { shortage },
                 isListed: { id in
                     let rows = await registry.refresh()
                     return rows.count == 1 && rows[0].id == id && rows[0].state == .booted
@@ -123,6 +127,9 @@ struct FleetCreationTests {
     @Test(arguments: [HubCreationFailure.lowDisk, .lowMemory])
     func aMacWithoutRoomBeginsNothing(reason: HubCreationFailure) async throws {
         let bench = try Bench(shortage: reason)
+        // Asked first, it says so and still takes the next order.
+        #expect(bench.creation.noRoom(emulator: false) == reason)
+        #expect(bench.creation.isOpen)
         await #expect(throws: reason) { _ = try await bench.create() }
         #expect(!bench.isPlaceTaken)
         #expect(await isNothingMade(bench.creation.finish()))
@@ -130,6 +137,8 @@ struct FleetCreationTests {
 
     @Test func aPoolWithoutAPlaceBeginsNothing() async throws {
         let draining = try Bench(draining: true)
+        #expect(draining.creation.isFull(emulator: false))
+        #expect(draining.creation.noRoom(emulator: false) == .poolFull)
         await #expect(throws: HubCreationFailure.poolFull) { _ = try await draining.create() }
         #expect(await isNothingMade(draining.creation.finish()))
 
@@ -138,9 +147,82 @@ struct FleetCreationTests {
         try FileManager.default.createDirectory(
             at: other, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let taken = try FleetWorkerPool(full.root.appending(path: "pool"), state: other, simulator: true)
+        #expect(full.creation.isFull(emulator: false))
+        #expect(full.creation.noRoom(emulator: false) == .poolFull)
+        // It heard so before it began, and takes the next order.
+        #expect(full.creation.isOpen)
         await #expect(throws: HubCreationFailure.poolFull) { _ = try await full.create() }
         #expect(await isNothingMade(full.creation.finish()))
         try taken.release()
+    }
+
+    @Test func aWorkerForEitherPlatformTakesThePlaceTheRequestNeeds() async throws {
+        let bench = try Bench(places: ["1", "1/.tether-ios-only", "2"])
+        #expect(!bench.creation.isFull(emulator: true) && !bench.creation.isFull(emulator: false))
+        #expect(bench.creation.noRoom(emulator: false) == nil)
+        // The place no emulator could use goes first, so there is still one for either.
+        #expect(bench.place.pool?.number == 1)
+        #expect(bench.place.fields["platform"] == "ios")
+        #expect(!bench.creation.isFull(emulator: true) && !bench.creation.isFull(emulator: false))
+        // An emulator on the last general place leaves none for another emulator.
+        let other = bench.root.appending(path: "other")
+        try FileManager.default.createDirectory(
+            at: other, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let emulator = try FleetWorkerPool(bench.root.appending(path: "pool"), state: other, simulator: false)
+        #expect(emulator.number == 2)
+        #expect(bench.creation.isFull(emulator: true))
+
+        let id = try await bench.create()
+        try await bench.creation.boot(serviceTier: nil)
+        #expect(try await bench.slot.devices().map(\.id) == [id])
+        try await bench.retire()
+        #expect(!bench.creation.isFull(emulator: false))
+        #expect(bench.creation.isFull(emulator: true))
+        try emulator.release()
+        #expect(!bench.creation.isFull(emulator: true))
+    }
+
+    @Test func aRefusedPlatformLeavesTheWorkerOpenForTheOther() async throws {
+        let bench = try Bench(places: ["1", "1/.tether-ios-only"])
+        #expect(bench.creation.isFull(emulator: true) && !bench.creation.isFull(emulator: false))
+        #expect(bench.creation.noRoom(emulator: true) == .poolFull)
+        #expect(bench.creation.isOpen && bench.place.pool == nil)
+        _ = try await bench.create()
+        try await bench.retire()
+    }
+
+    @Test func aPlaceTakenForAnOrderThatNeverCameGoesBack() async throws {
+        let bench = try Bench()
+        #expect(bench.creation.noRoom(emulator: false) == nil)
+        #expect(bench.isPlaceTaken)
+        // Asked again for the other platform, it changes its place instead of taking two.
+        #expect(bench.creation.noRoom(emulator: true) == nil)
+        #expect(bench.place.fields["platform"] == "android")
+        #expect(await isNothingMade(bench.creation.finish()))
+        #expect(!bench.isPlaceTaken)
+        #expect(bench.creation.noRoom(emulator: false) == .busy)
+        #expect(!bench.isPlaceTaken)
+    }
+
+    @Test func aDeviceIsShownUnderTheBackendTheRegistryKnows() async throws {
+        let slot = FleetOpenSlot(id: "simulator")
+        let source = FakeBackend()
+        let made = try await FleetSimulatorSlot.create(
+            on: source, templateID: Self.phone.template, runtimeID: Self.phone.runtime, syncs: { false })
+        let registry = DeviceRegistry(backends: [slot])
+        slot.fill(made)
+        try await made.warmUp()
+        slot.offer()
+        let rows = await registry.refresh()
+        #expect(rows.map(\.backendID) == ["simulator"])
+        #expect(slot.created.backendID == "simulator" && slot.created.id == made.created.id)
+        try await registry.shutdown(made.created.id)
+        try await made.retire()
+    }
+
+    @Test func theSystemSaysWhichPlatformADeviceIs() {
+        #expect(FleetCreation.isEmulator("system-images/android-35/google_apis/arm64-v8a/"))
+        #expect(!FleetCreation.isEmulator("com.apple.CoreSimulator.SimRuntime.iOS-26-3"))
     }
 
     @Test func aFailureHalfwayIsNotCalledClean() async throws {

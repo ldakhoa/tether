@@ -32,6 +32,8 @@ public actor DeviceRegistry {
     /// fills the disk; nil keeps none, as the Mac app does.
     public nonisolated let disk: DiskFloor?
     private var runs = DeviceRuns()
+    /// The number of the last deletion this registry told of.
+    private var deletionsRead: UInt64
     /// The latest news, with a number that only grows.
     private var news: [(number: UInt64, news: DeviceNews)] = []
     private var newsCount: UInt64 = 0
@@ -112,6 +114,7 @@ public actor DeviceRegistry {
         self.disk = disk
         self.created = created
         self.stops = stops
+        deletionsRead = stops.deletions(after: .max).number
         self.offer = offer
         self.policy = policy
         self.timeouts = timeouts
@@ -342,14 +345,16 @@ public actor DeviceRegistry {
 
     public func serviceTierMatches(_ tier: SimulatorServiceTier, on id: DeviceID, running: Bool) async throws -> Bool {
         let backend = try await backend(owning: id)
-        try policy.check(tier.name)
-        let tier = policy.applied(to: tier)
         let current = try await backend.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id.rawValue) == .orderedSame }
-        guard current.count == 1, let device = current.first, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8), device.kind == .simulator,
-              device.state == (running ? .booted : .shutdown),
-              SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion) else {
-            throw DeviceError.operationFailed("The simulator is unavailable or its state changed.")
+        guard current.count == 1, let device = current.first, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8) else {
+            throw DeviceError.operationFailed("The device is unavailable or its state changed.")
         }
+        try policy.check(tier.name, on: device.kind)
+        guard device.state == (running ? .booted : .shutdown),
+              tier.fits(kind: device.kind, platform: device.platform, version: device.osVersion) else {
+            throw DeviceError.operationFailed("The device is unavailable or its state changed.")
+        }
+        let tier = policy.applied(to: tier, on: device.kind)
         guard running else { return false }
         if tier.name == .stock { return !device.isSlim }
         return device.isSlim && device.serviceTier == tier
@@ -362,8 +367,8 @@ public actor DeviceRegistry {
         var options = options
         options.policy = nil
         options.timeouts = timeouts == .standard ? nil : timeouts
-        if policy != .standard, inventory.contains(where: { $0.id == id && $0.kind == .simulator }) {
-            try policy.check(options)
+        if policy != .standard, let kind = inventory.first(where: { $0.id == id })?.kind, kind != .physical {
+            try policy.check(options, on: kind)
             options.policy = policy
         }
         // Taken before anything starts, so that two starts cannot both have the last place, and
@@ -427,8 +432,10 @@ public actor DeviceRegistry {
         let found = runs.follow(
             devices.filter(offer.includes), from: backendID, first: first, unanswered: devices.isEmpty, stops: stops
         ) { device, date in backend?.serviceEnded(for: device, after: date) ?? false }
-        add(found)
-        return found
+        let deleted = stops.deletions(after: deletionsRead)
+        deletionsRead = deleted.number
+        add(found + deleted.news)
+        return found + deleted.news
     }
 
     private static func ranOut(_ error: any Error, after elapsed: Duration, of limit: TimeInterval) -> Bool {
@@ -451,7 +458,7 @@ public actor DeviceRegistry {
     public func checkStart(_ id: DeviceID, options: BootOptions) async throws {
         _ = try await backend(owning: id)
         guard let device = inventory.first(where: { $0.id == id }) else { return }
-        if device.kind == .simulator { try policy.check(options) }
+        if device.kind != .physical { try policy.check(options, on: device.kind) }
         if let limit = capacity.limit(starting: id.rawValue, slim: startsSlim(device, options)) {
             throw DeviceError.operationFailed(limit.refusal)
         }
@@ -535,7 +542,7 @@ public actor DeviceRegistry {
     /// here, while no start, copy or other maintenance of the device can begin.
     public func deleteCreated(_ entry: CreatedDevice, unusedSince cutoff: Date, requiring token: UUID) async throws {
         guard let created, created.device(entry.id)?.footprint == entry.footprint else { throw DeviceKept.notRecorded }
-        try await performMaintenance(DeviceID(entry.id), requiring: token, unlessCopying: true) { backend in
+        try await performMaintenance(DeviceID(entry.id), requiring: token, unlessCopying: true) { [stops] backend in
             let rows = try await backend.devices().filter { $0.id.rawValue.lowercased() == entry.id.lowercased() }
             guard rows.count == 1, let device = rows.first, entry.names(device) else { throw DeviceKept.changed }
             guard device.state == .shutdown else { throw DeviceKept.notShutDown }
@@ -544,6 +551,7 @@ public actor DeviceRegistry {
             }
             guard let change = folder.lastChange(), change <= cutoff else { throw DeviceKept.usedElsewhere }
             try await backend.deleteDevice(device.id)
+            stops.deleted(device.id, DeviceStopReason.current)
         }
         created.remove(entry.id)
     }
@@ -679,7 +687,10 @@ public actor DeviceRegistry {
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.deleteDevice(id) }
+        try await performMaintenance(id) { [stops] backend in
+            try await backend.deleteDevice(id)
+            stops.deleted(id, DeviceStopReason.current)
+        }
         created?.remove(id.rawValue)
     }
 

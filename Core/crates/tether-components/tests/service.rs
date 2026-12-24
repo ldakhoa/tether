@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use tether_components::testing::StandIns;
 use tether_components::{
-    Action, Component, Manager, Notice, Outcome, Phase, Platform, Policy, Reason, Request, Run,
-    RunState, Service,
+    Action, BOOKING, Component, Manager, Notice, Outcome, Phase, Platform, Policy, Reason, Request,
+    Run, RunState, Service,
 };
 
 struct Mac {
@@ -84,13 +84,60 @@ fn the_macs_policy_decides_and_off_is_the_default() {
 
     for policy in [Policy::Administrators, Policy::Bookings] {
         let on = mac(policy, false);
-        for origin in ["booking", "", "Administrator", "root"] {
+        for origin in ["", "Booking", "Administrator", "root"] {
             let mut other = request(&format!("x{}", origin.len()), Action::Install, "26.0");
             other.origin = origin.into();
             assert_eq!(on.refused(&other), Reason::InstallsOff, "{origin}");
         }
         assert!(on.tools.calls().is_empty());
     }
+}
+
+#[test]
+fn a_booking_installs_only_where_the_mac_allows_it_and_never_removes_or_lists() {
+    let booking = |id: &str, action| Request {
+        origin: BOOKING.into(),
+        ..request(id, action, "26.0")
+    };
+    for policy in [Policy::Off, Policy::Administrators] {
+        let mac = mac(policy, false);
+        let refused = mac.refused(&booking("a", Action::Install));
+        assert_eq!(refused, Reason::InstallsOff);
+        assert!(mac.tools.calls().is_empty());
+    }
+    let mac = mac(Policy::Bookings, false);
+    assert_eq!(
+        mac.refused(&booking("r", Action::Remove)),
+        Reason::InstallsOff
+    );
+    let list = mac.service.list(&booking("l", Action::List));
+    assert_eq!(list.refusal.unwrap().reason, Reason::InstallsOff);
+    assert!(mac.tools.calls().is_empty());
+
+    mac.service.request(&booking("i", Action::Install));
+    let run = mac.run("i");
+    assert_eq!(run.outcome, Some(Outcome::Installed));
+    assert!(run.ended_ago.is_some_and(|seconds| seconds < 60));
+    // The person at the Mac sees whose wish it was, and a later look does not change that.
+    let rows = mac
+        .service
+        .list(&request("l", Action::List, ""))
+        .rows
+        .into_iter()
+        .filter(|row| row.version == "26.0");
+    let rows: Vec<_> = rows.collect();
+    assert!(rows.len() == 1 && rows[0].for_booking, "{rows:?}");
+    assert!(rows[0].to_string().contains("by Tether for a booking on"));
+}
+
+#[test]
+fn what_an_administrator_installed_is_not_a_bookings() {
+    let mac = mac(Policy::Bookings, false);
+    mac.service.request(&request("i", Action::Install, "26.0"));
+    assert_eq!(mac.run("i").outcome, Some(Outcome::Installed));
+    let answer = mac.service.list(&request("l", Action::List, ""));
+    let row = answer.rows.iter().find(|row| row.version == "26.0");
+    assert!(row.is_some_and(|row| row.installed_at.is_some() && !row.for_booking));
 }
 
 #[test]

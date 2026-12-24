@@ -37,9 +37,44 @@ pub(super) struct Opening {
     summary: Value,
     /// Whether the Mac's slot is open now.
     pub open: bool,
+    /// Whether the Mac has as many devices of this kind as it may. The booking then stands in
+    /// nobody's way: the slot is still open for a device of the other kind.
+    pub full: bool,
+    /// Whether the Mac says when that is so.
+    pub tells_full: bool,
+    /// Tells the slots of one Mac from those of another. Never shown to anybody.
+    pub machine: String,
+    /// When the Mac last said how loaded it is.
+    pub reported: Option<Instant>,
+    /// Since when the Mac offers it. Who has not looked since does not wait for it yet.
+    pub since: Instant,
 }
 
 impl Opening {
+    /// A slot of `machine`, which said how loaded it is at `reported`.
+    #[cfg(test)]
+    pub fn on(machine: &str, platform: &str, reported: Option<Instant>) -> Self {
+        Self {
+            host: format!("slot of {machine}"),
+            entry: creation::Entry {
+                platform: platform.into(),
+                model_key: "example/phone".into(),
+                name: "Phone".into(),
+                form: None,
+                os_version: "1".into(),
+                abi: None,
+                image: String::new(),
+            },
+            summary: Value::Null,
+            open: true,
+            full: false,
+            tells_full: false,
+            machine: machine.into(),
+            reported,
+            since: Instant::now(),
+        }
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         self.host == other.host && self.entry == other.entry
     }
@@ -102,32 +137,48 @@ fn fits(wanted: &choice::Wanted, selection: &Selection, row: &Value) -> bool {
 }
 
 /// The first device of each Mac's catalog that is what the booking asks for: the newest system
-/// that fits. One rule for a device that exists and one that does not.
+/// that fits, and one of a kind that the Mac has room for before one of the other. One rule for a
+/// device that exists and one that does not.
 pub(super) fn openings(
     shared: &Shared,
-    hash: &str,
+    makers: &[catalog::Maker],
     wanted: &choice::Wanted,
     selection: &Selection,
     refused: &HashSet<String>,
 ) -> Vec<Opening> {
-    let mut found: Vec<Opening> = catalog::makers(shared, hash)
-        .unwrap_or_default()
+    let named = |entry: &creation::Entry| {
+        (wanted.names.as_ref()).is_none_or(|names| names.fits(&entry.into()))
+    };
+    let mut found: Vec<Opening> = makers
         .iter()
         .filter(|maker| !refused.contains(&maker.id))
         .filter_map(|maker| {
-            maker.catalog.report.entries.iter().find_map(|entry| {
-                let (mut summary, _) = maker.describe(shared, entry)?;
-                fits(wanted, selection, &summary).then(|| {
-                    summary["sessionId"] = Value::Null;
-                    summary["revision"] = Value::Null;
-                    Opening {
-                        host: maker.id.clone(),
-                        entry: entry.clone(),
-                        summary,
-                        open: maker.catalog.open,
-                    }
-                })
-            })
+            let report = &maker.catalog.report;
+            let of = |full: bool| {
+                (report.entries.iter())
+                    .filter(move |entry| report.is_full(entry.kind()) == full)
+                    .filter(|entry| named(entry))
+                    .find_map(|entry| {
+                        let (mut summary, _) = maker.describe(shared, entry)?;
+                        fits(wanted, selection, &summary).then(|| {
+                            summary["sessionId"] = Value::Null;
+                            summary["revision"] = Value::Null;
+                            Opening {
+                                host: maker.id.clone(),
+                                entry: entry.clone(),
+                                summary,
+                                open: maker.is_open(entry),
+                                full,
+                                tells_full: report.kinds.contains_key(entry.kind()),
+                                machine: (report.machine.clone())
+                                    .unwrap_or_else(|| maker.id.clone()),
+                                reported: maker.catalog.reported.map(Instant::from_std),
+                                since: Instant::from_std(maker.catalog.since),
+                            }
+                        })
+                    })
+            };
+            of(false).or_else(|| of(true))
         })
         .collect();
     // An open slot first; the order of the Macs says nothing.
@@ -135,25 +186,55 @@ pub(super) fn openings(
     found
 }
 
-/// The Macs whose slot a booking that is before `key` in line waits for: one with a higher
-/// priority, or as high and made earlier. A slot has no queue of its own, so this is what keeps
-/// the order when one opens.
-pub(super) fn ahead(shared: &Shared, key: &Key) -> HashSet<String> {
+/// The Macs of `openings` whose slot a booking that is before `key` in line ([`Entry::before`])
+/// waits for, or may turn out to: the slot is newer than its last look.
+pub(super) fn ahead(shared: &Shared, key: &Key, openings: &[Opening]) -> HashSet<String> {
     let entries = (shared.bookings.live)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let Some(own) = entries.get(key) else {
         return HashSet::new();
     };
-    fn place(entry: &Entry) -> (std::cmp::Reverse<i32>, Instant) {
-        (std::cmp::Reverse(entry.priority), entry.started)
-    }
-    entries
+    let before: Vec<&Entry> = entries
         .iter()
         .filter(|(other, entry)| *other != key && entry.status == "pending")
-        .filter(|(_, entry)| place(entry) < place(own))
-        .flat_map(|(_, entry)| entry.openings.iter().cloned())
+        .filter(|(_, entry)| entry.before(own) && !entry.unattended())
+        .map(|(_, entry)| entry)
+        .collect();
+    let taken = |opening: &&Opening| before.iter().any(|entry| entry.wants_slot(opening));
+    (openings.iter().filter(taken))
+        .map(|opening| opening.host.clone())
         .collect()
+}
+
+/// Why the booking did not get the device.
+pub(super) enum Unmade {
+    End(End),
+    /// The Mac had no room and began nothing. The booking has its place in line again.
+    NoRoom(NoRoom),
+}
+
+/// What a Mac without room was asked for.
+pub(super) struct NoRoom {
+    reason: Failure,
+    asked: Option<Preparing>,
+}
+
+impl NoRoom {
+    /// The booking does not wait any longer: it ends as if the Mac had failed to make the device.
+    pub fn give_up(self, shared: &Shared, key: &Key) -> End {
+        let mut entries = (shared.bookings.live)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = entries.get_mut(key) {
+            entry.preparing = self.asked.map(|mut asked| {
+                asked.stage = "failed";
+                asked.reason = Some(self.reason.name());
+                asked
+            });
+        }
+        ("unavailable", Code::CreateFailed)
+    }
 }
 
 /// Waits until the Mac made the device and lists it, and takes it for the booking.
@@ -163,22 +244,63 @@ pub(super) async fn prepare<'a>(
     key: &Key,
     selection: &Selection,
     slot: Slot<'a>,
-) -> Result<(Target, AgentLease<'a>), End> {
+    wanted: &choice::Wanted,
+) -> Result<(Target, AgentLease<'a>), Unmade> {
     let Slot {
         opening,
         mut creation,
     } = slot;
     begin(shared, key, selection, &opening);
-    let result = made(shared, names, key, selection, &opening, &mut creation).await;
+    let result = made(
+        shared,
+        names,
+        key,
+        selection,
+        &opening,
+        &mut creation,
+        wanted,
+    )
+    .await;
+    let refusal = match &*creation.progress.borrow() {
+        Some(Progress::Failed { reason }) if creation.refused() && reason.is_no_room() => {
+            Some(*reason)
+        }
+        _ => None,
+    };
     // The Mac hears that nobody wants the device before the booking says that it ended.
     drop(creation);
     result.map_err(|(code, reason)| {
+        if let Some(reason) = refusal {
+            shared.bookings.shorts.refused(&opening, reason);
+            let asked = back_in_line(shared, key, selection);
+            return Unmade::NoRoom(NoRoom { reason, asked });
+        }
         change(shared, key, |preparing| {
             preparing.stage = "failed";
             preparing.reason = Some(reason);
         });
-        ("unavailable", code)
+        Unmade::End(("unavailable", code))
     })
+}
+
+/// The booking waits again, as it did before it had the slot.
+fn back_in_line(shared: &Shared, key: &Key, selection: &Selection) -> Option<Preparing> {
+    let facts = selection.facts(shared, key, ("", "", &Value::Null));
+    let mut entries = (shared.bookings.live)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let entry = entries
+        .get_mut(key)
+        .filter(|entry| entry.status == "preparing")?;
+    entry.status = "pending";
+    entry.host.clear();
+    entry.facts = Some(facts);
+    entry.none = Some(Code::Held);
+    // It has not seen any other Mac since it was asked for this one.
+    entry.looked = Some(entry.started);
+    let asked = entry.preparing.take();
+    entry.note(shared);
+    asked
 }
 
 /// How a preparation ended, and the reason for the receipt.
@@ -199,6 +321,7 @@ async fn made<'a>(
     selection: &Selection,
     opening: &Opening,
     creation: &mut Creation<'a>,
+    wanted: &choice::Wanted,
 ) -> Result<(Target, AgentLease<'a>), Failed> {
     let until = Instant::now() + CREATE_LIMIT + LAST_WORD;
     let disconnected = creation.disconnected.clone();
@@ -215,6 +338,7 @@ async fn made<'a>(
             Some(Progress::Unknown) | None => None,
         };
         if let Some(stage) = stage {
+            shared.bookings.shorts.began(opening);
             change(shared, key, |preparing| preparing.stage = stage);
         }
         tokio::select! {
@@ -228,7 +352,6 @@ async fn made<'a>(
     };
     // The list and the word that the device is ready are two messages, and the Mac may still
     // measure what it made.
-    let wanted = (selection.criteria.as_ref()).and_then(|criteria| criteria.read().ok());
     let until = Instant::now() + LISTED;
     let mut why = MISMATCH;
     loop {
@@ -239,7 +362,6 @@ async fn made<'a>(
         if let Some(target) = row
             && !target.excluded
             && target.summary["state"] == "booted"
-            && let Some(wanted) = &wanted
             && fits(wanted, selection, &target.summary)
         {
             let (_, own) = names.keep(&target.host, &target.device);
@@ -295,6 +417,7 @@ fn begin(shared: &Shared, key: &Key, selection: &Selection, opening: &Opening) {
     entry.facts = Some(facts);
     entry.places.clear();
     entry.openings.clear();
+    entry.line = None;
     entry.none = None;
     entry.observer.take();
     entry.note(shared);

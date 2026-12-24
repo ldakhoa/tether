@@ -26,7 +26,8 @@ when a replay on a known starting state passes. A passing `flow check` only prov
    Review the steps with `list_captured_steps` before you verify them. Pick an expectation that
    is new after the step, and drop a step that was only a read.
 8. Replay the flow from a clean starting state, with `tether flow run --hub <origin>` or with
-   `run_flow` once you have restored that state: `run_flow` resets nothing by itself. Then
+   `run_flow` once you have restored that state: `run_flow` resets nothing by itself. On disposable
+   devices, `flow run --reset device` gives each file a new device. Then
    change one expected value and confirm that exactly that check fails. Report the build, the
    platform, the run and what you could not check. A failure on the device, in the setup or in
    the network is not a reason to edit the flow.
@@ -50,6 +51,10 @@ What a flow can say:
   `terminate_app` and `rotate` do the same directly. A link needs approval on the Mac, and only an
   app a person installed can be ended. If a result does not arrive, look at the screen. Never send
   the action again blindly.
+- `network: offline` takes the device off the network until `network: online` or the end of the
+  flow. An emulator, or a simulator whose Mac allows offline tests, can do it. Any other device
+  refuses the flow before its first step. Make the app connect anew after the step: an open
+  connection of a simulator goes on working.
 - `tether flow run` reads launch arguments and variables from `launch-defaults.yaml` beside the
   flows, or from `--launch-defaults <file>`. Name a variable in `environment_from` rather than
   writing a value that should stay out of the file. `run_flow` reads no such file.

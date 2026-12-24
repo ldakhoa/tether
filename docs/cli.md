@@ -88,9 +88,10 @@ simulator the other way. See [Shared cache](devices.md#shared-cache).
 
 For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control
 token. An optional, separate `TETHER_HUB_RUN_TOKEN` records results on the same hub.
-For a dedicated iOS or iPadOS 18.5+ simulator, `--service-tier stock|lean|slim` overrides the
-Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
-tier or feature list restarts the simulator before the run.
+For a dedicated iOS or iPadOS 18.5+ simulator, or an Android emulator whose Mac [offers
+tiers](fleet-sessions.md#service-tiers-of-android-emulators), `--service-tier stock|lean|slim`
+overrides the Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
+tier or feature list restarts the device before the run.
 See [Running a flow](flows.md) for the file format, private inputs, reports, [live sharing](flows.md#sharing-a-live-run) and flow exit codes,
 and [A fleet](fleet.md) for team access, builds, reviews and the separate
 [fleet MCP server](fleet-runs.md#read-reports-from-an-agent). The latter uses

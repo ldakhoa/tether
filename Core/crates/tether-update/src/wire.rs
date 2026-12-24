@@ -131,6 +131,10 @@ pub struct Report {
     pub update: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<Refused>,
+    /// The random id of the supervisor this worker belongs to ([`crate::supervised`]): one update
+    /// serves every worker that says the same. None on a Mac that stands for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl Report {
@@ -138,6 +142,7 @@ impl Report {
     pub fn checked(mut self) -> Self {
         self.update = self.update.filter(|update| valid_id(&update.id));
         self.refused = self.refused.filter(|refused| valid_id(&refused.id));
+        self.machine = self.machine.filter(|machine| valid_id(machine));
         self
     }
 
@@ -184,6 +189,15 @@ mod tests {
         let odd = text.replace("\"a1\"", "\"../a1\"");
         let report: Report = serde_json::from_str(&odd).unwrap();
         assert_eq!(report.checked().update, None);
+        let of = |machine: &str| {
+            let text = format!(r#"{{"allowed":true,"machine":"{machine}"}}"#);
+            serde_json::from_str::<Report>(&text)
+                .unwrap()
+                .checked()
+                .machine
+        };
+        assert_eq!(of("7f3a-1").as_deref(), Some("7f3a-1"));
+        assert_eq!(of("/Users/someone"), None);
     }
 
     #[test]

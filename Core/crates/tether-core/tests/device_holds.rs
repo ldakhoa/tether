@@ -266,6 +266,60 @@ async fn only_the_exact_held_running_emulator_can_be_brought_online() {
     );
 }
 
+/// An emulator counts as offline only when it says so itself and no Wi-Fi is left on.
+#[tokio::test(start_paused = true)]
+async fn a_flow_takes_only_a_held_emulator_offline_and_reads_it_back() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let mut devices = sample_devices("fake");
+    let mut emulator = devices[0].clone();
+    emulator.id = "FAKE-ANDROID".into();
+    emulator.kind = DeviceKind::Emulator;
+    emulator.platform = DevicePlatform::Android;
+    devices.push(emulator.clone());
+    host.backend.set_devices(devices);
+    let phone = host.backend.fake_session(&emulator.id).unwrap();
+    let online = DeviceSettingsState {
+        airplane_mode: Some(false),
+        ..Default::default()
+    };
+    phone.set_settings(online);
+    let session = pinned(&host, &holds, &emulator.id);
+    // One that cannot be set.
+    phone.set_unsupported_settings([(SettingKey::AirplaneMode, "unavailable".into())].into());
+    assert!(session.flow_offline(None).await.is_err());
+    phone.set_unsupported_settings(Default::default());
+
+    assert_eq!(session.flow_offline(None).await, Ok((false, false)));
+    assert!(phone.events().is_empty());
+    assert_eq!(session.flow_offline(Some(true)).await, Ok((true, false)));
+    assert_eq!(session.flow_offline(None).await, Ok((true, true)));
+    assert_eq!(session.flow_offline(Some(true)).await, Ok((true, true)));
+    assert_eq!(session.flow_offline(Some(false)).await, Ok((false, true)));
+    assert_eq!(
+        phone.events(),
+        [true, false].map(|on| FakeEvent::Setting(DeviceSetting::AirplaneMode(on)))
+    );
+
+    phone.set_settings(DeviceSettingsState {
+        wifi_on_in_airplane_mode: true,
+        ..online
+    });
+    assert!(session.flow_offline(Some(true)).await.is_err());
+    phone.set_settings(online);
+
+    let before = phone.events().len();
+    holds.hold_for_person(&emulator.id);
+    assert!(session.flow_offline(Some(true)).await.is_err());
+    holds.held_by_person.lock().unwrap().clear();
+    assert!(host.session.flow_offline(Some(true)).await.is_err());
+    for id in ["FAKE-PHONE", "FAKE-IPHONE", "missing"] {
+        let other = pinned(&host, &holds, id);
+        assert!(other.flow_offline(Some(true)).await.is_err(), "{id}");
+    }
+    assert_eq!(phone.events().len(), before);
+}
+
 #[tokio::test]
 async fn capture_resets_only_the_held_simulators_recent_keyboard_and_only_when_needed() {
     use tether_core::device::with_cancellation;

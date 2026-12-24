@@ -312,7 +312,7 @@ fn started_text(
 }
 
 /// This Mac's name as Sharing settings shows it, else its host name, for the hub's list.
-fn mac_name() -> String {
+pub(crate) fn mac_name() -> String {
     let computer = std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
         .output()

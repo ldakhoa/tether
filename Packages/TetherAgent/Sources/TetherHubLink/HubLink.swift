@@ -72,7 +72,7 @@ public final class HubLink: Sendable {
     /// The hub's origin, `https://fleet.example.com`, as the link reads the address it was given.
     public let hub: String
 
-    private let server: RemoteControlServer
+    fileprivate let server: RemoteControlServer
     private let agents: Agents?
     private let token: String
     private let desk: PairingDesk
@@ -118,10 +118,16 @@ public final class HubLink: Sendable {
         public let leaseFolder: URL
         /// What the ports of a held device need this Mac for; nil offers no ports.
         public let devicePorts: (any DevicePorts)?
+        /// The only ports of a held device an agent may connect (`--fleet-agent-port-list`, such as
+        /// `8081,3000-3999`); nil allows any.
+        public let portList: String?
 
         /// - Parameter state: the state folder of the program that runs the link.
-        public init(server: TetherAgentServer, state: URL, devicePorts: (any DevicePorts)? = nil) {
+        public init(
+            server: TetherAgentServer, state: URL, devicePorts: (any DevicePorts)? = nil, portList: String? = nil
+        ) {
             self.server = server
+            self.portList = portList
             leaseFolder = state.appending(path: "Fleet/Lease Files", directoryHint: .isDirectory)
             self.devicePorts = devicePorts
         }
@@ -137,6 +143,9 @@ public final class HubLink: Sendable {
         public static let files = Self(rawValue: 1)
         /// Connect ports of the held device with the agent's machine (`--fleet-agent-ports`).
         public static let ports = Self(rawValue: 2)
+        /// Watch the screen of the held device live and touch it from a program of the agent's own
+        /// (`--fleet-agent-screen`).
+        public static let screen = Self(rawValue: 4)
     }
 
     /// What this Mac keeps between two starts for the hub.
@@ -163,6 +172,7 @@ public final class HubLink: Sendable {
     private let previews: DeviceRegistry?
     private let baseline: Baseline?
     private let creation: Creation?
+    private let saving: FleetSave?
 
     /// The baseline this Mac's disposable device was made from, so that the hub can show it. The
     /// link also reports the baselines of the pool, from one worker of the pool at a time.
@@ -272,15 +282,29 @@ public final class HubLink: Sendable {
 
     struct PendingEvent: Sendable {
         let event: String
-        let device: String?
-        let reason: String?
-        let count: UInt32?
+        var device: String?
+        var reason: String?
+        var count: UInt32?
         var at: Int64?
         var baseline: String?
+        var counts: [String: UInt32] = [:]
+        var trigger: String?
+
+        var record: FfiHostEvent {
+            FfiHostEvent(
+                event: event, device: device, reason: reason, count: count, at: at, baseline: baseline, counts: counts,
+                trigger: trigger
+            )
+        }
     }
 
     /// The most events kept before the first link exists.
     static let pendingLimit = 32
+
+    /// What is wrong with `list` as the ports agents may use, or nil when it is right.
+    public static func portListProblem(_ list: String) -> String? {
+        TetherCoreFFI.portListProblem(text: list)
+    }
 
     /// Reads the hub address as the link will, and returns the hub's origin or throws an error
     /// whose description says what is wrong (for checking options before anything starts).
@@ -290,6 +314,18 @@ public final class HubLink: Sendable {
         } catch let error as FfiHubLinkError {
             throw HubLinkError(message: error.message)
         }
+    }
+
+    /// Says beside `socket` that this Mac takes no local commands and lends its devices to the
+    /// hub at `hub`, for `tether` and the MCP helper to tell whoever asks. False when the note
+    /// could not be written.
+    public static func noteLocalUseOff(socket: URL, hub: String) -> Bool {
+        TetherCoreFFI.noteLocalUseOff(socketPath: socket.path, hub: hub)
+    }
+
+    /// Removes that note, if this process wrote it.
+    public static func clearLocalUseOff(socket: URL) {
+        TetherCoreFFI.clearLocalUseOff(socketPath: socket.path)
     }
 
     /// - Parameters:
@@ -307,12 +343,13 @@ public final class HubLink: Sendable {
     ///   - baseline: what a disposable worker's device was made from; nil for any other Mac.
     ///   - creation: what a worker without a device yet may make for a booking; nil makes none.
     ///   - memory: what this Mac keeps for the hub between two starts; nil keeps nothing.
+    ///   - saving: lets the holder of a disposable worker's device save it; nil lets nobody.
     /// - Throws: `HubLinkError` when the address cannot be used.
     public init(
         server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: Agents? = nil,
         labPhones: LabPhones? = nil, statement: MacStatement = MacStatement(),
         components: Components? = nil, updates: Updates? = nil, previews: DeviceRegistry? = nil,
-        baseline: Baseline? = nil, creation: Creation? = nil, memory: Memory? = nil
+        baseline: Baseline? = nil, creation: Creation? = nil, memory: Memory? = nil, saving: FleetSave? = nil
     ) throws {
         self.statement = statement
         self.hub = try Self.origin(of: hub)
@@ -323,11 +360,37 @@ public final class HubLink: Sendable {
         self.baseline = baseline
         self.creation = creation
         self.memory = memory
+        self.saving = saving
         self.server = server
         self.agents = agents
         self.token = token
         self.load = load
         desk = PairingDesk(server: server)
+    }
+
+    /// The hub's word for a program on adb's port that is no adb server (`host_refused`).
+    public static let adbServerRefusal = "adb-server"
+
+    /// Tells the hub about every refusal in `updates`, a Mac's word on whether it refuses the
+    /// program on adb's port, and when it is over. It ends with the updates or this link.
+    public func followAdbServer(_ updates: AsyncStream<Bool>) -> Task<Void, Never> {
+        Task { [weak self] in
+            await Self.tellAdbServer(updates) { [weak self] event in
+                guard let self else { return false }
+                self.report(event: event, reason: Self.adbServerRefusal)
+                return true
+            }
+        }
+    }
+
+    /// Calls `tell` with the event for every change in `updates`, until it returns false. A server
+    /// that was never refused is no news.
+    static func tellAdbServer(_ updates: AsyncStream<Bool>, tell: @Sendable (String) -> Bool) async {
+        var told = false
+        for await isRefused in updates where isRefused != told {
+            guard tell(isRefused ? "host_refused" : "host_refusal_ended") else { return }
+            told = isRefused
+        }
     }
 
     /// The link's state now.
@@ -514,8 +577,12 @@ public final class HubLink: Sendable {
     /// number while it is down, and a hub from before such reports gets none. Never blocks.
     public func report(
         event: String, device: String? = nil, reason: String? = nil, count: UInt32? = nil, at: Int64? = nil,
-        baseline: String? = nil
+        baseline: String? = nil, counts: [String: UInt32] = [:], trigger: String? = nil
     ) {
+        let reported = PendingEvent(
+            event: event, device: device, reason: reason, count: count, at: at, baseline: baseline, counts: counts,
+            trigger: trigger
+        )
         let link = state.withLock { state -> FfiHubLink? in
             if let link = state.link { return link }
             if let link = state.left {
@@ -523,14 +590,12 @@ public final class HubLink: Sendable {
                 return link
             }
             if !state.stopped {
-                state.pending.append(
-                    PendingEvent(event: event, device: device, reason: reason, count: count, at: at, baseline: baseline)
-                )
+                state.pending.append(reported)
                 if state.pending.count > Self.pendingLimit { state.pending.removeFirst() }
             }
             return nil
         }
-        link?.reportEvent(event: event, device: device, reason: reason, count: count, at: at, baseline: baseline)
+        link?.reportEvent(event: reported.record)
     }
 
     /// Also tells the hub what the supervisor of the worker pool at `pool` leaves there for it:
@@ -620,6 +685,7 @@ public final class HubLink: Sendable {
                 config: FfiHubLinkConfig(
                     hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil,
                     leaseFolder: agents?.leaseFolder.path, leaseFiles: access.extras.contains(.files),
+                    leasePortList: agents?.portList,
                     keepFreeDisk: (agents?.server.registry ?? previews)?.disk?.minimum,
                     labStateDir: labPhones?.stateDirectory, labAutoEnroll: labPhones?.autoEnroll ?? false,
                     serviceTiers: statement.acceptedTiers.map(\.rawValue).sorted(), watching: statement.allowsWatching,
@@ -628,16 +694,19 @@ public final class HubLink: Sendable {
                     acceptAndroidLicenses: components?.acceptAndroidLicenses ?? false,
                     componentStateDir: components?.stateDirectory,
                     reportsUpdates: updates != nil, hubUpdates: updates == .fromHub,
-                    baselinePool: baseline?.pool, baselinePin: baseline?.pin,
+                    baselinePool: baseline?.pool, baselinePin: baseline?.pin, saving: access.allowed ? saving?.rules : nil,
                     creation: access.allowed ? creation?.rules : nil,
-                    memoryFolder: memoryFolder(), settings: settings(with: access)
+                    memoryFolder: memoryFolder(), settings: settings(with: access), androidTiers: statement.emulatorTiers
                 ),
                 host: host,
                 load: load?.watch,
                 agents: access.allowed ? agents?.server.core : nil,
                 ports: access.extras.contains(.ports) ? agents?.devicePorts.map(DevicePortsBridge.init) : nil,
                 shell: access.allowed ? agents?.devicePorts.map(DevicePortsBridge.init) : nil,
-                maker: access.allowed ? creation.map { DeviceMakerBridge($0.maker) } : nil
+                maker: access.allowed ? creation.map { DeviceMakerBridge($0.maker) } : nil,
+                screens: access.extras.contains(.screen)
+                    ? agents.map { DeviceScreensBridge(server: server, registry: $0.server.registry) } : nil,
+                saver: saving.flatMap { saving in server.deviceSessions.map { DeviceSaverBridge(saving, sessions: $0) } }
             )
             let (kept, pending, eventPool) = state.withLock { state -> (Bool, [PendingEvent], String?) in
                 guard state.generation == generation, !state.stopped else { return (false, [], nil) }
@@ -654,10 +723,7 @@ public final class HubLink: Sendable {
             }
             if let eventPool { link.carryPoolEvents(pool: eventPool) }
             for event in pending {
-                link.reportEvent(
-                    event: event.event, device: event.device, reason: event.reason, count: event.count, at: event.at,
-                    baseline: event.baseline
-                )
+                link.reportEvent(event: event.record)
             }
             if !kept { Task { await link.stop() } }
         } catch let error as FfiHubLinkError {
@@ -681,7 +747,7 @@ public final class HubLink: Sendable {
         guard var settings = memory?.settings else { return [] }
         for (name, isOn) in [
             ("fleet-agent-access", access.allowed), ("fleet-agent-files", access.extras.contains(.files)),
-            ("fleet-agent-ports", access.extras.contains(.ports)),
+            ("fleet-agent-ports", access.extras.contains(.ports)), ("fleet-agent-screen", access.extras.contains(.screen)),
         ] { settings[name] = isOn ? "on" : "off" }
         return settings.sorted { $0.key < $1.key }.map { FfiHubSetting(name: $0.key, value: $0.value) }
     }
@@ -760,6 +826,7 @@ final class LinkHost: FfiHubLinkHost {
     private let sessions: DeviceSessions?
     private let registry: DeviceRegistry?
     private let videos: FlowVideos?
+    private let networks: FlowNetworks?
     /// Whether this Mac offers enrolled lab phones: the device backends then list those phones
     /// only, and agents may hold them.
     private let labPhones: Bool
@@ -787,8 +854,10 @@ final class LinkHost: FfiHubLinkHost {
         self.registry = registry
         if let registry, let sessions {
             videos = FlowVideos(registry: registry, sessions: sessions)
+            networks = FlowNetworks(registry: registry, sessions: sessions, server: owner.server)
         } else {
             videos = nil
+            networks = nil
         }
     }
 
@@ -1022,14 +1091,12 @@ final class LinkHost: FfiHubLinkHost {
     }
 
     func restoreAfterHold(device: String, owner: String, restore: FfiHoldRestore) async -> Bool {
-        await sessions?.cleanUp(device, afterHoldOf: owner, kind: Self.restoring) { try await Self.run(restore) } ?? false
+        await sessions?.cleanUp(device, afterHoldOf: owner, kind: restore.kind()) { try await Self.run(restore) } ?? false
     }
 
     func restoreLeftover(device: String, restore: FfiHoldRestore) async {
-        await sessions?.cleanUpLeftovers(on: device, kind: Self.restoring) { try await Self.run(restore) }
+        await sessions?.cleanUpLeftovers(on: device, kind: restore.kind()) { try await Self.run(restore) }
     }
-
-    private static let restoring = "holdChanges"
 
     private static func run(_ restore: FfiHoldRestore) async throws {
         guard await restore.run() else {
@@ -1055,6 +1122,18 @@ final class LinkHost: FfiHubLinkHost {
             return .unavailable
         }
         return result
+    }
+
+    func flowNetwork(device: String, owner: String, request: FfiFlowNetworkRequest) async -> FfiFlowNetworkState? {
+        guard let networks, self.owner?.permitsAgent(generation: generation) == true else { return nil }
+        let request: FlowNetworks.Request = switch request {
+        case .check: .check
+        case .offline: .offline
+        case .online: .online
+        }
+        guard let state = await networks.handle(device: device, owner: owner, request: request),
+              self.owner?.permitsAgent(generation: generation) == true else { return nil }
+        return FfiFlowNetworkState(wasOffline: state.wasOffline, offline: state.offline)
     }
 
     func agentsOnly() -> Bool { sessions?.fleetAgentsOnly == true }

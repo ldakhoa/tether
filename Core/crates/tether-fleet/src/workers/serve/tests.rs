@@ -42,6 +42,8 @@ struct FakeMachine {
     gate: Option<Notify>,
     cannot_make: bool,
     cannot_retire: bool,
+    /// The machine says that its memory is critically short.
+    pressed: AtomicBool,
 }
 
 fn device() -> DeviceDescriptor {
@@ -71,6 +73,7 @@ impl Default for FakeMachine {
             gate: None,
             cannot_make: false,
             cannot_retire: false,
+            pressed: AtomicBool::default(),
         }
     }
 }
@@ -197,6 +200,7 @@ impl Bench {
         let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let options = Options::parse(&args).unwrap().unwrap();
         let machine = Arc::new(machine);
+        let readings = machine.clone();
         let (output, lines) = events::tests::recorded();
         let (stopper, stops): (Stopper, Stops) = Stopper::new();
         let (sender, linked) = mpsc::unbounded_channel();
@@ -208,12 +212,14 @@ impl Bench {
             machine: machine.clone(),
             output,
             stops,
-            read: Arc::new(|| Readings {
-                pressure: Some(1),
+            read: Arc::new(move || Readings {
+                pressure: Some(if readings.pressed.load(SeqCst) { 4 } else { 1 }),
                 memory_gb: Some(8.0),
                 free_disk_gb: Some(100.0),
+                free_percent: Some(50),
             }),
             headers: HeaderFile::none(),
+            updates: None,
             linked: Some(sender),
         }));
         let bench = Self {
@@ -337,6 +343,8 @@ async fn a_supervisor_or_a_drain_takes_only_a_device_nobody_has() {
             "retired"
         ]
     );
+    let rule = bench.lines.lock().unwrap().last().unwrap()["rule"].clone();
+    assert_eq!(rule, "released");
 
     let (mut bench, life) = Bench::start(FakeMachine::default(), &[], &[]);
     let host = bench.host().await;
@@ -362,6 +370,35 @@ async fn a_drain_ends_an_unused_device() {
     store::ensure_dir(&bench.pool().join(POOL_DRAIN)).unwrap();
     ended(life).await.unwrap();
     assert!(bench.events().contains(&"worker_drained".to_owned()));
+    assert!(!bench.occupied());
+}
+
+#[tokio::test]
+async fn a_device_waits_for_memory_before_it_starts_ahead() {
+    let short = || FakeMachine {
+        pressed: AtomicBool::new(true),
+        ..FakeMachine::default()
+    };
+    let warm = ["--fleet-worker-warm", "--fleet-worker-idle", "1h"];
+    let (mut bench, life) = Bench::start(short(), &[], &warm);
+    bench.until("warm_waiting").await;
+    assert!(!bench.occupied(), "nothing is reserved while it waits");
+    bench.machine.pressed.store(false, SeqCst);
+    bench.host().await;
+    assert_eq!(bench.machine.starts.load(SeqCst), 1);
+    // Short again: what nobody took is given back.
+    bench.machine.pressed.store(true, SeqCst);
+    ended(life).await.unwrap();
+    let events = bench.events();
+    assert!(events.contains(&"worker_pressure".to_owned()));
+    let waits = events.iter().filter(|event| *event == "warm_waiting");
+    assert_eq!(waits.count(), 1);
+
+    let (bench, life) = Bench::start(short(), &[], &warm);
+    bench.until("warm_waiting").await;
+    bench.stopper.stop();
+    ended(life).await.unwrap();
+    assert_eq!(bench.machine.starts.load(SeqCst), 0);
     assert!(!bench.occupied());
 }
 

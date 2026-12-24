@@ -70,6 +70,7 @@ fn emulator(folder: &Path, allow: Vec<Feature>) -> (LeaseChannel, Arc<Shell>, Ca
         store: Store::new(folder.join("lease"), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: Some(Arc::new(Emulator(shell.clone()))),
         allow: vec![Feature::Commands],
+        pool_ports: None,
         cancel: hold.clone(),
         stall: Duration::from_secs(5),
         operations: Default::default(),

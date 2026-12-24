@@ -253,18 +253,26 @@ fn server(parsed: &Parsed, given: &Given) -> Result<Server, String> {
                 "allow-files" => FleetDeviceAccess::folder(parsed)?
                     .and_then(|folder| folder.into_os_string().into_string().ok())
                     .ok_or("--allow-files needs an existing folder")?,
+                "allow-hosts" => FleetDeviceAccess::hosts(parsed)?
+                    .map(|hosts| hosts.to_string())
+                    .unwrap_or_default(),
                 _ => value.to_owned(),
             };
             switches.extend([format!("--{}", option.long), value]);
         }
     }
+    // The server finds the token `tether lend` saved for this hub by itself.
+    let saved = token_file.is_none()
+        && given.value.is_none()
+        && given.file.is_none()
+        && profile::token(&origin)?.is_some();
     let mut args = vec!["mcp".to_owned(), "--hub".to_owned(), origin];
     if let Some(path) = &token_file {
         args.extend([token::FILE_OPTION.to_owned(), path.clone()]);
     }
     args.extend(switches.iter().cloned());
     let mut variables = Vec::new();
-    if token_file.is_none() {
+    if token_file.is_none() && !saved {
         variables.push(if given.value.is_none() && given.file.is_some() {
             token::FILE_VARIABLE
         } else {
@@ -863,7 +871,10 @@ impl<'a> Plan<'a> {
         if self.config.as_ref().is_some_and(|config| config.keeps_file) {
             return Some("the file the entry already names".into());
         }
-        let variable = server.variables.first()?;
+        let named = [token::VARIABLE, token::FILE_VARIABLE];
+        let Some(variable) = (server.variables.iter()).find(|name| named.contains(name)) else {
+            return Some("the one tether lend saved for this user".into());
+        };
         Some(match self.client {
             Client::Antigravity => format!("the variable {variable}, if Antigravity passes it on"),
             Client::Json => format!("the variable {variable} in the server's environment"),
@@ -1387,6 +1398,25 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry["env"], json!({}));
+    }
+
+    #[test]
+    fn a_saved_token_needs_no_variable_and_the_plan_says_where_it_is() {
+        let temporary = tempfile::tempdir().unwrap();
+        let places = places(temporary.path());
+        let saved = Server {
+            variables: vec![HEADERS_VARIABLE],
+            token_file: None,
+            ..server()
+        };
+        let plan = Plan::new(Client::Cursor, Scope::User, &places, Some(&saved)).unwrap();
+        assert!(plan.token_from().unwrap().contains("tether lend"));
+        plan.write().unwrap();
+        let text = fs::read_to_string(config(&places, Client::Cursor, Scope::User)).unwrap();
+        assert!(!text.contains(token::VARIABLE), "{text}");
+        let named = server();
+        let plan = Plan::new(Client::Cursor, Scope::User, &places, Some(&named)).unwrap();
+        assert!(plan.token_from().unwrap().contains(token::VARIABLE));
     }
 
     #[test]

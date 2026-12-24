@@ -83,6 +83,26 @@ With `create: true` in `match`, a Mac may make the device when no free one fits
 failure ends the booking as `unavailable` with the `code` `create_failed` or `create_timed_out`.
 `withWorkerDevices` takes `create` too and waits for it.
 
+With `allowDownload: true` beside `create` and one exact `os` or `osVersion`, a Mac may first install a
+system that no Mac has, if the hub and the Mac [allow it](../../docs/fleet-macs.md#for-a-booking); the hub
+feature is `booking-download`. The receipt stays `pending` with the `code` `component_installing`, and
+`download` names the system. Give such a booking a long wait.
+
+To ask as [`tether borrow`](../../docs/fleet-lend-and-borrow.md) does, name the device and wait for your
+turn. The hub feature is `booking-borrow`:
+
+```ts
+const id = bookingId();
+await fleet.create(id, {
+  match: { device: 'iPhone 17 Pro', os: '27.1', create: true },
+  untilMyTurn: true, leaseSeconds: 600,
+});
+for await (const update of fleet.reservationUpdates(id)) console.log(update.status, update.queuePosition);
+```
+
+`reservationUpdates` keeps the place in line. When nobody reads the status for a minute, the booking ends
+as `expired` with the code `client_gone`.
+
 A successful create can still be pending. Use `fleet.status(id)` after a lost
 reply and while queued. To display queue position, observe the same request
 and its original device revision. Each read is a GET. The iterator stops
@@ -177,8 +197,43 @@ comes from `fleet.follow(id)`.
 
 A booking takes up to 8 short texts of your own as `meta: { ticket: 'QA-1' }`. You and
 administrators get them back with the booking; check for `booking-meta` in
-`tokenStatus().hub.features` first, since an older hub refuses the field. The client has no
-administrator actions.
+`tokenStatus().hub.features` first, since an older hub refuses the field.
+
+## Administer a hub
+
+[admin.ts](admin.ts) does with an [administrator
+token](../../docs/fleet-hub.md#from-another-computer) what `tether-fleet admin` does. Such a token
+can end anyone's session: keep it apart from the tokens of your jobs.
+
+```ts
+import { adminClient } from './Fleet/Client/admin.ts';
+
+const admin = adminClient(TETHER_HUB_URL, TETHER_HUB_ADMIN_TOKEN);
+await admin.drain('studio-mac');
+let answer = await admin.release({ host: 'studio-mac', reason: 'Maintenance' });
+if ('confirmationNeeded' in answer) {
+  // More than one matches. The hub did nothing and says which.
+  console.log(answer.error, answer.matches, answer.more);
+  answer = await admin.release({ host: 'studio-mac', reason: 'Maintenance', yes: true });
+}
+```
+
+It has `status`, `hosts`, `drain`, `resume`, `holds`, `release`, `releaseStatus`, `tokens`, `revoke`
+and `events`. `release` and `revoke` name what they are about in exactly one way, and a way whose
+value is `undefined` is refused before anything is sent. A release answers at once: ask
+`releaseStatus(answer.id)` until it is `settled`. Nothing that changes something is sent twice, so
+after a lost reply read `holds` or `tokens` before you try again.
+
+```ts
+for await (const { cursor, entry } of admin.events({ since: '1h' }, signal)) {
+  console.log(entry.at, entry.event, entry.reason);
+}
+```
+
+`events` begins with what the query finds and then waits for new ones. It connects again by itself
+and goes on after the last event. Keep `cursor` to go on in another process, with `after`. It ends
+with a `FleetError`: status 401 when the token no longer works, 410 when the events behind the
+cursor have expired, and none when `signal` aborted it.
 
 ## Drive a device
 
@@ -211,6 +266,15 @@ may have run, so never repeat it on its own. There is no reconnection; a
 booking attaches once. `close()` releases the device with `disconnect_device`.
 `attach` takes any booking. A [lab phone](../../docs/fleet-lab-phones.md) is booked with
 `match: { kind: 'device' }`.
+
+`device.saveBaseline('shop@1')` keeps a disposable device as a
+[saved device](../../docs/fleet-disposable-workers.md#save-the-device-you-hold) for later bookings,
+where the Mac and the pool allow it. It ends the hold, waits until the device is saved (`waitSeconds`,
+1200 unless you say otherwise) and resolves with `{ baseline, digest }`. A refusal is a `FleetError`
+with the code `baseline_save_refused`, after which the hold goes on; after `baseline_save_failed` there
+is no version and no device. When the wait is over first it throws `OutcomeUnknownError`: the save goes
+on, and `fleet.status(id)` shows it in `baseline`. Every token whose pool has the saved device can read
+what is inside it, so use test accounts.
 
 For CI, `withWorkerDevices` holds one device per worker. Its options say what the devices must be, as
 in `match`, and the hub chooses them; with `serviceTier` each is started in that tier once its worker

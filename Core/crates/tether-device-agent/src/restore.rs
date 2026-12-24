@@ -21,6 +21,7 @@ use tether_hub_link::agent::guest;
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::host::AgentHost;
+use crate::screen::Fingers;
 
 /// What a claim hears while the device's list of an earlier hold is not done.
 pub(crate) const STILL_RESTORING: &str =
@@ -214,7 +215,7 @@ impl Restore {
                 .restore_after_hold(
                     self.device.clone(),
                     self.owner.clone(),
-                    HoldRestore(self.clone()),
+                    HoldRestore(Work::Changes(self.clone())),
                 )
                 .await;
         }
@@ -332,16 +333,40 @@ impl Turn<'_> {
     }
 }
 
-/// What a hold changed on its device and has to be put back before the next owner gets it.
+/// What has to happen on a hold's device before the next owner gets it.
 #[derive(Clone)]
-pub struct HoldRestore(Arc<Restore>);
+pub struct HoldRestore(Work);
+
+#[derive(Clone)]
+enum Work {
+    /// What the hold changed is put back.
+    Changes(Arc<Restore>),
+    /// The fingers its screen socket left down are lifted.
+    Touches(Arc<Fingers>),
+}
 
 impl HoldRestore {
+    pub(crate) fn touches(fingers: Arc<Fingers>) -> Self {
+        Self(Work::Touches(fingers))
+    }
+
+    /// A name for the kind of work. A hold has at most one of each, and the device sessions keep
+    /// them apart by it.
+    pub fn kind(&self) -> &'static str {
+        match self.0 {
+            Work::Changes(_) => "holdChanges",
+            Work::Touches(_) => "holdTouches",
+        }
+    }
+
     /// Waits for a step that is still on its way, puts everything back and says whether all of it
     /// is. After false it can be called again and goes on with what is left. Run it to its end:
     /// a dropped call stops in the middle.
     pub async fn run(&self) -> bool {
-        self.0.run().await
+        match &self.0 {
+            Work::Changes(changes) => changes.run().await,
+            Work::Touches(fingers) => fingers.end().await,
+        }
     }
 }
 
@@ -380,7 +405,7 @@ pub fn take_leftovers(
                     closed: true,
                 }),
             };
-            Some((device, HoldRestore(Arc::new(restore))))
+            Some((device, HoldRestore(Work::Changes(Arc::new(restore)))))
         })
         .collect()
 }

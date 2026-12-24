@@ -104,6 +104,16 @@ impl World {
                 "environment": {"APP_SERVER": "https://staging.example.com"},
             }}),
         );
+        // One alert destination, on a private address as only the operator allows it. What it
+        // gets never happens here, so the hub never looks for it.
+        write_private(
+            &fleet.state_dir,
+            "alerts.json",
+            &serde_json::json!({"destinations": [{
+                "name": "ops", "type": "webhook", "private": true,
+                "url": "https://alerts.example.com/ops", "events": ["device.foreign"],
+            }]}),
+        );
         fleet.restart().await;
         // The operator's admission program, for what a booking is told about it.
         let rule = fleet.state_dir.join("admission-rule");
@@ -174,6 +184,7 @@ impl World {
                         config.system = tether_hub_link::system::HostSystem::LinuxArm;
                     } else {
                         config.tiers = Tiers::parse("stock,lean", "--service-tiers").unwrap();
+                        config.android_tiers = true;
                     }
                 })
                 .await;

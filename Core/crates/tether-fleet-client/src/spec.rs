@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::lease_channel::hosts::AllowHosts;
+
 /// One option a command takes: a flag, or a value with a placeholder name for `--help`.
 #[derive(Clone, Copy, Debug)]
 pub struct Opt {
@@ -40,17 +42,27 @@ pub struct FleetDeviceAccess {
     pub files: Option<std::path::PathBuf>,
     /// Offer `device_ports`, from `--allow-ports`.
     pub ports: bool,
+    /// The hosts beyond this machine a `reverse` rule may lead to, from `--allow-hosts`.
+    pub hosts: Option<AllowHosts>,
+    /// Let `device_ports` lead an emulator's web traffic through this machine, from
+    /// `--allow-egress`.
+    pub egress: bool,
     /// Offer `device_app` and `device_state`, from `--allow-device-changes`.
     pub device_changes: bool,
     /// Offer `device_logs`, from `--allow-logs`.
     pub logs: bool,
     /// Offer `run_in_guest`, from `--allow-guest-commands`.
     pub guest_commands: bool,
+    /// Offer `save_baseline`, from `--allow-save-baseline`.
+    pub save_baseline: bool,
     pub recordings: bool,
     pub flow_files: bool,
     pub save_flows: bool,
     pub clear_state: bool,
     pub installs: bool,
+    /// Let a download by URL go to this machine and private networks, from
+    /// `--allow-private-downloads`.
+    pub private_downloads: bool,
     pub share_live: bool,
     pub live_grid: bool,
     pub share_verified_flows: bool,
@@ -73,6 +85,27 @@ impl FleetDeviceAccess {
             .ok_or_else(|| "--allow-files needs an existing folder".into())
     }
 
+    /// The hosts `--allow-hosts` names, which only port rules use. Given twice, it names both.
+    pub fn hosts(parsed: &Parsed) -> Result<Option<AllowHosts>, String> {
+        let given = parsed.values("allow-hosts");
+        if given.is_empty() {
+            return Ok(None);
+        }
+        if !parsed.has("allow-ports") {
+            return Err("--allow-hosts requires --allow-ports".into());
+        }
+        given.join(",").parse().map(Some)
+    }
+
+    /// Whether `--allow-egress` is given, which is one more use of the ports.
+    pub fn egress(parsed: &Parsed) -> Result<bool, String> {
+        let given = parsed.has("allow-egress");
+        if given && !parsed.has("allow-ports") {
+            return Err("--allow-egress requires --allow-ports".into());
+        }
+        Ok(given)
+    }
+
     pub fn parse(parsed: &Parsed) -> Result<Option<Self>, String> {
         if !parsed.has("allow-devices") {
             for flag in [
@@ -80,15 +113,19 @@ impl FleetDeviceAccess {
                 "allow-flow-files",
                 "allow-save-flows",
                 "allow-installs",
+                "allow-private-downloads",
                 "allow-clear-state",
                 "share-live",
                 "live-grid",
                 "share-verified-flows",
                 "allow-files",
                 "allow-ports",
+                "allow-hosts",
+                "allow-egress",
                 "allow-device-changes",
                 "allow-logs",
                 "allow-guest-commands",
+                "allow-save-baseline",
                 "physical",
             ] {
                 if parsed.has(flag) || parsed.value(flag).is_some() {
@@ -110,14 +147,18 @@ impl FleetDeviceAccess {
         Ok(Some(Self {
             files: Self::folder(parsed)?,
             ports: parsed.has("allow-ports"),
+            hosts: Self::hosts(parsed)?,
+            egress: Self::egress(parsed)?,
             device_changes: parsed.has("allow-device-changes"),
             logs: parsed.has("allow-logs"),
             guest_commands: parsed.has("allow-guest-commands"),
+            save_baseline: parsed.has("allow-save-baseline"),
             recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
             save_flows: parsed.has("allow-save-flows"),
             clear_state: parsed.has("allow-clear-state"),
             installs: parsed.has("allow-installs"),
+            private_downloads: parsed.has("allow-private-downloads"),
             share_live: parsed.has("share-live"),
             live_grid: parsed.has("live-grid"),
             share_verified_flows: parsed.has("share-verified-flows"),

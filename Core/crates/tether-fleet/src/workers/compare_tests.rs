@@ -114,7 +114,7 @@ impl World {
                 id: "phone@1",
                 recipe: "phone@1",
                 creates: false,
-                platform: Platform::Ios,
+                platform: Some(Platform::Ios),
                 warm: true,
                 boot: None,
             },

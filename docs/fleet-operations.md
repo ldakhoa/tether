@@ -15,6 +15,7 @@ and options where you built the hub alone or run the [container](fleet-hub.md#in
 | A Mac's own browser port, loopback only | `48632` | `--port` |
 | Hub state: accounts, builds, run history | `~/.local/state/tether-hub` | `--state-dir` |
 | State of a standalone Mac | `~/Library/Application Support/Tether/standalone` | `--state-dir`, or `--mac-state-dir` with `hub serve --join` |
+| What [`tether lend`](fleet-lend-and-borrow.md) made for its devices | `~/.local/state/tether-lend` | `XDG_STATE_HOME` |
 
 The hub's other settings (limits for bookings, queues and idle time among them) can be kept in
 `settings.json` in the state folder and changed with `tether hub config`; see
@@ -36,12 +37,22 @@ tether hub init
 It asks one question at a time, and Return takes what stands in brackets:
 
 1. Where people will open the hub: only this computer (the default), this network, or a public
-   address. For this network the hub serves HTTPS itself, on a private address it offers, with a
-   certificate you [import](fleet-access.md). For a public address it asks the `https://` address,
-   and either the private address for HTTPS of its own or where a reverse proxy reaches it.
-2. On a Mac, whether this Mac should lend its devices to the hub.
-3. Whether to run the hub, and this Mac if it joins, as a [service](#start-at-login).
-4. The first administrator's email and password.
+   address. For this network the hub serves HTTPS itself, on a private address it offers. For a
+   public address it asks the `https://` address.
+2. For an address other computers use, how the hub is reached there:
+
+   | Choice | What it asks | What the next steps name |
+   | --- | --- | --- |
+   | A [reverse proxy](fleet-proxy.md) you run (the default) | Where the proxy reaches the hub | Starting the hub |
+   | A certificate of your own | This computer's private address | [`access import`](fleet-access.md#import-a-certificate) |
+   | A certificate that is renewed by itself, for a name | This computer's private address | [`access dns-check`, `access issue`](fleet-access.md#issue-and-renew-with-dns-01) and the daily `access renew` |
+   | An [SSH tunnel](fleet-access.md#reach-the-hub-through-an-ssh-tunnel) to a server of yours | The tunnel's settings file, if there is one | `access tunnel-check` and `config set tunnel` |
+
+   For this network it asks only which of the two certificates, and only when the address is a
+   name. `init` contacts nobody for any of them: you run the commands it prints.
+3. On a Mac, whether this Mac should lend its devices to the hub.
+4. Whether to run the hub, and this Mac if it joins, as a [service](#start-at-login).
+5. The first administrator's email and password.
 
 Then it shows the plan and the same setup as one command, and writes nothing before you agree. The
 end of input or Control-C at any question leaves nothing behind. Once you agree it creates the
@@ -65,8 +76,8 @@ The password file holds the password alone, on one line, and only you may be abl
 (`chmod 600`). Delete it afterwards. There is no option or variable that takes the password itself.
 
 With `--https`, the hub cannot start before it has a certificate. `init` then offers no service, and
-refuses `--service`; its next steps are the [import](fleet-access.md) and the command that installs
-the service.
+refuses `--service`; its next steps are the [certificate](fleet-access.md) and the command that
+installs the service.
 
 **When it stops halfway.** Until you agree to the plan, stopping leaves nothing behind. After that, run the same
 command again: it says that an earlier setup did not finish, and continues. The administrator is
@@ -528,7 +539,8 @@ as `set` or `not set`.
 ## Who holds devices and who waits
 
 `tether hub status` ends with the bookings that hold a device and those that wait for one: the
-Mac, the device, the token and its owner, and for how long. `--json` has them under `bookings`,
+Mac, the device, the token and its owner, for how long, and the booking's label and its agent's name
+when they were given. `--json` has them under `bookings`,
 each list with its `total` and at most 200 `items`. An administrator reads the same over HTTPS
 from `GET /api/operations/bookings`. `tether hub holds` lists people in the browser and direct
 connections too, and [`tether hub release`](fleet-hub.md#end-a-hold) ends any of them.
@@ -571,9 +583,11 @@ only from 5 samples on.
 | What | Kept for | Changed with |
 | --- | --- | --- |
 | Each Mac's [load samples](fleet-macs.md#history) | 30 days | `--load-history`, 1 to 365 |
+| A Mac that [stays away](#macs-that-stay-away) | Until somebody removes it | `--host-retention`, 1 to 400 days |
 | [Hub events](fleet-hub.md#recent-hub-events) | 30 days, at most 100,000 | `--event-days`, 1 to 365 |
 | Usage figures and past device sessions | 90 days, at most 200,000 finished ones | `--usage-days`, 1 to 400 |
-| The answer to an ended booking | 1 hour | `--booking-records`, 1 to 24 hours |
+| The answer to an ended booking | 1 hour, and at most 16384 ended bookings | `--booking-records`, 1 to 24 hours, and `--booking-records-max` |
+| A device that left a Mac's list | 1 hour, until the hub restarts | `--removed-devices`, 1 minute to 24 hours, or `off` |
 | Run reports that name no build | 7 days | Nothing: it is fixed |
 | Videos of flows that passed | 3 days | **Settings → Defaults** on the fleet page, 0 to 365 |
 | Videos of flows that failed | As long as their report, unless the disk needs room | The shared limit on the same page |
@@ -688,18 +702,44 @@ is connected again.
 
 ### Machines that only run workers
 
-The hub cannot update a machine that runs [disposable workers](fleet-disposable-workers.md) and
-nothing else. A worker takes no `--hub-updates`, so `tether hub host update` skips each of its
-slots with `too_old`, and `--all` does not exit 0 until those machines run the version too. Update
-them there, or over SSH:
+A Mac that runs [single-use workers](fleet-disposable-workers.md) and nothing else takes updates from
+the hub once its owner says so in the [workers file](fleet-configuration.md#the-workers-file):
 
-- On a Mac whose workers run as [`tether service install workers`](#start-at-login), from Homebrew
-  or npm, run `tether update`. It lets the workers drain, installs and starts them again.
-- On a [Linux machine](#workers-of-a-linux-machine), install the new `tether-fleet` the way you
-  installed it, then run `tether-fleet service restart`, which lets the workers drain first.
+```json
+"hub_updates": true
+```
 
-A Mac that also serves its own devices as a service with `--hub-updates` is different: when the hub
-updates it, its workers are updated with it.
+It is off otherwise, the supervisor follows a change of the file by itself, and
+`tether-fleet worker check` prints which it is. The workers have to run as
+[`tether service install workers`](#start-at-login), from Homebrew or npm.
+
+Each worker is a Mac of its own in the hub's list, but the machine has one installation. So name any
+of them, and the machine is updated once, with one line that lists them all:
+
+```text
+$ tether hub host update "Studio Mac 2"
+Studio Mac 1, Studio Mac 2, Studio Mac 3: updated from 0.7.0 to 0.8.0.
+```
+
+`--all` takes these machines after the Macs that serve their own devices. As on any Mac, the hub gives
+out none of the machine's devices meanwhile, and the update waits up to an hour for agents to finish.
+Then the supervisor stops, the package manager installs, and the supervisor starts with the new
+version. The update has succeeded only when a worker of every target that had one connected is
+connected to the hub again within 20 minutes. Otherwise the machine goes back to the version from
+before.
+
+- The update covers the installation, with every service that runs from it. Two supervisors that run
+  from the same one are updated together, and the line says so. Either file allows it.
+- A machine whose file does not allow it is skipped with
+  [`updated_by_its_machine`](fleet-troubleshooting.md). Run `tether update` there, or over SSH.
+- A supervisor that runs in a terminal is not updated (`no_service`), and one that is stopped does not
+  answer (`no_supervisor`).
+- The hub cannot update a [Linux machine](#workers-of-a-linux-machine). Install the new `tether-fleet`
+  there the way you installed it, then run `tether-fleet service restart`, which lets the workers
+  drain first.
+
+A Mac that also serves its own devices as a service with `--hub-updates` needs no `hub_updates`: when
+the hub updates it, its workers are updated with it.
 
 ### What an update does
 
@@ -726,8 +766,10 @@ at that moment; run `tether update` again, which first ends the interrupted upda
 `tether update --check` on the Mac, and `tether hub status` on the hub, say what runs. In
 `tether hub status --json` a Mac has `takes_updates`, `newest_version` when it has looked,
 `updating` (`version` and `stage`) and `update_failed` (`version`, `stage`, `reason`, `message`,
-`at`, and `down` when nothing could be started). [The hub's events](fleet-hub.md#recent-hub-events)
-have each start and end.
+`at`, and `down` when nothing could be started). Workers of one machine also have the same
+`update_machine`, a random ID. An administrator reads the same fields at
+[`GET /api/v1/admin/hosts`](fleet-api.md#get-apiv1adminhosts).
+[The hub's events](fleet-hub.md#recent-hub-events) have each start and end, once for a machine.
 
 ### Going back by hand
 
@@ -779,6 +821,52 @@ rm -r ~/Library/Application\ Support/Tether/standalone
 `remove` stops the service, deletes the unit and lists what it left: it never deletes state, and the
 log only with `--log`. Leave out `workers` where there are none. Skip the last line when the Mac
 goes on running `tether serve` on its own: the folder also holds its pairings and settings.
+
+Where [`tether lend`](fleet-lend-and-borrow.md) set the workers up, run `tether lend remove` instead:
+it also deletes their devices, tokens and pool, and the hub if nobody else uses it.
+
+### Macs that stay away
+
+A Mac that is switched off for good stays on the list until somebody removes it. The hub can do
+that itself:
+
+```sh
+tether hub config set host-retention 30d
+```
+
+It is off unless you turn it on, and takes 1 to 400 days. Once a minute the hub removes each Mac that
+was last connected that long ago, or that joined that long ago and never connected. The removal is
+the one of `host remove`: the Mac's token ends, and a machine that comes back is told that it needs
+a new one. The hub records `host.retired` in [its events](fleet-hub.md#recent-hub-events). Turned on,
+the setting applies at once, so Macs that are over the limit already leave within a minute:
+`tether hub status` shows beforehand when each was last seen.
+
+A Mac stays on the list, however long it was away, while
+
+- it is paused for agents (`tether hub host drain-agents`), which is also how to keep a Mac you put
+  aside;
+- it went away while somebody held one of its devices, and it never came back to say how that ended;
+- a booking names it.
+
+`tether hub status` says so for each of them while the hub runs, and
+[the API](fleet-api.md#get-apiv1adminhosts) has it as `kept_because`. Remove such a Mac yourself when
+it is gone.
+
+Each slot of a [supervisor](fleet-disposable-workers.md) is a Mac of its own here, and a slot that has
+no worker for that long counts as away, also when the supervisor runs. A pool that keeps few devices
+ready, or none, may leave slots empty for weeks; once such a slot left the list, its next worker is
+refused until the slot has a new token. Where that can happen, choose more days than the pool is ever
+idle, or leave the setting off.
+
+A hub that was off for more than ten minutes could not see its Macs. It first gives them as long as it
+was off to come back, at most a day, and removes nobody until then.
+
+[`device-pools.json`](fleet-configuration.md#device-pools) names the Mac of an account by an ID that
+ends with the token. When a Mac with a row there leaves, its event has the reason `pool-row`, and
+`tether hub config check` names every row and every pool name that has no Mac any more. The hub
+never changes that file.
+
+### Remove the hub
 
 To remove the hub, stop its service and delete its state folder. That deletes every account, build,
 comment and recording, so [back up](#back-up-and-restore) first what you may want again:

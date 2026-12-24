@@ -32,6 +32,24 @@ struct FleetWorkerPoolTests {
         try ios.release()
     }
 
+    @Test func aLookSaysWhetherAPlaceIsFreeAndTakesNone() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        #expect(try !FleetWorkerPool.hasRoom(at: root, simulator: true))
+        for name in ["1", "1/.tether-ios-only", "2", "state", "other"] { try create(root.appending(path: name)) }
+        #expect(try FleetWorkerPool.hasRoom(at: root, simulator: true))
+        #expect(try FleetWorkerPool.hasRoom(at: root, simulator: false))
+        let emulator = try FleetWorkerPool(root, state: root.appending(path: "state"), simulator: false)
+        #expect(try !FleetWorkerPool.hasRoom(at: root, simulator: false))
+        #expect(try FleetWorkerPool.hasRoom(at: root, simulator: true))
+        let phone = try FleetWorkerPool(root, state: root.appending(path: "other"), simulator: true)
+        #expect(try !FleetWorkerPool.hasRoom(at: root, simulator: true))
+        try phone.release()
+        try create(root.appending(path: ".tether-drain"))
+        #expect(try !FleetWorkerPool.hasRoom(at: root, simulator: true))
+        try emulator.release()
+    }
+
     @Test func aReservedSlotRejectsTheWrongPlatformAndInconsistentRules() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }

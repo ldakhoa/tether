@@ -63,6 +63,60 @@ struct FleetPreparationTests {
     }
 }
 
+/// How a worker's device ends when its holder asked for it to be saved.
+@Suite("Shutting a held device down for its save")
+struct FleetSaveEndTests {
+    private func booted() async throws -> PreparedSlot {
+        let slot = try await PreparedSlot(FleetSimulatorSlot.create(
+            on: FakeBackend(devices: [], useSimulatorUUIDs: true), templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3",
+            syncs: { false }))
+        try await slot.boot(slot.created.id)
+        return slot
+    }
+
+    @Test func aQuietDeviceIsWrittenAndShutDownInThatOrder() async throws {
+        let slot = try await booted()
+        let failure = await Daemon.shutDownForSaving(slot, shutdown: DaemonShutdown()) {
+            slot.note("settled")
+            return .init(seconds: 21, quiet: true)
+        }
+        #expect(failure == nil)
+        #expect(slot.steps == ["settled", "flushed", "shut down"])
+        #expect(try await slot.devices().first?.state == .shutdown)
+    }
+
+    @Test func aDeviceThatStaysBusyIsNotSaved() async throws {
+        let slot = try await booted()
+        let failure = await Daemon.shutDownForSaving(slot, shutdown: DaemonShutdown()) { .init(seconds: 300, quiet: false) }
+        #expect(failure == .notQuiet)
+        #expect(slot.steps.isEmpty)
+    }
+
+    @Test func missingWritesOrAStoppedDeviceAreNotSaved() async throws {
+        let slot = try await booted()
+        slot.failFlush()
+        #expect(await Daemon.shutDownForSaving(slot, shutdown: DaemonShutdown()) { .init(seconds: 21, quiet: true) } == .notShutDown)
+        let off = try await booted()
+        try await off.shutdown(off.created.id)
+        let failure = await Daemon.shutDownForSaving(off, shutdown: DaemonShutdown()) {
+            Issue.record("Waited for a device that is off")
+            return .init(seconds: 0, quiet: true)
+        }
+        #expect(failure == .notShutDown)
+    }
+
+    @Test func aWorkerAskedToStopSavesNothing() async throws {
+        let slot = try await booted()
+        let shutdown = DaemonShutdown()
+        let failure = await Daemon.shutDownForSaving(slot, shutdown: shutdown) {
+            shutdown.request()
+            throw CancellationError()
+        }
+        #expect(failure == .interrupted)
+        #expect(slot.steps.isEmpty)
+    }
+}
+
 private final class PreparedSlot: FleetWorkerSlot {
     private struct State {
         var steps: [String] = []

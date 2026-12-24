@@ -100,7 +100,8 @@ disconnects it at once and stops its token from working. The Mac is told it was 
 its link to the hub can be stopped, and that it needs a new token to join again. A connection
 opened with the old token
 before the removal is refused when it says hello, so it can neither join nor push out the Mac
-added again under the same name with a new token.
+added again under the same name with a new token. The hub can also remove Macs that
+[stay away](fleet-operations.md#macs-that-stay-away) for a number of days you set.
 
 ### Real devices
 
@@ -200,7 +201,8 @@ Either can take devices out of such a grant, or put them in, so use it to sort w
 teams that do not trust the Mac's owner.
 
 When a Mac connects again with other tags, the hub records one `worker.tags-changed` event with the
-number of devices, never the tags. After a restart of the hub the first connection records none.
+number of devices and the tags that are new and gone. Every member of the hub sees tags already, in
+the device list. After a restart of the hub the first connection records none.
 
 ### Tags from the hub
 
@@ -341,14 +343,52 @@ do to a Mac this way, and what not, is in
 [Fleet security](fleet-security.md#installing-runtimes-and-images). The reasons for a refusal are
 in [Troubleshoot a fleet](fleet-troubleshooting.md#ios-runtimes-and-android-images).
 
+### For a booking
+
+A booking that [has a device made](fleet-cli.md#have-a-device-made) can ask for a system that no Mac
+has yet. A Mac then installs it first, if three sides agree:
+
+| Who | How |
+| --- | --- |
+| The hub's operator | `tether-hub config set component-installs bookings`, with `component-ios` and `component-android` for the versions |
+| The Mac's owner | `tether serve config set component-installs bookings`, for the `tether serve` that joins the hub on that computer, beside its [workers](fleet-disposable-workers.md#slots-that-make-a-device-on-demand) |
+| Whoever books | `--allow-download`, or `allowDownload` for an agent |
+
+All three are off until someone says otherwise, and `bookings` includes what `administrators` allows.
+A row of the [device pools](fleet-device-control.md#restrict-device-control-by-pool) can still forbid
+it for its Mac with `"downloads": false`. Name one exact version, such as `27.1` or `api35`: nothing is
+installed for a range, for the newest or for a booking that names no version.
+
+- **Only when nothing else will do.** An existing device that fits comes first, also a busy one, and
+  then a system some Mac has. A Mac is asked only if it could make the device: with an open slot, a
+  model that runs that system and its operator's leave, and room for one more device.
+- **One Mac, once.** Bookings for the same system share one installation, whoever made them, and one
+  that an administrator started serves them too. If it fails, another Mac that could do it is asked.
+  A Mac where it failed is not asked for the same system again for ten minutes.
+- **The booking waits**, with the reason `component_installing`, for as long as its own wait allows. An
+  iOS runtime has several gigabytes, so give it time: `--wait-seconds`, or `--wait` for `borrow`.
+- **The installation belongs to the Mac.** It goes on when the booking ends, is cancelled or its client
+  is gone, and stops after 20 minutes. If the Mac goes away meanwhile, the booking waits for its word
+  and asks no other.
+- **Nothing is deleted by itself.** The system stays until somebody removes it. `component list` on the
+  Mac says that a booking needed it.
+
+At most eight installations for bookings run at once, two of them for one account. Other bookings wait
+for their turn. The mark by which the hub knows that a worker and the Tether that installs are on one
+computer changes when the Mac starts again and says nothing about it. A Linux host makes no devices on
+demand, so nothing is installed there.
+
+`tether-fleet devices explain` says beforehand whether an installation would help, and who does not
+allow it. What a member can do to a Mac this way is in
+[Fleet security](fleet-security.md#installing-runtimes-and-images).
+
 ### Which versions can be booked
 
-A booking takes a device that exists and never changes its system version. The versions you can
-book are therefore those of the devices your token's pools reach. With `--create` they are also
-what is installed on a Mac with
-[slots that make a device on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand),
-which `tether-fleet devices catalog` lists. For the devices that exist, with a device control
-token:
+A booking takes a device that exists and never changes its system version. The versions you can book are
+therefore those of the devices your token's pools reach. With `--create` they are also what is
+installed on a Mac with [slots that make a device on
+demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand), which `tether-fleet devices
+catalog` lists. For the devices that exist, with a device control token:
 
 ```sh
 tether-fleet devices list --platform ios
@@ -531,6 +571,9 @@ Tags, service tiers and `watching` work the same way:
 | --- | --- | --- |
 | From before them | With them | The Mac's devices have no tags, so a request for a tag passes them over. The hub takes the Mac to accept every tier and live views, as it does. |
 | With them | From before them | The hub shows no tags and refuses `tag` and `require=tag=…` as unknown. The Mac still offers only what it is set to, and itself refuses a tier it does not accept and a live view. |
+
+An emulator's [service tiers](fleet-sessions.md#service-tiers-of-android-emulators) need both sides: with
+an older Mac, hub or client, emulators start with the tier their Mac chose, and none is offered.
 
 [Tags from the hub](#tags-from-the-hub) need nothing of the Mac. A hub from before them does not know
 them and drops them the next time it writes its records.

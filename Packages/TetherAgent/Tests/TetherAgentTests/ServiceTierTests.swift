@@ -74,4 +74,26 @@ struct ServiceTierTests {
         let options = try #require(backend.bootOptions["FAKE-IPHONE"])
         #expect(options.slimChoice == nil && options.serviceTier == nil && !options.slim)
     }
+
+    @Test func anEmulatorKeepsItsTierOverARestart() async throws {
+        let phone = "Test_Pixel"
+        let backend = FakeBackend(devices: [DeviceDescriptor(
+            id: DeviceID(phone), name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Pixel 9", state: .shutdown, backendID: "fake")])
+        let policy = SimulatorServicePolicy(emulatorTier: .stock)
+        let registry = DeviceRegistry(backends: [backend], policy: policy)
+        let host = RegistryDeviceHost(registry: registry)
+        await registry.refresh()
+        let lean = SimulatorServiceTier(.lean, keep: [.maps])
+        try await host.bootWithServices(deviceId: phone, profile: #"{"name":"lean","keep":["maps"]}"#)
+        #expect(backend.bootOptions[DeviceID(phone)]?.serviceTier == lean)
+        try await host.shutdown(deviceId: phone)
+        try await host.coldBoot(deviceId: phone)
+        let options = try #require(backend.bootOptions[DeviceID(phone)])
+        #expect(options.serviceTier == lean && options.coldBoot)
+        // The next start of its own begins without it.
+        try await registry.shutdown(DeviceID(phone))
+        try await host.coldBoot(deviceId: phone)
+        #expect(backend.bootOptions[DeviceID(phone)]?.serviceTier == nil)
+    }
 }

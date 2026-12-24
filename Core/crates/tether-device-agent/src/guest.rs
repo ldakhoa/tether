@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use tether_core::device::with_cancellation;
 use tether_core::device_holds::DeviceHolds;
 use tether_core::host::AgentClient;
-use tether_core::model::DeviceKind;
+use tether_core::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
 use tether_core::terminal::NOBODY_HERE_PREFIX;
 use tether_core::tools::guest::run_to_its_end;
 use tether_core::tools::lease_operation::NOBODY_ANSWERED_PREFIX;
@@ -22,6 +22,7 @@ use tether_core::tools::{ToolFailure, ToolHost, ToolOutput, ToolSession};
 use tether_hub_link::agent::guest::hide::MacNames;
 use tether_hub_link::agent::guest::{self, Kind};
 use tether_hub_link::agent::{APP_CONTROL_APPROVAL_LIMIT, COMMAND_STOPPED, Reply};
+use tether_hub_link::lease::Code;
 use tokio_util::sync::CancellationToken;
 
 use crate::host::{AgentHost, HoldAnswer, HoldRequest};
@@ -41,6 +42,15 @@ pub(crate) struct Guest {
     pub(crate) restore: Arc<Restore>,
     /// Whether a person allowed commands in this hold's emulator ([`crate::commands`]).
     pub(crate) commands_allowed: AtomicBool,
+    /// Whether the emulator's web traffic goes to its holder's machine ([`crate::egress`]), which
+    /// works without any network of the emulator.
+    pub(crate) led_away: AtomicBool,
+    /// Whether a flow of this hold took the device offline and has not brought it back.
+    pub(crate) offline: AtomicBool,
+    /// Whether a flow of this hold took the device offline and it was not seen online since.
+    pub(crate) may_be_offline: AtomicBool,
+    /// Whether the device is being saved: nothing leads its web traffic away any more.
+    pub(crate) saving: AtomicBool,
 }
 
 /// The names of this Mac that no answer may hold.
@@ -84,6 +94,10 @@ impl Guest {
             lease,
             restore,
             commands_allowed: AtomicBool::new(false),
+            led_away: AtomicBool::new(false),
+            offline: AtomicBool::new(false),
+            may_be_offline: AtomicBool::new(false),
+            saving: AtomicBool::new(false),
         })
     }
 
@@ -143,6 +157,23 @@ impl Guest {
             HoldRequest::VerifyBooted,
         );
         matches!(access.await, HoldAnswer::Granted).then_some(device.kind)
+    }
+
+    /// The held device, when it is an Android emulator that goes away with the hold. The hub
+    /// offers no other one for commands or egress, and this does not rely on it.
+    pub(crate) async fn disposable_emulator(&self) -> Result<DeviceDescriptor, Code> {
+        let devices = self.tools.registry.devices(false).await;
+        let device = devices
+            .into_iter()
+            .find(|device| device.id == self.device)
+            .ok_or(Code::DeviceFailed)?;
+        if device.kind != DeviceKind::Emulator || device.platform != DevicePlatform::Android {
+            return Err(Code::Unsupported);
+        }
+        if !self.host.single_use() {
+            return Err(Code::OnlyDisposable);
+        }
+        Ok(device)
     }
 
     async fn change(

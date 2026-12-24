@@ -158,13 +158,23 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
 
     // Keep the provisioned directory alive across waits, even if another
     // process moves it and creates a different directory under the same UDID.
-    func bindDevice(_ deviceID: String) throws {
+    func bindDevice(_ deviceID: String, fromSavedDevice: Bool = false) throws {
         try verifyForAccess(deviceID: deviceID)
         try deviceHandle.withLock { held in
             guard held == nil else { throw DaemonOptionError(message: "Simulator already bound.") }
             let root = try BoundDirectory(parent: descriptor, name: deviceID)
             let data = try BoundDirectory(parent: root.directory.fileDescriptor, name: "data")
             held = BoundDevice(root: root, data: data)
+            if fromSavedDevice {
+                try root.verify(parent: descriptor, name: deviceID)
+                try data.verify(parent: root.directory.fileDescriptor, name: "data")
+                let destination = directory.appending(path: "\(deviceID)/data", directoryHint: .isDirectory)
+                do {
+                    try FleetSimulatorSeed.relocateSettings(in: data.directory.fileDescriptor, to: destination)
+                } catch {
+                    throw DaemonOptionError(message: "Cannot relocate Managed Settings. Inspect the simulator copy in \(directory.path).")
+                }
+            }
         }
         try verifyDevice(deviceID)
     }

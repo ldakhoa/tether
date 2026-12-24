@@ -10,7 +10,7 @@ use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 use crate::workers::compare;
 use crate::{android, ios, network, probe};
 
-mod service;
+pub(crate) mod service;
 mod worker;
 
 const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
@@ -164,6 +164,31 @@ fn supports_web_build(version: &str) -> bool {
         .map(str::parse::<u32>)
         .collect::<Vec<_>>();
     matches!(parts.as_slice(), [Ok(major), Ok(minor), Ok(_)] if (*major, *minor) >= (22, 18))
+}
+
+/// The socket `tether` on this computer uses.
+fn local_socket() -> std::path::PathBuf {
+    let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(path) = variable("TETHER_MCP_SOCKET") {
+        return path.into();
+    }
+    let program = std::env::current_exe().unwrap_or_default();
+    let identity = tether_core::identity::AppIdentity::for_helper(&program, variable);
+    identity.socket_path(Path::new(&variable("HOME").unwrap_or_else(|| "/".into())))
+}
+
+/// A Mac that lends its devices away takes no local commands: said here as `tether` says it.
+/// Nothing to say while a Tether answers at the socket.
+fn local_use_check(socket: &Path) -> Option<Check> {
+    if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+        return None;
+    }
+    let hub = tether_core::statefile::local_use_off(socket)?;
+    Some(Check::new(
+        "local_use",
+        Status::Ok,
+        tether_core::statefile::local_use_off_sentence(&hub),
+    ))
 }
 
 fn node_check() -> Check {
@@ -540,6 +565,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         common.push(node_check());
     }
     common.push(port_check(address));
+    common.extend(local_use_check(&local_socket()));
     Ok(report(
         [
             ("common", Some(common)),
@@ -592,6 +618,23 @@ mod tests {
         ] {
             assert_eq!(health_status(reply.as_bytes()), Status::Fail);
         }
+    }
+
+    #[test]
+    fn a_mac_that_lends_its_devices_is_named_while_nothing_answers_there() {
+        let folder = std::env::temp_dir().join(format!("tether-local-use-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("s");
+        assert_eq!(local_use_check(&socket), None);
+        tether_core::statefile::write_local_use_off(&socket, "https://hub.example.com").unwrap();
+        let check = local_use_check(&socket).unwrap();
+        assert_eq!((check.id, check.status), ("local_use", Status::Ok));
+        assert!(
+            check.message.ends_with("through https://hub.example.com."),
+            "{}",
+            check.message
+        );
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

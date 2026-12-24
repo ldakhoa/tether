@@ -3,13 +3,17 @@
 
 use std::sync::atomic::AtomicUsize;
 
+use serde_json::{Map, Value};
 use tokio::io::DuplexStream;
 use tokio::sync::Semaphore;
 
 use super::super::markers::may_still_run;
 use super::super::server::End;
 use super::*;
-use crate::agent::{MAX_REPLY, MAX_REQUEST, RESTART_WITH_BUILD, Rebuilt, receive, send, serve};
+use crate::agent::{
+    MAX_REPLY, MAX_REQUEST, RESTART_WITH_BUILD, Rebuilt, SAVE_BASELINE, SAVE_REFUSED, receive,
+    send, serve,
+};
 use crate::lab::LAB_UNFINISHED;
 
 const LAB_PHONE: &str = "lab-ios-0123abcd";
@@ -90,6 +94,7 @@ impl DeviceAgent for Builder {
         &self,
         build: &build::Staged,
         _app: &str,
+        _settings: &Map<String, Value>,
         cancel: CancellationToken,
     ) -> Rebuilt {
         Rebuilt {
@@ -347,6 +352,63 @@ async fn a_build_waits_its_turn_behind_an_operation_of_the_channel() {
     send_build(&mut hub, RESTART_WITH_BUILD).await;
     assert!(matches!(answer(&mut hub).await, Reply::Done { .. }));
     assert_eq!(builder.works.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_save_waits_for_no_operation_and_lets_none_start_after_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let registry = registry(folder.path());
+    let gate = Arc::new(Gate::default());
+    let builder = Builder::new(Some(gate.clone()));
+    let agent = registry
+        .wrap("circuit".into(), "device".into(), builder.clone())
+        .unwrap();
+    agent.claim().await.unwrap();
+    let save = || {
+        let arguments = serde_json::json!({"name": "shop@1", "save": "5f2a"});
+        let request = Request {
+            tool: SAVE_BASELINE.into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        agent.call(request, CancellationToken::new())
+    };
+    let (opener, _drive) = deliver(&registry, "circuit").await;
+    let stored = put(&opener, "a.txt", EntryKind::File, b"x", false).await;
+    assert_eq!(stored.code, Code::Ok);
+    let head = Head::PushApp {
+        name: "a.txt".into(),
+        app: "com.example.lakeside".into(),
+        path: "Documents/a.txt".into(),
+    };
+    let mut push = opener.open().await.unwrap();
+    data::send_head(&mut push, &head).await.unwrap();
+    assert!(
+        until(Duration::from_secs(5), || gate.calls.load(Ordering::SeqCst)
+            == 1)
+        .await
+    );
+    // A file is on its way into the device.
+    let Reply::Failed { message } = save().await else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.starts_with(SAVE_REFUSED) && message.contains(server::DEVICE_BUSY),
+        "{message}"
+    );
+    gate.open.notify_one();
+    let pushed: Answer = data::receive_head(&mut push, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(pushed.code, Code::Ok);
+
+    assert!(matches!(save().await, Reply::Done { .. }));
+    let mut push = opener.open().await.unwrap();
+    data::send_head(&mut push, &head).await.unwrap();
+    let late: Answer = data::receive_head(&mut push, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_ne!(late.code, Code::Ok);
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

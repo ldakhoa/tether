@@ -57,6 +57,7 @@ impl Mac {
             limit,
             accept_licences: accept,
             cancel: &self.cancel,
+            for_booking: false,
         };
         self.manager.install(component, None, &options, &mut |_| ())
     }
@@ -148,6 +149,7 @@ fn two_requests_for_one_component_make_one_run() {
                 limit: Duration::from_secs(60),
                 accept_licences: None,
                 cancel: &cancel,
+                for_booking: false,
             };
             let done = mac
                 .other()
@@ -256,6 +258,7 @@ fn an_installer_left_behind_keeps_its_turn_until_it_ends() {
             limit: Duration::from_secs(60),
             accept_licences: None,
             cancel: &cancel,
+            for_booking: false,
         };
         let manager = Manager::new(tools.tools(), root.join("a/state"));
         let _ = manager.install(&ios("26.0"), None, &options, &mut |_| ());
@@ -322,6 +325,7 @@ fn failures_have_reasons_and_tool_output_stays_in_the_private_log() {
         limit: Duration::from_secs(5),
         accept_licences: None,
         cancel: &mac.cancel,
+        for_booking: false,
     };
     for component in [ios("26.0"), android("35")] {
         let refusal = manager
@@ -597,6 +601,7 @@ fn a_stop_ends_a_removal_that_waits_for_its_turn() {
                 limit: Duration::from_secs(60),
                 accept_licences: None,
                 cancel: &Cancel::default(),
+                for_booking: false,
             };
             mac.other()
                 .install(&ios("26.0"), None, &options, &mut |_| ())

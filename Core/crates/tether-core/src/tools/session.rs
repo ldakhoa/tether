@@ -243,6 +243,9 @@ fn failure_without_folder(failure: ToolFailure, path: &str) -> ToolFailure {
 
 /// How long a command that ran out of time has to end by itself, a gesture to lift its fingers.
 const COMMAND_END: Duration = Duration::from_secs(3);
+/// How often, and how far apart, an emulator is read until its radios followed airplane mode.
+const FLOW_NETWORK_READS: usize = 40;
+const FLOW_NETWORK_PAUSE: Duration = Duration::from_millis(250);
 
 /// What the activity list says of a failed call whose failure text could repeat typed text.
 const HIDDEN_FAILURE: &str = "Failed. The details are hidden because they could repeat typed text.";
@@ -282,6 +285,8 @@ pub(super) const SCREEN_NOT_SHOWN: &str =
 struct BuildRestart {
     path: String,
     app: String,
+    /// The launch's variables, if it has any, were asked about before the restart.
+    variables_allowed: bool,
     /// Set when the Mac refused the restart's start turn, before the device was touched.
     start_refused: Arc<AtomicBool>,
 }
@@ -573,6 +578,66 @@ impl ToolSession {
         Ok(())
     }
 
+    /// The airplane mode of the pinned emulator for a flow's network steps: only reads it for
+    /// `None`, otherwise sets it and waits until the emulator says so itself. Answers whether the
+    /// emulator is offline now, and whether it was before.
+    ///
+    /// Wi-Fi that a person keeps on in airplane mode is no proof of being offline, so such an
+    /// emulator is refused.
+    pub async fn flow_offline(&self, wanted: Option<bool>) -> Result<(bool, bool), ToolFailure> {
+        let Some((id, lease)) = &self.virtual_device else {
+            return Err(ToolFailure::Denied(
+                "A fleet device hold is required.".into(),
+            ));
+        };
+        let unavailable =
+            || ToolFailure::Failed("Cannot confirm the network of this device.".into());
+        if Tool::GetDeviceSettings.needs_approval() || Tool::SetDeviceSetting.needs_approval() {
+            return Err(unavailable());
+        }
+        let _turn = unless_cancelled(self.host.locks.lock(id)).await?;
+        unless_cancelled(lease.agent_call(id))
+            .await?
+            .map_err(ToolFailure::Denied)?;
+        let device = unless_cancelled(self.pinned_device(id))
+            .await?
+            .filter(|device| {
+                device.is_booted()
+                    && device.kind == DeviceKind::Emulator
+                    && device.platform == DevicePlatform::Android
+            })
+            .ok_or_else(|| ToolFailure::Denied("A running emulator is required.".into()))?;
+        let session = unless_cancelled(self.host.registry.session(id)).await??;
+        if session.device() != device
+            || !unless_cancelled(session.settings_support())
+                .await?
+                .is_supported(SettingKey::AirplaneMode)
+        {
+            return Err(unavailable());
+        }
+        let read = async || {
+            let settings = unless_cancelled(session.settings()).await??;
+            let on = settings.airplane_mode.ok_or_else(unavailable)?;
+            Ok::<_, ToolFailure>((on, on && !settings.wifi_on_in_airplane_mode))
+        };
+        let (on, before) = read().await?;
+        let Some(wanted) = wanted else {
+            return Ok((on, on));
+        };
+        if on != wanted {
+            unless_cancelled(session.apply_setting(DeviceSetting::AirplaneMode(wanted))).await??;
+        }
+        // Android turns its radios off one after the other.
+        for _ in 0..FLOW_NETWORK_READS {
+            let (on, offline) = read().await?;
+            if on == wanted && offline == wanted {
+                return Ok((offline, before));
+            }
+            unless_cancelled(tokio::time::sleep(FLOW_NETWORK_PAUSE)).await?;
+        }
+        Err(unavailable())
+    }
+
     pub async fn start_with_services(
         &self,
         profile: String,
@@ -604,10 +669,14 @@ impl ToolSession {
     /// at the Mac for the whole action, then restart the device, install `staged_path` again,
     /// clear the data of `app` and launch it. A refusal comes before the restart. A step that
     /// fails stops there, leaves the device running and names the step; nothing is repeated.
+    ///
+    /// `settings` holds the launch's `arguments` and `environment`, if any. Variables are asked
+    /// about as for any launch on a held device, also before the restart.
     pub async fn restart_with_build(
         &self,
         staged_path: &str,
         app: &str,
+        settings: &Map<String, Value>,
     ) -> Result<ToolOutput, BuildRestartFailure> {
         let before = |failure| BuildRestartFailure {
             step: BuildRestartStep::Approval,
@@ -649,6 +718,18 @@ impl ToolSession {
                 ))
             })?;
         super::lifecycle::check_restart(&device).map_err(before)?;
+        let device_argument = || Map::from_iter([("device".into(), Value::String(id.clone()))]);
+        let mut launch = device_argument();
+        launch.insert("bundle_id".into(), Value::String(app.to_owned()));
+        launch.insert("terminate_running".into(), Value::Bool(true));
+        for key in ["arguments", "environment"] {
+            if let Some(value) = settings.get(key) {
+                launch.insert(key.into(), value.clone());
+            }
+        }
+        // Settings a launch cannot take are refused here, not after the data is cleared.
+        let parsed =
+            ParsedCall::parse(Tool::LaunchApp, &launch, &self.host.paths.home).map_err(before)?;
         let name = last_component(staged_path);
         check_install_file(&name, &device).map_err(before)?;
         self.check_disk(Tool::InstallApp).await.map_err(before)?;
@@ -681,6 +762,7 @@ impl ToolSession {
         session.build_restart = Some(BuildRestart {
             path: staged_path.to_owned(),
             app: app.to_owned(),
+            variables_allowed: false,
             start_refused: start_refused.clone(),
         });
         session.installs_sent_file(staged_path);
@@ -699,7 +781,14 @@ impl ToolSession {
             )
             .await
             .map_err(before)?;
-        let device_argument = || Map::from_iter([("device".into(), Value::String(id.clone()))]);
+        // Asks only when the launch has variables, and then by the rules of `launch_app`.
+        session
+            .require_approval(Tool::LaunchApp, &parsed.call, Some(&device), &|_| {})
+            .await
+            .map_err(before)?;
+        if let Some(restart) = &mut session.build_restart {
+            restart.variables_allowed = true;
+        }
         let steps = [
             (
                 BuildRestartStep::Restart,
@@ -716,12 +805,7 @@ impl ToolSession {
                 arguments.insert("bundle_id".into(), Value::String(app.to_owned()));
                 arguments
             }),
-            (BuildRestartStep::Launch, Tool::LaunchApp, {
-                let mut arguments = device_argument();
-                arguments.insert("bundle_id".into(), Value::String(app.to_owned()));
-                arguments.insert("terminate_running".into(), Value::Bool(true));
-                arguments
-            }),
+            (BuildRestartStep::Launch, Tool::LaunchApp, launch),
         ];
         for (step, tool, arguments) in steps {
             // The hold may have ended while the person thought or the last step ran. Asked here,
@@ -2337,6 +2421,10 @@ impl ToolSession {
             let covered = match call {
                 ToolCall::InstallApp { path } => *path == restart.path,
                 ToolCall::ClearAppData { bundle_id } => *bundle_id == restart.app,
+                ToolCall::LaunchApp {
+                    bundle_id: Some(bundle_id),
+                    ..
+                } => restart.variables_allowed && *bundle_id == restart.app,
                 _ => false,
             };
             if covered {

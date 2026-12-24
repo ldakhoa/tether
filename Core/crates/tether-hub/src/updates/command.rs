@@ -163,6 +163,17 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
+/// Who a row is about: a Mac, or the workers of one machine.
+fn names(host: &Value) -> String {
+    match host["workers"].as_array().map(Vec::as_slice) {
+        None | Some([]) => text(host, "name").to_owned(),
+        Some(workers) => {
+            let names: Vec<_> = workers.iter().map(|worker| text(worker, "name")).collect();
+            names.join(", ")
+        }
+    }
+}
+
 fn count(macs: usize) -> String {
     match macs {
         1 => "one Mac".to_owned(),
@@ -181,7 +192,7 @@ fn progress(view: &Value, told: &mut HashMap<String, Option<Stage>>) -> Vec<Stri
         let stage = stage(host);
         if told.insert(text(host, "id").to_owned(), stage) != Some(stage) {
             let doing = stage.map_or("asked to update", Stage::spoken);
-            lines.push(format!("{}: {doing}", text(host, "name")));
+            lines.push(format!("{}: {doing}", names(host)));
         }
     }
     lines
@@ -205,7 +216,8 @@ fn verdict(view: &Value) -> Result<(), String> {
     ))
 }
 
-fn write(view: &Value, out: &mut impl Write) -> std::io::Result<()> {
+/// How each Mac of a request came out, a line for each.
+pub(crate) fn write(view: &Value, out: &mut impl Write) -> std::io::Result<()> {
     let version = text(view, "version");
     for host in hosts(view) {
         let done = match text(host, "result") {
@@ -223,7 +235,12 @@ fn write(view: &Value, out: &mut impl Write) -> std::io::Result<()> {
             }
             other => format!("{other}. {}", text(host, "message")),
         };
-        writeln!(out, "{}: {done}", text(host, "name"))?;
+        let shared = if host["shared_installation"] == true {
+            " Their supervisors run from one installation, so it was updated once."
+        } else {
+            ""
+        };
+        writeln!(out, "{}: {done}{shared}", names(host))?;
     }
     Ok(())
 }
@@ -311,6 +328,28 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "d: failed (restarting). Why. The Mac runs 0.7.0 as before.\n\
              e: not started, because the update before it did not succeed.\n"
+        );
+    }
+
+    #[test]
+    fn a_machine_is_one_line_with_the_names_of_its_workers() {
+        let workers = json!([{"id": "a", "name": "rack-1"}, {"id": "b", "name": "rack-2"}]);
+        let mut view = json!({"version": "0.8.0", "hosts": [
+            {"id": "a", "name": "rack-1", "result": "working", "workers": workers}]});
+        let mut told = HashMap::new();
+        assert_eq!(
+            progress(&view, &mut told),
+            ["rack-1, rack-2: asked to update"]
+        );
+        view["hosts"][0]["result"] = json!("updated");
+        view["hosts"][0]["from"] = json!("0.7.0");
+        view["hosts"][0]["shared_installation"] = json!(true);
+        let mut out = Vec::new();
+        write(&view, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "rack-1, rack-2: updated from 0.7.0 to 0.8.0. Their supervisors run from one \
+             installation, so it was updated once.\n"
         );
     }
 

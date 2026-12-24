@@ -16,7 +16,8 @@ final class FleetOpenSlot: FleetWorkerSlot {
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
 
-    /// - Parameter id: the backend that will make the device.
+    /// - Parameter id: the backend that will make the device, or one of them. The registry finds
+    ///   the device under this one, whichever made it.
     init(id: String) { self.id = id }
 
     deinit { state.withLock { $0.following }?.cancel() }
@@ -38,11 +39,17 @@ final class FleetOpenSlot: FleetWorkerSlot {
         state.withLock { state in
             guard let made = state.made, !state.offered else { return }
             state.offered = true
-            state.following = Task { [changes] in
-                for await rows in made.deviceChanges() { changes.send(rows) }
+            state.following = Task { [changes, id] in
+                for await rows in made.deviceChanges() { changes.send(rows.map { Self.row($0, of: id) }) }
                 changes.finish()
             }
         }
+    }
+
+    private static func row(_ device: DeviceDescriptor, of backend: String) -> DeviceDescriptor {
+        var device = device
+        device.backendID = backend
+        return device
     }
 
     private func slot(for target: DeviceID) throws -> any FleetWorkerSlot {
@@ -51,7 +58,7 @@ final class FleetOpenSlot: FleetWorkerSlot {
     }
 
     var created: DeviceDescriptor {
-        made?.created ?? DeviceDescriptor(
+        made.map { Self.row($0.created, of: id) } ?? DeviceDescriptor(
             id: DeviceID(rawValue: ""), name: displayName, kind: .simulator, platform: .iOS, osVersion: "",
             modelName: "", state: .unavailable, backendID: id
         )
@@ -69,7 +76,9 @@ final class FleetOpenSlot: FleetWorkerSlot {
     func guestProcesses() async -> [pid_t] { await offered?.guestProcesses() ?? [] }
     func flushGuest() async throws { try await made?.flushGuest() }
 
-    func devices() async throws -> [DeviceDescriptor] { try await offered?.devices() ?? [] }
+    func devices() async throws -> [DeviceDescriptor] {
+        try await offered?.devices().map { Self.row($0, of: id) } ?? []
+    }
     func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { changes.stream() }
 
     func boot(_ target: DeviceID) async throws { try await slot(for: target).boot(target) }

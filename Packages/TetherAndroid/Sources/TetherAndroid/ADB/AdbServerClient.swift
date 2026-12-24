@@ -97,17 +97,20 @@ final class AdbServerClient: Sendable {
     private let adbExecutable: @Sendable () -> URL?
     private let startLock = Mutex<Bool>(false)
     private let refused: @Sendable () -> Void
+    private let accepted: @Sendable () -> Void
     /// Whether the last answer on the port was not an adb server's.
     private let isRefused = Mutex(false)
 
     init(
         port: Int = AdbServerClient.defaultPort(),
         adbExecutable: @escaping @Sendable () -> URL? = { AndroidSDK.locateAdb() },
-        refused: @escaping @Sendable () -> Void = {}
+        refused: @escaping @Sendable () -> Void = {},
+        accepted: @escaping @Sendable () -> Void = {}
     ) {
         self.port = port
         self.adbExecutable = adbExecutable
         self.refused = refused
+        self.accepted = accepted
     }
 
     static func defaultPort(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
@@ -328,15 +331,16 @@ final class AdbServerClient: Sendable {
     }
 
     /// The first answer on a connection for the list of devices. An adb server says OKAY or FAIL;
-    /// anything else comes from another program that has its port, which is told once.
+    /// anything else comes from another program that has its port, which is told once, and so is
+    /// the first answer of a server after it.
     private func expectAdbServer(on socket: LoopbackSocket) throws {
         let status = try socket.readExactly(4)
         let isAdb = ["OKAY", "FAIL"].contains(String(decoding: status, as: UTF8.self))
         let isNew = isRefused.withLock { isRefused in
             defer { isRefused = !isAdb }
-            return !isAdb && !isRefused
+            return isRefused == isAdb
         }
-        if isNew { refused() }
+        if isNew { isAdb ? accepted() : refused() }
         try Self.check(status, on: socket)
     }
 

@@ -377,14 +377,33 @@ fn check(pool: &Path, id: Option<&str>, max_age: Option<&str>, json: bool) -> Re
     Ok(if fine { exit::OK } else { exit::FAILED })
 }
 
-fn remove(
+/// Why a version stays in its pool.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stays {
+    Missing,
+    /// Something of the pool uses it, as the sentence says.
+    InUse(String),
+    Other(String),
+}
+
+impl Stays {
+    fn sentence(self) -> String {
+        match self {
+            Self::Missing => worker::MISSING.into(),
+            Self::InUse(sentence) | Self::Other(sentence) => sentence,
+        }
+    }
+}
+
+/// Removes a version that no device, preparation, supervisor or workers file of the pool uses, or
+/// without `apply` only says that nothing does. Everything that removes one goes through here.
+pub(crate) fn remove_unused(
     pool: &Path,
     id: &str,
     kind: Option<Kind>,
     apply: bool,
-    json: bool,
-) -> Result<i32, String> {
-    worker::version(id)?;
+) -> Result<Kind, Stays> {
+    worker::version(id).map_err(|error| Stays::Other(error.into()))?;
     // A recipe and a saved device with one name stop every worker of that name. Taking one of
     // them away repairs the workers file that names it.
     let repairs = kind.is_some()
@@ -392,22 +411,37 @@ fn remove(
             .is_ok_and(|all| all.iter().filter(|one| one.id() == id).count() == 2);
     if !repairs {
         let made_from = |from: &str| from.split_once('#').map_or(from, |(id, _)| id) == id;
-        if let Some((record, _)) = prepare::list(pool)?
+        if let Some((record, _)) = prepare::list(pool)
+            .map_err(Stays::Other)?
             .iter()
             .find(|(record, _)| made_from(&record.from))
         {
-            return Err(format!(
+            return Err(Stays::InUse(format!(
                 "The preparation of {} is made from this baseline. Save or discard it first.",
                 record.id
+            )));
+        }
+        if named::names(pool, id).map_err(Stays::Other)? {
+            return Err(Stays::InUse(
+                "A workers file of this pool names this baseline. Change that target first.".into(),
             ));
         }
-        if named::names(pool, id)? {
-            return Err(
-                "A workers file of this pool names this baseline. Change that target first.".into(),
-            );
-        }
     }
-    let kind = worker::remove(pool, id, kind, apply)?;
+    worker::remove(pool, id, kind, apply).map_err(|error| match error {
+        worker::MISSING => Stays::Missing,
+        worker::IN_USE => Stays::InUse(error.into()),
+        _ => Stays::Other(error.into()),
+    })
+}
+
+fn remove(
+    pool: &Path,
+    id: &str,
+    kind: Option<Kind>,
+    apply: bool,
+    json: bool,
+) -> Result<i32, String> {
+    let kind = remove_unused(pool, id, kind, apply).map_err(Stays::sentence)?;
     if json {
         print_json(&json!({"id": id, "kind": kind.as_str(), "removed": apply}));
     } else {

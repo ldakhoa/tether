@@ -372,7 +372,10 @@ fn compare(
         // refusal for a full one.
         let disk = table.iter().any(|r| r.id == **id && r.disk);
         let unproven = full && disk;
-        let unseen = |status: u16| unproven || (disk && status == 507);
+        // What another test shows, because it takes a hub this one does not start.
+        let elsewhere =
+            |status: u16| (table.iter()).any(|r| r.id == **id && r.elsewhere == Some(status));
+        let unseen = |status: u16| unproven || (disk && status == 507) || elsewhere(status);
         for status in documented_statuses
             .difference(&statuses)
             .filter(|status| !unseen(**status))
@@ -486,10 +489,12 @@ fn compare(
                 problems.push(format!("{id}: a {} answer {problem}", reply.status));
             }
         }
-        // `retry-after` comes with 429 for account changes, with the booking of a device whose Mac
-        // is away, and with nothing else the calls can provoke.
+        // `retry-after` comes with 429 for account changes and for command lines that want to be
+        // signed in, with the booking of a device whose Mac is away, and with nothing else the
+        // calls can provoke.
         for reply in &mine {
-            let promised = (reply.status == 429 && id.starts_with("POST /api/account"))
+            let promised = (reply.status == 429
+                && (id.starts_with("POST /api/account") || *id == "POST /api/v1/cli/logins"))
                 || (reply.status == 503
                     && *id == "POST /api/v1/bookings/:id"
                     && reply
@@ -594,7 +599,7 @@ fn names(scope: &str, rows: &[Row], used: Vec<(String, String)>, problems: &mut 
 /// Addresses the hub answers that are not for scripts: the fleet page's buttons, a Mac's browser
 /// page, how Macs connect, the health check and the pages themselves. The guide's
 /// "Other addresses" names them.
-const NOT_FOR_SCRIPTS: [&str; 7] = [
+const NOT_FOR_SCRIPTS: [&str; 8] = [
     "/api/hosts/",
     "/hub/v1/",
     "/h/",
@@ -602,6 +607,7 @@ const NOT_FOR_SCRIPTS: [&str; 7] = [
     "/setup",
     "/accept",
     "/reset",
+    "/confirm-email",
 ];
 
 /// How `http.rs` ends the fleet page's button paths, all below `/api/hosts/:id`, and what stands

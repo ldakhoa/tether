@@ -21,3 +21,5 @@ pub const COMMAND_SECONDS: u64 = 3600;
 pub const BUSY_WAIT_SECONDS: u64 = 0;
 /// `device connect --lease-seconds`, when the hub has no default length of its own.
 pub const LEASE_SECONDS: u64 = 600;
+/// `device save-baseline --wait`. A device gets ten minutes to become quiet and shut down.
+pub const SAVE_SECONDS: u64 = 1200;

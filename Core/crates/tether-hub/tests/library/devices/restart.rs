@@ -11,6 +11,8 @@ use crate::lease::{ask, ask_for_channel, dial_channel, put};
 #[derive(Default)]
 pub(super) struct Rebuilds {
     apps: std::sync::Mutex<Vec<String>>,
+    /// The launch arguments and variables that came with each.
+    settings: std::sync::Mutex<Vec<Value>>,
     stall: AtomicBool,
     started: tokio::sync::Notify,
     cancelled: AtomicBool,
@@ -21,11 +23,13 @@ impl Rebuilds {
         &self,
         build: &agent::build::Staged,
         app: &str,
+        settings: &Map<String, Value>,
         cancel: CancellationToken,
     ) -> Reply {
         assert_eq!(build.path().file_name().unwrap(), "build-1.apk");
         assert_eq!(std::fs::read(build.path()).unwrap(), apk());
         self.apps.lock().unwrap().push(app.to_owned());
+        (self.settings.lock().unwrap()).push(Value::Object(settings.clone()));
         if self.stall.load(Ordering::SeqCst) {
             // A circuit that ends drops this call, which counts as cancelled too.
             struct Ended<'a>(&'a AtomicBool);
@@ -307,4 +311,78 @@ async fn an_app_installed_through_the_holds_files_ends_the_restart_with_the_buil
         Reply::Done { .. }
     ));
     assert_eq!(rebuilds.apps.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_restart_takes_the_hubs_launch_defaults_and_shows_no_value() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rebuilds = Arc::new(Rebuilds::default());
+    let actions = Arc::new(TestMac {
+        rebuilds: Some(rebuilds.clone()),
+        ..Default::default()
+    });
+    let (fleet, key, row, _mac) = fixture("restart-defaults", actions.clone()).await;
+    assert_eq!(row["restartSettings"], true);
+    let partial = fleet.state_dir.join("launch-defaults.json.new");
+    let defaults = json!({"com.example.notes": {
+        "arguments": {"mode": "made-up-mode"},
+        "environment": {"APP_SERVER": "https://staging.example.com/made-up"},
+    }});
+    std::fs::write(&partial, defaults.to_string()).unwrap();
+    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&partial, fleet.state_dir.join("launch-defaults.json")).unwrap();
+    let auth = format!("Bearer {key}");
+    eventually("the hub follows the file", async || {
+        let names = ok(fleet
+            .send(
+                "GET",
+                "/api/v1/launch-defaults",
+                &[("authorization", &auth)],
+                "",
+            )
+            .await);
+        names["items"][0]["app"] == "com.example.notes"
+    })
+    .await;
+    let mut held = hold(&fleet, &key, &row).await;
+    assert!(matches!(
+        held.call("install_app", json!({"buildId":1})).await,
+        Reply::Done { .. }
+    ));
+    // A caller cannot send settings of its own with a restart.
+    refused(
+        held.call(
+            "restart_with_build",
+            json!({"buildId":1,"arguments":{"mode":"mine"}}),
+        )
+        .await,
+        "Use only a positive buildId from list_builds.",
+    );
+    let Reply::Done { text } = held.call("restart_with_build", json!({"buildId":1})).await else {
+        panic!("the restart was refused");
+    };
+    // An emulator takes the arguments, and no variables.
+    assert_eq!(
+        *rebuilds.settings.lock().unwrap(),
+        [json!({"arguments": {"mode": "made-up-mode"}})]
+    );
+    assert!(text.starts_with(agent::restart::DONE), "{text}");
+    assert!(text.contains("started without APP_SERVER"), "{text}");
+    assert!(!text.contains("made-up-mode"), "{text}");
+
+    // The hub's own refusal is passed on as it is: the Mac was not asked.
+    for file in std::fs::read_dir(fleet.state_dir.join("library")).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let mut data = std::fs::read(&path).unwrap();
+            data.push(0);
+            std::fs::write(path, data).unwrap();
+        }
+    }
+    refused(
+        held.call("restart_with_build", json!({"buildId":1})).await,
+        "The build file has changed.",
+    );
+    assert_eq!(rebuilds.apps.lock().unwrap().len(), 1);
 }

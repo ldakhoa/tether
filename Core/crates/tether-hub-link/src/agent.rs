@@ -14,6 +14,7 @@ use crate::capacity::{MAX_START_SECONDS, REASONS_ARGUMENT, START_SECONDS};
 pub mod build;
 pub mod guest;
 pub mod local;
+pub mod restart;
 pub mod services;
 #[cfg(test)]
 mod tests;
@@ -181,6 +182,27 @@ pub const RESTART_UNANSWERED: &str = "Nobody at the Mac answered the request to 
 pub const RESTART_DECLINED: &str =
     "The Mac declined the restart with the build, or the hold ended. Nothing was restarted.";
 pub const RESTART_NO_TURN: &str = "The Mac would not start the device now: it may be cleaning up, at its load or agent device limit, or starting another device. Nothing was restarted.";
+/// Save the held device as a new version (`name`, written `name@version`) that later bookings
+/// start from, and end the hold. A Mac takes it only when it lists
+/// [`crate::protocol::FEATURE_SAVE_BASELINE`]. The client names only `name`; the hub adds `save`,
+/// its own id of the save, by which it finds the booking again when the pool reports the end
+/// ([`crate::protocol::HostEventKind::BaselineSaveEnded`]). [`Reply::Done`] says that the save
+/// began, and the hold is over with it.
+pub const SAVE_BASELINE: &str = "save_baseline";
+/// How every refusal of a save begins. After one, nothing was saved and the hold goes on.
+pub const SAVE_REFUSED: &str = "baseline_save_refused: ";
+pub const SAVE_NOT_OFFERED: &str = "baseline_save_refused: This Mac does not let a caller save the device it holds. Its owner can allow it with `save` in the workers file. Nothing was saved, and the hold goes on.";
+pub const SAVE_POOL: &str = "baseline_save_refused: This token's pool does not allow saving devices. The hub's operator can add `baselines` to the pool's `allow`. Nothing was saved, and the hold goes on.";
+pub const SAVE_NAME: &str = "baseline_save_refused: The Mac's workers file does not allow this name for a saved device. Nothing was saved, and the hold goes on.";
+pub const SAVE_NAME_TAKEN: &str = "baseline_save_refused: This version exists already, and a version never changes. Use the next number. Nothing was saved, and the hold goes on.";
+pub const SAVE_DEVICE_OFF: &str = "baseline_save_refused: The device is not running, or it is still starting. Start it first. Nothing was saved, and the hold goes on.";
+pub const SAVE_COMMANDS: &str = "baseline_save_refused: Commands ran in this device during the hold, and nothing can list what they changed. Use a device that ran none. Nothing was saved, and the hold goes on.";
+pub const SAVE_NETWORK: &str = "baseline_save_refused: This device may be offline, or its web traffic goes to the machine of its holder. Bring it back online or end the egress first. Nothing was saved, and the hold goes on.";
+pub const SAVE_LAUNCH_DEFAULTS: &str = "baseline_save_refused: The hub gave an app on this device its launch defaults, which may be stored in it. Use a device that got none. Nothing was saved, and the hold goes on.";
+pub const SAVE_PASTEBOARD: &str = "baseline_save_refused: The Simulator app shares the Mac's clipboard with this device. Someone at the Mac has to turn off Edit > Automatically Sync Pasteboard. Nothing was saved, and the hold goes on.";
+pub const SAVE_NOT_RECORDED: &str = "baseline_save_refused: The Mac could not record the save. Nothing was saved, and the hold goes on.";
+/// What a Mac answers when the save began.
+pub const SAVE_BEGAN: &str = "The save began, and the hold has ended.";
 /// Remove an app from a held lab phone. Only for a Mac that lists
 /// [`crate::lab::FEATURE_LAB_BUILDS`].
 pub const UNINSTALL_APP: &str = "uninstall_app";
@@ -191,6 +213,25 @@ pub const PREPARE_NETWORK: &str = "prepare_flow_network";
 pub const NETWORK_READY: &str = "network-ready";
 pub const PREPARE_CAPTURE: &str = "prepare_flow_capture";
 pub const CAPTURE_READY: &str = "capture-ready";
+/// The network of a held device for a flow's `network` steps: without arguments the Mac checks that
+/// it can cut the network and prove it, and that a simulator is online now; `offline` cuts it or
+/// brings it back, and the answer comes after the device was read again. A Mac takes it only when
+/// it lists [`crate::protocol::FEATURE_FLOW_NETWORK`]. Whatever a flow leaves behind ends with the
+/// hold.
+pub const FLOW_NETWORK: &str = "flow_network";
+pub const NETWORK_CONTROL_READY: &str = "network-control-ready";
+pub const NETWORK_OFFLINE: &str = "network-offline";
+pub const NETWORK_ONLINE: &str = "network-online";
+/// What a hub says for a Mac that does not list [`crate::protocol::FEATURE_FLOW_NETWORK`].
+pub const NETWORK_TOO_OLD: &str =
+    "This Mac is too old for the flow's network steps. Update Tether on the Mac. No steps ran.";
+/// The Mac's answers to [`FLOW_NETWORK`].
+pub const NETWORK_UNAVAILABLE: &str = "The Mac cannot take this device offline and prove it. An emulator needs an airplane mode that Tether can read and set, and a simulator needs the Tether Network filter with offline tests allowed on the Mac. A real phone keeps its network. No steps ran.";
+pub const NETWORK_LED_HERE: &str = "This emulator's web traffic goes through the machine of whoever holds it, which airplane mode does not cut. Turn that off first (device egress off). No steps ran.";
+pub const NETWORK_NOT_OFFLINE: &str =
+    "The device did not confirm that it is offline, so the step failed.";
+pub const NETWORK_NOT_ONLINE: &str = "The device did not confirm that it is online again. Its Mac brings it back when the hold ends.";
+pub const NETWORK_INTERRUPTED: &str = "The device was online before the flow brought it back, so what the flow saw does not count as offline. It is online now.";
 pub const VIDEO_START: &str = "start_flow_video";
 pub const VIDEO_STOP: &str = "stop_flow_video";
 pub const VIDEO_READ: &str = "read_flow_video";
@@ -288,6 +329,14 @@ pub fn launch_variables(args: &Map<String, Value>) -> bool {
         })
 }
 
+/// Whether the launch settings of a restart with a build are what a launch takes. The restart
+/// always starts the app anew, so no `terminate_running` comes with them.
+fn restart_settings(args: &Map<String, Value>) -> bool {
+    let mut launch = args.clone();
+    launch.insert("terminate_running".into(), Value::Bool(true));
+    args.get("arguments").is_none_or(Value::is_object) && launch_variables(&launch)
+}
+
 impl Request {
     /// Removes the flag a flow check carries for the hub alone, and answers a request that needs a
     /// Mac with app control (opening a link, ending an app, a place inside an element, a launch
@@ -309,6 +358,27 @@ impl Request {
         } else {
             crate::protocol::APP_CONTROL_STEP_REFUSED
         })
+    }
+
+    /// Removes the flag a flow check carries for the hub alone, and answers a request that needs a
+    /// Mac with [`FLOW_NETWORK`] when `supported` is false. The request never reaches the Mac.
+    pub fn network_refusal(&mut self, supported: bool) -> Option<&'static str> {
+        let flow = self.tool == "check_flow"
+            && self.arguments.remove("network") == Some(Value::Bool(true));
+        (!supported && (flow || self.tool == FLOW_NETWORK)).then_some(NETWORK_TOO_OLD)
+    }
+
+    /// What a [`FLOW_NETWORK`] request asks for: a check, or the state the device should have.
+    /// `None` for any other request and for arguments it does not know.
+    pub fn flow_network(&self) -> Option<Option<bool>> {
+        if self.tool != FLOW_NETWORK {
+            return None;
+        }
+        match (self.arguments.len(), self.arguments.get("offline")) {
+            (0, None) => Some(None),
+            (1, Some(Value::Bool(offline))) => Some(Some(*offline)),
+            _ => None,
+        }
     }
 
     /// The answer to a step inside the device ([`guest`]) that never reaches the Mac: a tool a
@@ -339,8 +409,16 @@ impl Request {
             "boot_device" => start,
             // The question to a person (up to 120 seconds), a restart (a cold boot alone can take
             // 300), an install of up to 120 seconds, a clear and a launch. The hub's transfer of
-            // up to 120 seconds comes before it.
-            RESTART_WITH_BUILD => 630 + (start - START_SECONDS),
+            // up to 120 seconds comes before it. With launch variables from the hub, a second
+            // question of up to 120 seconds comes before the restart.
+            RESTART_WITH_BUILD => {
+                let question = if self.arguments.contains_key("environment") {
+                    120
+                } else {
+                    0
+                };
+                630 + question + (start - START_SECONDS)
+            }
             _ => 180,
         })
     }
@@ -388,16 +466,19 @@ impl Request {
             .filter(|id| *id > 0)?;
         match self.tool.as_str() {
             "install_app" if self.arguments.len() == 1 => Some(id),
-            // From a client only `buildId`; from the hub also the build's own app ID.
+            // From a client only `buildId`; from the hub also the build's own app ID, and the
+            // arguments and variables of its launch defaults.
             RESTART_WITH_BUILD
-                if self
+                if self.arguments.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "buildId" | "bundle_id" | "arguments" | "environment"
+                    )
+                }) && self
                     .arguments
-                    .keys()
-                    .all(|key| key == "buildId" || key == "bundle_id")
-                    && self
-                        .arguments
-                        .get("bundle_id")
-                        .is_none_or(|app| app.as_str().is_some_and(exact_app_id)) =>
+                    .get("bundle_id")
+                    .is_none_or(|app| app.as_str().is_some_and(exact_app_id))
+                    && restart_settings(&self.arguments) =>
             {
                 Some(id)
             }
@@ -492,11 +573,22 @@ impl Request {
             RESTART_WITH_BUILD => {
                 // Runs on the staged build in `serve`, never as a plain tool call.
                 self.build_id()?;
-                let app = args.remove("bundle_id")?;
-                return Some((
-                    RESTART_WITH_BUILD,
-                    Map::from_iter([("bundle_id".into(), app)]),
-                ));
+                args.remove("buildId");
+                args.get("bundle_id")?;
+                return Some((RESTART_WITH_BUILD, args));
+            }
+            SAVE_BASELINE => {
+                crate::baseline::version(args.get("name")?.as_str()?).ok()?;
+                // The hub's own, never a client's.
+                if let Some(save) = args.get("save")
+                    && !save.as_str().is_some_and(crate::protocol::event_word)
+                {
+                    return None;
+                }
+                return args
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "name" | "save"))
+                    .then_some((SAVE_BASELINE, args));
             }
             "clear_app_data" => {
                 let app = args.get("bundle_id")?.as_str()?;
@@ -749,10 +841,13 @@ pub trait DeviceAgent: Send + Sync + 'static {
     /// Restart the held device with `build`, which `serve` checked is the build this hold
     /// installed: one approval, then restart, install, clear `app`'s data and launch it. A step
     /// that may go on after the answer is reported with [`build::Staged::ended`].
+    /// `settings` holds the `arguments` and `environment` of the launch, when the hub has any;
+    /// only a Mac that lists [`crate::protocol::FEATURE_RESTART_SETTINGS`] is sent them.
     async fn restart_with_build(
         &self,
         _build: &build::Staged,
         _app: &str,
+        _settings: &Map<String, Value>,
         _cancel: CancellationToken,
     ) -> Rebuilt {
         Rebuilt {
@@ -1018,7 +1113,8 @@ async fn run_claimed(
             if Instant::now() >= idle {
                 return Ok(SessionEnd::Idle);
             }
-            if keep_nothing && matches!(request.tool.as_str(), SHARE | VIDEO_START) {
+            if keep_nothing && matches!(request.tool.as_str(), SHARE | VIDEO_START | SAVE_BASELINE)
+            {
                 let refused = Reply::Failed {
                     message: NOTHING_KEPT.into(),
                 };
@@ -1152,6 +1248,7 @@ async fn run_claimed(
             } else {
                 None
             };
+            let saves = request.tool == SAVE_BASELINE;
             let verify =
                 request.tool == "check_flow" && request.arguments.contains_key("installation");
             let reading = verify
@@ -1176,12 +1273,14 @@ async fn run_claimed(
                             message: RESTART_OTHER_BYTES.into(),
                         };
                     }
-                    let app = request
+                    let mut settings = request
                         .operation()
-                        .and_then(|(_, args)| args.get("bundle_id")?.as_str().map(str::to_owned))
+                        .map(|(_, args)| args)
                         .unwrap_or_default();
+                    let app = settings.remove("bundle_id");
+                    let app = app.as_ref().and_then(Value::as_str).unwrap_or_default();
                     let Rebuilt { reply, changed } =
-                        agent.restart_with_build(file, &app, cancel).await;
+                        agent.restart_with_build(file, app, &settings, cancel).await;
                     // A step that failed may have left another installation or none. A refusal
                     // before the restart left the installation as it was.
                     if changed && !matches!(reply, Reply::Done { .. }) {
@@ -1256,6 +1355,10 @@ async fn run_claimed(
             timer.mark("replied");
             if lost {
                 return Ok(SessionEnd::DeviceStopped);
+            }
+            // The device belongs to the save now. The hub hears `Released` after this answer.
+            if saves && matches!(reply, Reply::Done { .. }) {
+                return Ok(SessionEnd::Disconnect);
             }
             idle = Instant::now() + idle_limit;
         }

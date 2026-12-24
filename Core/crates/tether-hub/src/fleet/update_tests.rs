@@ -223,7 +223,7 @@ async fn invented_updates_fill_neither_the_history_nor_the_place_of_one_that_was
         hosts: vec!["one".into()],
         ..Default::default()
     };
-    assert!(crate::updates::begin(&shared, &ask).is_ok());
+    assert!(crate::updates::begin(&shared, &ask, &crate::administration::By::Local).is_ok());
     let Some(HubMessage::Update(request)) = receiver.recv().await else {
         panic!("the request")
     };
@@ -345,7 +345,9 @@ async fn a_mac_that_never_stops_installing_gives_way_to_the_next_after_two_hours
         hosts: vec!["one".into(), "two".into()],
         ..Default::default()
     };
-    let view = crate::updates::begin(&shared, &ask).ok().unwrap();
+    let view = crate::updates::begin(&shared, &ask, &crate::administration::By::Local)
+        .ok()
+        .unwrap();
     let job = view["id"].as_str().unwrap();
     let asked = tokio::time::Instant::now();
     let Some(HubMessage::Update(first)) = to_one.recv().await else {

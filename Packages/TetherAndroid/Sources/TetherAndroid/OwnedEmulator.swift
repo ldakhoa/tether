@@ -210,6 +210,17 @@ public final class DedicatedEmulator: Sendable {
         return AndroidBackend.facts(for: avd, guest: guest)
     }
 
+    /// Gives the booted guest the services of its start, before the device is offered, and returns
+    /// the tier it runs with; nil with all its apps.
+    public func prepareServices(_ start: SimulatorServicePolicy.Start?) async throws -> SimulatorServiceTier? {
+        guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
+        try owner.verify(row)
+        let adb = try await AdbConnection.connect(
+            port: row.adbPort, key: AdbKey.load(emulator: row.avdName), timeout: .seconds(10))
+        defer { adb.close() }
+        return try await AndroidServiceTiers.prepare(start, over: adb)
+    }
+
     /// The child process ended, by itself or otherwise. Never proof that its AVD is free.
     public var hasExited: Bool { !owner.process.isRunning }
 

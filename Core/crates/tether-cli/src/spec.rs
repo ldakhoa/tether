@@ -129,6 +129,8 @@ pub enum Action {
     Watch(crate::watch::Request),
     /// `tether lab`: the operator's list of test phones, in the state folder, without the socket.
     Lab(crate::lab::Request),
+    /// `tether lend`: this Mac's devices for the people and agents of a hub, without the socket.
+    Lend(crate::lend::Request),
     /// `tether tools`: the list, or one tool in full.
     Tools(Option<String>),
     /// `tether replay`: run the tool calls in a local script.

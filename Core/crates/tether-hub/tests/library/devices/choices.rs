@@ -327,6 +327,44 @@ async fn a_mac_that_does_not_report_something_never_gets_a_request_that_asks_for
     setup.stop().await;
 }
 
+#[tokio::test]
+async fn a_baselines_name_means_its_newest_version_wherever_it_is_asked() {
+    let worker = |older_baseline| TestMac {
+        disposable_android: true,
+        older_baseline,
+        ..Default::default()
+    };
+    let setup = Setup::new("choice-newest", vec![worker(true), worker(false)]).await;
+    let list = async |path: &str| ok(setup.call("GET", path, Value::Null).await);
+    eventually("both workers name what they start from", async || {
+        let mut found = 0;
+        for version in ["shop@1", "shop@2"] {
+            let page = list(&format!("/api/v1/devices?baseline={version}")).await;
+            found += page["items"].as_array().unwrap().len();
+        }
+        found == 2
+    })
+    .await;
+    let listed = list("/api/v1/devices?baseline=shop").await;
+    let rows = listed["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["baseline"]["version"], 2);
+
+    let explained = list("/api/v1/devices/explain?baseline=shop").await;
+    for row in explained["items"].as_array().unwrap() {
+        let missing = row["missing"].as_array().unwrap();
+        let newest = row["host"] == rows[0]["host"];
+        assert_eq!(missing.contains(&json!("baseline")), !newest, "{explained}");
+    }
+    let id = booking();
+    ok(setup.ask(&id, json!({"match": {"baseline": "shop"}})).await);
+    let got = setup.reserved(&id).await;
+    assert_eq!(got["sessionId"], rows[0]["sessionId"]);
+    // The one that is left starts from an older version, which the name does not mean.
+    assert!(list("/api/v1/devices?baseline=shop@1").await["items"][0].is_object());
+    setup.stop().await;
+}
+
 /// Asked before the device is known, and again about the one the booking is about to get.
 #[tokio::test]
 async fn the_operators_program_decides_again_on_the_device_a_booking_gets() {
@@ -459,6 +497,54 @@ async fn following_a_booking_does_not_keep_it() {
         .text();
     assert!(told.contains("event: granted"), "{told}");
     assert!(told.contains("\"code\":\"attach_expired\""), "{told}");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_held_device_that_runs_again_is_told_on_both_streams() {
+    let mac = TestMac::default();
+    let stopped = mac.stopped.clone();
+    let setup = Setup::new("choice-recovers", vec![mac]).await;
+    setup.devices(1).await;
+    let id = booking();
+    let wants = json!({"match": {"platform": "ios"}, "leaseSeconds": 900});
+    ok(setup.call("POST", &path(&id), wants).await);
+    let receipt = setup.reserved(&id).await;
+    let hold = setup.connect(&attach(&id, &receipt), &setup.key).await;
+    let hold = hold.unwrap();
+    let bearer = format!("Bearer {}", setup.key);
+    let headers = [("authorization", bearer.as_str())];
+    let events = format!("{}/events", path(&id));
+    let mut one = setup.fleet.listen(&events, &headers).await;
+    let mut all = follow_all(&setup, &setup.key, None).await;
+    for listener in [&mut one, &mut all] {
+        listener.until("\"status\":\"attached\"").await;
+        assert!(!listener.text.contains("device_"), "{}", listener.text);
+    }
+
+    // Only a device that is stopped for 15 seconds is told, which is most of what `until` waits.
+    stopped.store(true, Ordering::SeqCst);
+    sleep(Duration::from_secs(12)).await;
+    for listener in [&mut one, &mut all] {
+        listener.until("event: device_unhealthy").await;
+        assert!(!listener.text.contains("device_recovered"));
+    }
+    stopped.store(false, Ordering::SeqCst);
+    for listener in [&mut one, &mut all] {
+        listener.until("event: device_recovered").await;
+        assert_eq!(listener.text.matches("event: device_unhealthy").count(), 1);
+    }
+    // One that comes later hears of both, in this order, and one that heard of both of neither.
+    let mut late = setup.fleet.listen(&events, &headers).await;
+    late.until("event: device_recovered").await;
+    let at = |event: &str| late.text.find(event);
+    assert!(at("event: device_unhealthy") < at("event: device_recovered"));
+    let last = late.last_event();
+    drop(hold);
+    let after = [headers[0], ("last-event-id", last.as_str())];
+    let mut again = setup.fleet.listen(&events, &after).await;
+    again.until("\"status\":\"ended\"").await;
+    assert!(!again.text.contains("event: device_"), "{}", again.text);
     setup.stop().await;
 }
 

@@ -365,6 +365,8 @@ stays `cleaning` until Tether can write again and has cleaned it.
 
 The Mac logs `lab_hold_started`, `lab_hold_ended`, `lab_phone_absent`, `lab_phone_returned`,
 `lab_phone_cleaned`, `lab_cleanup_failed` and `lab_phone_enrolled` with aliases and counts only.
+The hub [records](fleet-hub.md#recent-hub-events) every cleanup as `lab-phone.cleaned`, with how many
+apps were removed and how many of the enrolled ones are gone.
 
 ## Limits
 

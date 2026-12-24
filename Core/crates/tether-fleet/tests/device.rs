@@ -24,6 +24,9 @@ use tether_hub_link::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "device/borrow.rs"]
+mod borrow;
+
 const TOKEN: &str = "device-token-private-value";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -85,8 +88,22 @@ struct Hub {
     channel: Option<PathBuf>,
     /// The hub books by what a device must be, and says which device a booking has.
     books: bool,
+    /// The hub lends a device by its name, and makes a client wait in line.
+    lends: bool,
+    /// The hub also has a Mac install a system for a booking.
+    downloads: bool,
+    /// What the next answers about a booking say instead of the usual: fields of the receipt, or
+    /// with `http` a refusal of that status.
+    line: std::collections::VecDeque<Value>,
+    /// The ID of every booking made.
+    made: Vec<String>,
     /// Closes the Mac's side of every attachment.
     hang_up: bool,
+    /// How the Mac answers a save of the held device: it began, or why not. It closes without an
+    /// answer when unset.
+    save_answer: Option<Result<&'static str, &'static str>>,
+    /// What a booking's receipt says about its save, one after the other. The last one stays.
+    saves: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -96,6 +113,8 @@ struct Booking {
     attached_at: Option<i64>,
     /// What was asked for.
     asked: Value,
+    /// The Mac was asked to save its device, and did not refuse.
+    given: bool,
 }
 
 type Shared = Arc<Mutex<Hub>>;
@@ -172,6 +191,21 @@ fn receipt(hub: &Hub, id: &str) -> Value {
         receipt["serviceTier"] = json!({"asked":tier.ok()});
     }
     receipt
+}
+
+/// Keeps a new booking.
+fn make(hub: &mut Hub, id: &str, asked: Value) {
+    let lease = asked["leaseSeconds"].as_u64().unwrap_or(600);
+    let booking = Booking {
+        lease,
+        max: asked["maxLeaseSeconds"].as_u64().unwrap_or(lease),
+        attached_at: None,
+        asked: asked.clone(),
+        given: false,
+    };
+    hub.bookings.insert(id.to_owned(), booking);
+    hub.made.push(id.to_owned());
+    hub.creates.push(asked);
 }
 
 /// Starts the fake hub on a loopback port in a thread of its own.
@@ -275,8 +309,39 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
             ("GET", ["api", "v1", "token"]) if hub.books => (
                 200,
                 json!({"kind":"device","scope":"devices","pools":null,
-                    "limits":{"leaseMax":7200},"hub":{"features":["booking-match"]}}),
+                "limits":{"leaseMax":7200},"hub":{"features":if hub.lends {
+                    match hub.downloads {
+                        true => json!([
+                            "booking-match",
+                            "booking-borrow",
+                            "booking-create",
+                            "booking-download"
+                        ]),
+                        false => json!(["booking-match", "booking-borrow", "booking-create"]),
+                    }
+                } else {
+                    json!(["booking-match"])
+                }}}),
             ),
+            ("POST" | "GET", ["api", "v1", "bookings", id]) if !hub.line.is_empty() => {
+                let mut told = hub.line.pop_front().unwrap();
+                match told["http"].as_u64() {
+                    Some(code) => {
+                        told.as_object_mut().unwrap().remove("http");
+                        (code as u16, told)
+                    }
+                    None => {
+                        if method == "POST" {
+                            make(&mut hub, id, body);
+                        }
+                        let mut receipt = receipt(&hub, id);
+                        for (key, value) in told.as_object().unwrap() {
+                            receipt[key] = value.clone();
+                        }
+                        (200, receipt)
+                    }
+                }
+            }
             ("POST", ["api", "v1", "bookings", _])
                 if body["leaseSeconds"].as_u64() > hub.ceiling && hub.ceiling.is_some() =>
             {
@@ -295,23 +360,24 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                 (404, json!({"error":"No such booking."}))
             }
             ("POST", ["api", "v1", "bookings", id]) => {
-                let lease = body["leaseSeconds"].as_u64().unwrap_or(600);
-                let max = body["maxLeaseSeconds"].as_u64().unwrap_or(lease);
-                hub.bookings.insert(
-                    id.to_string(),
-                    Booking {
-                        lease,
-                        max,
-                        attached_at: None,
-                        asked: body.clone(),
-                    },
-                );
-                hub.creates.push(body);
+                make(&mut hub, id, body);
                 (200, receipt(&hub, id))
             }
             ("GET", ["api", "v1", "bookings", id]) => match hub.error {
                 Some(code) => (code, json!({"error":"nope"})),
-                None => (200, receipt(&hub, id)),
+                None => {
+                    let mut reply = receipt(&hub, id);
+                    if hub.bookings[*id].given
+                        && let Some(save) = hub.saves.first().cloned()
+                    {
+                        reply["status"] = json!("completed");
+                        reply["baseline"] = save;
+                        if hub.saves.len() > 1 {
+                            hub.saves.remove(0);
+                        }
+                    }
+                    (200, reply)
+                }
             },
             ("POST", ["api", "v1", "bookings", _, "renew"]) if hub.renew_error.is_some() => (
                 hub.renew_error.unwrap(),
@@ -330,6 +396,10 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
             _ => (404, json!({"error":"not found"})),
         }
     };
+    // A hub answers a look at a booking that waits when something changes.
+    if reply["status"] == "pending" && target.contains("wait=") {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let body = reply.to_string();
     let response = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -344,7 +414,13 @@ async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: Path
     let channel = Arc::new(Channel {
         store: Store::new(folder.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: Some(Arc::new(Emulator)),
-        allow: vec![Feature::Files, Feature::Ports, Feature::Commands],
+        allow: vec![
+            Feature::Files,
+            Feature::Ports,
+            Feature::Commands,
+            Feature::Egress,
+        ],
+        pool_ports: None,
         cancel: Default::default(),
         stall: Duration::from_secs(5),
         operations: Default::default(),
@@ -352,7 +428,11 @@ async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: Path
         installs: Default::default(),
         on_device: Default::default(),
         markers: HoldMarkers::begin(&folder, "device").unwrap(),
-        ports: Some(Ports::new(Arc::new(Echo), Default::default())),
+        ports: Some(Ports::new(
+            Arc::new(Echo::default()),
+            Default::default(),
+            None,
+        )),
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(lease::MAX_STREAMS)),
     });
@@ -408,18 +488,28 @@ impl CommandDevice for Emulator {
     }
 }
 
-struct Echo;
+/// Sends back what a port is told. A rule stays until it is ended.
+#[derive(Default)]
+struct Echo {
+    rules: Mutex<std::collections::HashMap<u16, Arrivals>>,
+}
 
 #[async_trait::async_trait]
 impl PortDevice for Echo {
-    async fn reverse(&self, port: u16, _: Arrivals) -> Result<(), Code> {
+    async fn reverse(&self, port: u16, arrivals: Arrivals) -> Result<(), Code> {
         if port == 8082 {
             return Err(Code::PortInUse);
         }
+        self.rules.lock().unwrap().insert(port, arrivals);
         Ok(())
     }
 
-    async fn end_reverse(&self, _: u16) -> Result<(), Code> {
+    async fn end_reverse(&self, port: u16) -> Result<(), Code> {
+        self.rules.lock().unwrap().remove(&port);
+        Ok(())
+    }
+
+    async fn set_proxy(&self, _: u16) -> Result<(), Code> {
         Ok(())
     }
 
@@ -483,6 +573,24 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
                 message: HOSTILE.into(),
             },
             ("press_key", Some("pageup")) => break,
+            (agent::SAVE_BASELINE, _) => {
+                let answer = hub.lock().unwrap().save_answer;
+                if let Some(Err(message)) = answer {
+                    let message = message.into();
+                    let refused = Reply::Failed { message };
+                    let _ = agent::send(&mut stream, &refused, agent::MAX_REPLY).await;
+                    continue;
+                }
+                if let Some(booking) = hub.lock().unwrap().bookings.get_mut(&id) {
+                    booking.given = true;
+                }
+                if let Some(Ok(text)) = answer {
+                    let text = text.into();
+                    let began = Reply::Done { text };
+                    let _ = agent::send(&mut stream, &began, agent::MAX_REPLY).await;
+                }
+                break;
+            }
             // A reason this client has never heard of, as a newer Mac may send.
             ("press_key", Some("escape")) => Reply::Failed {
                 message: "ack_lost_later: the device did not say what happened.".into(),
@@ -498,8 +606,11 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
                 data: PNG.into(),
             },
             (lease::TOOL, _) if hub.lock().unwrap().channel.is_some() => Reply::Done {
-                text: json!({"key":"k".repeat(43),"allow":["files","ports","commands"]})
-                    .to_string(),
+                text: json!({
+                    "key":"k".repeat(43),
+                    "allow":["files","ports","commands","egress"]
+                })
+                .to_string(),
             },
             ("disconnect_device", _) => {
                 let _ = agent::send(&mut stream, &Reply::Released, agent::MAX_REPLY).await;
@@ -1184,6 +1295,55 @@ fn every_action_of_the_guide_reaches_the_mac() {
     assert_eq!(hub.lock().unwrap().tools.len(), before);
 }
 
+/// A build named by a web address is refused, or fails to download, before anything is booked.
+#[test]
+fn an_install_url_that_cannot_be_fetched_holds_no_device() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let address = "https://127.0.0.1:1/app.apk";
+    for (words, sentence) in [
+        (
+            &["--install-url", address][..],
+            "--install-url needs --allow-installs",
+        ),
+        (
+            &["--allow-installs", "--sha256", "abc"][..],
+            "--sha256 goes with --install-url",
+        ),
+        (
+            &[
+                "--allow-installs",
+                "--install-url",
+                "http://127.0.0.1/app.apk",
+            ][..],
+            "Give an https address",
+        ),
+        (
+            &["--allow-installs", "--install-url", address][..],
+            "--allow-private-downloads",
+        ),
+        (
+            &[
+                "--allow-installs",
+                "--allow-private-downloads",
+                "--install-url",
+                address,
+            ][..],
+            "Could not connect to the server",
+        ),
+    ] {
+        let mut args = vec!["device", "connect", "phone"];
+        args.extend(words);
+        let (code, stdout, stderr) = machine.run(&args);
+        assert_ne!(code, 0, "{words:?}");
+        let said = format!("{stdout}{stderr}");
+        assert!(said.contains(sentence), "{words:?}: {said}");
+    }
+    let hub = hub.lock().unwrap();
+    assert!(hub.bookings.is_empty());
+    assert_eq!(hub.attaches, 0);
+}
+
 #[test]
 fn files_and_ports_go_through_the_holds_own_channel() {
     use std::io::{Read, Write};
@@ -1275,6 +1435,94 @@ fn files_and_ports_go_through_the_holds_own_channel() {
 }
 
 #[test]
+fn a_port_leads_to_another_host_only_when_the_hold_was_given_it() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    machine.expect(&["device", "connect", "plain", "--allow-ports"], 0);
+    let refused = machine.expect(&["device", "reverse", "8081:api.internal:443"], 2);
+    assert!(refused.contains("--allow-hosts"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+
+    let wide = [
+        "device",
+        "connect",
+        "wide",
+        "--allow-ports",
+        "--allow-hosts",
+        "*",
+    ];
+    let refused = machine.expect(&wide, 2);
+    assert!(refused.contains("only wildcard"), "{refused}");
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--allow-ports",
+        "--allow-hosts",
+        "api.internal:443",
+    ];
+    let connected = machine.expect(&connect, 0);
+    assert!(
+        connected.contains("allow-ports, allow-hosts"),
+        "{connected}"
+    );
+    let refused = machine.expect(&["device", "reverse", "8081:api.internal:80"], 2);
+    assert!(
+        refused.contains("does not name api.internal:80"),
+        "{refused}"
+    );
+    // Opening the rule looks nothing up.
+    machine.expect(&["device", "reverse", "8081:api.internal:443"], 0);
+    let rules = machine.expect(&["device", "ports"], 0);
+    assert!(
+        rules.contains(
+            "localhost:8081 on the device leads to api.internal:443 through this computer"
+        ),
+        "{rules}"
+    );
+    machine.expect(&["device", "disconnect"], 0);
+}
+
+#[test]
+fn an_emulators_traffic_comes_here_only_when_the_hold_was_given_it() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    let alone = ["device", "connect", "alone", "--allow-egress"];
+    let refused = machine.expect(&alone, 2);
+    assert!(refused.contains("requires --allow-ports"), "{refused}");
+    machine.expect(&["device", "connect", "plain", "--allow-ports"], 0);
+    let refused = machine.expect(&["device", "egress", "on"], 2);
+    assert!(refused.contains("--allow-egress"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--allow-ports",
+        "--allow-egress",
+        "--allow-hosts",
+        "api.internal",
+    ];
+    let connected = machine.expect(&connect, 0);
+    assert!(connected.contains("allow-egress"), "{connected}");
+    machine.expect(&["device", "egress", "sideways"], 2);
+    let on = machine.expect(&["device", "egress", "on"], 0);
+    let sentence = "the emulator's web traffic goes through this computer";
+    assert!(on.contains(sentence), "{on}");
+    let again = machine.expect(&["device", "egress", "on"], 1);
+    assert!(again.contains("(rule_exists)"), "{again}");
+    let rules = machine.expect(&["device", "ports"], 0);
+    assert!(rules.contains(&format!("open  {sentence}")), "{rules}");
+    machine.expect(&["device", "egress", "off"], 0);
+    let missing = machine.expect(&["device", "egress", "off"], 1);
+    assert!(missing.contains("(no_rule)"), "{missing}");
+    machine.expect(&["device", "disconnect"], 0);
+}
+
+#[test]
 fn a_port_command_after_the_hold_ended_says_why() {
     let (origin, hub) = start_hub();
     let machine = Machine::new(&origin);
@@ -1303,6 +1551,7 @@ fn commands_inside_the_device_reach_the_mac_with_their_permission() {
         ("settings", "--allow-device-changes"),
         ("logs", "--allow-logs"),
         ("shell -- id", "--allow-guest-commands"),
+        ("save-baseline shop@1 --yes", "--allow-save-baseline"),
     ] {
         let mut args = vec!["device"];
         args.extend(words.split(' '));
@@ -1479,6 +1728,87 @@ fn a_shell_command_passes_bytes_and_ends_with_its_caller_or_the_hold() {
     wait_until(Duration::from_secs(60), "the command to end", || {
         left.exists()
     });
+}
+
+#[test]
+fn a_saved_device_ends_the_hold_and_the_command_waits_for_the_outcome() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let saving = json!({"asked":"shop@1","state":"saving"});
+    let connect = || {
+        machine.expect(&["device", "connect", "prep", "--allow-save-baseline"], 0);
+    };
+    let save = |words: &[&str], code: i32| {
+        machine.expect(&[&["device", "save-baseline"][..], words].concat(), code)
+    };
+    connect();
+    // Nothing is asked of the Mac without a yes, a version's name and a wait that makes sense.
+    let unasked = save(&["shop@1"], 2);
+    assert!(unasked.contains("--yes"), "{unasked}");
+    assert!(
+        unasked.contains("Every token whose pool has the saved device"),
+        "{unasked}"
+    );
+    let unasked = save(&["shop@1", "--json"], 2);
+    let problem: Value = serde_json::from_str(&unasked).unwrap();
+    assert!(problem["message"].as_str().unwrap().contains("--yes"));
+    save(&["shop", "--yes"], 2);
+    save(&["shop@1", "--yes", "--wait", "0"], 2);
+    assert!(hub.lock().unwrap().tools.is_empty());
+
+    // A refusal keeps the hold.
+    hub.lock().unwrap().save_answer = Some(Err(agent::SAVE_NAME));
+    let refused = save(&["shop@1", "--yes"], 10);
+    assert!(refused.contains("the hold goes on"), "{refused}");
+    assert_eq!(machine.status("prep")["state"], "held");
+
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.save_answer = Some(Ok(agent::SAVE_BEGAN));
+        hub.saves = vec![
+            saving.clone(),
+            json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"}),
+        ];
+    }
+    let saved = save(&["shop@1", "--yes", "--wait", "30"], 0);
+    assert!(saved.contains("Saved shop@1 (sha256:0a1b)."), "{saved}");
+    let ended = machine.wait_for("prep", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("shop@1"),
+        "{ended}"
+    );
+    // The Mac hears the name alone: how long the command waits is its own business.
+    let sent = hub.lock().unwrap().arguments.last().cloned();
+    assert_eq!(sent, Some(json!({"name":"shop@1"})));
+
+    // The Mac could not save it.
+    hub.lock().unwrap().saves =
+        vec![json!({"asked":"shop@1","state":"failed","reason":"not_quiet"})];
+    connect();
+    let failed = save(&["shop@1", "--yes", "--json"], 1);
+    assert!(failed.contains("baseline_save_failed"), "{failed}");
+    assert!(failed.contains("still busy"), "{failed}");
+
+    // The wait ends first: the outcome is open, and the save goes on.
+    hub.lock().unwrap().saves = vec![saving];
+    connect();
+    let open = save(&["shop@1", "--yes", "--wait", "1"], 8);
+    assert!(open.contains("bookings status"), "{open}");
+
+    // The answer was lost, and the receipt says that it was saved.
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.save_answer = None;
+        hub.saves = vec![json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"})];
+    }
+    connect();
+    save(&["shop@1", "--yes"], 0);
+
+    // The connection broke before the request: the hub knows of no save.
+    hub.lock().unwrap().saves = Vec::new();
+    connect();
+    let unknown = save(&["shop@1", "--yes"], 8);
+    assert!(unknown.contains("knows of no save"), "{unknown}");
 }
 
 #[test]
@@ -1744,6 +2074,7 @@ fn a_lab_phone_is_refused_by_a_hub_without_them_and_with_options_it_cannot_have(
         &["--allow-device-changes"],
         &["--allow-logs"],
         &["--allow-guest-commands"],
+        &["--allow-save-baseline"],
         &["--create"],
         &["--kind", "simulator"],
     ] {

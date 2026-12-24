@@ -20,6 +20,12 @@ export interface Match {
   platform?: 'ios' | 'android';
   /** `device` asks for a real phone or tablet of a lab. Without it a request never gets one. */
   kind?: 'simulator' | 'emulator' | 'device';
+  /**
+   * The device by its name, such as `iPhone 17 Pro`, instead of `model`. With `os`, `27.1`, `27`,
+   * `26.2+`, `26-27`, `api35` or `newest`. Both need a hub with the feature `booking-borrow`.
+   */
+  device?: string;
+  os?: string;
   model?: string;
   /** Exactly this version; not together with minOs or maxOs. */
   osVersion?: string;
@@ -41,6 +47,12 @@ export interface Match {
    * deleted afterwards. Not with `baseline`. Needs a hub with the feature `booking-create`.
    */
   create?: boolean;
+  /**
+   * Whether a Mac may first install the system, when none that could make the device has it. Only
+   * with `create` and one exact version in `os` or `osVersion`, or an `image`. The hub, its device
+   * pools and the Mac must allow it. Needs a hub with the feature `booking-download`.
+   */
+  allowDownload?: boolean;
 }
 
 /** How the device's system services run (simulators with iOS 18.5 or newer). */
@@ -128,6 +140,17 @@ export interface Explanation {
   missingRuntime?: boolean | null;
   /** What a Mac could make for a booking with `create`, when nothing matched. */
   creatable?: { platform: string; kind: string; model: string; osVersion: string; open: boolean }[];
+  /** The system a Mac would have to install first, when that alone is missing. */
+  downloadable?: {
+    platform: 'ios' | 'android';
+    version: string;
+    /** The kind of Android system image. */
+    tag?: string;
+    /** On how many computers it would help. */
+    macs: number;
+    /** Who does not allow it for bookings; null when `allowDownload` gets it installed. */
+    missing: 'hub' | 'allowlist' | 'pool' | 'mac' | null;
+  };
 }
 
 /** The caller's own token, and the hub's version and features. */
@@ -166,6 +189,14 @@ export interface Terms {
    * `queue-wait`, which is none unless its operator set one.
    */
   waitSeconds?: number;
+  /**
+   * Wait until it is this booking's turn, however long that takes, as long as you read its status
+   * at least once a minute, as `reservationUpdates` does. Only with `match`, and not with
+   * `waitSeconds`. Needs a hub with the feature `booking-borrow`.
+   */
+  untilMyTurn?: boolean;
+  /** With `untilMyTurn`: the booking that a restart of the hub ended, whose place this one takes. */
+  follows?: string;
   /**
    * For the hub's admission program: at most 16 pairs, with keys from a-z, 0-9, _, . and - and
    * values of at most 256 characters. The receipt says whether the hub used them.
@@ -216,6 +247,8 @@ export interface Receipt {
   queuePosition?: number | null;
   /** Only when the booking named no wait and the hub's `queue-wait` gave it one. */
   waitSeconds?: number;
+  /** Only when the booking was made with it. */
+  untilMyTurn?: true;
   queueMs?: number | null;
   attachMs?: number | null;
   grant?: 'ready' | 'waiting' | 'refused' | null;
@@ -236,10 +269,21 @@ export interface Receipt {
     reason: string | null;
     device: { host: string; platform: string; kind: string; model: string; osVersion: string };
   };
+  /** The system a Mac installs, or installed, for this booking with `allowDownload`. */
+  download?: { platform: 'ios' | 'android'; version: string; tag?: string; state: 'installing' | 'installed' | 'failed' };
   /** Only of a booking with `retention`: what it asked for. */
   retention?: 'none';
   /** Only with `retention`: whether the Mac deleted the device; null until the hub knows. */
   deviceDeleted?: 'yes' | 'unconfirmed' | null;
+  /** Only of a booking whose device was given to be saved: the version, and how that ended. */
+  baseline?: {
+    asked: string;
+    state: 'saving' | 'saved' | 'failed';
+    /** Why it failed, as a word of the HTTP reference. */
+    reason?: string;
+    /** What the saved version is, once it is saved. */
+    digest?: string;
+  };
   /** With `ended_by_operator`: what the administrator said about it. */
   reason?: string | null;
   /** Whether the Mac let the device go after the booking ended. */
@@ -250,13 +294,13 @@ export interface Receipt {
 export interface BookingEvent {
   /** Pass the last one as `after` to go on from there. */
   id: number;
-  /** `status`, `granted`, `position`, `expires_soon`, `device_unhealthy`, `released`, or a later hub's. */
+  /** `status`, `granted`, `position`, `expires_soon`, `device_unhealthy`, `device_recovered`, `released`, or a later hub's. */
   event: string;
   data: Record<string, unknown> & { status?: string; code?: string | null; sessionId?: string | null; revision?: string | null };
 }
 
 /** What a handover may do beside calling the device's tools. */
-export type HandoverRight = 'files' | 'ports' | 'adb' | 'commands';
+export type HandoverRight = 'files' | 'ports' | 'adb' | 'commands' | 'screen' | 'egress';
 
 /** A device somebody holds without a booking. */
 export interface DirectHold {
@@ -411,8 +455,13 @@ export interface HistoryEvent {
   baseline?: string;
   /** How many devices each outcome had, such as `kept` or `removed`. */
   counts?: Record<string, number>;
-  /** The names of the settings that changed. */
+  /** The names of the settings, or of what else an administrator changed. */
   keys?: string[];
+  /** A device's tags that came and went. */
+  added?: string[];
+  removed?: string[];
+  /** What set the event off, where `reason` says something else, such as `idle_delete`. */
+  trigger?: string;
 }
 
 export interface HistoryQuery {
@@ -438,6 +487,9 @@ export class FleetError extends Error {
   readonly retryAfterSeconds?: number;
   /** With `client_too_old`: the oldest version this hub answers. */
   readonly requiredVersion?: string;
+  /** With `confirmation_needed`: a line for each of the first that match, and how many more do. */
+  readonly matches?: string[];
+  readonly more?: number;
 
   constructor(status?: number, message?: string, sentence?: string, reason: Reason = {}) {
     super(message ?? (status
@@ -450,6 +502,8 @@ export class FleetError extends Error {
     this.retryable = reason.retryable === true;
     this.retryAfterSeconds = reason.retryAfterSeconds;
     this.requiredVersion = reason.requiredVersion;
+    this.matches = reason.matches;
+    this.more = reason.more;
   }
 }
 
@@ -459,11 +513,16 @@ interface Reason {
   retryable?: boolean;
   retryAfterSeconds?: number;
   requiredVersion?: string;
+  matches?: string[];
+  more?: number;
 }
 
 /** Sent as `x-tether-client`, so that a hub can say when this client is too old for it. The version
  *  is Tether's own; a test compares them. */
 export const CLIENT = 'fleet-node/0.7.0';
+
+/** A question before several holds end names twenty of them. */
+const LONGEST_REFUSAL = 64 * 1024;
 
 /**
  * What the hub says about a refusal: its code and its sentence, without control characters. An answer
@@ -477,7 +536,7 @@ async function refusal(response: Response): Promise<Reason | undefined> {
     let text = '';
     const decoder = new TextDecoder('utf-8', { fatal: true });
     try {
-      for (let bytes = 0; bytes < 16384;) {
+      for (let bytes = 0; bytes < LONGEST_REFUSAL;) {
         const { value, done } = await reader.read();
         if (done) break;
         bytes += value.byteLength;
@@ -494,6 +553,10 @@ async function refusal(response: Response): Promise<Reason | undefined> {
       reason.retryable = data.retryable;
       if (count(data.retryAfterSeconds)) reason.retryAfterSeconds = data.retryAfterSeconds;
       if (typeof data.requiredVersion === 'string' && /^[0-9A-Za-z.+-]{1,32}$/.test(data.requiredVersion)) reason.requiredVersion = data.requiredVersion;
+      if (reason.code === 'confirmation_needed' && names(data.matches) && count(data.more)) {
+        reason.matches = data.matches.slice(0, 20).map(line => Array.from(line.replace(/\p{Cc}/gu, '')).slice(0, 1000).join(''));
+        reason.more = data.more + Math.max(0, data.matches.length - 20);
+      }
       // The hub wrote this, or its operator did: they may name a channel or an address.
       const sentence = Array.from(data.error.replace(/\p{Cc}/gu, '')).slice(0, 500).join('');
       if (sentence) reason.sentence = sentence;
@@ -525,7 +588,7 @@ function shortPairs(value: unknown): boolean {
 }
 
 /** The query of a list: only the names the route knows, with plain values. */
-function listQuery(input: object, keys: string[]): string {
+export function listQuery(input: object, keys: string[]): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined) continue;
@@ -543,7 +606,7 @@ function run(value: unknown): value is Run {
   return object(value) && typeof value.id === 'string' && typeof value.status === 'string';
 }
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -579,6 +642,8 @@ function chosen(selection: Selection): object {
       wanted[key] = value;
     }
     check(wanted.osVersion === undefined || (wanted.minOs === undefined && wanted.maxOs === undefined));
+    check(wanted.device === undefined || wanted.model === undefined);
+    check(wanted.os === undefined || [wanted.osVersion, wanted.minOs, wanted.maxOs].every(one => one === undefined));
     check(!wanted.create || (wanted.baseline === undefined && wanted.kind !== 'device'));
     return { match: wanted };
   }
@@ -586,7 +651,7 @@ function chosen(selection: Selection): object {
   return { sessionId, revision };
 }
 
-const MATCH = ['platform', 'kind', 'model', 'osVersion', 'minOs', 'maxOs', 'capabilities', 'form', 'require', 'image', 'baseline', 'pool'];
+const MATCH = ['platform', 'kind', 'device', 'os', 'model', 'osVersion', 'minOs', 'maxOs', 'capabilities', 'form', 'require', 'image', 'baseline', 'pool'];
 
 function tier(value: unknown): boolean {
   if (!object(value) || !['stock', 'lean', 'slim'].includes(value.name as string)) return false;
@@ -609,7 +674,7 @@ function readiness(value: unknown): value is Readiness {
   return value === 'ready' || value === 'busy' || value === 'unknown' || value === 'incompatible';
 }
 
-function names(value: unknown): value is string[] {
+export function names(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(item => typeof item === 'string');
 }
 
@@ -625,7 +690,7 @@ function assessment(value: unknown): value is Assessment {
       && (e.source === 'operator' || e.source === 'connector' || e.source === 'unknown'));
 }
 
-function count(value: unknown): value is number {
+export function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -644,7 +709,7 @@ function stats(value: unknown): value is BookingStats {
       [row.last, row.p50, row.p90].every(n => n === null || count(n)));
 }
 
-function check(ok: boolean): asserts ok {
+export function check(ok: boolean): asserts ok {
   if (!ok) throw new TypeError('Check the Fleet origin, token and request parameters.');
 }
 
@@ -746,8 +811,8 @@ const SILENCE = 45_000;
 /** An event is a few hundred bytes. */
 const LONGEST_EVENT = 64 * 1024;
 
-/** The events of one connection. Ends when the connection does, however that came. */
-async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<BookingEvent, void> {
+/** The blocks of one event stream. Ends when the connection does, however that came. */
+async function* blocks(body: ReadableStream<Uint8Array>): AsyncGenerator<string, void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let text = '';
@@ -762,9 +827,9 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<Booking
       if (part.done || !part.value) return;
       text += decoder.decode(part.value, { stream: true });
       for (let end = text.indexOf('\n\n'); end >= 0; end = text.indexOf('\n\n')) {
-        const found = event(text.slice(0, end));
+        const block = text.slice(0, end);
         text = text.slice(end + 2);
-        if (found) yield found;
+        yield block;
       }
       if (text.length > LONGEST_EVENT) throw new FleetError();
     }
@@ -773,23 +838,35 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<Booking
   }
 }
 
-/** Reads one block of an event stream; undefined for a comment that only keeps the line open. */
-function event(block: string): BookingEvent | undefined {
-  const fields: Record<string, string> = {};
+/** The fields of one block of an event stream; none for a comment that only keeps the line open. */
+export function fields(block: string): Record<string, string> {
+  const found: Record<string, string> = {};
   for (const line of block.split('\n')) {
     const at = line.indexOf(':');
-    if (at > 0) fields[line.slice(0, at)] = line.slice(at + 1).replace(/^ /, '');
+    if (at > 0) found[line.slice(0, at)] = line.slice(at + 1).replace(/^ /, '');
   }
-  if (Object.keys(fields).length === 0) return undefined;
+  return found;
+}
+
+/** What happened to a booking, from one block of its stream. */
+function event(block: string): Heard<BookingEvent> | undefined {
+  const found = fields(block);
+  if (Object.keys(found).length === 0) return undefined;
   let data: unknown;
-  try { data = JSON.parse(fields.data ?? ''); } catch { throw new FleetError(); }
-  if (!object(data) || !/^\d{1,15}$/.test(fields.id ?? '') || !/^[a-z_]{1,48}$/.test(fields.event ?? '')) throw new FleetError();
-  return { id: Number(fields.id), event: fields.event, data };
+  try { data = JSON.parse(found.data ?? ''); } catch { throw new FleetError(); }
+  if (!object(data) || !/^\d{1,15}$/.test(found.id ?? '') || !/^[a-z_]{1,48}$/.test(found.event ?? '')) throw new FleetError();
+  return { last: found.id, item: { id: Number(found.id), event: found.event, data } };
+}
+
+/** What one block of a stream says: where to go on after it, and what happened, if anything. */
+export interface Heard<T> {
+  last: string;
+  item?: T;
 }
 
 /** The most a reply may be; one run with all its steps is larger than a list. */
 const LARGEST_REPLY = 2 * 1024 * 1024;
-const LARGEST_RUN = 16 * 1024 * 1024;
+export const LARGEST_RUN = 16 * 1024 * 1024;
 
 async function read(response: Response, asked: URL, most = LARGEST_REPLY) {
   const body = await accepted(response, asked);
@@ -813,7 +890,8 @@ async function read(response: Response, asked: URL, most = LARGEST_REPLY) {
   }
 }
 
-export function fleetClient(origin: string, token: string, options: ClientOptions = {}) {
+/** One hub and one token: what the clients here ask with. */
+export function hubLink(origin: string, token: string, options: ClientOptions = {}) {
   let url: URL;
   try { url = new URL(origin); } catch { throw new TypeError('Check the Fleet origin.'); }
   check((origin === url.origin || origin === url.origin + '/') && (url.protocol === 'https:' ||
@@ -843,6 +921,80 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       throw new FleetError();
     }
   }
+
+  /** Resolves after `ms`, or rejects as soon as `stop` aborts. */
+  function pause(ms: number, stop?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (stop?.aborted) return reject(new FleetError());
+      const cancel = () => { clearTimeout(timer); reject(new FleetError()); };
+      const timer = setTimeout(() => {
+        stop?.removeEventListener('abort', cancel);
+        resolve();
+      }, ms);
+      stop?.addEventListener('abort', cancel, { once: true });
+    });
+  }
+
+  /**
+   * What a stream of events says, as `hear` reads its blocks. A lost connection is made again and
+   * goes on behind the last block; `after` begins there. It ends when the hub says that nothing
+   * more comes.
+   */
+  async function* listen<T>(path: string, after: string | undefined, hear: (block: string) => Heard<T> | undefined,
+    signal?: AbortSignal): AsyncGenerator<T, void> {
+    const asked = new URL(url.origin + path);
+    let last = after;
+    let connected = false;
+    let failures = 0;
+    for (;;) {
+      if (signal?.aborted) throw new FleetError();
+      const link = new AbortController();
+      const cut = () => link.abort();
+      signal?.addEventListener('abort', cut, { once: true });
+      // Only the answer has a time limit; the events after it may take hours.
+      const timer = setTimeout(cut, 30_000);
+      try {
+        const response = await request(asked, link.signal, undefined,
+          { accept: 'text/event-stream', ...(last !== undefined ? { 'last-event-id': last } : {}) });
+        clearTimeout(timer);
+        if (response.status === 204) return;
+        const body = await accepted(response, asked);
+        if (!/^text\/event-stream/i.test(response.headers.get('content-type') ?? '')) {
+          await body.cancel();
+          throw new FleetError(response.status);
+        }
+        connected = true;
+        const since = Date.now();
+        for await (const block of blocks(body)) {
+          const heard = hear(block);
+          if (!heard) continue;
+          failures = 0;
+          last = heard.last;
+          if (heard.item !== undefined) yield heard.item;
+        }
+        // The hub closes after the last event and answers 204 to the next request. A proxy may
+        // close a quiet stream that worked.
+        if (Date.now() - since > 10_000) failures = 0;
+      } catch (error) {
+        const known = error instanceof FleetError ? error : new FleetError();
+        const later = known !== error || known.status === 429 || (known.status ?? 0) >= 500;
+        if (signal?.aborted || !connected || !later || failures >= MOST_FAILURES) throw known;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cut);
+        link.abort();
+      }
+      failures++;
+      if (failures > MOST_FAILURES) throw new FleetError();
+      await pause(Math.min(250 * 2 ** failures, 15_000), signal);
+    }
+  }
+
+  return { send, pause, listen };
+}
+
+export function fleetClient(origin: string, token: string, options: ClientOptions = {}) {
+  const { send, pause, listen } = hubLink(origin, token, options);
 
   function checkId(id: string) {
     check(typeof id === 'string' && /^\d{10}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id));
@@ -875,74 +1027,19 @@ export function fleetClient(origin: string, token: string, options: ClientOption
     return receipt;
   }
 
-  /** Resolves after `ms`, or rejects as soon as `stop` aborts. */
-  function pause(ms: number, stop?: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (stop?.aborted) return reject(new FleetError());
-      const cancel = () => { clearTimeout(timer); reject(new FleetError()); };
-      const timer = setTimeout(() => {
-        stop?.removeEventListener('abort', cancel);
-        resolve();
-      }, ms);
-      stop?.addEventListener('abort', cancel, { once: true });
-    });
-  }
-
-  async function* follow(id: string, after: number, signal?: AbortSignal): AsyncGenerator<BookingEvent, void> {
-    const asked = new URL(url.origin + '/api/v1/bookings/' + id + '/events');
-    let last = after;
-    let connected = false;
-    let failures = 0;
-    for (;;) {
-      if (signal?.aborted) throw new FleetError();
-      const link = new AbortController();
-      const cut = () => link.abort();
-      signal?.addEventListener('abort', cut, { once: true });
-      // Only the answer has a time limit; the events after it may take hours.
-      const timer = setTimeout(cut, 30_000);
-      try {
-        const response = await request(asked, link.signal, undefined,
-          { accept: 'text/event-stream', ...(last > 0 ? { 'last-event-id': String(last) } : {}) });
-        clearTimeout(timer);
-        if (response.status === 204) return;
-        const body = await accepted(response, asked);
-        if (!/^text\/event-stream/i.test(response.headers.get('content-type') ?? '')) {
-          await body.cancel();
-          throw new FleetError(response.status);
-        }
-        connected = true;
-        const since = Date.now();
-        for await (const next of events(body)) {
-          failures = 0;
-          last = next.id;
-          yield next;
-        }
-        // The hub closes after the last event and answers 204 to the next request. A proxy may
-        // close a quiet stream that worked.
-        if (Date.now() - since > 10_000) failures = 0;
-      } catch (error) {
-        const known = error instanceof FleetError ? error : new FleetError();
-        const later = known !== error || known.status === 429 || (known.status ?? 0) >= 500;
-        if (signal?.aborted || !connected || !later || failures >= MOST_FAILURES) throw known;
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', cut);
-        link.abort();
-      }
-      failures++;
-      if (failures > MOST_FAILURES) throw new FleetError();
-      await pause(Math.min(250 * 2 ** failures, 15_000), signal);
-    }
-  }
-
   async function* updates(id: string, session: string | undefined, revision: string | undefined, signal?: AbortSignal): AsyncGenerator<Receipt, void> {
     // No hub queues for longer than an hour, or makes a device for longer than 13 minutes. Bound
-    // the observer independently in case a stale or incompatible server stays pending.
-    const limit = AbortSignal.timeout(4_400_000);
-    const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+    // the observer independently in case a stale or incompatible server stays pending. Only a
+    // booking that waits until its turn has no end of its own.
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), 4_400_000);
+    // Node's timer would keep a finished process alive. A page's is a plain number.
+    (timer as { unref?: () => void }).unref?.();
+    const stop = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
     for (;;) {
       if (stop.aborted) throw new FleetError();
       const result = await booking(id, '', undefined, stop);
+      if (result.untilMyTurn === true) clearTimeout(timer);
       if (session !== undefined && result.status !== 'interrupted'
         && (result.sessionId !== session || result.revision !== revision)) throw new FleetError();
       const pending = result.status === 'pending' || result.status === 'preparing';
@@ -980,7 +1077,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       return report as unknown as FleetStatus;
     },
     async create(id: string, selection: Selection, signal?: AbortSignal) {
-      const { sessionId, revision, leaseSeconds, maxLeaseSeconds, waitSeconds, runId, metadata, serviceTier, label, meta } = selection;
+      const { sessionId, revision, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
       if (runId !== undefined) checkId(runId);
       const which = chosen(selection);
       check(serviceTier === undefined || tier(serviceTier));
@@ -989,9 +1086,15 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       check(leaseSeconds === undefined || duration(leaseSeconds) > 0);
       check(maxLeaseSeconds === undefined || duration(maxLeaseSeconds) >= (leaseSeconds ?? 1));
       check(waitSeconds === undefined || (Number.isInteger(waitSeconds) && waitSeconds >= 0 && waitSeconds <= 3600));
+      check(untilMyTurn === undefined || untilMyTurn === false
+        || (untilMyTurn === true && selection.match !== undefined && waitSeconds === undefined));
+      if (follows !== undefined) {
+        check(untilMyTurn === true);
+        checkId(follows);
+      }
       check(metadata === undefined || pairs(metadata));
       check(meta === undefined || shortPairs(meta));
-      const result = await booking(id, '', { ...which, leaseSeconds, maxLeaseSeconds, waitSeconds, runId, metadata, serviceTier, label, meta }, signal);
+      const result = await booking(id, '', { ...which, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
       if (sessionId !== undefined && result.status !== 'interrupted' && (result.sessionId !== sessionId || result.revision !== revision)) throw new FleetError();
       return result;
     },
@@ -1015,7 +1118,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
     follow(id: string, after = 0, signal?: AbortSignal) {
       checkId(id);
       check(count(after));
-      return follow(id, after, signal);
+      return listen('/api/v1/bookings/' + id + '/events', after > 0 ? String(after) : undefined, event, signal);
     },
     /**
      * A secret with which somebody else attaches this booking, once: it works in place of the token
@@ -1024,7 +1127,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
      */
     async handover(id: string, allow: HandoverRight[] = [], signal?: AbortSignal) {
       checkId(id);
-      check(names(allow) && allow.every(one => ['files', 'ports', 'adb', 'commands'].includes(one)) && new Set(allow).size === allow.length);
+      check(names(allow) && allow.every(one => ['files', 'ports', 'adb', 'commands', 'screen', 'egress'].includes(one)) && new Set(allow).size === allow.length);
       const { secret } = await send('bookings/' + id + '/handover', { allow }, signal);
       if (typeof secret !== 'string' || !/^thub_hold_[A-Za-z0-9_-]{16,128}$/.test(secret)) throw new FleetError();
       return { secret, allow: [...allow] };

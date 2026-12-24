@@ -73,6 +73,35 @@ enum SimulatorCatalog {
         }
     }
 
+    /// Every iPhone and iPad this Mac's simulator tools know, with the systems each could run once
+    /// they are installed, from the output `parse` reads.
+    static func models(_ json: Data, metal: Bool, integratedScreens: (String) -> UInt) throws -> [DeviceBlueprint] {
+        let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        let types = Dictionary(((root?["devicetypes"] as? [[String: Any]]) ?? []).compactMap { row in
+            (row["identifier"] as? String).map { ($0, row) }
+        }, uniquingKeysWith: { first, _ in first })
+        #if arch(arm64)
+        let architectures = ["arm64"]
+        #else
+        let architectures = ["x86_64"]
+        #endif
+        return try parse(json).templates.compactMap { template in
+            guard [.iOS, .iPadOS].contains(template.platform), let type = types[template.id] else { return nil }
+            // A type without a last system names one far out of reach.
+            let newest = (type["maxRuntimeVersionString"] as? String).flatMap { text in
+                (text.split(separator: ".").first.flatMap { Int($0) } ?? .max) < 1000 ? text : nil
+            }
+            let form = SimulatorMapping.form(
+                productFamily: type["productFamily"] as? String,
+                integratedScreens: (type["bundlePath"] as? String).map(integratedScreens) ?? 0)
+            return DeviceBlueprint(
+                templateID: template.id, runtimeID: "", platform: template.platform, modelName: template.name, osVersion: "",
+                facts: DeviceFacts(deviceType: template.id, form: form, architectures: architectures, metal: metal),
+                capabilities: SimulatorMapping.inventoryCapabilities(for: template.platform),
+                systems: DeviceBlueprint.Systems(oldest: type["minRuntimeVersionString"] as? String, newest: newest))
+        }
+    }
+
     /// The built-in screens a device type's `capabilities.plist` lists; 0 when it cannot be read.
     static func integratedScreens(bundlePath: String) -> UInt {
         let file = URL(filePath: bundlePath).appending(path: "Contents/Resources/capabilities.plist")
@@ -142,13 +171,16 @@ extension SimulatorBackend {
         return try SimulatorCatalog.parse(Data(output.standardOutput.utf8))
     }
 
-    /// Every iPhone and iPad simulator the installed runtimes can run.
+    /// Every iPhone and iPad simulator the installed runtimes can run, and after them every model
+    /// with the systems it could run.
     public func blueprints() async throws -> [DeviceBlueprint] {
         let simctl = try await simctlOrThrow()
         let output = try await simctl.check(["list", "-j", "devicetypes", "runtimes"], timeout: .seconds(60), operation: "to list device types and runtimes")
+        let json = Data(output.standardOutput.utf8)
         return try SimulatorCatalog.blueprints(
-            Data(output.standardOutput.utf8), metal: Self.hasMetal,
-            integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
+            json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
+            + SimulatorCatalog.models(
+                json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
     }
 
     /// Creates a shut-down simulator after checking the runtime can run the device type, so the

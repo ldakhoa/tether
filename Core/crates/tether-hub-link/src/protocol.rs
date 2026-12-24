@@ -80,6 +80,12 @@ pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
 /// [`crate::agent::RESTART_WITH_BUILD`]. A hub refuses that request for a Mac that does not list
 /// it, before anything reaches the Mac.
 pub const FEATURE_RESTART_WITH_BUILD: &str = "restart_with_build_v1";
+/// The Mac takes the launch arguments and variables a hub adds to a `restart_with_build`.
+pub const FEATURE_RESTART_SETTINGS: &str = "restart_settings_v1";
+/// A worker lists it when its owner lets agents save the device they hold as a new version
+/// ([`crate::agent::SAVE_BASELINE`]). A hub refuses that request for any other machine, before
+/// anything reaches it.
+pub const FEATURE_SAVE_BASELINE: &str = "save_baseline_v1";
 /// Mac policy for this connection. Missing features make no isolation promise.
 pub const FEATURE_AGENTS_ONLY: &str = "agents_only_v1";
 pub const FEATURE_SINGLE_USE: &str = "single_use_v1";
@@ -96,6 +102,9 @@ pub const APP_CONTROL_STEP_REFUSED: &str =
 /// permissions and preferences, settings, location, events, logs and crash reports. A hub sends
 /// such a step only to a Mac that lists it, and says which side to update otherwise.
 pub const FEATURE_GUEST_TOOLS: &str = "guest_tools_v1";
+/// A Mac that takes [`crate::agent::FLOW_NETWORK`]. Whether it can cut the network of a certain
+/// device is asked before a flow's first step.
+pub const FEATURE_FLOW_NETWORK: &str = "flow_network_v1";
 
 /// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
 /// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
@@ -130,17 +139,29 @@ pub const FEATURE_CREATE_DEVICE: &str = "create_device_v1";
 /// [`crate::agent::services::ServiceTier`]). A hub gives a request with `except` only to a Mac
 /// that lists it.
 pub const FEATURE_SERVICE_EXCEPT: &str = "service_except_v1";
+/// The Mac starts its Android emulators with a service tier, of those it takes for simulators. Sent
+/// only when its owner chose a tier for emulators, or for a disposable emulator.
+pub const FEATURE_ANDROID_TIERS: &str = "android_tiers_v1";
 /// The Mac keeps files for each device a client holds, through a lease channel
 /// ([`crate::lease`]). Sent only when the Mac's owner turned files on.
 pub const FEATURE_LEASE_FILES: &str = "lease_files_v1";
 /// The Mac forwards ports of each device a client holds. Sent only when the owner turned it on.
 pub const FEATURE_LEASE_PORTS: &str = "lease_ports_v1";
+/// The Mac refuses port rules outside the ports a channel names for its pool. A hub whose pool
+/// names ports gives ports only to a Mac that lists this.
+pub const FEATURE_LEASE_PORT_LIST: &str = "lease_port_list_v1";
 /// The Mac lends adb for each Android device a client holds. Sent only when the owner turned it
 /// on.
 pub const FEATURE_LEASE_ADB: &str = "lease_adb_v1";
 /// The Mac runs commands in the shell of an Android emulator a client holds, once the person
 /// there allowed it for the hold.
 pub const FEATURE_LEASE_COMMANDS: &str = "lease_commands_v1";
+/// The Mac serves the live picture of a device a client holds, and takes touches for it
+/// ([`crate::lease::screen`]). Sent only when the owner turned it on.
+pub const FEATURE_LEASE_SCREEN: &str = "lease_screen_v1";
+/// The Mac leads the web traffic of an Android emulator a client holds through that client. Sent
+/// only when the owner turned ports on and the emulator is deleted with its hold.
+pub const FEATURE_LEASE_EGRESS: &str = "lease_egress_v1";
 /// The feature that says a side reports, or records, what happens on a Mac as typed events
 /// ([`HostMessage::Events`]). A Mac lists it in [`HostMessage::Hello`] when it can report them; a
 /// hub lists it in [`HubMessage::Welcome`] only when the Mac did and it records them. A Mac sends
@@ -286,6 +307,11 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         jpeg: Option<String>,
     },
+    /// The answer to [`HubMessage::RemoveBaseline`] number `request`.
+    BaselineRemoval {
+        request: u64,
+        answer: crate::baseline::removal::Answer,
+    },
     /// What happened on the Mac since the last report, sent only to a hub whose welcome lists
     /// [`FEATURE_EVENTS`], at most [`EVENTS_PER_MESSAGE`] at a time. `dropped` counts the events
     /// that did not fit in the Mac's queue of [`EVENT_OUTBOX_LIMIT`] since the last report.
@@ -329,7 +355,8 @@ pub enum HostEventKind {
     Warmed,
     /// The warm pool started a device to replace one that was taken.
     Replenishing,
-    /// A disposable device was deleted after use or when idle.
+    /// A disposable device was deleted after use or when idle (`reason`, for one nobody used: one
+    /// of [`RETIREMENTS`](crate::device_events::RETIREMENTS)).
     Retired,
     /// A device's cleanup could not be confirmed, so it is kept out of use.
     CleanupUnconfirmed,
@@ -377,7 +404,7 @@ pub enum HostEventKind {
     BaselineRemoved,
     /// A baseline no longer fits its Mac, such as after its runtime was updated.
     BaselineStale,
-    /// A started device waits until its own processes are quiet.
+    /// A started device waits until its own processes are quiet; [`More::trigger`] says what for.
     SettleStarted,
     /// That wait ended (`count`: its seconds; `reason`: `quiet`, `limit` when the device was still
     /// busy after the longest wait, or `interrupted`; the baseline is in [`More::baseline`]). Macs
@@ -386,13 +413,13 @@ pub enum HostEventKind {
     /// A device stopped by itself while someone held it (`reason`: `process_ended`, `disconnected`
     /// or `outside`; `count`: how often by then, when more than once).
     Lost,
-    /// A device was stopped or restarted (`reason`: `person`, `tool`,
-    /// [`hold`](crate::device_events::STOPPED_FOR_HOLD), `start_failed`, `restart`, `outside` or
-    /// `simulator_service`; `count` as above).
+    /// A device was stopped or restarted (`reason`: one of
+    /// [`STOPS`](crate::device_events::STOPS); `count` as above).
     Stopped,
     /// The Mac offers a device it did not offer before (`reason`: its kind).
     Added,
-    /// The Mac no longer offers a device (`reason`: its kind).
+    /// The Mac no longer offers a device (`reason`: its kind; [`More::trigger`], when Tether
+    /// deleted it: one of [`DELETIONS`](crate::device_events::DELETIONS)).
     Removed,
     /// A device runs with another service tier than before (`reason`: the tier), or its system
     /// did not take the one asked for (`reason`: the tier and `-refused`).
@@ -404,6 +431,10 @@ pub enum HostEventKind {
     CleanupRecovered,
     /// Tether no longer tries: only a person can help (`count` and `reason` as above).
     CleanupAbandoned,
+    /// A lab phone was cleaned after a hold (`reason`: `complete`, or `apps_missing` when apps of
+    /// its enrollment are gone; [`More::counts`]: `removed` and `missing` apps). Every time,
+    /// whether or not an attempt failed before.
+    PhoneCleaned,
     /// The supervisor of a worker pool compared its slots with what runs (`reason`: `start` or
     /// `repair`; [`More::counts`]: `kept`, `retired`, `repaired` and `left` for a person).
     Reconciled,
@@ -430,6 +461,15 @@ pub enum HostEventKind {
     /// Making a device takes much longer than usual (`reason`: `create` or `clone`). Once for each
     /// device; it has no ID yet.
     CreationStalled,
+    /// Saving a held device as a new version ended (`reason`: `saved`, or why it was not, such as
+    /// `name_taken`; [`More::baseline`], [`More::save`] and, once saved, [`More::digest`]).
+    BaselineSaveEnded,
+    /// The Mac does not trust something of its own and does not use it (`reason`: one of
+    /// [`REFUSALS`](crate::device_events::REFUSALS)). Once, and again only after
+    /// [`Self::HostRefusalEnded`]. It never says what the Mac found there.
+    HostRefused,
+    /// What [`Self::HostRefused`] named is as it should be again (`reason` as there).
+    HostRefusalEnded,
     /// The Mac's owner changed settings since the Mac was last connected ([`More::keys`]: their
     /// names; `count`: how many).
     SettingsChanged,
@@ -503,6 +543,19 @@ pub struct More {
     /// Names of settings, never their values, at most [`KEYS_LIMIT`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// The hub's own id of a save, as it came with the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<String>,
+    /// The digest of the version a save made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// The hub's own word for the request this comes from
+    /// ([`HubMessage::RemoveBaseline::asked`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// What set it off, as a short code, where `reason` already says something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 /// What a [`More::id`] and a [`More::pool`] look like: letters, digits and `-`, at most 64.
@@ -601,6 +654,19 @@ pub enum HubMessage {
         agent_circuit: String,
         #[serde(deserialize_with = "crate::lease::known_features")]
         allow: Vec<crate::lease::Feature>,
+        /// The only ports of the device that port rules on this channel may use, when the Mac's
+        /// pool names them. Only a Mac that lists [`FEATURE_LEASE_PORT_LIST`] is given ports then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ports: Option<crate::lease::port_list::PortList>,
+    },
+    /// Dial circuit `circuit` and serve the screen of the hold on agent circuit `agent_circuit`
+    /// on it ([`crate::lease::screen`]): H.264, or JPEG pictures at `jpeg_fps`. Sent only to a
+    /// Mac whose hello lists [`FEATURE_LEASE_SCREEN`].
+    OpenLeaseScreen {
+        circuit: String,
+        agent_circuit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jpeg_fps: Option<u8>,
     },
     /// A member's browser asks to pair: open a pairing and answer with its code.
     /// `requester` names the member and their browser, for the Mac to show or log. `member` says
@@ -678,6 +744,21 @@ pub enum HubMessage {
     ScreenPreview {
         request: u64,
         device: String,
+    },
+    /// An administrator asks to remove the version `baseline` from the pool of this worker, which
+    /// answers [`HostMessage::BaselineRemoval`]. Sent only to a worker whose report says that its
+    /// pool allows it ([`crate::baseline::report::Report::removes`]). `asked` is a random word:
+    /// the event of the removal brings it back, and only the hub knows whose request it was.
+    RemoveBaseline {
+        request: u64,
+        baseline: String,
+        asked: String,
+    },
+    /// The kinds of device that bookings asked for often within a day and that nobody offers, in
+    /// place of the list before. Sent only to a worker of a pool that learns from them
+    /// ([`crate::baseline::report::Report::learns`]), one for the pool. No answer.
+    AskedKinds {
+        kinds: Vec<crate::baseline::kinds::AskedKind>,
     },
 }
 

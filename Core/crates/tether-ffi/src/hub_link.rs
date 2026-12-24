@@ -20,6 +20,7 @@ use tether_hub_link::device_traits::{
     model_key,
 };
 use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::port_list::PortList;
 use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch};
 use tether_hub_link::protocol::{
@@ -38,10 +39,15 @@ mod lab;
 mod lab_path_tests;
 mod maker;
 mod reports;
+mod saving;
 mod swift;
 
 pub use maker::{FfiDeviceMaker, FfiInstalled, FfiMade, FfiOffer};
-pub use swift::{FfiDevicePorts, FfiHoldRestore, FfiLoopbackSocket};
+pub use saving::{FfiDeviceSave, FfiDeviceSaver, FfiSaveAnswer, FfiSaveFailure, FfiSavingRules};
+pub use swift::{
+    FfiDevicePorts, FfiDeviceScreens, FfiHoldRestore, FfiLoopbackSocket, FfiScreenEnd,
+    FfiScreenFeed, FfiScreenFormat, FfiScreenSink,
+};
 
 /// The `abi_…` capability of an emulator, read from the same measured trait as `abi`, so that the
 /// two agree. A device on a cable says nothing, and neither does an emulator whose guest or
@@ -139,6 +145,10 @@ pub struct FfiHubLinkConfig {
     /// Whether an agent may keep files for the device it holds (`--fleet-agent-files`).
     #[uniffi(default = false)]
     pub lease_files: bool,
+    /// The only ports of a held device an agent's port rules may use, as numbers and ranges
+    /// (`--fleet-agent-port-list`); none allows any.
+    #[uniffi(default = None)]
+    pub lease_port_list: Option<String>,
     /// The free disk space, in bytes, that those files, copies to a device and component installs
     /// leave (`--free-disk`); none keeps the standard amount.
     #[uniffi(default = None)]
@@ -172,7 +182,8 @@ pub struct FfiHubLinkConfig {
     #[uniffi(default = None)]
     pub component_state_dir: Option<String>,
     /// Whether this Mac's Tether is updated by `tether update`: it was started by `tether serve`,
-    /// not by the app or as a disposable worker. The hub then hears about updates.
+    /// not by the app or as a disposable worker. The hub then hears about updates. From a worker
+    /// it hears about those of its machine, once its supervisor is new enough to name one.
     #[uniffi(default = false)]
     pub reports_updates: bool,
     /// `tether serve --hub-updates`: the hub may ask for one.
@@ -185,6 +196,10 @@ pub struct FfiHubLinkConfig {
     /// The baseline the worker's device was made from, `name@version#digest`.
     #[uniffi(default = None)]
     pub baseline_pin: Option<String>,
+    /// What the holder of the worker's device may save it as. Taken with a [`FfiDeviceSaver`],
+    /// and only from a worker that was started from a baseline.
+    #[uniffi(default = None)]
+    pub saving: Option<FfiSavingRules>,
     /// What the hub may have this worker make (`--fleet-create`, JSON). Taken with a
     /// [`FfiDeviceMaker`] only.
     #[uniffi(default = None)]
@@ -198,6 +213,9 @@ pub struct FfiHubLinkConfig {
     /// last connection reach the hub, never a value.
     #[uniffi(default = [])]
     pub settings: Vec<FfiHubSetting>,
+    /// `--android-service-tier`, unless it is `off`: a start may name a tier for an emulator too.
+    #[uniffi(default = false)]
+    pub android_tiers: bool,
 }
 
 /// A setting by the name of its option, such as `session-grace`.
@@ -205,6 +223,27 @@ pub struct FfiHubLinkConfig {
 pub struct FfiHubSetting {
     pub name: String,
     pub value: String,
+}
+
+/// Something that happened on this Mac, for [`FfiHubLink::report_event`].
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHostEvent {
+    /// The snake-case name of a `HostEventKind`, such as `warmed` or `cleanup_unconfirmed`.
+    pub event: String,
+    /// The device it is about.
+    pub device: Option<String>,
+    /// A short code that says more.
+    pub reason: Option<String>,
+    /// A number that says more.
+    pub count: Option<u32>,
+    /// When it happened, in seconds since 1970; now when it is left out.
+    pub at: Option<i64>,
+    /// The `name@version` of a baseline.
+    pub baseline: Option<String>,
+    /// Numbers by a short name, such as `off` and `seconds`.
+    pub counts: std::collections::HashMap<String, u32>,
+    /// What set it off, as a short code, where `reason` says something else.
+    pub trigger: Option<String>,
 }
 
 /// What the hub may have this Mac install. A Mac that allows nothing still says so to the hub,
@@ -244,11 +283,15 @@ fn components(
     }))
 }
 
-/// What the hub hears about updates of Tether on this Mac, and whether it may ask for one.
+/// What the hub hears about updates of Tether on this Mac, and whether it may ask for one. A
+/// disposable worker belongs to a supervisor, which its environment names and which decides.
 fn updates(reports: bool, allowed: bool) -> Result<Option<tether_hub_link::UpdateOptions>, String> {
-    let options = reports
-        .then(|| tether_hub_link::UpdateOptions::of_this_program(allowed))
-        .flatten();
+    use tether_hub_link::UpdateOptions;
+    let options = if reports {
+        UpdateOptions::of_this_program(allowed)
+    } else {
+        UpdateOptions::of_this_worker()
+    };
     if allowed && options.is_none() {
         return Err("Updates from the hub need tether serve and a home folder.".into());
     }
@@ -267,11 +310,11 @@ pub fn hub_origin(address: String) -> Result<String, FfiHubLinkError> {
 }
 
 /// Reads the rules of a worker that makes devices as the link will, and returns the platform they
-/// are for, `ios` or `android`, or a sentence saying what is wrong with them.
+/// are for, `ios`, `android` or `any`, or a sentence saying what is wrong with them.
 #[uniffi::export]
 pub fn creation_platform(rules: String) -> Result<String, FfiHubLinkError> {
     tether_hub_link::creation::Rules::parse(&rules)
-        .map(|rules| if rules.is_android() { "android" } else { "ios" }.to_owned())
+        .map(|rules| rules.platform)
         .map_err(|message| FfiHubLinkError::Refused {
             message: message.to_owned(),
         })
@@ -372,6 +415,13 @@ pub struct FfiLoadWatch {
 #[uniffi::export]
 pub fn device_stopped_sentence() -> String {
     tether_hub_link::agent::DEVICE_STOPPED.into()
+}
+
+/// What is wrong with `text` as a list of the ports agents may use, or none when it is right. One
+/// reading for the option and for the link.
+#[uniffi::export]
+pub fn port_list_problem(text: String) -> Option<String> {
+    PortList::parse(&text).err().map(str::to_owned)
 }
 
 #[uniffi::export]
@@ -536,6 +586,23 @@ pub enum FfiFlowVideoRequest {
     Read { offset: u64, limit: u64 },
 }
 
+/// What a flow asks of the network of a held simulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFlowNetworkRequest {
+    /// Whether it can be cut with proof, and is online now.
+    Check,
+    Offline,
+    Online,
+}
+
+/// A simulator's network, as this Mac's filter read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFlowNetworkState {
+    /// Whether it was offline when the request came.
+    pub was_offline: bool,
+    pub offline: bool,
+}
+
 #[derive(uniffi::Enum)]
 pub enum FfiFlowVideoResult {
     Unavailable,
@@ -635,6 +702,15 @@ pub trait FfiHubLinkHost: Send + Sync {
         request: FfiFlowVideoRequest,
     ) -> FfiFlowVideoResult;
 
+    /// Cut or restore the network of the simulator `owner` holds, and read it back. None when
+    /// this Mac cannot do it or prove it. Bring it back by itself when the hold ends.
+    async fn flow_network(
+        &self,
+        device: String,
+        owner: String,
+        request: FfiFlowNetworkRequest,
+    ) -> Option<FfiFlowNetworkState>;
+
     /// The hub keeps this grace period, in seconds, for device sessions on every Mac of the
     /// fleet. Called after each welcome from a hub that shows sessions, when
     /// [`FfiHubLinkConfig::sessions`] is on.
@@ -694,20 +770,35 @@ pub trait FfiHubLinkHost: Send + Sync {
 const NO_LEASE_FOLDER: &str =
     "Tether needs a folder to keep track of the devices that fleet agents hold on this Mac.";
 
-/// Whether agents may run commands in this Mac's emulator. Nothing can list what a command
-/// changes, so the device has to go away with its one hold.
+/// Whether agents may run commands in this Mac's emulator, or lead its traffic through their
+/// computer. Nothing can list what a command changes, and nobody else's traffic may be in the
+/// emulator, so the device has to go away with its one hold.
 fn takes_commands(host: &dyn FfiHubLinkHost) -> bool {
     host.agents_only() && host.single_use()
 }
 
 /// Where this Mac keeps track of its holds, and what its owner turned on beside them.
-fn lease(config: &FfiHubLinkConfig, ports: bool, shell: bool) -> Option<LeaseConfig> {
+fn lease(
+    config: &FfiHubLinkConfig,
+    ports: bool,
+    shell: bool,
+    screen: bool,
+    disposable: bool,
+) -> Option<LeaseConfig> {
     let files = config.lease_files.then_some(Feature::Files);
+    // An owner who names the ports of a hold does not mean all the web traffic of a device.
+    let egress =
+        (ports && disposable && config.lease_port_list.is_none()).then_some(Feature::Egress);
     let ports = ports.then_some(Feature::Ports);
     let commands = shell.then_some(Feature::Commands);
+    let screen = screen.then_some(Feature::Screen);
     Some(LeaseConfig {
         folder: config.lease_folder.as_ref()?.into(),
-        features: [files, ports, commands].into_iter().flatten().collect(),
+        features: [files, ports, commands, screen, egress]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ports: None,
         keep_free: config
             .keep_free_disk
             .unwrap_or(tether_hub_link::lease::MIN_FREE_BYTES),
@@ -726,14 +817,18 @@ struct Actions(
     Option<Arc<dyn FfiDevicePorts>>,
     /// The longest one start may take, in seconds.
     u64,
-    /// The baselines of a disposable worker's pool.
-    Option<Arc<Mutex<Reporter>>>,
+    /// A disposable worker's pool, and who reports its baselines.
+    Option<(std::path::PathBuf, Arc<Mutex<Reporter>>)>,
     /// How commands reach the shell inside a disposable worker's emulator. A person at the Mac
     /// still decides.
     Option<Arc<dyn FfiDevicePorts>>,
     Arc<reports::Reports>,
     /// Who makes a device for a booking, on a worker that has none yet.
     Option<Arc<dyn FfiDeviceMaker>>,
+    /// The live pictures and touches of held devices, with `--fleet-agent-screen`.
+    Option<Arc<dyn FfiDeviceScreens>>,
+    /// How the holder of the worker's device saves it.
+    Option<Arc<saving::Saving>>,
 );
 
 #[async_trait]
@@ -757,8 +852,12 @@ impl HostActions for Actions {
         self.7.is_some()
     }
 
+    fn baseline_pool(&self) -> Option<std::path::PathBuf> {
+        self.7.as_ref().map(|(pool, _)| pool.clone())
+    }
+
     async fn baselines(&self) -> Option<(Report, Vec<tether_hub_link::protocol::HostEvent>)> {
-        let reporter = self.7.clone()?;
+        let (_, reporter) = self.7.clone()?;
         // Asking the simulator service what is installed takes a while.
         tokio::task::spawn_blocking(move || {
             reporter
@@ -772,6 +871,15 @@ impl HostActions for Actions {
 
     async fn installed(&self) -> Option<tether_hub_link::creation::Installed> {
         maker::installed(self.10.as_ref()?).await
+    }
+
+    fn no_room(&self, kind: &str) -> Option<tether_hub_link::creation::Failure> {
+        maker::no_room(self.10.as_ref()?, kind)
+    }
+
+    fn is_full(&self, kind: &str) -> bool {
+        (self.10.as_ref())
+            .is_some_and(|maker| maker.is_full(kind == tether_hub_link::creation::EMULATOR))
     }
 
     async fn create_device(
@@ -817,6 +925,10 @@ impl HostActions for Actions {
         self.0.single_use()
     }
 
+    fn saves_baselines(&self) -> bool {
+        self.12.is_some()
+    }
+
     fn allows_agents(&self) -> bool {
         self.1.as_ref().is_some_and(|tools| tools.holds.is_some())
     }
@@ -839,7 +951,7 @@ impl HostActions for Actions {
         size: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn tether_hub_link::agent::DeviceAgent>> {
         tether_device_agent::open(tether_device_agent::Opening {
-            host: Arc::new(swift::Sessions(self.0.clone())),
+            host: Arc::new(swift::Sessions(self.0.clone(), self.12.clone())),
             tools: self.1.clone()?,
             device,
             watch_size: size,
@@ -849,6 +961,7 @@ impl HostActions for Actions {
             start_seconds: self.6,
             folder: self.2.as_ref()?.folder.clone(),
             shell: self.8.clone().map(swift::ports),
+            screens: self.11.clone().map(swift::screens),
         })
     }
 
@@ -1070,8 +1183,11 @@ impl FfiHubLink {
     /// `ports`, an agent may open port rules on the device it holds (`--fleet-agent-ports`).
     /// `shell` is how an approved command reaches the shell of a held emulator; without it none
     /// does, and only a Mac that serves one agent and then deletes its device uses it. `maker`
-    /// makes the device of a worker that starts without one.
+    /// makes the device of a worker that starts without one. With `screens`, a program may watch
+    /// and touch the device it holds (`--fleet-agent-screen`). `saver` keeps a held device so that
+    /// it can be saved as a new version ([`FfiHubLinkConfig::saving`]).
     #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         config: FfiHubLinkConfig,
         host: Arc<dyn FfiHubLinkHost>,
@@ -1080,9 +1196,27 @@ impl FfiHubLink {
         ports: Option<Arc<dyn FfiDevicePorts>>,
         shell: Option<Arc<dyn FfiDevicePorts>>,
         maker: Option<Arc<dyn FfiDeviceMaker>>,
+        screens: Option<Arc<dyn FfiDeviceScreens>>,
+        saver: Option<Arc<dyn FfiDeviceSaver>>,
     ) -> Result<Arc<Self>, FfiHubLinkError> {
-        let shell = shell.filter(|_| takes_commands(host.as_ref()));
-        let lease = lease(&config, ports.is_some(), shell.is_some());
+        let disposable = takes_commands(host.as_ref());
+        let shell = shell.filter(|_| disposable);
+        let port_list = (config.lease_port_list.as_deref().map(PortList::parse))
+            .transpose()
+            .map_err(|message| FfiHubLinkError::Refused {
+                message: message.into(),
+            })?;
+        let lease = lease(
+            &config,
+            ports.is_some(),
+            shell.is_some(),
+            screens.is_some(),
+            disposable,
+        )
+        .map(|lease| LeaseConfig {
+            ports: port_list,
+            ..lease
+        });
         let page = SocketAddr::from((Ipv4Addr::LOCALHOST, config.page_port));
         let reports = Arc::new(
             (config.memory_folder.as_deref())
@@ -1111,6 +1245,7 @@ impl FfiHubLink {
             )
             .map_err(|message| FfiHubLinkError::Refused { message })?;
         }
+        connector_config.android_tiers = config.android_tiers;
         // The daemon reports what happens to its devices (`report_event`).
         connector_config.reports_events = true;
         connector_config.load_watch = load.map(|load| load.watch.clone());
@@ -1172,6 +1307,10 @@ impl FfiHubLink {
                 message: NO_LEASE_FOLDER.into(),
             });
         }
+        // Only a device that goes away with its one hold can become a new version.
+        let saver =
+            saver.filter(|_| config.baseline_pin.is_some() && takes_commands(host.as_ref()));
+        let saving = saving::Saving::new(config.saving, config.baseline_pool.as_deref(), saver);
         let reporter = match (config.baseline_pool, config.baseline_pin) {
             (Some(pool), Some(pin)) => {
                 let pool = std::path::PathBuf::from(pool);
@@ -1180,11 +1319,8 @@ impl FfiHubLink {
                         message: message.to_owned(),
                     })?;
                 let sdk = report::android_sdk();
-                Some(Arc::new(Mutex::new(Reporter::new(
-                    pool,
-                    Some(baseline),
-                    sdk,
-                ))))
+                let reporter = Reporter::new(pool.clone(), Some(baseline), sdk);
+                Some((pool, Arc::new(Mutex::new(reporter))))
             }
             _ => None,
         };
@@ -1206,6 +1342,8 @@ impl FfiHubLink {
             shell,
             reports.clone(),
             maker,
+            screens,
+            saving,
         );
         let actions = Arc::new(actions);
         let connector = Connector::start(connector_config, actions.clone()).map_err(|error| {
@@ -1242,46 +1380,46 @@ impl FfiHubLink {
         }
     }
 
-    /// Reports an event to the hub, such as `warmed` or `cleanup_unconfirmed` (the snake-case
-    /// names of `HostEventKind`), about device `device`, with a short code `reason` and a number
-    /// `count`, at `at` in seconds since 1970 or now, and the `name@version` of a `baseline`. It
-    /// waits, within a bound, while the link is down; a name this version does not know is
-    /// ignored. Every attempt of a cleanup may be reported: the hub hears of the few that matter.
+    /// Reports `event` to the hub. It waits, within a bound, while the link is down; a name this
+    /// version does not know is ignored. Every attempt of a cleanup may be reported: the hub hears
+    /// of the few that matter. A `removed` event is not sent by itself: its `reason`, why Tether
+    /// deleted the device, goes with the removal that the Mac's list shows.
     /// After [`Self::stop`] it waits for [`Self::keep_events`]. Never blocks.
-    pub fn report_event(
-        &self,
-        event: String,
-        device: Option<String>,
-        reason: Option<String>,
-        count: Option<u32>,
-        at: Option<i64>,
-        baseline: Option<String>,
-    ) {
-        let Ok(kind) = serde_json::from_value::<tether_hub_link::protocol::HostEventKind>(
-            serde_json::Value::String(event),
-        ) else {
+    pub fn report_event(&self, event: FfiHostEvent) {
+        use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+        let Ok(kind) =
+            serde_json::from_value::<HostEventKind>(serde_json::Value::String(event.event))
+        else {
             return;
         };
-        if kind == tether_hub_link::protocol::HostEventKind::Unknown {
+        if kind == HostEventKind::Unknown {
             return;
         }
-        let at = at.unwrap_or_else(tether_hub_link::device_events::seconds_since_1970);
-        let device = device.map(|id| match &self.phones {
+        let device = event.device.map(|id| match &self.phones {
             Some(phones) => reports::hub_name(phones, id),
             None => id,
         });
-        self.reports.push(tether_hub_link::protocol::HostEvent {
+        if kind == HostEventKind::Removed {
+            if let (Some(device), Some(reason)) = (device, event.reason)
+                && let Some(connector) = self.lock().as_ref()
+            {
+                connector.device_deleted(device, reason);
+            }
+            return;
+        }
+        let more = More {
+            baseline: event.baseline,
+            counts: event.counts.into_iter().collect(),
+            trigger: event.trigger,
+            ..More::default()
+        };
+        self.reports.push(HostEvent {
             event: kind,
-            at,
+            at: (event.at).unwrap_or_else(tether_hub_link::device_events::seconds_since_1970),
             device,
-            reason,
-            count,
-            more: baseline.map(|baseline| {
-                Box::new(tether_hub_link::protocol::More {
-                    baseline: Some(baseline),
-                    ..Default::default()
-                })
-            }),
+            reason: event.reason,
+            count: event.count,
+            more: (more != More::default()).then(|| Box::new(more)),
         });
     }
 
@@ -1433,6 +1571,15 @@ mod tests {
             FfiFlowVideoResult::Unavailable
         }
 
+        async fn flow_network(
+            &self,
+            _: String,
+            _: String,
+            _: FfiFlowNetworkRequest,
+        ) -> Option<FfiFlowNetworkState> {
+            None
+        }
+
         async fn start_pairing(
             &self,
             requester: String,
@@ -1573,6 +1720,7 @@ mod tests {
             sessions: true,
             lease_folder: None,
             lease_files: false,
+            lease_port_list: None,
             keep_free_disk: None,
             lab_state_dir: None,
             lab_auto_enroll: false,
@@ -1586,14 +1734,16 @@ mod tests {
             hub_updates: false,
             baseline_pool: None,
             baseline_pin: None,
+            saving: None,
             creation: None,
             memory_folder: None,
             settings: Vec::new(),
+            android_tiers: false,
         }
     }
 
     #[test]
-    fn only_a_disposable_worker_offers_commands() {
+    fn only_a_disposable_worker_offers_commands_and_egress() {
         let mut config = config("https://fleet.example.com");
         config.lease_folder = Some("/Users/someone/leases".into());
         config.lease_files = true;
@@ -1603,14 +1753,30 @@ mod tests {
             let (statuses, _) = mpsc::unbounded_channel();
             let mut mac = Recorder::new(statuses, false);
             (mac.agents_only, mac.single_use) = (agents_only, single_use);
-            let offered = lease(&config, false, takes_commands(&mac))
-                .unwrap()
-                .features;
-            assert!(offered.contains(&Feature::Files));
+            let disposable = takes_commands(&mac);
+            let offered = |config, ports| {
+                lease(config, ports, disposable, false, disposable)
+                    .unwrap()
+                    .features
+            };
+            assert!(offered(&config, false).contains(&Feature::Files));
             assert_eq!(
-                offered.contains(&Feature::Commands),
+                offered(&config, false).contains(&Feature::Commands),
                 agents_only && single_use
             );
+            // Egress is a port rule too, so the owner's yes to ports is needed for it.
+            assert!(!offered(&config, false).contains(&Feature::Egress));
+            assert_eq!(
+                offered(&config, true).contains(&Feature::Egress),
+                agents_only && single_use
+            );
+            // And one who names single ports does not mean all web traffic.
+            let named = FfiHubLinkConfig {
+                lease_port_list: Some("8081".into()),
+                ..config.clone()
+            };
+            assert!(offered(&named, true).contains(&Feature::Ports));
+            assert!(!offered(&named, true).contains(&Feature::Egress));
         }
     }
 
@@ -1664,13 +1830,15 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         )
         .err()
         .expect("plain HTTP off this Mac is refused");
         assert!(error.to_string().contains("https"), "{error}");
         let mut empty = config("https://fleet.example.com");
         empty.token = " ".into();
-        assert!(FfiHubLink::start(empty, host, None, None, None, None, None).is_err());
+        assert!(FfiHubLink::start(empty, host, None, None, None, None, None, None, None).is_err());
     }
 
     #[test]
@@ -1682,6 +1850,8 @@ mod tests {
         let link = FfiHubLink::start(
             config(&format!("http://{}", socket.local_addr().unwrap())),
             Arc::new(Recorder::new(statuses, false)),
+            None,
+            None,
             None,
             None,
             None,
@@ -1712,6 +1882,8 @@ mod tests {
             config(&format!("http://127.0.0.1:{port}")),
             Arc::new(Recorder::new(statuses, false)),
             Some(FfiLoadWatch::start()),
+            None,
+            None,
             None,
             None,
             None,
@@ -1845,6 +2017,8 @@ mod tests {
             None,
             Arc::default(),
             None,
+            None,
+            None,
         );
         let refusing = Actions(
             Arc::new(Recorder::new(statuses, true)),
@@ -1857,6 +2031,8 @@ mod tests {
             None,
             None,
             Arc::default(),
+            None,
+            None,
             None,
         );
         runtime().block_on(async {

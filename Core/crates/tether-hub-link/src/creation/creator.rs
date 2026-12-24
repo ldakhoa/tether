@@ -35,6 +35,8 @@ struct Inner {
     actions: Arc<dyn HostActions>,
     rules: Rules,
     tiers: Tiers,
+    /// Whether an emulator takes one of them too.
+    android_tiers: bool,
     outgoing: mpsc::Sender<HostMessage>,
     devices_changed: Arc<Notify>,
     /// Whether this Mac took an order, on this connection or an earlier one. A worker makes one
@@ -60,6 +62,7 @@ impl Creator {
         actions: Arc<dyn HostActions>,
         rules: Rules,
         tiers: Tiers,
+        android_tiers: bool,
         outgoing: mpsc::Sender<HostMessage>,
         devices_changed: Arc<Notify>,
         taken: Arc<AtomicBool>,
@@ -69,6 +72,7 @@ impl Creator {
                 actions,
                 rules,
                 tiers,
+                android_tiers,
                 outgoing,
                 devices_changed,
                 taken,
@@ -217,7 +221,8 @@ impl Inner {
                 let tier = ServiceTier::parse(value).map_err(|_| Failure::NotOffered)?;
                 let entry = &order.entry;
                 if !self.tiers.accepts(tier.name())
-                    || !ServiceTier::supported(&entry.platform, &entry.os_version)
+                    || (entry.kind() == "emulator" && !self.android_tiers)
+                    || !tier.fits(entry.kind(), &entry.platform, &entry.os_version)
                 {
                     return Err(Failure::NotOffered);
                 }
@@ -233,11 +238,15 @@ impl Inner {
             .flatten()
             .ok_or(Failure::Busy)?;
         let (offers, _) = self.rules.offers(installed.offers);
-        offers
-            .into_iter()
+        let offer = (offers.into_iter())
             .find(|offer| offer.entry == order.entry)
-            .map(|offer| (offer, tier))
-            .ok_or(Failure::NotOffered)
+            .ok_or(Failure::NotOffered)?;
+        // Last, so that it is as fresh as it can be. A Mac that says it here has begun nothing,
+        // and the hub may ask another one; [`Self::make`] says it when it is too late for that.
+        match self.actions.no_room(order.entry.kind()) {
+            Some(reason) => Err(reason),
+            None => Ok((offer, tier)),
+        }
     }
 
     async fn make(
@@ -286,11 +295,29 @@ mod tests {
         }
     }
 
-    /// A Mac with two models installed, which notes what it was asked to do.
+    fn pixel() -> Offer {
+        Offer {
+            entry: Entry {
+                platform: "android".into(),
+                model_key: "google/pixel-9".into(),
+                name: "Pixel 9".into(),
+                form: Some("phone".into()),
+                os_version: "16".into(),
+                abi: Some("arm64-v8a".into()),
+                image: "android-36.google_apis.arm64-v8a".into(),
+            },
+            template: "pixel_9".into(),
+            runtime: "image".into(),
+        }
+    }
+
+    /// A Mac with three models installed, which notes what it was asked to do.
     #[derive(Default)]
     struct Worker {
         done: Mutex<Vec<String>>,
         fails: Option<Failure>,
+        /// Why it has no room, until the test makes some.
+        no_room: Mutex<Option<Failure>>,
         /// Creating waits until the test lets it go on.
         held: Option<Arc<Notify>>,
         discarded: Notify,
@@ -316,9 +343,13 @@ mod tests {
         }
         async fn installed(&self) -> Option<Installed> {
             Some(Installed {
-                offers: vec![phone("iphone-17"), phone("iphone-16")],
-                capabilities: Default::default(),
+                offers: vec![phone("iphone-17"), phone("iphone-16"), pixel()],
+                ..Installed::default()
             })
+        }
+        fn no_room(&self, kind: &str) -> Option<Failure> {
+            assert!(matches!(kind, "simulator" | "emulator"), "{kind}");
+            *self.no_room.lock().unwrap()
         }
         async fn create_device(&self, template: String, _: String) -> Result<String, Failure> {
             self.note(format!("create {template}"));
@@ -343,13 +374,21 @@ mod tests {
     }
 
     fn creator(worker: &Arc<Worker>) -> (Creator, mpsc::Receiver<HostMessage>) {
-        let rules =
-            Rules::parse(r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["*"]}"#).unwrap();
+        let rules = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["*"]}"#;
+        creator_for(worker, rules, false)
+    }
+
+    fn creator_for(
+        worker: &Arc<Worker>,
+        rules: &str,
+        android_tiers: bool,
+    ) -> (Creator, mpsc::Receiver<HostMessage>) {
         let (outgoing, told) = mpsc::channel(16);
         let creator = Creator::new(
             worker.clone(),
-            rules,
+            Rules::parse(rules).unwrap(),
             Tiers::parse("stock,lean", "tiers").unwrap(),
+            android_tiers,
             outgoing,
             Arc::default(),
             Arc::default(),
@@ -443,6 +482,41 @@ mod tests {
         assert!(worker.done().is_empty());
         // The slot is still there for an order that is allowed.
         creator.take(order("two", allowed, None));
+        until_ready(&mut told).await;
+    }
+
+    #[tokio::test]
+    async fn an_emulator_gets_a_tier_only_where_its_mac_offers_emulators_tiers() {
+        let rules = r#"{"platform":"android","models":["google/*"],"os":["*"]}"#;
+        for offers in [false, true] {
+            let worker = Arc::new(Worker::default());
+            let (creator, mut told) = creator_for(&worker, rules, offers);
+            creator.take(order("one", pixel().entry, Some("lean")));
+            if offers {
+                until_ready(&mut told).await;
+                assert_eq!(worker.done(), ["create pixel_9", "boot lean"]);
+            } else {
+                let reason = Failure::NotOffered;
+                assert_eq!(next(&mut told).await.1, Progress::Failed { reason });
+                assert!(worker.done().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mac_without_room_says_so_before_it_begins_and_keeps_its_slot() {
+        let worker = Arc::new(Worker::default());
+        let (creator, mut told) = creator(&worker);
+        let entry = phone("iphone-17").entry;
+        for reason in [Failure::LowDisk, Failure::LowMemory, Failure::PoolFull] {
+            *worker.no_room.lock().unwrap() = Some(reason);
+            creator.take(order("one", entry.clone(), None));
+            // Without a word that it creates anything, which is what the hub goes by.
+            assert_eq!(next(&mut told).await.1, Progress::Failed { reason });
+        }
+        assert!(worker.done().is_empty());
+        *worker.no_room.lock().unwrap() = None;
+        creator.take(order("one", entry, None));
         until_ready(&mut told).await;
     }
 

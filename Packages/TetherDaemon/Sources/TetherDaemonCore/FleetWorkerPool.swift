@@ -83,6 +83,27 @@ final class FleetWorkerPool: Sendable {
         try draining(openDirectory(AT_FDCWD, root.path))
     }
 
+    /// Whether a place for such a device is free. Only a look: another worker can take it next.
+    static func hasRoom(at root: URL, simulator: Bool) throws -> Bool {
+        let pool = try openDirectory(AT_FDCWD, root.path)
+        if try draining(pool) { return false }
+        for index in 1...16 {
+            var info = stat()
+            if fstatat(pool.fileDescriptor, String(index), &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                throw DaemonOptionError(message: "Cannot inspect the Fleet worker pool.")
+            }
+            let slot = try openDirectory(pool.fileDescriptor, String(index))
+            guard try Restrictions(slot).admits(simulator: simulator, warm: false) else { continue }
+            if fstatat(slot.fileDescriptor, marker, &info, AT_SYMLINK_NOFOLLOW) == 0 { continue }
+            guard errno == ENOENT else {
+                throw DaemonOptionError(message: "Cannot inspect Fleet worker capacity.")
+            }
+            return true
+        }
+        return false
+    }
+
     func draining() throws -> Bool {
         try Self.draining(originalPool)
     }

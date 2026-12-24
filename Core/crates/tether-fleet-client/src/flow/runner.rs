@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Globals, devices as sidebar, render,
-    session::{Mode, Session},
+    session::{Connector, Mode, Session},
 };
 
 use super::Bindings;
@@ -21,13 +21,15 @@ use tether_core::flow::selector::Snapshot;
 use tether_hub_link::launch_defaults;
 
 mod fleet;
-pub use fleet::external;
 pub(super) use fleet::run_fleet;
 pub(super) use fleet::supervise_at_interval;
 pub(super) use fleet::{Held, Waited, refused_as, with_device};
+pub use fleet::{external, while_held};
 
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+mod network_tests;
 #[cfg(test)]
 #[path = "runner/search/tests.rs"]
 mod search_tests;
@@ -35,10 +37,35 @@ mod search_tests;
 struct Local {
     session: Session,
     device: sidebar::Row,
+    /// Opens another session to bring the device back online, where a cancelled replay closed
+    /// this one.
+    again: Option<Connector>,
+    /// Whether this run took the device offline.
+    cut: bool,
 }
+
+/// How often, and how far apart, an emulator is read until its radios followed airplane mode.
+const NETWORK_READS: usize = 40;
+const NETWORK_PAUSE: Duration = Duration::from_millis(250);
+/// Said before any step of a flow that takes a local device offline.
+const LOCAL_NETWORK: &str = "network steps need a booted Android emulator whose airplane mode Tether can set and which is off now. For an iPhone or iPad simulator run the flow on a fleet device whose Mac allows offline tests. No steps ran.";
+const LOCAL_NOT_OFFLINE: &str =
+    "the emulator did not confirm that it is offline; Wi-Fi may stay on in airplane mode";
+const LOCAL_NOT_ONLINE: &str =
+    "the emulator did not confirm that it is online again; turn airplane mode off on it";
+const LOCAL_INTERRUPTED: &str = "the emulator came back online in the middle of the flow, so what the flow saw does not count as offline";
+/// Why the flows after one that left its device offline do not run on it.
+const LEFT_OFFLINE: &str = "The device may still be offline after an earlier flow. No steps ran.";
 
 trait Driver {
     const CAN_BATCH: bool;
+    /// Whether the end of the hold brings the device back online by itself.
+    const HOLD_ENDS_OFFLINE: bool;
+
+    /// Takes the device off the network or brings it back, and reads it back.
+    fn network(&mut self, _offline: bool) -> Result<(), Problem> {
+        Err(Problem::environment(flow::NETWORK_UNSUPPORTED))
+    }
 
     fn connection_loss(&self) -> Option<&'static str> {
         None
@@ -75,6 +102,10 @@ struct Runner<'a, Control = Local> {
     cancelled: Option<&'a CancellationToken>,
     secrets: &'a Bindings,
     launches: Launches,
+    /// Whether the flow took the device offline and has not brought it back.
+    offline: bool,
+    /// Whether the device may still be offline after its flow, so that no other one runs on it.
+    stranded: bool,
 }
 
 /// The launch defaults of the flow being run, the apps whose variables a device went without,
@@ -100,6 +131,8 @@ pub struct Options<'a> {
     pub secrets: &'a Bindings,
     pub artifacts: &'a Path,
     pub devices: &'a [String],
+    /// Ends a run on local devices early. A fleet has its own.
+    pub stop: Option<&'a CancellationToken>,
 }
 
 pub fn execute(
@@ -113,7 +146,8 @@ pub fn execute(
     let clearing = flows
         .iter()
         .any(|flow| !flow.skip && flow.clear_targets().next().is_some());
-    let runners = match Runner::open(globals, &options, selected, clearing) {
+    let network = (flows.iter()).any(|flow| !flow.skip && flow.has_network_steps());
+    let runners = match Runner::open(globals, &options, selected, clearing, network) {
         Ok(runners) => runners,
         Err(message) => {
             for (index, case) in cases.iter_mut().enumerate() {
@@ -157,7 +191,17 @@ pub fn execute(
                     }
                 }
                 for (index, flow, case) in queue {
-                    if flow.skip {
+                    let refused = if runner.stranded {
+                        Some(LEFT_OFFLINE)
+                    } else if options.stop.is_some_and(CancellationToken::is_cancelled) {
+                        Some("Replay cancelled.")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = refused.filter(|_| !flow.skip) {
+                        case.fail(Problem::environment(reason));
+                    }
+                    if flow.skip || refused.is_some() {
                         recording.lock().unwrap().result(index, case, None, None);
                         continue;
                     }
@@ -182,7 +226,7 @@ pub fn execute(
 pub(super) fn replay(
     flow: &Flow,
     id: &str,
-    connect: &crate::session::Connector,
+    connect: &Connector,
     cancelled: &CancellationToken,
     watch: Option<super::live::Watch>,
 ) -> Result<Case, String> {
@@ -208,9 +252,18 @@ pub(super) fn replay(
                 .map_err(|failure| failure.message)?;
         }
         let watch = watch.map(|watch| watch.for_platform(&device.platform));
+        let mut driver = Local {
+            session,
+            device,
+            again: Some(connect.clone()),
+            cut: false,
+        };
+        if flow.has_network_steps() {
+            driver.check_network()?;
+        }
         Ok(replay_with(
             flow,
-            Local { session, device },
+            driver,
             cancelled,
             watch,
             &Bindings::new(),
@@ -236,14 +289,19 @@ fn replay_with(
         cancelled: Some(cancelled),
         secrets,
         launches: Launches::default(),
+        offline: false,
+        stranded: false,
     };
     let mut case = Case::new(flow);
     runner.run_steps(0, flow, &mut case);
+    runner.finish_network(&mut case);
     case
 }
 
 pub(super) enum Dispatch<'step> {
     Operation(Tool, Value),
+    /// Whether the device should be offline.
+    Network(bool),
     Activity(usize, &'step Step, Option<bool>),
 }
 
@@ -256,6 +314,11 @@ pub(super) fn connected(
     struct Connected<Call>(Call);
     impl<Call: FnMut(Dispatch<'_>) -> Result<String, Problem>> Driver for Connected<Call> {
         const CAN_BATCH: bool = false;
+        const HOLD_ENDS_OFFLINE: bool = true;
+
+        fn network(&mut self, offline: bool) -> Result<(), Problem> {
+            (self.0)(Dispatch::Network(offline)).map(|_| ())
+        }
 
         fn perform(&mut self, tool: Tool, args: Value, _: bool) -> Result<Value, Problem> {
             let text = (self.0)(Dispatch::Operation(tool, args))?;
@@ -373,6 +436,22 @@ impl<Control: Driver> Runner<'_, Control> {
         case.duration_ms = start.elapsed().as_millis();
     }
 
+    /// Brings back a device that the flow left offline: at its end, after a failure and in a
+    /// cancelled run.
+    fn finish_network(&mut self, case: &mut Case) {
+        let cancelled = self.cancelled.is_some_and(CancellationToken::is_cancelled);
+        let hold_ended = cancelled || self.driver.connection_loss().is_some();
+        if !std::mem::take(&mut self.offline) || (Control::HOLD_ENDS_OFFLINE && hold_ended) {
+            return;
+        }
+        if let Err(problem) = self.driver.network(false) {
+            // The first answer may say that the device was online all along, so ask again before
+            // giving it up.
+            self.stranded = self.driver.network(false).is_err();
+            case.fail_after(problem);
+        }
+    }
+
     fn run_flow(
         &mut self,
         index: usize,
@@ -384,6 +463,7 @@ impl<Control: Driver> Runner<'_, Control> {
         let first = self.attempt(index, flow, case, options.artifacts, share);
         for number in 1..=options.retries {
             if case.last_outcome() != "product"
+                || self.stranded
                 || self.launches.exposed.is_cancelled()
                 || self.driver.connection_loss().is_some()
                 || self.cancelled.is_some_and(CancellationToken::is_cancelled)
@@ -426,6 +506,7 @@ impl<Control: Driver> Runner<'_, Control> {
         } else {
             None
         };
+        self.finish_network(case);
         if case.problem.is_some() {
             case.save_failure(artifacts, index, screenshot.as_ref());
         }
@@ -452,6 +533,7 @@ impl<'a> Runner<'a> {
         run: &Options<'a>,
         selected: usize,
         clearing: bool,
+        network: bool,
     ) -> Result<Vec<Self>, String> {
         let connect = globals.local.as_ref().ok_or("Fleet runs require a hub.")?;
         let mut session = connect(Mode::First).map_err(|failure| failure.message)?;
@@ -498,15 +580,26 @@ impl<'a> Runner<'a> {
                         .require(Tool::ClearAppData.name())
                         .map_err(|failure| failure.message)?;
                 }
+                let mut driver = Local {
+                    session,
+                    device,
+                    again: None,
+                    cut: false,
+                };
+                if network {
+                    driver.check_network()?;
+                }
                 Ok(Self {
                     watch: None,
-                    driver: Local { session, device },
+                    driver,
                     within: run.within,
                     private: run.private,
                     typing: run.typing,
-                    cancelled: None,
+                    cancelled: run.stop,
                     secrets: run.secrets,
                     launches: Launches::default(),
+                    offline: false,
+                    stranded: false,
                 })
             })
             .collect()
@@ -538,8 +631,77 @@ impl<'a> Runner<'a> {
     }
 }
 
+impl Local {
+    /// Whether the emulator is in airplane mode, and whether that takes it off the network.
+    /// Nothing where Tether cannot tell or cannot set it.
+    fn airplane_mode(&mut self) -> Option<(bool, bool)> {
+        let result = (self)
+            .perform(Tool::GetDeviceSettings, json!({"format":"json"}), true)
+            .ok()?;
+        let state: Value = serde_json::from_str(&render::texts(&result).join("\n")).ok()?;
+        let setting = &state["settings"]["airplane_mode"];
+        let on = match setting["value"].as_str() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return None,
+        };
+        let wifi = state["wifiOnInAirplaneMode"].as_bool()?;
+        (setting["supported"] == true).then_some((on, on && !wifi))
+    }
+
+    /// Refuses a device that cannot be taken offline and back with proof, before any step.
+    fn check_network(&mut self) -> Result<(), String> {
+        for tool in [Tool::GetDeviceSettings, Tool::SetDeviceSetting] {
+            self.session
+                .require(tool.name())
+                .map_err(|failure| failure.message)?;
+        }
+        let ready = self.device.kind == "emulator"
+            && self.device.is_booted()
+            && self.airplane_mode() == Some((false, false));
+        ready.then_some(()).ok_or_else(|| LOCAL_NETWORK.into())
+    }
+
+    fn set_network(&mut self, offline: bool) -> Result<(), Problem> {
+        let failure = if offline {
+            LOCAL_NOT_OFFLINE
+        } else {
+            LOCAL_NOT_ONLINE
+        };
+        let setting = json!({"setting":"airplane_mode","value":offline});
+        self.perform(Tool::SetDeviceSetting, setting, false)?;
+        for _ in 0..NETWORK_READS {
+            if self.airplane_mode() == Some((offline, offline)) {
+                return Ok(());
+            }
+            std::thread::sleep(NETWORK_PAUSE);
+        }
+        Err(Problem::environment(failure))
+    }
+}
+
 impl Driver for Local {
     const CAN_BATCH: bool = true;
+    const HOLD_ENDS_OFFLINE: bool = false;
+
+    fn network(&mut self, offline: bool) -> Result<(), Problem> {
+        let mut before = self.airplane_mode();
+        if before.is_none()
+            && !offline
+            && let Some(session) = (self.again.as_ref()).and_then(|again| again(Mode::Replay).ok())
+        {
+            self.session = session;
+            before = self.airplane_mode();
+        }
+        let ours = std::mem::take(&mut self.cut);
+        self.set_network(offline)?;
+        // Read before the change: someone may have ended airplane mode in the middle of the flow.
+        if ours && before != Some((true, true)) {
+            return Err(Problem::environment(LOCAL_INTERRUPTED));
+        }
+        self.cut = offline;
+        Ok(())
+    }
 
     fn takes_launch_environment(&self) -> bool {
         !self.device.platform.eq_ignore_ascii_case("android")
@@ -658,6 +820,13 @@ impl<Control: Driver> flow::Driver for Runner<'_, Control> {
     }
     fn cancelled(&self) -> bool {
         self.cancelled.is_some_and(CancellationToken::is_cancelled)
+    }
+    fn network(&mut self, offline: bool) -> Result<(), Problem> {
+        // An answer that says no may still come from a device that is offline.
+        self.offline |= offline;
+        self.driver.network(offline)?;
+        self.offline = offline;
+        Ok(())
     }
     fn secret(&self, name: &str) -> Option<&str> {
         self.secrets.get(name).map(String::as_str)

@@ -233,7 +233,8 @@ struct FleetHosting: Sendable {
     let make: @Sendable (FleetEnrollment) async throws -> FleetConnection
 
     static func live(
-        host: FleetHost, backends: [any DeviceBackend], registry: DeviceRegistry, server: TetherAgentServer
+        host: FleetHost, backends: [any DeviceBackend], registry: DeviceRegistry, server: TetherAgentServer,
+        adbServer: Broadcaster<Bool>
     ) -> Self {
         Self(host: host) { enrollment in
             let state = Tether.identity.bundleSupportDirectory()
@@ -256,6 +257,7 @@ struct FleetHosting: Sendable {
                     server: remote.loaded(), sharing: sharing, agents: .init(server: server, state: state, devicePorts: HostPorts()),
                     memory: .init(state: state)
                 )
+                _ = link.followAdbServer(adbServer.stream())
                 return FleetConnection(service: remote, link: link, sessions: sessions, usb: usb)
             } catch {
                 await sessions.endAll()

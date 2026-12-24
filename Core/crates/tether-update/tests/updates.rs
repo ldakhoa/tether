@@ -102,6 +102,13 @@ struct Rig {
     apart: Mutex<Vec<&'static str>>,
     /// The version each kind of service started with last.
     up: Arc<Mutex<HashMap<&'static str, String>>>,
+    /// Whether the workers service has a supervisor with the targets `a@1` and `b@1`, whose
+    /// workers have links of their own.
+    supervised: AtomicBool,
+    /// Targets no worker of a version connects for (`b@1 0.8.0`), and those of them the
+    /// supervisor gave up on.
+    short: Mutex<Vec<&'static str>>,
+    stopped: Mutex<Vec<&'static str>>,
     /// What the Mac's hub link does: whether it is there, whether its hub keeps devices back,
     /// how many agents still hold, and whether they ever finish.
     linked: AtomicBool,
@@ -186,6 +193,9 @@ impl Rig {
             silent: Arc::default(),
             apart: Mutex::default(),
             up: Arc::default(),
+            supervised: AtomicBool::new(false),
+            short: Mutex::default(),
+            stopped: Mutex::default(),
             linked: AtomicBool::new(true),
             pauses: AtomicBool::new(true),
             holds: AtomicU64::new(0),
@@ -221,6 +231,20 @@ impl Rig {
         let rig = Self::new(Method::Npm);
         rig.add(Kind::Mac);
         rig
+    }
+
+    /// One that only runs workers.
+    fn with_workers() -> Self {
+        let rig = Self::new(Method::Npm);
+        rig.supervised.store(true, SeqCst);
+        let file = serde_json::json!({"state": rig.root});
+        files::write_private(&rig.workers_file(), &file.to_string()).unwrap();
+        rig.add(Kind::Workers);
+        rig
+    }
+
+    fn workers_file(&self) -> PathBuf {
+        self.root.join("workers.json")
     }
 
     fn prefix(&self) -> PathBuf {
@@ -280,6 +304,7 @@ impl Rig {
                 pause: Duration::from_secs(20),
                 answer: Duration::from_secs(20),
                 steady: Duration::from_millis(500),
+                workers: Duration::from_secs(60),
             },
         })
     }
@@ -315,6 +340,7 @@ impl Rig {
         let context = self.context();
         let service = Service::new(kind, None);
         let hub = self.hub_state();
+        let workers = self.workers_file();
         let (name, mut words) = match kind {
             Kind::Mac => (
                 "tether",
@@ -324,7 +350,10 @@ impl Rig {
                 "tether",
                 vec!["hub", "serve", "--state-dir", hub.to_str().unwrap()],
             ),
-            Kind::Workers => ("tether-fleet", vec!["worker", "run", "workers.json"]),
+            Kind::Workers => (
+                "tether-fleet",
+                vec!["worker", "run", workers.to_str().unwrap()],
+            ),
         };
         let log = context
             .home
@@ -399,9 +428,17 @@ impl Rig {
         }
     }
 
-    /// What the Mac's hub link does about every second.
+    /// What the hub links do about every second, and the supervisor of the workers.
     fn link(&self) {
-        let Some(pid) = self.pid(Kind::Mac).filter(|_| self.linked.load(SeqCst)) else {
+        let supervisor = self
+            .pid(Kind::Workers)
+            .filter(|_| self.supervised.load(SeqCst));
+        if let Some(pid) = supervisor {
+            self.report_targets(pid);
+        }
+        let mac = self.pid(Kind::Mac);
+        // The one worker with a link has its supervisor's process id here.
+        let Some(pid) = mac.or(supervisor).filter(|_| self.linked.load(SeqCst)) else {
             return;
         };
         let folder = self.folder();
@@ -426,8 +463,30 @@ impl Rig {
                 id,
                 holds: Some(self.holds.load(SeqCst)),
             }),
+            worker: mac.is_none(),
         };
         folder.write_link(&note).unwrap();
+    }
+
+    /// The status a supervisor writes.
+    fn report_targets(&self, pid: u32) {
+        let version = self.up.lock().unwrap().get("workers").cloned().unwrap();
+        let is_in = |list: &Mutex<Vec<&'static str>>, target: &str| {
+            let list = list.lock().unwrap();
+            list.iter().any(|it| *it == format!("{target} {version}"))
+        };
+        let targets = ["a@1", "b@1"];
+        let status = serde_json::json!({
+            "pid": pid,
+            "targets": targets.map(|target| {
+                serde_json::json!({"baseline": target, "stopped": is_in(&self.stopped, target)})
+            }),
+            "slots": targets.map(|target| {
+                let hub = if is_in(&self.short, target) { "failed" } else { "connected" };
+                serde_json::json!({"baseline": target, "state": "ready", "hub": hub})
+            }),
+        });
+        files::write_private(&self.root.join("status.json"), &status.to_string()).unwrap();
     }
 
     fn id(kind: Kind) -> String {
@@ -1082,6 +1141,14 @@ fn one_update_runs_at_a_time_and_an_interrupted_one_ends_first() {
 
         // The machine lost power.
         drop(held.into_inner().unwrap());
+        // A program that a test beside this one starts right now holds a copy of the lock for an
+        // instant.
+        for _ in 0..2_000 {
+            if !machine.folder.is_locked() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let progress = machine.folder.progress().unwrap();
         assert_eq!(progress.outcome, Some(Outcome::Failed));
         assert_eq!(progress.reason, Some(Reason::Interrupted));
@@ -1221,4 +1288,99 @@ fn what_a_package_manager_prints_is_kept_up_to_a_limit() {
         output.add(&"x".repeat(100 << 10));
     }
     assert_eq!(fs::metadata(rig.folder().output()).unwrap().len(), 1 << 20);
+}
+
+#[test]
+fn a_machine_that_only_runs_workers_is_updated_for_its_hub() {
+    let rig = Rig::with_workers();
+    // An agent has one of its devices and finishes.
+    rig.holds.store(12, SeqCst);
+    let ask = Ask {
+        by_hub: Some("a1".into()),
+        ..to(NEW)
+    };
+    let state = rig.update(&ask).unwrap();
+    rig.check(&state, Outcome::Updated);
+    assert_eq!(rig.holds.load(SeqCst), 0);
+    assert_eq!(state.services[0].answering, ["a@1", "b@1"]);
+    assert_eq!(rig.unit_program(Kind::Workers), rig.program("tether-fleet"));
+}
+
+#[test]
+fn a_worker_somebody_keeps_ends_the_update_unless_it_does_not_wait() {
+    let rig = Rig::with_workers();
+    rig.holds.store(1, SeqCst);
+    rig.keep.store(true, SeqCst);
+    let pid = rig.pid(Kind::Workers);
+    let state = rig.update(&to(NEW)).unwrap();
+    rig.check(&state, Outcome::Failed);
+    assert_eq!(state.progress.reason, Some(Reason::HoldsRemain));
+    assert_eq!(rig.pid(Kind::Workers), pid, "it goes on");
+    let ask = Ask {
+        now: true,
+        ..to(NEW)
+    };
+    rig.check(&rig.update(&ask).unwrap(), Outcome::Updated);
+}
+
+#[test]
+fn a_hub_that_says_nothing_about_a_worker_leaves_it_to_the_supervisor() {
+    for (linked, pauses) in [(true, false), (false, true)] {
+        let rig = Rig::with_workers();
+        rig.linked.store(linked, SeqCst);
+        rig.pauses.store(pauses, SeqCst);
+        rig.check(&rig.update(&to(NEW)).unwrap(), Outcome::Updated);
+    }
+}
+
+#[test]
+fn an_installation_that_fails_starts_the_old_workers_again() {
+    let rig = Rig::with_workers();
+    fs::write(rig.prefix().join("fails"), "").unwrap();
+    let state = rig.update(&to(NEW)).unwrap();
+    rig.check(&state, Outcome::Failed);
+    assert_eq!(state.progress.reason, Some(Reason::InstallFailed));
+}
+
+#[test]
+fn each_target_that_had_a_worker_at_the_hub_has_to_have_one_again() {
+    for gives_up in [false, true] {
+        let rig = Rig::with_workers();
+        rig.short.lock().unwrap().push("b@1 0.8.0");
+        if gives_up {
+            rig.stopped.lock().unwrap().push("b@1 0.8.0");
+        }
+        let state = rig.update(&to(NEW)).unwrap();
+        rig.check(&state, Outcome::Failed);
+        assert_eq!(state.progress.reason, Some(Reason::NotJoined));
+        assert_eq!(state.progress.failed_at, Some(Stage::Restarting));
+        let detail = state.detail.unwrap();
+        assert!(detail.contains("no worker of b@1"), "{detail}");
+    }
+    // One that had none before is no reason to go back.
+    let rig = Rig::with_workers();
+    (rig.short.lock().unwrap()).extend(["b@1 0.7.0", "b@1 0.8.0"]);
+    rig.link();
+    let state = rig.update(&to(NEW)).unwrap();
+    rig.check(&state, Outcome::Updated);
+    assert_eq!(state.services[0].answering, ["a@1"]);
+}
+
+#[test]
+fn a_machine_with_workers_survives_a_killed_updater() {
+    for at in 1.. {
+        let rig = Rig::with_workers();
+        rig.killed_at.store(at, SeqCst);
+        let state = rig.update(&to(NEW)).unwrap();
+        let outcome = state.progress.outcome.unwrap();
+        rig.check(&state, outcome);
+        if outcome == Outcome::Updated {
+            // Nobody forgot which targets have to answer again.
+            assert_eq!(state.services[0].answering, ["a@1", "b@1"], "{at}");
+        }
+        if rig.took.load(SeqCst) < at {
+            assert_eq!(outcome, Outcome::Updated);
+            return;
+        }
+    }
 }

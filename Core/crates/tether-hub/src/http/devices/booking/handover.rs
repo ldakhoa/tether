@@ -17,7 +17,8 @@ pub(in crate::http::devices) const GUEST_PREFIX: &str = "thub_hold_";
 pub(in crate::http) const ADMINISTERED: &str = "/api/operations/bookings/";
 const ENDED: &str =
     "This secret is no longer good for a booking. Ask the booking's owner for a new one.";
-const ONE_BOOKING: &str = "This secret is for one booking: read it, attach, renew or cancel it.";
+const ONE_BOOKING: &str =
+    "This secret is for one booking: read it, attach, open its screen, renew or cancel it.";
 
 /// Whoever holds the secret of a booking.
 #[derive(Clone)]
@@ -62,12 +63,15 @@ pub(super) fn give(shared: &Shared, key: &Key, asked: Asked, by: By) -> Response
     let mut allow = Vec::new();
     for name in &asked.allow {
         match Feature::parse(name) {
-            Some(feature) if !allow.contains(&feature) => allow.push(feature),
+            // Saving the device is never the guest's.
+            Some(feature) if feature != Feature::Baselines && !allow.contains(&feature) => {
+                allow.push(feature);
+            }
             _ => {
                 return error(
                     shared,
                     StatusCode::BAD_REQUEST,
-                    "allow takes files, ports, adb and commands, each once.",
+                    "allow takes files, ports, adb, commands, screen and egress, each once.",
                 );
             }
         }
@@ -237,7 +241,7 @@ pub(in crate::http::devices) async fn serve(
     }
     let allowed = matches!(
         (request.method(), action),
-        (&Method::GET, "" | "events" | "attach") | (&Method::POST, "renew" | "cancel")
+        (&Method::GET, "" | "events" | "attach" | "screen") | (&Method::POST, "renew" | "cancel")
     );
     if !allowed {
         return refused(Code::WrongScope, ONE_BOOKING);
@@ -253,8 +257,8 @@ struct Administered {
 }
 
 /// `POST /api/operations/bookings/{id}/handover` and `/handover/revoke`, for an administrator
-/// who is signed in on the dashboard. No token may do this. Files and ports stay the owner's to
-/// allow, so this secret opens neither.
+/// who is signed in on the dashboard. No token may do this. Files, ports and the screen socket
+/// stay the owner's to allow, so this secret opens none of them.
 pub(in crate::http) async fn administer(
     shared: &Shared,
     request: Request<Incoming>,

@@ -16,11 +16,14 @@ final class HubLinkDeviceReports: Sendable {
     static let loopWindow: Duration = .seconds(600)
 
     typealias Report = @Sendable (_ event: String, _ device: String, _ reason: String?, _ count: UInt32?) -> Void
+    /// An event with several numbers, each by name.
+    typealias Measured = @Sendable (_ event: String, _ device: String, _ reason: String, _ counts: [String: UInt32]) -> Void
 
     private let singleUse: Bool
     private let isRunning: @Sendable (String) async -> Bool
     private let wait: @Sendable (Duration) async -> Void
     private let report: Report
+    private let measured: Measured
     /// How often each thing happened in the window that began when it was told.
     private let state = Mutex(State())
 
@@ -44,11 +47,13 @@ final class HubLinkDeviceReports: Sendable {
     init(
         singleUse: Bool, isRunning: @escaping @Sendable (String) async -> Bool,
         wait: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        measured: @escaping Measured,
         report: @escaping Report
     ) {
         self.singleUse = singleUse
         self.isRunning = isRunning
         self.wait = wait
+        self.measured = measured
         self.report = report
     }
 
@@ -58,7 +63,10 @@ final class HubLinkDeviceReports: Sendable {
         _ link: HubLink, sessions: DeviceSessions
     ) -> (reports: HubLinkDeviceReports, task: Task<Void, Never>) {
         let reports = HubLinkDeviceReports(
-            singleUse: sessions.fleetSingleUse, isRunning: { [weak sessions] in await sessions?.isRunning($0) == true }
+            singleUse: sessions.fleetSingleUse, isRunning: { [weak sessions] in await sessions?.isRunning($0) == true },
+            measured: { [weak link] event, device, reason, counts in
+                link?.report(event: event, device: device, reason: reason, counts: counts)
+            }
         ) { [weak link] event, device, reason, count in
             link?.report(event: event, device: device, reason: reason, count: count)
         }
@@ -84,7 +92,14 @@ final class HubLinkDeviceReports: Sendable {
     func take(_ item: DeviceReport) {
         switch item {
         case .stopped(let stop, let session): stopped(stop, during: session)
-        case .tier(let id, let tier): report("tier", id.rawValue, tier.rawValue, nil)
+        // The core puts the reason to the removal it finds in the Mac's list.
+        case .deleted(let id, let reason): if !singleUse { report("removed", id.rawValue, reason.rawValue, nil) }
+        case .tier(let id, let tier, let cost):
+            // The groups of services that are off, and the seconds the start took, where known.
+            var counts: [String: UInt32] = [:]
+            if let off = cost.groupsOff { counts["off"] = UInt32(clamping: off) }
+            if let seconds = cost.seconds { counts["seconds"] = UInt32(clamping: seconds) }
+            measured("tier", id.rawValue, tier.rawValue, counts)
         case .tierRefused(let id, let tier): report("tier", id.rawValue, tier.rawValue + "-refused", nil)
         // A disposable worker is thrown away after its hold, clean or not.
         case .cleanupFailed(let id, let attempts):
@@ -127,9 +142,14 @@ final class HubLinkDeviceReports: Sendable {
         }
     }
 
-    /// Each stop somebody asked for is one event. A device that runs again at once was restarted.
+    /// Each stop somebody asked for is one event. A device that runs again at once was restarted,
+    /// unless a rule or the end of a hold stopped it: then the start is another matter.
     private func asked(_ id: String, _ reason: DeviceStopReason) {
-        guard reason != .hold else { return report("stopped", id, reason.rawValue, nil) }
+        switch reason {
+        case .hold, .idleShutdown, .idleDelete, .freeDisk, .shutdownAll:
+            return report("stopped", id, reason.rawValue, nil)
+        case .person, .tool, .startFailed: break
+        }
         unlessRestarted(id) { [report] restarted in
             report("stopped", id, restarted ? "restart" : reason.rawValue, nil)
         }

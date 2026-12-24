@@ -5,15 +5,18 @@
 //! filter or a requirement means the same for both.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use tether_hub_link::creation::Entry;
+use tether_components::Component;
+use tether_hub_link::creation::{Entry, Report, component_of};
 
 use super::{
     Body, DeviceFilter, Response, Shared, StatusCode, Value, describe, error, explain, json,
     json_response,
 };
 use crate::fleet::Catalog;
+use crate::fleet::viewer::Viewer;
 
 /// The most rows of one answer.
 const MOST: usize = 1024;
@@ -30,11 +33,42 @@ pub(super) struct Maker {
 }
 
 impl Maker {
+    /// Whether the Mac could make a device like `entry` now.
+    pub fn is_open(&self, entry: &Entry) -> bool {
+        self.catalog.open && !self.catalog.report.is_full(entry.kind())
+    }
+
+    /// The same Mac as it would be with `component` installed: what it could make then that runs on
+    /// it. None when that is nothing, or when it makes devices of that system already.
+    pub fn with(&self, component: &Component) -> Option<Self> {
+        let report = &self.catalog.report;
+        let has = |entry: &Entry| component_of(&entry.image).as_ref() == Some(component);
+        if report.entries.iter().any(has) {
+            return None;
+        }
+        let entries = report.with(component);
+        if entries.is_empty() {
+            return None;
+        }
+        let catalog = Catalog {
+            report: Arc::new(Report {
+                entries,
+                ..Report::clone(report)
+            }),
+            ..self.catalog.clone()
+        };
+        Some(Self {
+            id: self.id.clone(),
+            catalog,
+            host: self.host.clone(),
+        })
+    }
+
     /// The device `entry` as the list would show it once it is there, and the longest hold the
     /// Mac's pool allows.
     pub fn describe(&self, shared: &Shared, entry: &Entry) -> Option<(Value, Option<Duration>)> {
         let traits = entry.traits();
-        let mut capabilities = self.catalog.report.capabilities.clone();
+        let mut capabilities = self.catalog.report.capabilities_of(entry.kind()).clone();
         if entry.kind() == "emulator"
             && let Some(name) = traits.abi_capability()
         {
@@ -50,17 +84,17 @@ impl Maker {
     }
 }
 
-/// The Macs that could make devices for the token `hash`. None when it may not control devices.
-pub(super) fn makers(shared: &Shared, hash: &str) -> Option<Vec<Maker>> {
-    let fleet = shared.fleet();
-    fleet.team.device_key(hash)?;
+/// The Macs that could make devices for `viewer`. None when it may not control devices.
+pub(super) fn makers<'a>(shared: &Shared, viewer: impl Into<Viewer<'a>>) -> Option<Vec<Maker>> {
+    let viewer = viewer.into();
+    viewer.account(&shared.fleet().team)?;
     let mut catalogs = shared.catalogs();
     if catalogs.is_empty() {
         return Some(Vec::new());
     }
     // A Mac the token's device pool does not name has no `device_agent` here.
     let makers = shared
-        .agent_listing(hash)
+        .agent_listing(viewer)
         .into_iter()
         .filter(|host| host["device_agent"] == true && host["agents_excluded"] != true)
         .filter_map(|mut host| {
@@ -93,7 +127,11 @@ fn row(entry: &Entry, count: &Count) -> Value {
     row
 }
 
-pub(super) fn list(shared: &Shared, hash: &str, uri: &http::Uri) -> Response<Body> {
+pub(super) fn list<'a>(
+    shared: &Shared,
+    viewer: impl Into<Viewer<'a>>,
+    uri: &http::Uri,
+) -> Response<Body> {
     let Some(fields) = explain::fields(uri) else {
         return error(shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
     };
@@ -101,7 +139,7 @@ pub(super) fn list(shared: &Shared, hash: &str, uri: &http::Uri) -> Response<Bod
         Ok(filter) => filter,
         Err(message) => return error(shared, StatusCode::BAD_REQUEST, message),
     };
-    let Some(makers) = makers(shared, hash) else {
+    let Some(makers) = makers(shared, viewer) else {
         return error(
             shared,
             StatusCode::FORBIDDEN,
@@ -116,7 +154,7 @@ pub(super) fn list(shared: &Shared, hash: &str, uri: &http::Uri) -> Response<Bod
             if fits {
                 let count = found.entry(entry).or_default();
                 count.workers += 1;
-                count.open += u32::from(maker.catalog.open);
+                count.open += u32::from(maker.is_open(entry));
             }
         }
     }

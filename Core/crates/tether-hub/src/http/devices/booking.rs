@@ -18,9 +18,15 @@ use tokio_util::sync::CancellationToken;
 mod choosing;
 mod events;
 mod handover;
+mod installing;
 mod preparing;
+mod room;
+mod saving;
+mod turns;
 pub(in crate::http) use handover::{ADMINISTERED, administer};
 pub(super) use handover::{GUEST_PREFIX, Guest, serve as guest};
+pub(super) use saving::save;
+pub(crate) use saving::saves_ended;
 
 /// The refusal of a booking whose device is not what `require` asks for.
 const REQUIREMENTS_UNMET: &str = "The device does not meet the booking's requirements.";
@@ -65,6 +71,14 @@ struct Selection {
     /// Left out, the hub's `queue-wait` applies (see [`resolve`]).
     #[serde(default)]
     wait_seconds: Option<u64>,
+    /// Instead of a wait with an end: the booking stands in line for as long as its owner asks for
+    /// its status now and then ([`turns`]). Only with `match`.
+    #[serde(default)]
+    until_my_turn: bool,
+    /// The ID of this token's booking that waited until its turn when the hub restarted. This one
+    /// has its place in line.
+    #[serde(default)]
+    follows: Option<String>,
     /// What the device must be, as in `devices explain`: `tag=ci,gpu=metal`. The hub checks it
     /// when it makes the booking, for a device whose Mac was away when it is back, and again when
     /// the hub's tags change while the booking waits.
@@ -132,13 +146,18 @@ pub(crate) struct Bookings {
     /// The requests that are being decided on now, so that one ID runs the program once.
     deciding: Mutex<HashMap<Key, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observers: tokio::sync::Semaphore,
+    turns: turns::Turns,
+    shorts: room::Shorts,
     interrupted: HashMap<String, String>,
+    /// The devices holders asked to save.
+    saves: crate::saves::Saves,
 }
 
 impl Bookings {
     pub(crate) fn load(history: &crate::history::History) -> io::Result<Self> {
         let database = history.database();
         crate::unkept::settle(&database, now()).map_err(io::Error::other)?;
+        let saves = crate::saves::Saves::load(&database, now()).map_err(io::Error::other)?;
         let mut query = database
             .prepare("SELECT request_hash, selection_hash FROM booking_requests")
             .map_err(io::Error::other)?;
@@ -147,6 +166,7 @@ impl Bookings {
             .map_err(io::Error::other)?
             .collect::<rusqlite::Result<_>>()
             .map_err(io::Error::other)?;
+        let turns = turns::Turns::load(&database).map_err(io::Error::other)?;
         Ok(Self {
             live: Mutex::default(),
             denied: Mutex::default(),
@@ -155,7 +175,10 @@ impl Bookings {
             order: Default::default(),
             deciding: Mutex::default(),
             observers: tokio::sync::Semaphore::new(128),
+            turns,
+            shorts: Default::default(),
             interrupted,
+            saves,
         })
     }
 
@@ -385,18 +408,15 @@ fn counts_toward_quota(entry: &Entry, at: i64) -> bool {
     !entry.finished || entry.created >= at - 3600
 }
 
-/// The most finished bookings kept in memory.
-const FINISHED_KEPT: usize = 16384;
-
-/// Forgets finished bookings older than `kept` seconds, and then, while more than
-/// [`FINISHED_KEPT`] remain, the oldest of those more than an hour old. Of the others it forgets the
-/// early events.
-fn forget_finished(entries: &mut HashMap<Key, Entry>, at: i64, kept: i64) {
+/// Forgets finished bookings older than `kept` seconds, and then, while more than `most` remain
+/// (the `booking-records-max` setting), the oldest of those more than an hour old. Of the others
+/// it forgets the early events.
+fn forget_finished(entries: &mut HashMap<Key, Entry>, at: i64, kept: i64, most: usize) {
     entries.retain(|_, e| !e.finished || e.created >= at - kept);
     let now = Instant::now();
     entries.values_mut().for_each(|e| e.log.thin_out(now));
     let finished = entries.values().filter(|e| e.finished).count();
-    if finished <= FINISHED_KEPT {
+    if finished <= most {
         return;
     }
     let mut old: Vec<(i64, Key)> = entries
@@ -405,7 +425,7 @@ fn forget_finished(entries: &mut HashMap<Key, Entry>, at: i64, kept: i64) {
         .map(|(key, e)| (e.created, key.clone()))
         .collect();
     old.sort();
-    for (_, key) in old.into_iter().take(finished - FINISHED_KEPT) {
+    for (_, key) in old.into_iter().take(finished - most) {
         entries.remove(&key);
     }
 }
@@ -424,6 +444,11 @@ impl Selection {
     /// Whether a Mac may make the device.
     fn creates(&self) -> bool {
         (self.criteria.as_ref()).is_some_and(|criteria| criteria.create)
+    }
+
+    /// Whether that Mac may first install the system the booking names.
+    fn downloads(&self) -> bool {
+        (self.criteria.as_ref()).is_some_and(|criteria| criteria.allow_download)
     }
 
     /// Whether a lab's real devices are meant.
@@ -509,6 +534,14 @@ impl Selection {
         if !choice::valid_meta(&self.meta) {
             return Err(choice::META_RULE);
         }
+        if self.until_my_turn && (self.criteria.is_none() || self.wait_seconds.is_some()) {
+            return Err("untilMyTurn goes with match and without waitSeconds.");
+        }
+        if let Some(earlier) = &self.follows
+            && !(self.until_my_turn && tether_hub_link::dial::booking_timestamp(earlier).is_some())
+        {
+            return Err("follows is the ID of an earlier booking, and goes with untilMyTurn.");
+        }
         if (self.wait_seconds).is_some_and(|wait| wait > crate::settings::QUEUE_WAIT_MAX.1)
             || self.require.as_deref().is_some_and(|text| {
                 tether_hub_link::device_filter::Requirements::parse(text).is_err()
@@ -525,6 +558,15 @@ impl Selection {
 
     fn names_none(&self) -> bool {
         self.session_id.is_none() && self.revision.is_none()
+    }
+
+    /// The kind of device this booking asks for, if that is all it asks for and a pool that the
+    /// token `hash` may use learns kinds.
+    fn missing_kind(&self, shared: &Shared, hash: &str) -> Option<crate::fleet::kinds::Missing> {
+        if self.require.is_some() || self.service_tier.is_some() {
+            return None;
+        }
+        shared.missing_kind(hash, self.criteria.as_ref()?)
     }
 
     /// Why the device `summary` describes is not what `require` and `serviceTier` ask for, if it
@@ -556,8 +598,15 @@ impl Selection {
     /// What the operator's program is told was asked for, without the label. `queue_wait` is the
     /// hub's own wait, for a request that named none.
     fn told(&self, queue_wait: Option<u64>) -> Value {
-        let wait = self.wait_seconds.or(queue_wait).unwrap_or(0);
+        let wait = match self.until_my_turn {
+            // A number too, so that a program that refuses long waits refuses this one.
+            true => turns::UNTIL,
+            false => self.wait_seconds.or(queue_wait).unwrap_or(0),
+        };
         let mut told = json!({"waitSeconds": wait});
+        if self.until_my_turn {
+            told["untilMyTurn"] = true.into();
+        }
         if let Some((session, revision)) = self.named() {
             told["sessionId"] = session.into();
             told["revision"] = revision.into();
@@ -588,11 +637,10 @@ impl Selection {
         told
     }
 
-    fn cap(&self, target: &Target) -> u64 {
+    /// The longest this booking may last on a Mac whose pool allows `limit`.
+    fn cap(&self, limit: Option<Duration>) -> u64 {
         let requested = self.max_lease_seconds.unwrap_or(self.lease());
-        target
-            .lease_limit
-            .map_or(requested, |cap| cap.as_secs().min(requested))
+        limit.map_or(requested, |cap| cap.as_secs().min(requested))
     }
 
     fn fingerprint(&self) -> String {
@@ -621,6 +669,8 @@ impl Selection {
             ("serviceTier", self.tier().map(|it| json!(it))),
             ("label", self.label.as_ref().map(|it| json!(it))),
             ("retention", self.retention.as_ref().map(|it| json!(it))),
+            ("untilMyTurn", self.until_my_turn.then_some(json!(true))),
+            ("follows", self.follows.as_ref().map(|it| json!(it))),
         ];
         for (name, value) in more {
             if let Some(value) = value {
@@ -649,7 +699,10 @@ fn resolve(
                 "This hub has no default lease length. Ask for one with leaseSeconds.".to_owned(),
             )
         })?;
-    let wait = waiting::booking_wait(limits, selection.wait_seconds)?;
+    let wait = match selection.until_my_turn {
+        true => turns::UNTIL,
+        false => waiting::booking_wait(limits, selection.wait_seconds)?,
+    };
     selection.resolved = Resolved { lease, wait };
     let ceiling = limits.lease_max;
     if lease == 0 || selection.max_lease_seconds.is_some_and(|cap| cap < lease) {
@@ -670,12 +723,13 @@ fn resolve(
     Ok(())
 }
 
-fn interrupted(shared: &Shared) -> Response<Body> {
-    json_response(
-        shared,
-        StatusCode::OK,
-        json!({"status":"interrupted","code":Code::Interrupted.word()}),
-    )
+fn interrupted(shared: &Shared, key: &Key) -> Response<Body> {
+    let mut receipt = json!({"status":"interrupted","code":Code::Interrupted.word()});
+    // A save does not need the hub to go on, and its end is reported to the next one.
+    if let Some(baseline) = shared.bookings.saves.shown_of(&request_hash(key)) {
+        receipt["baseline"] = baseline;
+    }
+    json_response(shared, StatusCode::OK, receipt)
 }
 
 #[derive(Deserialize)]
@@ -823,6 +877,10 @@ pub(super) struct Measurements {
     pub(super) tier: Mutex<Option<ServiceTier>>,
     /// Who holds the device in place of the booking's owner, if anybody.
     pub(super) guest: Option<Guest>,
+    /// Where the device's screen is reached, once the Mac gave the device out.
+    pub(super) screen: tokio::sync::SetOnce<Arc<screen::Doorway>>,
+    /// The booking itself.
+    key: Key,
 }
 
 impl Measurements {
@@ -846,7 +904,12 @@ impl Entry {
             choosing: selection.named().is_none(),
             places: Vec::new(),
             openings: Vec::new(),
+            looked: None,
+            line: None,
+            turn: turns::now(),
+            seen: Instant::now(),
             preparing: None,
+            download: None,
             none: None,
             chosen: None,
             about: None,
@@ -879,6 +942,7 @@ impl Entry {
             released: None,
             deletion: None,
             deleted: None,
+            saving: None,
             reason: None,
         }
     }
@@ -918,8 +982,20 @@ struct Entry {
     places: Vec<Place>,
     /// The Macs that could make a device for the booking while it waits.
     openings: Vec<String>,
+    /// How the fleet was when it last went without a slot. None for a booking that no device is
+    /// made for, and for one that has not looked yet.
+    looked: Option<Instant>,
+    /// Its place among the bookings that wait for the slot of any of these Macs, from 1.
+    line: Option<usize>,
+    /// When the booking got in line, in milliseconds since 1970: when it was made, or the one it
+    /// follows was.
+    turn: i64,
+    /// When its owner last asked about it.
+    seen: Instant,
     /// How far the device is that a Mac makes for the booking, or made.
     preparing: Option<preparing::Preparing>,
+    /// The system a Mac installs because the booking asks for it, or installed.
+    download: Option<Value>,
     /// Why no device is what the booking asks for now, while `places` is empty.
     none: Option<Code>,
     /// The session and revision the hub chose, for a booking that named no device.
@@ -937,6 +1013,8 @@ struct Entry {
     deletion: Option<watch::Receiver<Option<bool>>>,
     /// Whether the device was deleted: `yes` or `unconfirmed`, once the hub knows.
     deleted: Option<&'static str>,
+    /// The hub's id of the save its holder asked for, once the Mac was asked.
+    saving: Option<String>,
     /// Set once an administrator ended the booking, with their words for its holder.
     reason: Option<Option<String>>,
 }
@@ -992,6 +1070,7 @@ impl Entry {
         self.places
             .iter()
             .filter_map(|place| shared.queue_position(&place.host, &place.device, &place.ticket))
+            .chain(self.line)
             .min()
     }
 
@@ -1082,7 +1161,9 @@ impl Entry {
             "release":self.released.map(|(state, at)| json!({"state":state,"at":at}))});
         // Only for a booking that named no wait and got the hub's, so that its holder knows how
         // long it may stay pending.
-        if self.selection.wait_seconds.is_none() && self.selection.wait() > 0 {
+        if self.selection.until_my_turn {
+            receipt["untilMyTurn"] = true.into();
+        } else if self.selection.wait_seconds.is_none() && self.selection.wait() > 0 {
             receipt["waitSeconds"] = self.selection.wait().into();
         }
         if self.selection.keeps_nothing() {
@@ -1091,6 +1172,14 @@ impl Entry {
         }
         if let Some(preparing) = &self.preparing {
             receipt["creation"] = preparing.shown();
+        }
+        if let Some(download) = &self.download {
+            receipt["download"] = download.clone();
+        }
+        if let Some(baseline) =
+            (self.saving.as_ref()).and_then(|save| shared.bookings.saves.shown(save))
+        {
+            receipt["baseline"] = baseline;
         }
         if let Some(agent) = &self.selection.agent.0 {
             receipt["agentLabel"] = agent.as_str().into();
@@ -1255,6 +1344,16 @@ fn route_score(row: &Value, medians: &HashMap<String, u64>) -> (bool, bool, u8, 
 // Active tasks survive the statistics window. Include cancellation in
 // progress until the relay has actually stopped, even if its run is closed.
 fn active(shared: &Shared, hash: &str, run: Option<&str>) -> Response<Body> {
+    let (items, held) = active_rows(shared, hash, run);
+    json_response(shared, StatusCode::OK, json!({"items":items,"direct":held}))
+}
+
+/// The bookings of token `hash` that are not over, and the devices it holds without one.
+pub(super) fn active_rows(
+    shared: &Shared,
+    hash: &str,
+    run: Option<&str>,
+) -> (Vec<Value>, Vec<Value>) {
     let entries = shared
         .bookings
         .live
@@ -1289,7 +1388,26 @@ fn active(shared: &Shared, hash: &str, run: Option<&str>) -> Response<Body> {
                 .collect()
         })
         .unwrap_or_default();
-    json_response(shared, StatusCode::OK, json!({"items":items,"direct":held}))
+    (items, held)
+}
+
+/// Whether the hub knows booking `id` of token `hash`, also one that ended a short while ago.
+pub(super) fn knows(shared: &Shared, hash: &str, id: &str) -> bool {
+    (shared.bookings.live.lock())
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&(hash.to_owned(), id.to_owned()))
+}
+
+/// Ends booking `id` of token `hash`, as its own `cancel` does, and answers its receipt.
+pub(super) fn cancel(shared: &Shared, hash: &str, id: &str) -> Response<Body> {
+    let mut entries = (shared.bookings.live)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = entries.get_mut(&(hash.to_owned(), id.to_owned())) else {
+        return no_such_booking(shared);
+    };
+    entry.cancel(shared);
+    json_response(shared, StatusCode::OK, entry.receipt(shared))
 }
 
 /// A device held without a booking, with the fields of a booking's receipt it can have.
@@ -1431,7 +1549,7 @@ pub(super) async fn handle(
     let key = (hash.clone(), id.to_owned());
     let wait = match request.uri().query() {
         None => None,
-        Some(_) if action == "attach" => None,
+        Some(_) if matches!(action, "attach" | "screen") => None,
         Some(query) if action.is_empty() && request.method() == Method::GET => {
             let Some(raw) = query.strip_prefix("wait=") else {
                 return invalid();
@@ -1485,7 +1603,7 @@ pub(super) async fn handle(
                 .previous(&key, created, shared.limits().booking_records)
         {
             return if previous == &selection.fingerprint() {
-                interrupted(&shared)
+                interrupted(&shared, &key)
             } else {
                 changed(&shared)
             };
@@ -1505,8 +1623,8 @@ pub(super) async fn handle(
         .is_some()
     {
         return match (request.method(), action) {
-            (&Method::GET, "") | (&Method::POST, "cancel") => interrupted(&shared),
-            (&Method::GET, "attach" | "events")
+            (&Method::GET, "") | (&Method::POST, "cancel") => interrupted(&shared, &key),
+            (&Method::GET, "attach" | "events" | "screen")
             | (&Method::POST, "renew" | "handover" | "handover/revoke") => refuse(
                 &shared,
                 StatusCode::CONFLICT,
@@ -1527,6 +1645,9 @@ pub(super) async fn handle(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = entries.get_mut(&key).filter(|e| e.waits()) {
+                if guest.is_none() {
+                    entry.seen();
+                }
                 let Ok(permit) = shared.bookings.observers.try_acquire() else {
                     return error(
                         &shared,
@@ -1566,8 +1687,6 @@ pub(super) async fn handle(
         let Some(renewal) = super::super::read_typed_json::<Renewal>(request, 1024).await else {
             return invalid();
         };
-        // The hub's ceiling is for new bookings. A booking that exists is held to its own cap,
-        // which the receipt promised, so lowering `lease-max` never ends one that runs.
         if renewal.lease_seconds == 0 {
             return refuse(
                 &shared,
@@ -1580,47 +1699,41 @@ pub(super) async fn handle(
         if !shared.allows_device_agent(&hash) {
             return not_allowed(&shared, &hash);
         }
-        let mut entries = shared
-            .bookings
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = entries.get_mut(&key) else {
-            return no_such_booking(&shared);
-        };
-        if let Some(refusal) = handover::lapsed(&shared, entry, guest.as_ref()) {
-            return refusal;
-        }
-        let refusal = match (entry.over(), &entry.lifetime) {
-            (Some(code), _) => Some(code),
-            (None, Some(_)) if renewal.lease_seconds > entry.cap => Some(Code::LeaseTooLong),
-            (None, Some(lifetime)) if entry.status == "attached" => {
-                match lifetime.renew(renewal.lease_seconds) {
-                    true => None,
-                    false if lifetime.over() => Some(Code::HoldEnded),
-                    false => Some(Code::InvalidLength),
-                }
-            }
-            _ => Some(Code::NotReady),
-        };
-        if let Some(code) = refusal {
-            return refuse(
-                &shared,
-                StatusCode::CONFLICT,
-                code,
-                "Booking cannot be renewed.",
-                None,
-            );
-        }
-        if let Some(facts) = &entry.facts {
-            crate::operations::bookings::renewed(&shared, facts, renewal.lease_seconds);
-        }
-        entry.note(&shared);
-        let receipt = entry.receipt_for(&shared, guest.is_some());
-        return json_response(&shared, StatusCode::OK, receipt);
+        return renew(&shared, &key, renewal.lease_seconds, guest.as_ref());
     }
     if action == "events" && *request.method() == Method::GET {
         return events::follow(&shared, key, guest, request.headers());
+    }
+    if action == "screen" && *request.method() == Method::GET {
+        let options = match screen::options(request.uri().query()) {
+            Ok(options) => options,
+            Err(sentence) => return error(&shared, StatusCode::BAD_REQUEST, sentence),
+        };
+        if !shared.allows_device_agent(&hash) {
+            return not_allowed(&shared, &hash);
+        }
+        let measurements = {
+            let entries = (shared.bookings.live)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = entries.get(&key) else {
+                return no_such_booking(&shared);
+            };
+            if let Some(refusal) = handover::lapsed(&shared, entry, guest.as_ref()) {
+                return refusal;
+            }
+            if let Some(code) = entry.over() {
+                return refuse(
+                    &shared,
+                    StatusCode::CONFLICT,
+                    code,
+                    "The booking ended, and its screen with it.",
+                    None,
+                );
+            }
+            (entry.measurements.clone()).filter(|_| entry.status == "attached")
+        };
+        return screen::open(shared, measurements, hash, guest, options, request).await;
     }
     if action == "handover" && *request.method() == Method::POST {
         if let Some(refusal) = super::super::not_json(&shared, &request) {
@@ -1650,7 +1763,11 @@ pub(super) async fn handle(
         return refusal;
     }
     match (request.method(), action) {
-        (&Method::GET, "") => {}
+        (&Method::GET, "") => {
+            if guest.is_none() {
+                entry.seen();
+            }
+        }
         (&Method::POST, "cancel") => {
             entry.cancel(&shared);
         }
@@ -1837,7 +1954,7 @@ fn changed(shared: &Shared) -> Response<Body> {
     )
 }
 
-fn no_such_booking(shared: &Shared) -> Response<Body> {
+pub(super) fn no_such_booking(shared: &Shared) -> Response<Body> {
     refuse(
         shared,
         StatusCode::NOT_FOUND,
@@ -1866,18 +1983,10 @@ fn close_run(shared: Arc<Shared>, key: Key, created: i64) -> Response<Body> {
     // carries the time of closing, so that the limits count what was closed in the last hour and
     // it is kept for a day from now, which is longer than any run may be used.
     let at = now();
-    let usable = run_may_be_used(&shared.limits(), created, at);
+    let limits = shared.limits();
+    let usable = run_may_be_used(&limits, created, at);
     let recorded = (created != CI_RUN_STAMP && created < at - crate::settings::LEASE_MAX.1 as i64)
-        || db
-            .execute(
-                "INSERT OR IGNORE INTO booking_requests(request_hash,selection_hash,created)
-         SELECT ?1,?2,?3 WHERE
-         (SELECT COUNT(*) FROM booking_requests WHERE selection_hash=?2 AND created>=?4)<512
-         AND (SELECT COUNT(*) FROM booking_requests WHERE created>=?4)<16384",
-                rusqlite::params![marker, owner, at, at - 3600],
-            )
-            .is_ok()
-            && matches!(closed(&db, &marker), Ok(true))
+        || mark_closed(&db, &marker, &owner, at, limits.booking_records_max)
         || !usable;
     let mut entries = shared
         .bookings
@@ -1905,6 +2014,20 @@ fn close_run(shared: Arc<Shared>, key: Key, created: i64) -> Response<Body> {
         StatusCode::OK,
         json!({"status":"closed","matched":matched}),
     )
+}
+
+/// Writes down that a run is closed, and says whether it now is. There is no room beside 512
+/// records of the same account in the last hour, or `most` of everyone's.
+fn mark_closed(db: &rusqlite::Connection, marker: &str, owner: &str, at: i64, most: usize) -> bool {
+    db.execute(
+        "INSERT OR IGNORE INTO booking_requests(request_hash,selection_hash,created)
+         SELECT ?1,?2,?3 WHERE
+         (SELECT COUNT(*) FROM booking_requests WHERE selection_hash=?2 AND created>=?4)<512
+         AND (SELECT COUNT(*) FROM booking_requests WHERE created>=?4)<?5",
+        rusqlite::params![marker, owner, at, at - 3600, most as i64],
+    )
+    .is_ok()
+        && matches!(closed(db, marker), Ok(true))
 }
 
 fn closed(db: &rusqlite::Connection, marker: &str) -> rusqlite::Result<bool> {
@@ -1990,6 +2113,11 @@ fn checked(
         };
         selection.facts(shared, key, device)
     });
+    // Reads the registry, which must not wait for the locks below.
+    let missing = match &target {
+        Some(Wanted::Any(choice)) if !choice.offered() => selection.missing_kind(shared, hash),
+        _ => None,
+    };
     let db = shared.history.database();
     let mut entries = shared
         .bookings
@@ -2000,12 +2128,18 @@ fn checked(
     // an active task or accept an old ID as a new reservation.
     let at = now();
     let limits = shared.limits();
-    forget_finished(&mut entries, at, limits.booking_records as i64);
-    if let Some(entry) = entries.get(key) {
+    forget_finished(
+        &mut entries,
+        at,
+        limits.booking_records as i64,
+        limits.booking_records_max,
+    );
+    if let Some(entry) = entries.get_mut(key) {
         if entry.selection != selection {
             rejected("changed");
             return Err(Box::new(changed(shared)));
         }
+        entry.seen();
         return booked(entry.receipt(shared));
     }
     match shared.bookings.denial(key, &selection) {
@@ -2063,7 +2197,7 @@ fn checked(
             }
         }
     }
-    let (Some(target), Some(facts)) = (target, facts) else {
+    let (Some(mut target), Some(facts)) = (target, facts) else {
         rejected("no-such-device");
         return refused(
             StatusCode::NOT_FOUND,
@@ -2084,6 +2218,41 @@ fn checked(
             Code::StaleRevision,
             "No such device revision.",
         );
+    }
+    // Whether the booking now waits or ends, a pool may learn what nobody offers.
+    if let Some(missing) = &missing {
+        shared.asked_in_vain(missing, &request_hash(key));
+    }
+    let follows = (selection.follows.clone()).map(|earlier| (hash.clone(), earlier));
+    // Right after a start the Macs are still coming back, and nothing is known of what they have.
+    let returning = follows.is_some() && !shared.bookings.turns.settled();
+    if let Wanted::Any(choice) = &mut target {
+        if returning {
+            choice.settles(shared.bookings.turns.settles());
+        } else if let Some(switch) = choice.switched_off() {
+            rejected("installs-off");
+            let sentence = format!(
+                "No Mac your token may use has that system, and none may install it for this \
+                 booking. {}",
+                switch.sentence()
+            );
+            return refused(StatusCode::CONFLICT, Code::InstallsOff, &sentence);
+        } else if choice.loads() && selection.wait() == 0 {
+            rejected("system-not-installed");
+            return refused(
+                StatusCode::CONFLICT,
+                Code::SystemNotInstalled,
+                "No Mac your token may use has that system. One can install it, which takes a \
+                 while: book with a wait.",
+            );
+        } else if let Some((code, sentence)) = choice.unfound(shared, hash) {
+            rejected(match code {
+                Code::UnknownModel => "unknown-model",
+                Code::AmbiguousModel => "ambiguous-model",
+                _ => "system-not-installed",
+            });
+            return refused(StatusCode::CONFLICT, code, &sentence);
+        }
     }
     if selection.wait() == 0
         && let Some(code) = target.away()
@@ -2119,6 +2288,7 @@ fn checked(
     let unmet = match &target {
         Wanted::Here(target) => selection.unmet_by(&target.summary),
         Wanted::Away(_) => None,
+        Wanted::Any(_) if returning => None,
         Wanted::Any(choice) => choice.unmet(),
     };
     if let Some(code) = unmet {
@@ -2173,6 +2343,7 @@ fn checked(
                 run: facts.run.clone(),
                 booking: true,
                 flow: false,
+                agent: None,
             },
             limit,
         )
@@ -2189,6 +2360,11 @@ fn checked(
         rejected("hub-unavailable");
         return Err(Box::new(unrecorded(shared)));
     }
+    let turn = shared.bookings.turns.assign(follows.as_ref(), turns::now());
+    if selection.until_my_turn {
+        // Without it a restart costs the booking its place, and nothing else.
+        let _ = turns::keep(&db, key, turn, follows.as_ref());
+    }
     drop(db);
     let stop = CancellationToken::new();
     let mut entry = Entry::new(
@@ -2199,7 +2375,7 @@ fn checked(
         facts.host.clone(),
         facts.device.clone(),
         match &target {
-            Wanted::Here(target) => selection.cap(target),
+            Wanted::Here(target) => selection.cap(target.lease_limit),
             Wanted::Away(_) | Wanted::Any(_) => {
                 selection.max_lease_seconds.unwrap_or(selection.lease())
             }
@@ -2210,6 +2386,7 @@ fn checked(
     }
     entry.away = matches!(target, Wanted::Away(_));
     entry.priority = decided.priority.unwrap_or(0);
+    entry.turn = turn;
     entry.facts = Some(facts.clone());
     entry.note(shared);
     let receipt = entry.receipt(shared);
@@ -2218,12 +2395,14 @@ fn checked(
     crate::operations::bookings::requested(shared, &facts);
     let (hub, key) = (shared.clone(), key.clone());
     let unkept = selection.keeps_nothing();
+    let stands_in_line = selection.until_my_turn;
     tokio::spawn(async move {
         let (end, code) = tokio::select! {
             biased;
             _ = stop.cancelled() => ("cancelled", Code::Cancelled),
             _ = hub.shutdown.cancelled() => ("ended", Code::HoldEnded),
             _ = revoked(&hub,&key.0) => ("revoked", Code::TokenRevoked),
+            _ = turns::gone(&hub.bookings, &key) => ("expired", Code::ClientGone),
             result = fulfil(&hub,&key,&principal,selection,target,&holding) => result,
         };
         // The device is free again: whoever sees the booking end may book the next one.
@@ -2271,6 +2450,7 @@ fn checked(
             entry.attach = None;
             entry.places.clear();
             entry.openings.clear();
+            entry.line = None;
             if let Some(preparing) = &mut entry.preparing {
                 preparing.over();
             }
@@ -2282,6 +2462,10 @@ fn checked(
             // Under the lock, so that a finished booking has always been recorded.
             crate::operations::bookings::ended(&hub, &facts, entry.ending(end));
             entry.note(&hub);
+        }
+        // One that waits when the hub stops keeps its turn for the next start.
+        if stands_in_line && !(code == Code::HoldEnded && hub.shutdown.is_cancelled()) {
+            turns::over(&hub, &key);
         }
         if unkept {
             let (hub, hold) = (hub.clone(), request_hash(&key));
@@ -2426,23 +2610,42 @@ async fn fulfil(
                 Err(end) => return end,
             }
         }
-        Wanted::Any(choice) => {
+        Wanted::Any(mut choice) => {
             // The lease borrows the names, so they stay until the hold is over.
             let names = choosing::Names::default();
-            let got = choice
-                .wait(shared, &names, key, principal, &selection, deadline)
-                .await;
-            let got = match got {
-                Ok(choosing::Got::Device(target, lease)) => Ok((target, lease)),
-                Ok(choosing::Got::Slot(slot)) => {
-                    preparing::prepare(shared, &names, key, &selection, slot).await
+            let mut refusals = 0;
+            let mut refused: Option<preparing::NoRoom> = None;
+            let (target, lease) = loop {
+                let got = choice
+                    .wait(shared, &names, key, principal, &selection, deadline)
+                    .await;
+                let slot = match got {
+                    Ok(choosing::Got::Device(target, lease)) => break (target, lease),
+                    Ok(choosing::Got::Slot(slot)) => slot,
+                    // One that does not wait has now asked every Mac.
+                    Err(end) => {
+                        return match refused.filter(|_| selection.wait() == 0) {
+                            Some(refused) => refused.give_up(shared, key),
+                            None => end,
+                        };
+                    }
+                };
+                let Some(wanted) = choice.wanted() else {
+                    return ("unavailable", Code::Requirements);
+                };
+                match preparing::prepare(shared, &names, key, &selection, slot, wanted).await {
+                    Ok(made) => break made,
+                    Err(preparing::Unmade::End(end)) => return end,
+                    Err(preparing::Unmade::NoRoom(reason)) => {
+                        refusals += 1;
+                        if refusals >= room::MOST {
+                            return reason.give_up(shared, key);
+                        }
+                        refused = Some(reason);
+                    }
                 }
-                Err(end) => Err(end),
             };
-            return match got {
-                Ok((target, lease)) => hold(shared, key, selection, &target, lease, holding).await,
-                Err(end) => end,
-            };
+            return hold(shared, key, selection, &target, lease, holding).await;
         }
     };
     let lease = match reserve(shared, key, principal, &selection, &target, deadline).await {
@@ -2526,7 +2729,7 @@ async fn back(
                     if let Some(entry) = entries.get_mut(key) {
                         entry.away = false;
                         entry.revision = target.revision.clone();
-                        entry.cap = selection.cap(&target);
+                        entry.cap = selection.cap(target.lease_limit);
                     }
                     return Ok(target);
                 }
@@ -2538,6 +2741,67 @@ async fn back(
         }
         tokio::time::sleep_until(deadline.min(now + Duration::from_secs(1))).await;
     }
+}
+
+/// Gives the booking a new end, `seconds` from when its client attached. The hub's ceiling is for
+/// new bookings: one that exists is held to its own cap, which the receipt promised, so lowering
+/// `lease-max` never ends one that runs. A pool that allows less now keeps it from getting more
+/// than that, and the end it has already stays.
+pub(super) fn renew(
+    shared: &Shared,
+    key: &Key,
+    seconds: u64,
+    guest: Option<&Guest>,
+) -> Response<Body> {
+    let refused = |code| {
+        refuse(
+            shared,
+            StatusCode::CONFLICT,
+            code,
+            "Booking cannot be renewed.",
+            None,
+        )
+    };
+    let place = {
+        let entries = (shared.bookings.live)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match entries.get(key) {
+            Some(entry) => entry.host.clone(),
+            None => return no_such_booking(shared),
+        }
+    };
+    // Asked before the bookings are locked again: it looks at the Macs.
+    let pool = shared.pool_limit(&place).map(|limit| limit.as_secs());
+    let mut entries = (shared.bookings.live)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = entries.get_mut(key) else {
+        return no_such_booking(shared);
+    };
+    if let Some(refusal) = handover::lapsed(shared, entry, guest) {
+        return refusal;
+    }
+    let most = pool.map_or(entry.cap, |pool| pool.min(entry.cap));
+    let refusal = match (entry.over(), &entry.lifetime) {
+        (Some(code), _) => Some(code),
+        (None, Some(_)) if seconds > most => Some(Code::LeaseTooLong),
+        (None, Some(lifetime)) if entry.status == "attached" => match lifetime.renew(seconds) {
+            true => None,
+            false if lifetime.over() => Some(Code::HoldEnded),
+            false => Some(Code::InvalidLength),
+        },
+        _ => Some(Code::NotReady),
+    };
+    if let Some(code) = refusal {
+        return refused(code);
+    }
+    if let Some(facts) = &entry.facts {
+        crate::operations::bookings::renewed(shared, facts, seconds);
+    }
+    entry.note(shared);
+    let receipt = entry.receipt_for(shared, guest.is_some());
+    json_response(shared, StatusCode::OK, receipt)
 }
 
 fn booking_facts(shared: &Shared, key: &Key) -> Option<crate::operations::bookings::Facts> {
@@ -2590,14 +2854,14 @@ async fn reserve<'a>(
     let result = if selection.wait() == 0 {
         shared.reserve_agent_for(host, device, revision, Some(principal))
     } else {
-        let (ticket, priority) = {
+        let (ticket, priority, turn) = {
             let entries = shared
                 .bookings
                 .live
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let entry = entries.get(key).unwrap();
-            (entry.ticket.clone(), entry.priority)
+            (entry.ticket.clone(), entry.priority, entry.turn)
         };
         let wait = shared.wait_with_ticket(
             host,
@@ -2606,7 +2870,7 @@ async fn reserve<'a>(
             principal,
             deadline,
             ticket.clone(),
-            crate::fleet::Rank::new(priority),
+            turns::rank(priority, turn),
         );
         tokio::pin!(wait);
         // Recorded as queued only when the device is not free at once.
@@ -2656,6 +2920,8 @@ async fn hold(
     let hash = &key.0;
     let facts = selection.facts(shared, key, (host, &target.device, &target.summary));
     holding.granted(target.summary["name"].as_str());
+    // The pools may have changed while the booking waited. From here on it keeps this one.
+    let cap = selection.cap(shared.pool_limit(host));
     let (sender, receiver) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(15);
     {
@@ -2679,13 +2945,14 @@ async fn hold(
             entry.choosing = false;
             entry.places.clear();
             entry.openings.clear();
+            entry.line = None;
             entry.chosen = Some((target.session().to_owned(), target.revision.clone()));
             entry.host = target.host.clone();
             entry.device = target.device.clone();
             entry.revision = target.revision.clone();
-            entry.cap = selection.cap(target);
             entry.facts = Some(facts);
         }
+        entry.cap = cap;
         entry.note(shared);
     }
     if let Some(facts) = booking_facts(shared, key) {
@@ -2698,6 +2965,9 @@ async fn hold(
             .and_then(|entry| entry.queue_ms)
             .unwrap_or(0);
         crate::operations::bookings::granted(shared, &facts, queue_ms);
+    }
+    if selection.until_my_turn {
+        turns::over(shared, key);
     }
     let attach = async {
         let mut request = receiver.await.ok()?;
@@ -2724,7 +2994,6 @@ async fn hold(
         return ("revoked", Code::TokenRevoked);
     }
     let attach_start = Instant::now();
-    let cap = selection.cap(target);
     let initial = selection.lease().min(cap);
     let (sender, expires) = watch::channel(attach_start + Duration::from_secs(initial));
     let lifetime = Lifetime {
@@ -2792,6 +3061,8 @@ async fn hold(
                 first_frame: OnceLock::new(),
                 tier: Mutex::default(),
                 guest: entry.handover.as_ref().and_then(handover::Handover::guest),
+                screen: Default::default(),
+                key: key.clone(),
             });
             entry.measurements = Some(measurements.clone());
             entry.lifetime = Some(lifetime);
@@ -2888,6 +3159,7 @@ mod tests {
     fn a_request_names_a_device_or_a_few_or_what_it_must_be_and_only_one_of_the_three() {
         let (one, two) = ("A".repeat(43), "B".repeat(43));
         let pair = |id: &str| json!({"sessionId": id, "revision": one});
+        let earlier = "1800000000-00000000-0000-4000-8000-00000000a001";
         for good in [
             json!({"sessionId": one, "revision": two}),
             json!({"candidates": [pair(&one), pair(&two)]}),
@@ -2896,6 +3168,8 @@ mod tests {
             json!({"match": {}, "serviceTier": {"name": "lean", "keep": ["push"]}}),
             json!({"match": {}, "serviceTier": {"name": "lean", "except": ["photos"]}}),
             json!({"match": {}, "retention": "none"}),
+            json!({"match": {"device": "iPhone 17 Pro", "os": "27.1"}, "untilMyTurn": true}),
+            json!({"match": {}, "untilMyTurn": true, "follows": earlier}),
         ] {
             assert_eq!(asked(good.clone()).check(), Ok(()), "{good}");
         }
@@ -2920,6 +3194,23 @@ mod tests {
             (
                 json!({"match": {}, "retention": "kept"}),
                 choice::RETENTION_RULE,
+            ),
+            // Only a booking that chooses can wait until it is its turn, and it has no other wait.
+            (
+                json!({"sessionId": one, "revision": two, "untilMyTurn": true}),
+                "goes with match",
+            ),
+            (
+                json!({"match": {}, "untilMyTurn": true, "waitSeconds": 5}),
+                "without waitSeconds",
+            ),
+            (
+                json!({"match": {}, "follows": earlier}),
+                "an earlier booking",
+            ),
+            (
+                json!({"match": {}, "untilMyTurn": true, "follows": "mine"}),
+                "an earlier booking",
             ),
         ] {
             let said = asked(bad.clone()).check().unwrap_err();
@@ -2947,6 +3238,10 @@ mod tests {
             json!({"match": {}, "serviceTier": {"name": "lean", "except": ["push"]}}),
             json!({"candidates": [{"sessionId": id, "revision": id}]}),
             json!({"sessionId": id, "revision": id}),
+            json!({"match": {"device": "iPhone 17 Pro"}}),
+            json!({"match": {"device": "iPhone 17 Pro", "os": "newest"}}),
+            json!({"match": {}, "untilMyTurn": true}),
+            json!({"match": {}, "untilMyTurn": true, "follows": "one"}),
         ];
         let prints: std::collections::HashSet<_> = requests
             .iter()
@@ -2975,6 +3270,11 @@ mod tests {
         // One that named no wait has the hub's.
         let told = asked(json!({"match": {"platform": "ios"}})).told(Some(120));
         assert_eq!(told["waitSeconds"], 120);
+        assert_eq!(told["untilMyTurn"], Value::Null);
+        // One without an end is the longest wait of all.
+        let told = asked(json!({"match": {}, "untilMyTurn": true})).told(Some(120));
+        assert_eq!(told["waitSeconds"], turns::UNTIL);
+        assert_eq!(told["untilMyTurn"], true);
     }
 
     #[test]
@@ -3069,15 +3369,11 @@ mod tests {
     #[test]
     fn an_ended_booking_is_remembered_for_the_time_the_operator_chose() {
         let key = ("run".to_owned(), "booking".to_owned());
+        let folder = tempfile::tempdir().unwrap();
+        let history = crate::history::History::open(folder.path(), now()).unwrap();
         let bookings = Bookings {
-            live: Mutex::default(),
-            denied: Mutex::default(),
-            handed: Mutex::default(),
-            listeners: Default::default(),
-            order: Default::default(),
-            deciding: Mutex::default(),
-            observers: tokio::sync::Semaphore::new(1),
             interrupted: HashMap::from([(request_hash(&key), "selection".to_owned())]),
+            ..Bookings::load(&history).unwrap()
         };
         let at = |ago: i64| now() - ago;
         assert!(bookings.previous(&key, at(0), 3600).is_some());
@@ -3156,7 +3452,7 @@ mod tests {
         entries.insert(key(0), entry(true, at - 5000, "a"));
         entries.insert(key(1), entry(true, at - 90_000, "a"));
         entries.insert(key(2), entry(false, at - 90_000, "a"));
-        forget_finished(&mut entries, at, 7200);
+        forget_finished(&mut entries, at, 7200, 1000);
         assert!(entries.contains_key(&key(0)));
         assert!(
             !entries.contains_key(&key(1)),
@@ -3165,18 +3461,35 @@ mod tests {
         assert!(entries.contains_key(&key(2)), "never an unfinished one");
         // Past the bound the oldest of those over an hour old go first; newer ones stay.
         let mut entries = HashMap::new();
-        for n in 0..FINISHED_KEPT + 10 {
+        for n in 0..1010 {
             entries.insert(key(n), entry(true, at - 4000 - n as i64, "a"));
         }
         entries.insert(key(99_999), entry(true, at - 10, "a"));
-        forget_finished(&mut entries, at, 86_400);
-        assert_eq!(entries.len(), FINISHED_KEPT);
+        forget_finished(&mut entries, at, 86_400, 1000);
+        assert_eq!(entries.len(), 1000);
         assert!(entries.contains_key(&key(99_999)));
         assert!(entries.contains_key(&key(0)));
-        assert!(
-            !entries.contains_key(&key(FINISHED_KEPT + 9)),
-            "the oldest went"
-        );
+        assert!(!entries.contains_key(&key(1009)), "the oldest went");
+    }
+
+    #[test]
+    fn a_run_is_marked_closed_only_while_the_hours_records_have_room() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE booking_requests (
+                 request_hash TEXT PRIMARY KEY, selection_hash TEXT NOT NULL,
+                 created INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let at = 1_800_000_000;
+        assert!(mark_closed(&db, "one", "a", at, 2));
+        assert!(mark_closed(&db, "two", "b", at, 2));
+        assert!(!mark_closed(&db, "three", "c", at, 2), "no room left");
+        // A run already marked stays closed, and a larger bound makes room.
+        assert!(mark_closed(&db, "one", "a", at, 2));
+        assert!(mark_closed(&db, "three", "c", at, 3));
+        // Records of more than an hour ago do not count.
+        assert!(mark_closed(&db, "four", "d", at + 3601, 1));
     }
 
     #[test]

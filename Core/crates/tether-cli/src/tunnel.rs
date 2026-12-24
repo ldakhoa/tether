@@ -21,8 +21,14 @@ pub struct Request {
 }
 
 pub fn run(request: &Request, options: &Options, json_output: bool) -> Result<(), Failure> {
-    let socket = session::context(options).socket_path;
+    let context = session::context(options);
+    let socket = context.socket_path.clone();
     if tether_mcp::try_connect(&socket).is_none() {
+        if let Some(hub) = (context.local_use_off)() {
+            return Err(session::unreachable(tether_mcp::failure::local_use_off(
+                &hub,
+            )));
+        }
         return Err(Failure::new(
             exit::UNREACHABLE,
             "Tether is not running or its MCP server is off. Start Tether and enable its MCP server first.",

@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::workers::recover::{Guests, SIMULATORS};
 use tether_fleet_client::worker::Kind;
 
 const SIMULATOR: &str =

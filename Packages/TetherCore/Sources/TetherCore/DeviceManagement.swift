@@ -59,6 +59,18 @@ public struct SimulatorServiceTier: Hashable, Sendable, Codable {
         case gameCenter = "game-center"
         case findMy = "find-my"
         case screenTime = "screen-time"
+        // Only an Android emulator has these. It shares `maps`, `photos`, `mail` and `calendar`.
+        case assistant, youtube, music, drive, wellbeing, car
+
+        /// The features an Android emulator can keep. Everything else belongs to simulators.
+        public static let emulator: Set<Self> = [
+            .maps, .photos, .mail, .calendar, .assistant, .youtube, .music, .drive, .wellbeing, .car,
+        ]
+
+        /// The features a simulator can keep or turn off.
+        public static let simulator = Set(allCases).subtracting([.assistant, .youtube, .music, .drive, .wellbeing, .car])
+
+        static func known(to kind: DeviceKind) -> Set<Self> { kind == .emulator ? emulator : simulator }
     }
 
     public let name: Name
@@ -85,6 +97,48 @@ public struct SimulatorServiceTier: Hashable, Sendable, Codable {
         guard (2...3).contains(parts.count), parts.allSatisfy({ UInt($0) != nil && !$0.hasPrefix("+") }),
               let major = UInt(parts[0]), let minor = UInt(parts[1]) else { return false }
         return major > 18 || (major == 18 && minor >= 5)
+    }
+
+    /// Whether a device of this kind can run this tier with the features it names. An Android
+    /// emulator can keep groups of its bundled apps, and turns off nothing beyond the tier.
+    public func fits(kind: DeviceKind, platform: DevicePlatform?, version: String?) -> Bool {
+        switch kind {
+        case .simulator:
+            Self.supports(platform: platform, version: version) && keep.union(except).isSubset(of: Feature.simulator)
+        case .emulator:
+            platform == .android && except.isEmpty && keep.isSubset(of: Feature.emulator)
+        case .physical: false
+        }
+    }
+}
+
+public extension SimulatorServiceTier {
+    /// The features whose services the lean tier turns off.
+    static let leanFeatures: Set<Feature> = [.siri, .keychainSync, .homekit, .imessage, .news, .findMy, .screenTime]
+
+    /// What a feature needs: keeping the first keeps the others.
+    static let dependencies: [Feature: Set<Feature>] = [
+        .appStore: [.storekit], .storekit: [.icloud, .wallet], .siri: [.spotlight], .keychainSync: [.icloud],
+        .icloud: [.push], .reminders: [.calendar], .mail: [.icloud], .photos: [.icloud], .homekit: [.keychainSync],
+        .imessage: [.contacts, .icloud], .wallet: [.push], .gameCenter: [.icloud], .findMy: [.icloud],
+    ]
+
+    /// The features whose groups of services are off on a simulator with this tier.
+    var switchedOff: Set<Feature> {
+        var off: Set<Feature> = switch name {
+        case .stock: []
+        case .lean: Self.leanFeatures.union(except)
+        case .slim: Set(Feature.allCases)
+        }
+        var kept = keep
+        var remaining = Array(kept)
+        while let feature = remaining.popLast() {
+            for needed in Self.dependencies[feature] ?? [] where kept.insert(needed).inserted {
+                remaining.append(needed)
+            }
+        }
+        if name != .stock { off.subtract(kept) }
+        return off
     }
 }
 

@@ -149,6 +149,14 @@ impl FfiHubLinkHost for Sessions {
     async fn flow_video(&self, _: String, _: String, _: FfiFlowVideoRequest) -> FfiFlowVideoResult {
         FfiFlowVideoResult::Unavailable
     }
+    async fn flow_network(
+        &self,
+        _: String,
+        _: String,
+        _: FfiFlowNetworkRequest,
+    ) -> Option<FfiFlowNetworkState> {
+        None
+    }
     async fn session_grace(&self, _: u64) {}
     async fn disconnect_grace(&self, _: u64) {}
     async fn members(&self, _: Vec<String>, _: Vec<String>, _: bool) {}
@@ -273,7 +281,7 @@ impl Path {
 
     fn open_as(&self, device: &str) -> Option<Arc<dyn DeviceAgent>> {
         tether_device_agent::open(tether_device_agent::Opening {
-            host: Arc::new(swift::Sessions(self.sessions.clone())),
+            host: Arc::new(swift::Sessions(self.sessions.clone(), None)),
             tools: self.tools.clone(),
             device: device.into(),
             watch_size: FrameSize::negotiated(None),
@@ -283,6 +291,7 @@ impl Path {
             start_seconds: 360,
             folder: self.dir.path().join(LEASE_FOLDER),
             shell: None,
+            screens: None,
         })
     }
 

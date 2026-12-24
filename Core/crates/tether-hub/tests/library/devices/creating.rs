@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use tether_hub_link::Connector;
 use tether_hub_link::agent::services::ServiceTier;
-use tether_hub_link::creation::{Entry, Failure, Installed, MOST, Offer, Rules};
+use tether_hub_link::creation::{Entry, Failure, Installed, Loadable, MOST, Offer, Rules};
 use tether_hub_link::protocol::DeviceSummary;
 use tokio::sync::Notify;
 
@@ -13,7 +13,7 @@ use super::admission::{Setup, booking, one};
 use super::choices::attach;
 use super::*;
 
-fn phone(model: &str, os: &str) -> Entry {
+pub(super) fn phone(model: &str, os: &str) -> Entry {
     Entry {
         platform: "iOS".into(),
         model_key: format!("apple/{model}"),
@@ -28,7 +28,7 @@ fn phone(model: &str, os: &str) -> Entry {
     }
 }
 
-fn pixel() -> Entry {
+pub(super) fn pixel() -> Entry {
     Entry {
         platform: "android".into(),
         model_key: "google/pixel-9".into(),
@@ -46,26 +46,118 @@ const MADE: &str = "00000000-0000-0000-0000-00000000A0C1";
 /// A disposable worker without a device that has `installed` on its Mac, and makes one of it when
 /// the hub asks.
 #[derive(Default)]
-struct Worker {
-    installed: Vec<Entry>,
+pub(super) struct Worker {
+    installed: Mutex<Vec<Entry>>,
+    /// The models it could make with a system it lacks, and the mark of its computer.
+    models: Vec<Loadable>,
+    mark: Option<String>,
+    /// Devices that were there before, which nobody deletes.
+    kept: Vec<DeviceSummary>,
     /// Set for a worker that goes on with making the device only when the test lets it.
     held: Option<Notify>,
     fails: Option<Failure>,
+    /// Why the Mac has no room now, and when it said so.
+    pub(super) no_room: Mutex<Option<Failure>>,
+    pub(super) declined: Mutex<Vec<Instant>>,
+    /// The pool of a slot that can become either kind of device, and the place it took.
+    pool: Option<Arc<Pool>>,
+    place: Mutex<Option<usize>>,
     device: Mutex<Option<DeviceSummary>>,
     asked: AtomicUsize,
     discarded: AtomicBool,
 }
 
+/// The places of one Mac's pool. The first ones are for simulators alone.
+pub(super) struct Pool {
+    simulators_only: usize,
+    taken: Mutex<Vec<bool>>,
+}
+
+impl Pool {
+    pub(super) fn new(simulators_only: usize, total: usize) -> Arc<Self> {
+        Arc::new(Self {
+            simulators_only,
+            taken: Mutex::new(vec![false; total]),
+        })
+    }
+
+    fn free(&self, taken: &[bool], kind: &str) -> Option<usize> {
+        let first = if kind == "simulator" {
+            0
+        } else {
+            self.simulators_only
+        };
+        (first..taken.len()).find(|place| !taken[*place])
+    }
+
+    fn is_full(&self, kind: &str) -> bool {
+        self.free(&self.taken.lock().unwrap(), kind).is_none()
+    }
+
+    fn take(&self, kind: &str) -> Option<usize> {
+        let mut taken = self.taken.lock().unwrap();
+        let place = self.free(&taken, kind)?;
+        taken[place] = true;
+        Some(place)
+    }
+
+    fn give_back(&self, place: usize) {
+        self.taken.lock().unwrap()[place] = false;
+    }
+}
+
 impl Worker {
-    fn new(installed: Vec<Entry>) -> Self {
+    /// A slot that becomes whatever is asked for first, on a Mac with this pool.
+    pub(super) fn either(installed: Vec<Entry>, pool: &Arc<Pool>) -> Arc<Self> {
+        Arc::new(Self {
+            pool: Some(pool.clone()),
+            ..Self::new(installed)
+        })
+    }
+
+    pub(super) fn new(installed: Vec<Entry>) -> Self {
         Self {
-            installed,
+            installed: Mutex::new(installed),
             ..Default::default()
         }
     }
 
+    /// One on the computer `mark` whose tools know `models`.
+    pub(super) fn on(mark: &str, installed: Vec<Entry>, models: Vec<Loadable>) -> Self {
+        Self {
+            models,
+            mark: Some(mark.into()),
+            ..Self::new(installed)
+        }
+    }
+
+    /// Its computer has one system more now.
+    pub(super) fn gets(&self, entry: Entry) {
+        self.installed.lock().unwrap().push(entry);
+    }
+
+    /// A Mac that keeps these devices and makes none.
+    pub(super) fn keeps(kept: Vec<DeviceSummary>) -> Self {
+        Self {
+            kept,
+            ..Default::default()
+        }
+    }
+
+    /// One whose Mac has no room for a device.
+    pub(super) fn full(installed: Vec<Entry>, reason: Failure) -> Arc<Self> {
+        Arc::new(Self {
+            no_room: Mutex::new(Some(reason)),
+            ..Self::new(installed)
+        })
+    }
+
+    pub(super) fn goes_on(&self) {
+        self.held.as_ref().unwrap().notify_one();
+    }
+
     /// One that waits until the test lets it go on.
-    fn held(installed: Vec<Entry>) -> Arc<Self> {
+    pub(super) fn held(installed: Vec<Entry>) -> Arc<Self> {
         Arc::new(Self {
             held: Some(Notify::new()),
             ..Self::new(installed)
@@ -80,16 +172,30 @@ impl Worker {
         }
     }
 
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 
-    async fn takes_it_away(&self) {
+    pub(super) async fn takes_it_away(&self) {
         eventually("the worker takes the device away", async || {
             self.discarded.load(Ordering::SeqCst)
         })
         .await;
     }
+}
+
+/// A simulator or an emulator of `entry`, as a Mac lists it.
+pub(super) fn device(entry: &Entry, id: &str, state: &str) -> DeviceSummary {
+    let mut device = StandIn::new(&entry.name).devices[0].clone();
+    device.id = id.into();
+    device.kind = entry.kind().into();
+    device.platform = entry.platform.clone();
+    device.os_version = Some(entry.os_version.clone());
+    device.model = Some(entry.name.clone());
+    device.worker_image = Some(entry.image.clone());
+    device.traits = entry.traits();
+    device.state = state.into();
+    device
 }
 
 /// An agent's hold on the device that was made.
@@ -126,7 +232,8 @@ impl HostActions for Worker {
         Err("no".into())
     }
     async fn devices(&self) -> Vec<DeviceSummary> {
-        self.device.lock().unwrap().iter().cloned().collect()
+        let made = self.device.lock().unwrap().clone();
+        self.kept.iter().cloned().chain(made).collect()
     }
     fn reports_traits(&self) -> bool {
         true
@@ -136,7 +243,7 @@ impl HostActions for Worker {
         device: String,
         _: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn DeviceAgent>> {
-        assert_eq!(device, MADE);
+        assert!(device == MADE || self.kept.iter().any(|own| own.id == device));
         Some(Arc::new(Guest))
     }
     fn allows_agents(&self) -> bool {
@@ -146,12 +253,42 @@ impl HostActions for Worker {
         true
     }
     fn single_use(&self) -> bool {
+        self.kept.is_empty()
+    }
+    fn machine(&self) -> Option<String> {
+        // Without a mark a worker stands for a Mac of its own.
+        self.mark.clone()
+    }
+    fn supports_rescan(&self) -> bool {
         true
+    }
+    fn is_full(&self, kind: &str) -> bool {
+        self.pool.as_ref().is_some_and(|pool| pool.is_full(kind))
+    }
+    fn no_room(&self, kind: &str) -> Option<Failure> {
+        let mut reason = *self.no_room.lock().unwrap();
+        if let Some(pool) = &self.pool {
+            let place = pool.take(kind);
+            if place.is_none() {
+                reason = Some(Failure::PoolFull);
+            }
+            *self.place.lock().unwrap() = place;
+        }
+        if reason.is_some() {
+            self.declined.lock().unwrap().push(Instant::now());
+        }
+        reason
     }
     async fn installed(&self) -> Option<Installed> {
         Some(Installed {
-            offers: self.installed.iter().map(Self::offer).collect(),
-            capabilities: Default::default(),
+            offers: (self.installed.lock().unwrap().iter())
+                .map(Self::offer)
+                .collect(),
+            kinds: ["simulator", "emulator"]
+                .map(|kind| (kind.to_owned(), Default::default()))
+                .into(),
+            models: self.models.clone(),
+            ..Installed::default()
         })
     }
     async fn create_device(&self, template: String, runtime: String) -> Result<String, Failure> {
@@ -166,17 +303,11 @@ impl HostActions for Worker {
             let offer = Self::offer(entry);
             offer.template == template && offer.runtime == runtime
         };
-        let entry = self.installed.iter().find(wanted).unwrap();
-        let mut device = StandIn::new(&entry.name).devices[0].clone();
-        device.id = MADE.into();
-        device.kind = entry.kind().into();
-        device.platform = entry.platform.clone();
-        device.os_version = Some(entry.os_version.clone());
-        device.model = Some(entry.name.clone());
-        device.worker_image = Some(entry.image.clone());
-        device.traits = entry.traits();
-        device.state = "shutdown".into();
-        *self.device.lock().unwrap() = Some(device);
+        let entry = (self.installed.lock().unwrap().iter())
+            .find(wanted)
+            .cloned()
+            .unwrap();
+        *self.device.lock().unwrap() = Some(device(&entry, MADE, "shutdown"));
         Ok(MADE.into())
     }
     async fn boot_created(&self, _: Option<ServiceTier>) -> Result<(), Failure> {
@@ -191,15 +322,20 @@ impl HostActions for Worker {
     fn discard_created(&self) {
         self.discarded.store(true, Ordering::SeqCst);
         *self.device.lock().unwrap() = None;
+        if let Some(place) = self.place.lock().unwrap().take() {
+            self.pool.as_ref().unwrap().give_back(place);
+        }
     }
 }
 
-const PHONES: &str = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]}"#;
+pub(super) const PHONES: &str = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]}"#;
 const PIXELS: &str = r#"{"platform":"android","models":["*"],"os":["*"]}"#;
-const ALL_PHONES: &str = r#"{"platform":"ios","models":["*"],"os":["*"]}"#;
+/// Slots that become whatever is asked for first.
+pub(super) const ANYTHING: &str = r#"{"platform":"any","models":["*"],"os":["*"]}"#;
+pub(super) const ALL_PHONES: &str = r#"{"platform":"ios","models":["*"],"os":["*"]}"#;
 
 /// Connects a worker with these rules, which a Mac without a slot of this kind does not have.
-async fn connect(
+pub(super) async fn connect(
     fleet: &Fleet,
     token: &str,
     page: &PageServer,
@@ -216,7 +352,7 @@ async fn connect(
         .await
 }
 
-async fn host_token(setup: &Setup, name: &str) -> String {
+pub(super) async fn host_token(setup: &Setup, name: &str) -> String {
     let body = json!({"action":"token","name":name,"host":true,"devices":false,"write":false});
     let made = ok(send(&setup.fleet, &setup.cookie, "POST", "/api/account", body).await);
     made["token"].as_str().unwrap().to_owned()
@@ -371,20 +507,62 @@ async fn a_token_of_another_pool_learns_of_no_catalog() {
     setup.stop().await;
 }
 
+/// Macs of workers are mostly added on the hub's computer and belong to no account.
+#[tokio::test]
+async fn a_pool_lends_a_mac_that_was_added_on_the_hubs_computer() {
+    let mut setup = Setup::new("catalog-pool-host", vec![]).await;
+    let page = PageServer::start("mac").await;
+    let named = setup.fleet.add_mac("Rack 1");
+    let unnamed = setup.fleet.add_mac("Rack 2");
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let tokens = account["tokens"].as_array().unwrap();
+    let device = &tokens.iter().find(|one| one["name"] == "Device").unwrap()["id"];
+    std::fs::write(
+        setup.fleet.state_dir.join("device-pools.json"),
+        json!([{"mac": "rack-1", "mode": "single_use", "tokens": [device]}]).to_string(),
+    )
+    .unwrap();
+    setup.fleet.restart().await;
+    let other = connect(
+        &setup.fleet,
+        &unnamed,
+        &page,
+        Worker::new(vec![phone("iphone-17-pro", "26.2")]),
+        Some(PHONES),
+    )
+    .await;
+    let worker = Worker::new(vec![pixel()]);
+    let mac = connect(&setup.fleet, &named, &page, worker, Some(PIXELS)).await;
+    eventually("the pool's token sees its Mac", async || {
+        names(&catalog(&setup, "").await).contains(&"Pixel 9".to_owned())
+    })
+    .await;
+    // The other Mac connected before, and has no row.
+    assert_eq!(names(&catalog(&setup, "").await), ["Pixel 9"]);
+    mac.stop().await;
+    other.stop().await;
+    setup.stop().await;
+}
+
 /// A hub with one Mac's token, and the page server its workers use.
-async fn hub(name: &str) -> (Setup, PageServer, String) {
+pub(super) async fn hub(name: &str) -> (Setup, PageServer, String) {
     let setup = Setup::new(name, vec![]).await;
     let page = PageServer::start("mac").await;
     let token = host_token(&setup, "Studio").await;
     (setup, page, token)
 }
 
-fn pro() -> Vec<Entry> {
+pub(super) fn pro() -> Vec<Entry> {
     vec![phone("iphone-17-pro", "26.4")]
 }
 
 /// Connects `worker` and waits until its slot is open.
-async fn open(setup: &Setup, page: &PageServer, token: &str, worker: &Arc<Worker>) -> Connector {
+pub(super) async fn open(
+    setup: &Setup,
+    page: &PageServer,
+    token: &str,
+    worker: &Arc<Worker>,
+) -> Connector {
     let mac = connect(&setup.fleet, token, page, worker.clone(), Some(PHONES)).await;
     eventually("the slot is open", async || slots(setup).await == 1).await;
     mac
@@ -414,7 +592,7 @@ async fn not_there(setup: &Setup) {
     assert_eq!(answer.json()["code"], "requirements");
 }
 
-async fn at(setup: &Setup, id: &str, stage: &str) -> Value {
+pub(super) async fn at(setup: &Setup, id: &str, stage: &str) -> Value {
     setup
         .seen(id, stage, |receipt| receipt["creation"]["stage"] == stage)
         .await

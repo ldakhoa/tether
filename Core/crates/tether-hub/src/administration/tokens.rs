@@ -319,17 +319,8 @@ async fn create_for(shared: &Arc<Shared>, by: &By, body: &Value, text: bool) -> 
     let (Ok(Some(kind)), Ok(Some(name)), Ok(Some(person)), Ok(pool)) = fields else {
         return unreadable();
     };
-    let scope = match kind {
-        "view" => Scope::default(),
-        "build" => Scope {
-            write: true,
-            ..Scope::default()
-        },
-        "device" => Scope {
-            devices: true,
-            ..Scope::default()
-        },
-        _ => return unreadable(),
+    let Some(scope) = Scope::of_kind(kind) else {
+        return unreadable();
     };
     let days = match &body["days"] {
         Value::Null => None,
@@ -338,7 +329,7 @@ async fn create_for(shared: &Arc<Shared>, by: &By, body: &Value, text: bool) -> 
             None => return unreadable(),
         },
     };
-    // The hub does not write `device-pools.json`: it says which rows take the new token.
+    // Making a token does not change `device-pools.json`: the answer says which rows take it.
     let pool = match pool {
         None => None,
         Some(_) if !scope.devices => {
@@ -410,7 +401,7 @@ fn write_token(answer: &Value, out: &mut Vec<u8>) -> io::Result<()> {
         let macs = answer["pool"]["macs"].as_array();
         writeln!(
             out,
-            "This hub has device pools, so the token holds no device yet. Add its ID to \"tokens\" in\ndevice-pools.json{} and start the hub again.",
+            "This hub has device pools, so the token holds no device yet. Add its ID to \"tokens\" in\ndevice-pools.json{}, there or on the fleet page.",
             if macs.is_some() {
                 " for these Macs,"
             } else {

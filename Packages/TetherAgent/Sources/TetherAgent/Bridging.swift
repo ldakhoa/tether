@@ -59,9 +59,9 @@ func bridging<T>(_ body: () async throws -> T) async throws -> T {
     }
 }
 
-/// As `bridging`, for an agent's call that stops a device.
-func stopping(_ body: () async throws -> Void) async throws {
-    try await bridging { try await DeviceStopReason.$current.withValue(.tool) { try await body() } }
+/// As `bridging`, for a call that stops a device: an agent's, or the one `reason` names.
+func stopping(for reason: DeviceStopReason = .tool, _ body: () async throws -> Void) async throws {
+    try await bridging { try await DeviceStopReason.$current.withValue(reason) { try await body() } }
 }
 
 // MARK: Devices

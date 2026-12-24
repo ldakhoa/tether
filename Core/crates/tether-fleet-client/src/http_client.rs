@@ -62,9 +62,10 @@ pub(crate) const BOOKING_TIMEOUT: Duration =
     UPLOAD_TIMEOUT.saturating_add(tether_hub_link::metadata::LONGEST_DECISION);
 /// How long a renewal waits.
 pub(crate) const RENEWAL_TIMEOUT: Duration = UPLOAD_TIMEOUT;
-/// The longest answer to an administrator, such as a page of events, and how long it may take.
+/// The longest answer to an administrator, such as a page of events, and how long it may take: a
+/// hub that asks a worker's supervisor for something waits half a minute itself.
 const ADMINISTRATION_LIMIT: usize = 8 * 1024 * 1024;
-const ADMINISTRATION_TIMEOUT: Duration = Duration::from_secs(30);
+const ADMINISTRATION_TIMEOUT: Duration = Duration::from_secs(45);
 /// How long the hub may say nothing on a stream of events: three of its heartbeats.
 const SILENCE: Duration = Duration::from_secs(45);
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -200,7 +201,8 @@ pub fn probe_hub_health(
 /// What proves who asks, with the token itself where it may come from a file.
 struct Authorization {
     token: Option<String>,
-    header: HeaderValue,
+    /// None for a client that has no token yet and asks for one.
+    header: Option<HeaderValue>,
 }
 
 pub struct HttpClient {
@@ -219,31 +221,51 @@ pub struct HttpClient {
     agent: AgentLabel,
 }
 
+/// The address of a hub, which is spoken to without TLS on this computer only.
+fn hub_url(raw: &str, option: &str) -> Result<RemoteUrl, String> {
+    let url = RemoteUrl::origin(raw, option)?;
+    if !url.tls()
+        && url.host() != "localhost"
+        && !url
+            .host()
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err(format!("{option} requires HTTPS except on loopback"));
+    }
+    Ok(url)
+}
+
 impl HttpClient {
     pub fn hub(raw: &str, option: &str, token: Option<&str>) -> Result<Self, String> {
-        let url = RemoteUrl::origin(raw, option)?;
-        if !url.tls()
-            && url.host() != "localhost"
-            && !url
-                .host()
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        {
-            return Err(format!("{option} requires HTTPS except on loopback"));
-        }
+        let url = hub_url(raw, option)?;
         let auth = token
             .filter(|value| value.len() <= 4096)
             .and_then(|value| authorization(value).ok())
             .ok_or_else(|| format!("{option} requires a valid TETHER_HUB_API_TOKEN"))?;
-        let headers = service_headers::fleet()?;
-        let mut client =
-            Self::new(url, auth).map_err(|_| String::from("could not initialize hub transport"))?;
-        client.headers = headers;
+        let client = Self::of_hub(url, Some(auth))?;
         client.authorization().token = token.map(str::to_owned);
         Ok(client)
     }
 
+    /// A client without a token, for a command line that is about to be signed in.
+    pub fn hub_without_token(raw: &str, option: &str) -> Result<Self, String> {
+        Self::of_hub(hub_url(raw, option)?, None)
+    }
+
+    fn of_hub(url: RemoteUrl, authorization: Option<HeaderValue>) -> Result<Self, String> {
+        let headers = service_headers::fleet()?;
+        let mut client = Self::with(url, authorization)
+            .map_err(|_| String::from("could not initialize hub transport"))?;
+        client.headers = headers;
+        Ok(client)
+    }
+
     pub fn new(url: RemoteUrl, authorization: HeaderValue) -> Result<Self, RpcError> {
+        Self::with(url, Some(authorization))
+    }
+
+    fn with(url: RemoteUrl, authorization: Option<HeaderValue>) -> Result<Self, RpcError> {
         let tls = url.tls().then(tls_connector).transpose()?;
         let runtime = Builder::new_current_thread()
             .enable_all()
@@ -287,7 +309,7 @@ impl HttpClient {
         };
         *authorization = Authorization {
             token: Some(token),
-            header,
+            header: Some(header),
         };
         true
     }
@@ -794,12 +816,14 @@ impl HttpClient {
             .method(method)
             .uri(hub.map_or_else(|| self.url.mcp_path(), |request| request.path))
             .header(HOST, self.url.authority())
-            .header(AUTHORIZATION, authorization)
             .header(CONNECTION, "close")
             .header(
                 CONTENT_TYPE,
                 hub.map_or("application/json", |request| request.mime),
             );
+        if let Some(authorization) = authorization {
+            request = request.header(AUTHORIZATION, authorization);
+        }
         if let Some(hub) = hub {
             request = request
                 .header(ACCEPT, hub.accept)

@@ -85,6 +85,7 @@ pub const OPTIONS: &[(&str, bool)] = &[
     ("clear", false),
     ("level", true),
     ("follow", false),
+    ("apply", false),
 ];
 
 /// Where a command runs. Some exist on one side only, because the other has them already.
@@ -95,6 +96,9 @@ pub enum Side {
     /// `tether-fleet admin`, on another one.
     Far,
 }
+
+/// What [`Call::path`]'s `baselines/remove` answers without `apply`: the Mac would be asked.
+pub const REMOVABLE: &str = "removable";
 
 /// How a request is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,11 +176,20 @@ pub fn begins(word: &str, side: Side) -> bool {
     matches!(
         word,
         "holds" | "release" | "settings" | "token" | "tokens" | "device" | "devices"
-    ) || (side == Side::Far
-        && matches!(
-            word,
-            "status" | "hosts" | "drain" | "resume" | "pools" | "events" | "usage" | "logs"
-        ))
+    ) || (side == Side::Near && word == "account")
+        || (side == Side::Far
+            && matches!(
+                word,
+                "status"
+                    | "hosts"
+                    | "drain"
+                    | "resume"
+                    | "pools"
+                    | "events"
+                    | "usage"
+                    | "logs"
+                    | "baselines"
+            ))
 }
 
 /// One part of a path or query, with everything but plain characters escaped.
@@ -396,6 +409,17 @@ impl Command {
                         .into(),
                 );
             }
+            ["account", "email", old, new] if !far => {
+                allowed("account email", &[])?;
+                Self {
+                    call: Call::post("admin/accounts/email", json!({"old": old, "new": new})),
+                    waits: false,
+                    follows: false,
+                }
+            }
+            ["account", ..] if !far => {
+                return Err("account takes email <address now> <new address>.".into());
+            }
             ["status"] if far => {
                 allowed("status", &[])?;
                 read("admin/status")
@@ -407,6 +431,29 @@ impl Command {
             ["pools"] if far => {
                 allowed("pools", &[])?;
                 read("admin/pools")
+            }
+            ["baselines"] | ["baselines", "list"] if far => {
+                allowed("baselines", &[])?;
+                read("admin/baselines")
+            }
+            ["baselines", "remove", id] if far => {
+                allowed("baselines remove", &["host", "apply"])?;
+                let host = value("host").ok_or("Say which pool: --host <mac>, from baselines.")?;
+                crate::baseline::version(id)?;
+                let body = json!({"baseline": id, "apply": value("apply").is_some()});
+                Self {
+                    call: Call::post(
+                        format!("admin/hosts/{}/baselines/remove", escaped(host)),
+                        body,
+                    ),
+                    waits: false,
+                    follows: false,
+                }
+            }
+            ["baselines", ..] if far => {
+                return Err(
+                    "baselines takes nothing, or remove <name@version> with --host <mac>.".into(),
+                );
             }
             [action @ ("drain" | "resume"), host] if far => {
                 allowed(action, &[])?;
@@ -457,15 +504,15 @@ impl Command {
             _ if far => {
                 return Err(
                     "admin takes status, holds, release, hosts, drain <mac>, resume <mac>, pools, \
-                     device list, device tag <device>, tokens, tokens revoke, events, usage, logs \
-                     or settings."
+                     baselines, baselines remove <name@version>, device list, device tag <device>, \
+                     tokens, tokens revoke, events, usage, logs or settings."
                         .into(),
                 );
             }
             ["token", ..] => {
                 return Err("token takes list, revoke or create.".into());
             }
-            _ => return Err("Say holds, release, settings, token or device.".into()),
+            _ => return Err("Say holds, release, settings, token, device or account.".into()),
         })
     }
 
@@ -502,6 +549,11 @@ impl Command {
         })
     }
 
+    /// Whether the command waits for devices to become free.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
     /// Whether the command changes something: when no answer comes, it may have been done.
     pub fn changes(&self) -> bool {
         self.call.body.is_some()
@@ -519,7 +571,8 @@ fn in_words(call: &mut Call) {
 pub enum Step {
     /// Send [`Session::call`] again after this long.
     Wait(Duration),
-    /// Print this. `complete` is false when a device is not known to be free.
+    /// Print this. `complete` is false when a device is not known to be free, or what a Mac was
+    /// asked for is not done.
     Done { output: String, complete: bool },
     /// The hub refused. `usage` says that the command has to be written differently.
     Refused { message: String, usage: bool },
@@ -559,10 +612,19 @@ impl Session {
             }
             return Step::Wait(POLL);
         }
-        let complete = !self.waits
-            || (settled
-                && (answer["items"].as_array().into_iter().flatten())
-                    .all(|item| item["result"] == RELEASED));
+        // One thing a Mac was asked for says itself what became of it.
+        let one = answer["result"].as_str();
+        let complete = match one {
+            Some(result) => {
+                result == REMOVABLE || result == crate::baseline::removal::Answer::Removed.word()
+            }
+            None => {
+                !self.waits
+                    || (settled
+                        && (answer["items"].as_array().into_iter().flatten())
+                            .all(|item| item["result"] == RELEASED))
+            }
+        };
         let output = if self.json {
             if let Some(fields) = answer.as_object_mut() {
                 fields.remove("text");
@@ -649,6 +711,69 @@ mod tests {
         assert_eq!(events.far(), "/api/operations/events?host=Studio%20Mac");
         let drain = parsed(&["drain", "a/../b"], Side::Far).unwrap();
         assert_eq!(drain.far(), "/api/v1/admin/hosts/a%2F..%2Fb/drain");
+    }
+
+    #[test]
+    fn a_version_is_removed_from_one_macs_pool_and_only_with_apply() {
+        assert_eq!(
+            parsed(&["baselines"], Side::Far).unwrap().far(),
+            "/api/v1/admin/baselines"
+        );
+        let words = ["baselines", "remove", "shop@1", "--host", "Studio Mac"];
+        let look = parsed(&words, Side::Far).unwrap();
+        assert_eq!(
+            look.far(),
+            "/api/v1/admin/hosts/Studio%20Mac/baselines/remove"
+        );
+        assert_eq!(
+            look.body,
+            Some(json!({"baseline": "shop@1", "apply": false}))
+        );
+        let apply = parsed(&[&words[..], &["--apply"]].concat(), Side::Far).unwrap();
+        assert_eq!(
+            apply.body,
+            Some(json!({"baseline": "shop@1", "apply": true}))
+        );
+        for wrong in [
+            &["baselines", "remove", "shop@1", "--apply"][..],
+            &["baselines", "remove", "shop", "--host", "m"],
+            &["baselines", "remove", "--host", "m"],
+            &["baselines", "remove", "shop@1", "shop@2", "--host", "m"],
+            &["baselines", "remove", "shop@1", "--host", "m", "--yes"],
+            &["baselines", "--apply"],
+        ] {
+            assert!(parsed(wrong, Side::Far).is_err(), "{wrong:?}");
+        }
+        // At the Mac itself this is `tether-fleet baseline remove`.
+        assert!(parsed(&["baselines"], Side::Near).is_err());
+        assert!(begins("baselines", Side::Far) && !begins("baselines", Side::Near));
+    }
+
+    #[test]
+    fn a_removal_is_done_only_when_the_mac_says_so() {
+        let words = ["baselines", "remove", "shop@1", "--host", "m", "--apply"];
+        let command = Command::parse(&words, Side::Far).unwrap();
+        for (result, done) in [
+            ("removed", true),
+            (REMOVABLE, true),
+            ("pending", false),
+            ("in_use", false),
+            ("not_allowed", false),
+            ("no_such_version", false),
+            ("failed", false),
+        ] {
+            let answer = json!({"result": result, "text": "One line.\n"});
+            let step = command.session(false).answered(200, answer);
+            let output = "One line.\n".to_owned();
+            assert_eq!(
+                step,
+                Step::Done {
+                    output,
+                    complete: done
+                },
+                "{result}"
+            );
+        }
     }
 
     #[test]
@@ -757,6 +882,32 @@ mod tests {
         let create = &["token", "create", "--admin", "--name", "x", "--days", "9"];
         assert!(parsed(create, Side::Near).is_ok());
         assert!(parsed(create, Side::Far).is_err());
+    }
+
+    #[test]
+    fn an_address_is_changed_on_the_hubs_computer_only() {
+        let words = &["account", "email", "dev@example.com", "new@example.com"];
+        assert!(begins("account", Side::Near) && !begins("account", Side::Far));
+        let call = parsed(words, Side::Near).unwrap();
+        assert_eq!(call.near(), "/v1/admin/accounts/email");
+        let body = json!({"old": "dev@example.com", "new": "new@example.com"});
+        assert_eq!(call.body, Some(body));
+        assert!(parsed(words, Side::Far).is_err());
+        for wrong in [
+            &["account"][..],
+            &["account", "email", "dev@example.com"],
+            &["account", "email", "a@example.com", "b@example.com", "c"],
+            &["account", "name", "dev@example.com", "Test"],
+            &[
+                "account",
+                "email",
+                "a@example.com",
+                "b@example.com",
+                "--yes",
+            ],
+        ] {
+            assert!(parsed(wrong, Side::Near).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

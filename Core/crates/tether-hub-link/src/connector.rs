@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::DeviceAgent;
 use crate::byte_stream::WsByteStream;
+use crate::creation::KindReport;
 use crate::creation::creator::{Creator, INSTALLED_TIMEOUT, Order, Serving};
 use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
 use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
@@ -55,6 +56,13 @@ pub trait HostActions: Send + Sync + 'static {
     /// Whether this Mac's device agents restart a held device with the build its hold installed
     /// ([`crate::agent::RESTART_WITH_BUILD`]). Listed to the hub only with agents allowed.
     fn restarts_with_build(&self) -> bool {
+        false
+    }
+
+    /// Whether the owner of this Mac lets a caller save the device it holds as a new version
+    /// ([`crate::agent::SAVE_BASELINE`]). Listed to the hub only by a worker whose device goes
+    /// away with its one hold.
+    fn saves_baselines(&self) -> bool {
         false
     }
 
@@ -117,6 +125,12 @@ pub trait HostActions: Send + Sync + 'static {
         false
     }
 
+    /// The pool of a disposable worker, where a request to remove a version of its baselines goes
+    /// ([`crate::baseline::removal`]).
+    fn baseline_pool(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// The baselines now, and what changed in the pool since any of its workers reported.
     async fn baselines(
         &self,
@@ -131,6 +145,24 @@ pub trait HostActions: Send + Sync + 'static {
     /// [`ConnectorConfig::creation`]; None when it cannot be read now.
     async fn installed(&self) -> Option<crate::creation::Installed> {
         None
+    }
+
+    /// Why this Mac has no room to make a device of `kind` now, if so: its disk, its memory or its
+    /// pool. Asked right before [`Self::create_device`], so that the hub hears it as the answer of
+    /// a Mac that began nothing; without a reason the place in the pool is taken. Return promptly.
+    fn no_room(&self, _kind: &str) -> Option<crate::creation::Failure> {
+        None
+    }
+
+    /// Whether the pool has no place for another device of `kind` now. Only a look, which takes
+    /// nothing. Return promptly.
+    fn is_full(&self, _kind: &str) -> bool {
+        false
+    }
+
+    /// What tells the hub that several connections are slots of this one computer.
+    fn machine(&self) -> Option<String> {
+        crate::machine::mark()
     }
 
     /// Makes a new device from an [`crate::creation::Offer`]'s own names, shut down, and returns
@@ -305,6 +337,8 @@ pub struct ConnectorConfig {
     pub updates: Option<crate::updates::UpdateOptions>,
     /// The service tiers this Mac starts a simulator with; the hello names those it does not.
     pub tiers: crate::mac::Tiers,
+    /// Whether an Android emulator starts with one of them too.
+    pub android_tiers: bool,
     /// Whether anyone may open a live view of this Mac's devices. The hello says when not.
     pub watching: bool,
     /// The system this machine runs. The hello names every one but a Mac.
@@ -331,6 +365,7 @@ impl ConnectorConfig {
             components: None,
             updates: None,
             tiers: crate::mac::Tiers::default(),
+            android_tiers: false,
             watching: true,
             system: crate::system::HostSystem::Mac,
             creation: None,
@@ -355,6 +390,7 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("components", &self.components.as_ref().map(|c| c.policy))
             .field("updates", &self.updates.as_ref().map(|u| u.allowed))
             .field("tiers", &self.tiers)
+            .field("android_tiers", &self.android_tiers)
             .field("watching", &self.watching)
             .field("system", &self.system)
             .field("creation", &self.creation)
@@ -416,6 +452,7 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Connector {
     status: watch::Receiver<LinkStatus>,
     events: Arc<crate::outbox::EventOutbox>,
+    offered: Arc<std::sync::Mutex<crate::device_events::Offered>>,
     devices_changed: Arc<Notify>,
     cancel: CancellationToken,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -465,13 +502,15 @@ impl Connector {
         let looking = updates
             .clone()
             .map(|updates| tokio::spawn(updates.run(status.clone(), cancel.child_token())));
+        let offered = Arc::default();
         let link = Link {
             events: events.clone(),
             components: components.clone(),
             updates,
-            offered: Arc::default(),
+            offered: Arc::clone(&offered),
             reports_events: config.reports_events,
             tiers: config.tiers,
+            android_tiers: config.android_tiers,
             watching: config.watching,
             system: config.system,
             creation: config.creation,
@@ -496,6 +535,7 @@ impl Connector {
         Ok(Self {
             status,
             events,
+            offered,
             devices_changed,
             cancel,
             task: Some(task),
@@ -519,6 +559,13 @@ impl Connector {
     /// when it is (see [`crate::outbox`]). Never blocks.
     pub fn report_event(&self, event: crate::protocol::HostEvent) {
         self.events.push(event);
+    }
+
+    /// Tether deleted `device` because of `trigger`, one of [`crate::device_events::DELETIONS`].
+    /// The hub hears of it with the removal that the Mac's next lists show. Never blocks.
+    pub fn device_deleted(&self, device: String, trigger: String) {
+        let mut offered = self.offered.lock().unwrap_or_else(|e| e.into_inner());
+        offered.deleted(device, trigger, Instant::now());
     }
 
     /// The queue of events for the hub, to wait until it has been sent
@@ -567,6 +614,7 @@ struct Link {
     offered: Arc<std::sync::Mutex<crate::device_events::Offered>>,
     reports_events: bool,
     tiers: crate::mac::Tiers,
+    android_tiers: bool,
     watching: bool,
     system: crate::system::HostSystem,
     creation: Option<crate::creation::Rules>,
@@ -751,7 +799,11 @@ impl Link {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
                 capabilities.push(crate::protocol::FEATURE_APP_CONTROL.to_owned());
                 capabilities.push(crate::protocol::FEATURE_SERVICE_EXCEPT.to_owned());
+                if self.android_tiers {
+                    capabilities.push(crate::protocol::FEATURE_ANDROID_TIERS.to_owned());
+                }
                 capabilities.push(crate::protocol::FEATURE_GUEST_TOOLS.to_owned());
+                capabilities.push(crate::protocol::FEATURE_FLOW_NETWORK.to_owned());
                 if let Some(lease) = &self.lease {
                     capabilities.extend(
                         lease
@@ -759,15 +811,22 @@ impl Link {
                             .iter()
                             .map(|feature| feature.hello().to_owned()),
                     );
+                    if lease.features().contains(&crate::lease::Feature::Ports) {
+                        capabilities.push(crate::protocol::FEATURE_LEASE_PORT_LIST.to_owned());
+                    }
                 }
                 if self.actions.restarts_with_build() {
                     capabilities.push(crate::protocol::FEATURE_RESTART_WITH_BUILD.to_owned());
+                    capabilities.push(crate::protocol::FEATURE_RESTART_SETTINGS.to_owned());
                 }
                 if self.actions.agents_only() {
                     capabilities.push(crate::protocol::FEATURE_AGENTS_ONLY.to_owned());
                     if self.actions.single_use() {
                         capabilities.push(crate::protocol::FEATURE_SINGLE_USE.to_owned());
                         capabilities.push(crate::protocol::FEATURE_KEEP_NOTHING.to_owned());
+                        if self.actions.saves_baselines() {
+                            capabilities.push(crate::protocol::FEATURE_SAVE_BASELINE.to_owned());
+                        }
                         if let Some(rules) = &self.creation
                             && !self.created.load(std::sync::atomic::Ordering::Acquire)
                         {
@@ -916,11 +975,14 @@ impl Link {
                 .iter()
                 .any(|feature| feature == crate::protocol::FEATURE_CREATE_DEVICE)
         });
+        // A system that was just installed is in the catalog as soon as the hub asks for a look.
+        let refresh_catalog = Arc::new(Notify::new());
         let _catalog = creates.map(|rules| {
             AbortOnDrop(tokio::spawn(report_catalog(
                 self.actions.clone(),
                 outgoing.clone(),
                 rules.clone(),
+                refresh_catalog.clone(),
             )))
         });
         let creator = creates.map(|rules| {
@@ -928,6 +990,7 @@ impl Link {
                 self.actions.clone(),
                 rules.clone(),
                 self.tiers,
+                self.android_tiers,
                 outgoing.clone(),
                 self.devices_changed.clone(),
                 self.created.clone(),
@@ -967,8 +1030,10 @@ impl Link {
                 .iter()
                 .any(|feature| feature == crate::protocol::FEATURE_COMPONENTS)
         });
-        let _components = components
-            .map(|components| AbortOnDrop(tokio::spawn(components.reporter(outgoing.clone()))));
+        let _components = components.map(|components| {
+            let machine = self.actions.machine();
+            AbortOnDrop(tokio::spawn(components.reporter(outgoing.clone(), machine)))
+        });
         let _updates =
             updates.map(|updates| AbortOnDrop(tokio::spawn(updates.reporter(outgoing.clone()))));
         // A hub from before load reports closes the link on a message it does not know, so load
@@ -1055,6 +1120,7 @@ impl Link {
                                     let actions = self.actions.clone();
                                     let changed = self.devices_changed.clone();
                                     let runtimes = refresh_runtimes.clone();
+                                    refresh_catalog.notify_one();
                                     let cancelled = session.clone();
                                     circuits.spawn(async move {
                                         tokio::select! {
@@ -1117,10 +1183,17 @@ impl Link {
                                     creator.cancel(&booking);
                                 }
                             }
-                            Ok(HubMessage::OpenLeaseChannel { circuit, agent_circuit, allow }) => {
+                            Ok(HubMessage::OpenLeaseChannel { circuit, agent_circuit, allow, ports }) => {
                                 if let Some(lease) = &self.lease
                                     && !lease.features().is_empty() {
-                                    self.open_lease_channel(circuit, lease.clone(), agent_circuit, lease.narrow(&allow), opened_here.clone(), circuits);
+                                    self.open_lease_channel(circuit, lease.clone(), agent_circuit, (lease.narrow(&allow), ports), opened_here.clone(), circuits);
+                                }
+                            }
+                            Ok(HubMessage::OpenLeaseScreen { circuit, agent_circuit, jpeg_fps }) => {
+                                if let Some(lease) = &self.lease
+                                    && jpeg_fps.is_none_or(|fps| crate::lease::screen::JPEG_FPS.contains(&fps)) {
+                                    let options = crate::lease::screen::Options { jpeg_fps };
+                                    self.open_lease_screen(circuit, lease.clone(), agent_circuit, options, opened_here.clone(), circuits);
                                 }
                             }
                             Ok(HubMessage::StartPairing { request, requester, member }) => {
@@ -1171,6 +1244,28 @@ impl Link {
                                     // told that there is no still.
                                     let device = (stills.len() < crate::preview::AT_ONCE).then_some(device);
                                     stills.push(answer_preview(self.actions.as_ref(), request, device, &outgoing));
+                                }
+                            }
+                            Ok(HubMessage::RemoveBaseline { request, baseline, asked }) => {
+                                let pool = self.actions.baseline_pool();
+                                let outgoing = outgoing.clone();
+                                // Beside the link, which the hub's other messages go on over.
+                                tokio::spawn(async move {
+                                    use crate::baseline::removal::{Answer, ask};
+                                    let answer = match pool {
+                                        Some(pool) => ask(&pool, baseline, asked).await,
+                                        None => Answer::NotAllowed,
+                                    };
+                                    let _ = outgoing.send(HostMessage::BaselineRemoval { request, answer }).await;
+                                });
+                            }
+                            Ok(HubMessage::AskedKinds { kinds }) => {
+                                if let Some(pool) = self.actions.baseline_pool() {
+                                    // It writes a small file and waits for the disk. A list that
+                                    // is lost comes again with the next booking of such a kind.
+                                    tokio::task::spawn_blocking(move || {
+                                        crate::baseline::kinds::leave(&pool, kinds)
+                                    });
                                 }
                             }
                             Ok(HubMessage::ConfirmedSessions { sessions }) => {
@@ -1225,12 +1320,7 @@ impl Link {
         ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
-        let valid = !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if !valid {
+        if !is_circuit_id(&id) {
             return;
         }
         let Ok(permit) = self.circuits.clone().try_acquire_owned() else {
@@ -1267,16 +1357,14 @@ impl Link {
         id: String,
         lease: Arc<crate::lease::scope::Registry>,
         agent_circuit: String,
-        allow: Vec<crate::lease::Feature>,
+        (allow, pool_ports): (
+            Vec<crate::lease::Feature>,
+            Option<crate::lease::port_list::PortList>,
+        ),
         ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
-        let valid = !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if !valid {
+        if !is_circuit_id(&id) {
             return;
         }
         let permit = || self.circuits.clone().try_acquire_owned().ok();
@@ -1306,11 +1394,62 @@ impl Link {
                 let _ = deliver.send(crate::lease::scope::Delivery {
                     socket: Box::new(WsByteStream::new(socket).reporting(activity)),
                     allow,
+                    pool_ports,
                     permit: Some(permit),
                 });
             }
         });
     }
+
+    /// Dials circuit `id` and hands it to its hold as the socket of its screen. The hold serves it
+    /// until it ends, and lifts the fingers afterwards; the control connection only dials.
+    fn open_lease_screen(
+        &self,
+        id: String,
+        lease: Arc<crate::lease::scope::Registry>,
+        agent_circuit: String,
+        options: crate::lease::screen::Options,
+        ended: CancellationToken,
+        circuits: &mut JoinSet<()>,
+    ) {
+        if !is_circuit_id(&id) {
+            return;
+        }
+        let Some(screen) = lease.screen(&agent_circuit) else {
+            return;
+        };
+        let Ok(permit) = self.circuits.clone().try_acquire_owned() else {
+            return;
+        };
+        let dialer = self.dialer.clone();
+        let token = self.token.clone();
+        circuits.spawn(async move {
+            let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
+            let dialed = async {
+                // The hold's last socket may still be lifting its fingers.
+                let place = screen.place().await?;
+                let socket = dialer.open(&path, &token).await.ok()?;
+                Some((place, socket))
+            };
+            let dialed = tokio::select! {
+                () = ended.cancelled() => return,
+                dialed = timeout(crate::protocol::CIRCUIT_CLAIM_TIMEOUT, dialed) => dialed,
+            };
+            if let Ok(Some((place, socket))) = dialed {
+                let socket = WsByteStream::new(socket).reporting(screen.activity());
+                lease.serve_screen(&agent_circuit, Box::new(socket), options, (place, permit));
+            }
+        });
+    }
+}
+
+/// Whether a hub may name a circuit `id`, which becomes part of a path.
+fn is_circuit_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 async fn answer_session_change(
@@ -1503,34 +1642,64 @@ async fn report_baselines(
     }
 }
 
-/// Sends what the Mac could make after the welcome and when it changes. A reading that failed
+/// How often a slot for either platform looks whether one of them is full.
+const FULL_EVERY: Duration = Duration::from_secs(2);
+
+/// Sends what the Mac could make after the welcome and when it changes, which it looks for each
+/// minute and at each `refresh`. A reading that failed
 /// leaves the last answer: the Mac checks again before it makes anything.
 async fn report_catalog(
     actions: Arc<dyn HostActions>,
     outgoing: mpsc::Sender<HostMessage>,
     rules: crate::creation::Rules,
+    refresh: Arc<Notify>,
 ) {
+    // The one kind of any other slot has its place kept by whoever started the worker.
+    let either = rules.ios() && rules.android();
     let mut last = None;
+    let mut current: Option<crate::creation::Report> = None;
+    let mut read: Option<Instant> = None;
     loop {
-        if let Ok(Some(installed)) = timeout(INSTALLED_TIMEOUT, actions.installed()).await {
-            let (offers, cut) = rules.offers(installed.offers);
-            let report = crate::creation::Report {
-                entries: offers.into_iter().map(|offer| offer.entry).collect(),
-                cut,
-                capabilities: installed.capabilities,
-            };
-            if last.as_ref() != Some(&report) {
-                last = Some(report.clone());
-                if outgoing
-                    .send(HostMessage::Catalog { report })
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
+        if read.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+            if let Ok(Some(installed)) = timeout(INSTALLED_TIMEOUT, actions.installed()).await {
+                let (offers, cut) = rules.offers(installed.offers);
+                let kinds = installed.kinds.into_iter().filter(|_| either);
+                current = Some(crate::creation::Report {
+                    entries: offers.into_iter().map(|offer| offer.entry).collect(),
+                    cut,
+                    capabilities: installed.capabilities,
+                    machine: actions.machine(),
+                    kinds: kinds
+                        .map(|(kind, capabilities)| {
+                            let full = false;
+                            (kind, KindReport { capabilities, full })
+                        })
+                        .collect(),
+                    models: rules.loadable(installed.models),
+                    systems: rules.os.clone(),
+                });
+            }
+            read = Some(Instant::now());
+        }
+        for (kind, one) in current.iter_mut().flat_map(|report| &mut report.kinds) {
+            one.full = actions.is_full(kind);
+        }
+        if let Some(report) = current.as_ref().filter(|now| last.as_ref() != Some(*now)) {
+            last = Some(report.clone());
+            let report = report.clone();
+            if (outgoing.send(HostMessage::Catalog { report }).await).is_err() {
+                return;
             }
         }
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        let pause = if either {
+            FULL_EVERY
+        } else {
+            Duration::from_secs(60)
+        };
+        // Somebody who asks for a look knows that something changed.
+        if timeout(pause, refresh.notified()).await.is_ok() {
+            read = None;
+        }
     }
 }
 
@@ -2342,6 +2511,7 @@ mod tests {
                     folder: tether_update::state::Folder::at(folder.path().join("Update")),
                     own: folder.path().join("bin/tether-daemon"),
                     program: folder.path().join("bin/tether"),
+                    supervisor: None,
                 });
                 let connector = Connector::start(config, Arc::new(Booting)).unwrap();
                 connected(&connector).await;
@@ -2405,7 +2575,7 @@ mod tests {
             };
             Some(crate::creation::Installed {
                 offers: vec![phone("iphone-17"), phone("iphone-16")],
-                capabilities: Default::default(),
+                ..Default::default()
             })
         }
     }
@@ -2454,6 +2624,67 @@ mod tests {
                 connector.stop().await;
             }
         });
+    }
+
+    /// A slot for either platform on a Mac whose last place for an emulator is taken or not.
+    #[derive(Default)]
+    struct Either(std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl HostActions for Either {
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            Vec::new()
+        }
+        async fn installed(&self) -> Option<crate::creation::Installed> {
+            let kinds = ["simulator", "emulator"].map(|kind| (kind.into(), Default::default()));
+            Some(crate::creation::Installed {
+                kinds: kinds.into(),
+                ..Default::default()
+            })
+        }
+        fn is_full(&self, kind: &str) -> bool {
+            kind == "emulator" && self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slot_for_either_platform_says_soon_when_one_of_them_is_full() {
+        let mac = Arc::new(Either::default());
+        let (outgoing, mut told) = mpsc::channel(4);
+        let rules = |platform: &str| {
+            let text = format!(r#"{{"platform":"{platform}","models":["*"],"os":["*"]}}"#);
+            crate::creation::Rules::parse(&text).unwrap()
+        };
+        let reports = AbortOnDrop(tokio::spawn(report_catalog(
+            mac.clone(),
+            outgoing.clone(),
+            rules("any"),
+            Arc::default(),
+        )));
+        let mut next = async || match timeout(Duration::from_secs(20), told.recv()).await {
+            Ok(Some(HostMessage::Catalog { report })) => report,
+            other => panic!("{other:?}"),
+        };
+        let first = next().await;
+        assert_eq!(first.kinds.len(), 2);
+        assert!(!first.is_full("emulator"));
+        mac.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        let full = next().await;
+        assert!(full.is_full("emulator") && !full.is_full("simulator"));
+        mac.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(next().await, first);
+        drop(reports);
+        // A slot for one platform has its place, and says nothing of kinds.
+        let _reports = AbortOnDrop(tokio::spawn(report_catalog(
+            mac,
+            outgoing,
+            rules("ios"),
+            Arc::default(),
+        )));
+        assert!(next().await.kinds.is_empty());
     }
 
     /// A link that stops sends what it already queued, such as a retiring worker's last

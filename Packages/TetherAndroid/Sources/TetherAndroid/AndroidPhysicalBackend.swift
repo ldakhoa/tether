@@ -43,10 +43,14 @@ public final class AndroidPhysicalBackend: DeviceBackend {
     ///   enrolled lab phones); nil lists every real device.
     /// - Parameter serverRefused: called when what listens on adb's port is no adb server: once,
     ///   and again only after a real one answered in between.
+    /// - Parameter serverAccepted: called when a real one answers after that.
     public init(
-        port: Int? = nil, onlySerials: (@Sendable () -> Set<String>)? = nil, serverRefused: @escaping @Sendable () -> Void = {}
+        port: Int? = nil, onlySerials: (@Sendable () -> Set<String>)? = nil,
+        serverRefused: @escaping @Sendable () -> Void = {}, serverAccepted: @escaping @Sendable () -> Void = {}
     ) {
-        self.server = AdbServerClient(port: port ?? AdbServerClient.defaultPort(), refused: serverRefused)
+        self.server = AdbServerClient(
+            port: port ?? AdbServerClient.defaultPort(), refused: serverRefused, accepted: serverAccepted
+        )
         self.onlySerials = onlySerials
     }
 

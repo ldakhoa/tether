@@ -5,6 +5,14 @@ use std::io::{self, Read};
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use tether_hub_link::lease::port_list::PortList;
+
+pub(crate) mod compare;
+pub(super) mod live;
+
+/// The file's name in the state folder.
+pub(crate) const FILE: &str = "device-pools.json";
+
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
@@ -13,7 +21,7 @@ pub(super) enum Mode {
     SingleUse,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     mac: String,
@@ -27,6 +35,9 @@ struct Grant {
     /// Absent allows whatever the Mac's owner turned on; an empty list allows nothing.
     #[serde(default)]
     allow: Option<Vec<tether_hub_link::lease::Feature>>,
+    /// What narrows the channel of a hold on this Mac further.
+    #[serde(default, deserialize_with = "present")]
+    limits: Option<Limits>,
     /// The enrolled lab phones of this Mac its tokens may hold: aliases (`lab-ios-0123abcd`) or
     /// `tag:<tag>`. Only for a Mac in `agents_only` mode. Without this list no token gets a real
     /// device from the Mac.
@@ -36,17 +47,40 @@ struct Grant {
     /// what the row grants and never adds to it.
     #[serde(default)]
     tags: Vec<String>,
+    /// Whether a booking may have this Mac install a system it lacks. The hub's and the Mac's own
+    /// settings must allow it as well.
+    #[serde(default = "yes")]
+    downloads: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    /// The only ports of a held device that port rules may name. Absent allows any.
+    #[serde(default, deserialize_with = "present")]
+    ports: Option<PortList>,
+}
+
+/// A key that is written has a value: null is refused and never read as "no limit".
+fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// A device token of a pool: its id alone, or with how many devices it may hold and wait for.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 #[serde(untagged)]
 enum Token {
     Id(String),
     Limited(Limited),
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Limited {
     id: String,
@@ -74,7 +108,7 @@ impl Token {
 /// The highest `max_held`.
 const MAX_HELD: usize = 512;
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     session_id: String,
@@ -110,6 +144,7 @@ fn limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NonZeroU32>, D
     serde::Deserialize::deserialize(d).map(Some)
 }
 
+#[derive(PartialEq)]
 pub(super) struct Pools(Option<HashMap<String, Grant>>, Names);
 
 /// The operator's names for groups of Macs, by Mac. A name chooses among the Macs a token may use
@@ -193,6 +228,23 @@ fn names(groups: Groups, grants: &HashMap<String, Grant>) -> Option<Names> {
 }
 
 impl Pools {
+    /// The IDs of the Macs that have a row, sorted.
+    pub(super) fn rows(&self) -> Vec<String> {
+        let mut macs: Vec<String> = self.0.iter().flat_map(HashMap::keys).cloned().collect();
+        macs.sort_unstable();
+        macs
+    }
+
+    pub(super) fn has_row(&self, mac: &str) -> bool {
+        (self.0.as_ref()).is_some_and(|rows| rows.contains_key(mac))
+    }
+
+    /// Every name the file gives a group of Macs, sorted.
+    pub(super) fn names(&self) -> Vec<String> {
+        let names: std::collections::BTreeSet<&String> = self.1.values().flatten().collect();
+        names.into_iter().cloned().collect()
+    }
+
     /// The IDs of the Macs the file names `name`, sorted; none without the name.
     pub(super) fn macs_named(&self, name: &str) -> Vec<String> {
         let mut macs: Vec<String> = (self.1.iter())
@@ -204,7 +256,7 @@ impl Pools {
     }
 
     pub(super) fn load(root: &Path, required: bool) -> io::Result<Self> {
-        let path = root.join("device-pools.json");
+        let path = root.join(FILE);
         match path.symlink_metadata() {
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self(None, Names::new()));
@@ -217,10 +269,15 @@ impl Pools {
         std::fs::File::open(path)?
             .take(65537)
             .read_to_end(&mut data)?;
+        Self::parse(&data)
+    }
+
+    /// Reads and checks the content of a file.
+    pub(super) fn parse(data: &[u8]) -> io::Result<Self> {
         if data.len() > 65536 {
             return Err(invalid());
         }
-        let (rows, groups) = match serde_json::from_slice(&data).map_err(|_| invalid())? {
+        let (rows, groups) = match serde_json::from_slice(data).map_err(|_| invalid())? {
             File::Rows(rows) => (rows, Groups::default()),
             File::Named(file) => (file.pools, file.names),
         };
@@ -251,7 +308,7 @@ impl Pools {
                     .tags
                     .iter()
                     .all(|tag| tether_hub_link::mac::valid_tag(tag))
-                || !valid(&row.mac)
+                || !valid_mac(&row.mac)
                 || !row.tokens.iter().all(Token::valid)
                 || grants.insert(row.mac.clone(), row).is_some()
             {
@@ -350,6 +407,12 @@ impl Pools {
             .is_none_or(|grant| grant.tags.iter().all(|tag| device.tags.contains(tag)))
     }
 
+    /// Whether nothing here keeps a booking from having `mac` install a system.
+    pub(super) fn downloads(&self, mac: Option<&str>) -> bool {
+        mac.and_then(|id| self.0.as_ref()?.get(id))
+            .is_none_or(|grant| grant.downloads)
+    }
+
     /// Whether the row of `mac` lends only devices with certain tags.
     pub(super) fn wants_tags(&self, mac: Option<&str>) -> bool {
         mac.and_then(|id| self.0.as_ref()?.get(id))
@@ -387,6 +450,22 @@ impl Pools {
         }
     }
 
+    /// The only ports the pool of Mac `mac` lets port rules name, or None for any.
+    pub(super) fn lease_ports(&self, mac: Option<&str>) -> Option<&PortList> {
+        let grant = self.0.as_ref()?.get(mac?)?;
+        grant.limits.as_ref()?.ports.as_ref()
+    }
+
+    /// Whether the pool of Mac `mac` lets a holder save its device as a version that every token
+    /// of the pool can book. Unlike the features of a lease channel, only a row whose `allow`
+    /// names `baselines` does.
+    pub(super) fn saves_baselines(&self, mac: Option<&str>) -> bool {
+        let grant = mac.and_then(|id| self.0.as_ref()?.get(id));
+        grant
+            .and_then(|grant| grant.allow.as_ref())
+            .is_some_and(|allow| allow.contains(&tether_hub_link::lease::Feature::Baselines))
+    }
+
     /// The mode of the grant that names both `mac` and `token`. None without a file.
     pub(super) fn mode_for(&self, mac: Option<&str>, token: &str) -> Option<Mode> {
         let grant = self.0.as_ref()?.get(mac?)?;
@@ -409,10 +488,15 @@ fn valid(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// A Mac's token ID, or the id of a Mac that belongs to nobody.
+fn valid_mac(id: &str) -> bool {
+    valid(id) || crate::store::slug(id).as_deref() == Some(id)
+}
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags. Names have 1 to 32 letters, digits, dots, hyphens or underscores, and list Macs that have a row.",
+        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists, port limits and tags. Names have 1 to 32 letters, digits, dots, hyphens or underscores, and list Macs that have a row.",
     )
 }
 
@@ -571,6 +655,63 @@ fn a_mac_the_pools_do_not_name_gets_no_lease_channel() {
 }
 
 #[test]
+fn a_port_limit_names_ports_of_one_mac_and_a_wrong_one_loads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let named = Some("0123456789012345678901");
+    let load = |extra: &str| {
+        let row =
+            format!(r#"[{{"mac":"0123456789012345678901","tokens":[],"mode":"shared"{extra}}}]"#);
+        std::fs::write(dir.path().join("device-pools.json"), row).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    for extra in ["", r#","limits":{}"#] {
+        assert_eq!(load(extra).unwrap().lease_ports(named), None, "{extra}");
+    }
+    let limited = load(r#","limits":{"ports":[8081,"3000-3999"]}"#).unwrap();
+    assert_eq!(
+        limited.lease_ports(named),
+        Some(&PortList::parse("8081,3000-3999").unwrap())
+    );
+    assert_eq!(limited.lease_ports(Some("other67890123456789012")), None);
+    let none = load(r#","limits":{"ports":[]}"#).unwrap();
+    assert!(!none.lease_ports(named).unwrap().contains(8081));
+    for bad in [
+        r#","limits":null"#,
+        r#","limits":{"ports":null}"#,
+        r#","limits":{"ports":[80]}"#,
+        r#","limits":{"ports":"8081"}"#,
+        r#","limits":{"port":[8081]}"#,
+    ] {
+        assert!(load(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn saving_a_held_device_needs_a_pool_that_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let named = Some("0123456789012345678901");
+    let load = |rows: &str| {
+        std::fs::write(dir.path().join("device-pools.json"), rows).unwrap();
+        Pools::load(dir.path(), true).unwrap()
+    };
+    let row = |extra: &str| {
+        load(&format!(
+            r#"[{{"mac":"0123456789012345678901","tokens":[],"mode":"single_use"{extra}}}]"#
+        ))
+    };
+    // No file, no row and no list are no permission, though they are one for a lease channel.
+    let none = Pools::load(tempfile::tempdir().unwrap().path(), false).unwrap();
+    assert!(!none.saves_baselines(named));
+    for pools in [row(""), row(r#","allow":["files"]"#), load("[]")] {
+        assert!(!pools.saves_baselines(named));
+    }
+    let pools = row(r#","allow":["files","baselines"]"#);
+    assert!(pools.saves_baselines(named));
+    assert!(!pools.saves_baselines(None));
+    assert!(!pools.saves_baselines(Some("other67890123456789012")));
+}
+
+#[test]
 fn lab_phones_are_named_by_alias_or_tag_and_only_for_agents_only_macs() {
     let dir = tempfile::tempdir().unwrap();
     let mac = "0123456789012345678901";
@@ -699,4 +840,28 @@ fn a_pools_tags_are_bounded_names() {
     ] {
         assert!(load(bad).is_err());
     }
+}
+
+#[test]
+fn only_a_row_that_says_so_keeps_bookings_from_installing_a_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let mac = "0123456789012345678901";
+    let load = |row: serde_json::Value| {
+        let text = serde_json::json!([row]).to_string();
+        std::fs::write(dir.path().join("device-pools.json"), text).unwrap();
+        Pools::load(dir.path(), false)
+    };
+    let row = serde_json::json!({"mac": mac, "mode": "single_use", "tokens": []});
+    assert!(load(row.clone()).unwrap().downloads(Some(mac)));
+    let with = |value: serde_json::Value| {
+        let mut row = row.clone();
+        row["downloads"] = value;
+        load(row)
+    };
+    let closed = with(false.into()).unwrap();
+    assert!(!closed.downloads(Some(mac)));
+    // The Mac that installs often has no row: its own setting speaks for it.
+    assert!(closed.downloads(Some("0123456789012345678902")) && closed.downloads(None));
+    assert!(with(true.into()).unwrap().downloads(Some(mac)));
+    assert!(with("no".into()).is_err());
 }

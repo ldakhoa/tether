@@ -34,7 +34,9 @@ struct FleetSimulatorSeedTests {
             state: state, source: Self.saved, copy: copy,
             importing: importing ?? { id, set, name in
                 #expect(id.rawValue == Self.saved)
-                #expect(set == state.appending(path: "FleetSeed", directoryHint: .isDirectory))
+                #expect(set.deletingLastPathComponent() == state.appending(path: "FleetSeed", directoryHint: .isDirectory))
+                #expect(set.lastPathComponent.hasPrefix("set-"))
+                #expect(UUID(uuidString: String(set.lastPathComponent.dropFirst(4))) != nil)
                 #expect(FileManager.default.fileExists(atPath: set.appending(path: "\(id.rawValue)/device.plist").path))
                 return try await source.createDevice(name: name, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3")
             },
@@ -63,6 +65,109 @@ struct FleetSimulatorSeedTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: state.path).isEmpty)
             try await slot.retire()
             #expect(try await source.devices().isEmpty)
+        }
+    }
+
+    @Test func onlyTheClonesManagedSettingsPointToItsOwnData() async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let record = UUID().uuidString
+            let path = "Library/com.apple.ManagedSettings/Records"
+            let data = set.directory.appending(path: "\(id)/data", directoryHint: .isDirectory)
+            let records = data.appending(path: path, directoryHint: .isDirectory)
+            try manager.createDirectory(at: records.appending(path: record), withIntermediateDirectories: true)
+            let index = records.appending(path: "SettingRecords.plist")
+            let old = state.appending(path: "Saved devices/\(Self.saved)/data/\(path)/\(record)", directoryHint: .notDirectory)
+            let ancestor = state.appending(path: "\(UUID())/data/\(path)/\(record)", directoryHint: .notDirectory)
+            let saved = state.appending(path: "saved.plist")
+            let rows: [[String: Any]] = [
+                ["recordIdentifier": record, "containerPath": ["relative": old.absoluteString], "version": 1],
+                ["recordIdentifier": record, "containerPath": ["relative": ancestor.absoluteString], "version": 1],
+                ["recordIdentifier": record, "containerPath": ["relative": "local"], "version": 2],
+            ]
+            let bytes = try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
+            try bytes.write(to: saved)
+            try manager.copyItem(at: saved, to: index)
+            try set.bindDevice(id, fromSavedDevice: true)
+            let result = try PropertyListSerialization.propertyList(from: Data(contentsOf: index), format: nil)
+            let entries = try #require(result as? [[String: Any]])
+            let first = try #require(entries.first?["containerPath"] as? [String: String])
+            let inherited = try #require(entries.dropFirst().first?["containerPath"] as? [String: String])
+            let second = try #require(entries.last?["containerPath"] as? [String: String])
+            #expect(first["relative"] == records.appending(path: record, directoryHint: .notDirectory).absoluteString)
+            #expect(inherited == first)
+            #expect(entries.first?["version"] as? Int == 1)
+            #expect(second["relative"] == "local")
+            #expect(try Data(contentsOf: saved) == bytes)
+            #expect(!manager.fileExists(atPath: old.path))
+            #expect(!manager.fileExists(atPath: ancestor.path))
+        }
+    }
+
+    @Test func copiedSettingsNeverFollowALinkOutOfTheDevice() async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let data = set.directory.appending(path: "\(id)/data")
+            try manager.createDirectory(at: data, withIntermediateDirectories: true)
+            try manager.createSymbolicLink(at: data.appending(path: "Library"), withDestinationURL: state)
+            #expect(throws: DaemonOptionError.self) { try set.bindDevice(id, fromSavedDevice: true) }
+            #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+        }
+    }
+
+    @Test func aSavedDeviceWithoutManagedSettingsNeedsNoIndex() async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let data = set.directory.appending(path: "\(id)/data")
+            try manager.createDirectory(at: data, withIntermediateDirectories: true)
+            try set.bindDevice(id, fromSavedDevice: true)
+            #expect(try manager.contentsOfDirectory(atPath: data.path).isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func invalidSettingsKeepTheCopyClosedAndItsIndexIntact(malformed: Bool) async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let records = set.directory.appending(path: "\(id)/data/Library/com.apple.ManagedSettings/Records")
+            try manager.createDirectory(at: records, withIntermediateDirectories: true)
+            let index = records.appending(path: "SettingRecords.plist")
+            let row: [String: Any] = [
+                "recordIdentifier": UUID().uuidString, "containerPath": ["relative": state.absoluteString],
+            ]
+            let valid = try PropertyListSerialization.data(fromPropertyList: [row], format: .xml, options: 0)
+            let bytes = malformed ? Data("invalid".utf8) : valid
+            try bytes.write(to: index)
+            #expect(throws: DaemonOptionError.self) { try set.bindDevice(id, fromSavedDevice: true) }
+            #expect(try Data(contentsOf: index) == bytes)
+            #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+        }
+    }
+
+    @Test func consecutiveCopiesOfTheSameDeviceUseDifferentSets() async throws {
+        try await withState { state in
+            let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+            let first = seed(state, on: source)
+            let one = try await slot(source, first)
+            try await one.retire()
+            let second = seed(state, on: source)
+            #expect(first.directory != second.directory)
+            let two = try await slot(source, second)
+            #expect(one.created.id != two.created.id)
+            try await two.retire()
+            #expect(try FileManager.default.contentsOfDirectory(atPath: state.path).isEmpty)
         }
     }
 

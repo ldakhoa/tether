@@ -62,7 +62,9 @@ Limits: a web view's networking process, extensions, widgets and other apps are 
 processes and are not told (the filter still blocks them when it is installed). The library is
 loaded only into an app restarted for it; launching the app again normally removes it. A library
 that Tether adds to a single launch, such as the simulated camera's, is not in the restarted app.
-Android is unchanged: airplane mode already does all of this. Flows have no offline step yet.
+Android is unchanged: airplane mode already does all of this. A flow on
+a held simulator uses the filter with [`network: offline`](flows.md#testing-without-a-network),
+which tells no app and restarts none.
 [OfflineProbe](../Tools/OfflineProbe/README.md) is a small app that logs what an app sees.
 
 ## Set up the host

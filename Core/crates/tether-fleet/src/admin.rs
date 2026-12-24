@@ -32,6 +32,10 @@ const HELP: &str = "Usage: tether-fleet admin [--hub <origin>] <command> [option
   drain <mac>                  Give a Mac's devices to no new agent
   resume <mac>                 Go on giving them out
   pools                        The device pools: warm, busy and waiting
+  baselines                    The versions disposable devices start from, and which Macs have them
+  baselines remove <version>   Whether a Mac's pool would be asked to remove one, such as shop@1
+      --host <mac>             The Mac, by its name or id. Its workers file has to allow this
+      --apply                  Ask it now, and wait up to 30 seconds for its answer
   device list                  The devices, with their Macs' tags and the hub's own
   device tag <device>          The tags of one device: its session ID, or <mac>/<device>
       --set <tag,tag>          Give it these from the hub, beside those of its Mac
@@ -54,8 +58,8 @@ const HELP: &str = "Usage: tether-fleet admin [--hub <origin>] <command> [option
 Set TETHER_HUB_ADMIN_TOKEN to an administrator token, or TETHER_HUB_ADMIN_TOKEN_FILE to a private
 file that holds it. The hub takes them only after its operator turned on admin-tokens. HTTPS only,
 except on loopback. An id that begins with a dash goes after a lone --.
-Exit status: 0 done, 1 not every device is known to be free, 2 usage or --yes needed, 3 no hub,
-10 refused. See docs/fleet-hub.md.";
+Exit status: 0 done, 1 not every device is known to be free or a version was not removed, 2 usage
+or --yes needed, 3 no hub, 10 refused. See docs/fleet-hub.md.";
 
 /// The administrator token's variables, as they were when the program started.
 pub fn given() -> Given {
@@ -166,7 +170,7 @@ pub fn run(args: &[String], given: &Given) -> Result<i32, Problem> {
                 let mut out = std::io::stdout();
                 (out.write_all(output.as_bytes()).and_then(|()| out.flush()))
                     .map_err(|error| error.to_string())?;
-                if !complete {
+                if !complete && command.waits() {
                     eprintln!("tether-fleet: Not every device is known to be free.");
                 }
                 return Ok(if complete { exit::OK } else { exit::FAILED });
@@ -300,6 +304,8 @@ mod tests {
             "drain m",
             "resume m",
             "pools",
+            "baselines",
+            "baselines remove shop@1 --host m --apply",
             "device list",
             "device tag d1",
             "tokens",

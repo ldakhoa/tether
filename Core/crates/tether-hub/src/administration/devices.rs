@@ -17,7 +17,7 @@ use tether_hub_link::protocol::agent_device_id;
 use super::{Answer, By, not_saved, ok, only_fields, refusal, unreadable};
 use crate::device_tags::{HubTags, MAX_TAGGED};
 use crate::fleet::{Known, Shared, unseen};
-use crate::journal::{Detail, Event};
+use crate::journal::{Detail, Event, More};
 use crate::status::{plain, write_rows};
 
 const UNKNOWN: &str = "The hub knows no such device. Name one as device list shows it; a device the hub has not seen yet is named <mac>/<device id>.";
@@ -230,6 +230,7 @@ pub(super) async fn tag(
     let (writer, asker, wanted) = (shared.clone(), by.clone(), device.clone());
     let done = tokio::task::spawn_blocking(move || {
         let count = tags.len();
+        let mut changes = More::default();
         writer.state.update(|fleet| {
             // Asked once more of the accounts as they are now: the wait for the file can be long.
             if !asker.stands(&writer, &fleet.team) {
@@ -238,6 +239,14 @@ pub(super) async fn tag(
             let record = (fleet.hosts.iter_mut())
                 .find(|record| record.id == wanted.host)
                 .ok_or(Refused::Gone)?;
+            // What the device had from the hub before, to say what this changes.
+            let had = (record.device_tags.get(&wanted.device))
+                .filter(|had| wanted.row.as_ref().is_none_or(|row| had.fits(row)))
+                .map(HubTags::tags)
+                .unwrap_or_default();
+            let gone = had.iter().filter(|tag| !tags.contains(tag)).cloned();
+            let new = tags.iter().filter(|tag| !had.contains(tag)).cloned();
+            changes = More::tags(new.collect(), gone.collect());
             if tags.is_empty() {
                 record.device_tags.remove(&wanted.device);
                 return Ok(());
@@ -250,14 +259,15 @@ pub(super) async fn tag(
             record.device_tags.insert(wanted.device.clone(), given);
             Ok(())
         })?;
-        writer.notices.events.record_detail(
-            Event::AdminDeviceTagged,
-            None,
-            Detail::mac(&wanted.host, Some(&wanted.host_name))
-                .device(&wanted.device)
-                .actor(asker.actor())
-                .number(count as i64),
-        );
+        let mut detail = Detail::mac(&wanted.host, Some(&wanted.host_name))
+            .device(&wanted.device)
+            .actor(asker.actor())
+            .number(count as i64);
+        detail.more = changes;
+        writer
+            .notices
+            .events
+            .record_detail(Event::AdminDeviceTagged, None, detail);
         // Whoever waits hears of it now, not at the next request.
         writer.refresh();
         Ok::<_, Refused>(())

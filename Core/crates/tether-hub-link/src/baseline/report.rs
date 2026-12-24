@@ -12,10 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustix::fd::OwnedFd;
 use rustix::fs::{FlockOperation, Mode, OFlags, fchmod, flock, openat};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::installed::Installed;
-use super::{Baseline, Kind, Platform, pool, version};
-use crate::protocol::{HostEvent, HostEventKind};
+use super::{Baseline, Kind, Platform, kinds, pool, removal, version};
+use crate::protocol::{HostEvent, HostEventKind, More, event_word};
 
 const FILE: &str = ".tether-reported";
 const FILE_LIMIT: u64 = 64 << 10;
@@ -78,7 +79,7 @@ impl Summary {
     }
 
     /// Whether this baseline answers a request for `wanted`: a name alone, or `name@version`.
-    /// A booking that names a baseline chooses with this and [`newest`].
+    /// Whoever chooses a device by its baseline uses this and [`keep_newest`].
     pub fn answers(&self, wanted: &str) -> bool {
         match wanted.split_once('@') {
             Some(_) => self.id() == wanted,
@@ -87,12 +88,26 @@ impl Summary {
     }
 }
 
-/// The baseline a request for `wanted` means: the exact version, or the newest of the name.
-pub fn newest<'a>(offered: &'a [Summary], wanted: &str) -> Option<&'a Summary> {
-    offered
-        .iter()
-        .filter(|one| one.answers(wanted))
-        .max_by_key(|one| one.version)
+/// Whether `wanted` can be asked for: `name` or `name@version`.
+pub fn valid_wanted(wanted: &str) -> bool {
+    let (name, given) = wanted.split_once('@').unwrap_or((wanted, "1"));
+    version(&format!("{name}@{given}")).is_ok()
+}
+
+/// Whether `baseline`, as a hub lists it with a device, answers a request for `wanted`.
+pub fn answers(baseline: &Value, wanted: &str) -> bool {
+    serde_json::from_value::<Summary>(baseline.clone()).is_ok_and(|one| one.answers(wanted))
+}
+
+/// Of `rows`, which all answer `wanted`, keeps those of the version it means: a name alone is the
+/// newest version there is. `baseline` reads what a row's device was made from.
+pub fn keep_newest<T>(rows: &mut Vec<T>, wanted: &str, baseline: impl Fn(&T) -> &Value) {
+    if wanted.contains('@') {
+        return;
+    }
+    let version = |row: &T| baseline(row)["version"].as_u64();
+    let newest = rows.iter().filter_map(version).max();
+    rows.retain(|row| version(row) == newest);
 }
 
 /// What one worker reports.
@@ -104,6 +119,14 @@ pub struct Report {
     /// The pool's baselines, from the one worker that reports for its pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<Vec<Summary>>,
+    /// Whether the pool removes a version when an administrator of the hub asks for it
+    /// ([`super::removal`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removes: bool,
+    /// The random word of a pool that learns which kinds of device its hub is asked for
+    /// ([`super::kinds`]). It is for the hub alone, which never passes it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learns: Option<String>,
 }
 
 impl Report {
@@ -116,6 +139,7 @@ impl Report {
             rows.dedup_by(|a, b| a.id() == b.id());
             rows.truncate(MOST);
         }
+        self.learns = self.learns.filter(|word| event_word(word));
         self
     }
 }
@@ -173,7 +197,13 @@ impl Reporter {
             .as_deref()
             .map(|list| self.changes(list, i64::try_from(now).unwrap_or(i64::MAX)))
             .unwrap_or_default();
-        (Report { device, pool: list }, events)
+        let report = Report {
+            device,
+            pool: list,
+            removes: removal::accepts(&self.pool),
+            learns: kinds::word(&self.pool),
+        };
+        (report, events)
     }
 
     /// Whether this worker reports for its pool. The lock goes with the process, and then
@@ -218,7 +248,19 @@ impl Reporter {
         {
             return Vec::new();
         }
-        changed(before.as_deref(), list, at)
+        let mut events = changed(before.as_deref(), list, at);
+        for event in &mut events {
+            if event.event == HostEventKind::BaselineRemoved
+                && let Some(id) = event.reason.as_deref()
+                && let Some(asked) = removal::asked_for(&self.pool, id)
+            {
+                event.more = Some(Box::new(More {
+                    asked: Some(asked),
+                    ..More::default()
+                }));
+            }
+        }
+        events
     }
 }
 
@@ -345,6 +387,40 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_removal_the_hub_asked_for_is_told_with_the_hubs_word_for_it() {
+        let root = a_pool();
+        let path = root.path().to_owned();
+        for id in ["phone@1", "phone@2"] {
+            Baseline::create(&path, id, Platform::Android, SPEC).unwrap();
+        }
+        let installed = Installed::default();
+        let mut reporter = Reporter::new(path.clone(), None, None);
+        assert!(!reporter.read_with(&installed, 10).0.removes);
+        removal::open(&path).unwrap();
+        assert!(reporter.read_with(&installed, 11).0.removes);
+        // Nobody answers it here; the request itself is what counts.
+        let said = removal::ask(&path, "phone@1".into(), "r1".into()).await;
+        assert_eq!(said, removal::Answer::Pending);
+        let order = removal::take(&path).unwrap();
+        assert!(removal::remember(&path, &order));
+        for id in ["phone@1", "phone@2"] {
+            super::super::remove(&path, id, None, true).unwrap();
+        }
+        let (_, events) = reporter.read_with(&installed, 12);
+        let asked: Vec<_> = events
+            .iter()
+            .map(|event| {
+                let more = event.more.as_deref();
+                (
+                    event.reason.as_deref().unwrap(),
+                    more.and_then(|more| more.asked.as_deref()),
+                )
+            })
+            .collect();
+        assert_eq!(asked, [("phone@1", Some("r1")), ("phone@2", None)]);
+    }
+
     #[test]
     fn a_saved_device_and_a_new_reason_to_be_stale_are_events_once() {
         let fresh = [row("shop", 1)];
@@ -377,9 +453,11 @@ mod tests {
         let kept = Report {
             device: Some(row("../shop", 1)),
             pool: Some(rows),
+            removes: false,
+            learns: Some("/Users/someone".into()),
         }
         .bounded();
-        assert_eq!(kept.device, None);
+        assert_eq!((kept.device, kept.learns), (None, None));
         let pool = kept.pool.unwrap();
         assert_eq!(pool.len(), MOST);
         assert!(pool.iter().all(|one| one.name == "shop"));
@@ -390,8 +468,22 @@ mod tests {
     #[test]
     fn a_name_means_its_newest_version_and_a_version_means_itself() {
         let offered = [row("shop", 2), row("shop", 10), row("shopping", 11)];
-        assert_eq!(newest(&offered, "shop").unwrap().version, 10);
-        assert_eq!(newest(&offered, "shop@2").unwrap().version, 2);
-        assert_eq!(newest(&offered, "shop@3"), None);
+        let versions = |wanted: &str| {
+            let mut rows: Vec<Value> = offered.iter().map(|one| serde_json::json!(one)).collect();
+            rows.retain(|row| answers(row, wanted));
+            keep_newest(&mut rows, wanted, |row| row);
+            rows.iter()
+                .map(|row| row["version"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(versions("shop"), [10]);
+        assert_eq!(versions("shop@2"), [2]);
+        assert!(versions("shop@3").is_empty());
+        for good in ["shop", "shop@3"] {
+            assert!(valid_wanted(good), "{good}");
+        }
+        for bad in ["", "Shop", "shop@", "shop@0", "../x"] {
+            assert!(!valid_wanted(bad), "{bad}");
+        }
     }
 }

@@ -104,6 +104,8 @@ pub(in crate::flow) fn with_device<Output>(
             cancelled: Some(&fleet.stop),
             secrets,
             launches: Launches::default(),
+            offline: false,
+            stranded: false,
         },
     };
     let output = work(&mut held);
@@ -115,6 +117,7 @@ impl Held<'_> {
     pub fn run(&mut self, flow: &Flow) -> Case {
         let mut case = Case::new(flow);
         self.runner.run_steps(0, flow, &mut case);
+        self.runner.finish_network(&mut case);
         case
     }
 

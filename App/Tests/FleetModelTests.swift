@@ -161,7 +161,7 @@ struct FleetModelTests {
         #expect(await eventually { fixture.direct.status.isRunning })
     }
 
-    @Test func filesAndPortsAreAllowedOneByOneAndEndWithAgentAccess() async {
+    @Test func whatAHeldDeviceOffersIsAllowedOneByOneAndEndsWithAgentAccess() async {
         let fixture = Fixture()
         let fleet = fixture.fleet
         func offered() -> HubLink.HoldExtras { fixture.link.extras.withLock { $0 } }
@@ -175,8 +175,10 @@ struct FleetModelTests {
         #expect(offered() == .ports)
         fleet.setHoldExtra(.files, allowed: true)
         #expect(offered() == [.files, .ports])
+        fleet.setHoldExtra(.screen, allowed: true)
+        #expect(offered() == [.files, .ports, .screen])
         fleet.setHoldExtra(.ports, allowed: false)
-        #expect(offered() == .files)
+        #expect(offered() == [.files, .screen])
         fixture.remote.setAllowsFleetAgents(false)
         #expect(offered() == [])
         fixture.remote.setAllowsFleetAgents(true)

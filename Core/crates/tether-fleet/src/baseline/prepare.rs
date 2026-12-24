@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 use rustix::process::Signal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tether_fleet_client::worker::image::{self, Facts, Step};
-use tether_fleet_client::worker::installed::Installed;
-use tether_fleet_client::worker::{Baseline, Platform, hold, private_dir, report, version};
+use tether_fleet_client::worker::image::Step;
+use tether_fleet_client::worker::{Baseline, Platform, hold, private_dir, version};
 
+use super::seal::{self, Machine, Stopped, device_files};
 use crate::workers::child::{self, Reader};
-use crate::workers::recover::{self, EMULATORS, Guest, Guests, Place, SIMULATORS, Storage};
+use crate::workers::recover::{self, Guest, Place, Storage};
 use crate::workers::store::{self, DirLock};
 use crate::workers::{SOCKET_LIMIT, now_ms};
 
@@ -38,66 +38,6 @@ const KEPT: &str =
     "The prepared device is kept. Try again, or remove it with baseline prepare --discard.";
 
 const NOT_REMOVED: &str = "Cannot remove the preparation's folder.";
-
-/// How a preparation looks at and ends its guest. Tests replace it.
-pub trait Machine: Guests {
-    /// True when the simulator in this private set is anything but shut down.
-    fn simulator_runs(&self, set: &Path, udid: &str) -> Result<bool, String>;
-    fn shut_down_simulator(&self, set: &Path, udid: &str) -> Result<(), String>;
-    /// The build of the baseline's runtime or system image, as installed now.
-    fn build_of(&self, baseline: &Baseline) -> Option<String>;
-}
-
-impl Machine for recover::System {
-    fn simulator_runs(&self, set: &Path, udid: &str) -> Result<bool, String> {
-        let unknown = || "macOS did not say whether the simulator is shut down.".to_owned();
-        let (done, text) = crate::probe::read(
-            crate::probe::command("/usr/bin/xcrun")
-                .args(["simctl", "--set"])
-                .arg(set)
-                .args(["list", "-j", "devices"]),
-            Duration::from_secs(60),
-            1 << 20,
-        )
-        .ok_or_else(unknown)?;
-        let list = serde_json::from_str::<Value>(&text).map_err(|_| unknown())?;
-        let state = list["devices"]
-            .as_object()
-            .into_iter()
-            .flat_map(|runtimes| runtimes.values())
-            .filter_map(Value::as_array)
-            .flatten()
-            .find(|device| {
-                device["udid"]
-                    .as_str()
-                    .is_some_and(|id| id.eq_ignore_ascii_case(udid))
-            })
-            .and_then(|device| device["state"].as_str());
-        match state {
-            Some(state) if done => Ok(state != "Shutdown"),
-            _ => Err(unknown()),
-        }
-    }
-
-    fn shut_down_simulator(&self, set: &Path, udid: &str) -> Result<(), String> {
-        let done = crate::probe::read(
-            crate::probe::command("/usr/bin/xcrun")
-                .args(["simctl", "--set"])
-                .arg(set)
-                .args(["shutdown", udid]),
-            Duration::from_secs(120),
-            1 << 16,
-        );
-        match done {
-            Some((true, _)) => Ok(()),
-            _ => Err("macOS did not shut the simulator down.".into()),
-        }
-    }
-
-    fn build_of(&self, baseline: &Baseline) -> Option<String> {
-        Installed::read(report::android_sdk()).build_of(baseline)
-    }
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -433,13 +373,6 @@ impl Preparation {
         told
     }
 
-    fn device_files(&self, platform: Platform, device: &str) -> PathBuf {
-        match platform {
-            Platform::Ios => self.state().join(SIMULATORS).join(device),
-            Platform::Android => self.state().join(EMULATORS).join(format!("{device}.avd")),
-        }
-    }
-
     /// Waits until the guest can be set up. The device its process names is written down with
     /// the identity of its folder as soon as it is there.
     pub fn wait_until_ready(&mut self) -> Result<(), String> {
@@ -452,7 +385,7 @@ impl Preparation {
             if self.record.device.is_none()
                 && let Some(device) = told.device.clone()
             {
-                self.record.files = identity(&self.device_files(platform, &device));
+                self.record.files = identity(&device_files(&self.state(), platform, &device));
                 self.record.device = Some(device);
                 self.write()?;
             }
@@ -500,10 +433,10 @@ impl Preparation {
         let device = self.record.device.clone().or(told.device);
         let found = recover::storage(&self.state(), &place(), device.as_deref(), false, machine)?;
         let files = match &found.guest {
-            Guest::Simulator(udid) => Some(self.device_files(Platform::Ios, udid)),
+            Guest::Simulator(udid) => Some(device_files(&self.state(), Platform::Ios, udid)),
             Guest::Emulator {
                 name, avd: true, ..
-            } => Some(self.device_files(Platform::Android, name)),
+            } => Some(device_files(&self.state(), Platform::Android, name)),
             _ => None,
         };
         if let (Some(files), Some(expected)) = (files, self.record.files)
@@ -539,64 +472,14 @@ impl Preparation {
         self.stop(Signal::USR1, STOP_WAIT)?;
         let told = self.told();
         let found = self.storage(machine)?;
-        let device = match (&found.guest, like.platform()) {
-            (Guest::Simulator(udid), Platform::Ios) => {
-                let set = self.state().join(SIMULATORS);
-                if machine.simulator_runs(&set, udid)? {
-                    // Its process was killed. A shutdown now is as complete as any other.
-                    machine.shut_down_simulator(&set, udid)?;
-                    if machine.simulator_runs(&set, udid)? {
-                        return Err("The simulator did not shut down.".into());
-                    }
-                }
-                udid
-            }
-            (
-                Guest::Emulator {
-                    name,
-                    ini: true,
-                    avd: true,
-                    pid: None,
-                },
-                Platform::Android,
-            ) => {
-                // An emulator that was not told to write its disks may have lost the last of it.
-                if !told.whole {
-                    return Err("The emulator ended without shutting down in order, so its files may not be complete. Discard this preparation and start again.".into());
-                }
-                name
-            }
-            (Guest::Emulator { pid: Some(_), .. }, _) => {
-                return Err("The emulator still runs.".into());
-            }
-            _ => {
-                return Err(
-                    "The preparation no longer has its device. Discard it and start again.".into(),
-                );
-            }
-        };
-        let build = machine
-            .build_of(&like)
-            .ok_or("The runtime or system image of this device is not installed any more.")?;
-        let files = self.device_files(like.platform(), device);
-        let facts = Facts {
-            source: device.clone(),
-            build,
-            // Workers and preparations start the full set of services.
-            tier: None,
+        let stopped = Stopped {
+            state: &self.state(),
+            storage: &found,
+            whole: told.whole,
             quiet: told.quiet,
-            tether: env!("CARGO_PKG_VERSION").to_owned(),
         };
-        let sealed = image::seal_with(
-            &self.pool,
-            &self.record.id,
-            &like,
-            &files,
-            facts,
-            true,
-            step,
-        )?;
-        Ok(sealed)
+        seal::seal(&self.pool, &self.record.id, &like, &stopped, machine, step)
+            .map_err(|refused| refused.sentence)
     }
 
     /// Stops the guest and removes it with everything else in this preparation's folder.

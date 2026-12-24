@@ -9,8 +9,9 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
-use tether_hub_link::agent::{self, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::agent_label;
+use tether_hub_link::baseline::report::keep_newest;
 use tether_hub_link::capacity::{REASONS_ARGUMENT, REASONS_HEADER, START_SECONDS};
 use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES};
 use tether_hub_link::dial::{
@@ -30,23 +31,28 @@ use super::{
     Body, ConnectionPermit, Shared, bearer, error, json_response, refuse, switching,
     websocket_accept,
 };
+use crate::fleet::viewer::Viewer;
 use crate::{fleet::CircuitError, library, secrets};
 
 mod admitting;
 mod booking;
 pub(super) use booking::{ADMINISTERED as ADMINISTERED_BOOKINGS, administer as administer_booking};
-pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release};
+pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release, saves_ended};
 mod channel;
 pub(crate) use channel::LeaseKeys;
 mod baselines;
 mod catalog;
+mod downloads;
 mod explain;
 mod inspect;
 mod launching;
 mod live;
 mod outbound;
+mod own;
+pub(super) use own::{booking as own_booking, bookings as own_bookings, read as own_devices};
 mod retagged;
 mod runs;
+mod screen;
 pub(super) use runs::Runs;
 mod slots;
 pub(crate) use slots::DirectHolds;
@@ -61,6 +67,8 @@ struct Target {
     device: String,
     summary: Value,
     lease_limit: Option<Duration>,
+    /// The device pools it was listed under ([`Shared::pool_rules`]).
+    rules: u64,
     /// Its Mac also serves people while `agents-only-macs` is on: listed apart, never claimed.
     excluded: bool,
 }
@@ -124,12 +132,15 @@ fn measured_traits(traits: &Value) -> Option<Value> {
 
 /// [`targets_of`] with the devices `agents-only-macs` leaves out, marked as `excluded`. They can
 /// be read and explained, not claimed.
-fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
-    let mut hosts = shared.agent_listing(hash);
+fn visible<'a>(shared: &Shared, viewer: impl Into<Viewer<'a>>, real: bool) -> Option<Vec<Target>> {
+    let viewer = viewer.into();
+    // From before the listing: rules that change meanwhile count as others.
+    let rules = shared.pool_rules();
+    let mut hosts = shared.agent_listing(viewer);
     let fleet = shared.fleet();
     fleet
         .team
-        .dashboard(fleet.team.device_key(hash)?, &mut hosts)?;
+        .dashboard(viewer.account(&fleet.team)?, &mut hosts)?;
     let mut targets = Vec::new();
     for host in hosts.iter().filter(|host| host["device_agent"] == true) {
         let id = host["id"].as_str()?;
@@ -150,6 +161,7 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             let (summary, lease_limit) = describe(shared, id, host, entry, revision, real)?;
             targets.push(Target {
                 lease_limit,
+                rules,
                 excluded: host["agents_excluded"] == true,
                 host: id.to_owned(),
                 revision: revision.to_owned(),
@@ -186,7 +198,7 @@ fn describe(
         );
     }
     // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
-    // Adb and commands are Android's alone, and a lab phone's hold has no channel.
+    // Adb, commands and egress are Android's alone, and a lab phone's hold has no channel.
     capabilities.extend(
         host["lease_allow"]
             .as_array()
@@ -219,9 +231,13 @@ fn describe(
     if let Some(sources) = entry.get("tag_sources") {
         summary["tagSources"] = sources.clone();
     }
-    if entry["kind"] == "simulator"
-        && let Some(tiers) = host.get("service_tiers")
-    {
+    // An emulator's are said even when they are all: without them it takes none.
+    let tiers = match entry["kind"].as_str() {
+        Some("simulator") => host.get("service_tiers"),
+        Some("emulator") => host.get("emulator_tiers"),
+        _ => None,
+    };
+    if let Some(tiers) = tiers {
         summary["serviceTiers"] = tiers.clone();
     }
     if entry["kind"] == "simulator" && host["service_except"] == true {
@@ -243,6 +259,9 @@ fn describe(
     }
     if !real && host["restart_with_build"] == true {
         summary["restartWithBuild"] = true.into();
+        if host["restart_settings"] == true {
+            summary["restartSettings"] = true.into();
+        }
     }
     if host["agent_draining"] == true {
         summary["busy"] = true.into();
@@ -266,6 +285,10 @@ fn describe(
     // Whether a booking with retention `none` can have it.
     if host["single_use"] == true && host["keeps_nothing"] == true {
         summary["keepsNothing"] = true.into();
+    }
+    // Whether its holder may save it as a version when the hold ends.
+    if host["single_use"] == true && host["save_baseline"] == true {
+        summary["saveBaseline"] = true.into();
     }
     if host["single_use"] == true && host["baselines"]["device"].is_object() {
         summary["baseline"] = host["baselines"]["device"].clone();
@@ -604,6 +627,9 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             Err(message) => return error(&shared, StatusCode::BAD_REQUEST, message),
         };
         devices.retain(|target| filter.matches(&target.summary));
+        if let Some(wanted) = filter.baseline() {
+            keep_newest(&mut devices, wanted, |target| &target.summary["baseline"]);
+        }
         let excluded: Vec<Value> = devices
             .extract_if(.., |target| target.excluded)
             .map(|target| {
@@ -929,7 +955,11 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     (host, device, revision)
                 })
         };
-        let limit = |place: usize| all().nth(place).and_then(|target| target.lease_limit);
+        let limit = |place: usize| {
+            all()
+                .nth(place)
+                .and_then(|target| shared.pool_limit(&target.host))
+        };
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
@@ -1105,6 +1135,7 @@ async fn relay(
     let runs = Runs::of(&target.summary);
     let phone = target.summary["kind"] == "physical";
     let restarts = target.summary["restartWithBuild"] == true;
+    let restart_settings = target.summary["restartSettings"] == true;
     let owner = shared.device_owner(hash).unwrap_or_default();
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.
@@ -1148,6 +1179,15 @@ async fn relay(
     } else {
         hello
     };
+    // Forgets this hold's channel key and ends its channel when the relay ends, however it ends.
+    let channel_scope = channel::Scope::new(shared);
+    // Before the client hears that it has the device, so that it can open the screen at once.
+    if ready
+        && let Some(m) = measurements
+        && let Some(doorway) = channel_scope.screen(&target.summary, lease)
+    {
+        let _ = m.screen.set(Arc::new(doorway));
+    }
     agent::with_deadline(
         Duration::from_secs(5),
         send(
@@ -1203,8 +1243,8 @@ async fn relay(
     let mut watch = live::Watch::new(lease.keep_nothing);
     // Taken when the hold starts: lowering `lease-idle` never ends a hold that runs.
     let idle_limit = Duration::from_secs(shared.limits().lease_idle);
-    // Forgets this hold's channel key and ends its channel when the relay ends, however it ends.
-    let channel_scope = channel::Scope::new(shared);
+    // Whether an app on the device was started with the hub's launch defaults.
+    let mut defaults_sent = false;
     loop {
         // What the Mac reports of the hold's lease channel counts as activity, as it does there.
         let mut idle = tokio::time::Instant::now() + idle_limit;
@@ -1291,6 +1331,37 @@ async fn relay(
             continue;
         }
         timer.mark("authorized");
+        if request.tool == agent::SAVE_BASELINE {
+            // Nothing here looks at the client: a save that began is not cancelled by leaving.
+            let saved = booking::save(
+                shared,
+                measurements,
+                lease,
+                defaults_sent,
+                request,
+                &mut host,
+            );
+            let (reply, over) = match saved.await? {
+                Ok(began) => (began, true),
+                Err(refused) => (refused, false),
+            };
+            agent::with_deadline(
+                Duration::from_secs(5),
+                send(
+                    &mut outbound::Writer::new(&mut client, permitted),
+                    &reply,
+                    MAX_REQUEST,
+                ),
+            )
+            .await??;
+            if over {
+                return Ok(());
+            }
+            continue;
+        }
+        // The requests the hub adds its launch defaults to.
+        let launch = request.tool == "launch_app"
+            || request.tool == agent::RESTART_WITH_BUILD && restart_settings;
         if request.tool == "boot_device" {
             // The hub's word, never the client's: a Mac from before the limits does not know it.
             request.arguments.remove(REASONS_ARGUMENT);
@@ -1313,9 +1384,10 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, &owner, (runs.as_ref(), lease, Taken { phone, restarts }), request, &mut host, &timer, permitted) => result?,
+            result = ask_device(shared, &owner, (runs.as_ref(), lease, Taken { phone, restarts, restart_settings }), request, &mut host, &timer, permitted) => result?,
         };
         let host_reply = matches!(reply, Answer::Host(_) | Answer::Noted(_));
+        defaults_sent |= launch && matches!(reply, Answer::Noted(_));
         agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
@@ -1369,6 +1441,8 @@ struct Taken {
     phone: bool,
     /// Its Mac restarts it with a build in one request.
     restarts: bool,
+    /// And takes the launch's arguments and variables with that request.
+    restart_settings: bool,
 }
 
 impl Taken {
@@ -1410,6 +1484,7 @@ async fn ask_device(
             let supported = taken.uninstalls_from_phone(&request.tool) || lease.guest_tools();
             request.guest_refusal(supported)
         })
+        .or_else(|| request.network_refusal(lease.flow_network()))
     {
         return Ok(Answer::Local(Reply::Failed {
             message: message.into(),
@@ -1524,6 +1599,15 @@ async fn ask_device(
         };
         request.arguments.insert("bundle_id".into(), json!(app));
     }
+    // The hub's launch defaults for a restart with a build, when the Mac was sent any or had to
+    // go without one.
+    let mut restart_added = None;
+    if request.tool == agent::RESTART_WITH_BUILD && taken.restart_settings {
+        match launching::add_to_restart(&shared.launch_defaults(), takes_variables, &mut request) {
+            Ok(added) => restart_added = added,
+            Err(message) => return Ok(Answer::Local(Reply::Failed { message })),
+        }
+    }
     if matches!(
         request.tool.as_str(),
         "install_app" | agent::RESTART_WITH_BUILD
@@ -1534,7 +1618,8 @@ async fn ask_device(
         // What an emulator runs may be known only since it started.
         let now = (!taken.phone).then(|| Runs::virtual_device(runs.platform, lease.only_abi()));
         let runs = now.as_ref().unwrap_or(runs);
-        let result = transfer_build(shared, owner, runs, &request, host, permitted);
+        let added = restart_added.as_ref();
+        let result = transfer_build(shared, owner, runs, &request, added, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -1585,7 +1670,13 @@ async fn ask_device(
     }
     timer.mark("sent");
     let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
+    if let Some(added) = &restart_added {
+        let reply = agent::with_deadline(limit, receive(host, MAX_REPLY)).await??;
+        timer.mark("header");
+        return Ok(Answer::Noted(launching::restart_answer(reply, added)));
+    }
     if request.tool == agent::RESTART_WITH_BUILD
+        && !taken.restart_settings
         && let Some(app) = request.arguments.get("bundle_id").and_then(Value::as_str)
         && shared.launch_defaults().lists(app)
     {
@@ -1667,6 +1758,7 @@ async fn transfer_build(
     owner: &str,
     runs: &Runs,
     request: &agent::Request,
+    added: Option<&crate::launch_defaults::Added>,
     host: &mut Circuit,
     permitted: impl Fn() -> bool + Unpin,
 ) -> io::Result<Option<Reply>> {
@@ -1714,7 +1806,13 @@ async fn transfer_build(
     .await?;
     match receive::<Reply>(host, MAX_REQUEST).await? {
         Reply::ReceiveBuild => {}
-        failure @ Reply::Failed { .. } => return Ok(Some(failure)),
+        // The Mac's words, unlike the refusals above, which are this hub's own.
+        failure @ Reply::Failed { .. } => {
+            return Ok(Some(match added {
+                Some(added) => launching::restart_answer(failure, added),
+                None => failure,
+            }));
+        }
         _ => return Err(ErrorKind::InvalidData.into()),
     }
     let mut writer = outbound::Writer::new(host, permitted);
@@ -1768,6 +1866,7 @@ fn apps_come_and_go_only_on_phones_of_a_mac_that_knows_builds_for_them() {
         Taken {
             phone,
             restarts: false,
+            restart_settings: false,
         }
         .app_refusal(tool, || lab_builds)
     };
@@ -1817,6 +1916,7 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                rules: 0,
                 excluded: false,
                 device: "same".into(),
                 revision: "rev".into(),
@@ -1861,6 +1961,7 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                rules: 0,
                 excluded: false,
                 device: "same".into(),
                 revision: rev.clone(),

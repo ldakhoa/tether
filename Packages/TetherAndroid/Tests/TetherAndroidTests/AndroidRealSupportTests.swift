@@ -684,20 +684,24 @@ struct AndroidAVDCreationTests {
         #expect(odd.all == [5600, 5601, 10005])
     }
 
-    /// `tether serve --android-grpc-port`: that port or none.
-    @Test func aFixedGRPCPortServesOneEmulator() throws {
+    /// `tether serve --android-grpc-port`: a port of the range it begins, or none.
+    @Test func aGivenGRPCPortBeginsARange() throws {
         let first = try AndroidBackend.LaunchPorts.select(
             consoles: [5554, 5556], grpcBase: "8554", grpcPort: 9000, occupied: [], available: { _ in true })
         #expect(first.all == [5554, 5555, 9000])
+        // The next emulator gets the next port, and one that another program has is passed over.
+        let second = try AndroidBackend.LaunchPorts.select(
+            consoles: [5554, 5556], grpcBase: nil, grpcPort: 9000, occupied: Set(first.all), available: { $0 != 9002 })
+        #expect(second.all == [5556, 5557, 9004])
+        // One port for each emulator that can run, and no port beside them.
+        let range = Array(AndroidBackend.LaunchPorts.range(from: 9000))
+        #expect(range.count == 16 && range.last == 9030)
+        #expect(Array(AndroidBackend.LaunchPorts.range(from: 65533)) == [65533, 65535])
         let refused = #expect(throws: DeviceError.self) {
             try AndroidBackend.LaunchPorts.select(
-                consoles: [5554, 5556], grpcBase: nil, grpcPort: 9000, occupied: Set(first.all), available: { _ in true })
+                consoles: [5554], grpcBase: nil, grpcPort: 9000, occupied: Set(range), available: { _ in true })
         }
-        #expect(refused?.localizedDescription.contains("only one runs at a time") == true)
-        #expect(throws: DeviceError.self) {
-            try AndroidBackend.LaunchPorts.select(
-                consoles: [5554], grpcBase: nil, grpcPort: 9000, occupied: [], available: { $0 != 9000 })
-        }
+        #expect(refused?.localizedDescription.contains("9000 to 9030") == true)
         // The console and adb ports keep clear of it.
         let shared = try AndroidBackend.LaunchPorts.select(
             consoles: [5554, 5556], grpcBase: nil, grpcPort: 5555, occupied: [], available: { _ in true })

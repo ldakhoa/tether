@@ -89,6 +89,11 @@ import TetherRemoteHost
 
         var reports: [IdleDevices.Report] { state.withLock { $0.reports } }
 
+        /// Which rule stopped or deleted each device, as the hub hears it.
+        var rules: [DeviceNews] {
+            get async { await registry.registeredDevices(newsAfter: 0).news }
+        }
+
         func make(_ name: String = "Test iPhone") async throws -> DeviceID {
             try await registry.createDevice(
                 backendID: "fake", name: name, templateID: "fake.iphone-17", runtimeID: "fake.ios-27-0").id
@@ -113,6 +118,7 @@ import TetherRemoteHost
         await idle.check()
         #expect(bench.reports == [.shutDown("FAKE-IPAD")])
         #expect(try await bench.device("FAKE-IPAD")?.state == .shutdown)
+        #expect(await bench.rules.last == .stopped(DeviceStop(id: "FAKE-IPAD", cause: .asked(.idleShutdown))))
         // It ran before Tether looked at it, so it is not Tether's to stop.
         #expect(try await bench.device("FAKE-IPHONE")?.state == .booted)
     }
@@ -171,6 +177,7 @@ import TetherRemoteHost
         await idle.check()
         #expect(bench.reports == [.deleted(made)])
         #expect(try await bench.device(made) == nil)
+        #expect(await bench.rules == [.deleted(made, .idleDelete)])
         // The person's own device with the same name.
         #expect(try await bench.device("FAKE-IPAD") != nil)
     }
@@ -420,6 +427,7 @@ import TetherRemoteHost
         bench.state.withLock { $0.free = 0 }
         await idle.check()
         #expect(bench.reports == [.deleted(older), .deleted(newer)])
+        #expect(await bench.rules == [.deleted(older, .freeDisk), .deleted(newer, .freeDisk)])
         // Nothing Tether did not make goes, however full the disk is.
         #expect(try await bench.device("FAKE-IPAD") != nil)
     }

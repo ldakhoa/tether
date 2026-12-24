@@ -121,28 +121,39 @@ pub fn run(options: &Options, json_output: bool) -> i32 {
                 failure.code
             }
         },
-        None => {
-            let (name, running, server_on, line) = match (context.host_state)() {
-                HostState::NotRunning => ("not_running", false, false, "Tether is not running.".to_owned()),
-                HostState::ServerOff => (
-                    "server_off",
-                    true,
-                    false,
-                    "Tether is running but its MCP server is off. Turn it on in Tether → Settings → MCP.".to_owned(),
-                ),
-                HostState::Starting => (
-                    "starting",
-                    true,
-                    false,
-                    "Tether is running and starting its MCP server; try again in a moment.".to_owned(),
-                ),
-            };
-            report.insert("state".into(), json!(name));
-            report.insert("running".into(), json!(running));
-            report.insert("server_on".into(), json!(server_on));
-            lines.push(line);
-            exit::UNREACHABLE
-        }
+        None => match (context.local_use_off)() {
+            Some(hub) => {
+                report.insert("state".into(), json!("local_use_off"));
+                report.insert("running".into(), json!(true));
+                report.insert("server_on".into(), json!(false));
+                report.insert("code".into(), json!(tether_mcp::LOCAL_USE_OFF_CODE));
+                report.insert("hub".into(), json!(hub));
+                lines.push(tether_mcp::failure::local_use_off(&hub));
+                exit::REFUSED
+            }
+            None => {
+                let (name, running, server_on, line) = match (context.host_state)() {
+                    HostState::NotRunning => ("not_running", false, false, "Tether is not running.".to_owned()),
+                    HostState::ServerOff => (
+                        "server_off",
+                        true,
+                        false,
+                        "Tether is running but its MCP server is off. Turn it on in Tether → Settings → MCP.".to_owned(),
+                    ),
+                    HostState::Starting => (
+                        "starting",
+                        true,
+                        false,
+                        "Tether is running and starting its MCP server; try again in a moment.".to_owned(),
+                    ),
+                };
+                report.insert("state".into(), json!(name));
+                report.insert("running".into(), json!(running));
+                report.insert("server_on".into(), json!(server_on));
+                lines.push(line);
+                exit::UNREACHABLE
+            }
+        },
     };
 
     lines.push(format!("Socket: {}", socket.display()));

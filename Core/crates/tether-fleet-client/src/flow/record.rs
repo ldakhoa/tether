@@ -626,7 +626,15 @@ impl Recording {
                 entry["message"] = json!(note);
             }
             if !private && !step.evidence.expectations.is_empty() {
-                entry["expectations"] = json!(step.evidence.expectations);
+                let mut checks = step.evidence.expectations.clone();
+                if self.share_selectors {
+                    for (check, expected) in checks.iter_mut().zip(&step.evidence.expected) {
+                        if !expected.is_null() {
+                            check["expected"] = expected.clone();
+                        }
+                    }
+                }
+                entry["expectations"] = json!(checks);
                 if !step.evidence.remove_lines.is_empty() {
                     entry["removeLines"] = json!(step.evidence.remove_lines);
                 }
@@ -672,7 +680,14 @@ impl Recording {
                 step["suggestions"] = problem
                     .suggestions
                     .iter()
-                    .map(|selector| json!({"yaml": selector.to_string()}))
+                    .enumerate()
+                    .map(|(number, selector)| {
+                        let mut suggestion = json!({"yaml": selector.to_string()});
+                        if let Some(element) = problem.elements.get(number) {
+                            suggestion["element"] = element.clone();
+                        }
+                        suggestion
+                    })
                     .collect();
             }
             body["failureMessage"] = match case.steps.last() {

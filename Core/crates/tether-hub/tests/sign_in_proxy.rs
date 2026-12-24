@@ -1482,6 +1482,33 @@ async fn a_password_change_keeps_only_the_sign_in_it_came_with() {
 }
 
 #[tokio::test]
+async fn the_address_of_an_account_with_a_proxy_sign_in_is_not_changed_here() {
+    let proxied = hub("proxy-email-change", None).await;
+    let token = proxied
+        .signer
+        .token("person-1", "dev@example.com", 300, json!({}));
+    let session = cookie(&proxied.get("/api/account", Some(&token), None).await).unwrap();
+    let admin = proxied.administrator().await;
+    let linked = proxied
+        .signer
+        .token("admin-sso", "admin@example.com", 300, json!({}));
+    let answer = proxied.link(&linked, &admin).await;
+    assert_eq!(answer.json()["linked"], true, "{}", answer.text());
+    let body = json!({"action":"change_email", "current":PASSWORD, "email":"new@example.com"});
+    for (token, session) in [(&token, &session), (&linked, &admin)] {
+        let answer = proxied
+            .post("/api/account", Some(token), Some(session), body.clone())
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.text());
+        assert!(
+            answer.text().contains("company's sign-in"),
+            "{}",
+            answer.text()
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_removed_person_cannot_link_their_sign_in_to_someone_else_s_account() {
     let proxied = hub("proxy-removed-link", None).await;
     let admin = proxied.administrator().await;

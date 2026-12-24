@@ -25,14 +25,14 @@ use std::sync::Arc;
 
 use tether_components::{Platform, Policy};
 use tether_hub_link::settings::SettingsFile;
-pub use tether_hub_link::settings::{Apply, Fingerprint, Setting, Source, VERSION};
+pub use tether_hub_link::settings::{Apply, Fingerprint, Form, Setting, Source, VERSION};
 
 use crate::admission_command::Program;
 pub use crate::components::Allowed;
-use crate::store::{StateDir, write_json};
+use crate::store::{Lock, StateDir, write_json};
 
 mod view;
-pub(crate) use view::write_view;
+pub(crate) use view::{Closed, write_view};
 
 /// The file in the state folder.
 pub const FILE: &str = "settings.json";
@@ -67,8 +67,9 @@ pub struct Applied {
 }
 
 macro_rules! setting {
-    ($key:literal, $variable:expr, $default:literal, $apply:ident, $help:literal, $check:expr $(, $flag:ident)*) => {
-        Setting::new($key, $variable, $default, Apply::$apply, $help, $check)$(.$flag())*
+    ($key:literal, $variable:expr, $default:literal, $apply:ident, $help:literal, $check:expr $(, $flag:ident $(($($arg:expr),*))?)*) => {
+        Setting::new($key, $variable, $default, Apply::$apply, $help, $check)
+            $(.$flag($($($arg),*)?))*
     };
 }
 
@@ -92,7 +93,9 @@ pub static TABLE: &[Setting] = &[
         "The folder that holds everything the hub keeps. Only an option or a variable sets it.",
         non_empty,
         local,
-        path
+        path,
+        form(Form::Path),
+        local_only
     ),
     setting!(
         "listen",
@@ -102,7 +105,9 @@ pub static TABLE: &[Setting] = &[
         "The address to listen on; a port alone means 127.0.0.1 and that port.",
         |text, label| tether_hub_link::health::listen_address(Some(text))
             .map(|_| ())
-            .map_err(|error| format!("{label}: {error}"))
+            .map_err(|error| format!("{label}: {error}")),
+        form(Form::Address),
+        local_only
     ),
     setting!(
         "public-origin",
@@ -114,7 +119,9 @@ pub static TABLE: &[Setting] = &[
             crate::origin::Origin::parse(text).map(|_| ()).ok_or_else(|| format!(
             "{label} expects the address people open, such as https://fleet.example.com, without a path."
         ))
-        }
+        },
+        form(Form::Address),
+        local_only
     ),
     setting!(
         "https",
@@ -126,7 +133,9 @@ pub static TABLE: &[Setting] = &[
             .trim()
             .parse::<std::net::IpAddr>()
             .map(|_| ())
-            .map_err(|_| format!("{label} expects one IP address, such as 127.0.0.1."))
+            .map_err(|_| format!("{label} expects one IP address, such as 127.0.0.1.")),
+        form(Form::Address),
+        local_only
     ),
     setting!(
         "trusted-proxies",
@@ -134,7 +143,9 @@ pub static TABLE: &[Setting] = &[
         "none",
         Restart,
         "Comma-separated proxy IPs trusted to set X-Forwarded-For and X-Forwarded-Host.",
-        |text, label| trusted_proxies(text, label).map(|_| ())
+        |text, label| trusted_proxies(text, label).map(|_| ()),
+        form(Form::Address),
+        local_only
     ),
     setting!(
         "web-root",
@@ -143,7 +154,9 @@ pub static TABLE: &[Setting] = &[
         Restart,
         "Tether's browser page, built with `make standalone-web`.",
         non_empty,
-        path
+        path,
+        form(Form::Path),
+        local_only
     ),
     setting!(
         "session-grace",
@@ -151,7 +164,8 @@ pub static TABLE: &[Setting] = &[
         "5m",
         Restart,
         "How long a device stays held for a member who went away, from 10s to 24h; the same on every Mac.",
-        |text, label| tether_hub_link::sessions::parse_grace(text, label).map(|_| ())
+        |text, label| tether_hub_link::sessions::parse_grace(text, label).map(|_| ()),
+        form(Form::Span(10, 24 * 3600))
     ),
     setting!(
         "load-limit",
@@ -159,7 +173,9 @@ pub static TABLE: &[Setting] = &[
         "80",
         Restart,
         "Above this percentage of processor or memory use a Mac hands out no free device, 1 to 99, or off.",
-        |text, label| tether_hub_link::admission::parse_load_limit(text, label).map(|_| ())
+        |text, label| tether_hub_link::admission::parse_load_limit(text, label).map(|_| ()),
+        form(Form::Count(1, 99)),
+        words(&["off"])
     ),
     setting!(
         "agent-devices",
@@ -167,7 +183,9 @@ pub static TABLE: &[Setting] = &[
         "auto",
         Restart,
         "How many devices agents may keep started on one Mac, 1 to 64, or auto: half the Mac's memory in GB (1 to 8).",
-        |text, label| tether_hub_link::admission::parse_agent_devices(text, label).map(|_| ())
+        |text, label| tether_hub_link::admission::parse_agent_devices(text, label).map(|_| ()),
+        form(Form::Count(1, 64)),
+        words(&["auto"])
     ),
     setting!(
         "tunnel",
@@ -176,7 +194,9 @@ pub static TABLE: &[Setting] = &[
         Restart,
         "A private SSH tunnel settings file: the hub keeps a reverse forward to a server you control, whose HTTPS proxy serves the public origin.",
         non_empty,
-        path
+        path,
+        form(Form::Path),
+        local_only
     ),
     setting!(
         "event-days",
@@ -185,7 +205,8 @@ pub static TABLE: &[Setting] = &[
         Restart,
         "Days of operational events to keep, 1 to 365, at most 100,000 events.",
         |text, label| crate::operations::event_days(text, label).map(|_| ()),
-        number
+        number,
+        form(Form::Count(1, 365))
     ),
     setting!(
         "usage-days",
@@ -194,7 +215,8 @@ pub static TABLE: &[Setting] = &[
         Restart,
         "Days of finished bookings and refusal counts to keep, 1 to 400.",
         |text, label| crate::operations::usage_days(text, label).map(|_| ()),
-        number
+        number,
+        form(Form::Count(1, 400))
     ),
     setting!(
         "log-level",
@@ -202,7 +224,9 @@ pub static TABLE: &[Setting] = &[
         "info",
         Restart,
         "How much the hub writes to its log: error, warn, info or debug.",
-        |text, label| crate::operations::LogLevel::parse(text, label).map(|_| ())
+        |text, label| crate::operations::LogLevel::parse(text, label).map(|_| ()),
+        form(Form::Choice),
+        words(&["error", "warn", "info", "debug"])
     ),
     setting!(
         "lease-default",
@@ -210,7 +234,8 @@ pub static TABLE: &[Setting] = &[
         "none: a client states its length",
         Live,
         "The length of a booking when a client sends none, 30s up to lease-max.",
-        |text, label| span(text, label, LEASE_DEFAULT.0, LEASE_DEFAULT.1).map(|_| ())
+        |text, label| span(text, label, LEASE_DEFAULT.0, LEASE_DEFAULT.1).map(|_| ()),
+        form(Form::Span(LEASE_DEFAULT.0, LEASE_DEFAULT.1))
     ),
     setting!(
         "lease-max",
@@ -218,7 +243,8 @@ pub static TABLE: &[Setting] = &[
         "1h",
         Live,
         "The longest a booking may last, renewals included, 1m to 12h; a Mac's max_lease_seconds still lowers it.",
-        |text, label| span(text, label, LEASE_MAX.0, LEASE_MAX.1).map(|_| ())
+        |text, label| span(text, label, LEASE_MAX.0, LEASE_MAX.1).map(|_| ()),
+        form(Form::Span(LEASE_MAX.0, LEASE_MAX.1))
     ),
     setting!(
         "lease-idle",
@@ -226,7 +252,8 @@ pub static TABLE: &[Setting] = &[
         "5m",
         Live,
         "An agent's hold ends after this long without a request, 30s to 1h.",
-        |text, label| span(text, label, LEASE_IDLE.0, LEASE_IDLE.1).map(|_| ())
+        |text, label| span(text, label, LEASE_IDLE.0, LEASE_IDLE.1).map(|_| ()),
+        form(Form::Span(LEASE_IDLE.0, LEASE_IDLE.1))
     ),
     setting!(
         "queue-per-mac",
@@ -235,7 +262,8 @@ pub static TABLE: &[Setting] = &[
         Live,
         "Requests that may wait for one Mac, 1 to 256.",
         |text, label| count(text, label, QUEUE_PER_MAC.0, QUEUE_PER_MAC.1, false).map(|_| ()),
-        number
+        number,
+        form(Form::Count(QUEUE_PER_MAC.0, QUEUE_PER_MAC.1))
     ),
     setting!(
         "queue-per-account",
@@ -245,7 +273,8 @@ pub static TABLE: &[Setting] = &[
         "Requests one account may have waiting for one Mac, 1 to 64.",
         |text, label| count(text, label, QUEUE_PER_ACCOUNT.0, QUEUE_PER_ACCOUNT.1, false)
             .map(|_| ()),
-        number
+        number,
+        form(Form::Count(QUEUE_PER_ACCOUNT.0, QUEUE_PER_ACCOUNT.1))
     ),
     setting!(
         "devices-per-account",
@@ -261,7 +290,9 @@ pub static TABLE: &[Setting] = &[
             true
         )
         .map(|_| ()),
-        number
+        number,
+        form(Form::Count(DEVICES_PER_ACCOUNT.0, DEVICES_PER_ACCOUNT.1)),
+        words(&["off"])
     ),
     setting!(
         "booking-records",
@@ -269,7 +300,53 @@ pub static TABLE: &[Setting] = &[
         "1h",
         Live,
         "How long an ended booking and its id are remembered, 1h to 24h.",
-        |text, label| span(text, label, BOOKING_RECORDS.0, BOOKING_RECORDS.1).map(|_| ())
+        |text, label| span(text, label, BOOKING_RECORDS.0, BOOKING_RECORDS.1).map(|_| ()),
+        form(Form::Span(BOOKING_RECORDS.0, BOOKING_RECORDS.1))
+    ),
+    setting!(
+        "booking-records-max",
+        Some("TETHER_HUB_BOOKING_RECORDS_MAX"),
+        "16384",
+        Live,
+        "The ended bookings remembered at once, and the booking records of one hour beside which a run can still be closed, 1000 to 100000.",
+        |text, label| count(
+            text,
+            label,
+            BOOKING_RECORDS_MAX.0,
+            BOOKING_RECORDS_MAX.1,
+            false
+        )
+        .map(|_| ()),
+        number,
+        form(Form::Count(BOOKING_RECORDS_MAX.0, BOOKING_RECORDS_MAX.1))
+    ),
+    setting!(
+        "inspection-release-wait",
+        Some("TETHER_HUB_INSPECTION_RELEASE_WAIT"),
+        "10s",
+        Live,
+        "How long the hub waits for a Mac to say it has let an inspected device go, 1s to 1m.",
+        |text, label| span(
+            text,
+            label,
+            INSPECTION_RELEASE_WAIT.0,
+            INSPECTION_RELEASE_WAIT.1
+        )
+        .map(|_| ()),
+        form(Form::Span(
+            INSPECTION_RELEASE_WAIT.0,
+            INSPECTION_RELEASE_WAIT.1
+        ))
+    ),
+    setting!(
+        "removed-devices",
+        Some("TETHER_HUB_REMOVED_DEVICES"),
+        "1h",
+        Live,
+        "How long a device that left stays listed as recently removed, 1m to 24h, or off.",
+        |text, label| removed_devices(text, label).map(|_| ()),
+        form(Form::Span(REMOVED_DEVICES.0, REMOVED_DEVICES.1)),
+        words(&["off"])
     ),
     setting!(
         "component-installs",
@@ -277,7 +354,9 @@ pub static TABLE: &[Setting] = &[
         "off",
         Live,
         "Who may have Macs install iOS runtimes and Android images: off, administrators, or bookings (administrators too). Each Mac has its own switch as well.",
-        |text, label| component_installs(text, label).map(|_| ())
+        |text, label| component_installs(text, label).map(|_| ()),
+        form(Form::Choice),
+        words(&["off", "administrators", "bookings"])
     ),
     setting!(
         "component-ios",
@@ -285,7 +364,9 @@ pub static TABLE: &[Setting] = &[
         "any",
         Live,
         "The iOS versions that may be installed: any, none or a list such as 18,26.0.",
-        |text, label| Allowed::parse(Platform::Ios, text, label).map(|_| ())
+        |text, label| Allowed::parse(Platform::Ios, text, label).map(|_| ()),
+        form(Form::List),
+        words(&["any", "none"])
     ),
     setting!(
         "component-android",
@@ -293,7 +374,9 @@ pub static TABLE: &[Setting] = &[
         "any",
         Live,
         "The Android API levels that may be installed: any, none or a list such as 34,35:google_apis.",
-        |text, label| Allowed::parse(Platform::Android, text, label).map(|_| ())
+        |text, label| Allowed::parse(Platform::Android, text, label).map(|_| ()),
+        form(Form::List),
+        words(&["any", "none"])
     ),
     // No variable: what runs as the hub's user is named only where the operator writes it.
     setting!(
@@ -304,7 +387,10 @@ pub static TABLE: &[Setting] = &[
         "Your own program that decides on each new claim: an absolute path, a JSON list of the path and its arguments, or off.",
         |text, label| admission_command(text, label).map(|_| ()),
         path,
-        list
+        list,
+        form(Form::Program),
+        words(&["off"]),
+        local_only
     ),
     setting!(
         "admission-timeout",
@@ -312,7 +398,8 @@ pub static TABLE: &[Setting] = &[
         "5s",
         Live,
         "How long that program may take, 1s to 1m.",
-        |text, label| span(text, label, ADMISSION_TIMEOUT.0, ADMISSION_TIMEOUT.1).map(|_| ())
+        |text, label| span(text, label, ADMISSION_TIMEOUT.0, ADMISSION_TIMEOUT.1).map(|_| ()),
+        form(Form::Span(ADMISSION_TIMEOUT.0, ADMISSION_TIMEOUT.1))
     ),
     setting!(
         "agents-only-macs",
@@ -320,7 +407,8 @@ pub static TABLE: &[Setting] = &[
         "off",
         Live,
         "On: agents get devices only on Macs that serve agents alone. On or off.",
-        |text, label| switch(text, label).map(|_| ())
+        |text, label| switch(text, label).map(|_| ()),
+        form(Form::Flag)
     ),
     setting!(
         "admin-tokens",
@@ -328,7 +416,29 @@ pub static TABLE: &[Setting] = &[
         "off",
         Live,
         "On: administrators can make tokens that see and end holds, pause Macs and revoke tokens from another computer. On or off.",
-        |text, label| switch(text, label).map(|_| ())
+        |text, label| switch(text, label).map(|_| ()),
+        form(Form::Flag),
+        off_only
+    ),
+    setting!(
+        "cli-logins",
+        Some("TETHER_HUB_CLI_LOGINS"),
+        "on",
+        Live,
+        "On: a member can sign in a command line on the fleet page (tether-fleet login --browser). On or off.",
+        |text, label| switch(text, label).map(|_| ()),
+        form(Form::Flag),
+        off_only
+    ),
+    setting!(
+        "web-administration",
+        Some("TETHER_HUB_WEB_ADMINISTRATION"),
+        "on",
+        Live,
+        "On: an administrator signed in on the fleet page can change this hub's settings, alerts, launch defaults, pools and sign-in links there, and add and update Macs. On or off.",
+        |text, label| switch(text, label).map(|_| ()),
+        form(Form::Flag),
+        off_only
     ),
     setting!(
         "recording-limit",
@@ -337,7 +447,8 @@ pub static TABLE: &[Setting] = &[
         Live,
         "The size in MiB at which the page is told to save a browser recording, 64 to 2048.",
         |text, label| count(text, label, RECORDING_LIMIT.0, RECORDING_LIMIT.1, false).map(|_| ()),
-        number
+        number,
+        form(Form::Count(RECORDING_LIMIT.0, RECORDING_LIMIT.1))
     ),
     setting!(
         "host-reply-wait",
@@ -345,7 +456,8 @@ pub static TABLE: &[Setting] = &[
         "30s",
         Live,
         "How long a request passed on to a Mac's page may take before the hub answers that the Mac did not, 5s to 2m. Device operations keep their own longer limits.",
-        |text, label| span(text, label, HOST_REPLY_WAIT.0, HOST_REPLY_WAIT.1).map(|_| ())
+        |text, label| span(text, label, HOST_REPLY_WAIT.0, HOST_REPLY_WAIT.1).map(|_| ()),
+        form(Form::Span(HOST_REPLY_WAIT.0, HOST_REPLY_WAIT.1))
     ),
     setting!(
         "queue-wait",
@@ -353,7 +465,9 @@ pub static TABLE: &[Setting] = &[
         "off",
         Live,
         "How long a booking or connection that names no wait waits for a busy device, 1s to 1h, or off.",
-        |text, label| queue_wait(text, label).map(|_| ())
+        |text, label| queue_wait(text, label).map(|_| ()),
+        form(Form::Span(QUEUE_WAIT.0, QUEUE_WAIT.1)),
+        words(&["off"])
     ),
     setting!(
         "queue-wait-max",
@@ -361,7 +475,8 @@ pub static TABLE: &[Setting] = &[
         "5m",
         Live,
         "The longest wait a caller may ask for, 1s to 1h.",
-        |text, label| span(text, label, QUEUE_WAIT_MAX.0, QUEUE_WAIT_MAX.1).map(|_| ())
+        |text, label| span(text, label, QUEUE_WAIT_MAX.0, QUEUE_WAIT_MAX.1).map(|_| ()),
+        form(Form::Span(QUEUE_WAIT_MAX.0, QUEUE_WAIT_MAX.1))
     ),
     setting!(
         "routing",
@@ -369,7 +484,9 @@ pub static TABLE: &[Setting] = &[
         "list",
         Live,
         "Which of several devices a request gets when it does not say: list (the order given) or warm (a started one first).",
-        |text, label| routing(text, label).map(|_| ())
+        |text, label| routing(text, label).map(|_| ()),
+        form(Form::Choice),
+        words(&["list", "warm"])
     ),
     setting!(
         "load-history",
@@ -378,7 +495,18 @@ pub static TABLE: &[Setting] = &[
         Live,
         "Days of each Mac's load samples to keep, 1 to 365.",
         |text, label| count(text, label, LOAD_HISTORY.0, LOAD_HISTORY.1, false).map(|_| ()),
-        number
+        number,
+        form(Form::Count(LOAD_HISTORY.0, LOAD_HISTORY.1))
+    ),
+    setting!(
+        "host-retention",
+        Some("TETHER_HUB_HOST_RETENTION"),
+        "off",
+        Live,
+        "Days after which a Mac nobody saw leaves the list and has to join again, 1d to 400d, or off.",
+        |text, label| host_retention(text, label).map(|_| ()),
+        form(Form::Days(HOST_RETENTION.0, HOST_RETENTION.1)),
+        words(&["off"])
     ),
     setting!(
         "build-unpacked-max",
@@ -386,7 +514,8 @@ pub static TABLE: &[Setting] = &[
         "the build size limit",
         Live,
         "What an uploaded archive may unpack to, 1MiB to 20GiB.",
-        |text, label| size(text, label, BUILD_UNPACKED_MAX.0, BUILD_UNPACKED_MAX.1).map(|_| ())
+        |text, label| size(text, label, BUILD_UNPACKED_MAX.0, BUILD_UNPACKED_MAX.1).map(|_| ()),
+        form(Form::Size(BUILD_UNPACKED_MAX.0, BUILD_UNPACKED_MAX.1))
     ),
     setting!(
         "min-free-disk",
@@ -394,7 +523,8 @@ pub static TABLE: &[Setting] = &[
         "64MiB",
         Live,
         "What an upload must leave free on the hub's disk, 0 to 1TiB.",
-        |text, label| size(text, label, MIN_FREE_DISK.0, MIN_FREE_DISK.1).map(|_| ())
+        |text, label| size(text, label, MIN_FREE_DISK.0, MIN_FREE_DISK.1).map(|_| ()),
+        form(Form::Size(MIN_FREE_DISK.0, MIN_FREE_DISK.1))
     ),
 ];
 
@@ -423,6 +553,9 @@ pub const QUEUE_PER_ACCOUNT: (u64, u64) = (1, 64);
 pub const DEVICES_PER_ACCOUNT: (u64, u64) = (1, 256);
 /// An hour at least: the records also back the quotas and the closing of runs (see `booking`).
 pub const BOOKING_RECORDS: (u64, u64) = (3600, 24 * 3600);
+pub const BOOKING_RECORDS_MAX: (u64, u64) = (1000, 100_000);
+pub const INSPECTION_RELEASE_WAIT: (u64, u64) = (1, 60);
+pub const REMOVED_DEVICES: (u64, u64) = (60, 24 * 3600);
 pub const ADMISSION_TIMEOUT: (u64, u64) = (1, 60);
 /// MiB, from 64 MiB to the 2 GiB the hub takes of an upload unless told otherwise.
 pub const RECORDING_LIMIT: (u64, u64) = (64, 2048);
@@ -431,6 +564,8 @@ pub const QUEUE_WAIT: (u64, u64) = (1, tether_hub_link::dial::LONGEST_WAIT_SECON
 pub const QUEUE_WAIT_MAX: (u64, u64) = QUEUE_WAIT;
 /// Days.
 pub const LOAD_HISTORY: (u64, u64) = (1, 365);
+/// Days.
+pub const HOST_RETENTION: (u64, u64) = (1, 400);
 /// Bytes.
 pub const BUILD_UNPACKED_MAX: (u64, u64) = (MIB, 20 * GIB);
 /// Bytes.
@@ -515,6 +650,33 @@ fn queue_wait(text: &str, label: &str) -> Result<Option<u64>, String> {
     span(text, label, QUEUE_WAIT.0, QUEUE_WAIT.1)
         .map(Some)
         .map_err(|error| format!("{error}, or off"))
+}
+
+/// How long a removed device stays listed, or nothing for `off`.
+fn removed_devices(text: &str, label: &str) -> Result<Option<u64>, String> {
+    if text.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    span(text, label, REMOVED_DEVICES.0, REMOVED_DEVICES.1)
+        .map(Some)
+        .map_err(|error| format!("{error}, or off"))
+}
+
+/// After how many days away a Mac leaves the list, or nothing for `off`.
+fn host_retention(text: &str, label: &str) -> Result<Option<u64>, String> {
+    if text.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    let days = (text.strip_suffix('d'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .filter(|days| (HOST_RETENTION.0..=HOST_RETENTION.1).contains(days));
+    days.map(Some).ok_or_else(|| {
+        format!(
+            "{label} expects a number of days from {}d to {}d, such as 30d, or off",
+            HOST_RETENTION.0, HOST_RETENTION.1
+        )
+    })
 }
 
 /// Whether `text` asks for started devices first.
@@ -647,6 +809,14 @@ pub struct Limits {
     pub devices_per_account: Option<usize>,
     /// How long an ended booking is remembered, in seconds.
     pub booking_records: u64,
+    /// The ended bookings remembered at once, and the booking records of one hour beside which a
+    /// run can still be closed.
+    pub booking_records_max: usize,
+    /// How long the hub waits for a Mac to say it has let an inspected device go, in seconds.
+    pub inspection_release_wait: u64,
+    /// How long a device that left stays listed as recently removed, in seconds; `None` lists
+    /// none.
+    pub removed_devices: Option<u64>,
     /// Whether the hub passes on requests to install iOS runtimes and Android images, and which.
     pub component_installs: Policy,
     pub component_ios: Allowed,
@@ -657,6 +827,11 @@ pub struct Limits {
     pub agents_only_macs: bool,
     /// Whether administrator tokens work and can be made.
     pub admin_tokens: bool,
+    /// Whether a member can sign in a command line on the fleet page.
+    pub cli_logins: bool,
+    /// Whether an administrator signed in on the fleet page can change what the hub's own computer
+    /// can.
+    pub web_administration: bool,
     /// The size at which the page saves a browser recording, in MiB.
     pub recording_limit: u64,
     /// How long a request passed on to a Mac's page may take, in seconds.
@@ -670,6 +845,8 @@ pub struct Limits {
     pub warm_routing: bool,
     /// How long load samples are kept, in days.
     pub load_history: u64,
+    /// After how many days away a Mac leaves the list; `None` keeps every Mac.
+    pub host_retention: Option<u64>,
     /// What an uploaded archive may unpack to, in bytes; `None` is the build size limit.
     pub build_unpacked_max: Option<u64>,
     /// What an upload must leave free on the hub's disk, in bytes.
@@ -686,18 +863,24 @@ impl Default for Limits {
             queue_per_account: 4,
             devices_per_account: None,
             booking_records: 3600,
+            booking_records_max: 16_384,
+            inspection_release_wait: 10,
+            removed_devices: Some(3600),
             component_installs: Policy::Off,
             component_ios: Allowed::Any,
             component_android: Allowed::Any,
             admission_timeout: 5,
             agents_only_macs: false,
             admin_tokens: false,
+            cli_logins: true,
+            web_administration: true,
             recording_limit: 512,
             host_reply_wait: 30,
             queue_wait: None,
             queue_wait_max: 300,
             warm_routing: false,
             load_history: 30,
+            host_retention: None,
             build_unpacked_max: None,
             min_free_disk: 64 * MIB,
         }
@@ -738,6 +921,15 @@ impl Limits {
         if let Some(kept) = seconds("booking-records", BOOKING_RECORDS)? {
             limits.booking_records = kept;
         }
+        if let Some(Some(most)) = number("booking-records-max", BOOKING_RECORDS_MAX, false)? {
+            limits.booking_records_max = most as usize;
+        }
+        if let Some(wait) = seconds("inspection-release-wait", INSPECTION_RELEASE_WAIT)? {
+            limits.inspection_release_wait = wait;
+        }
+        if let Some((text, label)) = value("removed-devices") {
+            limits.removed_devices = removed_devices(&text, &label)?;
+        }
         if let Some((text, label)) = value("component-installs") {
             limits.component_installs = component_installs(&text, &label)?;
         }
@@ -756,6 +948,12 @@ impl Limits {
         if let Some((text, label)) = value("admin-tokens") {
             limits.admin_tokens = switch(&text, &label)?;
         }
+        if let Some((text, label)) = value("cli-logins") {
+            limits.cli_logins = switch(&text, &label)?;
+        }
+        if let Some((text, label)) = value("web-administration") {
+            limits.web_administration = switch(&text, &label)?;
+        }
         if let Some(Some(mib)) = number("recording-limit", RECORDING_LIMIT, false)? {
             limits.recording_limit = mib;
         }
@@ -773,6 +971,9 @@ impl Limits {
         }
         if let Some(Some(days)) = number("load-history", LOAD_HISTORY, false)? {
             limits.load_history = days;
+        }
+        if let Some((text, label)) = value("host-retention") {
+            limits.host_retention = host_retention(&text, &label)?;
         }
         let bytes = |key: &str, (min, max): (u64, u64)| {
             value(key)
@@ -859,6 +1060,21 @@ impl Limits {
             span_text(self.booking_records),
         );
         add(
+            "booking-records-max",
+            self.booking_records_max != default.booking_records_max,
+            self.booking_records_max.to_string(),
+        );
+        add(
+            "inspection-release-wait",
+            self.inspection_release_wait != default.inspection_release_wait,
+            span_text(self.inspection_release_wait),
+        );
+        add(
+            "removed-devices",
+            self.removed_devices != default.removed_devices,
+            self.removed_devices.map_or("off".into(), span_text),
+        );
+        add(
             "component-installs",
             self.component_installs != default.component_installs,
             self.component_installs.as_str().to_owned(),
@@ -889,6 +1105,16 @@ impl Limits {
             if self.admin_tokens { "on" } else { "off" }.to_owned(),
         );
         add(
+            "cli-logins",
+            self.cli_logins != default.cli_logins,
+            if self.cli_logins { "on" } else { "off" }.to_owned(),
+        );
+        add(
+            "web-administration",
+            self.web_administration != default.web_administration,
+            if self.web_administration { "on" } else { "off" }.to_owned(),
+        );
+        add(
             "recording-limit",
             self.recording_limit != default.recording_limit,
             self.recording_limit.to_string(),
@@ -917,6 +1143,11 @@ impl Limits {
             "load-history",
             self.load_history != default.load_history,
             self.load_history.to_string(),
+        );
+        add(
+            "host-retention",
+            self.host_retention != default.host_retention,
+            (self.host_retention).map_or("off".into(), |days| format!("{days}d")),
         );
         add(
             "build-unpacked-max",
@@ -1145,8 +1376,30 @@ pub fn update(
     change: impl FnOnce(&mut BTreeMap<String, String>) -> Result<(), String>,
 ) -> Result<BTreeMap<String, String>, String> {
     own_folder(state.path())?;
-    let _lock = state.lock().map_err(|error| error.to_string())?;
-    SETTINGS.update_locked(state.path(), change, write_json)
+    let lock = state.lock().map_err(|error| error.to_string())?;
+    update_locked(state, &lock, change, write_json)
+}
+
+/// [`update`] for whoever holds the folder's lock already, to look at the file and change it as
+/// one step. `write` puts the checked result into the file, or not, to learn only whether it
+/// would do.
+pub(crate) fn update_locked(
+    state: &StateDir,
+    _lock: &Lock,
+    change: impl FnOnce(&mut BTreeMap<String, String>) -> Result<(), String>,
+    write: impl FnOnce(&Path, &serde_json::Value) -> std::io::Result<()>,
+) -> Result<BTreeMap<String, String>, String> {
+    SETTINGS.update_locked(state.path(), change, write)
+}
+
+/// `message` about a file of the state folder, with the file's name and not where the folder is:
+/// for an answer that leaves the hub's computer.
+pub(crate) fn without_folder(folder: &Path, message: &str) -> String {
+    let folder = folder.display().to_string();
+    let within = format!("{}/", folder.trim_end_matches('/'));
+    message
+        .replace(&within, "")
+        .replace(&folder, "the state folder")
 }
 
 fn option_label(key: &str) -> String {
@@ -1238,6 +1491,17 @@ mod tests {
             ("devices-per-account", "many", "1 to 256, or off"),
             ("booking-records", "59m", "1h to 24h"),
             ("booking-records", "25h", "1h to 24h"),
+            ("booking-records-max", "999", "1000 to 100000"),
+            ("booking-records-max", "100001", "1000 to 100000"),
+            ("booking-records-max", "off", "1000 to 100000"),
+            ("inspection-release-wait", "0", "1s to 1m"),
+            ("inspection-release-wait", "61s", "1s to 1m"),
+            (
+                "removed-devices",
+                "59s",
+                "1m to 24h, such as 90s or 5m, or off",
+            ),
+            ("removed-devices", "25h", "1m to 24h"),
             (
                 "component-installs",
                 "on",
@@ -1249,6 +1513,8 @@ mod tests {
             ("admission-timeout", "61s", "1s to 1m"),
             ("agents-only-macs", "yes", "on or off"),
             ("admin-tokens", "1", "on or off"),
+            ("cli-logins", "no", "on or off"),
+            ("web-administration", "0", "on or off"),
             ("admission-command", "admit", "absolute path"),
             ("admission-command", "", "absolute path"),
             ("admission-command", "[]", "absolute path"),
@@ -1266,6 +1532,11 @@ mod tests {
             ("load-history", "0", "1 to 365"),
             ("load-history", "366", "1 to 365"),
             ("load-history", "30d", "1 to 365"),
+            ("host-retention", "0d", "1d to 400d, such as 30d, or off"),
+            ("host-retention", "401d", "1d to 400d"),
+            ("host-retention", "30", "1d to 400d"),
+            ("host-retention", "720h", "1d to 400d"),
+            ("host-retention", "+3d", "1d to 400d"),
             ("build-unpacked-max", "1023KiB", "1MiB to 20GiB"),
             ("build-unpacked-max", "21GiB", "1MiB to 20GiB"),
             ("build-unpacked-max", "1GB", "1MiB to 20GiB"),
@@ -1286,12 +1557,21 @@ mod tests {
             ("devices-per-account", "off"),
             ("devices-per-account", "256"),
             ("booking-records", "24h"),
+            ("booking-records-max", "1000"),
+            ("booking-records-max", "100000"),
+            ("inspection-release-wait", "1s"),
+            ("inspection-release-wait", "1m"),
+            ("removed-devices", "off"),
+            ("removed-devices", "1m"),
+            ("removed-devices", "24h"),
             ("component-installs", "bookings"),
             ("component-ios", "18,26.0"),
             ("component-android", "none"),
             ("admission-timeout", "60"),
             ("agents-only-macs", "on"),
             ("admin-tokens", "on"),
+            ("cli-logins", "off"),
+            ("web-administration", "off"),
             ("admission-command", "off"),
             ("admission-command", "/opt/my rules/admit"),
             ("admission-command", "[\"/opt/admit\", \"--pool\", \"a b\"]"),
@@ -1308,6 +1588,9 @@ mod tests {
             ("routing", "warm"),
             ("load-history", "1"),
             ("load-history", "365"),
+            ("host-retention", "off"),
+            ("host-retention", "1d"),
+            ("host-retention", "400d"),
             ("build-unpacked-max", "1MiB"),
             ("build-unpacked-max", "20GiB"),
             ("min-free-disk", "0"),
@@ -1343,10 +1626,11 @@ mod tests {
                 limits.queue_wait_max,
                 limits.warm_routing,
                 limits.load_history,
+                limits.host_retention,
                 limits.build_unpacked_max,
                 limits.min_free_disk
             ),
-            (30, None, 300, false, 30, None, 64 * MIB)
+            (30, None, 300, false, 30, None, None, 64 * MIB)
         );
         let given = [
             ("host-reply-wait", "45s"),
@@ -1354,6 +1638,7 @@ mod tests {
             ("queue-wait-max", "1h"),
             ("routing", "warm"),
             ("load-history", "90"),
+            ("host-retention", "30d"),
             ("build-unpacked-max", "2GiB"),
             ("min-free-disk", "1GiB"),
         ];
@@ -1545,6 +1830,17 @@ mod tests {
                 DEVICES_PER_ACCOUNT,
             ),
             ("booking-records", BOOKING_RECORDS, BOOKING_RECORDS),
+            (
+                "booking-records-max",
+                BOOKING_RECORDS_MAX,
+                BOOKING_RECORDS_MAX,
+            ),
+            (
+                "inspection-release-wait",
+                INSPECTION_RELEASE_WAIT,
+                INSPECTION_RELEASE_WAIT,
+            ),
+            ("removed-devices", REMOVED_DEVICES, REMOVED_DEVICES),
             ("admission-timeout", ADMISSION_TIMEOUT, ADMISSION_TIMEOUT),
             ("recording-limit", RECORDING_LIMIT, RECORDING_LIMIT),
             ("host-reply-wait", HOST_REPLY_WAIT, HOST_REPLY_WAIT),
@@ -1560,6 +1856,7 @@ mod tests {
                 "queue-per-mac"
                     | "queue-per-account"
                     | "devices-per-account"
+                    | "booking-records-max"
                     | "recording-limit"
                     | "load-history"
                     | "build-unpacked-max"
@@ -1580,6 +1877,81 @@ mod tests {
                 assert!(table.is_err() && limits.is_err(), "{key} {outside}");
             }
         }
+    }
+
+    #[test]
+    fn what_a_setting_says_of_its_value_is_what_its_check_takes() {
+        for setting in TABLE {
+            let takes = |text: &str| (setting.check)(text, setting.key).is_ok();
+            for word in setting.words {
+                assert!(takes(word), "{} takes {word}", setting.key);
+            }
+            let bounds = |least: u64, most: u64, text: &dyn Fn(u64) -> String| {
+                assert!(takes(&text(least)) && takes(&text(most)), "{}", setting.key);
+                assert!(!takes(&text(most + 1)), "{} above", setting.key);
+                if let Some(below) = least.checked_sub(1) {
+                    assert!(!takes(&text(below)), "{} below", setting.key);
+                }
+            };
+            match setting.form {
+                Form::Count(least, most) => bounds(least, most, &|value| value.to_string()),
+                Form::Span(least, most) => bounds(least, most, &|value| format!("{value}s")),
+                Form::Days(least, most) => bounds(least, most, &|value| format!("{value}d")),
+                Form::Size(least, most) => bounds(least, most, &|value| value.to_string()),
+                Form::Flag => {
+                    assert!(
+                        takes("on") && takes("off") && !takes("yes"),
+                        "{}",
+                        setting.key
+                    );
+                }
+                Form::Choice => {
+                    assert!(
+                        setting.words.len() > 1 && !takes("neither"),
+                        "{}",
+                        setting.key
+                    );
+                }
+                // Which entries only the check knows.
+                Form::List => assert!(!takes("no such entry;"), "{}", setting.key),
+                Form::Path | Form::Address | Form::Program => {}
+                Form::Text => panic!("{} does not say what its value is", setting.key),
+            }
+            // A count or a length that has a word for none says so.
+            for word in ["off", "auto", "any", "none"] {
+                if !matches!(setting.form, Form::Path | Form::Address | Form::Flag) {
+                    assert_eq!(
+                        takes(word),
+                        setting.words.contains(&word),
+                        "{} {word}",
+                        setting.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_that_names_a_path_an_address_or_a_program_is_changed_from_afar() {
+        for setting in TABLE {
+            let reaches = matches!(setting.form, Form::Path | Form::Address | Form::Program);
+            assert_eq!(setting.local_only, reaches, "{}", setting.key);
+            assert!(!setting.path || reaches, "{}", setting.key);
+            // Whatever the file cannot hold cannot be changed there either.
+            assert!(setting.file || setting.local_only, "{}", setting.key);
+            assert!(
+                !setting.off_only || setting.form == Form::Flag,
+                "{}",
+                setting.key
+            );
+        }
+        let off_only: Vec<&str> = (TABLE.iter().filter(|setting| setting.off_only))
+            .map(|setting| setting.key)
+            .collect();
+        assert_eq!(
+            off_only,
+            ["admin-tokens", "cli-logins", "web-administration"]
+        );
     }
 
     #[test]

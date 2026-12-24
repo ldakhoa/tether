@@ -7,10 +7,10 @@ mod doctor;
 mod external;
 mod inputs;
 mod ios;
+mod login;
 mod network;
 mod pool;
 mod probe;
-mod profile;
 mod service;
 mod setup;
 mod workers;
@@ -25,7 +25,7 @@ use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::spec::{self, FleetDeviceAccess, Opt, Parsed};
 use tether_fleet_client::token::{self, Given};
-use tether_fleet_client::{Globals, choosing, fleet_mcp, flow, library};
+use tether_fleet_client::{Globals, choosing, fleet_mcp, flow, library, profile};
 use tether_hub_link::reader_gone;
 use tether_hub_link::refusal::Code;
 
@@ -34,6 +34,11 @@ const HELP: &str = "tether-fleet — control a remote fleet without a local Mac 
 Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [--json]
 
   login [origin]           Verify TETHER_HUB_API_TOKEN and save only the hub origin
+  login [origin] --browser Get a token by agreeing on the hub's page, into --token-file <path>
+                           (private) or printed once with --print [--name TEXT]
+  borrow [DEVICE]          Get a device of your own by its name, such as \"iPhone 17 Pro\" --os 27.1;
+                           with -- COMMAND for as long as the command runs (see borrow --help)
+  return [NAME]            Give a borrowed device back [--all]
   device connect NAME      Hold one device in the background; then device tap, screenshot, flow …
                            (see tether-fleet device --help)
   whoami                   What the token may do: kind, pools, limits, expiry and the hub's version
@@ -42,11 +47,11 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
   devices list             [--platform ios|android] [--kind simulator|emulator] [--model MODEL]
                            [--min-os VERSION] [--max-os VERSION] [--capabilities LIST] [--tag LIST]
                            [--form FORM] [--image-tag TAG] [--service-tier TIER] [--pool NAME]
-                           [--physical] (device control token)
+                           [--baseline NAME[@VERSION]] [--physical] (device control token)
   devices explain          [list filters] [--session ID [--revision REV]] [--require KEY=VALUE,...]
                            [--build ID] Check availability, exact traits and whether a build runs
                            there, without claiming
-  devices catalog          [list filters] List devices that do not exist yet and that a Mac could make
+  devices catalog          [list filters but --baseline] List devices that do not exist yet and that a Mac could make
   baselines                List what the disposable workers you may use start from (device control token)
   bookings list            [--run ID] List this token’s unfinished bookings and direct holds
   bookings stats           Show this token’s recent booking outcomes and timings by revision
@@ -54,7 +59,8 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
   bookings new-id          Generate an ID locally before requesting a device
                            [--from-ci] The run ID made from this CI run's own IDs
   bookings create ID       What the device must be ([list filters] [--kind device] [--os-version VERSION]
-                           [--image NAME] [--baseline NAME[@VERSION]] [--create]), or
+                           [--image NAME] [--baseline NAME[@VERSION]]
+                           [--create [--allow-download]]), or
                            --candidates ID:REV,... or --session ID --revision REV
                            [--service-tier TIER [--keep LIST | --except LIST]] [--label TEXT]
                            [--lease-seconds N] [--max-lease-seconds N] [--wait-seconds N] [--run ID]
@@ -117,6 +123,7 @@ Use TETHER_HUB_API_TOKEN for API access, or name a private file that holds the t
 in TETHER_HUB_RUN_TOKEN to record results. Tokens are never accepted as arguments.
 TETHER_FLEET_AGENT names your agent to the hub (--agent-label). Bookings take the run of
 TETHER_FLEET_RUN, or in CI one made from the service's IDs, unless --run or --no-run says.
+TETHER_FLEET_BASELINE names what a disposable device starts from where --baseline does not.
 Exit status: 0 done, 1 failed, 2 usage or setup, 3 no hub, 10 refused, 11 no device was free,
 12 the hold ended during run. With --json a failure is one object on standard error.
 Use tether-fleet <command> --help for options.";
@@ -144,7 +151,7 @@ const PIN: &[Opt] = &[
         "Check the discovery revision with --session.",
     ),
 ];
-/// For `devices` alone: which kind of device, and a build it should run.
+/// For `devices` alone: which kind of device, a build it should run and what it starts from.
 const ABOUT: &[Opt] = &[
     Opt::flag(
         "physical",
@@ -155,6 +162,7 @@ const ABOUT: &[Opt] = &[
         "id",
         "Explain also whether this library build runs on each device.",
     ),
+    choosing::BASELINE,
 ];
 const DEVICES: &[Opt] = &[
     Opt::value("platform", "platform", "ios or android."),
@@ -170,7 +178,7 @@ const DEVICES: &[Opt] = &[
     Opt::value(
         "service-tier",
         "stock|lean|slim",
-        "Only devices whose Mac starts a simulator with this service tier.",
+        "Only devices whose Mac takes a start with this service tier.",
     ),
 ];
 const BUILDS: &[Opt] = &[
@@ -319,6 +327,22 @@ fn run(
                 &profile::origin,
             ));
         }
+        "borrow" => {
+            return Ok(tether_fleet_client::hold::borrow(
+                args,
+                given,
+                &profile::origin,
+            ));
+        }
+        "return" => return Ok(tether_fleet_client::hold::give_back(args)),
+        "lend" => {
+            return Err(if cfg!(target_os = "macos") {
+                "The devices of a Mac are lent with tether lend."
+            } else {
+                "Only a Mac makes devices on demand: tether lend is for Macs. This machine lends Android emulators from saved baselines, with tether-fleet worker (docs/fleet-disposable-workers.md)."
+            }
+            .into());
+        }
         "-V" | "--version" => {
             println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
             return Ok(exit::OK);
@@ -327,7 +351,8 @@ fn run(
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        "login" | "logout" | "whoami" | "token" | "baselines" | "instructions" => (),
+        "logout" | "whoami" | "token" | "baselines" | "instructions" => (),
+        "login" => options.extend(login::OPTIONS),
         "devices" => options.extend(DEVICES.iter().chain(PIN).chain(ABOUT).chain([&REQUIRE])),
         "bookings" => options.extend(bookings::options(PIN)),
         "apps" => options.extend(APPS),
@@ -403,7 +428,7 @@ fn run(
     let json = parsed.has("json");
     let hub = parsed.value("hub");
     // Read only by a command that sends it: a wrong file stops no other command.
-    let read_token = || given.resolve(parsed.value("token-file"));
+    let read_token = |origin: &str| given.resolve_for(parsed.value("token-file"), Some(origin));
     let words = parsed
         .positionals
         .iter()
@@ -411,7 +436,8 @@ fn run(
         .collect::<Vec<_>>();
     let connect = |hub| -> Result<HttpClient, Problem> {
         let origin = profile::origin(hub)?;
-        Ok(HttpClient::hub(&origin, "--hub", read_token()?.as_deref())?)
+        let token = read_token(&origin)?;
+        Ok(HttpClient::hub(&origin, "--hub", token.as_deref())?)
     };
     if name == "instructions" {
         let topic = match words.as_slice() {
@@ -441,7 +467,7 @@ fn run(
             );
         }
         let origin = profile::origin(hub)?;
-        let token = read_token()?;
+        let token = read_token(&origin)?;
         parsed.set_default_hub(origin);
         return flow::external(&parsed, token.as_deref(), writer, external::devices);
     }
@@ -486,7 +512,7 @@ fn run(
         let finishing = words[0] == "import" && parsed.value("finish-with").is_some();
         if words[0] == "run" || finishing {
             let origin = profile::origin(hub)?;
-            token = read_token()?;
+            token = read_token(&origin)?;
             parsed.set_default_hub(origin);
         } else if hub.is_some()
             || parsed.value("device").is_some()
@@ -541,11 +567,19 @@ fn run(
         let caller = Caller::of(&parsed)?;
         return Ok(fleet_mcp::run(
             &origin,
-            read_token()?.as_deref(),
+            read_token(&origin)?.as_deref(),
             parsed.has("allow-screenshots"),
             access,
             caller,
         ));
+    }
+    if name == "login" {
+        if parsed.has("browser") {
+            return login::run(&parsed, &profile::origin(explicit)?, json);
+        }
+        if parsed.has("print") || parsed.value("name").is_some() {
+            return Err("--print and --name need login --browser".into());
+        }
     }
     let physical = name == "devices" && parsed.has("physical");
     let mut client = connect(explicit)?;
@@ -670,6 +704,14 @@ fn run(
                     return Err("--build needs devices explain.".into());
                 }
                 filters.insert("buildId".into(), json!(value));
+            }
+            let mut baseline = parsed.value(choosing::BASELINE.long).map(str::to_owned);
+            // A device that is named, and a phone, is what it is.
+            if !physical && parsed.value("session").is_none() {
+                baseline = choosing::baseline_or_default(baseline)?;
+            }
+            if let Some(baseline) = baseline {
+                filters.insert(choosing::BASELINE.long.into(), json!(baseline));
             }
             for opt in PIN {
                 if let Some(value) = parsed.value(opt.long) {

@@ -2,14 +2,17 @@
 //! of it the Mac could make now ([`Offer`]), and the catalog a hub is told ([`Report`]).
 //!
 //! A Mac offers what is installed on it and allowed by its operator. Nothing is guessed and
-//! nothing is downloaded for it. The Mac keeps the rules and holds every request to them again, so
+//! nothing is downloaded for it. Apart from that it names the models it could make with a system
+//! it does not have ([`Loadable`]). The Mac keeps the rules and holds every request to them again, so
 //! a hub cannot ask for more than its catalog says.
 //!
 //! A worker without a device takes one order ([`crate::protocol::HubMessage::CreateDevice`]) and
 //! tells how it goes ([`Progress`]). The device is for that booking alone and goes with it.
 
 pub(crate) mod creator;
+mod loadable;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,8 @@ use serde_json::Value;
 use crate::device_filter::{DeviceCapabilities, older_system};
 use crate::device_traits::{DeviceTraits, RETENTION_DISCARDED, valid_model_key};
 use crate::protocol::valid_catalog_image;
+
+pub use loadable::{Loadable, MOST_MODELS, component, component_of};
 
 /// The most entries a Mac reports.
 pub const MOST: usize = 256;
@@ -52,7 +57,7 @@ const MAX_PATTERNS: usize = 32;
 const MAX_PATTERN: usize = 64;
 const MAX_NAME: usize = 100;
 
-const RULES: &str = "create needs a platform (ios or android), models such as apple/iphone-17* and os such as 26.*, 1 to 32 of each.";
+const RULES: &str = "create needs a platform (ios, android or any), models such as apple/iphone-17* and os such as 26.*, 1 to 32 of each.";
 
 /// One device a Mac could make: a model with an installed system it runs.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -74,12 +79,16 @@ pub struct Entry {
     pub image: String,
 }
 
+/// The kinds of device a Mac makes.
+pub const SIMULATOR: &str = "simulator";
+pub const EMULATOR: &str = "emulator";
+
 impl Entry {
     pub fn kind(&self) -> &'static str {
         if self.is_android() {
-            "emulator"
+            EMULATOR
         } else {
-            "simulator"
+            SIMULATOR
         }
     }
 
@@ -139,7 +148,12 @@ pub struct Offer {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Installed {
     pub offers: Vec<Offer>,
+    /// What every one of them can do.
     pub capabilities: DeviceCapabilities,
+    /// What every device of a kind can do, on a Mac with more than one kind.
+    pub kinds: BTreeMap<String, DeviceCapabilities>,
+    /// Every model its tools know, with the systems each could run.
+    pub models: Vec<Loadable>,
 }
 
 /// What the operator lets the hub have made on a slot, from the workers file or
@@ -147,7 +161,7 @@ pub struct Installed {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
-    /// `ios` or `android`.
+    /// `ios`, `android` or `any`: a slot for either, which becomes what the first booking asks for.
     pub platform: String,
     /// Model keys, where `*` stands for any text.
     pub models: Vec<String>,
@@ -168,29 +182,36 @@ impl Rules {
     pub fn check(&self) -> Result<(), &'static str> {
         let patterns = |list: &[String], allowed: fn(u8) -> bool| {
             (1..=MAX_PATTERNS).contains(&list.len())
-                && list.iter().enumerate().all(|(index, one)| {
-                    (1..=MAX_PATTERN).contains(&one.len())
-                        && one.bytes().all(|b| b == b'*' || allowed(b))
-                        && !list[..index].contains(one)
-                })
+                && list
+                    .iter()
+                    .enumerate()
+                    .all(|(index, one)| valid_pattern(one, allowed) && !list[..index].contains(one))
         };
         let model =
             |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'/');
-        let version = |b: u8| b.is_ascii_digit() || b == b'.';
-        (matches!(self.platform.as_str(), "ios" | "android")
+        (matches!(self.platform.as_str(), "ios" | "android" | "any")
             && patterns(&self.models, model)
-            && patterns(&self.os, version))
+            && patterns(&self.os, in_version))
         .then_some(())
         .ok_or(RULES)
     }
 
-    pub fn is_android(&self) -> bool {
-        self.platform == "android"
+    /// Whether the slot can become an iPhone or iPad simulator.
+    pub fn ios(&self) -> bool {
+        self.platform != "android"
+    }
+
+    /// Whether the slot can become an Android emulator.
+    pub fn android(&self) -> bool {
+        self.platform != "ios"
     }
 
     pub fn allow(&self, entry: &Entry) -> bool {
-        entry.is_android() == self.is_android()
-            && self.allow_kind(&entry.model_key, &entry.os_version)
+        (if entry.is_android() {
+            self.android()
+        } else {
+            self.ios()
+        }) && self.allow_kind(&entry.model_key, &entry.os_version)
     }
 
     pub(crate) fn allow_kind(&self, model_key: &str, os_version: &str) -> bool {
@@ -212,6 +233,14 @@ impl Rules {
         offers.truncate(kept);
         (offers, cut)
     }
+}
+
+fn valid_pattern(text: &str, allowed: fn(u8) -> bool) -> bool {
+    (1..=MAX_PATTERN).contains(&text.len()) && text.bytes().all(|b| b == b'*' || allowed(b))
+}
+
+fn in_version(b: u8) -> bool {
+    b.is_ascii_digit() || b == b'.'
 }
 
 /// Newest system first, then by model.
@@ -269,9 +298,54 @@ pub struct Report {
     /// What every one of these devices can do.
     #[serde(default, skip_serializing_if = "DeviceCapabilities::is_empty")]
     pub capabilities: DeviceCapabilities,
+    /// Which computer this is ([`crate::machine`]): its slots share its disk and its memory. Never
+    /// shown to a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// What holds for the devices of one kind, from a slot that can become either.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, KindReport>,
+    /// The models its operator offers, for a system that is not installed yet. None from an older
+    /// Mac.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<Loadable>,
+    /// The operator's patterns for the systems of those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<String>,
+}
+
+/// What a slot for more than one kind of device says of one of them.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KindReport {
+    /// What every device of this kind can do.
+    #[serde(default)]
+    pub capabilities: DeviceCapabilities,
+    /// Whether as many devices of this kind run on the Mac as may. The slot is still open for the
+    /// other kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
 }
 
 impl Report {
+    /// What every device of `kind` can do.
+    pub fn capabilities_of(&self, kind: &str) -> &DeviceCapabilities {
+        (self.kinds.get(kind)).map_or(&self.capabilities, |one| &one.capabilities)
+    }
+
+    /// Whether the Mac has as many devices of `kind` as it may.
+    pub fn is_full(&self, kind: &str) -> bool {
+        self.kinds.get(kind).is_some_and(|one| one.full)
+    }
+
+    /// What the Mac could make if `component` were installed, as far as its operator offers it.
+    pub fn with(&self, component: &tether_components::Component) -> Vec<Entry> {
+        self.models
+            .iter()
+            .filter_map(|model| model.with(component))
+            .filter(|entry| loadable::offers_system(&self.systems, entry))
+            .collect()
+    }
+
     /// The report as a hub keeps it: only well-formed entries, each once, within the bounds.
     pub fn bounded(mut self) -> Self {
         self.entries.retain(Entry::valid);
@@ -280,6 +354,12 @@ impl Report {
         let kept = within_bounds(self.entries.iter());
         self.cut |= kept < self.entries.len();
         self.entries.truncate(kept);
+        self.machine = self.machine.filter(|mark| crate::machine::valid(mark));
+        self.kinds
+            .retain(|kind, _| matches!(kind.as_str(), SIMULATOR | EMULATOR));
+        self.models = loadable::bounded(self.models);
+        self.systems.retain(|one| valid_pattern(one, in_version));
+        self.systems.truncate(MAX_PATTERNS);
         self
     }
 }
@@ -335,6 +415,12 @@ impl Failure {
             Self::TimedOut => "timed_out",
             Self::Unknown => "unknown",
         }
+    }
+
+    /// Whether the reason is the Mac's room, which can be there again in a while, and not the
+    /// device or the request.
+    pub fn is_no_room(self) -> bool {
+        matches!(self, Self::LowDisk | Self::LowMemory | Self::PoolFull)
     }
 
     pub fn parse(name: &str) -> Self {
@@ -528,6 +614,35 @@ mod tests {
         let (offers, _) = rules("android", &["*"], &["*"]).offers(installed);
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].entry, pixel());
+    }
+
+    #[test]
+    fn a_slot_for_either_platform_offers_both_and_says_which_kind_is_full() {
+        let either = rules("any", &["*"], &["*"]);
+        assert!(either.ios() && either.android());
+        let (offers, _) = either.offers(vec![offer(phone("iphone-17", "26.0")), offer(pixel())]);
+        let mut kinds: Vec<_> = offers.iter().map(|one| one.entry.kind()).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, [EMULATOR, SIMULATOR]);
+        // The models still say what of each.
+        let some = rules("any", &["google/*"], &["*"]);
+        assert!(some.allow(&pixel()) && !some.allow(&phone("iphone-17", "26.0")));
+
+        let told = |json: &str| serde_json::from_str::<Report>(json).unwrap().bounded();
+        let report = told(
+            r#"{"entries":[],"capabilities":["apps"],"kinds":{
+                "simulator":{"capabilities":["apps","ui_tree"]},
+                "emulator":{"capabilities":["apps","logs"],"full":true},
+                "robot":{"capabilities":["apps"],"full":true}}}"#,
+        );
+        assert_eq!(report.kinds.len(), 2);
+        assert!(report.is_full(EMULATOR) && !report.is_full(SIMULATOR));
+        assert!(report.capabilities_of(EMULATOR).contains("logs"));
+        assert!(!report.capabilities_of(SIMULATOR).contains("logs"));
+        // A Mac with one kind, or from before this, says it once.
+        let report = told(r#"{"entries":[],"capabilities":["apps"]}"#);
+        assert!(report.capabilities_of(SIMULATOR).contains("apps") && !report.is_full(SIMULATOR));
+        assert!(!serde_json::to_string(&report).unwrap().contains("kinds"));
     }
 
     #[test]

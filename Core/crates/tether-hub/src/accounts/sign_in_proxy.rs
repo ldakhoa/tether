@@ -56,6 +56,13 @@ pub(crate) struct Removed {
     full: bool,
 }
 
+impl RemovedPerson {
+    /// Whether the account had the address with [`email_hash`] `hash`, last or before.
+    fn had(&self, hash: &str) -> bool {
+        self.email == hash || self.former.iter().any(|former| former == hash)
+    }
+}
+
 impl Removed {
     pub(crate) fn is_empty(&self) -> bool {
         self.people.is_empty() && !self.full
@@ -66,6 +73,9 @@ impl Removed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RemovedPerson {
     email: String,
+    /// The addresses the account had before that one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    former: Vec<String>,
     #[serde(default)]
     identities: Vec<String>,
 }
@@ -76,7 +86,8 @@ pub(crate) fn identity_hash(issuer: &str, subject: &str) -> String {
     secrets::hash(&format!("tether-hub sign-in identity\n{issuer}\n{subject}"))
 }
 
-fn email_hash(email: &str) -> String {
+/// What the hub keeps of an address that reaches nobody any more.
+pub(super) fn email_hash(email: &str) -> String {
     secrets::hash(&format!("tether-hub removed email\n{email}"))
 }
 
@@ -219,7 +230,7 @@ impl Team {
             .removed_sign_ins
             .people
             .iter()
-            .any(|removed| removed.email == emailed)
+            .any(|removed| removed.had(&emailed))
         {
             return Decision::Refused(Reason::Removed);
         }
@@ -228,6 +239,10 @@ impl Team {
                 return Decision::Refused(Reason::NeedsLink);
             }
             return Decision::Invitation(link.role);
+        }
+        // Somebody on the team had this address before: a rule would make them a second account.
+        if (self.people.iter()).any(|person| person.former_emails.contains(&emailed)) {
+            return Decision::Refused(Reason::NeedsLink);
         }
         if self.removed_sign_ins.full {
             return Decision::Refused(Reason::NotInvited);
@@ -253,11 +268,12 @@ impl Team {
     }
 
     /// Remembers the person at `index`, who is being removed, so that neither their identities
-    /// nor their email can make a new account through the proxy.
+    /// nor their email, nor one they had before, can make a new account through the proxy.
     pub(super) fn remember_removed(&mut self, index: usize) {
         let person = &self.people[index];
         let entry = RemovedPerson {
             email: email_hash(&person.email),
+            former: person.former_emails.clone(),
             identities: person
                 .sign_in_proxy
                 .iter()
@@ -282,7 +298,7 @@ impl Team {
         let hash = email_hash(email);
         self.removed_sign_ins
             .people
-            .retain(|removed| removed.email != hash);
+            .retain(|removed| !removed.had(&hash));
     }
 
     /// The email of the account with `key`, for `sign-in-proxy test`.
@@ -306,6 +322,14 @@ impl Team {
                 })
             })
             .collect()
+    }
+
+    /// Whether person `id` is the only administrator without a linked sign-in: the only one the
+    /// hub can be sure gets in with a password when the proxy does not answer.
+    pub(crate) fn last_with_password_only(&self, id: &str) -> bool {
+        let mut without = (self.people.iter())
+            .filter(|person| person.role == Role::Admin && person.sign_in_proxy.is_empty());
+        without.next().is_some_and(|person| person.id == id) && without.next().is_none()
     }
 
     pub(crate) fn removed_people(&self) -> (usize, bool) {
@@ -505,46 +529,83 @@ fn check_password(shared: &Shared, key: &str, password: &str, client: Client) ->
     Ok(())
 }
 
+/// Whose sign-ins were linked or unlinked, and what that changed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Changed {
+    /// The id of the person.
+    pub person: String,
+    /// How many sign-ins were linked, confirmed or unlinked.
+    pub sign_ins: usize,
+}
+
 /// The operator links the account with `email` to the identity `subject` of `issuer`.
 pub(crate) fn link(
     state: &StateDir,
     email: &str,
     issuer: &str,
     subject: &str,
-) -> Result<bool, Error> {
+) -> Result<Changed, Error> {
+    link_if(state, email, issuer, subject, |_, _| Ok(()))
+}
+
+/// The same when `may` agrees to it, asked about the accounts as the file has them and the id of
+/// the person with that address.
+pub(crate) fn link_if<E: From<Error> + From<io::Error>>(
+    state: &StateDir,
+    email: &str,
+    issuer: &str,
+    subject: &str,
+    may: impl FnOnce(&Team, &str) -> Result<(), E>,
+) -> Result<Changed, E> {
     let email = address(email)?;
     if subject.is_empty() || subject.chars().count() > 120 || subject.chars().any(char::is_control)
     {
         return Err(Error::Invalid(
             "Give the subject of 1 to 120 characters the proxy's tokens carry.",
-        ));
+        )
+        .into());
     }
     state.update(|fleet| {
-        let key = fleet
-            .team
-            .people
-            .iter()
-            .find(|person| person.email == email)
-            .map(|person| person.key.clone())
-            .ok_or(Error::Invalid("Nobody on the team has that email."))?;
-        fleet.team.link_identity(&key, issuer, subject, true)
+        let (person, key) = with_email(&fleet.team, &email)?;
+        may(&fleet.team, &person)?;
+        let linked = fleet.team.link_identity(&key, issuer, subject, true)?;
+        Ok(Changed {
+            person,
+            sign_ins: usize::from(linked),
+        })
     })
 }
 
 /// The operator unlinks every sign-in of the account with `email`.
-pub(crate) fn unlink(state: &StateDir, email: &str) -> Result<usize, Error> {
+pub(crate) fn unlink(state: &StateDir, email: &str) -> Result<Changed, Error> {
+    unlink_if(state, email, |_, _| Ok(()))
+}
+
+/// The same when `may` agrees to it, asked like the one of [`link_if`].
+pub(crate) fn unlink_if<E: From<Error> + From<io::Error>>(
+    state: &StateDir,
+    email: &str,
+    may: impl FnOnce(&Team, &str) -> Result<(), E>,
+) -> Result<Changed, E> {
     let email = address(email)?;
     state.update(|fleet| {
-        let person = fleet
-            .team
-            .people
-            .iter_mut()
-            .find(|person| person.email == email)
-            .ok_or(Error::Invalid("Nobody on the team has that email."))?;
-        let before = person.sign_in_proxy.len();
-        person.sign_in_proxy.clear();
-        Ok(before)
+        let (person, key) = with_email(&fleet.team, &email)?;
+        may(&fleet.team, &person)?;
+        let mut sign_ins = 0;
+        if let Some(owner) = (fleet.team.people.iter_mut()).find(|person| person.key == key) {
+            sign_ins = owner.sign_in_proxy.len();
+            owner.sign_in_proxy.clear();
+        }
+        Ok(Changed { person, sign_ins })
     })
+}
+
+/// The id and the key of the person with this address.
+fn with_email(team: &Team, email: &str) -> Result<(String, String), Error> {
+    (team.people.iter())
+        .find(|person| person.email == email)
+        .map(|person| (person.id.clone(), person.key.clone()))
+        .ok_or(Error::Invalid("Nobody on the team has that email."))
 }
 
 /// How a role reads in the commands' output.
@@ -654,7 +715,8 @@ mod tests {
             sign_in(&state, &rules, &identity("a", "admin@example.com")),
             Err(Refusal::Reason(Reason::NeedsLink))
         ));
-        assert!(link(&state, "admin@example.com", &rules.issuer, "a").unwrap());
+        let linked = link(&state, "admin@example.com", &rules.issuer, "a").unwrap();
+        assert_eq!(linked.sign_ins, 1);
         assert_eq!(
             sign_in(&state, &rules, &identity("a", "x@y.example")).unwrap(),
             admin
@@ -663,7 +725,8 @@ mod tests {
             link(&state, "admin@example.com", &rules.issuer, "b").is_err(),
             "a second identity from the same issuer"
         );
-        assert_eq!(unlink(&state, "admin@example.com").unwrap(), 1);
+        let unlinked = unlink(&state, "admin@example.com").unwrap();
+        assert_eq!(unlinked, linked);
         assert!(matches!(
             sign_in(&state, &rules, &identity("a", "admin@example.com")),
             Err(Refusal::Reason(Reason::NeedsLink))
@@ -712,6 +775,43 @@ mod tests {
     }
 
     #[test]
+    fn an_address_from_before_a_change_makes_no_second_account() {
+        let state = scratch("former");
+        let rules = rules();
+        initialize(&state, "Admin", "admin@example.com", "correct horse").unwrap();
+        let change = |edit: &dyn Fn(&mut Team)| {
+            state
+                .update(|fleet| {
+                    edit(&mut fleet.team);
+                    Ok::<_, io::Error>(())
+                })
+                .unwrap();
+        };
+        change(&|team| {
+            let password = Password::derive("a test password");
+            team.add("M".into(), "m@example.com".into(), Role::Viewer, password)
+                .unwrap();
+            team.change_address("m@example.com", "m@other.example")
+                .unwrap();
+        });
+        let before = identity("m", "m@example.com");
+        assert!(matches!(
+            sign_in(&state, &rules, &before),
+            Err(Refusal::Reason(Reason::NeedsLink))
+        ));
+        change(&|team| {
+            team.remember_removed(1);
+            team.people.remove(1);
+        });
+        assert!(matches!(
+            sign_in(&state, &rules, &before),
+            Err(Refusal::Reason(Reason::Removed))
+        ));
+        change(&|team| team.invited_again("m@example.com"));
+        sign_in(&state, &rules, &before).unwrap();
+    }
+
+    #[test]
     fn a_full_list_of_removed_people_stops_new_people_rather_than_forgetting_one() {
         let state = scratch("full");
         let rules = rules();
@@ -720,6 +820,7 @@ mod tests {
                 fleet.team.removed_sign_ins.people = (0..REMOVED)
                     .map(|n| RemovedPerson {
                         email: n.to_string(),
+                        former: vec![],
                         identities: vec![],
                     })
                     .collect();
@@ -856,8 +957,10 @@ mod tests {
         let ruled = sign_in(&state, &rules, &identity("r", "ruled@example.com")).unwrap();
         let early = sign_in(&state, &rules, &identity("e", "early@example.com")).unwrap();
         // The operator confirms the second one while it is still a member's.
-        assert!(link(&state, "early@example.com", &rules.issuer, "e").unwrap());
-        assert!(!link(&state, "early@example.com", &rules.issuer, "e").unwrap());
+        for sign_ins in [1, 0] {
+            let linked = link(&state, "early@example.com", &rules.issuer, "e").unwrap();
+            assert_eq!(linked.sign_ins, sign_ins);
+        }
         state
             .update(|fleet| {
                 for person in &mut fleet.team.people {
@@ -877,7 +980,8 @@ mod tests {
             sign_in(&state, &rules, &identity("e", "early@example.com")).unwrap(),
             early
         );
-        assert!(link(&state, "ruled@example.com", &rules.issuer, "r").unwrap());
+        let linked = link(&state, "ruled@example.com", &rules.issuer, "r").unwrap();
+        assert_eq!(linked.sign_ins, 1);
         assert_eq!(
             sign_in(&state, &rules, &identity("r", "ruled@example.com")).unwrap(),
             ruled

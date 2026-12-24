@@ -286,6 +286,25 @@ struct SimulatorCatalogTests {
         #expect(SimulatorCatalog.integratedScreens(bundlePath: "/nowhere") == 0)
     }
 
+    @Test func everyPhoneAndPadSaysWhichSystemsItCouldRun() throws {
+        let type = "com.apple.CoreSimulator.SimDeviceType."
+        let json = """
+            {"devicetypes":[
+              {"identifier":"\(type)iPhone-17","name":"iPhone 17","productFamily":"iPhone","bundlePath":"/types/one",
+               "minRuntimeVersionString":"26.0.0","maxRuntimeVersionString":"65535.255.255"},
+              {"identifier":"\(type)iPad-Old","name":"iPad Old","productFamily":"iPad","bundlePath":"/types/one",
+               "minRuntimeVersionString":"15.0.0","maxRuntimeVersionString":"18.99.0"},
+              {"identifier":"\(type)Apple-Watch","name":"Apple Watch","productFamily":"Apple Watch"}],
+             "runtimes":[]}
+            """
+        #expect(try SimulatorCatalog.blueprints(Data(json.utf8), metal: true) { _ in 1 }.isEmpty)
+        let found = try SimulatorCatalog.models(Data(json.utf8), metal: true) { _ in 1 }
+        #expect(found.map(\.modelName) == ["iPhone 17", "iPad Old"])
+        #expect(found.map(\.systems) == [.init(oldest: "26.0.0"), .init(oldest: "15.0.0", newest: "18.99.0")])
+        #expect(found.map(\.facts.form) == [.phone, .tablet])
+        #expect(found.allSatisfy { $0.runtimeID.isEmpty && $0.osVersion.isEmpty && $0.facts.architectures.count == 1 })
+    }
+
     @Test func namesMustBeOneNonEmptyLine() throws {
         #expect(try SimulatorCatalog.validatedName("  Test  ") == "Test")
         #expect(throws: DeviceError.self) { try SimulatorCatalog.validatedName("  ") }

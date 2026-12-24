@@ -230,10 +230,38 @@ impl Installed {
             .map(|(_, spec)| spec)
     }
 
+    /// The name and the system version of the simulator kind `key` stands for
+    /// ([`crate::device_traits::model_key`]): with exactly the version `os`, or the newest.
+    pub(super) fn simulator_kind(&self, key: &str, os: Option<&str>) -> Option<(String, String)> {
+        let exact = |version: &str| {
+            let mut numbers = auto::numbers(version)?;
+            numbers.resize(3, 0);
+            Some(numbers)
+        };
+        let wanted = match os {
+            Some(os) => Some(exact(os)?),
+            None => None,
+        };
+        self.ios
+            .as_ref()?
+            .iter()
+            .filter(|(id, _)| id.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-"))
+            .filter_map(|(_, runtime)| {
+                let version = exact(&runtime.version)?;
+                let (name, _) = runtime.types.iter().find(|(_, kind)| {
+                    model_key(ModelSource::SimulatorType(kind)).as_deref() == Some(key)
+                })?;
+                (wanted.as_ref().is_none_or(|wanted| *wanted == version))
+                    .then(|| (version, name.clone(), runtime.version.clone()))
+            })
+            .max()
+            .map(|(_, name, version)| (name, version))
+    }
+
     /// Whether anything installed fits `rules`. `None` when this machine could not be asked, and
-    /// for Android, whose profiles only the worker reads.
+    /// where Android is allowed too, whose profiles only the worker reads.
     pub fn could_make(&self, rules: &Rules) -> Option<bool> {
-        if rules.is_android() {
+        if rules.android() {
             return None;
         }
         let mut all = self.ios.as_ref()?.iter();
@@ -244,6 +272,45 @@ impl Installed {
                         .is_some_and(|key| rules.allow_kind(&key, &runtime.version))
                 })
         }))
+    }
+
+    /// The iOS versions installed here, oldest first, each with the names of the iPhones and iPads
+    /// it runs. None when this machine could not be asked.
+    pub fn simulators(&self) -> Option<Vec<(String, Vec<String>)>> {
+        let mut found: Vec<_> = (self.ios.as_ref()?.iter())
+            .filter(|(id, _)| id.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-"))
+            .map(|(_, runtime)| {
+                let names = runtime.types.iter().map(|(name, _)| name.clone()).collect();
+                (runtime.version.clone(), names)
+            })
+            .filter(|(_, names): &(String, Vec<String>)| !names.is_empty())
+            .collect();
+        found.sort_by_key(|(version, _)| auto::numbers(version));
+        Some(found)
+    }
+
+    /// The API levels of the Android system images installed here that this machine's own
+    /// processor runs, lowest first. None without the emulator that starts them.
+    pub fn emulators(&self) -> Vec<u32> {
+        let Some(sdk) = &self.sdk else {
+            return Vec::new();
+        };
+        if !sdk.join("emulator/emulator").is_file() {
+            return Vec::new();
+        }
+        let mut levels: Vec<u32> = std::fs::read_dir(sdk.join("system-images"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let level = name.to_str()?.strip_prefix("android-")?;
+                self.emulator_spec("phone", level)?;
+                level.parse().ok()
+            })
+            .collect();
+        levels.sort_unstable();
+        levels
     }
 
     /// The spec of an installed Android kind: `profile` as recipes name it ("pixel-9") and `api`
@@ -407,6 +474,13 @@ mod tests {
         assert_eq!(spec, format!("pixel-9@{image}"));
         assert_eq!(now.emulator_spec("Pixel 9", "35"), None);
         assert_eq!(now.emulator_spec("Pixel 9", "../36"), None);
+        // An image alone starts nothing.
+        assert_eq!(now.emulators(), [0; 0]);
+        std::fs::create_dir(sdk.path().join("emulator")).unwrap();
+        std::fs::write(sdk.path().join("emulator/emulator"), "").unwrap();
+        std::fs::create_dir(sdk.path().join("system-images/android-35")).unwrap();
+        assert_eq!(now.emulators(), [36]);
+        assert_eq!(now.simulators(), None);
         let recipe = Baseline::new("a@1", Platform::Android, &spec, Hardware::default());
         assert_eq!(now.build_of(&recipe).as_deref(), Some("7"));
     }
@@ -425,6 +499,11 @@ mod tests {
             format!("{phone}@{runtime}-0")
         );
         assert_eq!(now.simulator_spec("iPhone 17", "2"), None);
+        let names = || vec!["iPhone 17".to_owned()];
+        assert_eq!(
+            now.simulators().unwrap(),
+            [("27.0".to_owned(), names()), ("27.10".to_owned(), names())]
+        );
         assert_eq!(now.simulator_spec("iPhone 99", "27"), None);
     }
 }

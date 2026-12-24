@@ -174,6 +174,9 @@ pub struct Route {
     /// The status a signed-in member who is not on the Callers line gets, where it is not the
     /// refusal table's.
     pub member_refusal: Option<u16>,
+    /// A status that takes a hub this test does not start, such as one that sends mail. The
+    /// comment beside the route names the test that shows it.
+    pub elsewhere: Option<u16>,
 }
 
 impl Route {
@@ -189,7 +192,13 @@ impl Route {
             ends_session: false,
             probe_upgrade: false,
             member_refusal: None,
+            elsewhere: None,
         }
+    }
+
+    pub fn elsewhere(mut self, status: u16) -> Self {
+        self.elsewhere = Some(status);
+        self
     }
 
     pub fn probe_upgrade(mut self) -> Self {
@@ -389,6 +398,7 @@ pub fn table() -> Vec<Route> {
     routes.extend(bookings());
     routes.extend(operations());
     routes.extend(administration());
+    routes.extend(page_administration());
     routes.extend(watch());
     routes.extend(team());
     routes.extend(sign_in_proxy());
@@ -464,6 +474,17 @@ fn accounts() -> Vec<Route> {
             .cookie(who);
     }
     routes.push(invite);
+    routes.push(
+        Route::new("GET /api/v1/invitations/verify")
+            .probe("/api/v1/invitations/verify?token=wrong", json!({}))
+            .open(404)
+            .call(Nobody, "/api/v1/invitations/verify?token=wrong", 404)
+            .call(
+                Nobody,
+                "/api/v1/invitations/verify?token={developer_secret}",
+                200,
+            ),
+    );
     routes.push(accept);
     let mut token = account("token").probe(
         "/api/account",
@@ -823,7 +844,7 @@ fn devices() -> Vec<Route> {
     let route = list(route, "");
     let route = list(
         route,
-        "?kind=simulator&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis",
+        "?kind=simulator&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis&baseline=shop",
     )
     .call(DeviceToken, "/api/v1/devices?platform=windows", 400)
     .loose()
@@ -838,7 +859,7 @@ fn devices() -> Vec<Route> {
             .call(DeviceToken, "/api/v1/baselines", 401)
             .header("origin", "https://hub.example.com"),
     );
-    let everything = "?platform=ios&kind=simulator&model=Phone&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis";
+    let everything = "?platform=ios&kind=simulator&model=Phone&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis&baseline=shop";
     routes.push(
         Route::new("GET /api/v1/catalog")
             .call(DeviceToken, "/api/v1/catalog", 200)
@@ -894,6 +915,7 @@ fn devices() -> Vec<Route> {
         200,
     ));
     routes.push(Route::new("GET /api/v1/status").call(DeviceToken, "/api/v1/status", 200));
+    routes.extend(cli_logins());
 
     routes.push(
         Route::new("GET /api/account/readiness")
@@ -920,6 +942,34 @@ fn devices() -> Vec<Route> {
             .call(Admin, "/api/account/readiness?tokenId=a&tokenId=b", 400)
             .loose(),
     );
+    // The same reads for a person, who gets what a new device token of theirs would.
+    let own = |name: &str| {
+        let path = format!("/api/account/{name}");
+        Route::new(&format!("GET {path}"))
+            .member_refusal(403)
+            .calls(&[Admin, Developer, Qa], &path, 200)
+    };
+    routes.push(
+        own("devices/explain")
+            .call(
+                Admin,
+                "/api/account/devices/explain?platform=ios&minOs=98",
+                200,
+            )
+            .loose()
+            .call(Admin, "/api/account/devices/explain?sessionId=short", 400)
+            .loose()
+            .call(Admin, "/api/account/devices/explain?buildId=999999999", 404)
+            .loose(),
+    );
+    routes.push(
+        own("catalog")
+            .call(Admin, &format!("/api/account/catalog{everything}"), 200)
+            .loose()
+            .call(Admin, "/api/account/catalog?platform=windows", 400)
+            .loose(),
+    );
+    routes.push(own("baselines"));
 
     let path = "/api/v1/sessions/none/screenshot";
     let route = Route::new("GET /api/v1/sessions/:sessionId/screenshot").probe(path, json!({}));
@@ -1127,9 +1177,12 @@ fn bookings() -> Vec<Route> {
         "baseline": "shop@1", "pool": "mobile",
     }, "retention": "none", "leaseSeconds": 60});
     let route = post(route, &id(18), "", 409, every);
-    let version = json!({"match": {"platform": "ios", "osVersion": "98", "create": true},
+    let version = json!({"match": {"platform": "ios", "osVersion": "98", "create": true,
+        "allowDownload": true},
         "leaseSeconds": 60});
-    routes.push(post(route, &id(19), "", 409, version));
+    let route = post(route, &id(19), "", 409, version);
+    let nobody_has = json!({"match": {"device": "iPhone 71"}, "leaseSeconds": 60});
+    routes.push(post(route, &id(20), "", 409, nobody_has));
 
     let status = Route::new("GET /api/v1/bookings/:id");
     let route = get(status, &path(&first, ""), 200).until("/status", "reserved");
@@ -1164,6 +1217,15 @@ fn bookings() -> Vec<Route> {
             .call(DeviceToken, &path(&first, ""), 200)
             .until("/status", "attached"),
     );
+    let screen = |id: &str, query: &str| format!("{}{query}", path(id, "screen"));
+    let route = Route::new("GET /api/v1/bookings/:id/screen");
+    let route = get(route, &screen(&first, "?codec=jpeg&fps=5"), 426);
+    let route = get(route, &screen(&first, "?codec=jpeg&fps=5"), 101).upgrade();
+    let route = get(route, &screen(&first, "?fps=60"), 400)
+        .upgrade()
+        .loose();
+    let route = get(route, &screen(&any, ""), 409).upgrade();
+    routes.push(get(route, &screen(&unknown, ""), 404).upgrade());
     // While that booking runs and a member holds a device in the browser.
     routes.push(
         Route::new("GET /api/account/sessions")
@@ -1173,7 +1235,13 @@ fn bookings() -> Vec<Route> {
 
     // Handing over a booking that nobody attached yet, and one that somebody did.
     let route = Route::new("POST /api/v1/bookings/:id/handover");
-    let route = post(route, &any, "handover", 200, json!({"allow": ["files"]}));
+    let route = post(
+        route,
+        &any,
+        "handover",
+        200,
+        json!({"allow": ["files", "screen"]}),
+    );
     let route = post(
         route,
         &any,
@@ -1215,7 +1283,27 @@ fn bookings() -> Vec<Route> {
     let route = post(route, &first, "renew", 409, renew(3600));
     let route = post(route, &first, "renew", 400, renew(0));
     routes.push(post(route, &unknown, "renew", 404, renew(900)));
+    // The administrator owns the token, so they renew and end its bookings on the page. To anybody
+    // else such a booking does not exist.
+    let mine = |id: &str, action: &str| format!("/api/account/bookings/{id}/{action}");
+    routes.push(
+        Route::new("POST /api/account/bookings/:id/renew")
+            .call(Admin, &mine(&first, "renew"), 200)
+            .json(json!({"leaseSeconds": 900, "tokenId": "{devtoken_admin}"}))
+            .call(Admin, &mine(&first, "renew"), 409)
+            .json(renew(3600))
+            .call(Admin, &mine(&first, "renew"), 400)
+            .json(renew(0))
+            .call(Developer, &mine(&first, "renew"), 404)
+            .json(renew(900)),
+    );
 
+    // One that stands in line for a device by its name, for as long as somebody asks.
+    let borrowed = id(21);
+    let by_name = json!({"match": {"device": "iPhone 17 Pro", "os": "newest"},
+        "untilMyTurn": true, "follows": id(22), "leaseSeconds": 60});
+    let route = Route::new("POST /api/v1/bookings/:id");
+    routes.push(post(route, &borrowed, "", 200, by_name));
     let route = get(
         Route::new("GET /api/v1/bookings/active"),
         "/api/v1/bookings/active",
@@ -1223,6 +1311,10 @@ fn bookings() -> Vec<Route> {
     );
     let route = get(route, &format!("/api/v1/bookings/active?runId={run}"), 200);
     routes.push(get(route, "/api/v1/bookings/active?runId=none", 400).loose());
+    let own = "/api/account/bookings";
+    routes.push(Route::new("GET /api/account/bookings").calls(&PEOPLE, own, 200));
+    let route = Route::new("POST /api/v1/bookings/:id/cancel");
+    routes.push(get(route, &path(&borrowed, "cancel"), 200));
     let route = get(
         Route::new("GET /api/v1/bookings/stats"),
         "/api/v1/bookings/stats",
@@ -1271,6 +1363,16 @@ fn bookings() -> Vec<Route> {
     let route = (get(route, all, 200).stream()).header("last-event-id", "{last_event}");
     let route = get(route, all, 400).header("last-event-id", "999");
     routes.push(get(route, all, 410).header("last-event-id", "AAAAAAAAAAAAAAAA:1"));
+    routes.push(
+        Route::new("POST /api/account/bookings/:id/cancel")
+            .call(Developer, &mine(&any, "cancel"), 404)
+            .json(json!({}))
+            .call(Admin, &mine(&any, "cancel"), 400)
+            .json(json!({"leaseSeconds": 60}))
+            .loose()
+            .call(Admin, &mine(&any, "cancel"), 200)
+            .json(json!({"tokenId": "{devtoken_admin}"})),
+    );
     let route = Route::new("POST /api/v1/bookings/:id/cancel");
     routes.push(get(route, &path(&any, "cancel"), 200));
     routes.push(
@@ -1291,6 +1393,7 @@ fn bookings() -> Vec<Route> {
     );
     let route = Route::new("GET /api/v1/bookings/active");
     routes.push(get(route, "/api/v1/bookings/active", 200).until("/direct/0/kind", "direct"));
+    routes.push(Route::new("GET /api/account/bookings").call(Admin, own, 200));
     routes
 }
 
@@ -1403,9 +1506,10 @@ fn follow(events: &str, who: &[Who]) -> Route {
 
 /// Every route an administrator token may use. The contract test compares this list with what the
 /// hub answers, so a new route is refused to such a token until someone adds it here.
-pub const FOR_ADMINISTRATOR_TOKENS: [&str; 18] = [
+pub const FOR_ADMINISTRATOR_TOKENS: [&str; 20] = [
     "GET /api/operations/events",
     "GET /api/operations/usage",
+    "GET /api/v1/admin/baselines",
     "GET /api/v1/admin/devices",
     "GET /api/v1/admin/devices/:device/tags",
     "GET /api/v1/admin/events/stream",
@@ -1418,6 +1522,7 @@ pub const FOR_ADMINISTRATOR_TOKENS: [&str; 18] = [
     "GET /api/v1/admin/status",
     "GET /api/v1/admin/tokens",
     "POST /api/v1/admin/holds/release",
+    "POST /api/v1/admin/hosts/:host/baselines/remove",
     "POST /api/v1/admin/hosts/:host/drain",
     "POST /api/v1/admin/hosts/:host/resume",
     "POST /api/v1/admin/tokens/revoke",
@@ -1444,6 +1549,25 @@ fn administration() -> Vec<Route> {
         read("hosts"),
         read("pools"),
     ];
+
+    // This Mac's workers file lets nobody remove a version from here.
+    routes.push(read("baselines"));
+    let path = at("hosts/{host_id}/baselines/remove");
+    let unknown = at("hosts/none/baselines/remove");
+    let version = || json!({"baseline": "shop@1"});
+    let applied = || json!({"baseline": "shop@1", "apply": true});
+    routes.push(
+        Route::new("POST /api/v1/admin/hosts/:host/baselines/remove")
+            .probe(&unknown, version())
+            .call(Admin, &path, 200)
+            .json(version())
+            .call(AdminToken, &format!("{path}?format=text"), 200)
+            .json(applied())
+            .call(AdminToken, &path, 400)
+            .json(json!({"baseline": "shop"}))
+            .call(AdminToken, &unknown, 404)
+            .json(applied()),
+    );
 
     // Tags from the hub, one of them the Mac's as well, and every reply that shows them.
     let path = at("devices/{sim}/tags");
@@ -1592,6 +1716,190 @@ fn administration() -> Vec<Route> {
             // Not for the page, whoever is signed in there.
             .call(Admin, &logs, 403),
     );
+    routes
+}
+
+/// What an administrator changes on the page that the hub's own computer keeps. None of it is for
+/// an administrator token. Changes put back what they changed, for the calls that follow.
+fn page_administration() -> Vec<Route> {
+    let at = |path: &str| format!("/api/v1/admin/{path}");
+    let read = |name: &str| {
+        let path = at(name);
+        Route::new(&format!("GET {path}"))
+            .call(Admin, &format!("{path}?format=text"), 200)
+            .call(Admin, &path, 200)
+    };
+    let send = |route: Route, path: &str, status, body: Value| {
+        route.call(Admin, &at(path), status).json(body)
+    };
+    let mut routes = Vec::new();
+
+    routes.push(
+        Route::new("GET /api/v1/admin/settings")
+            .call(Admin, &at("settings"), 200)
+            .save("version", "/version"),
+    );
+    let set = |version: &str, set: Value| json!({"version": version, "set": set});
+    let now = "{version}";
+    let route = Route::new("PATCH /api/v1/admin/settings");
+    let route = send(route, "settings", 400, set(now, json!({})));
+    let route = send(
+        route,
+        "settings",
+        400,
+        set(now, json!({"lease-max": "soon"})),
+    );
+    let local = json!({"public-origin": "https://hub.example.com"});
+    let route = send(route, "settings", 403, set(now, local));
+    let route = send(route, "settings", 409, set(now, json!({"event-days": 30})));
+    let shorter = json!({"lease-default": "9m"});
+    let route = send(route, "settings", 409, set("old", shorter.clone()));
+    let mut off = set(now, json!({"admin-tokens": "off"}));
+    let route = send(route, "settings", 409, off.clone());
+    off["dry_run"] = json!(true);
+    let route = send(route, "settings", 200, off);
+    let mut sure = set(now, shorter);
+    sure["yes"] = json!(true);
+    routes.push(send(route, "settings", 200, sure));
+
+    // A Mac that never connects, so that an update has one to leave out.
+    let attic = json!({"name": "Attic Mac", "confirm": "Attic Mac"});
+    let route = Route::new("POST /api/v1/admin/hosts");
+    let route = send(route, "hosts", 400, json!({"confirm": "Attic Mac"}));
+    let route = send(route, "hosts", 409, json!({"name": "Attic Mac"}));
+    let route = send(route, "hosts", 200, attic.clone());
+    routes.push(send(route, "hosts", 409, attic));
+    // `page_administration.rs` in `tests/library/devices` and the unit tests of the
+    // administration show what comes after ten in an hour, and a second update beside a first.
+    routes.push(Route::new("POST /api/v1/admin/hosts").elsewhere(429));
+    let update = "hosts/update";
+    let route = Route::new("POST /api/v1/admin/hosts/update");
+    let route = send(route, update, 200, json!({"all": true, "dry_run": true}));
+    let newer = json!({"hosts": ["{host_id}"], "version": "99.0.0"});
+    let route = send(route, update, 400, newer);
+    let route = send(route, update, 404, json!({"hosts": ["none"]}));
+    let both = json!({"hosts": ["{host_id}", "attic-mac"], "now": true});
+    routes.push(send(route, update, 202, both).save("update", "/id"));
+    routes.push(Route::new("POST /api/v1/admin/hosts/update").elsewhere(409));
+    routes.push(
+        Route::new("GET /api/v1/admin/hosts/updates/:id")
+            .call(Admin, &at("hosts/updates/{update}"), 200)
+            .call(Admin, &at("hosts/updates/latest?format=text"), 200)
+            .call(Admin, &at("hosts/updates/none"), 404),
+    );
+    routes.push(
+        Route::new("POST /api/hosts/:host/remove")
+            .call(Admin, "/api/hosts/attic-mac/remove", 200)
+            .json(json!({"confirm": "Attic Mac"})),
+    );
+
+    routes.push(read("invites"));
+    let route = Route::new("POST /api/v1/admin/invites");
+    let route = send(route, "invites", 400, json!({}));
+    routes.push(send(route, "invites", 409, json!({"name": "Guests"})));
+    routes.push(
+        Route::new("DELETE /api/v1/admin/invites/:name")
+            .probe(&at("invites/none"), json!({}))
+            .call(Admin, &at("invites/none"), 404)
+            .call(Admin, &at("invites/test-team"), 200),
+    );
+
+    // The world's one destination is on a private address and gets an alert that never comes.
+    routes.push(read("alerts").save("version", "/version"));
+    let ops = |version: &str| json!({"version": version, "type": "webhook", "events": ["device.foreign"]});
+    let with = |field: &str, value: Value| {
+        let mut body = ops(now);
+        body[field] = value;
+        body
+    };
+    let route = Route::new("PUT /api/v1/admin/alerts/:name").probe(&at("alerts/none"), json!({}));
+    let plain = with("url", json!("http://alerts.example.com/ops"));
+    let route = send(route, "alerts/another", 400, plain);
+    let route = send(route, "alerts/ops", 409, ops("old"));
+    let private = with("private", json!(true));
+    let route = send(route, "alerts/ops", 409, private).loose();
+    let secret = with("secret", json!("made up for this test"));
+    routes.push(send(route, "alerts/ops", 200, secret).save("version", "/version"));
+    // What a delivered test and one too many answer is in the unit tests of the administration,
+    // whose hub has a network of its own.
+    let route = Route::new("POST /api/v1/admin/alerts/:name/test")
+        .probe(&at("alerts/none/test"), json!({}))
+        .call(Admin, &at("alerts/none/test"), 404);
+    routes.push(route.elsewhere(200));
+    routes.push(Route::new("POST /api/v1/admin/alerts/:name/test").elsewhere(429));
+    let versioned = |version: &str| json!({ "version": version });
+    let route =
+        Route::new("DELETE /api/v1/admin/alerts/:name").probe(&at("alerts/none"), json!({}));
+    let route = send(route, "alerts/ops", 400, json!({}));
+    let route = send(route, "alerts/none", 404, versioned(now));
+    let route = send(route, "alerts/ops", 409, versioned("old"));
+    routes.push(send(route, "alerts/ops", 200, versioned(now)));
+
+    routes.push(read("launch-defaults").save("version", "/version"));
+    let app = "launch-defaults/com.example.contract";
+    let none = "launch-defaults/com.example.none";
+    let demo = |version: &str| {
+        json!({"version": version, "arguments": {"mode": "demo"},
+            "variables": {"APP_SERVER": "https://staging.example.com"}})
+    };
+    let route = Route::new("PUT /api/v1/admin/launch-defaults/:app").probe(&at(none), json!({}));
+    let route = send(route, app, 400, versioned(now));
+    let route = send(route, app, 409, demo("old"));
+    routes.push(send(route, app, 200, demo(now)).save("version", "/version"));
+    let route = Route::new("DELETE /api/v1/admin/launch-defaults/:app").probe(&at(none), json!({}));
+    let route = send(route, app, 400, json!({}));
+    let route = send(route, none, 404, versioned(now));
+    let route = send(route, app, 409, versioned("old"));
+    routes.push(send(route, app, 200, versioned(now)));
+
+    routes.push(
+        read("device-pools")
+            .save("version", "/version")
+            .save("lab_mac", "/pools/1/mac"),
+    );
+    let rules = |version: &str, lab: Value| {
+        json!({
+            "version": version,
+            "pools": [
+                {"mac": "{mac_token}", "mode": "shared",
+                    "tokens": ["{devtoken_admin}", "{devtoken_developer}", "{devtoken_qa}"]},
+                {"mac": "{lab_mac}", "mode": "agents_only", "tokens": lab,
+                    "lab_phones": ["tag:demo"]},
+            ],
+            "names": {"mobile": ["{mac_token}"]},
+        })
+    };
+    let all = json!(["{devtoken_admin}", "{devtoken_developer}", "{devtoken_qa}"]);
+    let fewer = rules(now, json!(["{devtoken_admin}"]));
+    let route = Route::new("PUT /api/v1/admin/device-pools");
+    let unread = json!({"version": now, "pools": [{"mac": "{lab_mac}", "mode": "open"}]});
+    let route = send(route, "device-pools", 400, unread);
+    let route = send(route, "device-pools", 409, rules("old", all.clone()));
+    let route = send(route, "device-pools", 409, fewer.clone());
+    let mut tried = fewer;
+    tried["dry_run"] = json!(true);
+    let route = send(route, "device-pools", 200, tried);
+    let mut same = rules(now, all);
+    same["yes"] = json!(true);
+    routes.push(send(route, "device-pools", 200, same));
+
+    routes.push(read("sign-in-links").save("version", "/version"));
+    let link = |version: &str, email: &str| json!({"version": version, "email": email, "subject": "made-up-subject"});
+    let developer = "developer@example.com";
+    let route = Route::new("POST /api/v1/admin/sign-in-links");
+    let route = send(route, "sign-in-links", 400, link(now, "nobody@example.com"));
+    let route = send(route, "sign-in-links", 409, link("old", developer));
+    let route = send(route, "sign-in-links", 409, link(now, "admin@example.com"));
+    routes
+        .push(send(route, "sign-in-links", 200, link(now, developer)).save("version", "/version"));
+    routes.push(read("sign-in-links"));
+    let unlink = |version: &str, email: &str| json!({"version": version, "email": email});
+    let route = Route::new("DELETE /api/v1/admin/sign-in-links");
+    let route = send(route, "sign-in-links", 400, json!({}));
+    let route = send(route, "sign-in-links", 409, unlink("old", developer));
+    routes.push(send(route, "sign-in-links", 200, unlink(now, developer)));
+
+    routes.push(read("access"));
     routes
 }
 
@@ -1815,6 +2123,41 @@ fn team() -> Vec<Route> {
     let route = probe(others(password));
     let route = post(route, Developer, 401, others(other));
     routes.push(post(route, Developer, 200, others(password)));
+    // Another address, which an administrator agrees to: this hub sends no mail.
+    let ask = |current: &str, email: &str| json!({"action":"change_email","current":current,"email":email});
+    let route = probe(ask(password, "not an address"));
+    let route = post(route, Qa, 400, ask(password, "not an address"));
+    let route = post(route, Qa, 401, ask(other, "reviewer@example.com"));
+    routes.push(post(route, Qa, 200, ask(password, "first@example.com")));
+    routes.push(get(Qa));
+    let cancel = json!({"action":"cancel_email_change"});
+    let route = post(probe(cancel.clone()), Qa, 200, cancel.clone());
+    routes.push(post(route, Qa, 400, cancel));
+    let again = || {
+        post(
+            account("change_email"),
+            Qa,
+            200,
+            ask(password, "reviewer@example.com"),
+        )
+    };
+    for action in ["refuse_email_change", "approve_email_change"] {
+        routes.push(again());
+        routes.push(get(Admin).save("email_change", "/email_changes/0/id"));
+        let settle = json!({"action":action,"id":"{email_change}"});
+        let route = post(none(action), Admin, 200, settle.clone());
+        routes.push(post(route, Admin, 400, settle));
+    }
+    routes.push(post(
+        account("change_email"),
+        Qa,
+        429,
+        ask(password, "third@example.com"),
+    ));
+    // `accounts/mail.rs` shows the 200, with a relay that takes the mail.
+    let confirm = json!({"action":"confirm_email","secret":"wrong"});
+    let route = probe(confirm.clone()).elsewhere(200);
+    routes.push(post(route, Qa, 400, confirm));
     let route = probe(json!({"action":"profile","name":""}));
     let route = post(
         route,
@@ -1860,6 +2203,90 @@ fn team() -> Vec<Route> {
         400,
         json!({"action":"revoke","id":"{script_token}"}),
     ));
+    routes
+}
+
+/// Signing in a command line through the browser. The hub knows this computer as one address, so
+/// the calls that use up what an address may do come last.
+fn cli_logins() -> Vec<Route> {
+    const START: &str = "/api/v1/cli/logins";
+    const TOKEN: &str = "/api/v1/cli/logins/token";
+    const PAGE: &str = "/api/account/cli-logins";
+    let start = |route: Route, status: u16| {
+        let route = route.call(Nobody, START, status);
+        route.json(json!({"client":"tether-fleet on Linux"}))
+    };
+    let collect = |code: &str, status: u16| {
+        let route = Route::new("POST /api/v1/cli/logins/token").call(Nobody, TOKEN, status);
+        route.json(json!({"device_code":code}))
+    };
+    let decide = || Route::new("POST /api/account/cli-logins");
+    let grant = |code: &str, kind: &str| json!({"action":"approve", "user_code":code, "kind":kind, "days":30, "name":"Laptop"});
+    // `accounts/cli_logins.rs` shows the 409 of all three, with the setting off.
+    let mut route = Route::new("POST /api/v1/cli/logins")
+        .probe(START, json!({"client":5}))
+        .open(400)
+        .elsewhere(409)
+        .call(Nobody, START, 400)
+        .json(json!({"client":"two\nlines"}));
+    route = start(route, 200)
+        .save("cli_device", "/device_code")
+        .save("cli_user", "/user_code");
+    route = start(route, 200)
+        .save("cli_device_refused", "/device_code")
+        .save("cli_user_refused", "/user_code");
+    let mut routes = vec![route];
+    routes.push(
+        collect("{cli_device}", 202)
+            .probe(TOKEN, json!({"device_code":"unknown"}))
+            .open(410)
+            .elsewhere(409)
+            .call(Nobody, TOKEN, 400)
+            .json(json!({"device_code":"x".repeat(200)})),
+    );
+    routes.push(Route::new("GET /api/account/cli-logins").calls(
+        &[Admin, Developer, Qa, Viewer],
+        PAGE,
+        200,
+    ));
+    let mut pooled = grant("{cli_user}", "device");
+    pooled["pool"] = json!("mobile");
+    let mut long = grant("{cli_user}", "view");
+    long["days"] = json!(366);
+    routes.push(
+        decide()
+            .elsewhere(409)
+            .call(Viewer, PAGE, 200)
+            .json(json!({"action":"look", "user_code":"{cli_user}"}))
+            .call(Viewer, PAGE, 403)
+            .json(grant("{cli_user}", "device"))
+            .call(Qa, PAGE, 403)
+            .json(pooled.clone())
+            .call(Admin, PAGE, 400)
+            .json(long)
+            .call(Admin, PAGE, 200)
+            .json(pooled)
+            .call(Admin, PAGE, 404)
+            .json(json!({"action":"look", "user_code":"{cli_user}"}))
+            .call(Qa, PAGE, 200)
+            .json(json!({"action":"deny", "user_code":"{cli_user_refused}"})),
+    );
+    routes.push(collect("{cli_device}", 200));
+    routes.push(collect("{cli_device}", 410));
+    routes.push(collect("{cli_device_refused}", 403));
+    // The one above was the first wrong code of this minute from this address.
+    let wrong = json!({"action":"look", "user_code":"BCDF-GHJK"});
+    let mut route = decide();
+    for who in [Admin, Developer, Qa, Viewer] {
+        route = route.call(who, PAGE, 404).json(wrong.clone());
+    }
+    routes.push(route.call(Admin, PAGE, 429).json(wrong));
+    // Both pairings of before are over, so eight more are open at once.
+    let mut route = Route::new("POST /api/v1/cli/logins");
+    for _ in 0..8 {
+        route = start(route, 200);
+    }
+    routes.push(start(route, 429));
     routes
 }
 
@@ -2147,8 +2574,8 @@ fn runs() -> Vec<Route> {
                 "steps": [{
                     "index": 0, "name": "tap", "status": "failed", "durationMs": 80, "message": "Tapped Save", "reach": "hit",
                     "reachNote": "Found by label", "effect": "failed", "selectorPath": "/steps/0/tap",
-                    "suggestions": [{"yaml": "{\"id\":\"save\"}"}],
-                    "expectations": [{"group": "appear", "entry": 1, "before": false, "numeric": false, "line": 4}],
+                    "suggestions": [{"yaml": "{\"id\":\"save\"}", "element": {"id": "save", "label": "Save", "role": "Button"}}],
+                    "expectations": [{"group": "appear", "entry": 1, "before": false, "numeric": false, "line": 4, "expected": {"id": "state", "text": "Saved", "role": "text"}}],
                     "removeLines": [[4, 4]]
                 }]
             }))

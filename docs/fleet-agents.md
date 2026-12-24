@@ -23,6 +23,9 @@ An app installed in an iOS simulator runs as the Mac's user, with that user's fi
 installs without asking, read
 [What an installed build can reach](fleet-security.md#what-an-installed-build-can-reach).
 
+Add `--fleet-agent-screen` when a program of your own should
+[show the device live and touch it](fleet-device-control.md#show-a-held-device-in-your-own-program).
+
 On all three, a device keeps its apps, accounts and data after a session. For CI that must start
 clean every time, use [disposable workers](fleet-disposable-workers.md#disposable-workers).
 
@@ -40,6 +43,9 @@ can revoke one without stopping the others.
 CI needs two: one to control devices and one to write. Neither can do the other's work.
 
 ## 3. Connect an agent
+
+On a Mac that lends its devices with [`tether lend`](fleet-lend-and-borrow.md) the address and a
+device control token are saved already: go straight to `tether-fleet setup agent`.
 
 The MCP server runs beside the agent and talks to the hub over HTTPS. It works on any computer:
 no Mac, simulator or Tether app needed. `tether-fleet mcp` and `tether mcp fleet` are the same
@@ -132,8 +138,15 @@ tether-fleet setup agent claude-code --allow-devices --allow-screenshots --write
 | `--allow-installs` | Ask to install a build from the library |
 | `--share-live` | Give teammates a link to watch |
 
-Try it with "List the devices of the fleet, connect to a free one, open Settings and tell me the
-OS version." The device is free again when the agent disconnects or its client quits.
+Try it with "Get an iPhone from the fleet, open Settings and tell me the OS version." The device is
+free again when the agent disconnects or its client quits.
+
+The agent calls `connect_device` with the [device's name](fleet-lend-and-borrow.md), as in
+`{"device": "iPhone 17 Pro", "os": "27.1"}`. A free one comes at once, a Mac makes one when none is
+free, and while every Mac is full the request waits in line. One call waits 45 seconds at most, or
+`waitSeconds`. An answer with `held: false` has the place in line and a `bookingId`; the next call
+with only that `bookingId` goes on waiting. The request leaves the line five minutes after the last
+call, or when the agent asks for another device.
 
 ## 4. Run flows from CI
 

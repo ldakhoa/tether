@@ -11,6 +11,8 @@ public struct MacStatement: Sendable, Equatable {
     public var emulatorTags: [String] = []
     /// The service tiers a simulator start may ask for.
     public var acceptedTiers = Set(SimulatorServiceTier.Name.allCases)
+    /// Whether the start of an Android emulator may ask for one of them too.
+    public var emulatorTiers = false
     /// Whether anyone may open a live view.
     public var allowsWatching = true
 

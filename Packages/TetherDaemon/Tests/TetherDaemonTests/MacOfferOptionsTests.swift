@@ -23,6 +23,7 @@ import TetherSimulator
         let named = try parse([
             "--platforms", "all", "--offer", "all", "--virtual-devices", "all", "--tags", "none", "--ios-tags", "none",
             "--android-tags", "none", "--service-tiers", "all", "--slim-keep", "none", "--slim-disable", "none", "--watching", "on",
+            "--android-service-tier", "off",
         ])
         let limits = try parse([
             "--ios-devices", "off", "--android-devices", "off", "--running-devices", "off",
@@ -68,6 +69,25 @@ import TetherSimulator
         #expect(try parse(["--platforms", "android"]).androidOnly)
     }
 
+    @Test func readsHowAnEmulatorStarts() throws {
+        for tier in SimulatorServiceTier.Name.allCases {
+            let options = try parse(["--android-service-tier", tier.rawValue])
+            #expect(options.servicePolicy == SimulatorServicePolicy(emulatorTier: tier))
+            #expect(options.statement.emulatorTiers)
+        }
+        // The owner's choice for simulators says nothing about emulators.
+        #expect(try parse(["--service-tier", "lean"]).servicePolicy.emulatorTier == nil)
+        // A disposable worker's emulator takes a request, unless the owner says it does not.
+        let worker = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only",
+                      "--fleet-emulator", "phone@system-images/android-35/google_apis/arm64-v8a/"]
+        for (arguments, tier) in [([], SimulatorServiceTier.Name.stock), (["lean"], .lean), (["off"], nil)] as [([String], SimulatorServiceTier.Name?)] {
+            let named = arguments.isEmpty ? [] : ["--android-service-tier"] + arguments
+            let options = try DaemonOptions.parse(worker + named, environment: ["TETHER_HUB_TOKEN": "thub_host_test"])
+            #expect(options.workerServicePolicy == SimulatorServicePolicy(emulatorTier: tier))
+            #expect(options.statement.emulatorTiers == (tier != nil))
+        }
+    }
+
     @Test func readsHowMuchRuns() throws {
         let options = try parse([
             "--ios-devices", "3", "--android-devices", "2", "--running-devices", "4", "--device-weight", "slim=0.25, android=3",
@@ -110,9 +130,9 @@ import TetherSimulator
         #expect(options.variables == ["TETHER_SERVE_ADB": "/opt/tools/adb"])
         #expect(options.androidDNS == ["192.0.2.53", "2001:db8::53"])
         #expect(options.androidGRPCPort == 9000)
-        // One port serves one emulator, wherever the limit stands in the command.
-        #expect(options.limits.emulators == 1)
-        #expect(try parse(["--android-grpc-port", "9000", "--android-devices", "off"]).limits.emulators == 1)
+        // It begins a range, so it says nothing about how many run.
+        #expect(options.limits.emulators == nil)
+        #expect(try parse(["--android-grpc-port", "9000", "--android-devices", "3"]).limits.emulators == 3)
         #expect(try parse(["--adb", "auto"]).variables == ["TETHER_SERVE_ADB": ""])
     }
 
@@ -146,6 +166,7 @@ import TetherSimulator
         ["--tags", "CI"], ["--tags", "a b"], ["--tags", "ci,none"], ["--tags", String(repeating: "a", count: 33)],
         ["--ios-tags", (0...16).map { "t\($0)" }.joined(separator: ",")], ["--android-tags", "-a"],
         ["--service-tiers", "full"], ["--service-tiers", "stock,stock"], ["--service-tier", "all"],
+        ["--android-service-tier", "all"], ["--android-service-tier"], ["--service-tiers", "stock", "--android-service-tier", "lean"],
         ["--slim-keep", "bluetooth"], ["--slim-disable", "SpringBoard"], ["--slim-disable", "com.apple.sharingd"],
         // Without a default a start gets stock, which this Mac would refuse.
         ["--service-tiers", "lean"], ["--service-tiers", "stock", "--service-tier", "slim"],
@@ -177,7 +198,7 @@ import TetherSimulator
         let environment = ["TETHER_HUB_TOKEN": "thub_host_test"]
         let values = [
             "--platforms": "ios", "--virtual-devices": "ios", "--service-tiers": "all", "--service-tier": "slim",
-            "--slim-keep": "push", "--slim-disable": "apsd", "--watching": "off",
+            "--slim-keep": "push", "--slim-disable": "apsd", "--watching": "off", "--simulator-window": "on",
             "--ios-devices": "1", "--android-devices": "1", "--running-devices": "1", "--device-weight": "ios=2",
             "--device-memory": "ios=2G", "--reserve-memory": "0", "--existing-simulators": "1", "--existing-emulators": "1",
             "--starts-at-once": "2", "--ios-start-timeout": "60s", "--slim-start-timeout": "60s",
@@ -203,7 +224,7 @@ import TetherSimulator
         let values = [
             "--free-disk": "20G", "--pressure": "warn", "--warm-pressure": "off", "--warm-free-memory": "20",
         ]
-        #expect(Set(values.keys) == Set(DaemonOptions.protectOptions))
+        #expect(Set(values.keys).union(["--android-service-tier"]) == Set(DaemonOptions.protectOptions))
         for (option, value) in values {
             let options = try DaemonOptions.parse(worker + [option, value], environment: environment)
             #expect(options.protection != .standard, "\(option)")

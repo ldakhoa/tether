@@ -86,6 +86,43 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    @Test(arguments: [false, true])
+    func aDeviceKeptForItsSaveIsNotShutDownWithItsHold(kept: Bool) async throws {
+        let stops = Shared(0)
+        let sessions = DeviceSessions(clock: DelayedClock(), afterSingleUse: {}) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        // Off, or held by somebody else: nothing is written down.
+        for owner in ["first", "second"] {
+            #expect(await sessions.keepForSaving("one", owner: owner, record: { Issue.record("Recorded"); return true }) == .notRunning)
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        #expect(await sessions.keepForSaving("one", owner: "second", record: { Issue.record("Recorded"); return true }) == .notRunning)
+        #expect(await sessions.keepForSaving("one", owner: "first", record: { false }) == .notRecorded)
+        if kept {
+            #expect(await sessions.keepForSaving("one", owner: "first", record: { true }) == .kept)
+        }
+        #expect(await sessions.agentDone("one", agent: .agent(name: "first")))
+        await sessions.finishShutdowns()
+        #expect(stops.withLock { $0 } == (kept ? 0 : 1))
+        #expect(await sessions.claimAgent("one", owner: "second") != .granted)
+    }
+
+    @Test func onlyADeviceWithOneHoldIsKeptForASave() async throws {
+        let clock = DelayedClock()
+        let shared = DeviceSessions(clock: clock) { _ in }
+        let worker = DeviceSessions(grace: 10, clock: clock, afterSingleUse: {}) { _ in }
+        for sessions in [shared, worker] {
+            await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+            try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        }
+        #expect(await shared.keepForSaving("one", owner: "first", record: { true }) == .notRunning)
+        clock.advance(11)
+        #expect(await worker.keepForSaving("one", owner: "first", record: { true }) == .notRunning)
+        await shared.endAll()
+        await worker.endAll()
+    }
+
     @Test func delayedTimerCannotReviveAnExpiredWorker() async throws {
         let clock = DelayedClock()
         let retired = Shared(0)

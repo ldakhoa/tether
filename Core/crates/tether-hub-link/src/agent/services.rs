@@ -26,7 +26,29 @@ const FEATURES: &[&str] = &[
     "game-center",
     "find-my",
     "screen-time",
+    "assistant",
+    "youtube",
+    "music",
+    "drive",
+    "wellbeing",
+    "car",
 ];
+
+/// The features an Android emulator can keep: groups of its bundled apps. The first four are a
+/// simulator's too, and every other name in [`FEATURES`] is a simulator's alone.
+const EMULATOR: [&str; 10] = [
+    "maps",
+    "photos",
+    "mail",
+    "calendar",
+    "assistant",
+    "youtube",
+    "music",
+    "drive",
+    "wellbeing",
+    "car",
+];
+const SHARED: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceTier {
@@ -158,6 +180,30 @@ impl ServiceTier {
         self.keep.is_empty() && self.except.is_empty()
     }
 
+    /// Whether a device of this kind can run the tier with the features it names. An Android
+    /// emulator turns off nothing beyond the tier, and whether it takes tiers at all is its Mac's
+    /// word ([`crate::protocol::FEATURE_ANDROID_TIERS`]).
+    pub fn fits(&self, kind: &str, platform: &str, version: &str) -> bool {
+        let named = |names: &[&str], known: &str| names.contains(&known);
+        match kind {
+            "simulator" => {
+                Self::supported(platform, version)
+                    && !self
+                        .keep
+                        .iter()
+                        .chain(&self.except)
+                        .any(|name| named(&EMULATOR[SHARED..], name))
+            }
+            "emulator" => {
+                platform.eq_ignore_ascii_case("android")
+                    && self.except.is_empty()
+                    && self.keep.iter().all(|name| named(&EMULATOR, name))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a simulator of this system has service tiers.
     pub fn supported(platform: &str, version: &str) -> bool {
         if !matches!(platform, "iOS" | "iPadOS") {
             return false;
@@ -206,6 +252,63 @@ mod tests {
         for platform in ["android", "visionOS", "tvOS", "watchOS", ""] {
             assert!(!ServiceTier::supported(platform, "26.3"));
         }
+    }
+
+    #[test]
+    fn a_tier_fits_a_device_that_has_what_it_names() {
+        let slim = |keep: &[&str]| {
+            ServiceTier::new("slim", keep.iter().map(|name| name.to_string()).collect()).unwrap()
+        };
+        let simulator = |tier: &ServiceTier| tier.fits("simulator", "iOS", "26.0");
+        let emulator = |tier: &ServiceTier| tier.fits("emulator", "android", "15");
+        for (keep, on_simulator, on_emulator) in [
+            (&[][..], true, true),
+            (&["maps", "photos"], true, true),
+            (&["push"], true, false),
+            (&["youtube"], false, true),
+            (&["push", "youtube"], false, false),
+        ] {
+            assert_eq!(simulator(&slim(keep)), on_simulator, "{keep:?}");
+            assert_eq!(emulator(&slim(keep)), on_emulator, "{keep:?}");
+        }
+        let less = ServiceTier::without("lean", vec!["photos".into()]).unwrap();
+        assert!(simulator(&less) && !emulator(&less));
+        assert!(!slim(&[]).fits("simulator", "iOS", "18.4"));
+        assert!(!slim(&[]).fits("emulator", "iOS", "26.0"));
+        assert!(!slim(&[]).fits("physical", "android", "15"));
+    }
+
+    #[test]
+    fn swift_knows_the_same_features() {
+        let swift = include_str!(
+            "../../../../../Packages/TetherCore/Sources/TetherCore/DeviceManagement.swift"
+        );
+        let (_, rest) = swift.split_once("enum Feature:").unwrap();
+        let (cases, rest) = rest.split_once("/// The features an Android").unwrap();
+        let mut known: Vec<String> = cases
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("case "))
+            .flat_map(|line| match line.split_once(" = ") {
+                Some((_, name)) => vec![name.trim_matches('"').to_owned()],
+                None => line.split(", ").map(str::to_owned).collect(),
+            })
+            .collect();
+        known.sort();
+        let mut ours = FEATURES.to_vec();
+        ours.sort_unstable();
+        assert_eq!(known, ours);
+        let (_, list) = rest.split_once("emulator: Set<Self> = [").unwrap();
+        let mut emulator: Vec<&str> = list
+            .split_once(']')
+            .unwrap()
+            .0
+            .split(',')
+            .filter_map(|name| name.trim().strip_prefix('.'))
+            .collect();
+        emulator.sort_unstable();
+        let mut ours = EMULATOR.to_vec();
+        ours.sort_unstable();
+        assert_eq!(emulator, ours);
     }
 
     #[test]

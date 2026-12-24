@@ -15,6 +15,9 @@
 //! The comparison goes on across connections: a Mac that connects again tells only what changed
 //! while it was away.
 //!
+//! The list does not say why a device is gone. When Tether deleted it, the Mac's program says so
+//! ([`Offered::deleted`]), and the removal carries that word.
+//!
 //! [`Cleanups`] turns the attempts to clean a device after a hold into the few events a person
 //! needs: one an hour while they fail, one when it succeeds, one when Tether gives up. A device
 //! given up on in an earlier run of the Mac's program ([`crate::memory`]) is told as clean when it
@@ -25,10 +28,48 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::protocol::{DeviceSummary, HostEvent, HostEventKind};
+use crate::protocol::{DeviceSummary, HostEvent, HostEventKind, More};
 
 /// The reason of a stop at the end of a hold ([`HostEventKind::Stopped`]).
 pub const STOPPED_FOR_HOLD: &str = "hold";
+/// Every reason of [`HostEventKind::Stopped`]. The second row are the Mac's own rules: nobody used
+/// the device for as long as its owner set, the disk is full, `tether shutdown --all`.
+pub const STOPS: &[&str] = &[
+    "person",
+    "tool",
+    STOPPED_FOR_HOLD,
+    "start_failed",
+    "restart",
+    "simulator_service",
+    "outside",
+    "idle_shutdown",
+    "idle_delete",
+    "free_disk",
+    "shutdown_all",
+];
+/// Every word for why Tether deleted a device a Mac offered ([`HostEventKind::Removed`]).
+pub const DELETIONS: &[&str] = &["person", "tool", "hold", "idle_delete", "free_disk"];
+/// Why a disposable worker deleted a device nobody had used ([`HostEventKind::Retired`]).
+pub const RETIREMENTS: &[&str] = &["memory_pressure", "drained", "released", "crashed"];
+/// What answers on adb's port of a Mac is no adb server ([`HostEventKind::HostRefused`]).
+pub const REFUSED_ADB_SERVER: &str = "adb-server";
+/// A folder of a pool's worker is open to others, belongs to somebody else or was replaced.
+pub const REFUSED_FOLDER: &str = "folder-open";
+/// The same for what keeps a worker's device apart from every other device.
+pub const REFUSED_DEVICE_SET: &str = "device-set";
+/// Every reason of [`HostEventKind::HostRefused`].
+pub const REFUSALS: &[&str] = &[REFUSED_ADB_SERVER, REFUSED_FOLDER, REFUSED_DEVICE_SET];
+/// Why a worker waits until its device is quiet ([`HostEventKind::SettleStarted`] and
+/// [`HostEventKind::SettleEnded`]): it was started ahead, or its files are to be kept.
+pub const SETTLES: &[&str] = &["warm", "saved"];
+/// What stands for a word that is not in its list, such as one from a newer Mac.
+pub const OTHER: &str = "other";
+
+/// `word` when it is one of `known`, else [`OTHER`].
+pub fn known_word<'a>(word: &'a str, known: &[&str]) -> &'a str {
+    if known.contains(&word) { word } else { OTHER }
+}
+
 /// How long after the first list new devices are part of what the Mac started with: each kind is
 /// found in its own time.
 pub const START: Duration = Duration::from_secs(60);
@@ -38,6 +79,10 @@ pub const SETTLE: Duration = Duration::from_secs(5);
 const PHYSICAL: &str = "physical";
 /// The most changes of one list told one by one; a Mac with more changed its settings.
 const LIMIT: usize = 32;
+/// The most deletions that wait for the list to show them, and for how long. Without a link no
+/// list is compared.
+const DELETED: usize = 64;
+const DELETED_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// The devices a Mac offers.
 #[derive(Default)]
@@ -47,6 +92,8 @@ pub struct Offered {
     known: HashMap<String, String>,
     /// Changes that have not lasted long enough: since when.
     pending: HashMap<String, Instant>,
+    /// Why Tether deleted a device, and when.
+    deleted: HashMap<String, (String, Instant)>,
 }
 
 /// What a list changed.
@@ -58,6 +105,31 @@ pub struct Changes {
 }
 
 impl Offered {
+    /// Tether deleted `device` at `now` because of `trigger`: the removal that follows says so.
+    pub fn deleted(&mut self, device: String, trigger: String, now: Instant) {
+        self.deleted
+            .retain(|_, (_, at)| now.duration_since(*at) < DELETED_FOR);
+        if self.deleted.len() >= DELETED
+            && let Some(oldest) = (self.deleted.iter())
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(id, _)| id.clone())
+        {
+            self.deleted.remove(&oldest);
+        }
+        self.deleted.insert(device, (trigger, now));
+    }
+
+    /// What was said about the deletion of `device`, once.
+    fn trigger(&mut self, device: &str, now: Instant) -> Option<Box<More>> {
+        let (trigger, at) = self.deleted.remove(device)?;
+        (now.duration_since(at) < DELETED_FOR).then(|| {
+            Box::new(More {
+                trigger: Some(trigger),
+                ..More::default()
+            })
+        })
+    }
+
     /// Compares the list of `devices` at `now` with those before.
     pub fn observe(&mut self, devices: &[DeviceSummary], now: Instant) -> Changes {
         let mut changes = Changes::default();
@@ -99,6 +171,8 @@ impl Offered {
                 continue;
             }
             self.pending.remove(&id);
+            // A device that is there again was not the one that was deleted.
+            let more = (self.trigger(&id, now)).filter(|_| event == HostEventKind::Removed);
             if event == HostEventKind::Added {
                 self.known.insert(id.clone(), kind.clone());
             } else {
@@ -111,7 +185,7 @@ impl Offered {
                     device: Some(id),
                     reason: Some(kind),
                     count: None,
-                    more: None,
+                    more,
                 });
             }
         }
@@ -302,6 +376,58 @@ mod tests {
                 (HostEventKind::Removed, "phone-2", PHYSICAL)
             ]
         );
+    }
+
+    #[test]
+    fn a_removal_says_which_rule_deleted_the_device_and_only_that_one() {
+        let (mut offered, mut rows, now) = at_work();
+        offered.deleted("sim-1".into(), "idle_delete".into(), now);
+        // The list may still show it for a moment.
+        assert!(offered.observe(&rows, now).events.is_empty());
+        rows.retain(|device| device.id == "sim-2");
+        offered.observe(&rows, now);
+        let gone = offered.observe(&rows, now + SETTLE);
+        let words: Vec<_> = (gone.events.iter())
+            .map(|event| {
+                let trigger = event.more.as_ref().and_then(|more| more.trigger.as_deref());
+                (event.device.as_deref().unwrap(), trigger)
+            })
+            .collect();
+        assert_eq!(words, [("phone-1", None), ("sim-1", Some("idle_delete"))]);
+
+        // The same device made again and taken away by something else has no word.
+        let again = now + Duration::from_secs(60);
+        for at in [again, again + SETTLE] {
+            offered.observe(&[row("sim-1", "simulator"), row("sim-2", "simulator")], at);
+        }
+        offered.observe(&rows, again + SETTLE * 2);
+        let gone = offered.observe(&rows, again + SETTLE * 3);
+        assert_eq!(gone.events.len(), 1);
+        assert_eq!(gone.events[0].more, None);
+    }
+
+    #[test]
+    fn deletions_the_list_never_shows_are_forgotten() {
+        let mut offered = Offered::default();
+        let now = Instant::now();
+        for number in 0..=DELETED {
+            let at = now + Duration::from_secs(number as u64);
+            offered.deleted(format!("sim-{number}"), "person".into(), at);
+        }
+        assert_eq!(offered.deleted.len(), DELETED);
+        assert!(offered.trigger("sim-0", now).is_none(), "the oldest went");
+        assert!(offered.trigger("sim-1", now + DELETED_FOR * 2).is_none());
+        offered.deleted("sim-x".into(), "person".into(), now + DELETED_FOR * 2);
+        assert_eq!(offered.deleted.len(), 1);
+    }
+
+    #[test]
+    fn a_word_outside_its_list_is_told_as_other() {
+        assert_eq!(known_word("free_disk", DELETIONS), "free_disk");
+        assert_eq!(known_word("moon_phase", DELETIONS), OTHER);
+        for word in STOPS.iter().chain(DELETIONS).chain(RETIREMENTS) {
+            assert!(word.len() <= 32 && *word != OTHER);
+        }
     }
 
     fn cleanup(event: HostEventKind) -> HostEvent {

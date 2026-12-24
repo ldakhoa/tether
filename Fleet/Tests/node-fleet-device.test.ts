@@ -35,6 +35,10 @@ interface HubOptions {
   renewMs?: number;
   /** The most seconds the hub allows, whatever the client asks for. */
   limit?: number;
+  /** What the Mac answers to a save, or null to close without an answer. */
+  save?: unknown;
+  /** What the receipts say about the save, one after the other. The last one stays. */
+  saves?: unknown[];
   /** What the hub says it can do. Without it, it is a hub that cannot say. */
   features?: string[];
 }
@@ -88,7 +92,9 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
       }
     }
     const status = url.endsWith('/cancel') ? 'cancelling' : url.endsWith('/renew') ? 'attached' : options.status ?? 'reserved';
-    res.end(JSON.stringify({ requestId: id, status, ...pin, queueMs: 12, leaseSeconds: 2, ...(options.limit ? { maxLeaseSeconds: options.limit } : {}) }));
+    const saves = requests.some(r => r.tool === 'save_baseline') ? options.saves ?? [] : [];
+    const baseline = saves.length > 1 ? saves.shift() : saves[0];
+    res.end(JSON.stringify({ requestId: id, status, ...pin, baseline, queueMs: 12, leaseSeconds: 2, ...(options.limit ? { maxLeaseSeconds: options.limit } : {}) }));
   });
   // Upgraded sockets leave the server's books, so the cleanup closes them itself.
   const upgraded = new Set<Duplex>();
@@ -139,6 +145,7 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
           const answer = (value: unknown) => socket.write(wsFrame(message(value)));
           switch (request.tool) {
             case 'type_text': socket.destroy(); return;
+            case 'save_baseline': if (!options.save) { socket.destroy(); return; } answer(options.save); break;
             case 'screenshot': answer({ status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' }); break;
             case 'query_ui_tree': {
               // A large reply in many small WebSocket messages.
@@ -189,6 +196,37 @@ test('attach sends the token in a header, runs one call at a time and never repe
   await assert.rejects(attach(origin, token, bookingId(), { ...pins[0], revision: revision('refuse') }), FleetError);
   assert.throws(() => attach('http://hub.example.com', token, bookingId(), pins[0]), TypeError);
   assert.throws(() => attach(origin, token, '../other', pins[0]), TypeError);
+});
+
+test('a device is saved with the end its receipt tells', async t => {
+  const began = { status: 'done', text: 'The save began, and the hold has ended.' };
+  const saving = { asked: 'shop@1', state: 'saving' };
+  const saved = { asked: 'shop@1', state: 'saved', digest: 'sha256:0a1b' };
+  const run = async (options: HubOptions, waitSeconds?: number) => {
+    const { origin, requests } = await hub(t, options);
+    const device = await attach(origin, token, bookingId(), pins[0]);
+    return { device, requests, save: () => device.saveBaseline('shop@1', { waitSeconds }) };
+  };
+  const whole = await run({ save: began, saves: [saving, saved] });
+  await assert.rejects(whole.device.saveBaseline('Shop'), TypeError);
+  await assert.rejects(whole.device.saveBaseline('shop@01'), TypeError);
+  assert.deepEqual(whole.requests, []);
+  assert.deepEqual(await whole.save(), { baseline: 'shop@1', digest: 'sha256:0a1b' });
+  assert.deepEqual(whole.requests, [{ tool: 'save_baseline', arguments: { name: 'shop@1' } }]);
+  assert(whole.device.closed);
+  // The answer was lost, and the receipt says the rest.
+  const lost = await run({ saves: [saved] });
+  assert.equal((await lost.save()).digest, 'sha256:0a1b');
+  // A refusal keeps the hold.
+  const refused = await run({ save: { status: 'failed', message: 'baseline_save_refused: Not this name.' } });
+  await assert.rejects(refused.save(), { name: 'FleetError', code: 'baseline_save_refused', message: 'Not this name.' });
+  assert(!refused.device.closed);
+  await refused.device.close();
+  const failed = await run({ save: began, saves: [{ asked: 'shop@1', state: 'failed', reason: 'not_quiet' }] });
+  await assert.rejects(failed.save(), { code: 'baseline_save_failed', message: /not_quiet/ });
+  // The wait ends first, or the hub knows of no save.
+  await assert.rejects((await run({ save: began, saves: [saving] }, 1)).save(), OutcomeUnknownError);
+  await assert.rejects((await run({})).save(), OutcomeUnknownError);
 });
 
 test('a refused request leaves no timer or waiter behind and the next call works', async t => {

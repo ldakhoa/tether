@@ -31,7 +31,7 @@ pub use component::{Component, Platform, Tag};
 pub use manager::{Cancel, Done, Install, LicenceBy, Manager, Outcome, Phase, Progress};
 pub use places::note_place;
 pub use reason::{Reason, Refusal};
-pub use service::{Notice, Policy, Service};
+pub use service::{ADMINISTRATOR, BOOKING, Notice, Policy, Service};
 pub use tools::{Tools, state_folder};
 pub use wire::{
     Action, Devices, ListAnswer, Report, Request, Row, RowState, Run, RunState, parse_limit,

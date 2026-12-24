@@ -28,6 +28,8 @@ struct Claim {
     since: i64,
     /// Whether a direct connection said that it runs a flow.
     flow: bool,
+    /// The name the caller's agent gave itself. Never written to the event history.
+    agent: Option<String>,
     operator: Arc<OperatorEnd>,
 }
 
@@ -101,6 +103,8 @@ pub(crate) struct Connection {
     pub name: Option<String>,
     pub since: i64,
     pub flow: bool,
+    /// The name the caller's agent gave itself.
+    pub agent: Option<String>,
     pub operator: Arc<OperatorEnd>,
 }
 
@@ -125,6 +129,8 @@ pub(crate) struct NewClaim {
     pub booking: bool,
     /// Whether a direct connection said that it runs a flow.
     pub flow: bool,
+    /// The name a direct connection's agent gave itself. A booking keeps its own.
+    pub agent: Option<String>,
 }
 
 /// A token holds and waits for as many devices as it may.
@@ -172,6 +178,7 @@ impl Holders {
                 principal: new.principal,
                 since: super::now(),
                 flow: new.flow,
+                agent: new.agent,
                 operator: operator.clone(),
             },
         ));
@@ -195,6 +202,7 @@ impl Holders {
                 name: claim.device.clone(),
                 since: claim.since,
                 flow: claim.flow,
+                agent: claim.agent.clone(),
                 operator: claim.operator.clone(),
             })
             .collect()
@@ -310,6 +318,7 @@ mod tests {
             run: None,
             booking: true,
             flow: false,
+            agent: None,
         }
     }
 
@@ -345,6 +354,7 @@ mod tests {
             .claim(
                 NewClaim {
                     booking: false,
+                    agent: Some("Test agent".into()),
                     ..new("a", "c_1")
                 },
                 None,
@@ -356,6 +366,7 @@ mod tests {
             (listed[0].token.as_str(), listed[0].id.as_str()),
             ("a", "c_1")
         );
+        assert_eq!(listed[0].agent.as_deref(), Some("Test agent"));
         assert!(listed[0].operator.place().is_none());
         direct.placed(Place {
             host: "studio-mac".into(),

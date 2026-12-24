@@ -5,6 +5,7 @@
 
 use crate::fleet::Shared;
 use crate::journal::{Detail, Event};
+use tether_hub_link::refusal::Code;
 
 /// What kind of hold a finished one was.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +122,16 @@ pub(crate) fn queued(shared: &Shared, facts: &Facts, position: Option<usize>, pr
         detail = detail.reason(&format!("priority={priority}"));
     }
     detail.number = position.and_then(|n| i64::try_from(n).ok());
+    shared
+        .notices
+        .events
+        .record_detail(Event::BookingQueued, None, detail);
+}
+
+/// The booking waits until a Mac installed the system it asks for. Neither the Mac nor the system
+/// is named here: the events of the installation say both.
+pub(crate) fn waits_for_install(shared: &Shared, facts: &Facts) {
+    let detail = facts.detail().reason(Code::ComponentInstalling.word());
     shared
         .notices
         .events
@@ -367,9 +378,15 @@ pub(crate) fn write_overview(
                     text(&item["code"])
                 )
             };
+            // What the booking is for and what its agent calls itself, when they said so.
+            let named: String = [("label", "label"), ("agent", "agentLabel")]
+                .into_iter()
+                .filter(|(_, field)| item[field].is_string())
+                .map(|(word, field)| format!("  {word} {}", text(&item[field])))
+                .collect();
             writeln!(
                 out,
-                "  {}  token {}  member {}  mac {}  device {} ({})  run {}  {how}",
+                "  {}  token {}  member {}  mac {}  device {} ({})  run {}{named}  {how}",
                 text(&item["booking"]),
                 pick(item, "tokenName", "token"),
                 pick(item, "memberName", "member"),
@@ -388,6 +405,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_text_shows_the_labels_that_were_given_and_nothing_a_terminal_would_obey() {
+        let status = json!({"bookings": {
+            "held": {"total": 1, "items": [{
+                "booking": "b1", "run": "nightly-1", "label": "Checkout\u{1b}[2J",
+                "agentLabel": "Test agent", "heldSeconds": 61, "leftSeconds": 5,
+            }]},
+            "waiting": {"total": 1, "items": [{"booking": "b2", "label": null, "position": 1}]},
+        }});
+        let mut out = Vec::new();
+        write_overview(&status, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(
+                "run nightly-1  label Checkout?[2J  agent Test agent  held 1m01s, 0m05s left"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("run -  waiting -, position 1"), "{text}");
+    }
 
     #[test]
     fn the_table_has_fixed_columns_and_no_cell_a_spreadsheet_would_run() {

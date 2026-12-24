@@ -35,15 +35,8 @@ extension SimulatorSlimBoot {
         .screenTime: ["FamilyControlsAgent", "ScreenTimeAgent", "ScreenTimeSettingsAgent", "UsageTrackingAgent"],
     ]
 
-    private static let dependencies: [Feature: Set<Feature>] = [
-        .appStore: [.storekit], .storekit: [.icloud, .wallet], .siri: [.spotlight], .keychainSync: [.icloud],
-        .icloud: [.push], .reminders: [.calendar], .mail: [.icloud], .photos: [.icloud], .homekit: [.keychainSync],
-        .imessage: [.contacts, .icloud], .wallet: [.push], .gameCenter: [.icloud], .findMy: [.icloud],
-    ]
-
     private static let lean: Set<String> = {
-        let off: [Feature] = [.siri, .keychainSync, .homekit, .imessage, .news, .findMy, .screenTime]
-        return Set(off.flatMap { groups[$0] ?? [] }).subtracting([
+        return Set(SimulatorServiceTier.leanFeatures.flatMap { groups[$0] ?? [] }).subtracting([
             "corespeechd", "telephonyutilities.callservicesd", "mobileassetd", "managedassetsd", "linkd",
         ]).union([
             "triald", "carkitd", "companiond", "healthappd", "fitnesscoachingd", "photoanalysisd", "mediaanalysisd",
@@ -87,7 +80,7 @@ extension SimulatorSlimBoot {
         var remaining = Array(keep)
         while let feature = remaining.popLast() {
             off.subtract(groups[feature] ?? [])
-            for dependency in dependencies[feature] ?? [] where keep.insert(dependency).inserted {
+            for dependency in SimulatorServiceTier.dependencies[feature] ?? [] where keep.insert(dependency).inserted {
                 remaining.append(dependency)
             }
         }

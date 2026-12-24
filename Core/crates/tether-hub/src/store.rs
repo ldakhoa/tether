@@ -40,6 +40,46 @@ impl Fleet {
         !self.team.is_empty()
     }
 
+    /// What a row of `device-pools.json` calls each Mac, by the hash of the Mac's token: the ID of
+    /// that token when an account issued it, and the Mac's own id when nobody owns it.
+    pub(crate) fn pool_macs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.team.mac_token_ids().chain(self.macs_of_nobody())
+    }
+
+    /// As [`Self::pool_macs`], with the tokens that expired: their Macs are still listed.
+    pub(crate) fn every_pool_mac(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.team.every_mac_token_id().chain(self.macs_of_nobody())
+    }
+
+    /// The Macs that `tether hub host add` and [`crate::lend`] made.
+    fn macs_of_nobody(&self) -> impl Iterator<Item = (&str, &str)> {
+        (self.hosts.iter())
+            .filter(|record| !self.team.owns_mac(&record.token_hash))
+            .map(|record| (record.token_hash.as_str(), record.id.as_str()))
+    }
+
+    /// The names of the parts that are not the same in `other`, never what is in them. Taking
+    /// the record apart keeps a part that is added later from being forgotten here.
+    pub(crate) fn changed_keys(&self, other: &Self) -> Vec<&'static str> {
+        let Self {
+            team,
+            hosts,
+            invites,
+            public_origin,
+        } = self;
+        let mut changed = team.changed_keys(&other.team);
+        changed.extend(
+            [
+                ("hosts", *hosts != other.hosts),
+                ("invites", *invites != other.invites),
+                ("public_origin", *public_origin != other.public_origin),
+            ]
+            .into_iter()
+            .filter_map(|(key, differs)| differs.then_some(key)),
+        );
+        changed
+    }
+
     pub(crate) fn identities(&self) -> impl Iterator<Item = (&str, &str)> {
         self.team.identities().chain(
             self.invites
@@ -300,6 +340,17 @@ impl Lock {
             .map(|held| Self { _held: held })
             .map_err(|error| failed("write", path, error))
     }
+}
+
+/// What tells one version of a file from another: its inode, change time and length. None is no
+/// file.
+pub(crate) type Stamp = Option<(u64, i64, i64, u64)>;
+
+pub(crate) fn stamp(path: &Path) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len()))
 }
 
 /// `name` as an id for addresses: lowercase ASCII letters and digits, runs of anything else as

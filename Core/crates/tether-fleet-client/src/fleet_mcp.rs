@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +37,10 @@ pub const ALLOW_INSTALLS: Opt = Opt::flag(
     "allow-installs",
     "With fleet --allow-devices: let the agent request installation of library builds by ID, subject to Mac approval.",
 );
+pub const ALLOW_PRIVATE_DOWNLOADS: Opt = Opt::flag(
+    "allow-private-downloads",
+    "With fleet --allow-devices: let a download by URL (device_files put, connect_device installUrl) reach this computer and private networks. Off by default.",
+);
 pub const ALLOW_CLEAR_STATE: Opt = Opt::flag(
     "allow-clear-state",
     "With fleet --allow-devices: let reviewed flows request clearing app data, subject to approval every time.",
@@ -73,6 +78,15 @@ pub const ALLOW_PORTS: Opt = Opt::flag(
     "allow-ports",
     "With fleet --allow-devices: let device_ports connect localhost ports of the held virtual device with this machine. Off by default.",
 );
+pub const ALLOW_HOSTS: Opt = Opt::value(
+    "allow-hosts",
+    "host[:port],…",
+    "With --allow-ports: hosts beyond this machine that a port of the held device may lead to through it, such as api.internal:443 or *.example.com. Off by default.",
+);
+pub const ALLOW_EGRESS: Opt = Opt::flag(
+    "allow-egress",
+    "With --allow-ports: let device_ports lead the web traffic of a held Android emulator that is deleted with its hold (capability egress) through this machine, to the hosts of --allow-hosts, or without that list to every host this machine reaches. Off by default.",
+);
 pub const ALLOW_DEVICE_CHANGES: Opt = Opt::flag(
     "allow-device-changes",
     "With fleet --allow-devices: let device_app and device_state read and change the held device's apps, permissions, preferences, settings and events. Off by default.",
@@ -85,6 +99,10 @@ pub const ALLOW_GUEST_COMMANDS: Opt = Opt::flag(
     "allow-guest-commands",
     "With fleet --allow-devices: let run_in_guest run commands inside a held Android emulator that is deleted with its hold (capability single_use), subject to Mac approval. Off by default.",
 );
+pub const ALLOW_SAVE_BASELINE: Opt = Opt::flag(
+    "allow-save-baseline",
+    "With fleet --allow-devices: let save_baseline keep a held disposable device as a version that every token of its pool can book and read. The Mac's workers file and the hub's pool must allow it too. Off by default.",
+);
 pub const ALLOW_SCREENSHOTS: Opt = Opt::flag(
     "allow-screenshots",
     "With fleet: share failed-flow images (up to four per run, 4 MiB total); with --allow-devices, also permit live screenshots.",
@@ -94,6 +112,7 @@ pub const OPTIONS: &[Opt] = &[
     ALLOW_DEVICES,
     PHYSICAL,
     ALLOW_INSTALLS,
+    ALLOW_PRIVATE_DOWNLOADS,
     ALLOW_CLEAR_STATE,
     SHARE_LIVE,
     LIVE_GRID,
@@ -103,16 +122,20 @@ pub const OPTIONS: &[Opt] = &[
     ALLOW_RECORDINGS,
     ALLOW_FILES,
     ALLOW_PORTS,
+    ALLOW_HOSTS,
+    ALLOW_EGRESS,
     ALLOW_DEVICE_CHANGES,
     ALLOW_LOGS,
     ALLOW_GUEST_COMMANDS,
+    ALLOW_SAVE_BASELINE,
     ALLOW_SCREENSHOTS,
     crate::caller::AGENT_LABEL,
     crate::caller::NO_RUN,
 ];
 
-mod booked;
+pub(crate) mod booked;
 pub(crate) mod devices;
+mod standing;
 
 const MIB: usize = 1024 * 1024;
 /// The topics of `get_testing_guide` and of `tether-fleet instructions`, the first by default.
@@ -135,7 +158,9 @@ struct Fleet {
     client: Arc<HttpClient>,
     permits: Arc<Semaphore>,
     screenshots: bool,
-    devices: Option<devices::Devices>,
+    devices: Option<Arc<devices::Devices>>,
+    /// The request for a device that waits for its turn between two calls.
+    standing: std::sync::Mutex<Option<Arc<standing::Standing>>>,
     save_flows: bool,
     /// `--physical`: the server claims real phones only.
     physical: bool,
@@ -145,11 +170,13 @@ struct Fleet {
     suffix: String,
     /// The run its bookings belong to.
     run: Option<crate::caller::Run>,
+    /// What a device starts from when `connect_device` does not say.
+    baseline: Option<String>,
 }
 
 fn tool(
     name: &'static str,
-    description: &'static str,
+    description: impl Into<Cow<'static, str>>,
     properties: Value,
     required: &[&str],
 ) -> Tool {
@@ -523,13 +550,17 @@ impl ServerHandler for Fleet {
         };
         // Drive both futures in this request. A slow notification cannot
         // block the operation, and returning drops the timer and sender.
+        let connects = call.name == "connect_device";
         let progress = async {
             let mut elapsed = 1u64;
             tokio::time::sleep(Duration::from_secs(elapsed)).await;
             loop {
                 let update =
                     rmcp::model::ProgressNotificationParam::new(token.clone(), elapsed as f64)
-                        .with_message("Fleet is still working.");
+                        .with_message(
+                            (connects.then(|| self.line_message()).flatten())
+                                .unwrap_or_else(|| "Fleet is still working.".into()),
+                        );
                 if context.peer.notify_progress(update).await.is_err() {
                     break;
                 }
@@ -600,6 +631,20 @@ impl Fleet {
                     | "explain_devices"
             )
         {
+            if call.name == "connect_device" {
+                let waits = self
+                    .waits_for(&arguments)
+                    .map_err(|message| McpError::invalid_params(message, None))?;
+                if let Some((standing, look)) = waits {
+                    return self
+                        .join_line(devices, &standing, look, &cancel)
+                        .await
+                        .map(CallToolResponse::Complete);
+                }
+                if booked::reads(&arguments, self.physical) {
+                    self.leave_line(devices).await;
+                }
+            }
             return if call.name == "connect_device" && booked::needed(&arguments) {
                 self.connect_booked(devices, arguments, &cancel).await
             } else {
@@ -668,7 +713,11 @@ pub fn run(
             diagnostic!("invalid fleet device origin or TLS configuration");
             return exit::USAGE;
         };
-        Some(devices.with_agent_label(agent.clone()))
+        Some(Arc::new(
+            devices
+                .with_agent_label(agent.clone())
+                .with_booking(client.clone(), caller.run.clone()),
+        ))
     } else {
         None
     };
@@ -687,11 +736,13 @@ pub fn run(
         permits: Arc::new(Semaphore::new(2)),
         screenshots,
         devices,
+        standing: Default::default(),
         save_flows,
         physical,
         agent,
         suffix: Uuid::new_v4().simple().to_string()[..4].to_owned(),
         run: caller.run,
+        baseline: caller.baseline,
     };
     serve(server, if access.is_some() { 2 * MIB } else { 64 * 1024 })
 }

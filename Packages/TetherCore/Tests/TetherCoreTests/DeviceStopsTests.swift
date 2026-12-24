@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
-import TetherCore
+@testable import TetherCore
 import TetherCoreTesting
 
 /// What the registry says about devices that stopped, and about service tiers.
@@ -125,7 +125,34 @@ import TetherCoreTesting
         let mac = await Listed([Self.simulator(.booted)])
         try await mac.registry.deleteDevice(Self.phone)
         #expect(await mac.registry.devices().isEmpty)
-        #expect(await mac.news == [Self.stopped(.asked(.person))])
+        #expect(await mac.news == [Self.stopped(.asked(.person)), .deleted(Self.phone, .person)])
+    }
+
+    @Test func everyRegistryOverTheSameDevicesTellsOnceWhichRuleDeletedOne() async throws {
+        let backend = FakeBackend(devices: [Self.simulator(.shutdown)])
+        let first = DeviceRegistry(backends: [backend])
+        let second = DeviceRegistry(backends: [backend], stops: first.stops)
+        for registry in [first, second] { await registry.refresh() }
+        try await DeviceStopReason.$current.withValue(.freeDisk) { try await first.deleteDevice(Self.phone) }
+        // One that begins later has nothing to tell.
+        let later = DeviceRegistry(backends: [backend], stops: first.stops)
+        for _ in 0..<2 {
+            for registry in [first, second, later] { await registry.refresh() }
+        }
+        for registry in [first, second] {
+            #expect(await registry.registeredDevices(newsAfter: 0).news == [.deleted(Self.phone, .freeDisk)])
+        }
+        #expect(await later.registeredDevices(newsAfter: 0).news.isEmpty)
+    }
+
+    @Test func onlyTheLatestDeletionsAreKept() {
+        let stops = DeviceStops()
+        for number in 0...DeviceStops.deletionLimit { stops.deleted(DeviceID("device-\(number)"), .idleDelete) }
+        let kept = stops.deletions(after: 0)
+        #expect(kept.news.count == DeviceStops.deletionLimit)
+        #expect(kept.news.first == .deleted("device-1", .idleDelete))
+        #expect(kept.number == UInt64(DeviceStops.deletionLimit) + 1)
+        #expect(stops.deletions(after: kept.number).news.isEmpty)
     }
 
     @Test func aTierIsToldWhenItChangesAndNotWhenItWasThereFromTheStart() async throws {
@@ -136,7 +163,14 @@ import TetherCoreTesting
         #expect(await mac.news.isEmpty)
         try await mac.registry.shutdown(Self.phone)
         try await mac.registry.boot(Self.phone, options: BootOptions(serviceTier: SimulatorServiceTier(.slim)))
-        #expect(await mac.news.last == .tier(Self.phone, .slim))
+        // Every group of services is off, and the start was Tether's, so how long it took is known.
+        let slimmed = await mac.news.last
+        guard case .tier(Self.phone, .slim, let cost) = slimmed else {
+            Issue.record("not a slim tier: \(String(describing: slimmed))")
+            return
+        }
+        #expect(cost.groupsOff == SimulatorServiceTier.Feature.allCases.count)
+        #expect(cost.seconds != nil)
         let told = await mac.news.count
         try await mac.registry.shutdown(Self.phone)
         try await mac.registry.boot(Self.phone, options: BootOptions(serviceTier: SimulatorServiceTier(.slim)))
@@ -144,7 +178,23 @@ import TetherCoreTesting
         #expect(await mac.news.count == told + 1)
         try await mac.registry.shutdown(Self.phone)
         try await mac.registry.boot(Self.phone)
-        #expect(await mac.news.last == .tier(Self.phone, .stock))
+        let back = await mac.news.last
+        guard case .tier(Self.phone, .stock, let cost) = back else {
+            Issue.record("not the stock tier: \(String(describing: back))")
+            return
+        }
+        #expect(cost.groupsOff == 0)
+    }
+
+    @Test func theGroupsATierTurnsOffLeaveOutWhatIsKeptAndWhatThatNeeds() {
+        #expect(SimulatorServiceTier(.stock).switchedOff.isEmpty)
+        #expect(SimulatorServiceTier(.lean).switchedOff == SimulatorServiceTier.leanFeatures)
+        let fewer = SimulatorServiceTier(.lean, except: [.maps]).switchedOff
+        #expect(fewer.count == SimulatorServiceTier.leanFeatures.count + 1)
+        // Keeping iMessage keeps the contacts, iCloud and push it needs.
+        let kept: Set<SimulatorServiceTier.Feature> = [.imessage, .contacts, .icloud, .push]
+        let slim = SimulatorServiceTier(.slim, keep: [.imessage]).switchedOff
+        #expect(slim == Set(SimulatorServiceTier.Feature.allCases).subtracting(kept))
     }
 
     /// A simulator that runs, but not with the tier its start asked for.

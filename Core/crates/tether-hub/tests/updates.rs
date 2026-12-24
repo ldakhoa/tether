@@ -29,8 +29,8 @@ enum Answers {
     Refuses,
 }
 
-fn report(allowed: bool, more: Value) -> Message {
-    let mut report = json!({"allowed": allowed});
+fn report(allowed: bool, machine: Option<&str>, more: Value) -> Message {
+    let mut report = json!({"allowed": allowed, "machine": machine});
     for (key, value) in more.as_object().unwrap() {
         report[key] = value.clone();
     }
@@ -39,14 +39,14 @@ fn report(allowed: bool, more: Value) -> Message {
 }
 
 /// What the Mac reports, one after the other, about the request it was sent.
-fn reports(request: &Value, answers: Answers) -> Vec<Message> {
+fn reports(request: &Value, machine: Option<&str>, answers: Answers) -> Vec<Message> {
     let update = |stage: &str, more: Value| {
         let mut update = json!({"id": request["id"], "by_hub": true, "from": OLD,
                                 "to": request["version"], "stage": stage, "started_at": 5});
         for (key, value) in more.as_object().unwrap() {
             update[key] = value.clone();
         }
-        report(true, json!({"update": update}))
+        report(true, machine, json!({"update": update}))
     };
     let mut said = vec![
         update("waiting", json!({})),
@@ -61,7 +61,7 @@ fn reports(request: &Value, answers: Answers) -> Vec<Message> {
         )),
         Answers::Refuses => {
             let refused = json!({"id": request["id"], "reason": "other_tap"});
-            said = vec![report(true, json!({"refused": refused}))];
+            said = vec![report(true, machine, json!({"refused": refused}))];
         }
     }
     said
@@ -72,6 +72,23 @@ async fn mac(
     fleet: &Fleet,
     name: &'static str,
     version: &str,
+    allowed: Option<bool>,
+    answers: Answers,
+    log: &Log,
+) {
+    connect(fleet, name, (version, None), allowed, answers, log).await;
+}
+
+/// Connects a worker of `machine`, which runs an old version.
+async fn worker(fleet: &Fleet, name: &'static str, machine: &'static str, takes: bool, log: &Log) {
+    let runs = (OLD, Some(machine));
+    connect(fleet, name, runs, Some(takes), Answers::Updates, log).await;
+}
+
+async fn connect(
+    fleet: &Fleet,
+    name: &'static str,
+    (version, machine): (&str, Option<&'static str>),
     allowed: Option<bool>,
     answers: Answers,
     log: &Log,
@@ -96,7 +113,10 @@ async fn mac(
         .await
         .unwrap();
     if let Some(allowed) = allowed {
-        control.send(report(allowed, json!({}))).await.unwrap();
+        control
+            .send(report(allowed, machine, json!({})))
+            .await
+            .unwrap();
     }
     let log = log.clone();
     tokio::spawn(async move {
@@ -115,7 +135,7 @@ async fn mac(
             let mut words: Vec<&String> = message.as_object().unwrap().keys().collect();
             words.sort();
             assert_eq!(words, ["id", "now", "type", "version"]);
-            let mut said = reports(&message, answers);
+            let mut said = reports(&message, machine, answers);
             let end = said.pop().unwrap();
             for report in said {
                 control.send(report).await.unwrap();
@@ -287,6 +307,63 @@ async fn the_first_mac_that_fails_is_the_last_one_asked() {
     assert!(!well);
     assert!(out.contains("Tapped: refused. "), "{out}");
     assert!(out.contains("Last: not started"), "{out}");
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn a_machine_with_workers_is_one_row_after_the_macs_and_is_asked_once() {
+    let mut fleet = Fleet::start("updates-workers").await;
+    let log = Log::default();
+    worker(&fleet, "Rack 1", "machine-1", true, &log).await;
+    worker(&fleet, "Rack 2", "machine-1", true, &log).await;
+    mac(&fleet, "Desk", OLD, Some(true), Answers::Updates, &log).await;
+    worker(&fleet, "Closed", "machine-2", false, &log).await;
+    // A worker from before machine ids says nothing about updates, as a Mac from back then.
+    mac(&fleet, "Older", OLD, None, Answers::Updates, &log).await;
+
+    let (well, out, err) = program(&fleet, &["host", "update", "--all"]).await;
+    assert!(!well);
+    assert!(err.contains("2 of 4 Macs do not run"), "{err}");
+    for line in [
+        format!("Desk: updated from {OLD} to {HUB}."),
+        format!("Rack 1, Rack 2: updated from {OLD} to {HUB}."),
+        "Closed: skipped. This worker is updated with its machine.".into(),
+        "Older: skipped. Tether on this Mac is too old".into(),
+    ] {
+        assert!(out.contains(&line), "{line}: {out}");
+    }
+    let asked: Vec<String> = (log.lock().unwrap().iter())
+        .filter(|line| line.contains("asked"))
+        .map(|line| line.split(" asked").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(asked, ["Desk", "Rack 1"], "people's devices first");
+
+    // Both named in one command, or the other one alone: still one row, and one request.
+    log.lock().unwrap().clear();
+    let words = ["host", "update", "Rack 2", "Rack 1", "--json"];
+    let (well, out, _) = program(&fleet, &words).await;
+    assert!(well, "{out}");
+    let view: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(view["hosts"].as_array().unwrap().len(), 1);
+    assert_eq!(view["hosts"][0]["name"], "Rack 2");
+    let names: Vec<&str> = (view["hosts"][0]["workers"].as_array().unwrap().iter())
+        .map(|worker| worker["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Rack 1", "Rack 2"]);
+    assert_eq!(log.lock().unwrap().len(), 2, "one request and its end");
+
+    assert_eq!(
+        status(&fleet, "Rack 1").await["update_machine"],
+        "machine-1"
+    );
+    let mut told = Vec::new();
+    eventually("the journal has both ends", async || {
+        told = events(&fleet).await;
+        told.retain(|(event, label, _)| event.contains("finished") && label.starts_with("Rack"));
+        told.len() >= 2
+    })
+    .await;
+    assert_eq!(told.len(), 2, "one end for each request");
     fleet.stop().await;
 }
 

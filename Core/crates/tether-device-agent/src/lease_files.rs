@@ -19,40 +19,29 @@ use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
 use tether_core::tools::{ToolFailure, ToolHost, ToolOutput, ToolSession};
 use tether_hub_link::lease::commands::CommandDevice;
 use tether_hub_link::lease::ports::PortDevice;
+use tether_hub_link::lease::screen::ScreenDevice;
 use tether_hub_link::lease::server::{End, LeaseDevice, Outcome};
 use tether_hub_link::lease::{Code, DeviceOperation};
 use tokio_util::sync::CancellationToken;
 
+use crate::egress::Egress;
+use crate::guest::Guest;
 use crate::ports::{DevicePorts, HeldPorts};
 
 /// The device side of one hold's lease files.
 pub(crate) struct LeaseFiles {
-    tools: Arc<ToolHost>,
-    client: AgentClient,
-    device: String,
-    lease: Arc<dyn DeviceHolds>,
+    pub(crate) tools: Arc<ToolHost>,
+    pub(crate) client: AgentClient,
+    pub(crate) device: String,
+    pub(crate) lease: Arc<dyn DeviceHolds>,
     /// What the Mac knows of its devices' ports, when its owner lets agents use them.
-    ports: Option<Arc<dyn DevicePorts>>,
+    pub(crate) ports: Option<Arc<dyn DevicePorts>>,
+    /// The hold's steps inside the device.
+    pub(crate) guest: Option<Arc<Guest>>,
     /// The shell of a held emulator.
-    commands: Option<Arc<dyn CommandDevice>>,
-}
-
-pub(crate) fn device(
-    tools: Arc<ToolHost>,
-    client: AgentClient,
-    device: String,
-    lease: Arc<dyn DeviceHolds>,
-    ports: Option<Arc<dyn DevicePorts>>,
-    commands: Option<Arc<dyn CommandDevice>>,
-) -> Arc<dyn LeaseDevice> {
-    Arc::new(LeaseFiles {
-        tools,
-        client,
-        device,
-        lease,
-        ports,
-        commands,
-    })
+    pub(crate) commands: Option<Arc<dyn CommandDevice>>,
+    /// The live picture and touches, when the Mac's owner lets agents use them.
+    pub(crate) screen: Option<Arc<dyn ScreenDevice>>,
 }
 
 /// What a tool's result means for a lease operation. Only codes leave the Mac.
@@ -154,12 +143,18 @@ impl LeaseFiles {
 #[async_trait]
 impl LeaseDevice for LeaseFiles {
     fn ports(&self) -> Option<Arc<dyn PortDevice>> {
-        let ports = HeldPorts::new(self.tools.clone(), self.ports.clone()?, self.device.clone());
-        Some(Arc::new(ports))
+        let ports = self.ports.clone()?;
+        let egress = (self.guest.clone()).map(|hold| Egress::new(hold, ports.clone()));
+        let held = HeldPorts::new(self.tools.clone(), ports, self.device.clone(), egress);
+        Some(Arc::new(held))
     }
 
     fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
         self.commands.clone()
+    }
+
+    fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
+        self.screen.clone()
     }
 
     async fn run(&self, operation: DeviceOperation, cancel: CancellationToken) -> Outcome {
@@ -336,14 +331,16 @@ mod tests {
             caches: caches.path().to_owned(),
             ..HostPaths::for_home(caches.path().to_owned())
         };
-        let device = device(
-            Arc::new(host),
-            AgentClient::new("Fleet"),
-            ID.into(),
-            hold.clone(),
-            None,
-            None,
-        );
+        let device = Arc::new(LeaseFiles {
+            tools: Arc::new(host),
+            client: AgentClient::new("Fleet"),
+            device: ID.into(),
+            lease: hold.clone(),
+            ports: None,
+            guest: None,
+            commands: None,
+            screen: None,
+        });
         Mac {
             files: tempfile::tempdir().unwrap(),
             caches,

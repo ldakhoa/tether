@@ -7,17 +7,20 @@ import Synchronization
 final class FleetWorkerPlace: Sendable {
     private struct State {
         var pool: FleetWorkerPool?
+        /// What the place was taken for.
+        var simulator = false
         var fields = ["worker_generation": UUID().uuidString]
     }
 
     private let state = Mutex(State())
-    private let taking: @Sendable () throws -> FleetWorkerPool?
+    private let taking: @Sendable (_ simulator: Bool) throws -> FleetWorkerPool?
     private let reserved: @Sendable ([String: String]) -> Void
 
     /// - Parameters:
-    ///   - taking: takes a place in the pool; nil for a worker outside one.
+    ///   - taking: takes a place in the pool for a simulator, or else an emulator; nil for a
+    ///     worker outside one.
     ///   - reserved: told the event fields once the place is taken.
-    init(taking: @escaping @Sendable () throws -> FleetWorkerPool?, reserved: @escaping @Sendable ([String: String]) -> Void) {
+    init(taking: @escaping @Sendable (_ simulator: Bool) throws -> FleetWorkerPool?, reserved: @escaping @Sendable ([String: String]) -> Void) {
         self.taking = taking
         self.reserved = reserved
     }
@@ -30,11 +33,19 @@ final class FleetWorkerPlace: Sendable {
         fields.merging(["device": device]) { kept, _ in kept }
     }
 
-    func reserve() throws {
+    /// Takes the place, unless the worker has it already.
+    func reserve(simulator: Bool) throws {
         try Task.checkCancellation()
-        guard let pool = try taking() else { return }
+        if let held = state.withLock({ $0.pool == nil ? nil : $0.simulator }) {
+            if held == simulator { return }
+            try release()
+        }
+        guard let pool = try taking(simulator) else { return }
         let fields = state.withLock { state in
             state.pool = pool
+            state.simulator = simulator
+            // A worker for either platform decides here, and its supervisor counts it from now on.
+            state.fields["platform"] = simulator ? "ios" : "android"
             state.fields["worker_generation"] = pool.generation
             state.fields["pool_slot"] = String(pool.number)
             return state.fields

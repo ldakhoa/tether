@@ -124,7 +124,15 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
     })
     .await;
     for path in [
-        "/", "/join", "/account", "/setup", "/accept", "/reset", "/watch",
+        "/",
+        "/join",
+        "/account",
+        "/setup",
+        "/accept",
+        "/reset",
+        "/confirm-email",
+        "/cli-login",
+        "/watch",
     ] {
         let answer = fleet.send("GET", path, &[], Bytes::new()).await;
         only_hub_headers(&answer, &[]);

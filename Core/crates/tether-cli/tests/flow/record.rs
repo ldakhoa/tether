@@ -549,6 +549,17 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
             .contains("Private screen title")
     );
     assert_eq!(phone.touches().len(), 2);
+    let (ran, posts) = record(
+        &world,
+        &["after.yml", "--within", "0.001", "--share-selectors"],
+        &[],
+        |_| None,
+    );
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        posts[2].1["steps"][0]["expectations"][0]["expected"],
+        json!({"text":"Private screen title 12"})
+    );
     std::fs::write(
         world.folder().join("skipped.yml"),
         "tags: [skip]\nsteps: [{type: {secret: EXAMPLE_INPUT}}]",
@@ -686,13 +697,16 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
             assert_eq!(steps[1]["selectorPath"], "/steps/1/tap");
             assert_eq!(
                 steps[1]["suggestions"],
-                json!([{"yaml":r#"{"id":"submit"}"#}])
+                json!([{
+                    "yaml":r#"{"id":"submit"}"#,
+                    "element":{"id":"submit","label":"Save","role":"Button"}
+                }])
             );
         } else {
             assert!(steps[1].get("selectorPath").is_none());
             assert!(steps[1].get("suggestions").is_none());
         }
-        assert!(!posts[2].1.to_string().contains("Save"));
+        assert_eq!(posts[2].1.to_string().contains("Save"), share && !private);
     }
     assert_eq!(
         world

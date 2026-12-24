@@ -17,6 +17,9 @@
 //! - The Mac's hub link reads `state.json` ([`state::Folder::running`]) and has the hub give out
 //!   no device while an update runs.
 //!
+//! A worker of a supervisor is not updated on its own: it leaves the hub's request with its
+//! supervisor ([`supervised`]), which updates the machine once for all of them.
+//!
 //! What a package manager prints stays in the update folder. What leaves the Mac is a
 //! [`Report`]: versions, stages and a [`Reason`] from a closed list.
 
@@ -26,6 +29,7 @@ pub mod launch;
 pub mod package;
 mod reason;
 pub mod state;
+pub mod supervised;
 mod version;
 pub mod wire;
 pub mod worker;

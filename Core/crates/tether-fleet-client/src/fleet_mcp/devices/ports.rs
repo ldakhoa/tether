@@ -12,21 +12,55 @@ use tokio_util::sync::CancellationToken;
 use super::channel::{self, refused, text};
 use super::{State, coded, failure};
 use crate::lease_channel::ChannelError;
+use crate::lease_channel::hosts::{AllowHosts, Reach, destination};
 use crate::lease_channel::ports::{Direction, Rule};
+use crate::spec::FleetDeviceAccess;
 
 /// How long the hub may take to close the connection of a hold after the hold's channel.
 const CLOSING: Duration = Duration::from_secs(1);
 
-pub(super) fn schema() -> Value {
-    json!({
+/// What the options allow beyond a port of this machine.
+pub(super) struct May {
+    /// The hosts of `--allow-hosts`.
+    hosts: Option<AllowHosts>,
+    /// `--allow-egress`.
+    egress: bool,
+}
+
+impl From<&FleetDeviceAccess> for May {
+    fn from(access: &FleetDeviceAccess) -> Self {
+        Self {
+            hosts: access.hosts.clone(),
+            egress: access.egress,
+        }
+    }
+}
+
+pub(super) fn schema(may: &May) -> Value {
+    let mut schema = json!({
         "action":{"type":"string","enum":["list","reverse","forward","close"]},
         "devicePort":{"type":"integer","minimum":1024,"maximum":65535,"description":"The port on the device's localhost."},
         "localPort":{"type":"integer","minimum":0,"maximum":65535,"description":"The port on this machine's localhost. reverse: default is devicePort. forward: default is a free one, returned as localPort."},
         "direction":{"type":"string","enum":["reverse","forward"],"description":"close: which rule of devicePort."}
-    })
+    });
+    if may.hosts.is_some() {
+        schema["host"] = json!({"type":"string","description":"reverse: lead the port to this HOST:PORT, reached from this machine, instead of a server on it, e.g. api.internal:443. Only hosts the operator listed."});
+    }
+    if may.egress {
+        schema["action"] = json!({
+            "type":"string",
+            "enum":["list","reverse","forward","close","egress_on","egress_off"],
+            "description":"egress_on: lead the HTTP and HTTPS traffic of an emulator with capability egress through this machine, by its system proxy, until egress_off or the end of the hold. Raw sockets, UDP and QUIC, and apps that ignore the proxy, do not take it. Neither takes other arguments."
+        });
+    }
+    schema
 }
 
 pub(super) const DESCRIPTION: &str = "Connect localhost ports of the held simulator or emulator with this machine until the hold ends. reverse: apps on the device reach a server here (Metro, a local API). forward: this machine reaches a server on the device; every local program can use that port. list shows rules and why one ended; close ends one. Traffic does not keep an idle hold.";
+
+/// Permissions are fixed when a server starts or a session connects, for both alike.
+const NO_HOSTS: &str = "Leading a port to a host other than this computer needs --allow-hosts HOST[:PORT] from the start. Nothing was opened.";
+const EGRESS_NOT_ALLOWED: &str = "Leading the emulator's web traffic through this computer needs --allow-ports and --allow-egress from the start. Nothing was changed.";
 
 /// Run one `device_ports` action for connection `id`.
 pub(super) async fn call(
@@ -34,6 +68,7 @@ pub(super) async fn call(
     dialer: &Dialer,
     token: &str,
     id: &str,
+    may: &May,
     mut arguments: Map<String, Value>,
     cancel: &CancellationToken,
 ) -> Result<CallToolResult, ()> {
@@ -50,7 +85,18 @@ pub(super) async fn call(
             })
             .transpose()
     };
-    let (device, local) = (port("devicePort")?, port("localPort")?);
+    let (device, mut local) = (port("devicePort")?, port("localPort")?);
+    let mut host = match arguments.remove("host") {
+        None => None,
+        Some(value) => Some(value.as_str().and_then(destination).ok_or(())?),
+    };
+    if host.is_some() && (local.is_some() || action != "reverse") {
+        return Err(());
+    }
+    // This machine by its name is the usual rule, which needs no list.
+    if let Some((_, port)) = host.take_if(|(host, _)| host.is_this_computer()) {
+        local = Some(port);
+    }
     let direction = match arguments.remove("direction") {
         None => None,
         Some(value) => match value.as_str() {
@@ -61,7 +107,9 @@ pub(super) async fn call(
     };
     // Checked before anything is sent.
     let complete = match action.as_str() {
-        "list" => device.is_none() && local.is_none() && direction.is_none(),
+        "list" | "egress_on" | "egress_off" => {
+            device.is_none() && local.is_none() && direction.is_none()
+        }
         "reverse" | "forward" => device.is_some() && direction.is_none(),
         "close" => device.is_some() && local.is_none() && direction.is_some(),
         _ => false,
@@ -75,6 +123,12 @@ pub(super) async fn call(
         .is_none_or(|connection| connection.id != id)
     {
         return Ok(failure(super::CONNECT_FIRST));
+    }
+    if host.is_some() && may.hosts.is_none() {
+        return Ok(coded(NO_HOSTS, &Code::Usage.into()));
+    }
+    if action.starts_with("egress") && !may.egress {
+        return Ok(coded(EGRESS_NOT_ALLOWED, &Code::Usage.into()));
     }
     // The rules end with the hold. A channel that just closed gives the hub a moment to say that
     // the hold did too.
@@ -93,15 +147,16 @@ pub(super) async fn call(
             &Code::HoldEnded.into(),
         ));
     }
-    let Some(device) = device else {
+    if action == "list" {
         // Only this side is asked, so a list opens no channel and works after one ended.
         let rules = match &state.channel {
             Some(open) if open.belongs_to(id) => open.channel.rules(),
             _ => Vec::new(),
         };
         return Ok(text(json!({ "rules": rules })));
-    };
-    if action == "close" && !channel::is_open(state, id) {
+    }
+    let closing = matches!(action.as_str(), "close" | "egress_off");
+    if closing && !channel::is_open(state, id) {
         return Ok(failure(
             "No port rule is open: the channel to the Mac ended, and its rules with it.",
         ));
@@ -112,11 +167,26 @@ pub(super) async fn call(
     };
     let ruled = |rule: Rule| text(json!({ "rule": rule }));
     let operation = async {
-        match (action.as_str(), direction) {
-            ("close", Some(direction)) => channel
-                .end_rule(direction, device)
+        let closed = |()| text(json!({"closed":true}));
+        let Some(device) = device else {
+            // Checked above: only these two name no port.
+            if closing {
+                return channel.end_egress().await.map(closed);
+            }
+            return channel
+                .egress(Reach::new(may.hosts.clone()))
                 .await
-                .map(|()| text(json!({"closed":true}))),
+                .map(ruled);
+        };
+        if let (Some((host, port)), Some(hosts)) = (host, &may.hosts) {
+            let reach = Reach::new(Some(hosts.clone()));
+            return channel
+                .reverse_host(device, reach, host, port)
+                .await
+                .map(ruled);
+        }
+        match (action.as_str(), direction) {
+            ("close", Some(direction)) => channel.end_rule(direction, device).await.map(closed),
             ("reverse", _) => channel
                 .reverse(device, local.unwrap_or(device))
                 .await
@@ -124,7 +194,6 @@ pub(super) async fn call(
             _ => channel.forward(local.unwrap_or(0), device).await.map(ruled),
         }
     };
-    let closing = action == "close";
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => {
@@ -157,7 +226,6 @@ mod tests {
 
     use super::super::Devices;
     use super::*;
-    use crate::spec::FleetDeviceAccess;
 
     fn devices(ports: bool) -> Devices {
         let access = FleetDeviceAccess {
@@ -188,6 +256,13 @@ mod tests {
             json!({"action":"close","devicePort":8081}),
             json!({"action":"close","devicePort":8081,"direction":"both"}),
             json!({"action":"reverse","devicePort":8081,"host":"example.com"}),
+            json!({"action":"reverse","devicePort":8081,"host":"https://example.com:443"}),
+            json!({"action":"reverse","devicePort":8081,"localPort":1,"host":"example.com:443"}),
+            json!({"action":"forward","devicePort":8081,"host":"example.com:443"}),
+            json!({"action":"list","host":"example.com:443"}),
+            json!({"action":"egress_on","devicePort":8081}),
+            json!({"action":"egress_on","host":"example.com:443"}),
+            json!({"action":"egress_off","direction":"reverse"}),
         ] {
             assert!(call(wrong.clone()).await.is_err(), "{wrong}");
         }
@@ -271,5 +346,22 @@ mod tests {
         };
         assert!(offered(true));
         assert!(!offered(false));
+        let schema = |hosts: Option<&str>, egress: bool| {
+            let access = FleetDeviceAccess {
+                ports: true,
+                hosts: hosts.map(|hosts| hosts.parse().unwrap()),
+                egress,
+                ..FleetDeviceAccess::default()
+            };
+            let devices = Devices::new("http://127.0.0.1:1", "token", false, access).unwrap();
+            let mut tools = devices.tools.into_iter();
+            let tool = tools.find(|tool| tool.name == "device_ports").unwrap();
+            Value::Object((*tool.input_schema).clone())["properties"].clone()
+        };
+        assert!(schema(Some("api.internal"), false)["host"].is_object());
+        assert!(schema(None, true)["host"].is_null());
+        let actions = |egress| schema(None, egress)["action"]["enum"].to_string();
+        assert!(actions(true).contains("egress_on"));
+        assert!(!actions(false).contains("egress"));
     }
 }

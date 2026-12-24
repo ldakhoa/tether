@@ -5,7 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
 use tether_hub_link::dial::Dialer;
 use tether_hub_link::lease::Feature;
@@ -27,16 +27,24 @@ mod administration;
 mod admission;
 #[path = "devices/away.rs"]
 mod away;
+#[path = "devices/borrowing.rs"]
+mod borrowing;
 #[path = "devices/choices.rs"]
 mod choices;
 #[path = "devices/creating.rs"]
 mod creating;
+#[path = "devices/downloading.rs"]
+mod downloading;
 #[path = "devices/evidence.rs"]
 mod evidence;
 #[path = "devices/launch_defaults.rs"]
 mod launch_defaults;
+#[path = "devices/learning.rs"]
+mod learning;
 #[path = "devices/overview.rs"]
 mod overview;
+#[path = "devices/page_administration.rs"]
+mod page_administration;
 #[path = "devices/phones.rs"]
 mod phones;
 #[path = "devices/previews.rs"]
@@ -49,6 +57,8 @@ mod replacement;
 mod restart;
 #[path = "devices/retention.rs"]
 mod retention;
+#[path = "devices/saving.rs"]
+mod saving;
 #[path = "devices/sessions.rs"]
 mod sessions;
 #[path = "devices/statement.rs"]
@@ -66,6 +76,8 @@ struct TestMac {
     android_capabilities: Vec<String>,
     twins: bool,
     withdraw_logs: Arc<AtomicBool>,
+    /// Set while the simulator does not run.
+    stopped: Arc<AtomicBool>,
     replaced: Arc<AtomicBool>,
     stall_claim: Arc<AtomicBool>,
     resume_claim: Arc<tokio::sync::Notify>,
@@ -105,6 +117,14 @@ struct TestMac {
     no_android: Option<Arc<AtomicBool>>,
     /// What it was sent for each launch with launch arguments.
     launches: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Set when this disposable worker still starts from the version before.
+    older_baseline: bool,
+    /// Set when this Mac saves the device it holds: what each request said, and the sentence it
+    /// refuses the next one with.
+    saves: Option<Arc<saving::Asked>>,
+    /// The pool of this worker, when its owner lets the hub have versions removed or lets the
+    /// pool learn kinds.
+    removals: Option<std::path::PathBuf>,
 }
 
 impl TestMac {
@@ -146,6 +166,9 @@ impl HostActions for TestMac {
         } else {
             "Phone + Pro".into()
         });
+        if self.stopped.load(Ordering::SeqCst) {
+            devices[0].state = "shutdown".into();
+        }
         if !self.withdraw_logs.load(Ordering::SeqCst) {
             devices[0].capabilities = vec![
                 "logs".into(),
@@ -269,6 +292,10 @@ impl HostActions for TestMac {
         self.disposable_android
     }
 
+    fn baseline_pool(&self) -> Option<std::path::PathBuf> {
+        self.removals.clone()
+    }
+
     async fn baselines(
         &self,
     ) -> Option<(
@@ -277,7 +304,7 @@ impl HostActions for TestMac {
     )> {
         let device = tether_hub_link::baseline::report::Summary {
             name: "shop".into(),
-            version: 2,
+            version: if self.older_baseline { 1 } else { 2 },
             kind: "image".into(),
             platform: "android".into(),
             digest: "ab".repeat(32),
@@ -294,6 +321,8 @@ impl HostActions for TestMac {
         let report = tether_hub_link::baseline::report::Report {
             device: Some(device),
             pool: None,
+            removes: self.removals.is_some(),
+            learns: (self.removals.as_deref()).and_then(tether_hub_link::baseline::kinds::word),
         };
         Some((report, vec![saved]))
     }
@@ -304,6 +333,10 @@ impl HostActions for TestMac {
 
     fn restarts_with_build(&self) -> bool {
         self.rebuilds.is_some()
+    }
+
+    fn saves_baselines(&self) -> bool {
+        self.saves.is_some()
     }
 
     fn supports_screen_previews(&self) -> bool {
@@ -318,6 +351,7 @@ impl HostActions for TestMac {
         Some(LeaseConfig {
             folder: self.lease_folder.clone()?,
             features: vec![Feature::Files],
+            ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
@@ -460,6 +494,10 @@ impl DeviceAgent for TestMac {
                 text: "Launched".into(),
             };
         }
+        if request.tool == agent::SAVE_BASELINE {
+            let saves = self.saves.as_ref().expect("only a Mac that offers it");
+            return saves.answer(&request);
+        }
         assert_eq!(request.operation().unwrap().0, "describe_ui");
         Reply::Done {
             text: "tree".repeat(50_000),
@@ -481,6 +519,7 @@ impl DeviceAgent for TestMac {
         &self,
         build: &agent::build::Staged,
         app: &str,
+        settings: &Map<String, Value>,
         cancel: CancellationToken,
     ) -> agent::Rebuilt {
         let rebuilds = self
@@ -488,7 +527,7 @@ impl DeviceAgent for TestMac {
             .as_ref()
             .expect("only a Mac that offers it restarts");
         agent::Rebuilt {
-            reply: rebuilds.run(build, app, cancel).await,
+            reply: rebuilds.run(build, app, settings, cancel).await,
             changed: true,
         }
     }

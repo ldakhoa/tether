@@ -4,7 +4,9 @@ use super::refusals::{Client, booking, id, token};
 use super::*;
 use crate::support::Answer;
 use tether_hub::administration::command;
+use tether_hub_link::baseline::removal::{self, Answer as Removal};
 use tether_hub_link::dial::HubStream;
+use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
 
 type Hold = WsByteStream<HubStream>;
 
@@ -239,7 +241,9 @@ async fn a_released_booking_ends_with_the_reason_and_is_released_only_once_the_m
     let mut stream = ready(&fleet, &key, &attach(&first, &row)).await;
     client.until(&first, "attached").await;
     until_the_mac_lists_it(&fleet, &admin).await;
-    ok(client.post(&booking(&second), select(&row, "other")).await);
+    let mut other = select(&row, "other");
+    other["label"] = json!("Checkout smoke");
+    ok(client.post(&booking(&second), other).await);
 
     let listed = until_held(&fleet, &admin, 2).await;
     let of = |name: &str| {
@@ -259,6 +263,8 @@ async fn a_released_booking_ends_with_the_reason_and_is_released_only_once_the_m
     }
     assert!(held["until"].as_i64().unwrap() > held["since"].as_i64().unwrap());
     assert_eq!(of("other")["state"], "waiting");
+    assert_eq!(of("other")["label"], "Checkout smoke");
+    assert_eq!(held["label"], Value::Null);
     assert!(!json!(listed).to_string().contains(&key));
 
     // One hold needs no question. Until the Mac has cleaned up nobody says it is released, and
@@ -1093,11 +1099,11 @@ async fn a_tag_from_the_hub_is_asked_for_like_a_tag_of_the_mac() {
     assert_eq!(nightly["sources"], sources);
     assert_eq!(explained("ci").await["source"], "connector");
 
-    // The history says which device, how many tags and who, and never the tags.
+    // The history says which device, who, how many tags it has and which of them are new.
     let entries = events(&fleet, &admin, "admin.device-tagged", 1).await;
     assert_eq!(entries[0]["number"], 2, "{entries:?}");
     assert!(entries[0]["actor"].is_string());
-    assert!(!json!(entries).to_string().contains("nightly"));
+    assert_eq!(entries[0]["added"], json!(["ci", "nightly"]), "{entries:?}");
 
     // They outlive the hub's process and a Mac that comes back.
     mac.stop().await;
@@ -1189,5 +1195,120 @@ async fn other_tags_end_what_waits_for_them_at_once_and_leave_a_hold_alone() {
     let receipt = ok(client.get(&booking(&waiting)).await);
     assert_eq!(receipt["code"], "requirements", "{receipt}");
     mac.stop().await;
+    fleet.stop().await;
+}
+
+/// Does what the supervisor of the worker's pool does with one request, and returns the hub's
+/// word for it.
+async fn supervise(pool: &std::path::Path, answer: Removal) -> String {
+    let order = timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(order) = removal::take(pool) {
+                return order;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the request reaches the pool");
+    assert_eq!(order.baseline, "shop@2");
+    removal::answer(pool, &order, answer);
+    json!(order)["asked"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_version_is_removed_from_afar_only_where_the_workers_file_allows_it() {
+    let mut fleet = Fleet::start("hub-baselines").await;
+    let admin = admin(&fleet).await;
+    let key = token(&fleet, &admin, true).await;
+    let page = PageServer::start("mac").await;
+    let folder = tempfile::tempdir().unwrap();
+    removal::open(folder.path()).unwrap();
+    let mut macs = Vec::new();
+    for removals in [Some(folder.path().to_owned()), None] {
+        let name = if removals.is_some() { "Open" } else { "Closed" };
+        let host = fleet.add_mac(name);
+        let worker = Arc::new(TestMac {
+            disposable_android: true,
+            removals,
+            ..TestMac::default()
+        });
+        macs.push(
+            fleet
+                .connect_configured(&host, &page, worker, |config| {
+                    config.sessions = true;
+                    config.reports_events = true;
+                })
+                .await,
+        );
+    }
+    let (night_id, night) = admin_token(&fleet, &admin).await;
+    let bearer = format!("Bearer {night}");
+    let ask = async |key: &str, mac: &str, body: Value| {
+        let bearer = format!("Bearer {key}");
+        let headers = [
+            ("authorization", bearer.as_str()),
+            ("content-type", "application/json"),
+        ];
+        let path = format!("/api/v1/admin/hosts/{mac}/baselines/remove");
+        fleet.send("POST", &path, &headers, body.to_string()).await
+    };
+    let list = async || {
+        let headers = [("authorization", bearer.as_str())];
+        ok(fleet
+            .send("GET", "/api/v1/admin/baselines", &headers, "")
+            .await)
+    };
+    eventually("both Macs name what they have", async || {
+        (list().await["items"][0]["hosts"].as_array()).is_some_and(|hosts| hosts.len() == 2)
+    })
+    .await;
+    let listed = list().await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["items"][0]["workers"], 2);
+    for mac in listed["items"][0]["hosts"].as_array().unwrap() {
+        assert_eq!(mac["removes"], mac["host_name"] == "Open", "{listed}");
+    }
+
+    // A device token removes nothing, and without `apply` the Mac hears nothing.
+    let apply = json!({"baseline": "shop@2", "apply": true});
+    let refused = ask(&key, "Open", apply.clone()).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    let told = ok(ask(&night, "Open", json!({"baseline": "shop@2"})).await);
+    assert_eq!(told["result"], "removable", "{told}");
+    let told = ok(ask(&night, "Closed", apply.clone()).await);
+    assert_eq!(told["result"], "not_allowed", "{told}");
+    assert!(!removal::waiting(folder.path()));
+
+    let (told, _) = tokio::join!(
+        ask(&night, "Open", apply.clone()),
+        supervise(folder.path(), Removal::InUse)
+    );
+    assert_eq!(ok(told)["result"], "in_use");
+    let (told, asked) = tokio::join!(
+        ask(&night, "Open", apply),
+        supervise(folder.path(), Removal::Removed)
+    );
+    assert_eq!(ok(told)["result"], "removed");
+
+    // The Mac's event carries the hub's word, and the history has the token instead.
+    macs[0].report_event(HostEvent {
+        reason: Some("shop@2".into()),
+        more: Some(Box::new(More {
+            asked: Some(asked.clone()),
+            ..More::default()
+        })),
+        ..HostEvent::new(
+            HostEventKind::BaselineRemoved,
+            chrono::Utc::now().timestamp(),
+        )
+    });
+    let entries = events(&fleet, &admin, "baseline.removed", 1).await;
+    assert_eq!(entries[0]["actor"], night_id, "{entries:?}");
+    assert_eq!(entries[0]["reason"], "shop@2");
+    assert!(!json!(entries).to_string().contains(&asked));
+    for mac in macs {
+        mac.stop().await;
+    }
     fleet.stop().await;
 }

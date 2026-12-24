@@ -162,7 +162,7 @@ fn for_the_hub(event: &str, fields: &[(&str, &str)]) -> Option<HostEvent> {
         "provisioned" => (HostEventKind::Provisioned, None),
         "warmed" => (HostEventKind::Warmed, None),
         "replenishing" => (HostEventKind::Replenishing, None),
-        "retired" => (HostEventKind::Retired, None),
+        "retired" => (HostEventKind::Retired, field("rule")),
         "cleanup_unconfirmed" => (HostEventKind::CleanupUnconfirmed, None),
         "worker_crashed" => (HostEventKind::Crashed, None),
         "boot_stalled" => (HostEventKind::BootStalled, field("stage")),
@@ -324,6 +324,16 @@ pub mod tests {
                 Some("Fleet-CI-1".into()),
                 Some("delete".into())
             )
+        );
+    }
+
+    #[test]
+    fn a_device_that_went_unused_says_which_rule_took_it() {
+        let told = |fields: &[(&str, &str)]| for_the_hub("retired", fields).unwrap().reason;
+        assert_eq!(told(&[("device", "Fleet-CI-1")]), None);
+        assert_eq!(
+            told(&[("device", "Fleet-CI-1"), ("rule", "memory_pressure")]).as_deref(),
+            Some("memory_pressure")
         );
     }
 

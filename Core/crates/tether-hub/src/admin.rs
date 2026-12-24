@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::accounts::Team;
 use crate::fleet::now;
 use crate::secrets;
 use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, failed, slug};
@@ -14,7 +15,7 @@ use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, failed, slug};
 pub enum AdminError {
     #[error("This fleet uses accounts. Invite people from Settings on the fleet page.")]
     Accounts,
-    #[error("Give a name with at least one letter or digit.")]
+    #[error("Give a name with at least one letter or digit, on one line and of at most 100 bytes.")]
     Name,
     #[error("“{0}” is taken: remove it first, or pick another name.")]
     Taken(String),
@@ -24,9 +25,30 @@ pub enum AdminError {
     Io(#[from] io::Error),
 }
 
+/// The longest name of a Mac or an invite, in bytes.
+const MAX_NAME: usize = 100;
+
+/// The id made from `name`, for a name that fits the page and one line of a terminal.
+fn named(name: &str) -> Result<String, AdminError> {
+    let name = name.trim();
+    if name.len() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(AdminError::Name);
+    }
+    slug(name).ok_or(AdminError::Name)
+}
+
 /// Adds a Mac and returns its record and its token, which is shown only this once.
 pub fn add_host(state: &StateDir, name: &str) -> Result<(HostRecord, String), AdminError> {
-    let id = slug(name).ok_or(AdminError::Name)?;
+    add_host_if(state, name, |_| Ok(()))
+}
+
+/// The same when `may` agrees to it, asked about the accounts as the file has them.
+pub(crate) fn add_host_if<E: From<AdminError> + From<io::Error>>(
+    state: &StateDir,
+    name: &str,
+    may: impl FnOnce(&Team) -> Result<(), E>,
+) -> Result<(HostRecord, String), E> {
+    let id = named(name)?;
     let token = secrets::host_token();
     let record = HostRecord {
         device_tags: Default::default(),
@@ -36,9 +58,10 @@ pub fn add_host(state: &StateDir, name: &str) -> Result<(HostRecord, String), Ad
         token_hash: secrets::hash(&token),
         created_at: now(),
     };
-    state.update(|fleet| {
+    state.update::<_, E>(|fleet| {
+        may(&fleet.team)?;
         if fleet.hosts.iter().any(|host| host.id == id) {
-            return Err(AdminError::Taken(id.clone()));
+            return Err(AdminError::Taken(id.clone()).into());
         }
         fleet.hosts.push(record.clone());
         Ok(())
@@ -77,9 +100,35 @@ pub fn remove_host(state: &StateDir, name: &str) -> Result<HostRecord, AdminErro
     })
 }
 
+/// Removes the Mac of `record` as [`remove_host`] does, if it is still the same registration and
+/// nobody paused it meanwhile.
+pub(crate) fn retire_host(state: &StateDir, record: &HostRecord) -> Result<(), AdminError> {
+    state.update(|fleet| {
+        let same = |host: &HostRecord| {
+            host.id == record.id && host.token_hash == record.token_hash && !host.drain_agents
+        };
+        let index = (fleet.hosts.iter().position(same)).ok_or_else(|| AdminError::Missing {
+            kind: "Mac",
+            name: record.name.clone(),
+        })?;
+        fleet.hosts.remove(index);
+        fleet.team.forget_host(&record.token_hash);
+        Ok(())
+    })
+}
+
 /// Adds an invite and returns its record and its secret, which is shown only this once.
 pub fn add_invite(state: &StateDir, name: &str) -> Result<(InviteRecord, String), AdminError> {
-    let id = slug(name).ok_or(AdminError::Name)?;
+    add_invite_if(state, name, |_| Ok(()))
+}
+
+/// The same when `may` agrees to it.
+pub(crate) fn add_invite_if<E: From<AdminError> + From<io::Error>>(
+    state: &StateDir,
+    name: &str,
+    may: impl FnOnce(&Team) -> Result<(), E>,
+) -> Result<(InviteRecord, String), E> {
+    let id = named(name)?;
     let secret = secrets::random_secret();
     let record = InviteRecord {
         id: id.clone(),
@@ -87,12 +136,13 @@ pub fn add_invite(state: &StateDir, name: &str) -> Result<(InviteRecord, String)
         secret_hash: secrets::hash(&secret),
         created_at: now(),
     };
-    state.update(|fleet| {
+    state.update::<_, E>(|fleet| {
+        may(&fleet.team)?;
         if fleet.has_accounts() {
-            return Err(AdminError::Accounts);
+            return Err(AdminError::Accounts.into());
         }
         if fleet.invites.iter().any(|invite| invite.id == id) {
-            return Err(AdminError::Taken(id.clone()));
+            return Err(AdminError::Taken(id.clone()).into());
         }
         fleet.invites.push(record.clone());
         Ok(())
@@ -102,7 +152,17 @@ pub fn add_invite(state: &StateDir, name: &str) -> Result<(InviteRecord, String)
 
 /// Removes an invite, by id or name, which ends every session it opened.
 pub fn remove_invite(state: &StateDir, name: &str) -> Result<InviteRecord, AdminError> {
-    state.update(|fleet| {
+    remove_invite_if(state, name, |_| Ok(()))
+}
+
+/// The same when `may` agrees to it.
+pub(crate) fn remove_invite_if<E: From<AdminError> + From<io::Error>>(
+    state: &StateDir,
+    name: &str,
+    may: impl FnOnce(&Team) -> Result<(), E>,
+) -> Result<InviteRecord, E> {
+    state.update::<_, E>(|fleet| {
+        may(&fleet.team)?;
         let index =
             find(&fleet.invites, name, |invite| (&invite.id, &invite.name)).ok_or_else(|| {
                 AdminError::Missing {

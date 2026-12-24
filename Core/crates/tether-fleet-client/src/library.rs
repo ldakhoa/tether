@@ -4,6 +4,7 @@ use rustix::fs::{Mode, OFlags, open};
 use serde_json::{Map, Value};
 use std::fmt::Write;
 use std::path::Path;
+use tether_hub_link::baseline::report::keep_newest;
 use tether_hub_link::creation;
 use tether_hub_link::refusal::Code;
 
@@ -115,13 +116,13 @@ pub fn catalog(client: &HttpClient, filters: &Map<String, Value>) -> Result<Valu
 /// A refused list or check of devices. The filters were read here with the hub's own code, so a
 /// hub that cannot read them is older than the newest of them.
 fn older_filters(problem: Problem, filters: &Map<String, Value>) -> Problem {
-    let new = ["form", "imageTag"]
+    let new = ["form", "imageTag", "baseline"]
         .iter()
         .any(|field| filters.contains_key(*field));
     if new && problem.status == Some(400) {
         return Problem::new(
             Code::HubTooOld,
-            "This hub cannot choose devices by form or image tag yet. Update it.",
+            "This hub cannot choose devices by form, image tag or baseline yet. Update it.",
         );
     }
     problem
@@ -338,7 +339,7 @@ pub fn token_status(client: &HttpClient) -> Result<Value, Problem> {
         .ok_or_else(|| unreadable("Invalid token report."))
 }
 
-fn plain(value: &Value) -> String {
+pub fn plain(value: &Value) -> String {
     match value {
         Value::String(text) => text.chars().filter(|ch| !ch.is_control()).collect(),
         Value::Number(number) => number.to_string(),
@@ -346,7 +347,7 @@ fn plain(value: &Value) -> String {
     }
 }
 
-fn moment(value: &Value) -> Option<String> {
+pub fn moment(value: &Value) -> Option<String> {
     let at = chrono::DateTime::from_timestamp(value.as_i64()?, 0)?;
     Some(at.format("%Y-%m-%d %H:%M UTC").to_string())
 }
@@ -663,22 +664,25 @@ fn wait_reserved(
                     "The device was not free in time.",
                 ));
             }
-            "attached" | "attaching" => {
-                return Err(Problem::new(
-                    Code::AlreadyAttached,
-                    "This booking is already attached, and a booking attaches only once.",
-                ));
-            }
-            status => {
-                return Err(Problem::new(
-                    crate::hold::ended_code(&receipt),
-                    crate::hold::not_made(&receipt).unwrap_or_else(|| {
-                        crate::hold::booking_ended(status)
-                            .replace("Pass --wait SECONDS", "Pass waitSeconds")
-                    }),
-                ));
-            }
+            _ => return Err(over(&receipt)),
         }
+    }
+}
+
+/// Why the booking of `receipt` has no device to attach, for a caller of an MCP tool.
+pub(crate) fn over(receipt: &Value) -> Problem {
+    match receipt["status"].as_str().unwrap_or_default() {
+        "attached" | "attaching" => Problem::new(
+            Code::AlreadyAttached,
+            "This booking is already attached, and a booking attaches only once.",
+        ),
+        status => Problem::new(
+            crate::hold::ended_code(receipt),
+            crate::hold::not_made(receipt).unwrap_or_else(|| {
+                crate::hold::booking_ended(status)
+                    .replace("Pass --wait SECONDS", "Pass waitSeconds")
+            }),
+        ),
     }
 }
 
@@ -697,6 +701,9 @@ pub fn list(
             check_phones(client, &result)?;
             if let Some(items) = result["items"].as_array_mut() {
                 items.retain(|row| filter.matches(row));
+                if let Some(wanted) = filter.baseline() {
+                    keep_newest(items, wanted, |row| &row["baseline"]);
+                }
             }
             return Ok(result);
         }

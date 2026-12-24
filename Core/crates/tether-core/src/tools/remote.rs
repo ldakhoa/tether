@@ -1449,6 +1449,7 @@ impl RemoteTools {
     /// question to the person at the Mac: see [`ToolSession::restart_with_build`]. Cancelling
     /// withdraws the question or stops before the next step; a restart already under way still
     /// finishes.
+    #[allow(clippy::too_many_arguments)]
     pub async fn restart_fleet_build(
         &self,
         client: AgentClient,
@@ -1456,11 +1457,16 @@ impl RemoteTools {
         lease: Arc<dyn crate::device_holds::DeviceHolds>,
         staged_path: &str,
         app: &str,
+        settings: &Map<String, Value>,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, super::session::BuildRestartFailure> {
         let session = ToolSession::new(Arc::clone(&self.host), client)
             .pin_virtual_device(device_id.to_owned(), lease);
-        with_cancellation(cancel, session.restart_with_build(staged_path, app)).await
+        with_cancellation(
+            cancel,
+            session.restart_with_build(staged_path, app, settings),
+        )
+        .await
     }
 
     /// Clears the data of `app` on a held lab phone by uninstalling it and installing
