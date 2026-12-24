@@ -325,3 +325,31 @@ To rotate the service token, replace the file (write a new one and rename it ove
 reads it again on its next connection to the hub, and the fleet programs on their next request,
 without a restart. A file that can no longer be used (removed, damaged, readable by others) keeps
 the last good headers in use, and the reason shows in `doctor hub` and in the sign-in message.
+
+## Out through a forward proxy
+
+The proxies above stand in front of the hub. A forward proxy stands on the other side: in some
+networks a program reaches the internet only through one. `tether-fleet`, its MCP server, `tether`
+when it talks to a hub or to another host over HTTPS, and a Mac's link to its hub read the usual
+variables, in lowercase before uppercase:
+
+| Variable | What it does |
+| --- | --- |
+| `HTTPS_PROXY` | The proxy for `https://` addresses: `http://proxy.example.com:3128`, with `user:password@` before the name when it asks for them. Percent-encode special characters. |
+| `ALL_PROXY` | The same, when `HTTPS_PROXY` is not set. A SOCKS address here is ignored. |
+| `NO_PROXY` | What to connect to directly, with commas between: a name (also for every name under it), an IP address, a range such as `192.0.2.0/24`, or `*`. An entry may end in a port. |
+
+- The proxy must be an HTTP proxy that opens tunnels (`CONNECT`) to the hub's port. It looks up the
+  hub's name, so this computer does not have to know it.
+- TLS runs inside the tunnel and is checked as always. A proxy that opens TLS signs with an
+  authority of its own, which this computer [has to trust](fleet-operations.md#a-private-certificate-authority).
+- Holding a device needs a WebSocket. A proxy that opens TLS may refuse the upgrade although
+  `doctor hub` passes: have it pass the hub's name through unopened.
+- A hub on this computer is never reached through a proxy, and neither is an `http://` address.
+- Files named by a web address are [downloaded](fleet-files-and-ports.md#a-file-or-a-build-from-a-web-address) directly, because this
+  computer checks where the address leads before it connects.
+- [Disposable workers](fleet-disposable-workers.md#logs) do not get these variables and connect to
+  the hub directly.
+
+A message that names "the proxy at …" is about this proxy and never shows its password. HTTP 407
+means that it wants a user name and password; any other status means that it does not allow the hub.

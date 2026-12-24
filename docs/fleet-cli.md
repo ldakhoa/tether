@@ -463,6 +463,20 @@ tether-fleet doctor hub --hub https://fleet.example.com
 hub, and to nothing else. `doctor hub` sends them with its health check and names them, never
 their values. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs).
 
+### Through a network's own proxy
+
+On a computer that reaches the internet only through an HTTP proxy, as in many company networks and
+cloud containers, `tether-fleet` uses the proxy that `HTTPS_PROXY` names:
+
+```sh
+export HTTPS_PROXY=http://proxy.example.com:3128
+tether-fleet doctor hub --hub https://fleet.example.com
+```
+
+`tether`'s commands for a hub or another host and a Mac's link to its hub do the same. See
+[Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy) for the other variables
+and what the proxy has to allow.
+
 ## Sign-in proxy commands
 
 `tether-hub` (or `tether hub`) checks and manages
