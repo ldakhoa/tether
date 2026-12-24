@@ -39,13 +39,16 @@ final class DaemonHandoff: AttendanceAwareHandoffProvider, PersonRequestList {
     private var goneAt: ContinuousClock.Instant?
     /// How long a line typed after that may still have been meant for it.
     private let pause: Duration
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let output: DaemonOutput
     private let deviceName: @Sendable (DeviceID) async -> String?
     private nonisolated let changed = Broadcaster<Void>(delivery: .latestOnly, replaysLatest: false)
 
     /// - Parameter watch: Says whether a paired page follows the list. Nil: none can.
     nonisolated init(
-        interactive: Bool, output: DaemonOutput, unlock: Unlock? = nil, watch: RequestWatch? = nil, pause: Duration = .seconds(1),
+        interactive: Bool, output: DaemonOutput, unlock: Unlock? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        watch: RequestWatch? = nil, pause: Duration = .seconds(1),
         deviceName: @escaping @Sendable (DeviceID) async -> String? = { _ in nil }
     ) {
         self.unlock = unlock
@@ -53,6 +56,7 @@ final class DaemonHandoff: AttendanceAwareHandoffProvider, PersonRequestList {
         self.output = output
         self.watch = watch
         self.pause = pause
+        self.now = now
         self.deviceName = deviceName
     }
 
@@ -91,7 +95,7 @@ final class DaemonHandoff: AttendanceAwareHandoffProvider, PersonRequestList {
     func answer(_ input: String) async -> Bool {
         guard interactive, let request = items.first?.request else { return false }
         let action = TerminalUnlock.Action(rawValue: input)
-        if let goneAt, ContinuousClock.now - goneAt < pause, action != nil || ["", "done", "decline"].contains(input) {
+        if let goneAt, now() - goneAt < pause, action != nil || ["", "done", "decline"].contains(input) {
             output.emit("handoff", "The request before this one has gone, so nothing was answered. Type it again for the one shown now.")
             return true
         }
@@ -220,7 +224,7 @@ final class DaemonHandoff: AttendanceAwareHandoffProvider, PersonRequestList {
         // A prompt goes from the list as soon as it took the passcode, before that is saved.
         if index == 0, items[0].request.reason == .deviceLocked || !items[0].isEntering { unlocking?.cancel() }
         let item = items.remove(at: index)
-        if item.isShown { goneAt = atTerminal ? nil : .now }
+        if item.isShown { goneAt = atTerminal ? nil : now() }
         if item.continuation != nil || item.isShown { report(item.request, outcome: outcome.rawValue, isPrompt: item.continuation == nil) }
         item.continuation?.resume(returning: outcome)
         showFirst()
