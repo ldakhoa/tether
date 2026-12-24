@@ -249,6 +249,7 @@ one token.
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
 | `shared_cleanup` | `worker` | A shared device's shutdown is unfinished | [Recover a shared device](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) |
 | `pool_slot_cleanup` | `worker` | The pool slot is marked occupied | Verify the worker ended and its guest is gone before reuse |
+| `workers_file` | `workers` | The workers file cannot be read or says something that is not allowed | Fix what the message names in the file |
 | `slot_parked` | `workers` | A slot of the worker pool is parked | Run the `worker recover` command in the message |
 | `slot_unexpected`, `slot_without_device`, `device_foreign_state`, `slot_lost`, `slot_beyond_total`, `slot_stalled` | `workers` | A slot's devices do not fit its record | Do what the message says; see [Compare a worker pool with its records](fleet-cli.md#compare-a-worker-pool-with-its-records) |
 | `pool_record_damaged`, `pool_record_foreign`, `pool_entries` | `workers` | The pool holds a marker or a file that no slot of the workers file accounts for | As above |

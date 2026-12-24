@@ -1084,6 +1084,45 @@ async fn dial(
         .map(|(socket, _)| socket)
 }
 
+#[tokio::test]
+async fn a_second_connection_with_one_token_takes_the_place_of_the_first() {
+    let fleet = Fleet::start("one-token").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut first = HandMac::connect(&fleet, &token).await;
+    let mut second = HandMac::connect(&fleet, &token).await;
+    let closed = loop {
+        match tokio::time::timeout(WAIT, first.control.next())
+            .await
+            .unwrap()
+        {
+            Some(Ok(Message::Close(frame))) => break frame.expect("a close code"),
+            Some(Ok(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        u16::from(closed.code),
+        tether_hub_link::protocol::CLOSE_REPLACED
+    );
+    // The newer connection stays the Mac's.
+    second
+        .control
+        .send(Message::Ping(Vec::new().into()))
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(WAIT, second.control.next())
+            .await
+            .unwrap()
+        {
+            Some(Ok(Message::Pong(_))) => break,
+            Some(Ok(Message::Close(frame))) => panic!("the newer link was closed: {frame:?}"),
+            Some(Ok(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 impl HandMac {
     async fn connect(fleet: &Fleet, token: &str) -> Self {
         let mut control = dial(fleet, CONTROL_PATH, token).await.unwrap();
@@ -1336,6 +1375,62 @@ async fn forgets_a_circuit_nobody_claimed_in_time() {
     assert_eq!(
         refused(mac.claim(&fleet, &circuit).await),
         StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn gives_a_slow_mac_as_long_as_host_reply_wait_says_without_a_restart() {
+    use tether_hub::command::{Command, Settings, run};
+    let fleet = Fleet::start("reply-wait").await;
+    let token = fleet.add_mac("Mac A");
+    let mut mac = HandMac::connect(&fleet, &token).await;
+    let cookie = fleet.join().await;
+    // The running hub follows the file: five seconds instead of the thirty it started with.
+    let partial = fleet.state_dir.join("settings.json.new");
+    std::fs::write(
+        &partial,
+        r#"{"version":1,"settings":{"host-reply-wait":"5s"}}"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&partial, fleet.state_dir.join("settings.json")).unwrap();
+    let settings = Settings::for_folder(fleet.state_dir.clone());
+    eventually("the hub follows its settings", async || {
+        let mut out = Vec::new();
+        let status = Command::Status { json: true };
+        run(&status, &settings, "tether-hub", &mut out)
+            .await
+            .unwrap();
+        let live: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        live["hub"]["settings"]["host-reply-wait"] == "5s"
+    })
+    .await;
+
+    let started = Instant::now();
+    let request = tokio::spawn({
+        let address = fleet.address;
+        let cookie = cookie.clone();
+        async move {
+            support::Fleet::view(address)
+                .get("/h/mac-a/config.json", &cookie)
+                .await
+        }
+    });
+    let circuit = mac.circuit_request().await;
+    // The Mac takes the request and never answers it.
+    let _claimed = mac.claim(&fleet, &circuit).await.unwrap();
+    let response = request.await.unwrap();
+    assert_eq!(response.status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(
+        response.text().contains("did not answer in time"),
+        "{}",
+        response.text()
+    );
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(4)..Duration::from_secs(25)).contains(&waited),
+        "{waited:?}"
     );
 }
 

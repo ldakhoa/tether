@@ -455,9 +455,9 @@ A hub that refuses a Mac (a removed Mac, a wrong token) does not end the process
 asks again every few minutes, so the service manager does not restart it in a loop.
 
 Two processes must not use one Mac's token. The hub keeps the newer connection and closes the
-older one, which says "Another connection with this Mac's token took its place." and asks again
-after a few minutes, taking the place back. Stop one of them, or add a second Mac with its own
-token. Two processes on one Mac also need their own `--socket`, `--state-dir` and `--port`.
+older one, which says "Another connection with this Mac's token took its place on the hub." and
+asks again after a few minutes, taking the place back. Stop one of them, or add a second Mac with
+its own token. Two processes on one Mac also need their own `--socket`, `--state-dir` and `--port`.
 
 ## Watching the Macs' load
 

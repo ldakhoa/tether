@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
@@ -4057,4 +4058,24 @@ test('device builds show their actual target and minimum system without opening 
     assert.equal(library.review.test === null, target === 'device');
     assert.equal(page.posted.length, 0);
   }
+});
+
+test('copying a comment link says whether the clipboard took it, and a page without one says it did not', async () => {
+  const panel = readFileSync(new URL('../../Packages/TetherWebShared/FleetReview.tsx', import.meta.url), 'utf8');
+  const source = /^  async function copyLink\(id: number\) \{\n[\s\S]*?\n  \}$/m.exec(panel)?.[0];
+  assert.ok(source, 'the comment list no longer declares copyLink where this test reads it');
+  const copy = async (navigator: object) => {
+    const said: string[] = [];
+    await (new Function('navigator', 'location', 'commentPath', 'buildId', 'setFeedback',
+      `${stripTypeScriptTypes(source)}; return copyLink;`)(navigator, { origin: 'http://hub.example.com' },
+      (build: number, comment: number) => `/builds/${build}/comments/${comment}`, 7,
+      (feedback: { text: string }) => said.push(feedback.text)))(3);
+    return said;
+  };
+  const copied: string[] = [];
+  assert.deepEqual(await copy({ clipboard: { writeText: async (text: string) => { copied.push(text); } } }), ['Link copied']);
+  assert.deepEqual(copied, ['http://hub.example.com/builds/7/comments/3']);
+  // A browser gives a page on plain HTTP no clipboard at all.
+  assert.deepEqual(await copy({}), ['Could not copy link']);
+  assert.deepEqual(await copy({ clipboard: { writeText: async () => { throw new Error('denied'); } } }), ['Could not copy link']);
 });

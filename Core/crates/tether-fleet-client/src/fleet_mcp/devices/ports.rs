@@ -218,9 +218,18 @@ pub(super) async fn call(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
     use tether_hub_link::WsByteStream;
-    use tether_hub_link::agent::{MAX_REPLY, Reply, send};
-    use tokio::net::TcpListener;
+    use tether_hub_link::agent::{MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send};
+    use tether_hub_link::lease::markers::HoldMarkers;
+    use tether_hub_link::lease::ports::{Arrivals, PortDevice, Ports};
+    use tether_hub_link::lease::scope::Io;
+    use tether_hub_link::lease::server::{self, Channel};
+    use tether_hub_link::lease::store::Store;
+    use tether_hub_link::lease::{self, Feature, MAX_STREAMS};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
     use tokio::time::timeout;
 
@@ -336,6 +345,136 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    /// The Mac's side of the hub in these tests opens no port on a device.
+    struct Unused;
+
+    #[async_trait::async_trait]
+    impl PortDevice for Unused {
+        async fn reverse(&self, _port: u16, _arrivals: Arrivals) -> Result<(), lease::Code> {
+            Ok(())
+        }
+        async fn end_reverse(&self, _port: u16) -> Result<(), lease::Code> {
+            Ok(())
+        }
+        async fn set_proxy(&self, _port: u16) -> Result<(), lease::Code> {
+            Ok(())
+        }
+        async fn clear_proxy(&self) -> Result<(), lease::Code> {
+            Ok(())
+        }
+        async fn check_forward(&self, _port: u16) -> Result<(), lease::Code> {
+            Ok(())
+        }
+        async fn connect(&self, _port: u16) -> Result<Box<dyn Io>, lease::Code> {
+            Err(lease::Code::NothingListening)
+        }
+        async fn close(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_channel_ends_the_open_rules_and_answers_connection_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("lease");
+        let served = Arc::new(Channel {
+            store: Store::new(kept.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
+            device: None,
+            allow: vec![Feature::Ports],
+            pool_ports: None,
+            cancel: CancellationToken::new(),
+            stall: Duration::from_secs(5),
+            operations: Default::default(),
+            working: Duration::from_millis(50),
+            installs: Default::default(),
+            on_device: Default::default(),
+            markers: HoldMarkers::begin(&kept, "device").unwrap(),
+            ports: Some(Ports::new(Arc::new(Unused), Default::default(), None)),
+            activity: Default::default(),
+            transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let access = FleetDeviceAccess {
+            ports: true,
+            ..FleetDeviceAccess::default()
+        };
+        let devices = Devices::new(&origin, "token", false, access).unwrap();
+        let (id, revision) = ("A".repeat(43), "b".repeat(43));
+        let cancel = CancellationToken::new();
+        let call = async |tool: &str, arguments: Value| {
+            let arguments = arguments.as_object().unwrap().clone();
+            devices.call(tool, arguments, &cancel).await.unwrap()
+        };
+        let (lose, lost) = oneshot::channel::<()>();
+        let hub = async {
+            let accept = async || {
+                let (socket, _) = listener.accept().await.unwrap();
+                let socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                WsByteStream::new(socket)
+            };
+            let mut circuit = accept().await;
+            send(&mut circuit, &Reply::Ready, MAX_REPLY).await.unwrap();
+            let asked: Request = receive(&mut circuit, MAX_REQUEST).await.unwrap();
+            assert_eq!(asked.tool, lease::TOOL);
+            let text = json!({"key":"c".repeat(43),"allow":["ports"]}).to_string();
+            send(&mut circuit, &Reply::Done { text }, MAX_REPLY)
+                .await
+                .unwrap();
+            let channel = accept().await;
+            let mut tasks = tokio::task::JoinSet::new();
+            tokio::select! {
+                () = server::serve(channel, served, &mut tasks) => {}
+                _ = lost => {}
+            }
+            // The channel is dropped here; the hold's own circuit stays open.
+            tasks.shutdown().await;
+            std::future::pending::<()>().await;
+            drop(circuit);
+        };
+        let client = async {
+            let held = json!({"sessionId":id,"revision":revision});
+            assert_ne!(call("connect_device", held).await.is_error, Some(true));
+            // A port of this machine, free a moment ago, to listen on.
+            let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            let forward = json!({
+                "sessionId":id,"action":"forward","devicePort":8081,"localPort":port,
+            });
+            let opened = call("device_ports", forward.clone()).await;
+            assert_ne!(opened.is_error, Some(true), "{opened:?}");
+            assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok());
+            lose.send(()).unwrap();
+            // The listener here closes with the channel.
+            timeout(Duration::from_secs(20), async {
+                while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the listener closes");
+            let close = json!({
+                "sessionId":id,"action":"close","devicePort":8081,"direction":"forward",
+            });
+            let refused = call("device_ports", close).await;
+            assert_eq!(refused.is_error, Some(true));
+            let said = json!(refused).to_string();
+            assert!(said.contains("the channel to the Mac ended"), "{said}");
+            let listed = json!({"sessionId":id,"action":"list"});
+            let listed = json!(call("device_ports", listed).await).to_string();
+            assert!(listed.contains("Ask for it again."), "{listed}");
+        };
+        timeout(Duration::from_secs(60), async {
+            tokio::select! {
+                () = hub => unreachable!("the hub stays"),
+                () = client => {}
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
