@@ -24,6 +24,8 @@ final class DeviceCanvasNSView: NSView {
         let overlay: AnyView
         /// Whether the overlay has anything to show; an empty one takes no clicks.
         let hasOverlay: Bool
+        /// Whether the overlay sits at the top of the screen instead of in its middle.
+        var overlayAtTop = false
     }
 
     struct Content {
@@ -626,6 +628,7 @@ extension DeviceCanvasNSView {
         /// keeps its mirror connected.
         private var viewing: MirrorModel?
         private var hasOverlay = false
+        private var overlayAtTop = false
 
         init(id: DeviceID) {
             self.id = id
@@ -661,6 +664,7 @@ extension DeviceCanvasNSView {
             mirrorView.setAccessibilityLabel("Screen of \(member.device.name)")
             overlayHost.rootView = member.overlay
             hasOverlay = member.hasOverlay
+            overlayAtTop = member.overlayAtTop
             label.update(name: member.device.name, isSelected: isSelected, canvas: canvas)
             removeButton.setAccessibilityLabel("Remove \(member.device.name) from Canvas")
         }
@@ -733,7 +737,7 @@ extension DeviceCanvasNSView {
             overlayHost.isHidden = overlaySize.width < 1 || overlaySize.height < 1
             if !overlayHost.isHidden {
                 let width = min(overlaySize.width, drawing.width)
-                let top = mirrorView.configuration.lockPicture == nil ? drawing.midY - overlaySize.height / 2 : drawing.minY + 8
+                let top = overlayAtTop ? drawing.minY + 8 : drawing.midY - overlaySize.height / 2
                 overlayHost.frame = CGRect(x: drawing.midX - width / 2, y: top,
                                            width: width, height: overlaySize.height)
             }

@@ -95,6 +95,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         var driverPreparation: Task<Void, Never>?
         /// Why that failed, in full: the driver's own status keeps only a short reason.
         var driverPreparationFailure: String?
+        /// When Home was last pressed to bring up the lock screen's keypad.
+        var lockScreenKeypadAsked: ContinuousClock.Instant?
         var invalidated = false
     }
 
@@ -1346,47 +1348,111 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     }
 
     /// Recheck this live session after the final key. Display availability alone can
-    /// also mean there has never been a lock reading.
+    /// also mean there has never been a lock reading. Over Wi-Fi a reading fails now and then,
+    /// so only the last one counts, and there are at least two.
     public func confirmsUnlock() async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(3)
+        var readings = 0
+        var saysLocked = false
         repeat {
             try Task.checkCancellation()
-            let lock = try await readLockState()
-            guard state.withLock({ !$0.invalidated && $0.screenStateSubscribers > 0 }),
-                  lock.unlockedSinceBoot == true, let required = lock.passcodeRequired
-            else { throw DeviceError.operationFailed("The device could not confirm the unlock.") }
-            if !required { return true }
+            let lock = try? await readLockState()
+            readings += 1
+            guard state.withLock({ !$0.invalidated && $0.screenStateSubscribers > 0 }) else {
+                throw DeviceError.operationFailed("The device could not confirm the unlock.")
+            }
+            let required = lock?.unlockedSinceBoot == true ? lock?.passcodeRequired : nil
+            if required == false { return true }
+            saysLocked = required == true
             try await Task.sleep(for: .milliseconds(250))
-        } while ContinuousClock.now < deadline
+        } while ContinuousClock.now < deadline || (!saysLocked && readings < 2)
+        guard saysLocked else { throw DeviceError.operationFailed("The device could not confirm the unlock.") }
         return false
     }
 
-    public func sendLockScreenInput(_ input: LockScreenInput) async throws {
+    /// Types a numeric passcode on the lock screen in one piece, into an emptied field: a digit
+    /// left there, for example by a click on the mirror, where the device's keypad does not show,
+    /// would make this code wrong and leave its last digit behind for the next one.
+    public func enterPasscode(_ code: Passcode, showingKeypad: Bool = false) async throws {
+        guard code.isNumeric else { throw DeviceError.unsupported("a non-numeric lock screen key") }
+        let digits = code.withText { $0.utf8.map { LockScreenInput.digit(Int($0) - 48) } }
+        try await sendLockScreenInput((showingKeypad ? [.showKeypad] : []) + [.clear] + digits)
+    }
+
+    /// Presses `inputs` one after another, after checking once that the device still needs its
+    /// passcode. Checking takes a second or more over Wi-Fi, long enough for the keypad to close
+    /// between two digits, and a code cut short stays in the device's field and spoils the next
+    /// one. So once the first key is out the others follow, also when the caller is cancelled.
+    public func sendLockScreenInput(_ inputs: [LockScreenInput]) async throws {
         guard supportsLockScreenKeypad, let remoteHID, screenStates.latest == .locked else {
             throw DeviceError.unsupported("lock screen input")
         }
+        let keys = try inputs.flatMap { try $0.keys() }
         try await remoteHID.connect()
-        let lock = try await readLockState()
+        var lock = try? await readLockState()
         try Task.checkCancellation()
-        guard lock.passcodeRequired == true, lock.unlockedSinceBoot == true, screenStates.latest == .locked,
+        if lock == nil { lock = try await readLockState() }
+        try Task.checkCancellation()
+        guard lock?.passcodeRequired == true, lock?.unlockedSinceBoot == true, screenStates.latest == .locked,
               state.withLock({ !$0.invalidated && $0.screenStateSubscribers > 0 }) else {
             throw DeviceError.operationFailed("The device is no longer ready for lock screen input.")
         }
-        switch input {
-        case .showKeypad:
-            try await remoteHID.press(.home, hold: .milliseconds(60))
-        case .digit(let digit):
-            guard (0...9).contains(digit), let key = HIDKey(name: String(digit)) else {
-                throw DeviceError.unsupported("a non-numeric lock screen key")
-            }
-            try await Self.press(Keystroke(key: key), on: remoteHID)
-        case .delete: try await Self.press(Keystroke(key: .deleteBackward), on: remoteHID)
-        case .submit: try await Self.press(Keystroke(key: .returnKey), on: remoteHID)
+        do {
+            try await Task { try await self.pressOnLockScreen(keys, on: remoteHID) }.value
+        } catch {
+            Self.logger.error("Lock screen input stopped: \(error.localizedDescription, privacy: .public)")
+            throw error
         }
     }
 
-    public enum LockScreenInput: Sendable {
+    /// How long a lock screen key stays down, and the pause before the next one.
+    private static let lockScreenKeyHold = Duration.milliseconds(60)
+    /// How long the device takes to bring up its keypad after Home; keys before that are lost.
+    private static let lockScreenKeypadDelay = Duration.milliseconds(1500)
+
+    /// `keys` are digits and editing keys, and nil for Home.
+    private func pressOnLockScreen(_ keys: [HIDKey?], on remoteHID: RemoteHIDInput) async throws {
+        for key in keys {
+            guard let key else {
+                try await remoteHID.press(.home, hold: Self.lockScreenKeyHold)
+                state.withLock { $0.lockScreenKeypadAsked = .now }
+                continue
+            }
+            if let asked = state.withLock({ $0.lockScreenKeypadAsked }) {
+                try await Task.sleep(until: asked + Self.lockScreenKeypadDelay, clock: .continuous)
+            }
+            // Unlocked meanwhile, for example by Face ID: the rest would go to an app.
+            guard screenStates.latest != .available, state.withLock({ !$0.invalidated }) else {
+                throw DeviceError.operationFailed("The device is no longer ready for lock screen input.")
+            }
+            try await remoteHID.sendKey(key, down: true)
+            try? await Task.sleep(for: Self.lockScreenKeyHold)
+            try await remoteHID.sendKey(key, down: false)
+            try await Task.sleep(for: Self.lockScreenKeyHold)
+        }
+    }
+
+    public enum LockScreenInput: Sendable, Equatable {
         case showKeypad, digit(Int), delete, submit
+        /// Empties the passcode field.
+        case clear
+
+        /// The keys to press; nil stands for the Home button.
+        fileprivate func keys() throws -> [HIDKey?] {
+            switch self {
+            case .showKeypad: return [nil]
+            case .digit(let digit):
+                guard (0...9).contains(digit), let key = HIDKey(name: String(digit)) else {
+                    throw DeviceError.unsupported("a non-numeric lock screen key")
+                }
+                return [key]
+            case .delete: return [.deleteBackward]
+            case .submit: return [.returnKey]
+            // A six-digit code is taken at its sixth digit, so at most five can be left. In an
+            // empty field the key does nothing.
+            case .clear: return Array(repeating: .deleteBackward, count: 6)
+            }
+        }
     }
 
     /// Keys go over the HID service first, also when there is a driver: XCUITest types only into

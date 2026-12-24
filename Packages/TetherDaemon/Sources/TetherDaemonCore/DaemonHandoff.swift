@@ -106,7 +106,7 @@ actor DaemonHandoff: AttendanceAwareHandoffProvider {
         let client = request.client?.name ?? "An agent"
         let target = (device ?? request.deviceID?.rawValue).map { " on \($0)" } ?? ""
         let local = unlock != nil && request.reason == .deviceLocked && request.deviceID != nil
-            ? "\nOn a locked iPhone or iPad with control, start with an empty field. Type remember for hidden entry, touchid to use a saved code, or forget to remove it." : ""
+            ? "\nOn a locked iPhone or iPad with control, type remember for hidden entry (or remember without touchid), touchid or unlock to use the saved code, or forget to remove it." : ""
         output.emit(
             "handoff", "[\(client)] needs you\(target): \(request.message)\nPress Return when you are done, or type decline.\(local)",
             fields: ["id": request.id.uuidString, "client": client, "message": request.message,

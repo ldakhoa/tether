@@ -7,14 +7,15 @@ import TetherPhysical
 @testable import Tether
 
 struct MirrorPasscodeTests {
-    @MainActor @Test func controlsFitTheUnlockPopover() throws {
+    @MainActor @Test(arguments: [true, false]) func controlsFitTheUnlockPopover(requiresTouchID: Bool) throws {
         var draft = MirrorPasscode.Draft()
         draft.enabled = true
+        draft.requiresTouchID = requiresTouchID
         let form = RememberPasscodeControls(draft: .constant(draft))
         let host = NSHostingView(rootView: form.frame(width: 220).padding(16))
         let size = host.fittingSize
         #expect(size.width == 252)
-        #expect(size.height > 60)
+        #expect(size.height > 80)
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -22,7 +23,8 @@ struct MirrorPasscodeTests {
         let data = try #require(bitmap.representation(using: .png, properties: [:]))
         #expect(data.count > 1000)
         if let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"] {
-            try data.write(to: URL(filePath: folder).appending(path: "remember-passcode.png"))
+            let name = requiresTouchID ? "remember-passcode.png" : "remember-passcode-without-touch-id.png"
+            try data.write(to: URL(filePath: folder).appending(path: name))
         }
     }
 
@@ -75,36 +77,41 @@ struct MirrorPasscodeTests {
         } catch is CancellationError {}
     }
 
-    @MainActor @Test func nonNumericEntryIsRejectedBeforeSendingAnyKeys() async throws {
-        let value = try #require(Passcode("12a4"))
-        do {
-            try await MirrorPasscode.enter(value) { _ in Issue.record("Unexpected key") }
-            Issue.record("Expected a numeric passcode error")
-        } catch DeviceError.unsupported {}
+    @MainActor @Test func digitsClickedWhileOthersAreSentAreNotLost() async throws {
+        let keys = LockScreenKeys()
+        var sent: [[LockScreenKeys.Input]] = []
+        // The first key takes a while, as over Wi-Fi; the person clicks on.
+        let gate = AsyncStream<Void>.makeStream()
+        func click(_ input: LockScreenKeys.Input) {
+            keys.press(input) { inputs in
+                if sent.isEmpty { for await _ in gate.stream { break } }
+                sent.append(inputs)
+            }
+        }
+        click(.digit(0))
+        await Task.yield()
+        for digit in 1...5 { click(.digit(digit)) }
+        gate.continuation.yield()
+        await keys.finish()
+        #expect(sent.flatMap { $0 } == (0...5).map { .digit($0) })
+        #expect(!keys.failed)
+        click(.delete)
+        await keys.finish()
+        #expect(sent.last == [.delete])
     }
 
-    @MainActor @Test func stopsImmediatelyOnFailureOrCancellation() async throws {
-        let value = try #require(Passcode("0123"))
-        var digits: [Int] = []
-        try await MirrorPasscode.enter(value) { digits.append($0) }
-        #expect(digits == [0, 1, 2, 3])
-        digits = []
-        do {
-            try await MirrorPasscode.enter(value) { digit in
-                if digit == 1 { throw CancellationError() }
-                digits.append(digit)
+    @MainActor @Test func aFailedKeyStopsTheOnesBehindIt() async throws {
+        let keys = LockScreenKeys()
+        var attempts = 0
+        for digit in 0...3 {
+            keys.press(.digit(digit)) { _ in
+                attempts += 1
+                throw DeviceError.operationFailed("closed")
             }
-            Issue.record("Expected the input failure to stop entry")
-        } catch is CancellationError {}
-        #expect(digits == [0])
-        let task = Task { @MainActor in
-            try await MirrorPasscode.enter(value) { digits.append($0) }
         }
-        task.cancel()
-        do {
-            try await task.value
-            Issue.record("Expected cancellation before the first key")
-        } catch is CancellationError {}
-        #expect(digits == [0])
+        await keys.finish()
+        #expect(keys.failed && attempts == 1)
+        keys.press(.digit(4)) { _ in Issue.record("Unexpected key") }
+        await keys.finish()
     }
 }

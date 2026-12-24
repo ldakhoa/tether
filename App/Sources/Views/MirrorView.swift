@@ -27,7 +27,7 @@ struct MirrorView: View {
                 .ignoresSafeArea(.container, edges: window.isCompact ? [] : .top)
 
             VStack(spacing: 0) {
-                ZStack(alignment: mirror.lockPicture == nil ? .center : .top) {
+                ZStack(alignment: mirror.holdsOverlayAtTop ? .top : .center) {
                     Color.clear.allowsHitTesting(false)
                     MirrorStateOverlay(mirror: mirror)
                 }
@@ -292,14 +292,16 @@ struct MirrorStateOverlay: View {
                     }
                 case .locked:
                     VStack(spacing: 10) {
+                        // First, so that the message coming and going does not move the button
+                        // and the keypad open on it.
+                        if let session = mirror.unlockSession {
+                            UnlockButton(mirror: mirror, session: session)
+                                .id(ObjectIdentifier(session))
+                        }
                         if mirror.hidesScreen {
                             message("Device Locked", detail: mirror.unlockSession == nil
                                 ? "Unlock the device to resume mirroring."
                                 : "The lock screen may not appear in the mirror.")
-                        }
-                        if let session = mirror.unlockSession {
-                            UnlockButton(mirror: mirror, session: session)
-                                .id(ObjectIdentifier(session))
                         }
                     }
                     .padding(.top, 8)
@@ -355,13 +357,15 @@ private struct UnlockKeypad: View {
     let session: PhysicalDeviceSession
     let onUnlocked: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var sending: Task<Void, Never>?
-    @State private var failed = false
-    @State private var digitsSent = 0
+    @State private var keys = LockScreenKeys()
+    /// The Keychain request or the whole code on its way.
+    @State private var working: Task<Void, Never>?
+    @State private var codeFailed = false
+    @State private var digitsEntered = 0
     @State private var status: MirrorPasscode.Status?
+    @State private var touchIDAvailable = MirrorPasscode.isTouchIDAvailable
     @State private var draft = MirrorPasscode.Draft()
     @State private var notice: String?
-    @State private var started = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -375,24 +379,36 @@ private struct UnlockKeypad: View {
         }
         .padding(16)
         .frame(width: 252)
-        .onAppear { send(.showKeypad) }
+        .onAppear {
+            send(.showKeypad)
+            send(.clear)
+        }
         .task {
             guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
             else { return }
             status = await MirrorPasscode.shared.status(session.device.id)
         }
         .onDisappear {
-            // A successful unlock removes the popover before the final lock read can return.
-            if mirror.screenState != .available || mirror.session !== session { sending?.cancel() }
+            keys.isOnScreen = false
             draft = MirrorPasscode.Draft()
+        }
+    }
+
+    private var failed: Bool { codeFailed || keys.failed }
+
+    /// Says how a request ended: in the keypad, or over the mirror when the keypad has closed.
+    private func report(_ text: String) {
+        if keys.isOnScreen {
+            notice = text
+        } else if mirror.screenState != .available {
+            mirror.show(.init(title: "Couldn’t Unlock \(session.device.name)", message: text, isError: true))
         }
     }
 
     private var keypadHint: String {
         if failed { return "Couldn’t send the key. Unlock the device itself." }
-        if draft.enabled { return "Start with an empty field on the device. The code is saved on this Mac only after unlock." }
-        if status == .saved && !started { return "Before using Touch ID, make sure the device’s passcode field is empty." }
-        return "Click one digit at a time. Only the device can confirm your passcode."
+        if draft.enabled { return "The code is sent once it’s complete, and saved on this Mac only after unlock." }
+        return "Only the device can confirm your passcode."
     }
 
     @ViewBuilder private var keypad: some View {
@@ -423,15 +439,16 @@ private struct UnlockKeypad: View {
             }
         }
         .buttonStyle(.bordered)
-        .disabled(sending != nil || failed)
-        Text(sending != nil ? "Working…" : draft.enabled ? "Digits entered: \(draft.count)" : "Digits sent: \(digitsSent)")
+        .disabled(working != nil || failed)
+        Text(working != nil ? "Working…" : "Digits entered: \(draft.enabled ? draft.count : digitsEntered)")
             .font(.callout.monospacedDigit())
             .foregroundStyle(.secondary)
         Group {
             switch status {
-            case .saved:
-                Button("Unlock with Touch ID", systemImage: "touchid") { useSaved() }
-                    .disabled(started || failed)
+            case .saved, .savedWithoutTouchID:
+                Button(status == .saved ? "Unlock with Touch ID" : "Unlock with Saved Passcode",
+                       systemImage: status == .saved ? "touchid" : "key.fill") { useSaved() }
+                    .disabled(failed)
                 Button("Forget Passcode", role: .destructive) {
                     perform {
                         try await MirrorPasscode.shared.forget(session.device.id)
@@ -439,24 +456,25 @@ private struct UnlockKeypad: View {
                     }
                 }
             case .missing:
-                RememberPasscodeControls(draft: $draft)
-                    .disabled(started || failed)
+                RememberPasscodeControls(draft: $draft, touchIDAvailable: touchIDAvailable)
+                    .disabled(failed)
             case .unavailable, nil:
                 EmptyView()
             }
         }
-        .disabled(sending != nil)
+        .disabled(working != nil)
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard sending == nil else { return }
+        guard working == nil else { return }
         notice = nil
-        sending = Task {
-            defer { sending = nil }
+        working = Task {
+            defer { working = nil }
+            await keys.finish()
             do {
                 try await action()
             } catch {
-                if !Task.isCancelled { notice = "Couldn’t complete the Keychain request." }
+                report((error as? MirrorPasscode.Failure)?.errorDescription ?? "Couldn’t complete the Keychain request.")
             }
         }
     }
@@ -465,42 +483,47 @@ private struct UnlockKeypad: View {
         let device = session.device
         perform {
             let value = try await MirrorPasscode.shared.load(device.id, name: device.name)
-            await enter(value, deviceID: device.id, remember: false)
+            await enter(value, deviceID: device.id, remember: .no)
         }
     }
 
-    private func enter(_ value: Passcode, deviceID: DeviceID, remember: Bool) async {
+    private enum Remember { case no, withTouchID, withoutTouchID }
+
+    private func enter(_ value: Passcode, deviceID: DeviceID, remember: Remember) async {
         do {
-            try await MirrorPasscode.enter(value) { digit in
-                guard mirror.unlockSession === session, session.device.id == deviceID else { throw CancellationError() }
-                started = true
-                try await session.sendLockScreenInput(.digit(digit))
-                digitsSent += 1
+            guard !keys.failed, mirror.unlockSession === session, session.device.id == deviceID else {
+                throw CancellationError()
             }
-            let unlocked = try await MirrorPasscode.rememberAfterUnlock(value) {
-                let confirmed = try await session.confirmsUnlock()
-                guard mirror.session === session, mirror.isShown, session.device.id == deviceID else {
-                    throw CancellationError()
-                }
-                return confirmed
-            } save: { code in
-                guard remember else { return }
-                do {
-                    try await MirrorPasscode.shared.save(code, for: deviceID)
-                    mirror.show(.init(title: "Passcode Saved"))
-                } catch {
-                    mirror.show(.init(title: "Couldn’t Save Passcode", isError: true))
-                }
-            }
-            if unlocked {
+            digitsEntered = 0
+            try await session.enterPasscode(value)
+            if try await confirm(value, deviceID: deviceID, remember: remember) {
                 onUnlocked()
             } else {
-                digitsSent = 0
-                started = false
-                notice = "Still locked. Check the device and enter the code again."
+                report(remember == .no
+                    ? "Still locked. If the device’s passcode has changed, forget the saved one and save it again."
+                    : "Still locked. Check the passcode, then enter it again.")
             }
         } catch {
-            failed = true
+            codeFailed = true
+            if !keys.isOnScreen { report("Tether couldn’t tell whether the passcode arrived. Check the device itself.") }
+        }
+    }
+
+    private func confirm(_ value: Passcode, deviceID: DeviceID, remember: Remember) async throws -> Bool {
+        try await MirrorPasscode.rememberAfterUnlock(value) {
+            let confirmed = try await session.confirmsUnlock()
+            guard mirror.session === session, mirror.isShown, session.device.id == deviceID else {
+                throw CancellationError()
+            }
+            return confirmed
+        } save: { code in
+            guard remember != .no else { return }
+            do {
+                try await MirrorPasscode.shared.save(code, for: deviceID, name: session.device.name, requiringTouchID: remember == .withTouchID)
+                mirror.show(.init(title: "Passcode Saved"))
+            } catch {
+                mirror.show(.init(title: "Couldn’t Save Passcode", isError: true))
+            }
         }
     }
 
@@ -511,42 +534,35 @@ private struct UnlockKeypad: View {
     }
 
     private func send(_ input: PhysicalDeviceSession.LockScreenInput) {
-        guard sending == nil, !failed else { return }
+        guard working == nil, !failed else { return }
         notice = nil
         if draft.enabled {
             switch input {
             case .digit(let digit):
                 if let value = draft.append(digit) {
                     let id = session.device.id
-                    perform { await enter(value, deviceID: id, remember: true) }
+                    let touchID = draft.requiresTouchID && touchIDAvailable
+                    perform { await enter(value, deviceID: id, remember: touchID ? .withTouchID : .withoutTouchID) }
                 }
-            case .delete: draft.delete()
-            case .submit, .showKeypad: break
+                return
+            case .delete: return draft.delete()
+            case .submit, .showKeypad, .clear: return
             }
-            return
-        }
-        switch input {
-        case .showKeypad: break
-        case .digit, .delete, .submit: started = true
-        }
-        sending = Task {
-            defer { sending = nil }
-            do {
-                try await session.sendLockScreenInput(input)
-                switch input {
-                case .digit: digitsSent += 1
-                case .delete: digitsSent = max(0, digitsSent - 1)
-                case .showKeypad, .submit: digitsSent = 0
-                }
-            } catch {
-                if !Task.isCancelled { failed = true }
+        } else {
+            switch input {
+            case .digit: digitsEntered += 1
+            case .delete: digitsEntered = max(0, digitsEntered - 1)
+            case .showKeypad, .submit, .clear: digitsEntered = 0
             }
         }
+        keys.press(input) { try await session.sendLockScreenInput($0) }
     }
 }
 
 struct RememberPasscodeControls: View {
     @Binding var draft: MirrorPasscode.Draft
+    /// Without Touch ID on this Mac the passcode can only be kept in the Keychain alone.
+    var touchIDAvailable = true
 
     var body: some View {
         VStack(spacing: 8) {
@@ -559,6 +575,16 @@ struct RememberPasscodeControls: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .disabled(draft.count > 0)
+                if touchIDAvailable {
+                    Toggle("Require Touch ID", isOn: $draft.requiresTouchID).toggleStyle(.checkbox)
+                }
+                if !touchIDAvailable || !draft.requiresTouchID {
+                    Text("Anyone using this Mac can then unlock the device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
