@@ -191,6 +191,8 @@ export interface FleetView {
 }
 
 export interface BuildRow {
+  deviceOnly?: boolean;
+  unavailable: string | null;
   id: number;
   title: string;
   version: string;
@@ -210,7 +212,7 @@ export interface BuildPreview extends Pick<BuildRow, 'title' | 'status' | 'detai
   bundle: string | null;
   recordings: number;
   total: number;
-  comments: { id: number; author: string; posted: string; body: string; image: boolean; truncated: boolean }[];
+  comments: { id: number; author: string; authorPicture?: string; posted: string; body: string; image: boolean; truncated: boolean }[];
 }
 
 export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {

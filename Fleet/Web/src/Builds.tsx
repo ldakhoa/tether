@@ -1,3 +1,4 @@
+import { MemberPicture } from './MemberPicture.tsx';
 import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
@@ -59,10 +60,12 @@ function Build({ build, review = false, preview }: { build: BuildRow; review?: b
       </Tooltip>}
       {build.edit && <Button variant="outline" size="sm" onClick={build.edit}>Edit…</Button>}
       <Button size="sm" disabled={!build.test} onClick={build.test ?? undefined}
-        title={build.status === 'Done' ? 'Reopen the review to test this build again.' : undefined}>Test…</Button>
+        title={build.deviceOnly ? 'This build requires a lab device. Browser testing uses virtual devices.' : build.status === 'Done' ? 'Reopen the review to test this build again.' : undefined}>Test…</Button>
     </div>
     {review && <div className="flex w-full flex-wrap items-center gap-2 border-t border-separator pt-3">
       <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
+      {build.unavailable ? <span className="text-xs text-secondary">{build.unavailable}</span> :
+        <a className={buttonVariants({ variant: 'outline', size: 'sm' })} download href={`/api/v1/builds/${build.id}/file`}>Download build</a>}
       {build.schedule && <Button variant="outline" size="sm" className="ml-auto" onClick={build.schedule}>
         {build.deletion ? 'Keep Build…' : 'Schedule Deletion…'}
       </Button>}
@@ -107,7 +110,7 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
     </div>
     {review.comments.length > 0 && <ol className="build-preview-comments mt-2 divide-y divide-separator">{review.comments.map(note => <li key={note.id}>
       <a href={commentPath(id, note.id)} className="-mx-2 block rounded-lg px-2 py-2 hover:bg-hover">
-        <span className="flex flex-wrap items-center gap-x-2 text-xs"><strong className="font-medium">{note.author}</strong>
+        <span className="flex flex-wrap items-center gap-x-2 text-xs">{note.authorPicture && <MemberPicture name={note.author} picture={note.authorPicture} />}<strong className="font-medium">{note.author}</strong>
           <span className="text-secondary">{note.posted}</span>
           {note.image && <span className="inline-flex items-center gap-1 text-secondary"><Image size={12} aria-hidden />Image</span>}
         </span>
