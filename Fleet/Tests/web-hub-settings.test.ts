@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { applySettings, canChange, checkSettings, hubTabScroll, previewLimit, settingMatches, startupLimit, webAdministration } from '../Web/src/hubSettings.ts';
+import { applySettings, canChange, checkSettings, hubTabScroll, hubThumbTap, previewLimit, settingMatches, startupLimit, webAdministration } from '../Web/src/hubSettings.ts';
 import { HubRefusal } from '../Web/src/hubRequest.ts';
 import { settingGroups, settingName, settingValue } from '../Web/src/settingDisplay.ts';
 
@@ -17,6 +17,14 @@ test('Hub tabs stay in view when selected from either edge or after the screen n
   assert.equal(hubTabScroll(strip, { left: -21, right: 50 }), -53);
   assert.equal(hubTabScroll(strip, { left: 32, right: 288 }), 0);
   assert.equal(hubTabScroll(strip, { left: 100, right: 388 }), 84);
+});
+
+test('a track tap redirected to the thumb scrolls without moving a drag inside the thumb', () => {
+  const thumb = { left: 40, right: 140 };
+  for (const x of [40, 42, 90, 139, 140]) assert.equal(hubThumbTap(x, thumb, 200), 0);
+  assert.equal(hubThumbTap(38, thumb, 200), -104);
+  assert.equal(hubThumbTap(142, thumb, 200), 104);
+  assert.equal(hubThumbTap(5, { left: 0, right: 0 }, 200), 0);
 });
 
 test('every setting the hub lists has a dashboard name and a group', () => {

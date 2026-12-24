@@ -1,15 +1,63 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
+import { ScrollArea } from '@base-ui/react/scroll-area';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
-import { Choice, SearchField } from './Filters.tsx';
+import { ManageMacs } from './ManageMacs.tsx';
+import { Choice, FilterTabs, SearchField } from './Filters.tsx';
 import { ConfirmChange, HubPanel, useHubRead } from './HubPanel.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { settingGroups, settingName, settingValue } from './settingDisplay.ts';
 import {
-  applySettings, canChange, checkSettings, previewLimit, settingMatches, settingsRoute, startupLimit, webAdministration,
+  applySettings, canChange, checkSettings, hubTabScroll, hubThumbTap, previewLimit, settingMatches, settingsRoute, startupLimit, webAdministration,
   type Draft, type HubSettings, type Setting,
 } from './hubSettings.ts';
+
+function HubPages(props: ComponentProps<typeof FilterTabs>) {
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = strip.current!;
+    const reveal = () => {
+      const tab = bar.querySelector('button[aria-pressed="true"]');
+      if (tab && bar.scrollWidth > bar.clientWidth) {
+        bar.scrollLeft += hubTabScroll(bar.getBoundingClientRect(), tab.getBoundingClientRect());
+      }
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [props.value]);
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const tabs = Array.from(event.currentTarget.querySelectorAll('button'));
+    const index = tabs.indexOf(event.target as HTMLButtonElement);
+    if (index < 0) return;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+      : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+      : event.key === 'ArrowRight' ? (index + 1) % tabs.length : null;
+    if (next == null) return;
+    event.preventDefault();
+    tabs[next].focus({ preventScroll: true });
+    tabs[next].click();
+  }
+  return <ScrollArea.Root className="hub-nav" overflowEdgeThreshold={1}>
+    <ScrollArea.Viewport ref={strip} className="hub-pages" tabIndex={-1} onKeyDown={navigate}>
+      <ScrollArea.Content>
+        <FilterTabs {...props} />
+      </ScrollArea.Content>
+    </ScrollArea.Viewport>
+    {/* WebKit can send a second, synthetic click to the tab above the track. */}
+    <ScrollArea.Scrollbar orientation="horizontal" className="hub-scrollbar" onTouchEnd={event => event.preventDefault()}>
+      <ScrollArea.Thumb className="hub-scroll-thumb" onPointerDownCapture={event => {
+        const bar = strip.current;
+        if (bar && event.pointerType === 'touch' && event.isPrimary) {
+          bar.scrollLeft += hubThumbTap(event.clientX, event.currentTarget.getBoundingClientRect(), bar.clientWidth);
+        }
+      }} />
+    </ScrollArea.Scrollbar>
+  </ScrollArea.Root>;
+}
 
 function SettingValue({ row, value, update }: {
   row: Setting; value: string | null; update: (value: string | null | undefined) => void;
@@ -208,7 +256,7 @@ function SettingsList({ data, reload }: { data: HubSettings; reload: () => void 
       })}
       {plan.retention && <>
         <p>Macs that stay offline past this limit leave the fleet and need a new token to rejoin.
-          A pause, booking or unresolved hold can keep a Mac on the list.</p>
+          Empty worker slots count as offline Macs. A pause, booking or unresolved hold can keep a Mac on the list.</p>
         {plan.retention.length ? <ul className="grid gap-1 text-xs wrap-anywhere">
           {plan.retention.map(({ name, impact }) => <li key={name}><strong>{name}</strong> · {impact}</li>)}
         </ul> : <p>No Macs are offline.</p>}
@@ -220,7 +268,19 @@ function SettingsList({ data, reload }: { data: HubSettings; reload: () => void 
 
 export function HubAdministration() {
   const read = useHubRead<HubSettings>(settingsRoute, 0);
-  return <section aria-label="Hub settings">
-    <HubPanel label="hub settings" read={read}>{data => <SettingsList data={data} reload={read.reload} />}</HubPanel>
+  const [page, open] = useState('settings');
+  return <section aria-label="Hub administration">
+    <HubPages ariaLabel="Hub pages" options={[
+      { value: 'settings', label: 'General' }, { value: 'macs', label: 'Macs & links' },
+    ]} value={page} onValueChange={open} />
+    <HubPanel label="hub settings" read={read}>{data => <>
+      <div hidden={page !== 'settings'}>
+        <SettingsList data={data} reload={read.reload} />
+      </div>
+      {page === 'macs' && <>
+        {!webAdministration(data) && <p role="status">Web administration is off. Add and update Macs on the hub computer.</p>}
+        <ManageMacs allowed={webAdministration(data)} />
+      </>}
+    </>}</HubPanel>
   </section>;
 }

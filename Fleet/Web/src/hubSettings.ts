@@ -11,6 +11,14 @@ export function hubTabScroll(strip: Edges, tab: Edges) {
   return 0;
 }
 
+/** A touch browser can send a tap just outside the thumb to the thumb itself.
+ * Center it on that tap, keeping an actual drag anchored where it started. */
+export function hubThumbTap(x: number, thumb: Edges, trackWidth: number) {
+  const width = thumb.right - thumb.left;
+  if (width <= 0 || (x >= thumb.left && x <= thumb.right)) return 0;
+  return (x - thumb.left - width / 2) * trackWidth / width;
+}
+
 export interface Setting {
   key: string;
   value: string;

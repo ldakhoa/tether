@@ -142,6 +142,57 @@ body.account[data-dashboard="workspace"] main section {
 }
 body.account[data-dashboard="workspace"] main section h2 { font-size: 14px; font-weight: 500; }
 #hub { container: hub / inline-size; }
+.hub-nav { margin: -12px 0 20px; }
+.hub-nav[data-has-overflow-x] { padding-bottom: 24px; margin-bottom: 0; }
+.hub-pages {
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 16px;
+  mask-image: linear-gradient(to right, transparent, black var(--fade-start, 0px), black calc(100% - var(--fade-end, 0px)), transparent);
+}
+.hub-pages[data-overflow-x-start] { --fade-start: 16px; }
+.hub-pages[data-overflow-x-end] { --fade-end: 16px; }
+.hub-scrollbar { height: 24px; }
+.hub-scroll-thumb { position: relative; height: 100%; cursor: grab; }
+.hub-scroll-thumb:active { cursor: grabbing; }
+.hub-scrollbar::before, .hub-scroll-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 10px 0;
+  border-radius: var(--radius-capsule);
+  background: var(--selection);
+}
+.hub-scroll-thumb::before { background: var(--secondary); opacity: .7; }
+.hub-scrollbar:is(:hover, [data-scrolling]) .hub-scroll-thumb::before { opacity: 1; }
+@media (forced-colors: active) {
+  .hub-scroll-thumb::before { background: CanvasText; forced-color-adjust: none; }
+}
+.hub-pages .fleet-tabs {
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  flex-wrap: nowrap;
+  gap: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.hub-pages .fleet-tab {
+  height: 40px;
+  padding: 0;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+}
+.hub-pages .fleet-tab::before { display: none; }
+.hub-pages .fleet-tab[aria-pressed="true"] { border-bottom-color: currentColor; }
+.hub-pages .fleet-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+@container hub (max-width: 640px) {
+  .hub-nav { margin-bottom: 12px; }
+  .hub-pages .fleet-tabs { gap: 16px; }
+  .hub-pages .fleet-tab { min-width: 44px; height: 44px; }
+}
 body.account[data-dashboard] form label:not(.email-option) { color: var(--secondary); font-size: 12px; }
 body.account[data-dashboard] form label :is(input, select) { color: var(--foreground); }
 progress {
