@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEv
 import { ScrollArea } from '@base-ui/react/scroll-area';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
+import { FleetSystems } from './FleetSystems.tsx';
+import { DevicePools } from './DevicePools.tsx';
 import { AlertDestinations } from './AlertDestinations.tsx';
 import { LaunchDefaults } from './LaunchDefaults.tsx';
 import { ManageMacs } from './ManageMacs.tsx';
@@ -274,6 +276,7 @@ export function HubAdministration() {
   return <section aria-label="Hub administration">
     <HubPages ariaLabel="Hub pages" options={[
       { value: 'settings', label: 'General' }, { value: 'macs', label: 'Macs & links' },
+      { value: 'pools', label: 'Pools' }, { value: 'systems', label: 'Systems' },
       { value: 'defaults', label: 'App launches' }, { value: 'alerts', label: 'Alerts' },
     ]} value={page} onValueChange={open} />
     <HubPanel label="hub settings" read={read}>{data => <>
@@ -283,6 +286,8 @@ export function HubAdministration() {
       {page !== 'settings' && !webAdministration(data) && <p role="status">Web administration is off. Make changes on the hub computer.</p>}
       {page === 'macs' && <ManageMacs allowed={webAdministration(data)} />}
       {page === 'alerts' && <AlertDestinations allowed={webAdministration(data)} />}
+      {page === 'systems' && <FleetSystems />}
+      {page === 'pools' && <DevicePools allowed={webAdministration(data)} />}
       {page === 'defaults' && <LaunchDefaults allowed={webAdministration(data)} />}
     </>}</HubPanel>
   </section>;

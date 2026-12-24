@@ -357,6 +357,14 @@ same (0600). A second hub on the same folder is refused. See
 
 ### Device pools
 
+Open **Settings → Hub → Pools** to inspect worker queues and edit device access.
+Add a rule for each Mac and check the device tokens it should serve. You can require device tags,
+limit ports, list enrolled phones on an agents-only Mac and add device profiles.
+With **Restrict device ports** on, an empty list blocks every port. Turn it off to use the Mac's
+limits. Select **Keep in draft**, then **Review access**.
+The first rules close every Mac you leave out. Review the list of people and tokens gaining
+or losing access before saving. An empty list closes all Macs to device tokens.
+
 `device-pools.json` must be a regular file of at most 65536 bytes. A running hub follows it, and
 [the fleet page](fleet-hub.md#from-the-fleet-page) can change it. The hub refuses it, keeps the rules
 it had and does not start with it when it holds an unknown field, a Mac twice, an invalid ID,
