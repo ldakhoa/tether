@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use tether_android_host::avd::GpuMode;
 use tether_android_host::host::{Fill, Made};
-use tether_android_host::{AndroidHost, LeaseRequest};
+use tether_android_host::{AndroidHost, Isolation, LeaseRequest};
 use tether_core::device::{DeviceBackend, DeviceRegistry};
 use tether_core::host::NoObserver;
 use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
+use tether_device_agent::AdbHost;
 use tether_fleet_client::worker::Held;
 use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
@@ -26,6 +27,7 @@ use tether_hub_link::spool::Spool;
 use tether_hub_link::system::HostSystem;
 
 use super::actions::{Host, Measured, Parts as HostParts, row};
+use super::adb::WorkerAdb;
 use super::approvals::Approvals;
 use super::events::Output;
 use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
@@ -66,6 +68,8 @@ pub trait Machine: Guest + 'static {
     /// may still be there.
     async fn retire(&self) -> Result<(), String>;
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend>;
+    /// The way to the adb daemon of its device.
+    fn adb(self: Arc<Self>) -> Arc<dyn AdbHost>;
     /// The Android versions there are images for.
     fn versions(&self) -> Vec<String>;
 }
@@ -107,6 +111,10 @@ impl Machine for AndroidHost {
         self
     }
 
+    fn adb(self: Arc<Self>) -> Arc<dyn AdbHost> {
+        Arc::new(WorkerAdb(self))
+    }
+
     fn versions(&self) -> Vec<String> {
         let mut versions = tether_android_host::sdk::host_abi()
             .map(|abi| self.sdk().images(abi))
@@ -119,8 +127,10 @@ impl Machine for AndroidHost {
     }
 }
 
-/// What the baseline asks this machine for.
-pub fn request(held: &Held) -> LeaseRequest {
+/// What the baseline asks this machine for. Whoever has `adb` can become root in the guest and
+/// take away rules that live there, so a machine that keeps the guest from its loopback with such
+/// rules alone starts it without a network.
+pub fn request(held: &Held, adb: bool) -> LeaseRequest {
     let (profile, image) = held.baseline.model_and_image();
     let hardware = held.baseline.hardware();
     let usual = LeaseRequest::default();
@@ -134,6 +144,7 @@ pub fn request(held: &Held) -> LeaseRequest {
             Some("swiftshader_indirect") => Some(GpuMode::Software),
             _ => None,
         },
+        block_network: adb && Isolation::of(false) == Isolation::Guest,
         ..usual
     }
 }
@@ -351,7 +362,7 @@ async fn may_start_ahead(worker: &Worker, system: HostSystem) -> Result<bool, St
 pub async fn live(worker: Worker) -> Result<(), String> {
     let system = HostSystem::here();
     let releases_before = worker.stops.releases();
-    let request = request(&worker.held);
+    let request = request(&worker.held, worker.options.adb);
     worker.machine.check(&request)?;
     if worker.options.warm && !may_start_ahead(&worker, system).await? {
         return Ok(());
@@ -661,6 +672,7 @@ impl Life {
             hub: worker.options.hub.clone(),
             holds,
             tools: Arc::new(tools),
+            adb: worker.options.adb.then(|| worker.machine.clone().adb()),
             device,
             leases: private(&worker.options.state, LEASES)?,
             runtimes: worker.machine.versions(),

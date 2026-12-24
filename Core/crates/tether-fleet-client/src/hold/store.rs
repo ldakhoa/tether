@@ -14,6 +14,8 @@ use std::time::Duration;
 use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
+use crate::lease_channel::adb::Endpoint;
+
 /// A Unix socket path must fit in `sun_path`, 104 bytes on macOS including the final zero.
 pub(super) const MAX_SOCKET_PATH: usize = 103;
 const MAX_NAME: usize = 40;
@@ -86,6 +88,10 @@ pub(super) struct Record {
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_url: Option<String>,
+    /// The adb server `device adb` opened for the held emulator. It ends with the hold, and can
+    /// end before it when the lease channel is lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adb: Option<Endpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<LastAction>,
     /// Why the hub refused the last renewal, until one succeeds.
@@ -353,6 +359,7 @@ impl Store {
                 record.state = "ended".into();
                 record.ended_at = Some(now());
                 record.reason = Some(CRASHED.into());
+                record.adb = None;
                 if let Some(last) = &mut record.last_action
                     && last.outcome == "running"
                 {

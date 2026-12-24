@@ -1,5 +1,4 @@
-//! The lease channel: files, ports and commands, and later adb, of one device a client holds
-//! through the hub.
+//! The lease channel: files, ports, commands and adb of one device a client holds through the hub.
 //!
 //! A client that holds a device asks for a channel on its attach circuit with the request
 //! [`TOOL`]. The hub answers it itself, with a [`Grant`] as the text of a `done` reply, and
@@ -14,7 +13,8 @@
 //! a stable [`Code`] and a sentence. Data follows in chunks ([`data`]) that end with the SHA-256
 //! of everything sent, so nothing is taken for complete until it matched. A port rule ([`ports`])
 //! is a stream that stays open as long as the rule; the connections it carries are streams of
-//! their own, which the Mac opens for a reversed port, and hold raw bytes after their head.
+//! their own, which the Mac opens for a reversed port, and hold raw bytes after their head. An adb
+//! service ([`adb`]) is a stream of raw bytes too, for as long as it runs.
 //!
 //! The Mac keeps everything a channel made under the agent circuit's own scope
 //! ([`scope`]): when the hold ends for any reason it ends the streams, deletes the lease's folder
@@ -25,6 +25,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod activity;
+pub mod adb;
 pub mod archive;
 pub mod commands;
 pub mod data;
@@ -56,6 +57,10 @@ pub const MAX_CONNECTIONS: usize = 64;
 pub const MAX_RULES: usize = 8;
 /// The lowest port on a device a rule can name.
 pub const MIN_DEVICE_PORT: u16 = 1024;
+/// The most adb services of a hold that run at once, beside its files and connections.
+pub const MAX_ADB_SERVICES: usize = 32;
+/// The longest name of an adb service, which holds the whole command of a `shell`.
+pub const MAX_ADB_SERVICE: usize = 16 * 1024;
 /// The largest request or answer that starts a stream.
 pub const MAX_HEAD: usize = 64 * 1024;
 /// The largest data chunk inside a stream.
@@ -111,15 +116,18 @@ pub const QUARANTINED_RUNNING: &str = "An operation of the last hold is still ru
 /// What a quarantined device says when the last hold's port rules could not be ended.
 pub const QUARANTINED_PORTS: &str = "Tether could not make sure that the ports of the last hold on this device are closed. It tries again for a minute; if this stays, shut the device down to use it again.";
 /// What a client hears when the hub forwarded [`TOOL`] to the Mac instead of answering it.
-pub const OLD_HUB: &str = "This hub cannot open files or ports of a held device. Update the hub to the current Tether version.";
+pub const OLD_HUB: &str = "This hub cannot open files, ports or adb of a held device. Update the hub to the current Tether version.";
 /// What the hub answers when the Mac did not say it offers a lease feature.
-pub const OLD_OR_CLOSED_MAC: &str = "The Mac holding this device offers neither files nor ports. Its owner can turn them on with --fleet-agent-files and --fleet-agent-ports, on a current Tether version. Commands run only in an Android emulator that is deleted when its hold ends: connect with --platform android --capabilities single_use.";
+pub const OLD_OR_CLOSED_MAC: &str = "The Mac holding this device offers neither files, ports nor adb for it. Its owner can turn them on with --fleet-agent-files, --fleet-agent-ports and --fleet-agent-adb, on a current Tether version. Commands and adb work only in an Android emulator that is deleted when its hold ends: connect with --platform android --capabilities single_use.";
 /// What the hub answers for a device of a machine that is not a Mac.
-pub const NOT_ON_LINUX: &str = "The Linux machine holding this device offers no files, ports or commands. Use an emulator on a Mac for them. The other steps inside the device work here too.";
+pub const NOT_ON_LINUX: &str = "The Linux machine holding this device offers no files, ports or commands. Use an emulator on a Mac for them. It can offer adb, for emulators without a network, when its owner starts it with --fleet-agent-adb. The other steps inside the device work here too.";
 /// What a client hears when it may use the channel, but not for files.
 pub const NO_FILES: &str = "This hold does not allow files. The Mac's owner can turn them on with --fleet-agent-files, and the hub's operator can allow them for the pool.";
 /// What a client hears when it may use the channel, but not for ports.
-pub const NO_PORTS: &str = "This hold does not allow ports. The Mac's owner can turn them on with --fleet-agent-ports, and the hub's operator can allow them for the pool. A pool that lists the allowed ports also needs a Mac on a current Tether version.";
+pub const NO_PORTS: &str = "This hold does not allow ports. Whoever takes the hold allows them with --allow-ports, the Mac's owner with --fleet-agent-ports, and the hub's operator with the pool's allow list. A Linux machine offers no ports. A pool that lists the allowed ports also needs a Mac on a current Tether version.";
+
+/// What a client hears when it may use the channel, but not for adb.
+pub const NO_ADB: &str = "This hold does not allow adb. Only an Android emulator that is deleted when its hold ends and that cannot reach its machine's other devices has it; the machine's owner can turn it on with --fleet-agent-adb, and the hub's operator can allow it for the pool.";
 
 /// What a client hears when it asks for egress on a hold that does not have it.
 pub const NO_EGRESS: &str = "This device's traffic cannot be led through your computer. Only an Android emulator that is deleted when its hold ends can do that, on a Mac whose owner turned on --fleet-agent-ports: connect with --platform android --capabilities egress. A Mac or a pool that lists the allowed ports does not offer it. A simulator has no network of its own, it shares the one of its Mac.";
@@ -275,6 +283,8 @@ pub enum Code {
     ProxyInUse,
     /// The emulator did not confirm that the proxy of egress is gone.
     ProxyLeft,
+    /// Tether does not pass this adb service on.
+    AdbService,
     Ended,
     Internal,
     /// A code of a later version.
@@ -362,6 +372,9 @@ impl Code {
             }
             Self::ProxyLeft => {
                 "The emulator did not confirm that its proxy setting is gone, and the proxy no longer answers. Turn egress on and off again, or release the device."
+            }
+            Self::AdbService => {
+                "Tether does not pass this adb command on. Shells, installs, copies, logs, debuggers and the device's own sockets work; restarting or reconfiguring the device's adb does not."
             }
             Self::Ended => "The hold ended.",
             Self::Internal => "The Mac could not do this. Try again.",
@@ -452,6 +465,13 @@ pub enum Head {
         input: u64,
         seconds: u32,
     },
+    /// Open a service of the emulator's adb daemon ([`adb::Service`]). Raw bytes follow the
+    /// answer until either side ends.
+    Adb {
+        service: String,
+    },
+    /// Ask what the adb daemon says about its device, answered in [`Answer::adb`].
+    AdbDevice {},
 }
 
 impl Head {
@@ -469,6 +489,7 @@ impl Head {
             Self::Reverse { .. } | Self::Forward { .. } | Self::Connect { .. } => Feature::Ports,
             Self::Run { .. } => Feature::Commands,
             Self::Egress { .. } => Feature::Egress,
+            Self::Adb { .. } | Self::AdbDevice {} => Feature::Adb,
         }
     }
 }
@@ -490,6 +511,20 @@ pub struct Entry {
     pub size: u64,
 }
 
+/// What an adb client is told about the held emulator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdbAbout {
+    #[serde(default)]
+    pub product: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub device: String,
+    /// The features of the daemon an adb client may use through Tether.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
 /// The answer that follows a [`Head`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
@@ -505,6 +540,8 @@ pub struct Answer {
     /// What all entries take together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adb: Option<AdbAbout>,
 }
 
 impl Answer {
@@ -516,6 +553,7 @@ impl Answer {
             size: None,
             entries: None,
             used: None,
+            adb: None,
         }
     }
 }

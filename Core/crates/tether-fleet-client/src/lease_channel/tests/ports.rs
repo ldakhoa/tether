@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
 use tether_hub_link::lease::MAX_CONNECTIONS;
+use tether_hub_link::lease::adb::Services;
 use tether_hub_link::lease::ports::{Arrivals, CONNECTIONS_BUSY, PortDevice, Ports};
 use tether_hub_link::lease::scope::Io;
 use tokio::io::DuplexStream;
@@ -17,8 +18,10 @@ use super::*;
 
 /// A device whose one server echoes, and whose reversed ports the test connects to.
 #[derive(Default)]
-struct Ported {
+pub(super) struct Ported {
     reversed: Mutex<HashMap<u16, Arrivals>>,
+    /// The adb services that were opened.
+    pub(super) services: Mutex<Vec<String>>,
     listens: AtomicBool,
     /// The port its system proxy names.
     proxy: Mutex<Option<u16>>,
@@ -87,15 +90,15 @@ impl Ported {
     }
 }
 
-struct Mac {
-    channel: LeaseChannel,
-    device: Arc<Ported>,
+pub(super) struct Mac {
+    pub(super) channel: LeaseChannel,
+    pub(super) device: Arc<Ported>,
     /// Ends the hold.
-    cancel: CancellationToken,
+    pub(super) cancel: CancellationToken,
     _folder: tempfile::TempDir,
 }
 
-fn mac(allow: Vec<Feature>) -> Mac {
+pub(super) fn mac(allow: Vec<Feature>) -> Mac {
     let folder = tempfile::tempdir().unwrap();
     let lease = folder.path().join("lease");
     let device = Arc::new(Ported::default());
@@ -114,6 +117,7 @@ fn mac(allow: Vec<Feature>) -> Mac {
         on_device: Default::default(),
         markers: HoldMarkers::begin(&lease, "device").unwrap(),
         ports: Some(Ports::new(device.clone(), Default::default(), None)),
+        adb: Some(Services::new(device.clone(), Default::default())),
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });
@@ -131,7 +135,7 @@ fn mac(allow: Vec<Feature>) -> Mac {
     }
 }
 
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
@@ -142,7 +146,7 @@ async fn eventually(what: &str, done: impl Fn() -> bool) {
 }
 
 /// Send `ping` and expect it back.
-async fn echoes(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
+pub(super) async fn echoes(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
     stream.write_all(b"ping").await.unwrap();
     let mut read = [0; 4];
     tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut read))
@@ -153,7 +157,7 @@ async fn echoes(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
 }
 
 /// Whether the other side closed without sending anything.
-async fn closed(stream: &mut (impl AsyncRead + Unpin)) -> bool {
+pub(super) async fn closed(stream: &mut (impl AsyncRead + Unpin)) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(5), stream.read(&mut [0])).await,
         Ok(Ok(0) | Err(_))

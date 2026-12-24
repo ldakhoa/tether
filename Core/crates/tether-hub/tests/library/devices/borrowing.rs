@@ -256,19 +256,16 @@ async fn a_mac_without_room_puts_the_booking_back_in_line_and_another_mac_makes_
 
     // Two full Macs do not pass it back and forth. Each is asked once per pause.
     let also_full = Worker::full(pro(), Failure::LowMemory);
-    let second = host_token(&setup, "Second").await;
-    let second = connect(
-        &setup.fleet,
-        &second,
-        &page,
-        also_full.clone(),
-        Some(PHONES),
-    )
-    .await;
-    eventually("the second was asked", async || {
+    // Keep asking for the receipt while the next Mac joins. A borrower that stops
+    // asking for fifteen seconds is passed over, even with an open slot.
+    let join = async {
+        let token = host_token(&setup, "Second").await;
+        connect(&setup.fleet, &token, &page, also_full.clone(), Some(PHONES)).await
+    };
+    let asked = setup.seen(&id, "the second was asked", |_| {
         !also_full.declined.lock().unwrap().is_empty()
-    })
-    .await;
+    });
+    let (second, _) = tokio::join!(join, asked);
     for _ in 0..3 {
         line(&setup, &id, 1).await;
         sleep(Duration::from_secs(1)).await;

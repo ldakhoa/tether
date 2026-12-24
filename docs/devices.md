@@ -58,6 +58,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
 | [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse, and lead the web traffic of an emulator deleted with its hold through the agent's machine | No |
+| [Your own `adb`, Gradle or Maestro on a held fleet device](fleet-files-and-ports.md#adb-on-a-held-emulator) (opt-in on the Mac and in the agent) | No | No | Emulators that are deleted after the hold | No |
 | [Work inside a held fleet device](fleet-device-control.md#work-inside-the-held-device) (opt-in in the agent) | Apps, permissions, preferences, settings, events, logs and crash reports | No | The same, and commands in its shell (approved at the Mac) | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
 

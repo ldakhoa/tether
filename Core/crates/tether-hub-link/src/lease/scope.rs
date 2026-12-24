@@ -28,6 +28,9 @@
 //! turns with the hold's tool calls ([`super::turn`]). The hold waits for it, and so for the last
 //! finger to be lifted, as it waits for an operation.
 //!
+//! The services of a hold's adb ([`super::adb`]) end with the hold and need neither: its device is
+//! deleted, and with it whatever they left.
+//!
 //! Port rules ([`super::ports`]) end with the hold too, before the device is released, and a
 //! device that does not confirm it is quarantined while Tether tries again. They need no marker
 //! on the disk: each belongs to a socket of this process, and ends with it in a crash.
@@ -68,6 +71,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::activity::Activity;
+use super::adb::Services;
 use super::markers::{self, HoldMarkers, Leftover, LeftoverKind, Until, Wait};
 use super::port_list::PortList;
 use super::ports::Ports;
@@ -81,7 +85,8 @@ use super::{
     QUARANTINED_UNSURE, STALL, TOOL,
 };
 use crate::agent::{
-    ClaimError, DeviceAgent, Rebuilt, Reply, Request, SAVE_BASELINE, SAVE_REFUSED, build, restart,
+    ClaimError, DeviceAgent, Rebuilt, Reply, Request, SAVE_BASELINE, SAVE_COMMANDS, SAVE_REFUSED,
+    build, restart,
 };
 use crate::lab::{LAB_CLEANING, LAB_READY, LAB_UNFINISHED, valid_alias};
 use crate::protocol::DeviceSummary;
@@ -805,6 +810,8 @@ struct ScopeState {
     activity: Activity,
     /// The hold's port rules, on a device whose ports Tether reaches.
     ports: Option<Arc<Ports>>,
+    /// The hold's adb services, on a device that has them.
+    adb: Option<Arc<Services>>,
     /// The hold's operations on the device ([`server::Channel::operations`]).
     operations: TaskTracker,
     /// The builds of the hub the device works with. Apart from `operations`, which a channel that
@@ -897,6 +904,12 @@ impl ScopedAgent {
             .and_then(|device| device.ports())
             .map(|device| Ports::new(device, activity.clone(), self.registry.ports.clone()));
         state.ports = ports.clone();
+        let adb = device
+            .as_ref()
+            .filter(|_| self.registry.features.contains(&Feature::Adb))
+            .and_then(|device| device.adb())
+            .map(|device| Services::new(device, activity.clone()));
+        state.adb = adb.clone();
         let registry = self.registry.clone();
         let circuit = self.circuit.clone();
         let channel_store = store.clone();
@@ -927,6 +940,7 @@ impl ScopedAgent {
                         on_device: on_device.clone(),
                         markers: markers.clone(),
                         ports: ports.clone(),
+                        adb: adb.clone(),
                         activity: activity.clone(),
                         transfers: Arc::new(Semaphore::new(MAX_STREAMS)),
                     };
@@ -1014,7 +1028,7 @@ impl ScopedAgent {
     async fn clean_up(&self) -> (Cleanup, Option<Arc<Ports>>) {
         lock(&self.registry.slots).remove(&self.circuit);
         self.registry.slot_ready.notify_waiters();
-        let (task, store, ports, operations) = {
+        let (task, store, ports, adb, operations) = {
             let mut state = lock(&self.state);
             state.released = true;
             state.cancel.cancel();
@@ -1022,6 +1036,7 @@ impl ScopedAgent {
                 state.task.take(),
                 state.store.take(),
                 state.ports.take(),
+                state.adb.clone(),
                 [
                     state.operations.clone(),
                     state.builds.clone(),
@@ -1065,7 +1080,14 @@ impl ScopedAgent {
                 Err(_) => Cleanup::Undeletable(store),
             }
         };
-        tokio::join!(finish, close_ports)
+        // What a shell left running goes with its device, which nobody else gets.
+        let close_adb = async {
+            if let Some(adb) = adb {
+                let _ = tokio::time::timeout_at(deadline, adb.close()).await;
+            }
+        };
+        let (cleanup, ports, ()) = tokio::join!(finish, close_ports, close_adb);
+        (cleanup, ports)
     }
 }
 
@@ -1137,7 +1159,7 @@ impl DeviceAgent for ScopedAgent {
             };
         }
         if request.tool == SAVE_BASELINE {
-            // Nothing else may change the device from here on: no command, copy or install runs
+            // Nothing else may change the device from here on: no command, adb, copy or install runs
             // now and no finger is down, and after a save that began none of them starts until
             // the hold is over.
             let (one, turn) = {
@@ -1155,9 +1177,17 @@ impl DeviceAgent for ScopedAgent {
                     };
                 }
             };
+            let adb = lock(&self.state).adb.clone();
+            if adb.as_ref().is_some_and(|adb| !adb.hold_still()) {
+                return Reply::Failed {
+                    message: SAVE_COMMANDS.into(),
+                };
+            }
             let reply = self.inner.call(request, cancel).await;
             if matches!(reply, Reply::Done { .. }) {
                 lock(&self.state).saved = Some(kept);
+            } else if let Some(adb) = adb {
+                adb.go_on();
             }
             return reply;
         }
@@ -1256,8 +1286,10 @@ impl DeviceAgent for ScopedAgent {
     }
 
     fn lease_installs(&self) -> u64 {
-        lock(&self.state)
-            .installs
-            .load(std::sync::atomic::Ordering::SeqCst)
+        let state = lock(&self.state);
+        if let Some(adb) = &state.adb {
+            adb.count_installs(&state.installs);
+        }
+        state.installs.load(std::sync::atomic::Ordering::SeqCst)
     }
 }

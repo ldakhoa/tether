@@ -868,12 +868,14 @@ struct FleetWorker {
     create: Option<String>,
 }
 
-/// What a Mac offers for a device an agent holds means nothing while agents are kept out.
-fn check_hold_extras(p: &Parsed) -> Result<(), String> {
+/// What a Mac offers for a device an agent holds means nothing while agents are kept out, and
+/// adb is for an emulator of `worker` alone: nothing undoes what a shell did to a device.
+fn check_hold_extras(p: &Parsed, worker: &FleetWorker) -> Result<(), String> {
     for flag in [
         "fleet-agent-files",
         "fleet-agent-ports",
         "fleet-agent-screen",
+        "fleet-agent-adb",
     ] {
         if p.has(flag) && !p.has("fleet-agent-access") {
             return Err(format!("--{flag} needs --fleet-agent-access"));
@@ -885,6 +887,18 @@ fn check_hold_extras(p: &Parsed) -> Result<(), String> {
         }
         tether_hub_link::lease::port_list::PortList::parse(list)
             .map_err(|problem| format!("--fleet-agent-port-list: {problem}"))?;
+    }
+    let makes_emulator = worker.emulator.is_some()
+        || worker.create.as_deref().is_some_and(|rules| {
+            tether_hub_link::creation::Rules::parse(rules).is_ok_and(|rules| rules.android())
+        });
+    if p.has("fleet-agent-adb") && !makes_emulator {
+        return Err(
+            "--fleet-agent-adb needs a disposable Android worker, which deletes its device after \
+             one hold: --fleet-emulator, --fleet-baseline with an Android baseline, or \
+             --fleet-create with rules for Android"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -1225,7 +1239,7 @@ fn serve(p: &Parsed) -> Built {
     }
     let real_devices = real_devices(p)?;
     let worker = check_agents_only(p)?;
-    check_hold_extras(p)?;
+    check_hold_extras(p, &worker)?;
     if p.has("fleet-agent-access") && (hub.is_none() || real_devices == Some(true)) {
         return Err(
             "--fleet-agent-access needs --hub and cannot be combined with --real-devices".into(),
@@ -1304,6 +1318,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agent_ports: p.has("fleet-agent-ports"),
         fleet_agent_port_list: p.value("fleet-agent-port-list").map(str::to_owned),
         fleet_agent_screen: p.has("fleet-agent-screen"),
+        fleet_agent_adb: p.has("fleet-agent-adb"),
         screen_previews: p.has("screen-previews"),
         hub_updates: p.has("hub-updates"),
         fleet_agents_only: p.has("fleet-agents-only"),
@@ -1535,7 +1550,7 @@ fn hub(p: &Parsed) -> Built {
     if p.has("fleet-agent-access") && real_devices == Some(true) {
         return Err("--fleet-agent-access cannot be combined with --real-devices".into());
     }
-    check_hold_extras(p)?;
+    check_hold_extras(p, &worker)?;
     let offer = mac_offer(p)?;
     let components = components(p, "mac-component-installs", join)?;
     check_screen_previews(p)?;
@@ -1558,6 +1573,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agent_ports: p.has("fleet-agent-ports"),
             fleet_agent_port_list: p.value("fleet-agent-port-list").map(str::to_owned),
             fleet_agent_screen: p.has("fleet-agent-screen"),
+            fleet_agent_adb: p.has("fleet-agent-adb"),
             screen_previews: p.has("screen-previews"),
             fleet_agents_only: p.has("fleet-agents-only"),
             lab_devices: p.has("lab-devices"),
@@ -1644,6 +1660,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-agent-ports",
     "fleet-agent-port-list",
     "fleet-agent-screen",
+    "fleet-agent-adb",
     "screen-previews",
     "fleet-agents-only",
     "lab-devices",
@@ -3814,7 +3831,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-adb] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
             tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
             tether_fleet_client::fleet_mcp::PHYSICAL,
@@ -3835,6 +3852,7 @@ pub static COMMANDS: &[Cmd] = &[
             tether_fleet_client::fleet_mcp::ALLOW_LOGS,
             tether_fleet_client::fleet_mcp::ALLOW_GUEST_COMMANDS,
             tether_fleet_client::fleet_mcp::ALLOW_SAVE_BASELINE,
+            tether_fleet_client::fleet_mcp::ALLOW_ADB,
             tether_fleet_client::fleet_mcp::ALLOW_SCREENSHOTS,
             tether_fleet_client::token::OPTION,
             Opt::value("watch-hub", "origin", "With replay: permit one-use live links for the unredacted test screen on a trusted hub. Requires TETHER_HUB_API_TOKEN."),
@@ -4157,6 +4175,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "fleet-agent-screen",
                 "With --fleet-agent-access: let an agent's own program watch the virtual device it holds live and touch it, until the hold ends. Off by default.",
+            ),
+            Opt::flag(
+                "fleet-agent-adb",
+                "With --fleet-agent-access and a disposable Android worker: let the agent that holds the emulator use adb on it. adb includes a shell that runs any command there without being asked. Off by default.",
             ),
             Opt::flag(
                 "screen-previews",
@@ -5006,6 +5028,10 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::flag(
                 "fleet-agent-screen",
                 "With --fleet-agent-access: let an agent's own program watch the virtual device it holds live and touch it, until the hold ends. Off by default.",
+            ),
+            Opt::flag(
+                "fleet-agent-adb",
+                "With --fleet-agent-access and a disposable Android worker: let the agent that holds the emulator use adb on it. adb includes a shell that runs any command there without being asked. Off by default.",
             ),
             Opt::flag(
                 "screen-previews",
@@ -8249,7 +8275,20 @@ mod tests {
         else {
             panic!("mcp fleet plans a FleetMcp action");
         };
-        assert!(devices.is_some_and(|access| access.ports && access.files.is_none()));
+        assert!(
+            devices.is_some_and(|access| access.ports && !access.adb && access.files.is_none())
+        );
+        let Action::FleetMcp { devices, .. } =
+            ports(&["--allow-devices", "--allow-adb"]).unwrap().action
+        else {
+            panic!("mcp fleet plans a FleetMcp action");
+        };
+        assert!(devices.is_some_and(|access| access.adb && !access.ports));
+        assert!(
+            ports(&["--allow-adb"])
+                .unwrap_err()
+                .contains("--allow-adb requires --allow-devices")
+        );
         assert!(
             ports(&["--allow-ports"])
                 .unwrap_err()
@@ -8374,6 +8413,7 @@ mod tests {
             "--fleet-agent-files",
             "--fleet-agent-ports",
             "--fleet-agent-screen",
+            "--fleet-agent-adb",
         ] {
             let refusal = format!("{flag} needs --fleet-agent-access");
             assert_eq!(
@@ -8389,17 +8429,63 @@ mod tests {
                 assert_eq!(request.fleet_agent_files, flag == "--fleet-agent-files");
                 assert_eq!(request.fleet_agent_ports, flag == "--fleet-agent-ports");
                 assert_eq!(request.fleet_agent_screen, flag == "--fleet-agent-screen");
+                assert_eq!(request.fleet_agent_adb, flag == "--fleet-agent-adb");
             };
-            let arguments = [hub.as_slice(), &["--fleet-agent-access", flag]].concat();
+            let worker = [
+                "--fleet-agents-only",
+                "--fleet-emulator",
+                "pixel_9@system-images;android-36;google_apis;arm64-v8a",
+            ];
+            let agents = if flag == "--fleet-agent-adb" {
+                [&["--fleet-agent-access", flag][..], &worker].concat()
+            } else {
+                vec!["--fleet-agent-access", flag]
+            };
+            let arguments = [hub.as_slice(), &agents].concat();
             let Action::Serve(request) = built("serve", &arguments).unwrap().action else {
                 panic!("serve plans a Serve action");
             };
             offered(&request);
-            let arguments = ["serve", "--join", "--fleet-agent-access", flag];
+            let arguments = [&["serve", "--join"][..], &agents].concat();
             let Action::Hub(request) = built("hub", &arguments).unwrap().action else {
                 panic!("hub plans a Hub action");
             };
             offered(&request.mac.expect("--join serves this Mac"));
+        }
+    }
+
+    #[test]
+    fn adb_is_for_the_emulator_of_a_disposable_worker() {
+        let agents = [
+            "--hub",
+            "https://fleet.example.com",
+            "--fleet-agent-access",
+            "--fleet-agent-adb",
+        ];
+        let simulator = [
+            "--fleet-agents-only",
+            "--fleet-simulator",
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-26-0",
+        ];
+        for worker in [&[][..], &["--fleet-agents-only"], &simulator] {
+            let refused = built("serve", &[&agents[..], worker].concat()).unwrap_err();
+            assert!(
+                refused.contains("needs a disposable Android worker"),
+                "{refused}"
+            );
+        }
+        // A worker that makes its device for a booking has one of what its rules allow.
+        for (platform, offered) in [("android", true), ("ios", false)] {
+            let rules = format!(r#"{{"platform":"{platform}","models":["*"],"os":["26.*"]}}"#);
+            let worker = [
+                "--fleet-agents-only",
+                "--fleet-worker-pool",
+                "/tmp/worker-pool",
+                "--fleet-create",
+                &rules,
+            ];
+            let answer = built("serve", &[&agents[..], &worker].concat());
+            assert_eq!(answer.is_ok(), offered, "{platform}");
         }
     }
 
@@ -9062,6 +9148,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,
@@ -9138,6 +9225,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,

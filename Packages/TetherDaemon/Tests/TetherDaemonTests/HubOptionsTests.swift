@@ -25,7 +25,7 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         #expect(try extras("--fleet-agent-ports") == .ports)
         #expect(try extras("--fleet-agent-screen") == .screen)
         #expect(try extras("--fleet-agent-ports", "--fleet-agent-files") == [.files, .ports])
-        for flag in ["--fleet-agent-files", "--fleet-agent-ports", "--fleet-agent-screen"] {
+        for flag in ["--fleet-agent-files", "--fleet-agent-ports", "--fleet-agent-screen", "--fleet-agent-adb"] {
             let refusal = #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + [flag], environment: env) }
             #expect(refusal?.message == "\(flag) needs --fleet-agent-access.")
         }
@@ -54,6 +54,16 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
             environment: env
         ).given
         #expect(given == ["platforms": "all", "ios-fps": "30", "fleet-agent-access": "on", "boot-avd": "One,Two"])
+    }
+
+    @Test func adbOfAHeldDeviceNeedsAnEmulatorThatIsDeletedAfterTheHold() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let agents = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agent-adb"]
+        let worker = ["--fleet-agents-only", "--fleet-emulator", "pixel_9@system-images;android-36;google_apis;arm64-v8a"]
+        #expect(try DaemonOptions.parse(agents + worker, environment: env).fleetHoldExtras == .adb)
+        for other in [[], ["--fleet-agents-only"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(agents + other, environment: env) }
+        }
     }
 
     @Test func screenPreviewsAreOffAndNeedAHubThatPeopleUse() throws {

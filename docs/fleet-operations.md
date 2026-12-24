@@ -332,7 +332,8 @@ every Mac and CI runner that connects. Teammates' browsers need it too.
 - **Linux** uses the system's trusted certificates. On Debian and Ubuntu, copy the root to
   `/usr/local/share/ca-certificates/` with a `.crt` name and run `sudo update-ca-certificates`.
   `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` also work, but they replace the system list for
-  that command rather than add to it.
+  that command rather than add to it. A small container image such as `debian:12-slim` has no list at
+  all: install its `ca-certificates` package, for a hub with a public certificate too.
 - **Windows** uses the Trusted Root Certification Authorities store.
 
 When a connection fails on the certificate, the message says which problem it is: an authority

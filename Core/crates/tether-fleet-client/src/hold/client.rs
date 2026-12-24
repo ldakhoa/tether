@@ -195,6 +195,10 @@ pub const OPTIONS: &[Opt] = &[
         "Allow device save-baseline, where the Mac's workers file and the hub's pool allow it too.",
     ),
     Opt::flag(
+        "allow-adb",
+        "Allow device adb (single-use Android emulators). adb can install and change anything on the emulator.",
+    ),
+    Opt::flag(
         "share-live",
         "Share a live view of this hold with the team.",
     ),
@@ -300,8 +304,8 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
                            approval on the Mac (the Mac must allow files of held devices)
   device list              Every device session on this machine
   device status [NAME]     Device, time left, last action and why it ended
-  device env [NAME]        Lines that set the held session's variables in a shell
-                           [--shell sh|fish|powershell|json]
+  device env [NAME]        Lines that set the held session's variables in a shell, with those of
+                           device adb once that is open [--shell sh|fish|powershell|json]
   device disconnect [NAME] Release the device (--all for every session)
 
   device elements          The screen's elements, with refs such as @e3
@@ -341,6 +345,9 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
   device egress on | off   Lead an emulator's web traffic through this computer, to the hosts of
                            --allow-hosts, or to every one it reaches (--allow-ports --allow-egress)
   device ports             The open port rules, and why one ended
+  device adb [NAME]        Print the environment that leads adb, Gradle, Maestro or Appium on this
+                           computer to a held Android emulator, until the hold ends (--allow-adb):
+                           eval \"$(tether-fleet device adb)\"
 
   Inside a held simulator or emulator (--allow-device-changes); each has its own --help:
   device apps [--system] [--running]
@@ -758,7 +765,18 @@ fn environment(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
         "ended" => return Err(ended(&record)),
         _ => return Err(connecting(&name)),
     }
-    print!("{}", shell.write(&variables(&record)));
+    let mut variables = variables(&record);
+    if let Some(endpoint) = &record.adb {
+        if endpoint.answers() {
+            variables.extend(endpoint.environment());
+        } else if !matches!(shell, Shell::Json) {
+            eprintln!(
+                "adb for {name} ended before the hold, so its variables are left out. \
+                 tether-fleet device adb {name} opens it again."
+            );
+        }
+    }
+    print!("{}", shell.write(&variables));
     Ok(exit::OK)
 }
 
@@ -1317,6 +1335,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
             arguments.insert("action".into(), json!("list"));
             "device_ports"
         }
+        "adb" => "device_adb",
         "egress" => {
             let action = match rest {
                 ["on"] => "egress_on",
@@ -1349,7 +1368,12 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         }
     };
     only(parsed, &allowed, verb)?;
-    let name = resolve(store, parsed.value("name"))?;
+    let given = match (verb, rest, parsed.value("name")) {
+        ("adb", [name], None) => Some(*name),
+        ("adb", [_, ..], _) => return Err(usage("device adb takes one NAME")),
+        (_, _, name) => name,
+    };
+    let name = resolve(store, given)?;
     if let Some(id) = &version {
         let json = parsed.has("json");
         if !agreed(parsed.has("yes"), json)? {
@@ -1388,7 +1412,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         if let Some((file, force)) = &recording {
             answer.text = Some(keep_recording(answer.text.as_deref(), file, *force)?);
         }
-        if matches!(tool, "device_files" | "device_ports") && !parsed.has("json") {
+        if matches!(tool, "device_files" | "device_ports" | "device_adb") && !parsed.has("json") {
             answer.text = answer.text.as_deref().map(channel_text);
         }
     }
@@ -1565,7 +1589,7 @@ fn rule_arguments(
     Ok(call)
 }
 
-/// What a person reads instead of the JSON of `device_files` and `device_ports`.
+/// What a person reads instead of the JSON of `device_files`, `device_ports` and `device_adb`.
 fn channel_text(text: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return text.to_owned();
@@ -1604,6 +1628,13 @@ fn channel_text(text: &str) -> String {
             value["usedBytes"].as_u64().unwrap_or_default()
         ));
         return lines.join("\n");
+    }
+    // Lines a shell can read. The holder made the values: a port, an address and a serial.
+    if let Some(variables) = value["environment"].as_object() {
+        let line = |(name, value): (&String, &Value)| {
+            format!("export {name}={}", value.as_str().unwrap_or_default())
+        };
+        return variables.iter().map(line).collect::<Vec<_>>().join("\n");
     }
     if let Some(rules) = value["rules"].as_array() {
         if rules.is_empty() {
@@ -1797,6 +1828,7 @@ fn connect(
             "allow-recordings",
             "allow-files",
             "allow-ports",
+            "allow-adb",
             "allow-hosts",
             "allow-egress",
             "allow-device-changes",
@@ -2204,6 +2236,8 @@ const PHYSICAL_REFUSES: &[&str] = &[
     "install-url",
     "allow-files",
     "allow-ports",
+    "allow-adb",
+    "share-verified-flows",
     "allow-hosts",
     "allow-egress",
     "allow-device-changes",
@@ -2251,6 +2285,7 @@ pub(super) fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
     let permissions = Permissions {
         files: spec::FleetDeviceAccess::folder(parsed).map_err(usage)?,
         ports: parsed.has("allow-ports"),
+        adb: parsed.has("allow-adb"),
         hosts: spec::FleetDeviceAccess::hosts(parsed).map_err(usage)?,
         egress: spec::FleetDeviceAccess::egress(parsed).map_err(usage)?,
         device_changes: parsed.has("allow-device-changes"),
@@ -2671,7 +2706,7 @@ mod tests {
     }
 
     #[test]
-    fn port_rules_and_entries_are_shown_as_sentences() {
+    fn port_rules_and_entries_are_shown_as_sentences_and_adb_as_shell_lines() {
         let rule = json!({"direction":"reverse","devicePort":8081,"localPort":3000,"open":false,"note":"Why."});
         assert_eq!(
             channel_text(&json!({"rules":[rule]}).to_string()),
@@ -2693,6 +2728,12 @@ mod tests {
             "a (file, 3 bytes)\n1 entries, 3 bytes in all"
         );
         assert_eq!(channel_text("plain"), "plain");
+        let adb = json!({"adb":{"port":50123,"serial":"tether-50123"},"environment":{
+            "ADB_SERVER_SOCKET":"tcp:127.0.0.1:50123","ANDROID_SERIAL":"tether-50123"}});
+        assert_eq!(
+            channel_text(&adb.to_string()),
+            "export ADB_SERVER_SOCKET=tcp:127.0.0.1:50123\nexport ANDROID_SERIAL=tether-50123"
+        );
     }
 
     #[test]

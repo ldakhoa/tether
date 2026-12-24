@@ -160,7 +160,7 @@ pub fn probe_hub_health(
         let reply = if address.is_secure() {
             let name =
                 ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
-            let connector = tls::connector().map_err(|_| "Cannot initialize system TLS trust.")?;
+            let connector = tls::connector()?;
             let stream = connector
                 .connect(name, stream)
                 .await
@@ -255,8 +255,10 @@ impl HttpClient {
 
     fn of_hub(url: RemoteUrl, authorization: Option<HeaderValue>) -> Result<Self, String> {
         let headers = service_headers::fleet()?;
-        let mut client = Self::with(url, authorization)
-            .map_err(|_| String::from("could not initialize hub transport"))?;
+        let mut client = Self::with(url, authorization).map_err(|error| match error {
+            RpcError::Unreachable(sentence) => sentence,
+            _ => String::from("could not initialize hub transport"),
+        })?;
         client.headers = headers;
         Ok(client)
     }
@@ -1091,7 +1093,7 @@ fn io(error: impl std::fmt::Display) -> RpcError {
 }
 
 fn tls_connector() -> Result<TlsConnector, RpcError> {
-    tls::connector().map_err(io)
+    tls::connector().map_err(RpcError::Unreachable)
 }
 
 /// The reason in a hub's `{"error": "..."}` answer, when it is one short plain sentence. A body

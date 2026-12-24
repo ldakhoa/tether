@@ -1037,6 +1037,15 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   device use `device_app`, `device_state` and `device_logs`.
   For a pipe use `["sh","-c","..."]`. A non-zero `exitStatus` is the command's own answer. Never run
   a command again when its outcome is unknown: check the device first.
+- `device_adb`: `sessionId`*, with `--allow-adb` and a held single-use Android emulator whose
+  capabilities name "adb". Opens an adb server on your machine for that emulator and returns the
+  "environment" (`ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_PORT`, `ANDROID_SERIAL`): set it only for
+  the adb, Gradle, Maestro or Appium commands you start yourself. Installs and shells there ask
+  nobody. `adb forward` and `adb reverse` need `--allow-ports` and ports on the hold too, `tcp:`
+  only; its "root", "reboot", "connect" and "kill-server" are refused. The server ends with the hold;
+  after a lost connection call it again for a new port. After any adb command, "restart_with_build"
+  is refused until the hold ends, and once adb was opened no flow capture begins: capture on a hold
+  of its own.
 - `save_baseline`: `sessionId`*, `name`* (`shop@1`, always a new number), with
   `--allow-save-baseline`. Keeps this disposable device for later bookings and ends the hold. Only when
   the user asked for it: every token of the pool can read what is inside. Then call `get_booking` until
@@ -1191,20 +1200,23 @@ tether-fleet device disconnect ci
 
 - Select like `tether-fleet flow run` (`--device`, `--platform`, `--model`, `--tag`, `--pool`,
   `--require`), or pass a reservation with `--booking ID`. `--wait SECONDS` queues for a busy
-  device. `--service-tier lean` restarts the device with fewer services. Permissions are fixed at connect: `--allow-screenshots`, `--allow-installs` (the Mac
-  still approves), `--allow-clear-state` for flows that clear app data, `--allow-recordings`,
+  device. `--service-tier lean` restarts the device with fewer services. Permissions are fixed at
+  connect: `--allow-screenshots`, `--allow-installs` (the Mac still approves), `--allow-clear-state`
+  for flows that clear app data, `--allow-recordings`,
   `--allow-files FOLDER` (`device files ...`) and `--allow-ports` (`device reverse 8081`,
   `device forward 9000`, `device ports`, `device reverse --close 8081`; with
   `--allow-hosts api.internal:443` also `device reverse 8443:api.internal:443`,
   with `--allow-egress` also `device egress on`). `--allow-device-changes`
   adds `device apps`, `device permissions`, `device defaults`, `device settings`, `device language`,
   `device location`, `device push` and more (`device --help`), `--allow-logs` adds `device logs`,
-  `device crashes` and `device crash`, and `--allow-guest-commands` adds `device shell -- COMMAND` on
-  an Android emulator that is deleted with its hold (`--platform android
-  --capabilities single_use --boot`). `--allow-save-baseline` adds `device save-baseline shop@1 --yes`,
-  which keeps a disposable device for later bookings and ends the hold. They take the words of the local `tether` commands;
-  `device logs --help` lists one command's options. A Linux worker's emulator refuses some steps with
-  a sentence that says so: do not retry them there.
+  `device crashes` and `device crash`, and `--allow-guest-commands` adds `device shell -- COMMAND`
+  on an Android emulator that is deleted with its hold (`--platform android --capabilities
+  single_use --boot`). `--allow-adb` leads your own tools to one whose worker offers adb: `eval
+  "$(tether-fleet device adb)"`, then adb, Gradle or Maestro in that shell (`--capabilities adb`
+  selects such a device). `--allow-save-baseline` adds `device save-baseline shop@1 --yes`, which
+  keeps a disposable device for later bookings and ends the hold. They take the words of the local
+  `tether` commands; `device logs --help` lists one command's options. A Linux worker's emulator
+  refuses some steps with a sentence that says so: do not retry them there.
   `--typing direct|keys` picks how `device type` enters text.
 - Pass `--lease-seconds`: without it the hub's default length applies, or 10 minutes if it has none.
   The hub's own limit decides (one hour unless changed); its refusal says what it is.
@@ -1227,11 +1239,13 @@ tether-fleet device disconnect ci
   (`"allowDownload": true` in `match`). "installs_off" says who has to allow it; tell the person.
 - To queue without holding: `bookings create ID --platform ios --wait-seconds 120`, `bookings wait ID`,
   then `device connect NAME --booking ID` within 15 seconds. `bookings handover ID` prints a secret
-  that opens that booking alone to somebody else; make one only when the person asked for it.
+  that opens that booking alone to somebody else; make one only when the person asked for it, and
+  say that `--allow adb` or `--allow commands` gives them a shell on the device.
   `--booking-meta ticket=QA-1` keeps a short pair with a booking, for you and administrators.
 - The name (`-n NAME`) can be left out when `TETHER_FLEET_DEVICE` is set or only one hold exists.
 - In a shell or script, `eval "$(tether-fleet device env ci)"` sets `TETHER_FLEET_DEVICE`, the
-  session, booking, hub and platform (`--shell fish`, "powershell" or "json"). It grants nothing.
+  session, booking, hub and platform (`--shell fish`, "powershell" or "json"), and the variables of
+  `device adb` while that is open. It grants nothing.
 - Type a password with `printf '%s' "$PASSWORD" | tether-fleet device type --stdin` (or
   `--file PATH`), never as an argument, which shows in the process list.
 - One action runs at a time; another is refused. `device status NAME` shows the last action and
@@ -1328,11 +1342,12 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
 joined, or only the Mac with `--allow-display-sleep`). Behind an access proxy, `--hub-headers <file>`
 sends the proxy's service headers from a private JSON file; never print the file. Only with explicit consent, `--fleet-agent-access`
-lets device tokens control this Mac's virtual devices; `--fleet-agent-files`,
-`--fleet-agent-ports` and `--fleet-agent-screen` add files, ports and the live screen of a held
-one (the screen is for programs, over `GET /api/v1/bookings/{id}/screen`; agents use `screenshot`),
-and `--fleet-agent-port-list 8081,3000-3999` keeps its port rules to those device ports. On
-dedicated hosts add `--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
+lets device tokens control this Mac's virtual devices; `--fleet-agent-files`, `--fleet-agent-ports`
+and `--fleet-agent-screen` add files, ports and the live screen of a held one (the screen is for
+programs, over `GET /api/v1/bookings/{id}/screen`; agents use `screenshot`), and
+`--fleet-agent-port-list 8081,3000-3999` keeps its port rules to those device ports.
+`--fleet-agent-adb` adds adb on a disposable Android worker's emulator. On dedicated hosts add
+`--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
 For reusable AVDs only, `--android-only --fleet-avd-idle-exit` asks the SDK to
 set a 120-second gRPC idle timer on new launches. Exit can take longer.
 The daemon refreshes the timer. After a crash, verify exit and quarantine manually.

@@ -166,6 +166,7 @@ impl Lab {
             lab: Some(self.host.clone()),
             watching: true,
             ports: None,
+            adb: None,
             start_seconds: 360,
             folder: self.lease_folder(),
             shell: None,

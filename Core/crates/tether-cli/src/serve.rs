@@ -66,6 +66,8 @@ pub struct Request {
     pub fleet_agent_port_list: Option<String>,
     /// Let a program of an agent watch the virtual device it holds live and touch it.
     pub fleet_agent_screen: bool,
+    /// Let an agent use adb on the emulator it holds. Only for a worker with one of its own.
+    pub fleet_agent_adb: bool,
     /// `--screen-previews`: answer the hub with small stills of devices no person holds.
     pub screen_previews: bool,
     /// `--hub-updates`: the hub's administrators may update Tether on this Mac.
@@ -343,6 +345,9 @@ pub fn plan(
         }
         if request.fleet_agent_ports {
             arguments.push("--fleet-agent-ports".into());
+        }
+        if request.fleet_agent_adb {
+            arguments.push("--fleet-agent-adb".into());
         }
         if let Some(list) = &request.fleet_agent_port_list {
             arguments.extend(["--fleet-agent-port-list".into(), list.clone()]);
@@ -1037,6 +1042,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,
@@ -1120,6 +1126,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 fleet_agents_only: true,
                 lab_devices: false,
                 components: Default::default(),
@@ -1149,6 +1156,7 @@ mod tests {
                 fleet_agent_ports: true,
                 fleet_agent_port_list: Some("8081,3000-3999".into()),
                 fleet_agent_screen: true,
+                fleet_agent_adb: true,
                 screen_previews: true,
                 hub_updates: true,
                 ..Request::default()
@@ -1163,14 +1171,14 @@ mod tests {
                 "--fleet-agent-access",
                 "--fleet-agent-files",
                 "--fleet-agent-ports",
-                "--fleet-agent-port-list"
+                "--fleet-agent-adb"
             ]));
-        assert!(
-            files
-                .arguments
-                .windows(2)
-                .any(|w| w == ["--fleet-agent-port-list", "8081,3000-3999"])
-        );
+        assert!(files.arguments.windows(3).any(|w| w
+            == [
+                "--fleet-agent-port-list",
+                "8081,3000-3999",
+                "--fleet-agent-screen"
+            ]));
         for flag in ["--screen-previews", "--hub-updates"] {
             assert!(files.arguments.iter().any(|arg| arg == flag), "{flag}");
         }
@@ -1190,6 +1198,7 @@ mod tests {
                 || arg == "--fleet-agent-ports"
                 || arg == "--fleet-agent-port-list"
                 || arg == "--fleet-agent-screen"
+                || arg == "--fleet-agent-adb"
                 || arg == "--screen-previews"
                 || arg == "--hub-updates"
         }));
@@ -1202,6 +1211,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 fleet_agents_only: true,
                 lab_devices: false,
                 components: Default::default(),

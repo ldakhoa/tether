@@ -266,4 +266,5 @@ and a `bookingId`. The agent calls again with that `bookingId` and goes on where
 - Another person's hold. You see and control only the device you hold.
 - The Mac's own devices. `tether lend` lends only what it makes, and a Mac that joined a hub in
   another way lends what its owner offers.
-- `adb` and `simctl`. The commands of `tether-fleet device` do their work on the device you hold.
+- `adb` and `simctl` of the lending Mac. The commands of `tether-fleet device` do their work on the
+  device you hold.

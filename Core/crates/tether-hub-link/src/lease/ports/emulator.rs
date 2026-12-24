@@ -10,6 +10,9 @@
 //! itself listens on. An app on the device could still pass a connection on to it. The commands a
 //! hold may run ([`shell`]) have connections of their own.
 //!
+//! A hold with adb ([`super::super::adb`]) has a second connection, [`EmulatorAdb`], for its
+//! services. It has no rules, so the daemon can open nothing through it.
+//!
 //! The wire format is adb's own: packets of a 24-byte header and a payload, and streams that each
 //! have one unanswered write at most, which is what holds a fast sender back.
 
@@ -24,7 +27,8 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::super::Code;
+use super::super::adb::AdbDevice;
+use super::super::{AdbAbout, Code};
 use super::{Arrivals, Io, PortDevice};
 
 pub mod shell;
@@ -45,6 +49,8 @@ struct AdbSocket {
     socket: Box<dyn Io>,
     /// The largest payload the daemon takes, from its greeting.
     max_payload: usize,
+    /// What the greeting says about the device.
+    banner: Vec<u8>,
 }
 
 /// Opens connections to the adb daemon of one held emulator.
@@ -89,6 +95,7 @@ async fn sign_in(mut socket: Box<dyn Io>, login: &dyn AdbLogin) -> Option<AdbSoc
                 return Some(AdbSocket {
                     socket,
                     max_payload: packet.to as usize,
+                    banner: packet.payload,
                 });
             }
             // A second token means that the daemon does not know the key.
@@ -374,6 +381,76 @@ impl PortDevice for Emulator {
         let mut state = self.state.lock().await;
         state.closed = true;
         self.drop_link(&mut state).await
+    }
+}
+
+/// One hold's way to the services of its emulator's adb daemon.
+pub struct EmulatorAdb {
+    dial: Arc<dyn AdbDial>,
+    state: tokio::sync::Mutex<AdbState>,
+}
+
+#[derive(Default)]
+struct AdbState {
+    /// The connection the services share, and what the daemon said when it opened.
+    link: Option<(Link, AdbAbout)>,
+    /// The hold ended.
+    closed: bool,
+}
+
+impl EmulatorAdb {
+    pub fn new(login: Arc<dyn AdbLogin>) -> Self {
+        Self::with_dial(Arc::new(Loopback(login)))
+    }
+
+    fn with_dial(dial: Arc<dyn AdbDial>) -> Self {
+        Self {
+            dial,
+            state: Default::default(),
+        }
+    }
+
+    /// The connection, opened again when the last one ended, as it does when the device restarts.
+    async fn link<'a>(&self, state: &'a mut AdbState) -> Result<&'a (Link, AdbAbout), Code> {
+        if state.closed {
+            return Err(Code::Ended);
+        }
+        if state.link.as_ref().is_none_or(|(link, _)| link.is_closed()) {
+            let dialled = tokio::time::timeout(REPLY_LIMIT, self.dial.dial()).await;
+            let mut socket = dialled.ok().flatten().ok_or(Code::DeviceFailed)?;
+            let about = AdbAbout::from_banner(&std::mem::take(&mut socket.banner));
+            state.link = Some((Link::start(socket), about));
+        }
+        state.link.as_ref().ok_or(Code::DeviceFailed)
+    }
+}
+
+#[async_trait::async_trait]
+impl AdbDevice for EmulatorAdb {
+    async fn about(&self) -> Result<AdbAbout, Code> {
+        let mut state = self.state.lock().await;
+        Ok(self.link(&mut state).await?.1.clone())
+    }
+
+    async fn open(&self, service: &str) -> Result<Box<dyn Io>, Code> {
+        let opening = {
+            let mut state = self.state.lock().await;
+            let (link, _) = self.link(&mut state).await?;
+            if service.len() >= link.shared.max_payload {
+                return Err(Code::DeviceFailed);
+            }
+            link.open(service)
+        };
+        match tokio::time::timeout(REPLY_LIMIT, opening).await {
+            Ok(Some(stream)) => Ok(Box::new(stream)),
+            _ => Err(Code::DeviceFailed),
+        }
+    }
+
+    async fn close(&self) {
+        let mut state = self.state.lock().await;
+        state.closed = true;
+        state.link = None;
     }
 }
 

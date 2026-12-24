@@ -9,6 +9,7 @@ use tether_hub_link::lease::server::{self, Channel, LeaseDevice, Outcome};
 use tether_hub_link::lease::store::Store;
 use tether_hub_link::lease::{DeviceOperation, Feature, MAX_STREAMS, TOOL};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
@@ -20,7 +21,7 @@ use crate::spec::FleetDeviceAccess;
 
 /// A Mac's device that keeps what it was given to install.
 #[derive(Default)]
-struct Installer {
+pub(crate) struct Installer {
     installed: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 
@@ -35,7 +36,7 @@ impl LeaseDevice for Installer {
     }
 }
 
-fn channel(folder: &std::path::Path, device: Arc<Installer>) -> Arc<Channel> {
+pub(crate) fn channel(folder: &std::path::Path, device: Arc<Installer>) -> Arc<Channel> {
     Arc::new(Channel {
         store: Store::new(
             folder.join("lease"),
@@ -52,13 +53,23 @@ fn channel(folder: &std::path::Path, device: Arc<Installer>) -> Arc<Channel> {
         on_device: Default::default(),
         markers: HoldMarkers::begin(&folder.join("lease"), "device").unwrap(),
         ports: None,
+        adb: None,
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     })
 }
 
 /// The hub and the Mac of one hold: its attach circuit, then each lease channel asked for.
-async fn hub(listener: &TcpListener, channel: Arc<Channel>) {
+pub(crate) async fn hub(listener: &TcpListener, channel: Arc<Channel>) {
+    hub_that_loses(listener, channel, Arc::default()).await;
+}
+
+/// As [`hub`], where `lost` ends the lease channels open by then and the hold goes on.
+pub(crate) async fn hub_that_loses(
+    listener: &TcpListener,
+    channel: Arc<Channel>,
+    lost: Arc<Notify>,
+) {
     let (socket, _) = listener.accept().await.unwrap();
     let socket = tokio_tungstenite::accept_async(socket).await.unwrap();
     let mut circuit = WsByteStream::new(socket);
@@ -71,7 +82,7 @@ async fn hub(listener: &TcpListener, channel: Arc<Channel>) {
                     break;
                 };
                 assert_eq!(request.tool, TOOL);
-                let grant = json!({"key":"k".repeat(43),"allow":["files"]}).to_string();
+                let grant = json!({"key":"k".repeat(43),"allow":channel.allow}).to_string();
                 let reply = Reply::Done { text: grant };
                 send(&mut circuit, &reply, MAX_REPLY).await.unwrap();
             }
@@ -80,9 +91,13 @@ async fn hub(listener: &TcpListener, channel: Arc<Channel>) {
                     .await
                     .unwrap();
                 let channel = channel.clone();
+                let lost = lost.clone();
                 channels.spawn(async move {
                     let mut streams = JoinSet::new();
-                    server::serve(WsByteStream::new(socket), channel, &mut streams).await;
+                    tokio::select! {
+                        () = lost.notified() => return,
+                        () = server::serve(WsByteStream::new(socket), channel, &mut streams) => {}
+                    }
                     while streams.join_next().await.is_some() {}
                 });
             }
@@ -102,11 +117,11 @@ fn devices(origin: &str, site: &Site, files: Option<PathBuf>, private: bool) -> 
     devices
 }
 
-fn held() -> (String, String) {
+pub(crate) fn held() -> (String, String) {
     ("A".repeat(43), "b".repeat(43))
 }
 
-async fn call(devices: &Devices, tool: &str, arguments: Value) -> Result<Value, String> {
+pub(crate) async fn call(devices: &Devices, tool: &str, arguments: Value) -> Result<Value, String> {
     let arguments = arguments.as_object().unwrap().clone();
     devices
         .call(tool, arguments, &CancellationToken::new())

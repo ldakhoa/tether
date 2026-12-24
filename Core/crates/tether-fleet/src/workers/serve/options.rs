@@ -65,6 +65,12 @@ pub const OPTIONS: &[Opt] = &[
         "What agents may do without being asked, such as install_app,launch_app, or all. \
          Nobody can answer here: everything else that needs approval is refused.",
     ),
+    Opt::flag(
+        "fleet-agent-adb",
+        "Let the agent that holds the device use adb on it: a shell, the apps and the files of \
+         the whole device, without being asked. On Linux the device then has no network, as a \
+         shell could otherwise reach what listens on this machine's loopback interface.",
+    ),
     Opt::value(
         "load-limit",
         "percent",
@@ -106,6 +112,8 @@ pub struct Options {
     pub warm_pressure: PressureLimit,
     pub warm_free_memory: Option<u8>,
     pub allowed: Allowed,
+    /// Whether the agent that holds the device may use adb on it.
+    pub adb: bool,
     pub load_limit: Option<u32>,
     pub memory_limit: Option<u32>,
     pub max_lease: Option<Duration>,
@@ -199,6 +207,7 @@ impl Options {
                 .map(Allowed::parse)
                 .transpose()?
                 .unwrap_or_default(),
+            adb: parsed.has("fleet-agent-adb"),
             load_limit: limit("load-limit", Some(DEFAULT_LOAD_LIMIT_PERCENT))?,
             memory_limit: limit("memory-limit", None)?,
             max_lease: duration("max-lease")?,
@@ -268,7 +277,7 @@ mod tests {
             (plain.memory_limit, plain.max_lease, plain.idle),
             (None, None, None)
         );
-        assert!(!plain.warm);
+        assert!(!plain.warm && !plain.adb);
         assert_eq!(
             (plain.warm_pressure, plain.warm_free_memory),
             (PressureLimit::Critical, None)
@@ -289,6 +298,7 @@ mod tests {
             "2h",
             "--allow",
             "install_app",
+            "--fleet-agent-adb",
             "--json",
         ])
         .unwrap()
@@ -301,7 +311,7 @@ mod tests {
         );
         assert_eq!(full.max_lease, Some(Duration::from_secs(7200)));
         assert_eq!(full.allowed, Allowed::parse("install_app").unwrap());
-        assert!(full.warm && full.json);
+        assert!(full.warm && full.json && full.adb);
         assert_eq!(parse(&["--help"]).unwrap(), None);
         assert_eq!(parse(&["-h"]).unwrap(), None);
     }
@@ -348,6 +358,9 @@ mod tests {
             (&["--hub", ""], "needs --hub"),
             (&["extra"], "takes no argument"),
             (&["--fleet-simulator", "x"], "unknown option"),
+            // This machine has neither for its device.
+            (&["--fleet-agent-files"], "unknown option"),
+            (&["--fleet-agent-ports"], "unknown option"),
         ] {
             let error = parse(args).unwrap_err();
             assert!(error.contains(said), "{args:?}: {error}");

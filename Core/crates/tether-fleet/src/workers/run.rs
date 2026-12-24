@@ -1567,6 +1567,9 @@ impl Supervisor {
             skipping: false,
             truncated: false,
         };
+        let idle = self.timing.idle.as_secs();
+        let source = self.file.targets[target].source();
+        let arguments = child::arguments(&self.file, slot, source, platform, warm, idle);
         let started = self
             .persist_slot(index)
             .and_then(|()| store::ensure_dir(&self.file.daemon_state(slot)).map(drop))
@@ -1578,8 +1581,7 @@ impl Supervisor {
                     &self.file,
                     slot,
                     self.file.targets[target].source(),
-                    warm,
-                    self.timing.idle.as_secs(),
+                    &arguments,
                     &token,
                     self.slots[index].past_text().as_deref(),
                 )

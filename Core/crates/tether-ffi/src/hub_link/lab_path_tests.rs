@@ -288,6 +288,7 @@ impl Path {
             lab: Some(self.lab.clone()),
             watching: true,
             ports: None,
+            adb: None,
             start_seconds: 360,
             folder: self.dir.path().join(LEASE_FOLDER),
             shell: None,

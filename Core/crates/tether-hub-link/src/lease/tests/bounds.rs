@@ -105,6 +105,7 @@ async fn ended_streams_do_not_pile_up_on_a_channel() {
         on_device: Default::default(),
         markers: markers::HoldMarkers::begin(&folder.path().join("hold"), "device").unwrap(),
         ports: None,
+        adb: None,
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });

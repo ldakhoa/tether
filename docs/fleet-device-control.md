@@ -46,9 +46,11 @@ Optionally set `"allow"` on a Mac entry to the lease features its devices may of
 `"files"`, `"ports"`, `"adb"`, `"commands"`, `"screen"` and `"egress"`. Without it a device offers
 what its Mac offers; `[]` offers none. A pool with a list must name `"ports"` to offer ports,
 `"commands"` to let jobs [run commands in a disposable emulator](#run-a-command-in-an-emulator),
+`"adb"` to let them [use adb on one](fleet-files-and-ports.md#adb-on-a-held-emulator),
 `"screen"` to let them [show the live screen](#show-a-held-device-in-your-own-program) and `"egress"`
 to let them
 [lead its web traffic through their machine](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine).
+adb and commands can show and record the screen, also where `"screen"` is not allowed.
 See
 [Files and ports of a held device](fleet-files-and-ports.md).
 
@@ -151,7 +153,9 @@ the MCP client each opt in separately:
    if the model may see both live screens and failure images. This flag controls the tools
    offered by the CLI, not what the token itself permits. Add `--allow-files <folder>` to keep
    [files on the held device's Mac](fleet-files-and-ports.md), and `--allow-ports` to connect its
-   [`localhost` ports](fleet-files-and-ports.md#the-device_ports-tool) with this machine.
+   [`localhost` ports](fleet-files-and-ports.md#the-device_ports-tool) with this machine. For a
+   single-use Android emulator, `--allow-adb` offers
+   [adb](fleet-files-and-ports.md#adb-on-a-held-emulator) to the tools of this machine.
    `--allow-save-baseline` lets it [keep a disposable device](fleet-disposable-workers.md#save-the-device-you-hold),
    and `--allow-device-changes`, `--allow-logs` and `--allow-guest-commands` let it
    [work inside the device](#work-inside-the-held-device).
@@ -552,7 +556,7 @@ Commands are after `tether-fleet`.
 | `simctl addmedia` | `device files put FILE NAME`, then `device files add-media NAME` | |
 | `simctl keychain reset` | `device keychain reset` | Approved at the Mac every time. A root certificate cannot be added. |
 | `simctl get_app_container` | `device files pull-app` and `push-app` | You name a file in the app's folder. The folder's path on the Mac is not shown. |
-| `adb shell`, `am`, `pm` with anything else | `device shell -- COMMAND` | Only in an emulator that is [deleted with the hold](#run-a-command-in-an-emulator). |
+| `adb shell`, `am`, `pm` with anything else | `device shell -- COMMAND` | Only in an emulator that is [deleted with the hold](#run-a-command-in-an-emulator). Where its machine offers it, [your own `adb`](fleet-files-and-ports.md#adb-on-a-held-emulator) works too. |
 | `adb push`, `adb pull` | `device files put` and `get`, with `push-app` and `pull-app` | For other places in a disposable emulator, `device shell --stdin -- sh -c 'cat > PATH'` and `device shell -- cat PATH > FILE`. |
 | `adb forward`, `adb reverse` | `device forward`, `device reverse` | |
 | `adb emu sms send`, `adb emu gsm call` | `device sms`, `device incoming-call` | |

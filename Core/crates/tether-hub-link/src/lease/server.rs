@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::activity::{Activity, Counted};
+use super::adb::{AdbDevice, Services};
 use super::commands::{self, CommandDevice};
 use super::data::{self, DataReader, DataWriter, Size};
 use super::markers::HoldMarkers;
@@ -20,7 +21,7 @@ use super::screen::ScreenDevice;
 use super::store::Store;
 use super::{
     Answer, Code, DeviceOperation, EntryKind, Feature, Head, MAX_APK_BYTES, MAX_CHUNK,
-    MAX_ENTRY_BYTES, NO_EGRESS, NO_FILES, NO_PORTS, archive, mux,
+    MAX_ENTRY_BYTES, NO_ADB, NO_EGRESS, NO_FILES, NO_PORTS, archive, mux,
 };
 
 /// A stream for files or an operation on the device, whose bytes keep the hold from going idle.
@@ -36,6 +37,12 @@ pub trait LeaseDevice: Send + Sync + 'static {
     /// The way to this device's ports, made anew for each hold. None for a device whose ports
     /// Tether does not reach, such as a physical one.
     fn ports(&self) -> Option<Arc<dyn PortDevice>> {
+        None
+    }
+
+    /// The way to this device's adb daemon, made anew for each hold. Only for an Android device
+    /// that is deleted after its hold: nothing undoes what a shell leaves behind.
+    fn adb(&self) -> Option<Arc<dyn AdbDevice>> {
         None
     }
 
@@ -105,6 +112,8 @@ pub struct Channel {
     pub markers: Arc<HoldMarkers>,
     /// The hold's port rules. None on a device without ports.
     pub ports: Option<Arc<Ports>>,
+    /// The hold's adb services. None on a device without them.
+    pub adb: Option<Arc<Services>>,
     /// Told of everything but the traffic of the port rules' connections.
     pub activity: Activity,
     /// Bounds the streams for files at [`super::MAX_STREAMS`].
@@ -179,10 +188,13 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
     if !channel.allow.contains(&feature) {
         let refused = Answer {
             message: match feature {
+                Feature::Files => NO_FILES,
                 Feature::Ports => NO_PORTS,
+                Feature::Adb => NO_ADB,
                 Feature::Commands => commands::NO_COMMANDS,
                 Feature::Egress => NO_EGRESS,
-                _ => NO_FILES,
+                // No request of a channel belongs to these.
+                Feature::Screen | Feature::Baselines => NO_FILES,
             }
             .into(),
             ..Code::NotAllowed.into()
@@ -190,21 +202,16 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
         let _ = data::send_head(&mut stream, &refused).await;
         return;
     }
-    if matches!(feature, Feature::Ports | Feature::Egress) {
-        let reply = match &channel.ports {
-            Some(ports) => {
-                let pool = channel.pool_ports.as_ref();
-                ports
-                    .serve(&mut stream, head, opener, channel.stall, pool)
-                    .await
+    match feature {
+        // Raw bytes follow these, which do not keep the hold from going idle.
+        Feature::Ports | Feature::Egress | Feature::Adb => {
+            if let Some(reply) = raw(&mut stream, channel, head, opener).await {
+                let _ = data::send_head(&mut stream, &reply).await;
             }
-            None => Some(Code::Unsupported.into()),
-        };
-        if let Some(reply) = reply {
-            let _ = data::send_head(&mut stream, &reply).await;
+            let _ = tokio::time::timeout(channel.stall, stream.shutdown()).await;
+            return;
         }
-        let _ = tokio::time::timeout(channel.stall, stream.shutdown()).await;
-        return;
+        Feature::Files | Feature::Commands | Feature::Screen | Feature::Baselines => {}
     }
     channel.activity.touch();
     let mut stream = channel.activity.count(stream);
@@ -278,12 +285,38 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
         | Head::Egress { .. }
         | Head::Forward { .. }
         | Head::Connect { .. }
+        | Head::Adb { .. }
+        | Head::AdbDevice {}
         | Head::Run { .. } => None,
     };
     if let Some(reply) = reply {
         let _ = answer(&mut stream, reply).await;
     }
     let _ = tokio::time::timeout(channel.stall, stream.shutdown()).await;
+}
+
+/// Serve a request for ports, egress or adb, and give the last answer its stream is still to hear.
+async fn raw(
+    stream: &mut mux::Stream,
+    channel: &Channel,
+    head: Head,
+    opener: &mux::Opener,
+) -> Option<Answer> {
+    let (stall, pool) = (channel.stall, channel.pool_ports.as_ref());
+    if head.feature() != Feature::Adb {
+        return match &channel.ports {
+            Some(ports) => ports.serve(stream, head, opener, stall, pool).await,
+            None => Some(Code::Unsupported.into()),
+        };
+    }
+    let Some(adb) = &channel.adb else {
+        return Some(Code::Unsupported.into());
+    };
+    // A pool may allow adb and not ports, whatever its Mac offers.
+    let ports = (channel.ports.as_deref())
+        .filter(|_| channel.allow.contains(&Feature::Ports))
+        .map(|ports| (ports, pool));
+    adb.serve(stream, head, ports, stall, channel.working).await
 }
 
 fn code<T>(result: Result<T, Code>) -> Answer {

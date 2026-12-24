@@ -94,7 +94,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ),
     (
         "GET /api/v1/lease/channel",
-        Taken("Files, logs and ports go to the holder. The hub keeps no copy."),
+        Taken("Files, logs, ports and adb go to the holder. The hub keeps no copy."),
     ),
     ("POST /api/v1/bookings/:id", BOOKING),
     ("POST /api/v1/bookings/:id/renew", BOOKING),

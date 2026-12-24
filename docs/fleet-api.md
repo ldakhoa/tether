@@ -3199,6 +3199,10 @@ booking with `match.allowDownload` gets it installed. Otherwise it says who does
 or `mac` (the Mac's own `component-installs`). Only Macs the token may use count. Asking installs
 nothing.
 
+A device that lacks `adb` from `capabilities` says why in the `message` of its `requirements`
+blocker: it is no Android emulator, it is not deleted when its hold ends, or the owner of its machine
+or the token's pool does not allow adb. When adb is all it lacks, `advice` says the same.
+
 With `buildId` a device that cannot run the build is `incompatible`: `wrong_target`, `wrong_abi` or
 `os_too_old`. Whether the provisioning profile of an iOS build contains a phone only the phone's Mac
 can tell, at the installation.
@@ -4095,7 +4099,7 @@ attach first, the secret stops working. It also ends with the booking, with your
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| allow | [string]? | What the other may do beside the device's tools: `files`, `ports`, `adb`, `commands` and `egress` on its [lease channel](fleet-files-and-ports.md), and `screen` for [its screen](#get-apiv1bookingsidscreen). Nothing unless you say so. Installing an app still needs what it needs from you. |
+| allow | [string]? | What the other may do beside the device's tools: `files`, `ports`, `adb`, `commands` and `egress` on its [lease channel](fleet-files-and-ports.md), and `screen` for [its screen](#get-apiv1bookingsidscreen). Nothing unless you say so. `adb` and `commands` are a shell on the device: with `adb` it also installs apps, and nobody is asked. Without them, installing an app still needs what it needs from you. |
 
 **Reply `200`**
 

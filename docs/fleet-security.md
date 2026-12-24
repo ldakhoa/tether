@@ -264,7 +264,7 @@ secrets of your other servers, so treat it like the file.
   Mac's owner names the versions in the workers file, the hub's operator adds `"baselines"` to the
   pool, and the caller connects with `--allow-save-baseline`. All three are off by default. What such a
   device holds is then readable by every token whose pool has that Mac: accounts, messages, app data
-  and whatever else the job left in it. Nobody checks the contents. A device in which commands ran, or
+  and whatever else the job left in it. Nobody checks the contents. A device in which commands or adb ran, or
   whose apps got the hub's launch defaults, is refused, because nobody could say what it carries. A
   booking with retention `none` and one that was handed over cannot save. A version never replaces
   another, and it is offered only once the workers file names it as a target. From then on every
@@ -295,6 +295,14 @@ secrets of your other servers, so treat it like the file.
   reach by itself, which for a simulator and for an emulator that is not disposable includes the
   Mac's own `localhost`. See
   [What this does not isolate](fleet-files-and-ports.md#what-this-does-not-isolate).
+- **adb of a held emulator.** With `--fleet-agent-adb`, the token that holds a single-use Android
+  emulator can run any command in it, as root on most images, without a question at the Mac. Tether
+  passes on a fixed list of adb services to that one emulator and never to another device or to the
+  machine's own adb server. The emulator is deleted after the hold and cannot be saved, so nothing a
+  shell did there reaches the next one. Nor does the shell reach the loopback of the machine that
+  runs the emulator, where other emulators and adb servers listen: adb is offered only where that way
+  is closed outside of Android, as the next point says. See
+  [Why only a disposable emulator](fleet-files-and-ports.md#why-only-a-disposable-emulator).
 - **The live screen of a held device.** With `--fleet-agent-screen`, the token that holds a simulator
   or an emulator can watch its screen and touch it, through the hub and for the length of the hold.
   Whoever holds a device can already take screenshots and tap with the tools; this adds everything
@@ -306,9 +314,10 @@ secrets of your other servers, so treat it like the file.
 - **What separates disposable emulators on one machine.** An emulator image for development gives a
   root shell to whoever reaches its adb port, so the way from a guest to the machine's loopback is
   closed before the device is offered. On a Mac the emulator's process cannot connect to the Mac at
-  all, except to ports 53 and 8081, nor anywhere over IPv6; that holds against a root shell in the
-  guest too, and covers an adb server on port 5037. On Linux, rules inside Android do it; they hold against every app, and
-  not against someone with a shell on the device. On both, apps cannot reach their own device's adb
+  all except on ports 53 and 8081. It cannot connect anywhere over IPv6. These limits also apply
+  to a root shell in the guest and cover an adb server on port 5037. On Linux, rules inside
+  Android protect against apps. A shell on the device can change those rules, so a Linux
+  emulator that offers adb has no network. On both systems, apps cannot reach their own device's adb
   daemon. Not guaranteed: anything on ports 53 and 8081, the machine's local network, other users of
   the machine, who reach every emulator's ports, up to 30 seconds after a crash of Android's network
   daemon, and an emulator that a person started. See
@@ -359,7 +368,8 @@ agent. A worker on a Linux machine offers no commands.
 ## What a held device reaches through the agent's machine
 
 With `--allow-ports`, an app on the held device reaches the ports of the agent's machine that a
-`reverse` rule names, and nothing else there. `--allow-hosts` adds hosts that machine reaches, for a
+`reverse` rule names, and nothing else there. `adb reverse` makes such a rule and is refused without
+the option, also with `--allow-adb`. `--allow-hosts` adds hosts that machine reaches, for a
 staging server on a private network. The device is the less trusted side, so the agent's machine
 decides alone, and by address:
 

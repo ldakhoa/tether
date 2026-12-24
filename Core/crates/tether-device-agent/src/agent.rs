@@ -40,6 +40,7 @@ use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
+use crate::adb::AdbHost;
 use crate::commands::Commands;
 use crate::guest::Guest;
 use crate::host::{AgentHost, HoldAnswer, HoldRequest, StartAnswer, VideoAnswer, VideoRequest};
@@ -292,6 +293,8 @@ struct RemoteAgent {
     watching: bool,
     /// None unless the Mac's owner lets agents use the ports of their devices.
     ports: Option<Arc<dyn DevicePorts>>,
+    /// None unless the machine's owner lets agents use adb on their emulators.
+    adb: Option<Arc<dyn AdbHost>>,
     start_seconds: u64,
     /// The typed steps inside the device ([`crate::guest`]); none for a lab phone.
     guest: Option<Arc<Guest>>,
@@ -344,6 +347,8 @@ pub struct Opening {
     pub watching: bool,
     /// None unless the machine's owner lets agents use the ports of their devices.
     pub ports: Option<Arc<dyn DevicePorts>>,
+    /// None unless the machine's owner lets agents use adb on their emulators.
+    pub adb: Option<Arc<dyn AdbHost>>,
     /// The longest one start may take on this machine.
     pub start_seconds: u64,
     /// Where the machine keeps track of its holds. What a hold has to put back on a device is
@@ -367,6 +372,7 @@ pub fn open(opening: Opening) -> Option<Arc<dyn DeviceAgent>> {
         lab,
         watching,
         ports,
+        adb,
         start_seconds,
         folder,
         shell,
@@ -431,6 +437,7 @@ pub fn open(opening: Opening) -> Option<Arc<dyn DeviceAgent>> {
         recording: AtomicBool::new(false),
         watching,
         ports,
+        adb,
         start_seconds,
         guest,
         folder,
@@ -748,8 +755,9 @@ impl RemoteAgent {
         let Some(guest) = self.guest.as_ref().filter(|_| host.single_use()) else {
             return failed(SAVE_NOT_OFFERED);
         };
-        // No command starts during this call: the hold runs one operation on the device at a time.
-        if guest.commands_allowed.load(Ordering::SeqCst) {
+        // Neither starts during this call: the hold runs one operation on the device at a time, and
+        // opens no adb service while it saves.
+        if guest.commands_allowed.load(Ordering::SeqCst) || guest.adb_used.load(Ordering::SeqCst) {
             return failed(SAVE_COMMANDS);
         }
         // Said first: see `Egress::set`. The device's next holders would have no network.
@@ -987,6 +995,7 @@ impl DeviceAgent for RemoteAgent {
             device: self.lease.device.clone(),
             lease: self.lease.clone(),
             ports: self.ports.clone(),
+            adb: self.adb.clone(),
             guest: self.guest.clone(),
             commands,
             screen,

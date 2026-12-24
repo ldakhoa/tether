@@ -9,6 +9,9 @@ use std::process::{Child, Command, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 
+use tether_fleet_client::worker::Platform;
+use tether_hub_link::lease::Feature;
+
 use super::config::{Source, WorkersFile};
 use super::slots::SlotRecord;
 use super::store;
@@ -127,6 +130,7 @@ pub fn arguments(
     file: &WorkersFile,
     slot: u8,
     source: Source<'_>,
+    platform: Option<Platform>,
     warm: bool,
     idle_secs: u64,
 ) -> Vec<String> {
@@ -175,6 +179,15 @@ pub fn arguments(
     if !file.limits.approve.is_empty() {
         args.extend(["--allow".into(), file.limits.approve.join(",")]);
     }
+    for feature in Feature::ALL {
+        // A simulator has no adb, and its worker refuses the option. A worker that makes either
+        // kind for a booking takes it for the emulators.
+        let either = platform.is_none() && matches!(source, Source::Create(_));
+        let has = !feature.is_android_only() || platform == Some(Platform::Android) || either;
+        if has && file.limits.offer.contains(&feature) {
+            args.push(format!("--fleet-agent-{}", feature.name()));
+        }
+    }
     args
 }
 
@@ -215,19 +228,19 @@ fn saves(file: &WorkersFile, source: Source<'_>) -> Option<String> {
         .then(|| file.save.join(","))
 }
 
+/// Starts the worker of `slot` with what [`arguments`] gave for it.
 pub fn spawn(
     file: &WorkersFile,
     slot: u8,
     source: Source<'_>,
-    warm: bool,
-    idle_secs: u64,
+    arguments: &[String],
     token: &str,
     past: Option<&str>,
 ) -> Result<Child, String> {
     let (log, errors) = rotate(file, slot)?;
     let mut command = Command::new(file.daemon_program());
     command
-        .args(arguments(file, slot, source, warm, idle_secs))
+        .args(arguments)
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env(TOKEN_VARIABLE, token)
@@ -519,7 +532,8 @@ mod tests {
             "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
             "tokens":"/Users/someone/tokens","limits":{"approve":["tap"]},
             "targets":[{"baseline":"phone@1","ready":1}]})).unwrap();
-        let args = arguments(&file, 2, Source::Baseline("phone@1#abc"), true, 900);
+        let phone = Source::Baseline("phone@1#abc");
+        let args = arguments(&file, 2, phone, Some(Platform::Ios), true, 900);
         assert!(
             args.windows(2)
                 .any(|w| w == ["--fleet-worker-idle", "900s"])
@@ -539,7 +553,14 @@ mod tests {
             "tokens":"/Users/someone/tokens","daemon":"/usr/local/bin/tether",
             "targets":[{"create":{"platform":"ios","models":["*"],"os":["26.*"]},"slots":1}]}))
         .unwrap();
-        let args = arguments(&file, 1, file.targets[0].source(), false, 900);
+        let args = arguments(
+            &file,
+            1,
+            file.targets[0].source(),
+            Some(Platform::Ios),
+            false,
+            900,
+        );
         let rules = r#"{"platform":"ios","models":["*"],"os":["26.*"]}"#;
         assert!(args.windows(2).any(|w| w == ["--fleet-create", rules]));
         for other in [
@@ -556,25 +577,29 @@ mod tests {
         let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
             "hub":"https://hub.example.com","pool":"/srv/pool","state":"/srv/state",
             "tokens":"/srv/tokens","daemon":"/usr/local/bin/tether-fleet",
-            "limits":{"approve":["install_app","launch_app"]},
+            "limits":{"approve":["install_app","launch_app"],"offer":["adb"]},
             "targets":[{"baseline":"pixel@1","ready":1}]}))
         .unwrap();
         for warm in [true, false] {
-            let args = arguments(&file, 2, Source::Baseline("pixel@1"), warm, 900);
+            let pixel = Source::Baseline("pixel@1");
+            let args = arguments(&file, 2, pixel, Some(Platform::Android), warm, 900);
             assert_eq!(args[..2], ["worker", "serve"]);
+            assert!(args.iter().any(|arg| arg == "--fleet-agent-adb"));
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
         let mut ruled = file.clone();
         ruled.limits.pressure = Some(crate::workers::config::PressureLimit::Warn);
         ruled.limits.free_memory = Some(20);
         for warm in [true, false] {
-            let args = arguments(&ruled, 2, Source::Baseline("pixel@1"), warm, 900);
+            let pixel = Source::Baseline("pixel@1");
+            let args = arguments(&ruled, 2, pixel, Some(Platform::Android), warm, 900);
             let has = |pair: [&str; 2]| args.windows(2).any(|words| words == pair);
             assert_eq!(has(["--warm-pressure", "warn"]), warm);
             assert_eq!(has(["--warm-free-memory", "20"]), warm);
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
-        let plain = arguments(&file, 2, Source::Baseline("pixel@1"), true, 900);
+        let pixel = Source::Baseline("pixel@1");
+        let plain = arguments(&file, 2, pixel, Some(Platform::Android), true, 900);
         assert!(!plain.iter().any(|arg| arg.starts_with("--warm-")));
         let mut refused = file.clone();
         refused.limits.approve = vec!["install.app".into()];
@@ -583,11 +608,36 @@ mod tests {
                 &refused,
                 2,
                 Source::Baseline("pixel@1"),
+                Some(Platform::Android),
                 true,
                 900
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_worker_is_told_what_to_offer_and_a_simulators_never_adb() {
+        let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
+            "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
+            "tokens":"/Users/someone/tokens","limits":{"offer":["adb","ports"]},
+            "targets":[{"baseline":"phone@1","ready":2}]})).unwrap();
+        let offered = |source, platform| {
+            let args = arguments(&file, 1, source, platform, false, 900);
+            let offer =
+                |arg: &String| arg.starts_with("--fleet-agent-") && !arg.ends_with("access");
+            args.into_iter().filter(offer).collect::<Vec<_>>()
+        };
+        let phone = Source::Baseline("phone@1");
+        let both = ["--fleet-agent-ports", "--fleet-agent-adb"];
+        assert_eq!(offered(phone, Some(Platform::Ios)), both[..1]);
+        assert_eq!(offered(phone, Some(Platform::Android)), both);
+        assert_eq!(offered(Source::Create("ios,android"), None), both);
+        assert_eq!(offered(phone, None), both[..1]);
+        let mut silent = file.clone();
+        silent.limits.offer.clear();
+        let args = arguments(&silent, 1, phone, Some(Platform::Android), false, 900);
+        assert!(!args.iter().any(|arg| arg == "--fleet-agent-adb"));
     }
 
     #[test]
@@ -597,7 +647,8 @@ mod tests {
             "tokens":"/Users/someone/tokens","limits":{},
             "targets":[{"baseline":"phone@1","ready":2}]})).unwrap();
         for (slot, warm) in [(1, true), (2, false)] {
-            let args = arguments(&file, slot, Source::Baseline("phone@1"), warm, 900);
+            let phone = Source::Baseline("phone@1");
+            let args = arguments(&file, slot, phone, Some(Platform::Ios), warm, 900);
             assert!(args.windows(2).any(|w| w == ["--port", "0"]), "{args:?}");
         }
     }

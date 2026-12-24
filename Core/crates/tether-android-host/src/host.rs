@@ -35,6 +35,7 @@ use crate::isolation::Isolation;
 use crate::ports;
 use crate::reader;
 use crate::sdk::{Sdk, SystemImage, host_abi};
+use crate::services::DeviceServices;
 use crate::session::{AndroidSession, SessionParts};
 use crate::world::{Recovery, World, is_worker_avd_name};
 
@@ -456,6 +457,14 @@ impl AndroidHost {
             Phase::Running(held) if held.lease.id == id => held.emulator.verify().map(|_| ()),
             other if other.is(id) => Err(HostError::Setup("The emulator does not run.".into())),
             _ => Err(DeviceError::DeviceNotFound(id.into()).into()),
+        }
+    }
+
+    /// The adb services of the device `id` while it runs.
+    pub fn services(&self, id: &str) -> Option<DeviceServices> {
+        match &*self.inner.phase() {
+            Phase::Running(held) if held.lease.id == id => Some(held.session.services()),
+            _ => None,
         }
     }
 

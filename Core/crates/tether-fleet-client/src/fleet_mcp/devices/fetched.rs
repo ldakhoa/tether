@@ -188,4 +188,4 @@ fn not_installed(error: &ChannelError, installing: bool) -> CallToolResult {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -103,6 +103,10 @@ pub const ALLOW_SAVE_BASELINE: Opt = Opt::flag(
     "allow-save-baseline",
     "With fleet --allow-devices: let save_baseline keep a held disposable device as a version that every token of its pool can book and read. The Mac's workers file and the hub's pool must allow it too. Off by default.",
 );
+pub const ALLOW_ADB: Opt = Opt::flag(
+    "allow-adb",
+    "With fleet --allow-devices: let device_adb open an adb server on this machine for a held single-use Android emulator. adb can install and change anything on it. Off by default.",
+);
 pub const ALLOW_SCREENSHOTS: Opt = Opt::flag(
     "allow-screenshots",
     "With fleet: share failed-flow images (up to four per run, 4 MiB total); with --allow-devices, also permit live screenshots.",
@@ -128,6 +132,7 @@ pub const OPTIONS: &[Opt] = &[
     ALLOW_LOGS,
     ALLOW_GUEST_COMMANDS,
     ALLOW_SAVE_BASELINE,
+    ALLOW_ADB,
     ALLOW_SCREENSHOTS,
     crate::caller::AGENT_LABEL,
     crate::caller::NO_RUN,
