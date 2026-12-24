@@ -44,8 +44,12 @@ inputs:
     description: "true to fail the step when the hub does not record the run, even if every flow passed; with false (the default) that is a warning and the step result follows the flows"
     default: 'false'
   install:
-    description: Build the locked client from this action revision, or false to use PATH
+    description: "true builds the locked client from this action revision, false uses tether-fleet on PATH, release downloads a release's program (Linux runners)"
     default: 'true'
+  version:
+    description: With install release, the release to download from, such as 0.8.0
+  sha256:
+    description: With install release, the SHA-256 of the archive for the runner's processor, from the release's SHA256SUMS
 outputs:
   build-id:
     description: Selected or uploaded build ID
@@ -76,10 +80,16 @@ runs:
       shell: bash
       env:
         INSTALL_CLIENT: ${{ inputs.install }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        RELEASE_SHA256: ${{ inputs.sha256 }}
+        RELEASE_BASE: https://github.com/ldakhoa/tether/releases/download
       run: |
         set -euo pipefail
         unset TETHER_HUB_API_TOKEN TETHER_HUB_RUN_TOKEN TETHER_HUB_URL
         command -v jq >/dev/null
+        if [[ $INSTALL_CLIENT != release && -n $RELEASE_VERSION$RELEASE_SHA256 ]]; then
+          echo 'version and sha256 go with install: release' >&2; exit 2
+        fi
         case "$INSTALL_CLIENT" in
           true)
             folder=$(mktemp -d "$RUNNER_TEMP/fleet-cli.XXXXXXXX")
@@ -87,7 +97,8 @@ runs:
             cargo install --locked --jobs 4 --root "$folder" --path crates/tether-fleet
             client="$folder/bin/tether-fleet" ;;
           false) client=$(type -P tether-fleet) ;;
-          *) echo 'install must be true or false' >&2; exit 2 ;;
+          release) client=$(bash "$GITHUB_ACTION_PATH/release.sh") ;;
+          *) echo 'install must be true, false or release' >&2; exit 2 ;;
         esac
         "$client" --version
         printf 'client=%s\n' "$client" >> "$GITHUB_OUTPUT"
