@@ -97,7 +97,7 @@ function CommentEditor({ buildId, hidden, onPosted, onDenied }: {
   </form>;
 }
 
-function DeleteComment({ item, reload }: { item: BuildComment; reload: () => void }) {
+function DeleteComment({ item, onDeleted }: { item: BuildComment; onDeleted: (id: number) => void }) {
   const [reviewing, review] = useState(false);
   const [pending, send] = useState(false);
   const [error, fail] = useState('');
@@ -119,7 +119,7 @@ function DeleteComment({ item, reload }: { item: BuildComment; reload: () => voi
       if (controller.signal.aborted) return;
       review(false);
       trigger.current?.closest<HTMLElement>('[role="region"]')?.focus();
-      reload();
+      onDeleted(item.id);
     } catch (failure) {
       if (!controller.signal.aborted) fail(errorMessage(failure));
     } finally {
@@ -143,8 +143,8 @@ function DeleteComment({ item, reload }: { item: BuildComment; reload: () => voi
   </>;
 }
 
-function Comments({ items, buildId, highlight, reload }: {
-  items: BuildComment[]; buildId: number; highlight: number | null; reload: () => void;
+function Comments({ items, buildId, highlight, onDeleted }: {
+  items: BuildComment[]; buildId: number; highlight: number | null; onDeleted: (id: number) => void;
 }) {
   const [feedback, setFeedback] = useState<{ text: string } | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
@@ -194,7 +194,7 @@ function Comments({ items, buildId, highlight, reload }: {
                 <Link2 size={14} aria-hidden />
               </button>
             </MacTooltip>
-            {item.canDelete && <DeleteComment item={item} reload={reload} />}
+            {item.canDelete && <DeleteComment item={item} onDeleted={onDeleted} />}
           </div>
           {item.body && <p className="select-text whitespace-pre-wrap">{item.body}</p>}
           {item.image && <a href={item.image} target="_blank" rel="noopener noreferrer" className="mt-1.5 block w-fit max-w-full">
@@ -235,13 +235,23 @@ export const FleetReview = memo(function FleetReview({ buildId, active = true, u
   linkedComment?: number | null;
 }) {
   const [section, setSection] = useState<Section>('comments');
-  const [posted, setPosted] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState(linkedComment);
   const [revision, setRevision] = useState(0);
   const [feed, setFeed] = useState<Feed | null>(null);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState('');
   const [denied, setDenied] = useState(false);
-  const change = section === 'comments' ? posted : uploadRevision;
+  const change = section === 'comments' ? highlight : uploadRevision;
+
+  useEffect(() => setHighlight(linkedComment), [linkedComment]);
+
+  function deleted(id: number) {
+    // Keep the list mounted so another comment doesn't scroll back into view.
+    setFeed(current => current && 'comments' in current
+      ? { comments: current.comments.filter(item => item.id !== id) } : current);
+    setHighlight(current => current === id ? null : current);
+    setRevision(value => value + 1);
+  }
 
   useLayoutEffect(() => {
     if (!active || denied) return;
@@ -301,10 +311,9 @@ export const FleetReview = memo(function FleetReview({ buildId, active = true, u
       aria-label={section === 'comments' ? 'Build comments' : 'Build recordings'}>
       {problem && <p className="py-2 wrap-anywhere text-error" role="alert">{problem}</p>}
       {!feed && loading && <p className="py-4 text-center text-secondary" role="status">Loading {section}…</p>}
-      {feed && ('comments' in feed ? <Comments buildId={buildId} items={feed.comments} highlight={posted ?? linkedComment}
-        reload={() => { setFeed(null); setRevision(value => value + 1); }} />
+      {feed && ('comments' in feed ? <Comments buildId={buildId} items={feed.comments} highlight={highlight} onDeleted={deleted} />
         : <Recordings items={feed.recordings} />)}
     </div>
-    <CommentEditor hidden={section !== 'comments'} buildId={buildId} onPosted={setPosted} onDenied={() => setDenied(true)} />
+    <CommentEditor hidden={section !== 'comments'} buildId={buildId} onPosted={setHighlight} onDenied={() => setDenied(true)} />
   </div>;
 });
