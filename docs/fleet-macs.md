@@ -307,6 +307,11 @@ component waits for the first and shares its result.
 
 ### From the hub
 
+In **Settings → Hub → Systems**, select the Macs and platform, then **List installed**.
+Choose a version to install it or preview a removal. The hub reports progress for each Mac.
+Review the preview before removing a runtime or image. Under **Saved devices**, review
+the version, digest and Mac before removing a saved version from its pool.
+
 Both sides have to allow it, and both start with it off. The person at the Mac decides with an
 option, or once for every start with `tether serve config set component-installs administrators`:
 
