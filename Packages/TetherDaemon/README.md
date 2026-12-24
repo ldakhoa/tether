@@ -116,6 +116,7 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--network` | Also serve the browser page over HTTPS on the local network (implies `--web`) |
 | `--tailscale` | Also serve the browser page over HTTPS to machines on this Mac's Tailscale tailnet, under its MagicDNS name and tailnet address; exits with an error when the Mac is on no tailnet (implies `--web`) |
 | `--browser-network-capture` | Let paired browsers use the Network tab, which shows the credentials apps send (off by default) |
+| `--browser-saved-passcodes` | Let paired browsers unlock an iPhone or iPad with a passcode saved here without Touch ID (off by default; one saved with Touch ID always asks for a fingerprint at this Mac) |
 | `--allow-host <list>` | Accept additional reverse-proxy hostnames, comma-separated or repeated (implies `--web`) |
 | `--pair` | Open a browser pairing code at startup and print its link (implies `--web`) |
 | `--keychain` | Store remote keys and pairings in Keychain instead of the daemon state directory |

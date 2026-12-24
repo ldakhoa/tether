@@ -185,7 +185,11 @@ struct HandoffNotificationTests {
         #expect(content.deviceID == "A")
 
         let noDevice = HandoffCenter.Item(request: request(nil, "Solve the captcha"), title: "Your turn", origin: .prompt)
-        #expect(HandoffNotifier.content(for: noDevice, deviceName: nil).subtitle == "Seen while Claude Code works")
+        let prompt = HandoffNotifier.content(for: noDevice, deviceName: nil)
+        #expect(prompt.subtitle.isEmpty)
+        // Nobody waits for an answer, so there is no button for one.
+        #expect(prompt.categoryIdentifier.isEmpty)
+        #expect(content.categoryIdentifier == HandoffNotification.category)
 
         #expect(HandoffNotificationAction.done.title == "I’m Done")
         #expect(HandoffNotificationAction.decline.title == "Decline")
@@ -369,7 +373,7 @@ struct DevicePromptMonitorTests {
         #expect(item?.deviceID == "A")
         #expect(item?.request.reason == .authentication)
         #expect(item?.request.client?.name == "Claude Code")
-        #expect(item?.request.message == "The device shows “Enter Passcode”. Answer it on the device, then choose I’m Done.")
+        #expect(item?.request.message == "The device shows “Enter Passcode”.")
 
         script.send(.disappeared(cameraPrompt), on: "A")
         script.send(.disappeared(passcodePrompt), on: "A")

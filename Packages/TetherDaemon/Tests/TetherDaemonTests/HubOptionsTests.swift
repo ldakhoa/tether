@@ -213,7 +213,7 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         let allowed = hub + ["--fleet-agent-access"]
         let options = try DaemonOptions.parse(allowed, environment: env)
         #expect(options.fleetAgentsOnly && options.deviceSessions && !options.realDevices)
-        for flag in ["--pair", "--session-pair", "--web-if-available", "--session-web-if-available", "--network", "--tailscale", "--keychain", "--real-devices", "--browser-microphone", "--browser-network-capture"] {
+        for flag in ["--pair", "--session-pair", "--web-if-available", "--session-web-if-available", "--network", "--tailscale", "--keychain", "--real-devices", "--browser-microphone", "--browser-network-capture", "--browser-saved-passcodes"] {
             #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(allowed + [flag], environment: env) }
         }
     }

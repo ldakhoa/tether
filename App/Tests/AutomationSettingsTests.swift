@@ -2,9 +2,10 @@ import Foundation
 import Testing
 import TetherCore
 import TetherCoreTesting
+import TetherHost
 @testable import Tether
 
-/// Settings ▸ Automation and the banner's Let Tether Do It, on a fake lock. Never the Keychain:
+/// Settings ▸ Automation and the passcode in the banner, on a fake lock. Never the Keychain:
 /// the store is in memory, and the mode goes to a defaults suite of the test's own.
 @MainActor
 struct AutomationSettingsTests {
@@ -42,7 +43,10 @@ struct AutomationSettingsTests {
         let settings: AutomationSettings
     }
 
-    private func setup(saved: String? = secret, defaults: UserDefaults? = nil, unlocker: FakeUnlocker = FakeUnlocker(correct: secret)) -> Setup {
+    private func setup(
+        saved: String? = secret, defaults: UserDefaults? = nil, unlocker: FakeUnlocker = FakeUnlocker(correct: secret),
+        keypad: (any RequestPasscodes)? = nil
+    ) -> Setup {
         let center = HandoffCenter()
         let store = InMemoryPasscodeStore()
         if let saved, let passcode = Passcode(saved) { store.save(passcode, for: Self.pixel.id, deviceName: Self.pixel.name) }
@@ -50,7 +54,7 @@ struct AutomationSettingsTests {
             store: store, person: center, unlockers: { [id = Self.pixel.id] in $0 == id ? unlocker : nil },
             entry: { PasscodeEntry(unlocker: $0, settleTimeout: .milliseconds(300), checkInterval: .milliseconds(10)) }
         )
-        let settings = AutomationSettings(automation: automation, handoffs: center, store: defaults)
+        let settings = AutomationSettings(automation: automation, handoffs: center, store: defaults, keypad: keypad)
         return Setup(center: center, store: store, unlocker: unlocker, settings: settings)
     }
 
@@ -113,6 +117,39 @@ struct AutomationSettingsTests {
         #expect(setup.settings.offer(for: locked, device: Self.pixel)?.hasSavedPasscode == false)
     }
 
+    /// The mirror's Unlock keypad, with a passcode saved.
+    private struct Keypad: RequestPasscodes {
+        let saved: PersonRequest.PasscodeOffer.Saved
+        let unlocker: FakeUnlocker
+        func offer(for device: DeviceDescriptor) async -> PersonRequest.PasscodeOffer { .init(canRemember: false, saved: saved) }
+        func enter(
+            _ passcode: Passcode, for action: DeviceAutomation.Action, on device: DeviceDescriptor, remembering: Bool
+        ) async -> DeviceAutomation.Outcome { .unsupported }
+        func useSaved(
+            for action: DeviceAutomation.Action, on device: DeviceDescriptor, by client: String?,
+            allowingWithoutTouchID: @escaping @Sendable () -> Bool
+        ) async -> DeviceAutomation.Outcome {
+            guard client == nil, allowingWithoutTouchID() else { return .failed("not the person at this Mac") }
+            try? await unlocker.type(Passcode(AutomationSettingsTests.secret)!) {}
+            return .done
+        }
+    }
+
+    @Test func thePasscodeOfTheUnlockKeypadIsUsedWhereAutomationHasNone() async throws {
+        let unlocker = FakeUnlocker(correct: Self.secret)
+        let setup = setup(saved: nil, unlocker: unlocker, keypad: Keypad(saved: .touchID, unlocker: unlocker))
+        let (item, waiting) = try await ask(lockedRequest(), on: setup.center)
+        #expect(setup.settings.offer(for: item, device: Self.pixel)?.hasSavedPasscode == false)
+        await setup.settings.refreshKeypad(for: Self.pixel)
+        #expect(setup.settings.offer(for: item, device: Self.pixel)
+            == HandoffAutomationOffer(hasSavedPasscode: true, isKeypads: true, asksForTouchID: true))
+        await setup.settings.enterPasscode(.init(), for: item, device: Self.pixel)
+        #expect(unlocker.typed == [Self.secret])
+        #expect(await waiting.value == .done)
+        // Automation did not get a copy, which would open without Touch ID.
+        #expect(setup.store.saved().isEmpty)
+    }
+
     @Test(arguments: [AutomationMode.always, .untilQuit])
     func letTetherDoItSetsTheModeAndUnlocks(_ mode: AutomationMode) async throws {
         let scratch = ScratchDefaults()
@@ -127,21 +164,26 @@ struct AutomationSettingsTests {
         #expect((scratch.defaults.string(forKey: Preferences.automationMode) == "always") == (mode == .always))
     }
 
-    @Test func saveAndEnterKeepsTheMode() async throws {
+    @Test(arguments: [true, false])
+    func aTypedPasscodeIsKeptOnlyWhenAskedTo(_ remembers: Bool) async throws {
         let setup = setup(saved: nil)
         let (item, waiting) = try await ask(lockedRequest(), on: setup.center)
-        await setup.settings.letTetherDoIt(item, device: Self.pixel, mode: nil, typed: Self.secret)
+        await setup.settings.enterPasscode(.init(typed: Self.secret, remembers: remembers), for: item, device: Self.pixel)
         #expect(setup.settings.mode == .ask)
-        #expect(setup.settings.saved.map(\.deviceID) == [Self.pixel.id])
+        #expect(setup.settings.saved.map(\.deviceID) == (remembers ? [Self.pixel.id] : []))
         #expect(setup.unlocker.typed == [Self.secret])
         #expect(await waiting.value == .done)
     }
 
-    @Test func aWrongPasscodeIsForgottenAndTheRequestStays() async throws {
+    @Test func aWrongPasscodeIsNotKeptAndTheRequestStays() async throws {
         let setup = setup(saved: nil)
         let (item, waiting) = try await ask(lockedRequest(), on: setup.center)
-        await setup.settings.letTetherDoIt(item, device: Self.pixel, mode: nil, typed: "0000")
+        await setup.settings.enterPasscode(
+            .init(typed: "0000", remembers: true, mode: .always), for: item, device: Self.pixel
+        )
         #expect(setup.unlocker.typed == ["0000"])
+        #expect(setup.settings.mode == .ask)
+        #expect(setup.center.entering.isEmpty)
         #expect(setup.settings.saved.isEmpty)
         #expect(setup.store.saved().isEmpty)
         let failure = try #require(setup.settings.failures[item.id])
@@ -152,6 +194,21 @@ struct AutomationSettingsTests {
         #expect(await waiting.value == .declined)
     }
 
+    @Test func aPasscodeEnteredFromAPageIsNotEnteredHereToo() async throws {
+        let setup = setup()
+        let (item, waiting) = try await ask(lockedRequest(), on: setup.center)
+        #expect(setup.center.beginEntering(item.id) != nil)
+        #expect(setup.settings.offer(for: item, device: Self.pixel)?.isWorking == true)
+        await setup.settings.enterPasscode(.init(typed: "0000"), for: item, device: Self.pixel)
+        #expect(setup.unlocker.typed.isEmpty)
+
+        setup.center.endEntering(item.id)
+        #expect(setup.settings.offer(for: item, device: Self.pixel)?.isWorking == false)
+        await setup.settings.enterPasscode(.init(), for: item, device: Self.pixel)
+        #expect(setup.unlocker.typed == [Self.secret])
+        #expect(await waiting.value == .done)
+    }
+
     @Test func nothingShownHoldsThePasscode() async throws {
         let setup = setup()
         let (item, waiting) = try await ask(lockedRequest(), on: setup.center)
@@ -160,7 +217,7 @@ struct AutomationSettingsTests {
         var shown = setup.settings.saved.map { "\($0) \($0.deviceName)" }
         shown += setup.settings.failures.values
         shown += [setup.settings.storeError ?? "", AutomationSettings.footer]
-        shown += [.done, .noPasscode, .unsupported, .rejected].compactMap { AutomationSettings.failure($0, deviceName: "Test Pixel") }
+        shown += [.done, .doneNotSaved, .noPasscode, .unsupported, .rejected].compactMap { AutomationSettings.failure($0, deviceName: "Test Pixel") }
         var dumped = ""
         dump(setup.settings, to: &dumped)
         shown.append(dumped)

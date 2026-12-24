@@ -22,6 +22,8 @@
 // captures differ from the plain screen only inside those rows, so the demo keeps just that part of
 // them (a cut) and draws it over the plain screen's picture.
 
+import { IPHONE_ID } from './identity.ts';
+
 /** `[x, y, width, height]` in points of the upright screen. */
 export type Box = readonly [number, number, number, number];
 
@@ -290,7 +292,7 @@ export interface DeviceSpec {
   /** The name Tether lists, which is the model's on a fresh simulator or emulator. */
   name: string;
   modelName: string;
-  kind: 'simulator' | 'emulator';
+  kind: 'simulator' | 'emulator' | 'physical';
   platform: 'ios' | 'android';
   osVersion: string;
   /** Pixels per point of the stream at its sharpest, which is the pictures' `PICTURE_SCALE`. */
@@ -359,7 +361,7 @@ const androidStyles: Styles = {
 /** The iPhone Duo's error line is narrower than the iPhone's, between the password and the button. */
 const duoStyles: Styles = { ...appleStyles, errorFont: 13 };
 
-const IPHONE = '00000000-0000-0000-0000-00000000A001';
+const IPHONE = IPHONE_ID;
 const DUO = '00000000-0000-0000-0000-00000000A002';
 const PIXEL = '00000000-0000-0000-0000-00000000A003';
 
@@ -707,7 +709,7 @@ export const DEVICES: readonly DeviceSpec[] = [
   },
 ];
 
-export const IPHONE_ID = IPHONE;
+export { IPHONE_ID };
 export const DUO_ID = DUO;
 export const PIXEL_ID = PIXEL;
 

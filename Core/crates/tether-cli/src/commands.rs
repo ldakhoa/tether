@@ -174,6 +174,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("run_steps", "steps"),
     ("run_goal", "goal"),
     ("request_user", "ask"),
+    ("unlock_device", "unlock"),
     ("request_review", "review request"),
     ("list_reviews", "review list"),
     ("get_review", "review show"),
@@ -1207,6 +1208,12 @@ fn serve(p: &Parsed) -> Built {
                 .into(),
         );
     }
+    if hub.is_some() && p.has("browser-saved-passcodes") {
+        return Err(
+            "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock."
+                .into(),
+        );
+    }
     if hub.is_none() && hub_token_file.is_some() {
         return Err("--hub-token-file needs --hub with the hub's address".into());
     }
@@ -1288,6 +1295,7 @@ fn serve(p: &Parsed) -> Built {
         demo: p.has("demo"),
         detached: p.has("detached"),
         browser_network_capture: p.has("browser-network-capture"),
+        browser_saved_passcodes: p.has("browser-saved-passcodes"),
         hub,
         hub_token_file,
         hub_headers_file,
@@ -3363,16 +3371,37 @@ fn builds(p: &Parsed) -> Built {
     plan("build_history", args)
 }
 
+/// `tether unlock`'s options, with the arguments of `unlock_device` each stands for.
+const UNLOCK_ACTIONS: [(&str, &str, Option<&str>); 5] = [
+    ("enter", "enter", None),
+    ("remember", "enter", Some("touch_id")),
+    (
+        "remember-without-touch-id",
+        "enter",
+        Some("without_touch_id"),
+    ),
+    ("status", "status", None),
+    ("forget", "forget", None),
+];
+
 fn unlock(p: &Parsed) -> Built {
     let device = p
         .value("device")
         .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(crate::simulator_run::device_from_environment)
         .ok_or("missing device (use --device with a name or id from `tether devices`)")?;
     let mut args = Map::new();
     args.insert("device".into(), json!(device));
-    args.insert("reason".into(), json!("device_locked"));
-    args.insert("message".into(), json!("Please unlock this device."));
-    plan("request_user", args)
+    let mut given = UNLOCK_ACTIONS.iter().filter(|(option, ..)| p.has(option));
+    if let Some((option, action, remember)) = given.next() {
+        if let Some((other, ..)) = given.next() {
+            return Err(format!("--{option} and --{other} cannot be used together"));
+        }
+        args.insert("action".into(), json!(action));
+        set_text(&mut args, "remember", *remember);
+    }
+    plan("unlock_device", args)
 }
 
 fn ask(p: &Parsed) -> Built {
@@ -3935,7 +3964,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, unlock_device, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
@@ -3971,7 +4000,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[config list|get|set|unset|check|path] [--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--hub-headers <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--run-goal] [--http-port <port>] [--platforms <all|ios|android>] [--offer <names>] [--virtual-devices <all|ios|android|none>] [--tags <tags>] [--service-tiers <tiers>] [--watching <on|off>] [--simulator-window] [--ios-devices <count|off>] [--android-devices <count|off>] [--running-devices <count|off>] [--reserve-memory <size|off>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--log-file <absolute-path>] [--json] [--socket <path>]",
+        usage: "[config list|get|set|unset|check|path] [--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--browser-saved-passcodes] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--hub-headers <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--run-goal] [--http-port <port>] [--platforms <all|ios|android>] [--offer <names>] [--virtual-devices <all|ios|android|none>] [--tags <tags>] [--service-tiers <tiers>] [--watching <on|off>] [--simulator-window] [--ios-devices <count|off>] [--android-devices <count|off>] [--running-devices <count|off>] [--reserve-memory <size|off>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--log-file <absolute-path>] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -4002,6 +4031,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "browser-network-capture",
                 "Let paired browsers capture network traffic; it shows the credentials apps send.",
+            ),
+            Opt::flag(
+                "browser-saved-passcodes",
+                "Let every paired browser that may control a device unlock it with a passcode saved without Touch ID, unasked. Otherwise only a browser where it was entered to be remembered may. The passcode stays on this Mac. Not with --hub.",
             ),
             Opt::value(
                 "allow-host",
@@ -4396,7 +4429,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
+                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, unlock_device, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
             ),
             Opt::value(
                 "http-port",
@@ -5447,12 +5480,30 @@ are left out unless --real-devices is given.",
     Cmd {
         name: "unlock",
         group: Group::Control,
-        summary: "Request an unlock for a named device and wait for the handoff.",
-        usage: "--device <device>",
-        options: &[],
+        summary: "Unlock an iPhone or iPad with its passcode, saved on this Mac or typed here.",
+        usage: "--device <device> [--enter | --remember | --remember-without-touch-id | --status | --forget]",
+        options: &[
+            Opt::flag(
+                "enter",
+                "Type the passcode in this terminal, hidden, instead of using a saved one.",
+            ),
+            Opt::flag(
+                "remember",
+                "Type it here and, once it unlocked the device, save it on this Mac behind Touch ID.",
+            ),
+            Opt::flag(
+                "remember-without-touch-id",
+                "Type it here and, once it unlocked the device, save it on this Mac without Touch ID.",
+            ),
+            Opt::flag(
+                "status",
+                "Say whether the device is locked and how its passcode is saved.",
+            ),
+            Opt::flag("forget", "Remove the saved passcode from this Mac."),
+        ],
         max_positionals: 0,
-        notes: "Uses request_user with reason device_locked. In the Mac mirror the person can enter the code or use Touch ID for a remembered code. Existing Automation settings still apply. Never pass a passcode here. Check the screen after the handoff.",
-        example: "tether unlock --device 'Test iPhone'",
+        notes: "Without an option it uses the saved passcode: one saved with Touch ID after a fingerprint at this Mac, one saved without it after a yes each time, unless Settings let agents use it. With none saved, it asks the person at the Mac to unlock the device, or for the passcode in this terminal when nobody is there. The passcode is 4 or 6 digits, is sent once and is never an argument: there is no option that takes one. It is typed only at a terminal on this Mac, never through a URL or a hub.",
+        example: "tether unlock --device 'Test iPhone'\n  tether unlock --device 'Test iPhone' --remember",
         build: unlock,
     },
     Cmd {
@@ -9002,6 +9053,7 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: false,
+                browser_saved_passcodes: false,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -9047,6 +9099,7 @@ mod tests {
                     "48635",
                     "--network",
                     "--browser-network-capture",
+                    "--browser-saved-passcodes",
                     "--public-origin",
                     "https://sim.example.com"
                 ]
@@ -9076,6 +9129,7 @@ mod tests {
                 demo: false,
                 detached: false,
                 browser_network_capture: true,
+                browser_saved_passcodes: true,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -9345,6 +9399,21 @@ mod tests {
         assert!(plan.mac.unwrap().browser_microphone);
         assert!(built("hub", &["serve", "--browser-microphone"]).is_err());
         assert!(built("serve", &["--no-web", "--browser-microphone"]).is_err());
+        // A device of a fleet has no unlock, so nothing starts that would look as if it had.
+        assert_eq!(
+            built(
+                "serve",
+                &[
+                    "--hub",
+                    "https://fleet.example.com",
+                    "--browser-saved-passcodes"
+                ]
+            )
+            .err()
+            .unwrap(),
+            "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock."
+        );
+        assert!(built("hub", &["serve", "--join", "--browser-saved-passcodes"]).is_err());
         assert!(built("hub", &["serve", "--device-sound"]).is_err());
         assert!(built("hub", &["admin", "init"]).is_ok());
         assert!(
@@ -10648,11 +10717,38 @@ mod tests {
             json!({"message": "Sign in", "reason": "device_locked"}),
         );
         assert!(refused("ask", &[]).starts_with("missing message"));
-        maps(
-            &["unlock", "--device", "Test iPhone"],
-            "request_user",
-            json!({"device": "Test iPhone", "reason": "device_locked", "message": "Please unlock this device."}),
+        for (options, arguments) in [
+            (&[][..], json!({"device": "Test iPhone"})),
+            (
+                &["--enter"],
+                json!({"device": "Test iPhone", "action": "enter"}),
+            ),
+            (
+                &["--remember"],
+                json!({"device": "Test iPhone", "action": "enter", "remember": "touch_id"}),
+            ),
+            (
+                &["--remember-without-touch-id"],
+                json!({"device": "Test iPhone", "action": "enter", "remember": "without_touch_id"}),
+            ),
+            (
+                &["--status"],
+                json!({"device": "Test iPhone", "action": "status"}),
+            ),
+            (
+                &["--forget"],
+                json!({"device": "Test iPhone", "action": "forget"}),
+            ),
+        ] {
+            let words = [&["unlock", "--device", "Test iPhone"], options].concat();
+            maps(&words, "unlock_device", arguments);
+        }
+        assert_eq!(
+            refused("unlock", &["-d", "Test iPhone", "--remember", "--forget"]),
+            "--remember and --forget cannot be used together"
         );
+        // No option takes a passcode, and a word after the options is not one either.
+        assert!(!refused("unlock", &["-d", "Test iPhone", "--passcode", "482913"]).is_empty());
         assert!(refused("unlock", &[]).starts_with("missing device"));
         assert!(!refused("unlock", &["-d", "Test iPhone", "extra"]).is_empty());
         maps(

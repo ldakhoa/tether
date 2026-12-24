@@ -231,6 +231,8 @@ works as usual afterwards:
 | `?appearance=light`, `?appearance=dark` | The devices' appearance, apart from the page's. Without it they take `?theme`, and without either they follow the visitor's preference as it changes. |
 | `?tab=<id>` | The inspector open on that tab, by its id in `src/components/ToolsPanel.tsx` (`settings`, `info`, `apps`, `logs`, `actions`, `accessibility`, `webviews`, `network`, `agent`). A tab the selected device does not offer falls back to the page's usual first tab. |
 | `?tab=none` | The inspector closed, which gives a small frame's room to the device. |
+| `?unlock=<state>` | Opens on the iPhone, as a locked real one, for a look at the [Unlock keypad](#unlocking-a-real-iphone-or-ipad): `none` (no passcode saved), `touch_id`, `without_touch_id` (saved, not allowed for browsers), `allowed`, `unavailable` (nothing can be saved) or `failure` (no key arrives). Any code unlocks it except zeros. |
+| `?request=<state>` | Something a device [needs you for](#what-a-device-needs-you-for): `passcode` on the iPhone, with `saved` (one is kept on the Mac), `not_allowed` (browsers may not use it), `failure` (none is right) or `agent` (an agent waits for it) in its place; `unlock`; `turn`, an agent's; `other`, on a device that is not shown; or `several`. Any passcode is right except zeros. |
 
 A landing page that shows Lakeside light on a dark page beside the agent's calls asks for
 `?theme=dark&appearance=light&tab=agent`.
@@ -693,6 +695,41 @@ Otherwise, while the device has the keys, ⌘C, ⌘X and ⌘V (with Control on a
 
 The page's other keys: ⌘F filter the devices, ⌘+ ⌘− ⌘0 ⌘1 zoom (while the keyboard is not
 captured), ⌥⌘I the inspector, ⌘, Settings, ⌃⌘Z shake, and on a watch ⌘↑ ⌘↓ the Digital Crown.
+
+## Unlocking a real iPhone or iPad
+
+When the host offers `passcode_keypad`, the toolbar of a connected real iPhone or iPad has
+**Unlock…**, the Mac app's keypad in a popover. Digits go to the device's own lock screen in the
+order they are clicked or typed on the keyboard; what is typed while a call is on its way goes out
+together in the next one. With **Remember Passcode** on, the digits are collected on the page, sent
+once when the code is complete and saved on the Mac after the unlock. A passcode that is already
+saved is used with **Unlock with Touch ID**, where the finger goes on the Mac's sensor, or **Unlock
+with Saved Passcode**, which the Mac has to allow for browsers. **Ask Someone at the Mac** is the
+host's `request_unlock`; a host with only that tool has a button for it instead. While the device is
+locked, the same keypad also opens from a labelled **Unlock…** button at the top of its screen, except
+while reviewing, inspecting, measuring or magnifying.
+
+The page shows how many digits were entered, never which. They are not in its messages, its
+storage, a flow or a session recording, and leave the page only in the call to the Mac. While the
+keypad is open it takes the digits, Backspace, Return and Escape before the rest of the page and
+the device do. The device does not say when it unlocks, so the page asks once, shortly after the
+last key. For the button on the screen it asks every 3 seconds while it is visible and no keypad is
+open, and 30 seconds after a refusal. The order of the calls and the reading of the replies are in
+`src/lib/passcodeKeypad.ts`, the popover in `src/components/PasscodeKeypad.tsx`.
+
+## What a device needs you for
+
+When the host offers `device_requests`, the page shows what a device needs its person for: an app
+that asks for the device's passcode, a fingerprint, or an agent that says it is your turn. The oldest
+one for the device shown is a card over the stage, at the bottom for a passcode, so that the device's
+prompt stays in sight, and at the top for the rest. A device that is not shown gets a mark in the
+sidebar and the Grid, and the tab's title counts what is open.
+
+`src/lib/deviceRequests.ts` keeps one long `wait` call open after another, also while the page is
+hidden. A passcode typed into the card is sent once and kept nowhere on the page. New requests are
+also announced with the browser's notifications (`src/lib/requestNotifications.ts`) while the page is
+hidden or shows another device, once **Notify Me** on the card or **Settings ▸ General ▸
+Notifications** has allowed them. Browsers show them only for a page from HTTPS or localhost.
 
 ## New simulators
 

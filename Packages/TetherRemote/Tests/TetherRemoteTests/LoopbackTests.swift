@@ -814,8 +814,11 @@ struct LoopbackTests {
         let session = try await loop.pair()
         let mac = session.mac
         var states = session.stateUpdates().makeAsyncIterator()
+        let unpaired = Mutex<[Set<String>]>([])
+        loop.server.setOnUnpaired { ids in unpaired.withLock { $0.append(ids) } }
         try loop.server.revoke(loop.credentials.clientID)
         #expect(loop.server.pairedClients.isEmpty)
+        #expect(unpaired.withLock { $0 } == [[loop.credentials.clientID]])
 
         var closed: RemoteCloseReason?
         while closed == nil, let state = await states.next() {

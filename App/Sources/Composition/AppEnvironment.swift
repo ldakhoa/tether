@@ -1,6 +1,7 @@
 import Foundation
 import TetherCore
 import TetherCoreTesting
+import TetherHost
 import TetherInspector
 import TetherInspectorTesting
 import TetherLookin
@@ -37,6 +38,8 @@ final class AppEnvironment {
     /// Where the remote control keys and the saved passcodes are kept: memory in the demo and
     /// under tests, else the Keychain or, in a build signed ad hoc, a file and memory.
     let secretStorage: SecretStorage
+    /// The passcodes of the mirror's Unlock keypad, for the banner. Nil when it keeps none.
+    let keypadPasscodes: (any RequestPasscodes)?
     /// The Mac's notification centre for those requests. Silent in the demo and under tests,
     /// which never ask for permission or post.
     let handoffNotifications: any HandoffNotificationCenter
@@ -84,6 +87,9 @@ final class AppEnvironment {
     /// Set Up Control… for real iPhones and iPads. Nil in the demo and under tests, which never
     /// build or install the test runner.
     let deviceControl: DeviceControlServices?
+    /// The real devices on which the test runner is starting, where iOS may ask for the passcode
+    /// first. Nil in the demo and under tests.
+    let startingRunners: (@Sendable () -> AsyncStream<Set<DeviceID>>)?
     /// Settings ▸ General ▸ Open at Login. A fake in the demo and under tests, which never
     /// register the app as a login item.
     let loginItems: any LoginItemService
@@ -123,6 +129,7 @@ final class AppEnvironment {
         handoffs: HandoffCenter? = nil,
         automation: DeviceAutomation? = nil,
         secretStorage: SecretStorage = .memory,
+        keypadPasscodes: (any RequestPasscodes)? = nil,
         handoffNotifications: (any HandoffNotificationCenter)? = nil,
         attention: (any UserAttention)? = nil,
         recording: (any RecordingService)? = nil,
@@ -141,6 +148,7 @@ final class AppEnvironment {
         allowsAutomaticClipboard: Bool = false,
         clipboard: (any TextClipboard)? = nil,
         deviceControl: DeviceControlServices? = nil,
+        startingRunners: (@Sendable () -> AsyncStream<Set<DeviceID>>)? = nil,
         loginItems: (any LoginItemService)? = nil,
         buildCacheFolder: URL? = nil,
         simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil,
@@ -164,6 +172,7 @@ final class AppEnvironment {
             store: InMemoryPasscodeStore(), person: self.handoffs, unlockers: { _ in nil }
         )
         self.secretStorage = secretStorage
+        self.keypadPasscodes = keypadPasscodes
         self.handoffNotifications = handoffNotifications ?? SilentHandoffNotificationCenter()
         self.attention = attention ?? SilentUserAttention()
         self.recording = recording
@@ -182,6 +191,7 @@ final class AppEnvironment {
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
         self.clipboard = resolvedClipboard
         self.deviceControl = deviceControl
+        self.startingRunners = startingRunners
         self.loginItems = loginItems ?? FakeLoginItemService()
         self.buildCacheFolder = buildCacheFolder
             ?? FileManager.default.temporaryDirectory.appending(path: "Tether Demo Builds", directoryHint: .isDirectory)

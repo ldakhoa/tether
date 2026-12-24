@@ -197,12 +197,16 @@ public actor DriverManager {
 
     /// Called each time the runner answers after a start.
     private let onStart: @Sendable () -> Void
+    /// Told true when the runner begins to start and false when that ended, however it did. In
+    /// between, iOS may ask for the device's passcode before it lets the runner go on.
+    private let onStarting: @Sendable (Bool) -> Void
 
     public init(
         destination: DriverDestination, configuration: DriverConfiguration = .fromEnvironment(),
-        onStart: @escaping @Sendable () -> Void = {}
+        onStart: @escaping @Sendable () -> Void = {}, onStarting: @escaping @Sendable (Bool) -> Void = { _ in }
     ) {
         self.onStart = onStart
+        self.onStarting = onStarting
         self.destination = destination
         self.configuration = configuration
     }
@@ -465,6 +469,8 @@ public actor DriverManager {
 
     private func launch(testRun: URL) async throws -> DriverClient {
         status = .starting
+        onStarting(true)
+        defer { onStarting(false) }
 
         let token = Self.makeToken()
         let resultBundle = FileManager.default.temporaryDirectory.appending(path: "tether-physical/driver-\(UUID().uuidString).xcresult")

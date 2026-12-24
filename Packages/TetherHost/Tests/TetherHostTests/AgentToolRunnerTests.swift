@@ -50,6 +50,37 @@ struct AgentToolRunnerTests {
         withExtendedLifetime(server) {}
     }
 
+    @Test func aPageIsOfferedTheRequestsAlsoWhileNobodyIsAtTheMac() async throws {
+        struct Nothing: PersonRequests {
+            func open() async -> [PersonRequest] { [] }
+            func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
+            func answer(_ id: UUID, with outcome: HandoffOutcome) async {}
+            func enterPasscode(_ passcode: Passcode, for id: UUID, remembering: Bool) async -> DeviceAutomation.Outcome { .unsupported }
+            func useSavedPasscode(
+                for id: UUID, by client: String, allowingWithoutTouchID: @escaping @Sendable () -> Bool
+            ) async -> DeviceAutomation.Outcome { .unsupported }
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AgentToolRunnerTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = DeviceRegistry(backends: [])
+        let server = Self.makeServer(registry: registry, folder: folder)
+        let call = Self.call("device_requests", on: "", #"{"action":"wait"}"#)
+
+        let runner = AgentToolRunner(server: server, isAttended: { false }, requests: BrowserRequests(Nothing()))
+        #expect(await runner.tools().contains { $0.name == "device_requests" })
+        #expect(await runner.hostTools().contains("device_requests"))
+        #expect(!(await runner.askingTools()).contains("device_requests"))
+        #expect(try await runner.call(call).text.contains(#""requests":[]"#))
+
+        // A page over many Macs, or a host that offers none.
+        for runner in [AgentToolRunner(server: server, fleetRegistry: registry, requests: BrowserRequests(Nothing())), AgentToolRunner(server: server)] {
+            #expect(!(await runner.tools()).contains { $0.name == "device_requests" })
+            #expect(!(await runner.hostTools()).contains("device_requests"))
+            await #expect(throws: (any Error).self) { try await runner.call(call) }
+        }
+        withExtendedLifetime(server) {}
+    }
+
     /// Whether someone is at the daemon's terminal, changed while a runner holds it.
     private final class Attendance: Sendable {
         private let attended = Mutex(false)

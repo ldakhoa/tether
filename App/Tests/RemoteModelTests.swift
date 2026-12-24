@@ -329,6 +329,18 @@ struct RemoteModelTests {
         #expect(defaults.object(forKey: Preferences.remoteBrowserMicrophone) == nil)
     }
 
+    @Test func savedPasscodesAreKeptFromBrowsersUntilAllowed() {
+        let defaults = scratchDefaults()
+        let model = RemoteModel(service: FakeRemoteControl(), store: defaults)
+        #expect(!model.allowsBrowserSavedPasscodes && !Preferences.allowsBrowserSavedPasscodes(in: defaults))
+        model.setAllowsBrowserSavedPasscodes(true)
+        #expect(Preferences.allowsBrowserSavedPasscodes(in: defaults))
+        let restored = RemoteModel(service: FakeRemoteControl(), store: defaults)
+        #expect(restored.allowsBrowserSavedPasscodes)
+        restored.setAllowsBrowserSavedPasscodes(false)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserSavedPasscodes) == nil)
+    }
+
     @Test func browserToolsAreOnByDefaultAndTurningThemOffIsRemembered() {
         let defaults = scratchDefaults()
         let fake = FakeRemoteControl()

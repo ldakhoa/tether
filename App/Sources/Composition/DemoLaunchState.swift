@@ -31,6 +31,10 @@ import TetherCore
 ///   Photograph it with `-DemoSnapshotWindow sheet`.
 /// - `-DemoNetworkMode proxy` opens the Network tab on the proxy's requests instead of app
 ///   metrics.
+/// - `-DemoRequest passcode|unlock|turn` shows a request for the person on the selected device: a
+///   passcode prompt nobody waits for, a locked device, or an agent's own request. Only a real
+///   device or an Android emulator takes a passcode (`-DemoAndroid running -DemoSelect "Pixel 9"`).
+///   The demo only.
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).
 ///
@@ -50,6 +54,7 @@ enum DemoLaunchState {
     static let targetAppSearchKey = "DemoTargetAppSearch"
     static let emulatorSheetKey = "DemoEmulatorSheet"
     static let networkModeKey = "DemoNetworkMode"
+    static let requestKey = "DemoRequest"
 
     private static var hasApplied = false
 
@@ -108,7 +113,8 @@ enum DemoLaunchState {
         let opensViewInspector = defaults.bool(forKey: openViewInspectorKey)
         let emulatorSheet = defaults.string(forKey: emulatorSheetKey)
             .flatMap { EmulatorSheetRequest.Sheet(rawValue: $0.lowercased()) }
-        guard opensDeviceWindow || opensSettings || opensViewInspector || emulatorSheet != nil else { return }
+        let request = LaunchOptions.current.usesDemo ? defaults.string(forKey: requestKey)?.lowercased() : nil
+        guard opensDeviceWindow || opensSettings || opensViewInspector || emulatorSheet != nil || request != nil else { return }
 
         if opensDeviceWindow {
             // Backends list their devices a moment after launch.
@@ -132,6 +138,9 @@ enum DemoLaunchState {
                 }
             }
         }
+        if let request {
+            await showRequest(request, on: model)
+        }
         if opensViewInspector {
             await openViewInspector(for: model, defaults: defaults)
         }
@@ -142,6 +151,30 @@ enum DemoLaunchState {
             if let device = model.selectedDevice, model.devices.isManagedEmulator(device) {
                 model.devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: emulatorSheet, device: device.id)
             }
+        }
+    }
+
+    private static func showRequest(_ kind: String, on model: AppModel) async {
+        for _ in 0..<100 where model.selectedDevice == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let device = model.selectedDevice else { return }
+        let client = AgentClient(name: "Claude Code")
+        let center = model.handoffs
+        switch kind {
+        case "passcode":
+            let message = "The device shows “Enter Passcode for ‘Lakeside’”."
+            let request = HandoffRequest(client: client, deviceID: device.id, reason: .authentication, message: message)
+            center.raise(request, title: HandoffTitle.of(request))
+        case "unlock":
+            let message = "\(device.name) is locked. Unlock it so the agent can go on."
+            let request = HandoffRequest(client: client, deviceID: device.id, reason: .deviceLocked, message: message)
+            Task { _ = await center.requestUser(request) }
+        case "turn":
+            let message = "Sign in to Lakeside with the code that was just sent to your phone."
+            let request = HandoffRequest(client: client, deviceID: device.id, reason: .agentRequest, message: message)
+            Task { _ = await center.requestUser(request) }
+        default: break
         }
     }
 

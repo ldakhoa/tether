@@ -169,6 +169,30 @@ public enum Daemon {
         }
     }
 
+    /// Watches the devices agents work on, and those on which Tether's test runner starts, until
+    /// cancelled.
+    @MainActor
+    private static func followPrompts(
+        of server: TetherAgentServer, on registry: DeviceRegistry, physical: PhysicalDeviceBackend?, for list: DaemonHandoff
+    ) async {
+        let monitor = PersonPromptMonitor(
+            requests: list, isLocked: PersonPromptMonitor.liveLock(registry: registry), source: PersonPromptMonitor.liveSource(registry: registry)
+        )
+        let updates = registry.deviceUpdates()
+        let booted = Task {
+            for await devices in updates { monitor.devicesChanged(booted: Set(devices.filter(\.isBooted).map(\.id))) }
+        }
+        let runners = Task {
+            guard let physical else { return }
+            for await devices in physical.startingRunners() { monitor.runnersStarting(on: devices) }
+        }
+        for await call in server.activity() { monitor.agentActivity(call) }
+        booted.cancel()
+        runners.cancel()
+        monitor.runnersStarting(on: [])
+        monitor.setEnabled(false)
+    }
+
     private static func nextTerminalLine() async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(returning: readLine()) }
@@ -363,12 +387,21 @@ public enum Daemon {
 
         // Isolate credentials across standalone profiles without putting paths in Keychain labels.
         let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let localUnlock = interactive && !options.demo && !options.androidOnly && options.hub == nil
-            && !options.sessionPair && SecurityCodeSignatureReader().runningSigningKind().isStable
-            ? TerminalUnlock(registry: registry, store: MirrorPasscode(standaloneProfile: profile), output: output) : nil
-        let handoff = DaemonHandoff(interactive: interactive, output: output, unlock: localUnlock?.run) { id in
+        // Real devices only, and never for the members of a hub. A build whose signature changes with
+        // every build saves no passcodes: macOS would ask for the login password to read them back.
+        let unlocks = !options.demo && !options.androidOnly && options.hub == nil
+        let passcodes = unlocks && SecurityCodeSignatureReader().runningSigningKind().isStable
+            ? MirrorPasscode(standaloneProfile: profile) : nil
+        let unlock: PasscodeUnlock? = unlocks ? PasscodeUnlock(registry: registry, store: passcodes) : nil
+        let passcodeAccess = SavedPasscodeAccess(file: state.appending(path: "BrowserPasscodeAccess.json")) { options.browserSavedPasscodes }
+        await passcodes?.setOnForgotten { passcodeAccess.revoke(device: $0) }
+        let localUnlock = interactive && !options.sessionPair ? unlock.map { TerminalUnlock(provider: $0, output: output) } : nil
+        // One person per device: what a device needs is no business of whoever holds another.
+        let pageWatch = options.deviceSessions || options.hub != nil ? nil : RequestWatch()
+        let handoff = DaemonHandoff(interactive: interactive, output: output, unlock: localUnlock?.run, watch: pageWatch) { id in
             await registry.devices().first { $0.id == id }?.name
         }
+        await unlock?.setPrompts(PasscodePrompts(list: handoff, unlockers: DeviceAutomation.unlockers(registry: registry)))
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let recency = DeviceRecency(
             file: state.appending(path: "RecentDevices.json"),
@@ -433,8 +466,18 @@ public enum Daemon {
         let browser = await DaemonBrowser(
             options: options, registry: registry, state: state, recency: recency,
             approvals: approvals, sessions: sessions, settings: settings, jevKeys: jevKeys,
-            unlock: options.hub == nil && !options.androidOnly && !options.demo && !options.sessionPair
-                ? BrowserUnlock(registry: registry, person: handoff) : nil
+            unlock: unlock.map { unlock in
+                // A page opened from a session's own link has nobody at a terminal to ask.
+                BrowserUnlock(registry: registry, person: options.sessionPair ? nil : handoff, unlock: unlock, access: passcodeAccess)
+            },
+            requests: pageWatch.map { watch in
+                BrowserRequests(
+                    HostPersonRequests(registry: registry, list: handoff, passcodes: KeypadPasscodes(
+                        store: passcodes, unlockers: DeviceAutomation.unlockers(registry: registry)
+                    )), access: passcodeAccess, watch: watch
+                )
+            },
+            passcodeAccess: passcodeAccess
         )
         let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
             await browser.hasConnectedBrowser
@@ -463,6 +506,7 @@ public enum Daemon {
             agent.deviceInUse = { await browser.isUsing($0) }
             agent.headless = true
             agent.commandTimeout = options.commandTimeout
+            agent.unlock = unlock
             agent.jevScope = { options.demo || options.hub != nil ? .off : settings.jevScope }
             agent.jevAPIKey = { try await jevKeys.apiKey() }
             agent.temporarySimulators = temporary
@@ -511,6 +555,10 @@ public enum Daemon {
             }
         }
         defer { noting.cancel() }
+        // Prompts only the person can answer, on the devices agents work on. A hub's Mac has nobody
+        // to tell.
+        let prompts = options.hub == nil ? Task { await followPrompts(of: server, on: registry, physical: physical?.backend, for: handoff) } : nil
+        defer { prompts?.cancel() }
         await browser.attach(server, agents: host.activity)
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?
@@ -716,6 +764,9 @@ public enum Daemon {
         if let notice = DaemonSoundNotice.notice(options: options) {
             output.emit("device_sound", notice, fields: ["enabled": options.deviceSound ? "true" : "false"])
         }
+        if options.browserSavedPasscodes, unlock != nil {
+            output.emit("browser_saved_passcodes", "Every paired browser can use a passcode saved here without Touch ID.")
+        }
         if options.browserNetworkCapture {
             output.emit("browser_network_capture", "Paired browsers can capture network traffic, which shows credentials as apps sent them.")
         }
@@ -811,7 +862,7 @@ public enum Daemon {
         await boot?.value
         await idle?.value
         await approvals.close()
-        await handoff.close()
+        await handoff.stop()
         // First, so the hub shows this Mac as gone before its endpoints close. A disposable
         // worker keeps its control link until it has retired, so that the hub hears how it ended:
         // once its sessions end the worker is spent, so the link offers no device, and the agent

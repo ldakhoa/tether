@@ -1456,6 +1456,11 @@ fn prompt(question: &Question) -> (String, String) {
                 "Return when done, n if you will not.".into(),
             )
         }
+        // Declined before it gets here (`ViewAsker::ask_passcode`).
+        Question::Passcode { device, .. } => (
+            format!("{device} needs its passcode: run tether unlock --enter in a terminal."),
+            "n to go on.".into(),
+        ),
     }
 }
 

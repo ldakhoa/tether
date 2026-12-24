@@ -15,6 +15,12 @@ public actor MirrorPasscode {
     private let service: String
     /// The passcodes kept without Touch ID.
     private let plain: any PasscodeStore
+    /// The devices whose saved passcode was sent and did not visibly unlock them.
+    private var doubtful: Set<DeviceID> = []
+    /// How many are sending each device's saved passcode now.
+    private var tries: [DeviceID: Int] = [:]
+    private var onDoubtful: (@Sendable (DeviceID) -> Void)?
+    private var onForgotten: (@Sendable (DeviceID) -> Void)?
 
     public init(standaloneProfile: String? = nil) {
         self.init(standaloneProfile: standaloneProfile, plain: nil)
@@ -36,7 +42,7 @@ public actor MirrorPasscode {
     }
 
     public enum Failure: LocalizedError, Equatable {
-        case unavailable, cancelled, lockedOut, invalid, keychain
+        case unavailable, cancelled, lockedOut, invalid, keychain, needsPermission
 
         public var errorDescription: String? {
             switch self {
@@ -45,6 +51,7 @@ public actor MirrorPasscode {
             case .lockedOut: "Touch ID is off after too many attempts. Lock this Mac and unlock it with its password."
             case .invalid: "The saved passcode can’t be opened any more. Forget it, then save it again."
             case .keychain: "The Keychain didn’t answer the request."
+            case .needsPermission: "The passcode is saved without Touch ID, and this request may not use it."
             }
         }
     }
@@ -98,17 +105,30 @@ public actor MirrorPasscode {
 
     private func authorize(_ reason: String) async throws -> LAContext {
         try Task.checkCancellation()
-        let context = LAContext()
+        // Invalidating a context while it waits for a fingerprint is what `invalidate` is for.
+        nonisolated(unsafe) let context = LAContext()
         context.localizedFallbackTitle = ""
         do {
-            guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
-            else { throw Failure.unavailable }
+            // Whoever asked is gone: the prompt goes too, so that no later touch answers it.
+            let isTheirs = try await withTaskCancellationHandler {
+                try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+            } onCancel: {
+                context.invalidate()
+            }
+            guard isTheirs else { throw Failure.unavailable }
         } catch let error as LAError {
+            try Task.checkCancellation()
             Self.logger.error("Touch ID failed: \(error.code.rawValue, privacy: .public)")
             throw Self.failure(for: error.code)
         }
         try Task.checkCancellation()
         return context
+    }
+
+    /// What the Touch ID prompt says. The client chose its own name, so only a short line of it shows.
+    static func reason(name: String, client: String?) -> String {
+        let shown = String((client ?? "").filter { !$0.isNewline }.prefix(40)).trimmingCharacters(in: .whitespaces)
+        return "Unlock \(name) with its saved passcode\(shown.isEmpty ? "" : ", asked for by “\(shown)”")."
     }
 
     static func failure(for code: LAError.Code) -> Failure {
@@ -119,11 +139,22 @@ public actor MirrorPasscode {
         }
     }
 
+    /// Keeps the passcode in place of the one saved before, in whichever way that was kept. Until the
+    /// new one is saved the old one stays.
     public func save(_ value: Passcode, for id: DeviceID, name: String, requiringTouchID: Bool) throws {
         guard value.isNumeric, value.withText({ [4, 6].contains($0.count) }) else { throw Failure.invalid }
         guard requiringTouchID else {
             try Task.checkCancellation()
+            let isAnother = (try? plain.passcode(for: id)) != value
             do { try plain.save(value, for: id, deviceName: name) } catch { throw Failure.keychain }
+            // The one behind Touch ID would be used before this one.
+            let status = SecItemDelete(item(id) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                try? plain.remove(id)
+                throw Failure.keychain
+            }
+            doubtful.remove(id)
+            if isAnother { onForgotten?(id) }
             return
         }
         guard Self.isTouchIDAvailable else { throw Failure.unavailable }
@@ -133,21 +164,34 @@ public actor MirrorPasscode {
         try Task.checkCancellation()
         let key = try Key(accessControl: acl)
         let record = try Record(value, key: key.publicKey, wrappedKey: key.dataRepresentation, info: info(id))
-        var add = item(id)
-        add[kSecValueData as String] = try JSONEncoder().encode(record)
+        let data = [kSecValueData as String: try JSONEncoder().encode(record)] as [String: Any]
         try Task.checkCancellation()
-        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw Failure.keychain }
+        var status = SecItemUpdate(item(id) as CFDictionary, data as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(item(id).merging(data) { $1 } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw Failure.keychain }
+        doubtful.remove(id)
+        // Behind Touch ID means that no copy opens without it.
+        do { try plain.remove(id) } catch { throw Failure.keychain }
     }
 
     /// Asks for Touch ID, unless the person chose to use this passcode without it.
-    public func load(_ id: DeviceID, name: String) async throws -> Passcode {
+    ///
+    /// - Parameters:
+    ///   - client: Who asks, when it is not the person at this Mac. The prompt names it.
+    ///   - allowingWithoutTouchID: Whether they may use a passcode that needs no fingerprint.
+    public func load(
+        _ id: DeviceID, name: String, client: String? = nil, allowingWithoutTouchID: Bool = true
+    ) async throws -> Passcode {
         if status(id) == .savedWithoutTouchID {
+            guard allowingWithoutTouchID else { throw Failure.needsPermission }
             guard let code = try? plain.passcode(for: id) else { throw Failure.keychain }
             guard code.isNumeric else { throw Failure.invalid }
             return code
         }
         // Look up the record after authentication so Forget during the prompt takes effect.
-        let context = try await authorize("Unlock \(name) with its saved passcode.")
+        let context = try await authorize(Self.reason(name: name, client: client))
         defer { context.invalidate() }
         var query = item(id)
         query[kSecReturnData as String] = true
@@ -169,5 +213,60 @@ public actor MirrorPasscode {
         let status = SecItemDelete(item(id) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain }
         do { try plain.remove(id) } catch { throw Failure.keychain }
+        doubtful.remove(id)
+        onForgotten?(id)
     }
+
+    /// Called after a device's passcode was forgotten here, also because another one that opens
+    /// without Touch ID took its place.
+    public func setOnForgotten(_ handler: (@Sendable (DeviceID) -> Void)?) { onForgotten = handler }
+
+    // MARK: A passcode that may be wrong
+
+    /// How sending the saved passcode went.
+    public enum TryResult: Sendable {
+        /// The device got nothing of it.
+        case notSent
+        case unlocked
+        /// It was sent, and the device did not visibly unlock.
+        case unconfirmed
+    }
+
+    /// Whether the saved passcode was sent and did not visibly unlock the device, or is being sent.
+    /// Sending a wrong one again makes the device refuse passcodes for longer and longer, so nobody
+    /// but the person at this Mac may until it is saved anew, forgotten or seen to work.
+    func isDoubtful(_ id: DeviceID) -> Bool { doubtful.contains(id) || tries[id] != nil }
+
+    /// Call right before sending the saved passcode, and `endTry` afterwards. False when it is
+    /// doubtful and may not be sent, which never holds back the person at this Mac.
+    public func beginTry(_ id: DeviceID, isPersonAsking: Bool) -> Bool {
+        guard isPersonAsking || !isDoubtful(id) else { return false }
+        tries[id, default: 0] += 1
+        return true
+    }
+
+    public func endTry(_ id: DeviceID, _ result: TryResult) {
+        if let count = tries[id] { tries[id] = count > 1 ? count - 1 : nil }
+        switch result {
+        case .notSent: break
+        case .unlocked: trust(id)
+        case .unconfirmed:
+            doubtful.insert(id)
+            onDoubtful?(id)
+        }
+    }
+
+    /// Called when a saved passcode was sent and did not visibly unlock its device: another copy of
+    /// it, kept elsewhere on this Mac, is probably wrong too.
+    public func setOnDoubtful(_ handler: (@Sendable (DeviceID) -> Void)?) { onDoubtful = handler }
+
+    /// Another copy of the device's passcode did not work: the one kept here is not sent again until
+    /// the person at this Mac asks for it, or it is saved anew.
+    public func distrust(_ id: DeviceID) {
+        guard [.saved, .savedWithoutTouchID].contains(status(id)) else { return }
+        doubtful.insert(id)
+    }
+
+    /// The saved passcode was seen to work after all.
+    public func trust(_ id: DeviceID) { doubtful.remove(id) }
 }

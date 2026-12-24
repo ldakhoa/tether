@@ -69,6 +69,13 @@ enum Preferences {
     /// and macOS asks for nothing. Kept only in the live app.
     static let remoteDeviceSoundEnabled = "RemoteDeviceSoundEnabled"
     static let remoteBrowserMicrophone = "RemoteBrowserMicrophone"
+    /// Bool, default false: every paired browser may use a passcode saved without Touch ID (Settings
+    /// ▸ Remote ▸ Let Browsers Use Saved Passcodes). Kept only in the live app.
+    static let remoteBrowserSavedPasscodes = "RemoteBrowserSavedPasscodes"
+    /// `[device identifier: [browser identifier]]`: the browsers in which a device's passcode was
+    /// typed to be remembered, which may use the saved one on that device (`SavedPasscodeAccess`).
+    /// Kept only in the live app.
+    static let remoteBrowserPasscodeGrants = "RemoteBrowserPasscodeGrants"
     /// Bool, default true: a paired browser may also capture network traffic on simulators and
     /// emulators and read it (Settings ▸ Remote ▸ Allow Network Capture in the Browser). A switch
     /// of its own, apart from the debugging tools, because captured traffic shows credentials.
@@ -177,6 +184,11 @@ enum Preferences {
     /// demo, the test host) keeps nothing, so it is off.
     static func runsGoals(in defaults: UserDefaults? = .standard) -> Bool {
         defaults?.bool(forKey: runGoalEnabled) ?? false
+    }
+
+    /// Whether every paired browser may use a passcode saved without Touch ID.
+    static func allowsBrowserSavedPasscodes(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: remoteBrowserSavedPasscodes)
     }
 
     static func jevScope(in defaults: UserDefaults = .standard) -> JevScope {

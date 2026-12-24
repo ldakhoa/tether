@@ -6,7 +6,9 @@
 // (`?theme=light|dark`) and the inspector tab it opens on (`?tab=<id>`, or `?tab=none` for the
 // inspector closed). `?appearance=light|dark`, the devices' own appearance, is read by start.ts.
 
-import { CLIENT_ID, CLIENT_NAME, HOST_ID, HOST_NAME, HOST_PUBLIC_KEY, SELECTED_DEVICE_ID } from './identity.ts';
+import { CLIENT_ID, CLIENT_NAME, HOST_ID, HOST_NAME, HOST_PUBLIC_KEY, IPHONE_ID, SELECTED_DEVICE_ID } from './identity.ts';
+import { REQUEST_DEMOS, deviceForRequest, type RequestDemo } from './requests.ts';
+import { UNLOCK_DEMOS, type UnlockDemo } from './unlock.ts';
 
 /** `Storage`, in memory. */
 export class MemoryStorage implements Storage {
@@ -49,15 +51,29 @@ export function requestedTab(search = location.search): string | null {
   return tab && /^[a-z]+$/.test(tab) ? tab : null;
 }
 
+/** How `?unlock=` asks for the Unlock keypad to be shown (`unlock.ts`), if it does. */
+export function requestedUnlock(search = location.search): UnlockDemo | null {
+  const asked = new URLSearchParams(search).get('unlock');
+  return UNLOCK_DEMOS.find((name) => name === asked) ?? null;
+}
+
+/** What `?request=` asks for a device to need (`requests.ts`), if it does. */
+export function requestedRequest(search = location.search): RequestDemo | null {
+  const asked = new URLSearchParams(search).get('request');
+  return REQUEST_DEMOS.find((name) => name === asked) ?? null;
+}
+
 /** What the embedding page can ask the demo to start with. */
 export interface Seeds {
   theme?: Look | null;
   /** An inspector tab, opened with the inspector; `none` starts with the inspector closed. */
   tab?: string | null;
+  /** The device to open on. */
+  deviceId?: string;
 }
 
 /** What the page's storage holds as the demo opens. */
-export function seededStorage({ theme = null, tab = null }: Seeds = {}): MemoryStorage {
+export function seededStorage({ theme = null, tab = null, deviceId = SELECTED_DEVICE_ID }: Seeds = {}): MemoryStorage {
   const storage = new MemoryStorage();
   storage.setItem('tether.remote.v1', JSON.stringify({
     clientId: CLIENT_ID,
@@ -69,7 +85,7 @@ export function seededStorage({ theme = null, tab = null }: Seeds = {}): MemoryS
     },
   }));
   // As if the visitor had chosen it on an earlier visit.
-  storage.setItem('tether.remote.selectedDevice', SELECTED_DEVICE_ID);
+  storage.setItem('tether.remote.selectedDevice', deviceId);
   if (theme) storage.setItem('tether.remote.themeMode', theme);
   // An id the selected device does not offer falls back to the page's usual first tab.
   if (tab === 'none') storage.setItem('tether.remote.toolsOpen', 'false');
@@ -79,7 +95,10 @@ export function seededStorage({ theme = null, tab = null }: Seeds = {}): MemoryS
 
 /** Puts in-memory storage in place of the browser's, for the whole page. */
 export function installMemoryStorage(): void {
-  const local = seededStorage({ theme: requestedTheme(), tab: requestedTab() });
+  const request = requestedRequest();
+  const local = seededStorage({
+    theme: requestedTheme(), tab: requestedTab(), deviceId: request ? deviceForRequest(request) : requestedUnlock() ? IPHONE_ID : SELECTED_DEVICE_ID,
+  });
   for (const [name, value] of [['localStorage', local], ['sessionStorage', new MemoryStorage()]] as const) {
     Object.defineProperty(window, name, { value, configurable: true, enumerable: true, writable: false });
   }

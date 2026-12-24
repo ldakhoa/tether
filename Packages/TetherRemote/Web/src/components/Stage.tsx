@@ -75,6 +75,8 @@ interface StageProps {
   showsFrame: boolean;
   /** Frozen-screen SVG annotation overlay rendered when `mode === 'review'`. */
   reviewOverlay?: ReactNode;
+  /** The Unlock button of a locked device; not in the modes that take the stage's clicks. */
+  unlockButton?: ReactNode;
   /** The device drawn, so its body and buttons take its model's metal colour. */
   frameDevice: DeviceHint | null;
 }
@@ -270,6 +272,7 @@ export function Stage({
   showsFrame,
   installApps,
   reviewOverlay,
+  unlockButton,
   frameDevice,
 }: StageProps) {
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
@@ -547,6 +550,7 @@ export function Stage({
           )}
         </div>
       )}
+      {mode === null && unlockButton}
       <p id="stage-hint" className="visually-hidden">
         Click or touch the screen to tap. Pinch on a trackpad, or hold Option while dragging, to
         pinch. While the screen has focus, typing and pasting go to the device; Tab moves on.

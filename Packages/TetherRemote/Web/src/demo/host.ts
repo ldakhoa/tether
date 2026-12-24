@@ -16,6 +16,8 @@ import { renderFrame, renderPicture, renderScreenshot, type View } from './rende
 import { DEVICES, IPHONE_ID, PICTURE_SCALE, type Appearance, type DeviceSpec, type Layout, type ScreenName } from './screens.ts';
 import { initialSettings } from './settings.ts';
 import { initialTetherSettings } from './simulators.ts';
+import { DemoRequests, REQUESTS_TOOL, type RequestDemo } from './requests.ts';
+import { DemoLockScreen, UNLOCK_TOOLS, type UnlockDemo } from './unlock.ts';
 import { TOOLS, callHostTool, callTool, offers, type LogLevel, type LogLine, type ToolDevice } from './tools.ts';
 
 /** The protocol version the page and the real host speak now. */
@@ -64,6 +66,10 @@ export interface HostOptions {
   /** Whether a change of screen fades from one to the next (not with reduced motion). */
   transitions?: boolean;
   now?: () => number;
+  /** Makes the iPhone a locked real one, for a look at the Unlock keypad (`unlock.ts`). */
+  unlock?: UnlockDemo | null;
+  /** Something a device needs its person for (`requests.ts`). */
+  request?: RequestDemo | null;
   /**
    * Loads the recorded shells of the 3D iPhone Duo (`shellLibrary.ts`), called once, after the
    * page's first picture. Without it the page draws the Duo in its 2D frame.
@@ -382,8 +388,12 @@ export class DemoDevice implements ToolDevice {
       busyMs: performance.now() - this.app.busySince,
       platform: this.spec.platform,
       otherDisplay: this.spec.inner && (this.#inner ? this.spec.portrait : this.spec.inner),
+      prompt: this.spec.id === IPHONE_ID ? this.#host.prompt() : undefined,
     };
   }
+
+  /** What lies over the app changed: a passcode prompt or its digits. */
+  redraw(): void { this.#changed(undefined, true); }
 
   /** How far the fade under way has come, from 0 to 1, or null when there is none. */
   #fadeProgress(): number | null {
@@ -529,7 +539,7 @@ function frameKey(view: View, orientation: Orientation, width: number, height: n
     id = nextLayoutId++;
     layoutIds.set(view.layout, id);
   }
-  return `${id}|${view.appearance}|${orientation}|${width}x${height}|${JSON.stringify(view.state)}`;
+  return `${id}|${view.appearance}|${orientation}|${width}x${height}|${JSON.stringify(view.state)}|${JSON.stringify(view.prompt)}`;
 }
 
 /** How many frames drawn ahead are kept. */
@@ -584,7 +594,9 @@ class Session implements HostSession {
         this.send(host.agentsEvent(true));
         return;
       case 'listTools':
-        this.#reply(requestId, { type: 'tools', tools: TOOLS });
+        this.#reply(requestId, { type: 'tools', tools: [
+          ...TOOLS, ...(host.lockScreen ? UNLOCK_TOOLS : []), ...(host.requests ? [REQUESTS_TOOL] : []),
+        ] });
         return;
       case 'startStream':
         this.#startStream(message, device);
@@ -817,7 +829,10 @@ class Session implements HostSession {
 
   #callTool(requestId: number, message: ClientMessage, device: DemoDevice | undefined): void {
     const tool = String(message.tool ?? '');
-    if (!offers(tool)) {
+    const lockScreen = device?.spec.kind === 'physical' ? this.#host.lockScreen : null;
+    const unlocks = lockScreen !== null && UNLOCK_TOOLS.some((entry) => entry.name === tool);
+    const requests = tool === REQUESTS_TOOL.name ? this.#host.requests : null;
+    if (!offers(tool) && !unlocks && !requests) {
       return this.#fail(requestId, 'failed', `"${tool}" is not one of the tools a browser may call.`);
     }
     let args: Record<string, unknown> = {};
@@ -829,7 +844,7 @@ class Session implements HostSession {
     }
     // A host tool names no device.
     if (tool === 'fold_timeline' || tool === 'clear_app_data') this.#host.visitorInput();
-    const output = callHostTool(this.#host.tether, tool, args) ?? (device && callTool(device, tool, args));
+    const output = requests ? requests.call(args) : unlocks ? lockScreen.call(tool, args) : callHostTool(this.#host.tether, tool, args) ?? (device && callTool(device, tool, args));
     if (!output) return this.#fail(requestId, 'deviceNotFound', 'There is no such device.');
     const reply = (result: ToolOutput) => this.#reply(requestId, {
       type: 'tool', text: result.text, images: result.images ?? [], isError: result.isError ?? false, truncated: false,
@@ -878,6 +893,10 @@ export class DemoHost implements DemoHostLike {
   #shells: Promise<DuoShells> | null = null;
   /** Starts loading the shells at once, not when the page is idle. */
   #hurryShells: (() => void) | null = null;
+  /** The iPhone's lock screen, when the demo shows the Unlock keypad. */
+  readonly lockScreen: DemoLockScreen | null;
+  /** What the devices need their person for, when the demo shows that. */
+  readonly requests: DemoRequests | null;
   /** Whether a fold waited for the model in vain: later ones do not wait. */
   #modelWaitOver = false;
   /** The recorded shells once they are loaded. */
@@ -897,7 +916,17 @@ export class DemoHost implements DemoHostLike {
     this.#screenshot = options.screenshot ?? renderScreenshot;
     this.#picture = options.picture ?? renderPicture;
     this.#loadShells = options.shells;
-    this.devices = DEVICES.map((spec) => new DemoDevice(this, spec, appearance, now));
+    this.lockScreen = options.unlock ? new DemoLockScreen(options.unlock) : null;
+    this.requests = options.request ? new DemoRequests(options.request) : null;
+    this.devices = DEVICES.map((spec) => new DemoDevice(this,
+      this.lockScreen && spec.id === IPHONE_ID ? { ...spec, kind: 'physical' } : spec, appearance, now));
+    if (this.lockScreen) {
+      this.lockScreen.onChange = () => {
+        this.iphone.redraw();
+        if (this.lockScreen?.digits === null) this.requests?.remove('unlock');
+      };
+    }
+    if (this.requests) this.requests.onChange = () => this.iphone.redraw();
     const started = Date.now();
     for (const device of this.devices) {
       device.log('notice', 'launch screen=start signedIn=yes scenario=success server=http://127.0.0.1:8787 remember=no language=en');
@@ -908,6 +937,13 @@ export class DemoHost implements DemoHostLike {
 
   device(id: string): DemoDevice | undefined {
     return this.devices.find((device) => device.spec.id === id);
+  }
+
+  /** The passcode prompt over the iPhone's screen, if one is open. */
+  prompt(): View['prompt'] {
+    const digits = this.lockScreen?.digits ?? null;
+    if (digits !== null) return { title: 'Enter Passcode', digits };
+    return this.requests?.prompts ? { title: 'Enter iPhone Passcode for “Lakeside”', digits: 0 } : undefined;
   }
 
   get iphone(): DemoDevice {

@@ -171,6 +171,12 @@ public struct Prompt: Hashable, Sendable, Codable {
 
     public var needsPerson: Bool { kind.needsPerson }
 
+    /// iOS asks for the passcode before it lets a UI test runner, Tether's included, use the device:
+    /// "Enter iPhone Passcode for “XCTest”". That name is the same in every language.
+    public var isForTestRunner: Bool {
+        kind == .passcode && [title, message].contains { $0?.contains("XCTest") == true }
+    }
+
     /// Stays the same while the same prompt is on screen, whatever its position: kind, title and
     /// button labels. The watcher reports a prompt once per identity.
     public var identity: String {

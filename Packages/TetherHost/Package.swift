@@ -2,8 +2,8 @@
 import PackageDescription
 
 let packages = [
-    "TetherAgent", "TetherAndroid", "TetherCore", "TetherLookin", "TetherPrompts", "TetherRecording",
-    "TetherWebInspector",
+    "TetherAgent", "TetherAndroid", "TetherCore", "TetherLookin", "TetherPhysical", "TetherPrompts",
+    "TetherRecording", "TetherWebInspector",
 ]
 
 let package = Package(
@@ -32,6 +32,7 @@ let package = Package(
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
                 .product(name: "TetherHubLink", package: "TetherAgent"),
+                .product(name: "TetherPrompts", package: "TetherPrompts"),
                 .product(name: "TetherRemoteHost", package: "TetherRemote"),
             ]
         ),

@@ -196,7 +196,7 @@ test('browser zoom, off-screen wheel and an empty mirror stay available to the b
   assert.deepEqual(f.sent, []);
 });
 
-test('pressing a button drawn on the frame touches nothing and takes no keyboard', (t) => {
+for (const button of ['.side-button', '[data-unlock-screen]']) test(`pressing a button on the stage touches nothing and takes no keyboard: ${button}`, (t) => {
   const f = fixture(t);
   let focused = 0;
   f.stage.focus = () => { focused += 1; };
@@ -205,7 +205,7 @@ test('pressing a button drawn on the frame touches nothing and takes no keyboard
     button: 0, pointerType: 'mouse', pointerId: 1, clientX: 170, clientY: 295,
   });
   Object.defineProperty(event, 'target', {
-    value: { closest: (selector: string) => (selector === '.side-button' ? {} : null) },
+    value: { closest: (selectors: string) => (selectors.split(', ').includes(button) ? {} : null) },
   });
   f.stage.dispatchEvent(event);
   f.refresh();

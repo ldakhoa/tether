@@ -535,6 +535,34 @@ struct LiveInputSessionTests {
         await session.invalidate()
     }
 
+    /// The runner's start may wait for the passcode on the screen that is watched.
+    @Test func followingTheScreenNeverStartsTheRunner() async throws {
+        let broken = FixtureChannel(Data(repeating: 0, count: 32))
+        let setup = try await setup(team: "ABCDE12345", locator: AXFixture.locator(), channel: broken)
+        let session = try await session(setup)
+        do {
+            _ = try await session.watchedTree()
+            Issue.record("There was nothing to read.")
+        } catch DeviceError.unsupported {
+            Issue.record("A watcher would give up on the device.")
+        } catch {}
+        #expect(await session.runnerState() == .startsOnFirstUse)
+        await session.invalidate()
+    }
+
+    @Test func startingRunnersAreToldAsTheyChange() async throws {
+        let setup = try await setup()
+        var starting = setup.backend.startingRunners().makeAsyncIterator()
+        #expect(await starting.next() == [])
+        setup.backend.runnerStarts.set(setup.phone, isStarting: true)
+        #expect(await starting.next() == [setup.phone])
+        // One that comes later learns what holds now.
+        var late = setup.backend.startingRunners().makeAsyncIterator()
+        #expect(await late.next() == [setup.phone])
+        setup.backend.runnerStarts.set(setup.phone, isStarting: false)
+        #expect(await starting.next() == [])
+    }
+
     @Test func aReadableTreeDoesNotStartAnAvailableRunner() async throws {
         let channel = FixtureChannel(try AXFixture.stream())
         let setup = try await setup(team: "ABCDE12345", locator: AXFixture.locator(), channel: channel)
@@ -551,13 +579,13 @@ struct LiveInputSessionTests {
         setup.deviceCtl.awake.withLock { $0 = true }
         let session = try await session(setup)
         #expect(session.supportsLockScreenKeypad)
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2)]) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2)], by: "app") }
         #expect(setup.opener.attempts == 0)
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
-        try await session.sendLockScreenInput([.showKeypad])
-        try await session.sendLockScreenInput([.digit(2), .delete])
-        try await session.sendLockScreenInput([.submit])
+        try await session.sendLockScreenInput([.showKeypad], by: "app")
+        try await session.sendLockScreenInput([.digit(2), .delete], by: "app")
+        try await session.sendLockScreenInput([.submit], by: "app")
         let channel = try #require(setup.opener.latest)
         #expect(channel.sent == [
             .button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false),
@@ -565,11 +593,11 @@ struct LiveInputSessionTests {
             .key(usage: 0x2A, down: true), .key(usage: 0x2A, down: false),
             .key(usage: 0x28, down: true), .key(usage: 0x28, down: false),
         ])
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2), .digit(10)]) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2), .digit(10)], by: "app") }
         #expect(try await !session.confirmsUnlock())
         setup.deviceCtl.passcodeRequired.withLock { $0 = false }
         #expect(try await session.confirmsUnlock())
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(3)]) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(3)], by: "app") }
         #expect(channel.sent.count == 8)
         await session.invalidate()
     }
@@ -655,6 +683,341 @@ struct LiveInputSessionTests {
         setup.deviceCtl.lockUnavailable.withLock { $0 = true }
         await #expect(throws: DeviceError.self) { _ = try await session.confirmsUnlock() }
         await session.invalidate()
+    }
+
+    // MARK: Unlocking for a browser, an agent or the command line
+
+    private func unlocker(_ setup: Setup, touchID: Bool = false) async -> (PasscodeUnlock, MirrorPasscode, DeviceRegistry) {
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let registry = DeviceRegistry(backends: [setup.backend])
+        await registry.refresh()
+        // A profile no host uses: the Keychain never holds an item for it.
+        let store = MirrorPasscode(standaloneProfile: "tests-only-000000000000", plain: InMemoryPasscodeStore())
+        return (PasscodeUnlock(registry: registry, store: store, isTouchIDAvailable: { touchID }, watchTime: .seconds(30)), store, registry)
+    }
+
+    /// Unlocks the phone once `count` keys and buttons have been sent to it.
+    private func unlocks(_ setup: Setup, after count: Int) -> Task<Void, any Error> {
+        Task {
+            while (setup.opener.latest?.sent.count ?? 0) < count { try await Task.sleep(for: .milliseconds(5)) }
+            setup.deviceCtl.setLocked(false)
+        }
+    }
+
+    private var keypadOpens: [FakeHIDChannel.Sent] {
+        [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)] + emptied
+    }
+
+    @Test func aTypedPasscodeIsSavedOnlyAfterItUnlockedAndThenUnlocksByItself() async throws {
+        let setup = try await setup()
+        let (unlock, store, registry) = await unlocker(setup)
+        var status = await unlock.unlockStatus(of: setup.phone, fresh: true)
+        #expect(status == DeviceUnlockStatus(canUnlock: true, isLocked: true, saved: .none))
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { true }) == .failed("No passcode is saved for this device."))
+        #expect(setup.opener.attempts == 0)
+
+        // The device stays locked: the code is not kept.
+        let code = try #require(Passcode("0123"))
+        #expect(await unlock.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) == .stillLocked)
+        #expect(await store.status(setup.phone) == .missing)
+        let sent = keypadOpens + keys([0x27, 0x1E, 0x1F, 0x20])
+        #expect(setup.opener.latest?.sent == sent)
+
+        var unlocked = unlocks(setup, after: sent.count * 2)
+        #expect(await unlock.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) == .unlocked)
+        try await unlocked.value
+        status = await unlock.unlockStatus(of: setup.phone, fresh: true)
+        #expect(status.isLocked == false && status.saved == .withoutTouchID)
+        // Nothing is typed into an unlocked device.
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { true }) == .unlocked)
+        #expect(await unlock.enterPasscode(code, on: setup.phone, remembering: .no) == .failed("The device isn’t locked, so nothing was sent."))
+        #expect(setup.opener.latest?.sent.count == sent.count * 2)
+
+        setup.deviceCtl.setLocked(true)
+        unlocked = unlocks(setup, after: sent.count * 3)
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { true }) == .unlocked)
+        try await unlocked.value
+        #expect(setup.opener.latest?.sent == sent + sent + sent)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func aPromptForThePasscodeOfAnUnlockedDeviceIsAnswered() async throws {
+        let setup = try await setup()
+        let (unlock, store, registry) = await unlocker(setup)
+        setup.deviceCtl.setLocked(false)
+        let code = try #require(Passcode("0123"))
+        let result = Mutex(PasscodeEntryResult.rejected)
+        let answers = Mutex(0)
+        await unlock.setPrompts(PasscodePrompts(isShown: { _ in true }, answer: { _, _ in
+            answers.withLock { $0 += 1 }
+            return result.withLock { $0 }
+        }))
+        let status = await unlock.unlockStatus(of: setup.phone, fresh: true)
+        #expect(status.isLocked == false && status.asksForPasscode)
+
+        // A wrong one, and one whose prompt somebody may have closed, are not kept.
+        guard case .failed = await unlock.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) else {
+            Issue.record("The device still asks.")
+            return
+        }
+        result.withLock { $0 = .dismissed }
+        #expect(await unlock.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) == .unlockedNotSaved)
+        #expect(await store.status(setup.phone) == .missing)
+
+        result.withLock { $0 = .accepted }
+        #expect(await unlock.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) == .unlocked)
+        #expect(await store.status(setup.phone) == .savedWithoutTouchID)
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { true }) == .unlocked)
+        #expect(answers.withLock { $0 } == 4)
+
+        // The saved one is wrong by now: it is sent once.
+        result.withLock { $0 = .rejected }
+        for _ in 0..<2 {
+            guard case .failed = await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { true }) else {
+                Issue.record("The device still asks.")
+                return
+            }
+        }
+        #expect(answers.withLock { $0 } == 5)
+        // Nothing went to the lock screen.
+        #expect(setup.opener.attempts == 0)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func aSavedPasscodeThatDoesNotUnlockIsSentOnce() async throws {
+        let setup = try await setup()
+        let (unlock, store, registry) = await unlocker(setup)
+        try await store.save(try #require(Passcode("0123")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: nil, allowingWithoutTouchID: { true }) == .stillLocked)
+        let sent = setup.opener.latest?.sent.count
+        guard case .failed = await unlock.useSavedPasscode(on: setup.phone, for: nil, allowingWithoutTouchID: { true }) else {
+            Issue.record("The wrong passcode was sent again.")
+            return
+        }
+        #expect(setup.opener.latest?.sent.count == sent)
+        // Forgetting it, then saving another, starts afresh.
+        try await unlock.forgetPasscode(of: setup.phone)
+        #expect(await store.status(setup.phone) == .missing)
+        try await store.save(try #require(Passcode("0124")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
+        #expect(await unlock.useSavedPasscode(on: setup.phone, for: nil, allowingWithoutTouchID: { true }) == .stillLocked)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func aSavedPasscodeNobodySawWorkIsNotSentAgain() async throws {
+        let setup = try await setup()
+        let (unlock, store, registry) = await unlocker(setup)
+        func use(allowed: Bool = true) async -> DeviceUnlockOutcome {
+            await unlock.useSavedPasscode(on: setup.phone, for: "Agent", allowingWithoutTouchID: { allowed })
+        }
+        var sent: Int { setup.opener.latest?.sent.count ?? 0 }
+        let code = try #require(Passcode("0123"))
+        let whole = keypadOpens.count + 8
+        try await store.save(code, for: setup.phone, name: "Test iPhone", requiringTouchID: false)
+
+        // Nobody agreed to a passcode that needs no fingerprint: nothing is sent, and nothing is held against it.
+        guard case .failed = await use(allowed: false) else { Issue.record("Used without permission."); return }
+        #expect(sent == 0)
+
+        // The caller leaves once the code is on its way. The device's answer still counts.
+        let leaving = Task { await use() }
+        while sent == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        leaving.cancel()
+        #expect(await leaving.value == .stillLocked)
+        #expect(sent == whole)
+        guard case .failed = await use() else { Issue.record("Sent again after the caller left."); return }
+        #expect(sent == whole)
+
+        // The device stops answering after the last key: unknown is not a yes either.
+        try await store.save(code, for: setup.phone, name: "Test iPhone", requiringTouchID: false)
+        let unanswered = Task { await use() }
+        while sent == whole { try await Task.sleep(for: .milliseconds(5)) }
+        setup.deviceCtl.lockUnavailable.withLock { $0 = true }
+        guard case .failed = await unanswered.value else { Issue.record("Called an unanswered try a success."); return }
+        setup.deviceCtl.lockUnavailable.withLock { $0 = false }
+        #expect(sent == whole * 2)
+        guard case .failed = await use() else { Issue.record("Sent again without an answer."); return }
+        #expect(sent == whole * 2)
+
+        // Seen to work, as when the person at the Mac used it in the app: it may be used again.
+        await store.trust(setup.phone)
+        #expect(await use() == .stillLocked)
+        #expect(sent == whole * 3)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func automationTypesOnlyIntoAnEmptiedField() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        let typed = Mutex(0)
+        func type() async throws {
+            try await session.typingAloneOnLockScreen(deletingFirst: 8) { typed.withLock { $0 += 1 } }
+        }
+        // Nobody follows the lock state: no mirror, no browser, no keypad.
+        try await type()
+        let deletes = keys(Array(repeating: 0x2A, count: 8))
+        #expect(setup.opener.latest?.sent == deletes)
+        #expect(typed.withLock { $0 } == 1)
+        // The device does not say whether it is locked: something may be left in the field.
+        setup.deviceCtl.lockUnavailable.withLock { $0 = true }
+        await #expect(throws: (any Error).self) { try await type() }
+        #expect(typed.withLock { $0 } == 1)
+        setup.deviceCtl.lockUnavailable.withLock { $0 = false }
+        // An unlocked device: an app's own passcode prompt gets no keys.
+        setup.deviceCtl.setLocked(false)
+        try await type()
+        #expect(setup.opener.latest?.sent == deletes)
+        #expect(typed.withLock { $0 } == 2)
+        await session.invalidate()
+    }
+
+    @Test func twoPasscodesForOneDeviceNeverMix() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        let first = Task { try await session.enterPasscode(try #require(Passcode("0123"))) }
+        while setup.opener.latest?.sent.isEmpty ?? true { try await Task.sleep(for: .milliseconds(5)) }
+        let second = Task { try await session.enterPasscode(try #require(Passcode("4567"))) }
+        try await Task.sleep(for: .milliseconds(20))
+        // One that gave up while it waited sends nothing.
+        let third = Task { try await session.enterPasscode(try #require(Passcode("8901"))) }
+        third.cancel()
+        // Automation types by touch, and waits for its turn as well.
+        let alone = Task { [opener = setup.opener] in
+            let sent = Mutex(0)
+            try await session.typingAloneOnLockScreen(deletingFirst: 6) { sent.withLock { $0 = opener.latest?.sent.count ?? 0 } }
+            return sent.withLock { $0 }
+        }
+        try await first.value
+        try await second.value
+        await #expect(throws: CancellationError.self) { try await third.value }
+        let both = emptied + keys([0x27, 0x1E, 0x1F, 0x20]) + emptied + keys([0x21, 0x22, 0x23, 0x24])
+        // It types into an empty field, too.
+        #expect(try await alone.value == both.count + emptied.count)
+        #expect(setup.opener.latest?.sent == both + emptied)
+        await session.invalidate()
+    }
+
+    @Test func twoKeypadsForOneDeviceNeverMixTheirDigits() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        var sent: Int { setup.opener.latest?.sent.count ?? 0 }
+        func press(_ inputs: [PhysicalDeviceSession.LockScreenInput], by typist: String) async throws {
+            try await session.sendLockScreenInput(inputs, by: typist)
+        }
+        func isRefused(_ inputs: [PhysicalDeviceSession.LockScreenInput], by typist: String) async -> Bool {
+            let before = sent
+            do {
+                try await press(inputs, by: typist)
+                return false
+            } catch {
+                return (error as? DeviceUnlockError)?.isBusy == true && sent == before
+            }
+        }
+        // An open keypad with nothing typed holds nobody back.
+        try await press([.clear], by: "app")
+        try await press([.clear], by: "page")
+        try await press([.digit(1)], by: "app")
+        // Now neither a key nor opening the other keypad gets through.
+        #expect(await isRefused([.digit(2)], by: "page"))
+        #expect(await isRefused([.clear], by: "page"))
+        try await press([.digit(2)], by: "app")
+
+        // Once the first person has paused, the other may begin anew, and the first one's digits are gone.
+        session.setLockScreenTypistPause(.zero)
+        #expect(await isRefused([.digit(2)], by: "page"))
+        try await press([.clear], by: "page")
+        try await press([.digit(3)], by: "page")
+        #expect(await isRefused([.digit(4)], by: "app"))
+        session.setLockScreenTypistPause(.seconds(60))
+
+        // A whole code empties the field: whoever was typing begins again, at once.
+        try await session.enterPasscode(try #require(Passcode("0123")))
+        #expect(await isRefused([.digit(4)], by: "page"))
+        try await press([.clear], by: "page")
+        try await press([.digit(4)], by: "page")
+        // Unless it is that keypad's own.
+        try await session.enterPasscode(try #require(Passcode("0123")), by: "page")
+        try await press([.digit(5)], by: "page")
+        #expect(await isRefused([.digit(5)], by: "app"))
+        await session.invalidate()
+    }
+
+    /// The owner turns off the use of saved passcodes while a request waits for the device.
+    @Test func consentTakenBackWhileARequestWaitsCounts() async throws {
+        let setup = try await setup()
+        let (unlock, store, registry) = await unlocker(setup)
+        try await store.save(try #require(Passcode("0123")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
+        let isAllowed = Mutex(true)
+        setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(500) }
+        let waiting = Task {
+            await unlock.useSavedPasscode(on: setup.phone, for: "Page", allowingWithoutTouchID: { isAllowed.withLock { $0 } })
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        isAllowed.withLock { $0 = false }
+        guard case .failed = await waiting.value else { Issue.record("Used after the consent was taken back."); return }
+        #expect(setup.opener.latest?.sent.isEmpty ?? true)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func keysFromAPageGoOutInOrderAndOneRequestRunsAtATime() async throws {
+        let setup = try await setup()
+        let (unlock, _, registry) = await unlocker(setup)
+        try await unlock.openKeypad(on: setup.phone, by: "page")
+        #expect(setup.opener.latest?.sent == keypadOpens)
+        try await unlock.pressKeys([.digit(1), .digit(2), .delete], on: setup.phone, by: "page")
+        try await unlock.pressKeys([.submit], on: setup.phone, by: "page")
+        #expect(setup.opener.latest?.sent == keypadOpens + keys([0x1E, 0x1F, 0x2A, 0x28]))
+        #expect(await unlock.unlockStatus(of: setup.phone, fresh: false).isLocked == true)
+
+        setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(400) }
+        let first = Task { try await unlock.pressKeys([.digit(3)], on: setup.phone, by: "page") }
+        try await Task.sleep(for: .milliseconds(100))
+        await #expect(throws: DeviceUnlockError.self) { try await unlock.pressKeys([.digit(4)], on: setup.phone, by: "page") }
+        try await first.value
+        #expect(setup.opener.latest?.sent.last == .key(usage: 0x20, down: false))
+
+        // An unlocked device has no keypad: opening it succeeds, sends nothing and says so.
+        setup.deviceCtl.lockDelay.withLock { $0 = .zero }
+        setup.deviceCtl.setLocked(false)
+        let sent = setup.opener.latest?.sent.count
+        try await unlock.openKeypad(on: setup.phone, by: "page")
+        #expect(setup.opener.latest?.sent.count == sent)
+        #expect(await unlock.unlockStatus(of: setup.phone, fresh: false).isLocked == false)
+        await registry.closeSession(for: setup.phone)
+    }
+
+    @Test func whatCannotUnlockSaysSoAndSendsNothing() async throws {
+        let setup = try await setup()
+        let (unlock, _, registry) = await unlocker(setup)
+        let code = try #require(Passcode("012345"))
+        for refused in [
+            await unlock.enterPasscode(try #require(Passcode("01234")), on: setup.phone, remembering: .no),
+            await unlock.enterPasscode(try #require(Passcode("12a4")), on: setup.phone, remembering: .no),
+            // No Touch ID on this Mac: nothing is sent and then not saved.
+            await unlock.enterPasscode(code, on: setup.phone, remembering: .touchID),
+            await unlock.enterPasscode(code, on: DeviceID("other"), remembering: .no),
+        ] {
+            guard case .failed(let message) = refused else {
+                Issue.record("\(refused)")
+                continue
+            }
+            #expect(!message.contains("0123") && !message.contains("12a4"))
+        }
+        #expect(await !unlock.unlockStatus(of: DeviceID("other"), fresh: true).canUnlock)
+        let forgetful = PasscodeUnlock(registry: registry, store: nil)
+        #expect(await forgetful.unlockStatus(of: setup.phone, fresh: true).saved == .unavailable)
+        guard case .failed = await forgetful.enterPasscode(code, on: setup.phone, remembering: .withoutTouchID) else {
+            Issue.record("A build that keeps no passcodes took one to keep.")
+            return
+        }
+        #expect(setup.opener.attempts == 0)
+        await registry.closeSession(for: setup.phone)
     }
 
     @Test func aPersonsTouchReachesTheDeviceWhileTheFingerIsDown() async throws {
