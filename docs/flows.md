@@ -957,7 +957,10 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
    that location, preferring the smallest control. By default, matching keeps no labels or screenshots.
    If you turn on **Match by label when an ID is missing**, Match Next can use a unique exact
-   label when a control has no unique ID. A saved label is visible to anyone with the file.
+   label when a control has no unique ID. Text inside an identified row uses the row's ID.
+   A separate button in the row needs its own match. If several rows have a **Delete** button
+   with the same label and no unique ID, Tether omits that tap unless you allow positions.
+   A saved label is visible to anyone with the file.
    Label matching stops after private or refused input. Review the draft before sharing it.
    Each match is for one gesture. To start by typing in an already focused field on an iPhone or
    iPad simulator or Android emulator, choose **Match Next** and type within three seconds of the
@@ -1117,7 +1120,9 @@ The same [privacy restrictions](#step-pictures) apply as for other pictures.
    expected label to reopen the picture or use **×** to remove the check.
 
 On **Before Tap**, select a label that disappeared and choose **Must Be Gone** to add an
-`absent` check. A green outline marks each check. A blue outline marks the selected label.
+`absent` check. If the label still appears anywhere in the new screen's accessibility tree,
+even in a title outside the picture, Tether leaves it out of this list.
+A green outline marks each check. A blue outline marks the selected label.
 
 Each label chosen on **After Tap** becomes a separate `visible` step immediately after the tap. It matches the
 whole accessibility label, ignoring case and accents. Unlike [expected changes](#expected-changes),

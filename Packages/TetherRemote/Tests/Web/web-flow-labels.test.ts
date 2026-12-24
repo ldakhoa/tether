@@ -263,3 +263,28 @@ test('a disappeared label yields an absent check and retains a distinct outline 
   assert.deepEqual(capture.selection().steps[1], { absent: { label: 'Continue', exact: true } });
   assert.ok(!capture.setLabelChecks(0, ['완료']));
 });
+
+test('a label still in the tree cannot be marked gone when it moves outside the picture picker', () => {
+  for (const title of [row('CONTINUE', -10), { ...row('Continue'), frame: undefined },
+    { ...row('Settings'), children: [row('Continue', 500)] }]) {
+    const capture = new FlowCapture(true);
+    tap(capture);
+    capture.preparePicture(tree(title), size, picture(), 600);
+    capture.setPaused(true);
+    const result = capture.afterTap(0)!;
+    assert.deepEqual(result.missing?.map(item => item.label), ['Café']);
+    assert.ok(!capture.setLabelChecks(0, ['Continue']));
+    assert.ok(capture.setLabelChecks(0, ['Café']));
+  }
+});
+
+test('a full picture picker still distinguishes absent labels from those beyond the limit', () => {
+  const capture = new FlowCapture(true);
+  tap(capture);
+  const rows = Array.from({ length: 128 }, (_, index) => row('Item ' + index));
+  capture.preparePicture(tree(...rows, row('Continue')), size, picture(), 600);
+  capture.setPaused(true);
+  assert.equal(capture.afterTap(0)?.labels.length, 128);
+  assert.deepEqual(capture.afterTap(0)?.missing?.map(item => item.label), ['Café']);
+  assert.ok(!capture.setLabelChecks(0, ['Continue']));
+});

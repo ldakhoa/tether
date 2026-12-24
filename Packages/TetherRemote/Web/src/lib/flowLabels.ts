@@ -58,6 +58,18 @@ export function pickLabels(tree: ElementTree, size: [number, number], picture: P
   return choices.sort((first, second) => first.frame.y - second.frame.y || first.frame.x - second.frame.x);
 }
 
+// An absent selector checks the whole tree, including titles behind the status strip,
+// clipped descendants and labels beyond the picture picker's limit.
+export function missingLabels(before: readonly PickLabel[], tree: ElementTree) {
+  const missing = new Set(before.map(item => labelKey(item.label)));
+  function visit({ label, children }: TreeElement) {
+    if (label) missing.delete(labelKey(label));
+    if (missing.size) children.forEach(visit);
+  }
+  visit(tree.root);
+  return before.filter(item => missing.has(labelKey(item.label)));
+}
+
 export function labelAt(labels: readonly PickLabel[], horizontal: number, vertical: number) {
   let best = -1, area = Infinity;
   labels.forEach(({ frame }, index) => {
