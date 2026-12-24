@@ -8,7 +8,7 @@ const time = (seconds?: number) => seconds == null ? 'Unknown' : new Date(second
 export function HubCondition() {
   const [refresh, update] = useState(0);
   const status = useHubRead<Condition>('/api/v1/admin/status', refresh, 30000);
-  const access = useHubRead<Access>('/api/v1/admin/access', refresh);
+  const access = useHubRead<Access>('/api/v1/admin/access', refresh, 30000);
   return <div className="grid min-w-0 gap-3 wrap-anywhere">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2>Hub status</h2>

@@ -26,7 +26,7 @@ export function uptime(start: number, now: number) {
 }
 
 export function alertSummary(alerts: Condition['alerts']) {
-  if (!alerts) return 'No alert destinations';
+  if (!alerts) return 'No summary available. Check the Alerts tab.';
   const destinations = alerts.destinations + (alerts.destinations === 1 ? ' destination' : ' destinations');
   return destinations + ' · ' + (alerts.undelivered == null ? 'Delivery count unavailable' : alerts.undelivered + ' undelivered');
 }
@@ -39,11 +39,27 @@ export function storageRows(storage: Condition['storage']) {
   });
 }
 
-export function certificateWarnings(access: Access) {
+export function certificateWarnings(access: Access, now = Date.now() / 1000) {
   const { certificate, served } = access;
-  return [...new Set([certificate?.problem, served?.problem,
-    certificate?.renew_soon && 'Renewal due. If this warning persists, check renewal on the hub computer.',
-    certificate?.expires && served?.expires && certificate.expires !== served.expires &&
-      'The active certificate has a different expiry from the configured one.',
-  ].filter((item): item is string => !!item))];
+  const warnings = new Set([certificate?.problem, served?.problem].filter((text): text is string => !!text));
+  const configured = certificate?.expires;
+  const active = served?.expires;
+  if (active != null && active <= now) warnings.add('The active certificate has expired.');
+  if (active != null && configured != null && active !== configured) {
+    warnings.add('The active certificate has a different expiry from the configured one.');
+  }
+  const expired = configured != null && configured <= now;
+  if (expired && active !== configured) warnings.add('The configured certificate has expired.');
+  if (certificate && (expired || certificate.renew_soon)) {
+    if (certificate.renewal === 'by_hand') {
+      warnings.add('Renew the certificate manually, then run tether hub access replace on the hub computer.');
+    } else if (certificate.renewal === 'paused') {
+      warnings.add('Renewals are paused. Check the replacement on the hub computer before resuming.');
+    } else if (expired) {
+      warnings.add('Check renewal on the hub computer now.');
+    } else {
+      warnings.add('Renewal due. Check renewal on the hub computer.');
+    }
+  }
+  return [...warnings];
 }

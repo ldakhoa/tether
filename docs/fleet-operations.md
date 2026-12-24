@@ -519,8 +519,9 @@ installed again.
 ## What the hub is doing
 
 **Settings → Hub → Status** shows how long the hub has been running, its connected
-Macs, bookings, disk use and any certificate problems. Check the expiry of the
-active certificate as well as the renewal date of the configured certificate.
+Macs, bookings, disk use and any certificate problems. Compare the expiry of the
+active certificate with the configured one and check how it is renewed.
+If the alert summary is missing, open **Alerts** to check the configuration.
 
 Open **Resources → Booking usage** to compare completed bookings, device time and
 wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
