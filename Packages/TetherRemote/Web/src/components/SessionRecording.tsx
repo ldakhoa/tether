@@ -4,7 +4,7 @@ import type { Connection } from '../lib/connection.ts';
 import type { InputController } from '../lib/input.ts';
 import type { Mirror } from '../lib/mirror.ts';
 import { saveBlob } from '../lib/saving.ts';
-import { saveRecording, startSessionRecording, type SessionCapture } from '../lib/sessionRecording.ts';
+import { DEFAULT_RECORDING_BYTES, saveRecording, startSessionRecording, type SessionCapture } from '../lib/sessionRecording.ts';
 import { mayShow } from '../lib/sessions.ts';
 import { errorMessage, type Device } from '../types.ts';
 import { pageSessions, useSessionCleanup } from './Sessions.tsx';
@@ -52,7 +52,9 @@ export function useSessionRecording(
     };
     try {
       setNotice({ text: 'Preparing recording…', preparing: true });
+      const maxBytes = connection.config?.fleetMaxRecordingBytes ?? DEFAULT_RECORDING_BYTES;
       capture.current = startSessionRecording({
+        maxBytes,
         name: device.name,
         input,
         mirror,
@@ -77,7 +79,8 @@ export function useSessionRecording(
           capture.current = null;
           const controller = new AbortController();
           upload.current = controller;
-          const reason = reachedLimit ? 'Recording stopped at 512 MiB. ' : '';
+          const limit = maxBytes % 1048576 === 0 ? (maxBytes / 1048576) + ' MiB' : maxBytes.toLocaleString() + ' bytes';
+          const reason = reachedLimit ? 'Recording stopped at ' + limit + '. ' : '';
           setNotice({ text: `${reason}Saving recording… Keep this tab open.`, file });
           void saveRecording(file, buildId, controller.signal).then((result) => {
             if (upload.current !== controller) return;
