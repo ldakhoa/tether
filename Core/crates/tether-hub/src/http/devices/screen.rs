@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use tether_hub_link::lease::NOT_ON_LINUX;
 use tether_hub_link::lease::activity::Activity;
 use tether_hub_link::lease::screen::frames::{self, Frame};
 use tether_hub_link::lease::screen::{
@@ -47,6 +46,7 @@ const OWNER_FORBIDS: &str = "The booking's owner did not allow the screen socket
 const HANDED_OVER: &str =
     "The booking was handed over. Only whoever holds the device now can open its screen.";
 const NOT_OFFERED: &str = "The Mac holding this device does not offer the screen socket. Its owner can turn it on with --fleet-agent-screen, on a current Tether version.";
+const NOT_OFFERED_ON_LINUX: &str = "The Linux machine holding this device does not offer the screen socket. Its operator can turn it on with \"offer\": [\"screen\"] in the workers file, on a current Tether version.";
 /// How long a request waits for a Mac that has not given the device out yet.
 const GRANT_LIMIT: Duration = Duration::from_secs(5);
 /// How long the hub's own last message may take to leave.
@@ -156,7 +156,7 @@ pub(super) async fn open(
         return forbidden(if offered {
             POOL_FORBIDS
         } else if shared.is_without_a_mac(&target.host) {
-            NOT_ON_LINUX
+            NOT_OFFERED_ON_LINUX
         } else {
             NOT_OFFERED
         });

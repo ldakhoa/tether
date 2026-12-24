@@ -708,6 +708,7 @@ reads from `TETHER_HUB_TOKEN` only:
 | `--load-limit <percent>` | 80 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
 | `--memory-limit <percent>` | off | The same for memory alone, whatever the hub says. |
 | `--max-lease <duration>` | none | End a lease after this time even when its agent is busy. |
+| `--fleet-agent-screen` | off | Lets the program that holds the device show its live screen and touch it, over [a WebSocket of the hub](fleet-api.md#the-messages-of-a-screen-socket). The workers file sets it with `offer`. |
 | `--json` | off | Write events as JSON lines, with the names a Mac's worker uses. |
 
 Nobody is at this machine to answer, so a tool that asks first on a Mac is refused unless `--allow`
@@ -745,8 +746,9 @@ the one in the emulator's announcement. The adb port of a `google_apis` or `defa
 nothing: whoever reaches it has a root shell in that emulator. Serve from a machine whose other
 users you trust. What a leased app reaches is another matter, below.
 
-`TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
-without it the tree comes from `uiautomator`. On Linux, emulators draw in software
+`TETHER_ANDROID_AGENT_DEX` points at Tether's on-device program (`TetherAndroidAgent.dex`) when it is
+not beside the executable. Without it the UI tree comes from `uiautomator`, and the live screen is
+JPEG only: the device's row lists `screen` and not `screen_h264`. On Linux, emulators draw in software
 (`swiftshader`) unless a lease asks for the host's graphics.
 
 ### What a leased app can reach
@@ -1038,7 +1040,11 @@ separate. See [One supervisor for a Mac's workers](fleet-disposable-workers.md#o
 | `limits.drain_grace` | `10m` | How long a held device keeps its lease during a drain, up to 24 hours. |
 | `limits.baseline_max_age` | none | Age at which a saved device counts as stale (`too_old`), in days or hours such as `30d` or `12h`, up to `3650d`. A warning only. |
 | `limits.approve` | none | Tools agents may use without approval on the Mac, as for `tether serve --allow`. |
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 | `limits.offer` | none | What agents may use of the device they hold: `"files"`, `"ports"`, `"screen"` and `"adb"`, as [their options](#a-mac-that-joins-the-hub) on `tether serve`. `"adb"` goes to Android workers alone. Where the workers are `tether-fleet worker serve`, only `"adb"`. |
+=======
+| `offer` | none | What whoever holds a device gets beside its tools: `["screen"]` for [its live screen](fleet-device-control.md#show-a-held-device-in-your-own-program). Workers get it as `--fleet-agent-screen`. |
+>>>>>>> refs/fleet-paused/kk
 | `save` | none | The names under which somebody who holds a device of this pool may [save it](fleet-disposable-workers.md#save-the-device-you-hold): up to 32, each a baseline's name without a version (`"shop"`) or the beginning of one (`"qa-*"`). Needs a Mac. |
 | `remote_remove` | `false` | Whether an administrator of the hub may have [a version removed](fleet-disposable-workers.md#remove-a-version-from-another-computer) that nothing here uses. |
 | `hub_updates` | `false` | Whether an administrator of the hub may have [this machine's Tether updated](fleet-operations.md#machines-that-only-run-workers) to a version they name, with every service of the installation the supervisor runs from. Needs a Mac and a workers service. |

@@ -10,6 +10,7 @@ mod events;
 mod hold;
 mod life;
 mod options;
+mod screens;
 mod signals;
 mod slot;
 

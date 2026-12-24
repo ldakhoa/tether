@@ -35,6 +35,10 @@ pub struct WorkersFile {
     /// version: whole names, or beginnings that end with `*`. None unless the operator lists some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub save: Vec<String>,
+    /// What whoever holds a device through the hub gets beside its tools. Nothing unless the
+    /// operator lists it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offer: Vec<Offer>,
     /// Whether an administrator of the hub may have a version removed that nothing here uses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_remove: bool,
@@ -47,6 +51,14 @@ pub struct WorkersFile {
     /// file's `learn_kinds` target, which [`WorkersFile::load`] takes out of `targets`.
     #[serde(skip)]
     pub learn_kinds: Vec<Platform>,
+}
+
+/// Something a hold can have beside its tools, off by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Offer {
+    /// The live screen, with touches: `--fleet-agent-screen` of each worker.
+    Screen,
 }
 
 /// Defaults fit a Mac with 16 GB: 6 GB kept for macOS and the supervisor leaves 10 GB, room for
@@ -1114,11 +1126,20 @@ mod tests {
             serde_json::from_value::<WorkersFile>(value)
         };
         let silent = read(json!({})).unwrap();
-        assert!(!silent.remote_remove && !silent.hub_updates);
+        assert!(!silent.remote_remove && !silent.hub_updates && silent.offer.is_empty());
         let written = serde_json::to_string(&silent).unwrap();
-        assert!(!written.contains("remote_remove") && !written.contains("hub_updates"));
+        assert!(
+            ["remote_remove", "hub_updates", "offer"]
+                .iter()
+                .all(|one| !written.contains(one))
+        );
         assert!(read(json!({"remote_remove": true})).unwrap().remote_remove);
         assert!(read(json!({"remote_remove": "yes"})).is_err());
+        assert_eq!(
+            read(json!({"offer": ["screen"]})).unwrap().offer,
+            [Offer::Screen]
+        );
+        assert!(read(json!({"offer": ["files"]})).is_err());
         assert!(read(json!({"hub_updates": true})).unwrap().hub_updates);
         assert!(read(json!({"hub_updates": "0.8.0"})).is_err());
     }

@@ -25,6 +25,7 @@ installs without asking, read
 
 Add `--fleet-agent-screen` when a program of your own should
 [show the device live and touch it](fleet-device-control.md#show-a-held-device-in-your-own-program).
+Workers take `"offer": ["screen"]` in their file for it, on a Linux machine too.
 
 On all three, a device keeps its apps, accounts and data after a session. For CI that must start
 clean every time, use [disposable workers](fleet-disposable-workers.md#disposable-workers).

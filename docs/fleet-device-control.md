@@ -473,8 +473,9 @@ steps too. It is deleted after the hold, so nothing has to go back.
 | Command | On a Linux worker |
 | --- | --- |
 | `device apps`, `foreground`, `settings`, `location`, `sms`, `incoming-call`, `logs` | Work |
-| `device permissions grant`, `revoke`, `reset` | Work |
-| `device permissions list`, `defaults`, `language`, `timezone`, `status-bar`, `push`, `biometric`, `keychain`, `memory-warning`, `crashes`, `crash` | Refused: this device does not have the step |
+| `device permissions list`, `grant`, `revoke`, `reset` | Work |
+| `device language`, `timezone`, `status-bar`, `memory-warning`, `crashes`, `crash` | Work, with the same words and limits as an emulator on a Mac |
+| `device defaults`, `push`, `biometric`, `keychain` | Refused, as for an emulator on a Mac: Android has no such step. To touch the fingerprint reader, use the tool `system_action` with `touch_fingerprint`. |
 | `device uninstall` | Refused: it needs a person's yes each time and nobody is there. The next lease begins with a clean device. |
 | `device shell` | Refused: the worker keeps its adb key to itself. Use an emulator on a Mac. |
 
@@ -603,9 +604,11 @@ text, buttons, scrolls and turns.
 1. **The Mac's owner** starts the Mac with `--fleet-agent-screen` next to `--fleet-agent-access`, or
    turns on **Allow Live Screens of Held Devices** below the Fleet agent switch in the Mac app's
    remote settings. It is off unless they do, and not remembered. A Mac that lets nobody watch its
-   devices (`--watching off`) does not offer it.
+   devices (`--watching off`) does not offer it. For [workers](fleet-disposable-workers.md), on a
+   Mac or on a Linux machine, the switch is `"offer": ["screen"]` in the workers file.
 2. **The hub's operator** adds `"screen"` to the pool's `"allow"` list, if the pool has one.
-3. **Your program** books a device whose `capabilities` list `screen`, attaches it and opens
+3. **Your program** books a device whose `capabilities` list `screen` (and `screen_h264`, if it
+   shows H.264 only), attaches it and opens
    `GET /api/v1/bookings/<id>/screen` with the same token. To let another program do it,
    [hand the booking over](fleet-cli.md#hand-a-booking-over) with `screen` allowed.
 
@@ -618,6 +621,9 @@ with an example, and [screen.mjs](../Fleet/Client/examples/screen.mjs) counts pi
   finger is lifted before anyone else gets the device. If only the socket is lost, the fingers are
   lifted and you can open it again.
 - **Looking is not using.** Input keeps the hold from its idle limit; pictures do not.
+- **Not every device encodes H.264.** Where `screen_h264` is missing, or the socket is refused
+  with `h264_not_offered`, ask for `codec=jpeg`. An emulator of a Linux machine encodes with its
+  system image's own encoder. A window that an app protects from screenshots is black in H.264 there.
 - **One socket for each booking.** A device taken without a booking, and a lab phone, have none.
 
 ### Read a virtual device over HTTP

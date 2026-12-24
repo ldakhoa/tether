@@ -9,10 +9,14 @@ use std::process::{Child, Command, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 use tether_fleet_client::worker::Platform;
 use tether_hub_link::lease::Feature;
 
 use super::config::{Source, WorkersFile};
+=======
+use super::config::{Offer, Source, WorkersFile};
+>>>>>>> refs/fleet-paused/kk
 use super::slots::SlotRecord;
 use super::store;
 
@@ -175,6 +179,9 @@ pub fn arguments(
         if let Some(share) = file.limits.free_memory {
             args.extend(["--warm-free-memory".into(), share.to_string()]);
         }
+    }
+    if file.offer.contains(&Offer::Screen) {
+        args.push("--fleet-agent-screen".into());
     }
     if !file.limits.approve.is_empty() {
         args.extend(["--allow".into(), file.limits.approve.join(",")]);
@@ -587,6 +594,11 @@ mod tests {
             assert!(args.iter().any(|arg| arg == "--fleet-agent-adb"));
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
+        let mut shown = file.clone();
+        shown.offer = vec![Offer::Screen];
+        let args = arguments(&shown, 2, Source::Baseline("pixel@1"), false, 900);
+        assert!(args.iter().any(|arg| arg == "--fleet-agent-screen"));
+        assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         let mut ruled = file.clone();
         ruled.limits.pressure = Some(crate::workers::config::PressureLimit::Warn);
         ruled.limits.free_memory = Some(20);

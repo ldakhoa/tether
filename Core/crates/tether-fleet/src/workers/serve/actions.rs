@@ -8,7 +8,11 @@ use tether_android_host::avd::GpuMode;
 use tether_android_host::sdk::SystemImage;
 use tether_core::model::{Capabilities, DeviceDescriptor, DeviceState};
 use tether_core::tools::ToolHost;
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 use tether_device_agent::{AdbHost, Opening, device_capabilities};
+=======
+use tether_device_agent::{DeviceScreens, Opening, device_capabilities};
+>>>>>>> refs/fleet-paused/kk
 use tether_hub_link::agent::DeviceAgent;
 use tether_hub_link::baseline::report::{Report, Reporter};
 use tether_hub_link::capacity::{MacCapacity, PlatformCapacity, START_SECONDS};
@@ -55,6 +59,7 @@ fn always() -> Capabilities {
         C::LOGS,
         C::ROTATION,
         C::SETTINGS,
+        C::DIAGNOSTIC_REPORTS,
     ]
     .into_iter()
     .fold(C::DISPLAY, |all, one| all | one)
@@ -204,6 +209,8 @@ pub struct Host {
     /// The pool and who reports its saved devices and recipes, for a worker of a pool that has
     /// them.
     pub baselines: Option<(PathBuf, Arc<Mutex<Reporter>>)>,
+    /// The device's live screen, when the operator lets its holder have it.
+    pub screens: Option<Arc<dyn DeviceScreens>>,
     pub output: Arc<Output>,
     told: Mutex<Told>,
 }
@@ -220,6 +227,7 @@ pub struct Parts {
     pub leases: PathBuf,
     pub runtimes: Vec<String>,
     pub baselines: Option<(PathBuf, Reporter)>,
+    pub screens: Option<Arc<dyn DeviceScreens>>,
     pub output: Arc<Output>,
 }
 
@@ -237,6 +245,7 @@ impl Host {
             baselines: parts
                 .baselines
                 .map(|(pool, reporter)| (pool, Arc::new(Mutex::new(reporter)))),
+            screens: parts.screens,
             output: parts.output,
             told: Mutex::default(),
         })
@@ -304,11 +313,11 @@ impl HostActions for Host {
             folder: self.leases.clone(),
             // Commands sign in to the emulator with an adb key, and the worker's own stays here.
             shell: None,
-            // The live stream is the Mac's.
-            screens: None,
+            screens: self.screens.clone(),
         })
     }
 
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
     /// Holds are written down. Files, ports, commands and egress of the device are not offered
     /// here, nor is adb unless this machine's owner allows it, so the hub refuses a client that
     /// asks for them before it gets this device.
@@ -316,6 +325,15 @@ impl HostActions for Host {
         Some(LeaseConfig {
             folder: self.leases.clone(),
             features: self.adb.iter().map(|_| Feature::Adb).collect(),
+=======
+    /// Holds are written down, and the live screen is there when it is turned on. Files, ports,
+    /// adb, commands and egress of the device are not offered here, so the hub refuses a client
+    /// that asks for them before it gets this device.
+    fn lease(&self) -> Option<LeaseConfig> {
+        Some(LeaseConfig {
+            folder: self.leases.clone(),
+            features: self.screens.iter().map(|_| Feature::Screen).collect(),
+>>>>>>> refs/fleet-paused/kk
             ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
@@ -489,6 +507,7 @@ mod tests {
             leases: folder.join("leases"),
             runtimes: vec!["Android 15".into()],
             baselines: None,
+            screens: None,
             output,
         })
     }

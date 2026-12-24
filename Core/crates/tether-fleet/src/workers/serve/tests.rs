@@ -14,13 +14,24 @@ use tether_android_host::{Isolation, LeaseRequest};
 use tether_core::device::DeviceBackend;
 use tether_core::model::{
     Capabilities, DeviceDescriptor, DeviceKind, DevicePlatform, DeviceState, SimulatorDetails,
+    TouchPoint,
 };
 use tether_core::testing::FakeBackend;
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 use tether_device_agent::{AdbHost, AgentHost, HoldAnswer, HoldRequest};
 use tether_fleet_client::worker::Baseline;
 use tether_hub_link::connector::HostActions;
 use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::adb::AdbDevice;
+=======
+use tether_device_agent::{AgentHost, DeviceScreens, HoldAnswer, HoldRequest};
+use tether_fleet_client::worker::Baseline;
+use tether_hub_link::HostActions;
+use tether_hub_link::device_filter::SCREEN_H264;
+use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::screen::{self, Code, Phase, Touch};
+use tether_hub_link::watch::FrameSize;
+>>>>>>> refs/fleet-paused/kk
 use tokio::sync::{Notify, mpsc};
 
 use super::actions::{Host, Measured};
@@ -49,6 +60,8 @@ struct FakeMachine {
     cannot_retire: bool,
     /// The machine says that its memory is critically short.
     pressed: AtomicBool,
+    /// Its device has an encoder for H.264.
+    encodes: bool,
 }
 
 fn device() -> DeviceDescriptor {
@@ -80,6 +93,7 @@ impl Default for FakeMachine {
             cannot_make: false,
             cannot_retire: false,
             pressed: AtomicBool::default(),
+            encodes: false,
         }
     }
 }
@@ -124,6 +138,7 @@ impl Machine for FakeMachine {
         if let Some(gate) = &self.gate {
             gate.notified().await;
         }
+        self.backend.boot(DEVICE).await.unwrap();
         self.runs.store(true, SeqCst);
         Ok(Measured {
             capabilities: Capabilities::DISPLAY,
@@ -154,6 +169,28 @@ impl Machine for FakeMachine {
 
     fn versions(&self) -> Vec<String> {
         vec!["Android 15 (API 35)".into()]
+    }
+
+    fn screens(self: Arc<Self>) -> Option<(Arc<dyn DeviceScreens>, bool)> {
+        Some((Arc::new(NoPictures), self.encodes))
+    }
+}
+
+struct NoPictures;
+
+#[async_trait]
+impl DeviceScreens for NoPictures {
+    async fn open(
+        &self,
+        _: String,
+        _: screen::Options,
+        _: Arc<screen::Pictures>,
+    ) -> Result<Box<dyn screen::Feed>, screen::Code> {
+        Err(screen::Code::ScreenLost)
+    }
+
+    async fn send_touches(&self, _: &str, _: &[TouchPoint]) -> Result<(), screen::Code> {
+        Ok(())
     }
 }
 
@@ -337,6 +374,7 @@ async fn a_device_serves_one_lease_and_then_its_place_is_free() {
 }
 
 #[tokio::test]
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 async fn adb_is_offered_only_when_the_worker_was_told_to() {
     for (more, offered) in [
         (&[][..], &[][..]),
@@ -355,11 +393,79 @@ async fn adb_is_offered_only_when_the_worker_was_told_to() {
             assert_eq!(Isolation::of(offline), Isolation::Machine);
         }
         bench.stopper.stop();
+=======
+async fn the_live_screen_is_offered_only_when_the_operator_turned_it_on() {
+    for (switched, encodes) in [(false, true), (true, false), (true, true)] {
+        let machine = FakeMachine {
+            encodes,
+            ..FakeMachine::default()
+        };
+        let more: &[&str] = if switched {
+            &["--fleet-agent-screen"]
+        } else {
+            &[]
+        };
+        let (mut bench, life) = Bench::start(machine, &[], more);
+        let host = bench.host().await;
+        let features = host.lease().unwrap().features;
+        assert_eq!(features.contains(&Feature::Screen), switched);
+        assert_eq!(features.len(), usize::from(switched));
+        let row = host.devices().await.remove(0);
+        let says = row.capabilities.contains(SCREEN_H264);
+        assert_eq!(says, switched && encodes, "{switched} {encodes}");
+        let agent = host
+            .agent(DEVICE.into(), FrameSize::negotiated(None))
+            .unwrap();
+        agent.claim().await.unwrap();
+        let shown = agent
+            .lease_device()
+            .is_some_and(|held| held.screen().is_some());
+        assert_eq!(shown, switched);
+        agent.release().await;
+>>>>>>> refs/fleet-paused/kk
         ended(life).await.unwrap();
     }
 }
 
 #[tokio::test]
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
+=======
+async fn only_the_holder_touches_the_live_screen() {
+    let (mut bench, life) = Bench::start(
+        FakeMachine::default(),
+        &[],
+        &[
+            "--fleet-agent-screen",
+            "--fleet-worker-warm",
+            "--fleet-worker-idle",
+            "1h",
+        ],
+    );
+    let host = bench.host().await;
+    let agent = host
+        .agent(DEVICE.into(), FrameSize::negotiated(None))
+        .unwrap();
+    agent.claim().await.unwrap();
+    let screen = agent.lease_device().unwrap().screen().unwrap();
+    let finger = |finger, phase| Touch {
+        finger,
+        phase,
+        x: 0.5,
+        y: 0.5,
+    };
+    let down = screen.touch(&[finger(0, Phase::Begin)]).await;
+    assert_eq!((down.result, down.down), (Ok(()), true));
+    let up = screen.touch(&[finger(0, Phase::End)]).await;
+    assert_eq!((up.result, up.down), (Ok(()), false));
+
+    agent.release().await;
+    let late = screen.touch(&[finger(0, Phase::Begin)]).await;
+    assert_eq!((late.result, late.down), (Err(Code::HoldEnded), false));
+    ended(life).await.unwrap();
+}
+
+#[tokio::test]
+>>>>>>> refs/fleet-paused/kk
 async fn a_supervisor_or_a_drain_takes_only_a_device_nobody_has() {
     let (mut bench, life) = Bench::start(
         FakeMachine::default(),

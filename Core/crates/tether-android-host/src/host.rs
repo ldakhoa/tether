@@ -476,6 +476,14 @@ impl AndroidHost {
         }
     }
 
+    /// The session of the device `id` while it runs, for its live pictures.
+    pub fn session_now(&self, id: &str) -> Result<Arc<AndroidSession>, DeviceError> {
+        match &*self.inner.phase() {
+            Phase::Running(held) if held.lease.id == id => Ok(held.session.clone()),
+            _ => Err(DeviceError::DeviceNotFound(id.into())),
+        }
+    }
+
     /// Ends the lease: no request of its session passes any more, the host waits a bounded
     /// time for those under way, stops the emulator and deletes the device. When the stop or
     /// the deletion fails the host keeps them (state [`HostState::Stuck`]) and a later call

@@ -3859,7 +3859,9 @@ once that connection said `ready`, and keep the attach connection open beside it
 [screen.mjs](../Fleet/Client/examples/screen.mjs) is a small program that uses it.
 
 The device offers it when its row lists `screen` in `capabilities`: the Mac's owner turned it on with
-[`--fleet-agent-screen`](fleet-configuration.md#a-mac-that-joins-the-hub), and the pool allows it.
+[`--fleet-agent-screen`](fleet-configuration.md#a-mac-that-joins-the-hub), or a workers file says
+[`"offer": ["screen"]`](fleet-configuration.md#the-workers-file), and the pool allows it. A row
+that also lists `screen_h264` gives H.264; every one gives JPEG.
 Otherwise the hub answers `403`, with a sentence that says who can change that. So it does for a lab
 phone, for the owner of a booking somebody else attached, and for a booking secret made without
 `screen`. A device taken without a booking has no such address. The hub answers `504` when the Mac
@@ -3964,6 +3966,7 @@ anything else gets the device. A key or button is always released in the step th
 | `action_failed` | refused | The step failed; `message` is what the tool says. |
 | `hold_ended` | refused, ended | The hold is over. |
 | `watching_off` | ended | The Mac's owner lets nobody watch its devices. |
+| `h264_not_offered` | ended | This device cannot encode H.264. Open the socket again with `codec=jpeg`. |
 | `not_booted` | refused, ended | The device does not run. |
 | `screen_lost` | ended | The screen or the Mac went away, as when the device restarts. Open the socket again. |
 | `stalled` | ended | The pictures were not read for 10 seconds. |

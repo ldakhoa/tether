@@ -87,6 +87,10 @@ pub const OPTIONS: &[Opt] = &[
         "duration",
         "End a lease after this time even when its agent is busy, such as 2h.",
     ),
+    Opt::flag(
+        "fleet-agent-screen",
+        "Let the program that holds the device show its live screen and touch it (default off).",
+    ),
     Opt::flag("json", "Write events as JSON lines."),
     Opt::flag("help", "Show this help.").short('h'),
 ];
@@ -117,6 +121,8 @@ pub struct Options {
     pub load_limit: Option<u32>,
     pub memory_limit: Option<u32>,
     pub max_lease: Option<Duration>,
+    /// The live screen for whoever holds the device.
+    pub screen: bool,
     pub json: bool,
 }
 
@@ -211,6 +217,7 @@ impl Options {
             load_limit: limit("load-limit", Some(DEFAULT_LOAD_LIMIT_PERCENT))?,
             memory_limit: limit("memory-limit", None)?,
             max_lease: duration("max-lease")?,
+            screen: parsed.has("fleet-agent-screen"),
             json: parsed.has("json"),
         }))
     }
@@ -277,7 +284,11 @@ mod tests {
             (plain.memory_limit, plain.max_lease, plain.idle),
             (None, None, None)
         );
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
         assert!(!plain.warm && !plain.adb);
+=======
+        assert!(!plain.warm && !plain.screen);
+>>>>>>> refs/fleet-paused/kk
         assert_eq!(
             (plain.warm_pressure, plain.warm_free_memory),
             (PressureLimit::Critical, None)
@@ -298,7 +309,11 @@ mod tests {
             "2h",
             "--allow",
             "install_app",
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
             "--fleet-agent-adb",
+=======
+            "--fleet-agent-screen",
+>>>>>>> refs/fleet-paused/kk
             "--json",
         ])
         .unwrap()
@@ -311,7 +326,11 @@ mod tests {
         );
         assert_eq!(full.max_lease, Some(Duration::from_secs(7200)));
         assert_eq!(full.allowed, Allowed::parse("install_app").unwrap());
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
         assert!(full.warm && full.json && full.adb);
+=======
+        assert!(full.warm && full.screen && full.json);
+>>>>>>> refs/fleet-paused/kk
         assert_eq!(parse(&["--help"]).unwrap(), None);
         assert_eq!(parse(&["-h"]).unwrap(), None);
     }

@@ -295,6 +295,7 @@ secrets of your other servers, so treat it like the file.
   reach by itself, which for a simulator and for an emulator that is not disposable includes the
   Mac's own `localhost`. See
   [What this does not isolate](fleet-files-and-ports.md#what-this-does-not-isolate).
+<<<<<<< 660add9d9638e5023e71b83e373cc7d7f4acd18c
 - **adb of a held emulator.** With `--fleet-agent-adb`, the token that holds a single-use Android
   emulator can run any command in it, as root on most images, without a question at the Mac. Tether
   passes on a fixed list of adb services to that one emulator and never to another device or to the
@@ -304,6 +305,10 @@ secrets of your other servers, so treat it like the file.
   is closed outside of Android, as the next point says. See
   [Why only a disposable emulator](fleet-files-and-ports.md#why-only-a-disposable-emulator).
 - **The live screen of a held device.** With `--fleet-agent-screen`, the token that holds a simulator
+=======
+- **The live screen of a held device.** With `--fleet-agent-screen`, or `"offer": ["screen"]` in a
+  workers file, the token that holds a simulator
+>>>>>>> refs/fleet-paused/kk
   or an emulator can watch its screen and touch it, through the hub and for the length of the hold.
   Whoever holds a device can already take screenshots and tap with the tools; this adds everything
   that shows in between, such as a notification or a password while it is typed. The hub looks up the
