@@ -3,6 +3,19 @@
 How a person opens a device of a [fleet](fleet.md) in the browser, and how the Mac keeps each
 device for one person at a time.
 
+## Bookings and the queue
+
+On a hub with accounts, open **Sessions → My bookings** to see the requests your device
+tokens made. A waiting booking shows its position when known. **Renew** sets the total
+time from attachment, including time used. **Cancel** asks before it takes you out of
+the queue or ends the hold. A direct connection has no booking to change.
+
+Administrators can see the whole queue under **Sessions → Bookings**, download a CSV,
+and open **Holds** for people, agents and flows. Choose **Release** to review a hold or
+a group and optionally give the booking holders a reason. Only the listed holds are
+released. If one ended in the meantime, refresh the list and review it again.
+A Mac that could not be reached has not confirmed cleanup.
+
 ## Manual QA capture
 
 Automatic capture is off by default. Each account can enable it independently.

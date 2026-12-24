@@ -1,10 +1,12 @@
+import { AllBookings, Holds, PersonalBookings } from './Bookings.tsx';
+import { sessionViews } from './bookingActions.ts';
 import { LiveGrid } from './LiveGrid.tsx';
 import { ArrowLeft, ChevronDown, ChevronUp, Clock3, Radio, RefreshCw } from 'lucide-react';
 import { CopyLink } from './CopyLink.tsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { FilterTabs, FilterShortcuts, SearchField } from './Filters.tsx';
+import { Choice, FilterTabs, FilterShortcuts, SearchField } from './Filters.tsx';
 import { listMove, recoverListFocus } from './listKeys.ts';
 import { filterSessions, sessionFilters, sessionNeighbors, sessionSearch, sessionSearchLink, shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
 
@@ -146,9 +148,12 @@ export function SessionList({ rows, context }: { rows: ActiveSession[]; context:
 
 export function Sessions({ fleet }: { fleet: FleetView }) {
   const { rows, selected, grace } = fleet.sessions;
-  const [grid, showGrid] = useState(false);
+  const views = sessionViews(fleet.role === 'admin', fleet.role === 'viewer');
+  const [view, choose] = useState('list');
   const [refresh, reload] = useState(0);
-  const live = !selected && fleet.accounts && grid;
+  const current = !selected && fleet.accounts && views.some(item => item.value === view) ? view : 'list';
+  const viewControl = { ariaLabel: 'Session view', value: current, options: views, onValueChange: choose };
+  useLayoutEffect(() => { if (view !== current) choose(current); }, [view, current]);
   const recovery = selected === '#sessions/waiting';
   const shortcuts = useContext(FilterShortcuts);
   const [fromWaiting, setFromWaiting] = useState(recovery);
@@ -226,18 +231,21 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       <div className="flex flex-1 flex-wrap items-baseline gap-x-3">
         <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
         <p className="text-xs text-secondary" role="status">
-          {live ? 'Watch shared agent sessions without taking control.' : <>{visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}</>}
+          {current === 'grid' ? 'Watch shared agent sessions without taking control.' : current === 'list' && <>{visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}</>}
         </p>
       </div>
-      {!selected && fleet.accounts && <div role="group" aria-label="Session view" className="fleet-tabs">
-        <Button hub size="sm" variant="tab" aria-pressed={!grid} onClick={() => showGrid(false)}>List</Button>
-        <Button hub size="sm" variant="tab" aria-pressed={grid} onClick={() => showGrid(true)}>Live Grid</Button>
+      {!selected && fleet.accounts && <div className="session-views">
+        <FilterTabs {...viewControl} />
+        <Choice {...viewControl} />
       </div>}
-      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" aria-label="Refresh Sessions" onClick={live ? () => reload(n => n + 1) : fleet.refresh}>
+      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" aria-label="Refresh Sessions" onClick={current === 'list' ? fleet.refresh : () => reload(n => n + 1)}>
         <RefreshCw size={15} aria-hidden />
       </Button></Tooltip>
     </div>
-    {live ? <div className="pt-3"><LiveGrid key={fleet.memberId} refresh={refresh} /></div> : <>
+    {current === 'holds' ? <Holds key={fleet.memberId} refresh={refresh} />
+      : current === 'bookings' ? <AllBookings key={fleet.memberId} refresh={refresh} />
+      : current === 'mine' ? <PersonalBookings key={fleet.memberId} refresh={refresh} />
+      : current === 'grid' ? <div className="pt-3"><LiveGrid key={fleet.memberId} refresh={refresh} /></div> : <>
     {!selected && <div role="search" aria-label="Sessions" className="fleet-filters">
       <FilterTabs value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
       <SearchField compact className="ml-auto" value={words} ariaLabel="Find a session" placeholder="Find sessions…" onChange={words => change({ filter, words: words.slice(0, 500) })} />

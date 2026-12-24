@@ -729,7 +729,10 @@ main #entry button { width: 100%; margin-top: 4px; }
   color: var(--foreground);
 }
 #fleet-sessions { container: sessions / inline-size; }
+.session-views [data-slot="native-select-wrapper"] { display: none; }
 @container sessions (max-width: 640px) {
+  .session-views .fleet-tabs { display: none; }
+  .session-views [data-slot="native-select-wrapper"] { display: block; }
   #fleet-sessions .fleet-find:is(:focus-within, :has(button)) { flex: 1 1 160px; }
 }
 @container build-controls (max-width: 560px) {
