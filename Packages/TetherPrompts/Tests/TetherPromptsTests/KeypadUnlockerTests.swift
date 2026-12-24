@@ -37,6 +37,11 @@ private enum LockTrees {
         ] + keys())
     }
 
+    /// The same keypad, read without the words that name it, or in another language.
+    static func keypadWithoutWords() -> UIElement {
+        UIElement(role: "Application", label: "SpringBoard", frame: screen, children: keys())
+    }
+
     static func home() -> UIElement {
         UIElement(role: "Application", label: "SpringBoard", frame: screen, children: [
             UIElement(role: "Icon", label: "Settings", frame: CGRect(x: 30, y: 80, width: 64, height: 64)),
@@ -59,7 +64,7 @@ private final class LockedPhone: DeviceSession {
         modelName: "iPhone 17", modelIdentifier: nil, state: .booted, backendID: "scripted")
     let capabilities: DeviceCapabilities = [.touch, .uiTree]
 
-    enum Screen { case lock, keypad, home, dialPad }
+    enum Screen { case lock, keypad, keypadWithoutWords, home, dialPad }
 
     struct State {
         var screen: Screen
@@ -86,6 +91,7 @@ private final class LockedPhone: DeviceSession {
         switch screen {
         case .lock: LockTrees.lockScreen()
         case .keypad: LockTrees.keypad()
+        case .keypadWithoutWords: LockTrees.keypadWithoutWords()
         case .home: LockTrees.home()
         case .dialPad: LockTrees.dialPad()
         }
@@ -136,6 +142,28 @@ struct KeypadUnlockerTests {
         #expect(KeypadUnlocker.keypadKeys(in: LockTrees.keypad()).count == 10)
     }
 
+    /// A keypad Tether cannot name is no sign of an open device: a passcode typed into it has not
+    /// worked, and must not be saved as if it had.
+    @Test func aScreenItCannotReadCountsAsNeitherLockedNorOpen() async throws {
+        var unlocker = unlocker(LockedPhone(screen: .keypadWithoutWords))
+        #expect(try await unlocker.isLocked() == nil)
+        #expect(try await unlocker.isPasscodeEntryGone() == nil)
+        #expect(try await unlocker.confirmsLocked() == nil)
+        #expect(try await self.unlocker(LockedPhone(screen: .keypad)).isPasscodeEntryGone() == false)
+        #expect(try await self.unlocker(LockedPhone(screen: .home)).isPasscodeEntryGone() == true)
+        // The device's own answer comes first.
+        unlocker.lockState = { false }
+        #expect(try await unlocker.confirmsLocked() == false)
+        var home = self.unlocker(LockedPhone(screen: .home))
+        home.lockState = { true }
+        #expect(try await home.confirmsLocked() == true)
+        home.lockState = { nil }
+        #expect(try await home.confirmsLocked() == nil)
+        var lock = self.unlocker(LockedPhone(screen: .lock))
+        lock.lockState = { nil }
+        #expect(try await lock.confirmsLocked() == true)
+    }
+
     @Test func tapsTheDigitsOnTheKeypad() async throws {
         let phone = LockedPhone()
         #expect(await entry(phone).unlock(with: try #require(Passcode("2580"))) == .accepted)
@@ -143,6 +171,36 @@ struct KeypadUnlockerTests {
         let expected = [2, 5, 8, 0].map { CGPoint(x: LockTrees.keyFrame($0).midX, y: LockTrees.keyFrame($0).midY) }
         #expect(phone.taps == expected)
         #expect(phone.typed.isEmpty)
+    }
+
+    @Test func itTypesOnlyWhenItsTurnComes() async throws {
+        let phone = LockedPhone(screen: .keypad)
+        let passcode = try #require(Passcode("2580"))
+        var unlocker = unlocker(phone)
+        unlocker.alone = { _, _ in throw CancellationError() }
+        let blocked = unlocker
+        await #expect(throws: CancellationError.self) { try await blocked.type(passcode) }
+        #expect(phone.taps.isEmpty)
+        unlocker.alone = { leftovers, body in
+            #expect(leftovers == 6)
+            #expect(phone.taps.isEmpty)
+            try await body()
+            #expect(phone.taps.count == 4)
+        }
+        try await unlocker.type(passcode)
+        #expect(phone.screen == .home)
+    }
+
+    @Test func aPasscodeIsNeverCutShortOnceItsFirstDigitIsTapped() async throws {
+        let phone = LockedPhone(screen: .keypad)
+        let unlocker = KeypadUnlocker(session: phone) { try await Task.sleep(for: min($0, .milliseconds(20))) }
+        let started = Mutex(false)
+        let typing = Task { try await unlocker.type(try #require(Passcode("2580"))) { started.withLock { $0 = true } } }
+        while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+        typing.cancel()
+        try await typing.value
+        #expect(phone.taps.count == 4)
+        #expect(phone.screen == .home)
     }
 
     @Test func aWrongPasscodeIsEnteredOnce() async throws {

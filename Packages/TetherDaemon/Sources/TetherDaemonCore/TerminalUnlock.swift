@@ -1,86 +1,91 @@
 import Darwin
 import Foundation
 import TetherCore
-import TetherPhysical
 
-/// Only a local command at the attended server can start entry. No credential
-/// passes through the browser, the handoff message, arguments or command history.
+/// Answers a request for a device's passcode at the terminal of `tether serve`. The passcode is typed
+/// at a hidden prompt there, never as part of a command or of the request.
 struct TerminalUnlock: Sendable {
     enum Action: String, Sendable {
         case remember, touchid, forget
         case rememberWithoutTouchID = "remember without touchid"
-        case unlock
+        case unlock, enter
     }
-    let registry: DeviceRegistry
-    let store: MirrorPasscode
+    let provider: any DeviceUnlockProvider
     let output: DaemonOutput
+    var readCode: @Sendable () -> Passcode? = Self.readHiddenCode
 
+    /// True once the device is unlocked, or its prompt took the passcode. Throws when Tether cannot
+    /// type on it.
     func run(_ action: Action, on id: DeviceID) async throws -> Bool {
         try Task.checkCancellation()
-        guard let device = await registry.devices().first(where: { $0.id == id }),
-              device.kind == .physical, device.isBooted,
-              device.platform == .iOS || device.platform == .iPadOS
-        else { throw CancellationError() }
         if action == .forget {
-            try await store.forget(id)
-            output.emit("handoff", "Forgot the saved passcode. The unlock request is still waiting.")
+            do {
+                try await provider.forgetPasscode(of: id)
+                output.emit("handoff", "Forgot the saved passcode. The request is still waiting.")
+            } catch let error as DeviceUnlockError {
+                output.emit("handoff", error.message)
+            }
             return false
         }
-        let state = await store.status(id)
-        let needed: MirrorPasscode.Status = switch action {
-        case .remember, .rememberWithoutTouchID, .forget: .missing
-        case .touchid: .saved
-        case .unlock: .savedWithoutTouchID
-        }
-        guard state == needed else {
-            let help = switch state {
-            case .saved: "A code is saved. Type touchid to use it, or forget to remove it."
-            case .savedWithoutTouchID: "A code is saved. Type unlock to use it, or forget to remove it."
-            case .missing: "No code is saved for this device. Type remember first."
-            case .unavailable: "The Keychain can’t be used now. Unlock the device manually."
-            }
+        let status = await provider.unlockStatus(of: id, fresh: false)
+        guard status.canUnlock else { throw CancellationError() }
+        if let help = help(for: action, status: status) {
             output.emit("handoff", help)
             return false
         }
-        if action == .remember, !MirrorPasscode.isTouchIDAvailable {
-            output.emit("handoff", "Touch ID isn’t available. Type remember without touchid to save the code in the Keychain alone.")
-            return false
-        }
-        guard let session = try await registry.session(for: id) as? PhysicalDeviceSession,
-              session.supportsLockScreenKeypad, let current = await registry.registrationCheck(for: session)
-        else { throw CancellationError() }
-        let subscription = session.screenStateUpdates()
-        defer { withExtendedLifetime(subscription) {} }
-        guard await session.readScreenState() == .locked, current() else { throw CancellationError() }
-        let code: Passcode
+        let outcome: DeviceUnlockOutcome
         switch action {
-        case .remember, .rememberWithoutTouchID:
-            try Task.checkCancellation()
-            guard let entered = Self.readCode() else {
-                output.emit("handoff", "Enter four or six digits at the hidden prompt. Nothing was saved.")
+        case .touchid, .unlock:
+            outcome = await provider.useSavedPasscode(on: id, for: nil, allowingWithoutTouchID: { true })
+        case .enter, .remember, .rememberWithoutTouchID:
+            guard let code = readCode() else {
+                output.emit("handoff", "Enter four or six digits at the hidden prompt. Nothing was sent.")
                 return false
             }
-            code = entered
-        case .touchid, .unlock:
-            code = try await store.load(id, name: device.name)
+            try Task.checkCancellation()
+            let memory: PasscodeMemory = switch action {
+            case .remember: .touchID
+            case .rememberWithoutTouchID: .withoutTouchID
+            default: .no
+            }
+            outcome = await provider.enterPasscode(code, on: id, remembering: memory)
         case .forget: return false
         }
-        try Task.checkCancellation()
-        guard current() else { throw CancellationError() }
-        try await session.enterPasscode(code, showingKeypad: true)
-        guard try await session.confirmsUnlock(), current() else {
-            output.emit("handoff", "Still locked. Check the device before trying again.")
-            return false
+        switch outcome {
+        case .unlocked: return true
+        case .unlockedNotSaved:
+            output.emit("handoff", "The device took the passcode, but it was not saved.")
+            return true
+        case .stillLocked: output.emit("handoff", "Still locked. Check the device before trying again.")
+        case .cancelled: output.emit("handoff", "Touch ID was cancelled. The request is still waiting.")
+        case .failed(let message): output.emit("handoff", message)
         }
-        try Task.checkCancellation()
-        if action == .remember || action == .rememberWithoutTouchID {
-            do { try await store.save(code, for: id, name: device.name, requiringTouchID: action == .remember) }
-            catch { output.emit("handoff", "Unlocked, but the passcode could not be saved.") }
-        }
-        return true
+        return false
     }
 
-    private static func readCode() -> Passcode? {
+    /// What to type instead, when `action` does not fit what is saved.
+    private func help(for action: Action, status: DeviceUnlockStatus) -> String? {
+        let fits: Bool = switch action {
+        case .enter, .forget: true
+        case .remember, .rememberWithoutTouchID: status.saved == .none
+        case .touchid: status.saved == .touchID
+        case .unlock: status.saved == .withoutTouchID
+        }
+        guard fits else {
+            return switch status.saved {
+            case .touchID: "A code is saved. Type touchid to use it, or forget to remove it."
+            case .withoutTouchID: "A code is saved. Type unlock to use it, or forget to remove it."
+            case .none: "No code is saved for this device. Type enter, or remember to save it too."
+            case .unavailable: "This Tether can’t save passcodes now. Type enter to type the code without saving it."
+            }
+        }
+        if action == .remember, !status.isTouchIDAvailable {
+            return "Touch ID isn’t available. Type remember without touchid to save the code in the Keychain alone."
+        }
+        return nil
+    }
+
+    private static func readHiddenCode() -> Passcode? {
         var buffer = [CChar](repeating: 0, count: 16)
         defer { _ = buffer.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
         guard readpassphrase("Device passcode (hidden, 4 or 6 digits): ", &buffer, 16, RPP_REQUIRE_TTY) != nil,

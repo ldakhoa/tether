@@ -29,7 +29,7 @@
 
 import { setKeyWanter } from './embed.ts';
 import { DemoHost, demoHost, type MirrorFrame } from './host.ts';
-import { requestedAppearance } from './storage.ts';
+import { requestedAppearance, requestedRequest, requestedUnlock } from './storage.ts';
 import type { ScreenName } from './screens.ts';
 
 export interface LandingMessage {
@@ -99,10 +99,13 @@ function prefers(query: string): boolean {
 
 export function startHost(): DemoHost {
   const appearance = requestedAppearance();
+  const request = requestedRequest();
   const host = demoHost({
     appearance: appearance ?? (prefers('(prefers-color-scheme: dark)') ? 'dark' : 'light'),
     agent: !prefers('(prefers-reduced-motion: reduce)'),
     transitions: !prefers('(prefers-reduced-motion: reduce)'),
+    unlock: requestedUnlock() ?? (request === 'unlock' ? 'none' : null),
+    request,
     // The 3D Duo's recorded shells come in their own chunk and file, after the first picture.
     shells: () => import('./shellLibrary.ts').then((module) => module.loadDuoShells()),
   });

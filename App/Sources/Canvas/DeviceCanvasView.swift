@@ -41,6 +41,14 @@ struct DeviceCanvasView: View {
                             .padding(.top, 12)
                             .padding(.horizontal, 16)
                     }
+                    .overlay(alignment: .bottom) {
+                        HandoffBannerSlot(
+                            deviceID: selected?.id, includesUnassigned: true, edge: .bottom,
+                            takesKeys: !window.capturesKeyboard, mirror: mirror
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 4)
+                    }
                     .animation(.smooth(duration: 0.25), value: mirror?.notice)
                     .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
 
@@ -72,7 +80,9 @@ private struct DeviceCanvasBanners: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            HandoffBannerSlot(deviceID: device?.id, includesUnassigned: true, takesKeys: !window.capturesKeyboard)
+            HandoffBannerSlot(
+                deviceID: device?.id, includesUnassigned: true, edge: .top, takesKeys: !window.capturesKeyboard, mirror: mirror
+            )
             if let device {
                 AgentDrivingBanner(deviceID: device.id, window: window)
             }

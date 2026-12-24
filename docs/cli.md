@@ -117,11 +117,38 @@ configure it only for an agent trusted to control the selected test device. Its 
 
 ## Request an unlock
 
-Run `tether unlock --device "Test iPhone"` to ask for an unlock. This sends the same
-`device_locked` request as MCP `request_user`. The person can use the [Mac mirror’s
-keypad or a saved passcode](devices.md). Existing Automation permissions apply. The CLI takes no
-passcode. A terminal handoff can ask the person to unlock the device manually. Check the
-screen after completion, and stop if the request is declined.
+`tether unlock` unlocks a real iPhone or iPad with the passcode saved on this Mac:
+
+```sh
+tether unlock --device "Test iPhone"             # use the saved passcode, or ask a person
+tether unlock --device "Test iPhone" --enter     # type the passcode here, without saving it
+tether unlock --device "Test iPhone" --remember  # type it here and save it behind Touch ID
+tether unlock --device "Test iPhone" --remember-without-touch-id
+tether unlock --device "Test iPhone" --status    # is it locked, and how is its passcode saved
+tether unlock --device "Test iPhone" --forget    # remove the saved passcode from this Mac
+```
+
+A passcode saved with Touch ID needs a fingerprint at this Mac each time. One saved without it
+needs your approval each time an agent or a command uses it, unless you let agents use it in
+Settings. `--allow all` does not cover that approval; `--allow unlock_device` does. With nothing
+saved, Tether asks the person at the Mac to unlock the device, or asks for the passcode in this
+terminal when nobody is there.
+
+The passcode is 4 or 6 digits. It is not shown while you type, and Return alone declines. It is
+sent to the device once: if the device stays locked, Tether does not try again and does not save
+it. No option takes a passcode, and Tether never asks for one through `--url` or a hub: enter it
+on the Mac that has the device, or on its browser page.
+
+A device that is not locked but shows a prompt for its passcode, as iOS does before it lets Tether's
+test runner start, takes it from the same commands. `--status` says when there is such a prompt.
+
+Agents have the same command as the tool `unlock_device`. They see whether the device was
+unlocked, never the passcode, and cannot supply one.
+
+With `tether serve --browser-saved-passcodes`, every paired browser that may control a device can
+unlock it with a passcode saved without Touch ID. Without it, only a browser where the passcode was
+entered to be remembered can. It cannot be combined with `--hub`: devices of a fleet have no unlock. See [Unlocking an iPhone or
+iPad](devices.md#unlocking-an-iphone-or-ipad) for the Mac app and the browser page.
 
 ## Targeting elements
 
@@ -877,8 +904,8 @@ Without the app, a `tether` command typed in a terminal asks its approvals there
 watches the daemon (a detached or auto-started one): the same question as the app's sheet,
 answered on the keyboard, never by piped input or by the tool's arguments. Run with no terminal,
 as an agent's subprocess or a script, it is refused with exit status 7, and so is an agent
-connected to the daemon over MCP; `request_user` works the same way. Actions that erase data are
-asked every time and never pre-approved.
+connected to the daemon over MCP; `request_user` and the passcode of `tether unlock` work the
+same way. Actions that erase data are asked every time and never pre-approved.
 
 ## One person per device
 

@@ -87,6 +87,34 @@ private var terminal: [String: Any] { ["experimental": ["tether/terminal": [Stri
     try await daemon.stop()
 }
 
+@Test(.timeLimit(.minutes(1))) func aDetachedDaemonAsksThePageThatIsOpen() async throws {
+    let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair"])
+    _ = try await daemon.event("started")
+    let browser = try await pairedBrowser(daemon)
+    defer { browser.close() }
+    func requests(_ arguments: String) async throws -> (revision: String, rows: [[String: Any]]) {
+        let reply = try await browser.callTool("device_requests", on: "", argumentsJSON: arguments)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any])
+        return (try #require(object["revision"] as? String), try #require(object["requests"] as? [[String: Any]]))
+    }
+    let empty = try await requests(#"{"action":"wait"}"#)
+    #expect(empty.rows.isEmpty)
+
+    let agent = try TestMCP(socket: daemon.socket)
+    _ = try agent.initialize()
+    async let row = requests(#"{"action":"wait","seen":"\#(empty.revision)"}"#)
+    let asked = Task.detached { text(try agent.call("request_user", arguments: ["message": "Sign in", "device": "Fake iPhone"])) }
+    let first = try #require(try await row.rows.first)
+    #expect(first["message"] as? String == "Sign in")
+    #expect(first["kind"] as? String == "turn")
+    #expect(first["device_name"] as? String == "Fake iPhone")
+    #expect(first["waiting"] as? Bool == true)
+    let id = try #require(first["id"] as? String)
+    #expect(try await requests(#"{"action":"answer","id":"\#(id)","answer":"done"}"#).rows.isEmpty)
+    #expect(try await asked.value.hasPrefix("The user says it is done."))
+    try await daemon.stop()
+}
+
 @Test func theDaemonsTerminalTakesHandOverAnswers() async throws {
     let handoff = DaemonHandoff(interactive: true, output: DaemonOutput(json: true))
     #expect(await handoff.answer("") == false)

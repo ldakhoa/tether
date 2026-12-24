@@ -113,6 +113,8 @@ interface CanvasPanelProps {
   handleRef: Ref<CanvasHandle>;
   /** The selected device's controls, floated over the canvas. */
   toolbar: ReactNode;
+  /** The selected device's Unlock button, on its screen while it is locked. */
+  unlockButton: ReactNode;
 }
 
 function sameShape(a: DeviceShapeHint | undefined, b: DeviceShapeHint | null): boolean {
@@ -507,6 +509,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
               mirrorStopped={props.stoppedMirrorId === member.id}
               inspecting={member.id === selectedId && props.stageMode === 'inspect'}
               held={member.id === selectedId && props.stageMode !== null}
+              unlockButton={member.id === selectedId && props.stageMode === null ? props.unlockButton : null}
               createInput={props.createInput}
               onSelect={onSelect}
               onStep={(step) => {
@@ -603,6 +606,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
 }
 
 interface CanvasDeviceProps {
+  unlockButton: ReactNode;
   member: CanvasMember;
   box: Rect;
   body: Body;
@@ -683,7 +687,7 @@ function deviceMessage(
 
 const CanvasDevice = memo(function CanvasDevice({
   member, box, body, device, connection, protocol, codecPreference, selected, zoom, viewportRef, surfaceRef,
-  showsFrame, showTouches, capturesKeyboard, booting, shuttingDown, mirrorStopped, inspecting, held, createInput,
+  showsFrame, showTouches, capturesKeyboard, booting, shuttingDown, mirrorStopped, inspecting, held, unlockButton, createInput,
   onSelect, onStep, onUpdate, onRemove, onOpenAlone, onBoot, onStartMirroring, onEngine, onSelectedMirrorChange,
   onShape, onInspectDown, onInspectMove, onInspectLeave,
 }: CanvasDeviceProps) {
@@ -997,6 +1001,7 @@ const CanvasDevice = memo(function CanvasDevice({
             {message && <CanvasMessage message={message} />}
           </DevicePlaceholder>
         )}
+        {unlockButton}
       </div>
 
       {selected && <div className="canvas-outline" aria-hidden="true" />}

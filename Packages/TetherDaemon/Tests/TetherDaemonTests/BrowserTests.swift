@@ -38,9 +38,20 @@ import TetherDaemonCore
     #expect(try !DaemonOptions.parse(["--network"], environment: [:]).browserNetworkCapture)
 }
 
-@Test func onlyExplicitPairingAllowBypassesPrompt() {
+@Test func browsersUseSavedPasscodesOnlyWithTheirOwnOption() throws {
+    #expect(try !DaemonOptions.parse(["--browser-network-capture"], environment: [:]).browserSavedPasscodes)
+    let options = try DaemonOptions.parse(["--browser-saved-passcodes"], environment: [:])
+    #expect(options.browserSavedPasscodes && !options.web)
+    // A Mac that lends its devices to a fleet unlocks none of them.
+    #expect(throws: DaemonOptionError.self) {
+        try DaemonOptions.parse(["--browser-saved-passcodes", "--hub", "https://fleet.example.com"], environment: ["TETHER_HUB_TOKEN": "thub_host_test"])
+    }
+}
+
+@Test(arguments: ["start_browser_pairing", "manage_browser_clients", "unlock_device"])
+func onlyNamingTheToolBypassesAPromptThatIsNeverRemembered(tool: String) {
     let request = ApprovalRequest(
-        client: AgentClient(name: "test"), tool: "start_browser_pairing", title: "Pair?",
+        client: AgentClient(name: "test"), tool: tool, title: "Sure?",
         askedEveryTime: true, canStopAsking: false
     )
     #expect(DaemonApprovalPolicy(allowAll: true).automaticDecision(for: request) == nil)

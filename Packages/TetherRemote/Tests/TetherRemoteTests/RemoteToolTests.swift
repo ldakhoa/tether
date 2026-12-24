@@ -554,6 +554,8 @@ struct RemoteToolTests {
         #expect(RemoteToolLimits.limit(for: "list_apps", asks: false, start: 960) == RemoteToolLimits.timeout)
         #expect(RemoteToolLimits.limit(for: "install_app", asks: true) == RemoteToolLimits.askingTimeout)
         #expect(RemoteToolLimits.limit(for: "list_apps", asks: false) == RemoteToolLimits.timeout)
+        // A passcode behind Touch ID waits for a finger at the Mac.
+        #expect(RemoteToolLimits.limit(for: "device_requests", asks: false) == RemoteToolLimits.askingTimeout)
     }
 
     @Test func aRunningToolDoesNotHoldUpVideoOrInput() async throws {
@@ -603,6 +605,65 @@ struct RemoteToolTests {
         runner.release()
         for call in slow { _ = try await call.value }
         _ = try await session.callTool("list_apps", on: "FAKE-IPHONE")
+    }
+
+    /// Holds every `wait` of `device_requests` until its call is cancelled.
+    private final class WaitingRunner: RemoteToolRunner {
+        struct State { var waiting = 0, begun = 0, cancelled = 0, released = false }
+        let state = Mutex(State())
+        func tools() async -> [RemoteTool] { ["device_requests", "slow"].map { RemoteTool(name: $0, title: $0) } }
+        func hostTools() async -> Set<String> { ["device_requests"] }
+        func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+            if call.tool == "slow" {
+                state.withLock { $0.begun += 1 }
+                while !state.withLock({ $0.released }) { try await Task.sleep(for: .milliseconds(10)) }
+            } else if call.argumentsJSON.contains("wait") {
+                state.withLock { $0.waiting += 1 }
+                defer { state.withLock { $0.waiting -= 1 } }
+                do { try await Task.sleep(for: .seconds(3600)) } catch {
+                    state.withLock { $0.cancelled += 1 }
+                    throw error
+                }
+            }
+            return RemoteToolOutput(text: "{}")
+        }
+    }
+
+    @Test func thePagesWaitTakesNoneOfItsCallsAndANewerOneEndsIt() async throws {
+        let runner = WaitingRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        let wait = #"{"action":"wait","seen":"7"}"#
+        let first = Task { await failure { _ = try await session.callTool("device_requests", on: "", argumentsJSON: wait) } }
+        try await eventually("the first wait to start") { runner.state.withLock { $0.waiting == 1 } }
+        let slow = (0..<RemoteToolLimits.maxConcurrentCalls).map { _ in Task { try await session.callTool("slow", on: "FAKE-IPHONE") } }
+        try await eventually("every slow call to start") { runner.state.withLock { $0.begun == RemoteToolLimits.maxConcurrentCalls } }
+
+        // Also while every place is taken.
+        let second = Task { try await session.callTool("device_requests", on: "", argumentsJSON: wait) }
+        #expect(await first.value?.code == .failed)
+        try await eventually("the second wait to take over") { runner.state.withLock { $0.waiting == 1 && $0.cancelled == 1 } }
+        // An answer is a call like any other.
+        let answer = await failure { _ = try await session.callTool("device_requests", on: "", argumentsJSON: #"{"action":"answer"}"#) }
+        #expect(answer?.code == .busy)
+        runner.state.withLock { $0.released = true }
+        for call in slow { _ = try await call.value }
+
+        session.close()
+        try await eventually("the wait to end with its connection") { runner.state.withLock { $0.waiting == 0 && $0.cancelled == 2 } }
+        _ = await second.result
+    }
+
+    @Test func aWaitIsRefusedWhereItIsNotOffered() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let error = await failure { _ = try await session.callTool("device_requests", on: "", argumentsJSON: #"{"action":"wait"}"#) }
+        #expect(error != nil)
+        #expect(runner.calls.isEmpty)
     }
 
     @Test func largeOutputIsCutAndSaysSo() async throws {

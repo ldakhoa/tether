@@ -207,12 +207,28 @@ public enum RemoteToolLimits {
     /// page reads whether it still runs from `describe_simulator`.
     public static let sharedCacheTimeout: Duration = .seconds(30 * 60)
 
+    /// The page's Unlock keypad. Using a passcode kept behind Touch ID waits for a finger at the
+    /// Mac, as long as a question does; the page is not told that the person is being asked,
+    /// because every other key it sends returns at once.
+    public static let passcodeKeypad = "passcode_keypad"
+
+    /// What the devices need their person for. The page keeps one long `wait` for a change of the
+    /// list open, which counts toward no limit of calls and appears in no log.
+    public static let personRequests = "device_requests"
+
+    /// Whether a call to `personRequests` is that wait.
+    static func isWait(_ argumentsJSON: String) -> Bool {
+        struct Call: Decodable { let action: String }
+        return (try? JSONDecoder().decode(Call.self, from: Data(argumentsJSON.utf8)))?.action == "wait"
+    }
+
     /// How long the call to `tool` may run, `asks` being whether the person is asked about it and
     /// `start` how long a device may take to start on this Mac, when that is known.
     public static func limit(for tool: String, asks: Bool, start: TimeInterval? = nil) -> Duration {
         if bootingTools.contains(tool) { return max(bootTimeout, .seconds(start ?? 0)) }
         if tool == "build_shared_cache" { return sharedCacheTimeout }
-        return asks ? askingTimeout : timeout
+        // A saved passcode behind Touch ID waits for a finger at the Mac.
+        return asks || [passcodeKeypad, personRequests].contains(tool) ? askingTimeout : timeout
     }
 
     /// The reply for `output`, within the limits: text cut on a character boundary and images

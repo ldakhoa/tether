@@ -130,6 +130,7 @@ impl FfiAgentServer {
         devices: Arc<dyn FfiDeviceHost>,
         approvals: Arc<dyn FfiApprovalHost>,
         handoff: Option<Arc<dyn FfiHandoffHost>>,
+        unlock: Option<Arc<dyn FfiUnlockHost>>,
         recording: Option<Arc<dyn FfiRecordingHost>>,
         rolling_buffer: Option<Arc<dyn FfiRollingBufferHost>>,
         observer: Arc<dyn FfiServerObserver>,
@@ -151,6 +152,7 @@ impl FfiAgentServer {
             Arc::new(ObserverAdapter(observer)),
         );
         host.handoff = handoff.map(|h| Arc::new(HandoffAdapter(h)) as _);
+        host.unlock = unlock.map(|u| Arc::new(UnlockAdapter(u)) as _);
         host.rolling_buffer =
             rolling_buffer.map(|buffer| Arc::new(RollingBufferAdapter(buffer)) as _);
         host.recording = recording.map(|r| Arc::new(RecordingAdapter(r)) as _);

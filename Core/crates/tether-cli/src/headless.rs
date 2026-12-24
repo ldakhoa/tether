@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(
             all.notes,
             [
-                "--allow all leaves out evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest: asked every time unless you name the tool in --allow."
+                "--allow all leaves out evaluate_webview_js, write_app_file with source, unlock_device, start_browser_pairing, manage_browser_clients and run_in_guest: asked every time unless you name the tool in --allow."
             ]
         );
     }

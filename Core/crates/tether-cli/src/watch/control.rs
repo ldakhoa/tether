@@ -21,7 +21,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{Map, Value, json};
-use tether_core::terminal::{Question, Reply};
+use tether_core::terminal::{PasscodeReply, Question, Reply};
 
 use super::gesture::{Gesture, Pos};
 use super::toolbar::Action;
@@ -307,6 +307,12 @@ impl<W: Write + Send, N: Send> Asker for ViewAsker<W, N> {
         let _ = self.wake.write(&[0]);
         // A view that is gone drops the sender: nobody answers.
         answered.recv().ok().flatten()
+    }
+
+    /// Declined: the view shows what is typed into it. The answer the server gives then says to
+    /// run `tether unlock --enter` in a terminal.
+    fn ask_passcode(&mut self, _client: &str, _device: &str) -> Option<PasscodeReply> {
+        Some(PasscodeReply::Declined)
     }
 }
 

@@ -372,12 +372,15 @@ final class HeadlessController {
         var fields = requestFields(number, item.id)
         fields["title"] = .string(item.title)
         fields["text"] = .string(item.request.message)
-        fields["from"] = .string(HandoffTitle.requester(of: item))
+        let requester = HandoffTitle.requester(of: item)
+        if let requester { fields["from"] = .string(requester) }
         if let device = item.deviceID { fields["device"] = .string(device.rawValue) }
         let place = device.map { " on \($0)" } ?? ""
         emit(
             .request,
-            "#\(number) \(item.title)\(place). \(HandoffTitle.requester(of: item)): \(item.request.message) — type done when you have finished, or n to decline.",
+            requester.map {
+                "#\(number) \(item.title)\(place). \($0): \(item.request.message) — type done when you have finished, or n to decline."
+            } ?? "#\(number) \(item.title)\(place). \(item.request.message) It goes away with the prompt; type done to put it aside now.",
             fields
         )
     }

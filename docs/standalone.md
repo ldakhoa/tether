@@ -86,6 +86,7 @@ tether serve --port 48635                             # custom browser port (0 p
 tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
 tether serve --tailscale                              # also serve over HTTPS on the Mac's tailnet (MagicDNS name first)
 tether serve --browser-network-capture                # let paired browsers capture network traffic
+tether serve --browser-saved-passcodes                # let all of them unlock with a passcode saved here
 tether serve --no-real-devices                        # simulators and emulators only
 tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
 tether serve --device-sessions --load-limit 70        # ...and hand out no device past 70% processor or memory use
@@ -392,17 +393,32 @@ tether control off "Test iPhone"                    # stop controlling it, and r
 
 ### Remembering an unlock code
 
-With control enabled, run `tether unlock --device "Test iPhone"` from another terminal, use
-MCP `request_user` with reason `device_locked`, or choose **Request Unlock on Mac** in the paired
-browser. Respond at the terminal running `tether serve`. You can always unlock the device
-yourself and press Return, or type `decline`.
+With control enabled, `tether serve` unlocks an iPhone or iPad the same way as the
+[Mac app](devices.md#unlocking-an-iphone-or-ipad), also when it runs detached.
 
-On a team-signed, interactive standalone host, the local terminal also offers these commands
-during a device unlock request.
+- `tether unlock --device "Test iPhone"` uses the saved passcode. With none saved it asks at the
+  terminal running `tether serve`, or at a hidden prompt in your own. `--enter`, `--remember`,
+  `--remember-without-touch-id`, `--status` and `--forget` are described in the
+  [CLI guide](cli.md#request-an-unlock).
+- **Unlock…** in a paired browser opens the keypad. A browser may use a passcode saved without Touch
+  ID after you entered it there once with **Remember Passcode** on. Start the server with
+  `--browser-saved-passcodes` to allow every paired browser.
+- An agent calls `unlock_device`, which can use a saved passcode but never read or send one.
 
+When an agent or a browser asks the person instead, respond at the terminal running
+`tether serve`. You can always unlock the device yourself and press Return, or type `decline`.
+A paired browser shows the same requests, so without a terminal an agent can still ask you while a
+page is open. The server also watches the devices agents work on for prompts only you can answer,
+such as a passcode or Face ID, and lists them until they go. So it does with the passcode iOS wants
+before Tether's test runner may start. Return puts such a prompt aside.
+
+During a request to unlock a device, or while its passcode prompt is listed, the terminal also takes
+these commands.
+
+- `enter` opens a hidden prompt for the code and does not save it.
 - `remember` opens a hidden prompt. Enter four or six digits once. The server first removes
   digits left in the device's passcode field, and saves the code only when the device reports an
-  unlock.
+  unlock or its prompt took the code.
   If it stays locked, check the device before typing `remember` again. Using the code then
   needs Touch ID, so this requires enrolled Touch ID and a Secure Enclave.
 - `remember without touchid` does the same but keeps the code in the Keychain alone.
@@ -410,9 +426,10 @@ during a device unlock request.
 - `unlock` uses a code saved without Touch ID.
 - `forget` removes the saved copy and leaves the handoff open.
 
-Only enter a code at the hidden prompt. Never put it on a command line or in a tool request.
-The server uses a separate Keychain service for each standalone state directory. The Mac app
-has its own copy. Detached hosts, demo devices and Fleet sessions have no terminal vault.
+Only enter a code at a hidden prompt or in the browser's keypad. Never put it on a command line or
+in a tool request. Saving needs a `tether` signed by a developer team, such as the released one;
+other builds only type the code. The server uses a separate Keychain service for each standalone
+state directory, and the Mac app has its own copy. Demo devices and fleet sessions have no unlock.
 
 ## Host Android emulators and connected devices
 

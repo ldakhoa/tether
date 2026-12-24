@@ -361,9 +361,9 @@ export class InputController {
     const capabilities = this.#mirror.capabilities;
     if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    // A button drawn on the frame has its own click: it neither touches the screen nor takes the
-    // keyboard.
-    if ((event.target as Element | null)?.closest?.('.side-button')) return;
+    // A button drawn on the frame has its own click, as has the Unlock button on a locked screen: it
+    // neither touches the screen nor takes the keyboard.
+    if ((event.target as Element | null)?.closest?.('.side-button, [data-unlock-screen]')) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const view = this.#viewPoint(event);
       const hitButton = this.#mirror.model3DHitButton(view.x, view.y);

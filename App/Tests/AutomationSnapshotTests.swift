@@ -6,7 +6,7 @@ import TetherCore
 import TetherTheme
 @testable import Tether
 
-/// Renders Settings ▸ Automation and the handoff banner's Let Tether Do It, for review. The images
+/// Renders Settings ▸ Automation and the handoff banner's passcode entry, for review. The images
 /// are written only when `TETHER_SNAPSHOT_DIR` names a folder (from `xcodebuild`, set
 /// `TEST_RUNNER_TETHER_SNAPSHOT_DIR`); otherwise the tests only check that they render.
 @MainActor
@@ -44,7 +44,7 @@ struct AutomationSnapshotTests {
         let item = HandoffCenter.Item(
             request: HandoffRequest(
                 client: AgentClient(name: "Claude Code"), deviceID: "PIXEL", reason: .deviceLocked,
-                message: "Pixel 9 is locked. Unlock it so the agent can go on, then choose I’m Done."
+                message: "Pixel 9 is locked. Unlock it so the agent can go on."
             ),
             title: "Unlock needed", origin: .agent
         )
@@ -54,7 +54,7 @@ struct AutomationSnapshotTests {
             (
                 HandoffAutomationOffer(
                     hasSavedPasscode: false,
-                    failure: "That passcode didn’t work, so Tether forgot it. Enter it again, or unlock Pixel 9 yourself."
+                    failure: "That passcode didn’t work. Check it, then enter it again."
                 ),
                 "wrong-passcode"
             ),

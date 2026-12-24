@@ -75,6 +75,15 @@ struct RemoteSettingsPane: View {
                     Text("A paired browser can send its microphone to an Android emulator or a simulator with a dedicated virtual audio device. This does not turn on this Mac’s microphone.")
                 }
                 .tint(ThemeStyle(.accent))
+                Toggle(isOn: Binding(
+                    get: { remote.allowsBrowserSavedPasscodes },
+                    set: { remote.setAllowsBrowserSavedPasscodes($0) }
+                )) {
+                    Text(SettingsItem.browserSavedPasscodes.title)
+                    Text(SettingsItem.browserSavedPasscodes.detail)
+                }
+                .tint(ThemeStyle(.accent))
+                .disabled(!remote.allowsBrowserTools)
                 if let paired = remote.lastPaired {
                     Label("\(paired.name) is paired. Its fingerprint is \(paired.fingerprint).", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.theme.secondaryText)
