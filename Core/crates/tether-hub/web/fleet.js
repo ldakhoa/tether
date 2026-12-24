@@ -1007,6 +1007,7 @@ function card(host, canOpen, now) {
 function connectFleetDashboard(draw, features) {
   dashboard = draw;
   dashboardFeatures = features ?? {};
+  if (dashboardFeatures.buildReview) buildLibrary?.connectReview();
   if (dashboardFeatures.search && location.hash === '#search') macsView.hidden = true;
   for (const view of [waitingList, sessionList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
   publishDashboard();

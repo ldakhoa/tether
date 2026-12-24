@@ -2632,6 +2632,38 @@ test('commands only act on the visible build or run list for account members', a
   assert.equal(commands(fleet, 'release failed')[0].key, 'run:test-123');
 });
 
+test('a dashboard that arrives after a review keeps the comment link and respects work in the basic editor', async () => {
+  for (const draft of ['none', 'text', 'attachment', 'posting', 'focused', 'confirming']) {
+    const page = fleetPage(address => {
+      if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
+      if (address === '/api/v1/recordings?buildId=23') return { status: 200, body: [] };
+      if (address === '/api/v1/comments?build_id=23') return {
+        status: 200, body: [{ id: 20, body: 'A different comment', attachments: [], created_at: NOW }],
+      };
+      return { status: 401, body: {} };
+    }, '?build=23');
+    await settle();
+    loadLibrary(page);
+    page.location.hash = '#comment-19';
+    page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+    await settle();
+    const list = page.element('comment-list');
+    assert.ok(texts(list).includes('A different comment'));
+    Object.assign(page.element('library-dialog'), { open: draft === 'confirming' });
+    Object.assign(page.element('review'), { contains: () => draft === 'focused' });
+    Object.assign(page.element('comment-form'), {
+      elements: { body: { value: draft === 'text' ? 'Still writing' : '' }, attachment: { files: draft === 'attachment' ? [{}] : [] } },
+      querySelector: () => ({ disabled: draft === 'posting' }),
+    });
+    const library = dashboard(page, true).workspace().library;
+    assert.ok(library && 'review' in library);
+    assert.equal(library.linkedComment, 19);
+    assert.equal(!!library.panel, draft === 'none', draft);
+    assert.equal(texts(list).includes('A different comment'), draft !== 'none', draft);
+    assert.equal(page.asked.filter(path => path === '/api/v1/builds/23').length, 1);
+  }
+});
+
 test('a Viewer comment link hands one review to the shared inspector without fetching duplicate feeds', async () => {
   const page = fleetPage(address => address === '/api/v1/builds/23'
     ? { status: 200, body: sampleBuild } : { status: 401, body: {} }, '?build=23');

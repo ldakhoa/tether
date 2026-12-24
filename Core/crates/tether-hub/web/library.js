@@ -918,7 +918,17 @@ buildLibrary = (() => {
     }
     if (visible) load();
   }
-  return { show, api, snapshot: () => snapshot, picker };
+  function connectReview() {
+    // The basic page can finish loading a comment link before the dashboard starts.
+    // Leave it in place if someone is already editing or confirming a change.
+    if (!snapshot?.review || snapshot.panel || dialog.open || get('review').contains(document.activeElement)) return;
+    const { body, attachment } = commentForm.elements;
+    if (body.value || attachment.files.length || commentForm.querySelector('button').disabled) return;
+    for (const id of ['build-summary', 'recording-list', 'comment-list']) get(id).replaceChildren();
+    snapshot = { ...snapshot, panel: true };
+  }
+
+  return { show, api, snapshot: () => snapshot, picker, connectReview };
 })();
 
 if (joined) showSections();
