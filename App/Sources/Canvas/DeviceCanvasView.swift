@@ -264,7 +264,8 @@ struct DeviceCanvasSurface: NSViewRepresentable {
                 configuration: configuration,
                 pointerTool: mirror?.screenState == .available ? pointerTool : nil,
                 overlay: AnyView(overlay),
-                hasOverlay: DeviceCanvasItemOverlay.hasContent(device: device, mirror: mirror)
+                hasOverlay: DeviceCanvasItemOverlay.hasContent(device: device, mirror: mirror),
+                overlayAtTop: mirror?.holdsOverlayAtTop ?? false
             )
         }
         view.update(DeviceCanvasNSView.Content(

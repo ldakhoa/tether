@@ -165,7 +165,8 @@ browsers until the server stops or five attempts fail.
 - **Request Unlock on Mac** asks the person at the Mac to unlock the selected real iPhone or
   iPad. The host must offer browser tools and have someone available to respond in the
   [Mac app](devices.md#real-iphones-and-ipads) or [standalone terminal](standalone.md#remembering-an-unlock-code).
-  The page sends only a request for that device. Passcode entry and Touch ID stay on the Mac.
+  The page sends only a request for that device. Passcode entry, saved passcodes and Touch ID stay
+  on the Mac.
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
   bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either

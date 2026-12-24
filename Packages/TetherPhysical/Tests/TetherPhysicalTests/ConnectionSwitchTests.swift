@@ -20,6 +20,8 @@ struct ConnectionSwitchTests {
         private let listings = Mutex(0)
         let lockQueries = Mutex(0)
         let lockUnavailable = Mutex(false)
+        /// How many of the next lock readings fail, as they do now and then over Wi-Fi.
+        let failingLockQueries = Mutex(0)
         let lockDelay = Mutex(Duration.zero)
         let unlockedSinceBoot = Mutex(true)
         let listingDelay = Mutex(Duration.zero)
@@ -68,6 +70,11 @@ struct ConnectionSwitchTests {
                 } else if command.starts(with: ["device", "info", "lockState"]) {
                     lockQueries.withLock { $0 += 1 }
                     try await Task.sleep(for: lockDelay.withLock { $0 })
+                    let fails = failingLockQueries.withLock { count in
+                        defer { count = max(0, count - 1) }
+                        return count > 0
+                    }
+                    if fails { throw DeviceError.operationFailed("lock state unavailable") }
                     if !unlockedSinceBoot.withLock({ $0 }) {
                         body = Data(#"{"info":{"outcome":"success"},"result":{"unlockedSinceBoot":false,"passcodeRequired":true}}"#.utf8)
                     } else if lockUnavailable.withLock({ $0 }) {
