@@ -142,6 +142,29 @@ pub fn answer(question: &Question, console: &mut dyn Console) -> Option<Reply> {
     }
 }
 
+/// Asks the person at this terminal to confirm what this command is about to do. `None` when
+/// nobody is here.
+pub fn confirm(text: &str, question: &str) -> Option<bool> {
+    if !available() {
+        return None;
+    }
+    confirm_on(&mut TtyConsole::open()?, text, question)
+}
+
+/// Only "y" or "yes" is a yes; Return alone is a no.
+fn confirm_on(console: &mut dyn Console, text: &str, question: &str) -> Option<bool> {
+    console.show(&format!("{text}\n"));
+    for _ in 0..ATTEMPTS {
+        console.show(question);
+        match console.read_line()?.to_lowercase().as_str() {
+            "y" | "yes" => return Some(true),
+            "" | "n" | "no" => return Some(false),
+            _ => console.show("Type y or n.\n"),
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -241,5 +264,22 @@ pub mod tests {
         );
         let mut console = FakeConsole::typing(&["n"]);
         assert_eq!(answer(&question, &mut console), Some(Reply::No));
+    }
+
+    #[test]
+    fn only_a_typed_yes_confirms() {
+        for (typed, answer) in [
+            (&["y"][..], Some(true)),
+            (&["YES"][..], Some(true)),
+            (&[""][..], Some(false)),
+            (&["no"][..], Some(false)),
+            (&["what", "y"][..], Some(true)),
+            (&["a", "b", "c", "y"][..], None),
+            (&[][..], None),
+        ] {
+            let mut console = FakeConsole::typing(typed);
+            assert_eq!(confirm_on(&mut console, "Two devices", "Sure? "), answer);
+            assert!(console.shown.starts_with("Two devices\nSure? "));
+        }
     }
 }

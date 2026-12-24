@@ -13,11 +13,13 @@ enum SimulatorUtilityHelper: NetworkRouteBinary {
     ]
 
     /// The simulator reads entitlements from a Mach-O section. Build a separate program for
-    /// each store, and for each notification bundle. Never grant access to all apps.
+    /// each store, and for each notification bundle. Never grant access to all apps: only the
+    /// right to change notification settings has no form for one app.
     enum Scope {
         case contacts
         case photos
         case notifications(String)
+        case notificationSettings
 
         var source: String {
             get throws {
@@ -33,6 +35,9 @@ enum SimulatorUtilityHelper: NetworkRouteBinary {
                 case .notifications(let bundleID):
                     entitlements = ["com.apple.private.usernotifications.bundle-identifiers": [bundleID]]
                     operation = SimulatorUtilityHelper.notifications
+                case .notificationSettings:
+                    entitlements = ["com.apple.private.usernotifications.settings": ["read", "write"]]
+                    operation = SimulatorUtilityHelper.notificationSettings
                 }
                 let plist = try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0)
                 // Only decimal bytes enter the compiler input, even for a caller-supplied ID.
@@ -45,6 +50,31 @@ enum SimulatorUtilityHelper: NetworkRouteBinary {
                     """
             }
         }
+    }
+
+    /// Runs one action in the simulator and returns the JSON it printed.
+    static func run(
+        _ scope: Scope, action: String, in guest: SimulatorGuest, directory: URL = cacheDirectory, operation: String
+    ) async throws -> ProcessOutput {
+        let binary = try await ensureBuilt(
+            in: directory, developerDirectory: guest.simctl.developerDirectory, source: scope.source)
+        return try await guest.spawn([binary.path, guest.udid, action], timeout: .seconds(120), operation: operation)
+    }
+
+    /// Has iOS change the notification settings of `apps` at once. False when this iOS version has
+    /// no way to do that.
+    static func changeNotificationSettings(
+        _ change: NotificationSettingsChange, of apps: [String], in guest: SimulatorGuest,
+        directory: URL = cacheDirectory
+    ) async throws -> Bool {
+        // The program takes one app per line.
+        guard apps.allSatisfy({ !$0.contains(where: \.isNewline) }) else {
+            throw DeviceError.operationFailed("A bundle identifier is one line of text.")
+        }
+        let output = try await run(
+            .notificationSettings, action: ([change.rawValue] + apps).joined(separator: "\n"), in: guest,
+            directory: directory, operation: "to change the notification permission")
+        return try JSONDecoder().decode([String: Bool].self, from: output.standardOutputData)["changed"] == true
     }
 
     static let source = #"""
@@ -77,7 +107,9 @@ enum SimulatorUtilityHelper: NetworkRouteBinary {
                         return 1;
                     }
                     [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
-                    return 0;
+                    // A connection to a daemon can still be at work on another thread, and taking
+                    // the libraries down under it crashes the program after its work is done.
+                    _exit(0);
                 } @catch (NSException *exception) {
                     fail(exception.reason ?: @"The simulator could not perform this operation.");
                     return 1;
@@ -211,4 +243,119 @@ enum SimulatorUtilityHelper: NetworkRouteBinary {
             return fail(@"The simulator still reports delivered notifications for the selected app.");
         }
         """#
+
+    private static let notificationSettings = #"""
+        #import <UserNotifications/UserNotifications.h>
+        #import <dlfcn.h>
+
+        // The simulator's Settings app changes notification permissions through this class. The
+        // daemon behind it applies a change at once and saves it. It reads its file only when it
+        // starts, so an edit of the file would wait for the next start of the simulator.
+        @interface NSObject (TetherNotificationSettings)
+        + (id)currentNotificationSettingsCenter;
+        - (id)notificationSourceWithIdentifier:(NSString *)app;
+        - (void)authorizationWithOptions:(NSUInteger)options
+            forNotificationSourceIdentifier:(NSString *)app
+                      withCompletionHandler:(void (^)(BOOL accepted, NSError *error))handler;
+        - (void)revokeAuthorizationForNotificationSourceIdentifier:(NSString *)app
+                                             withCompletionHandler:(void (^)(BOOL accepted, NSError *error))handler;
+        - (void)replaceNotificationSettings:(id)settings forNotificationSourceIdentifier:(NSString *)app;
+        @end
+
+        static id settingsOf(id center, NSString *app) {
+            return [[[center notificationSourceWithIdentifier:app] valueForKey:@"sourceSettings"]
+                valueForKey:@"notificationSettings"];
+        }
+
+        // An app that never asked and was never allowed has no settings to change.
+        static BOOL replace(id center, NSString *app, NSDictionary<NSString *, NSNumber *> *values) {
+            id settings = [settingsOf(center, app) mutableCopy];
+            if (!settings) return YES;
+            [settings setValuesForKeysWithDictionary:values];
+            [center replaceNotificationSettings:settings forNotificationSourceIdentifier:app];
+            // The request has no answer, so look at what the simulator holds now.
+            id now = nil;
+            for (int attempt = 0; attempt < 30; attempt++) {
+                now = settingsOf(center, app);
+                if ([[now dictionaryWithValuesForKeys:values.allKeys] isEqual:values]) return YES;
+                [NSThread sleepForTimeInterval:0.1];
+            }
+            // An app that runs can ask for quiet notifications at any time, and iOS allows them
+            // without a question. The decision before that is gone all the same.
+            return [values[@"authorizationStatus"] isEqual:@(UNAuthorizationStatusNotDetermined)] &&
+                [[now valueForKey:@"authorizationStatus"] isEqual:@(UNAuthorizationStatusProvisional)];
+        }
+
+        static id run(NSString *action) {
+            NSArray<NSString *> *words = [action componentsSeparatedByString:@"\n"];
+            NSString *change = words.firstObject;
+            NSString *framework = @"/System/Library/PrivateFrameworks/UserNotificationsSettings.framework/UserNotificationsSettings";
+            const char *root = getenv("SIMULATOR_ROOT");
+            if (!root || !dlopen([@(root) stringByAppendingString:framework].UTF8String, RTLD_NOW))
+                dlopen(framework.UTF8String, RTLD_NOW);
+            Class type = NSClassFromString(@"UNNotificationSettingsCenter");
+            if (![type respondsToSelector:@selector(currentNotificationSettingsCenter)]) return @{@"changed": @NO};
+            id center = [type currentNotificationSettingsCenter];
+            for (NSString *selector in @[
+                     @"notificationSourceWithIdentifier:", @"replaceNotificationSettings:forNotificationSourceIdentifier:",
+                     @"authorizationWithOptions:forNotificationSourceIdentifier:withCompletionHandler:",
+                     @"revokeAuthorizationForNotificationSourceIdentifier:withCompletionHandler:"
+                 ])
+                if (![center respondsToSelector:NSSelectorFromString(selector)]) return @{@"changed": @NO};
+
+            NSMutableArray<NSString *> *refused = [NSMutableArray array];
+            for (NSString *app in [words subarrayWithRange:NSMakeRange(1, words.count - 1)]) {
+                BOOL done = YES;
+                BOOL critical = [change isEqual:@"grant_critical"];
+                if (critical || [change isEqual:@"grant"] || [change isEqual:@"revoke"]) {
+                    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+                    __block BOOL accepted = NO;
+                    void (^handler)(BOOL, NSError *) = ^(BOOL answer, NSError *error) {
+                        accepted = answer;
+                        dispatch_semaphore_signal(answered);
+                    };
+                    if ([change isEqual:@"revoke"]) {
+                        [center revokeAuthorizationForNotificationSourceIdentifier:app withCompletionHandler:handler];
+                    } else {
+                        UNAuthorizationOptions options = UNAuthorizationOptionBadge | UNAuthorizationOptionSound | UNAuthorizationOptionAlert;
+                        [center authorizationWithOptions:options forNotificationSourceIdentifier:app withCompletionHandler:handler];
+                    }
+                    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)))
+                        return fail(@"The simulator did not answer.");
+                    if (!accepted)
+                        return fail([NSString stringWithFormat:@"iOS has no notification settings for %@. Install the app first.", app]);
+                    // Asked for together with the rest, iOS refuses critical alerts to an app
+                    // without Apple's entitlement for them.
+                    if (critical) done = replace(center, app, @{@"criticalAlertSetting": @(UNNotificationSettingEnabled)});
+                } else if ([change isEqual:@"reset"]) {
+                    done = replace(center, app, @{
+                        @"authorizationStatus": @(UNAuthorizationStatusNotDetermined),
+                        @"criticalAlertSetting": @(UNNotificationSettingNotSupported)
+                    });
+                } else if ([change isEqual:@"revoke_critical"]) {
+                    done = replace(center, app, @{@"criticalAlertSetting": @(UNNotificationSettingDisabled)});
+                } else if ([change isEqual:@"reset_critical"]) {
+                    done = replace(center, app, @{@"criticalAlertSetting": @(UNNotificationSettingNotSupported)});
+                } else {
+                    return fail(@"Unknown change of the notification settings.");
+                }
+                if (!done) [refused addObject:app];
+            }
+            if (refused.count)
+                return fail([NSString stringWithFormat:@"iOS did not take the new notification settings of %@.",
+                                      [refused componentsJoinedByString:@", "]]);
+            return @{@"changed": @YES};
+        }
+        """#
+}
+
+/// What the program of ``SimulatorUtilityHelper/Scope/notificationSettings`` can do for an app.
+enum NotificationSettingsChange: String, Sendable {
+    case grant
+    case grantCritical = "grant_critical"
+    case revoke
+    /// Back to "not asked yet", so the app can ask again.
+    case reset
+    case revokeCritical = "revoke_critical"
+    case resetCritical = "reset_critical"
 }

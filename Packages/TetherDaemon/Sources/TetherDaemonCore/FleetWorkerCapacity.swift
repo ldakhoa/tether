@@ -1,30 +1,83 @@
-import Darwin
 import Foundation
 import TetherCore
+import TetherHubLink
 import TetherRemoteHost
 
 /// A local safety floor for disposable workers, including creation before
 /// the hub connection exists. A sample is not a reservation. Recheck at boot.
 enum FleetWorkerCapacity {
-    static let minimumBytes: UInt64 = 4 << 30
+    /// What the worker's Mac keeps free, as the command that started the worker says.
+    struct Limits: Sendable, Equatable {
+        static let standard = Limits()
 
-    private static func memoryPressure() -> Int32? {
-        var pressure: Int32 = 0
-        var size = MemoryLayout.size(ofValue: pressure)
-        let status = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0)
-        return status == 0 && size == MemoryLayout<Int32>.size ? pressure : nil
+        var freeDisk = DiskFloor.standard
+        /// The memory pressure at which no device starts.
+        var pressure = MemoryPressureLimit.critical
+        /// The memory pressure at which no device starts ahead of a booking, and at which one that
+        /// did is given back.
+        var warmPressure = MemoryPressureLimit.critical
+        /// The share of memory in percent that has to be free before a device starts ahead of a
+        /// booking.
+        var warmFreeMemory: Int?
+
+        /// Why a device does not start ahead of a booking now, in a sentence. What the system does
+        /// not say is no reason: the checks before every start refuse what they cannot verify.
+        func warmBlocker(pressure: MemoryPressure?, freePercent: Int?) -> String? {
+            if let pressure, warmPressure.isReached(by: pressure) {
+                return "The Mac is under memory pressure. The next device starts when that is over."
+            }
+            if let warmFreeMemory, let freePercent, freePercent < warmFreeMemory {
+                return "Only \(freePercent)% of the Mac's memory is free. The next device starts at \(warmFreeMemory)%."
+            }
+            return nil
+        }
     }
 
-    static func check(at directory: URL) throws {
+    private static func memoryPressure() -> Int32? { MemoryPressure.current()?.rawValue }
+
+    /// Waits until a device may start ahead of a booking, before anything is reserved or made for
+    /// it. False when the worker is told to end meanwhile.
+    static func waitForWarmStart(
+        limits: Limits, interval: Duration = .seconds(3),
+        memory: @Sendable () -> (pressure: MemoryPressure?, freePercent: Int?) = {
+            (MemoryPressure.current(), MemoryPressure.freePercent())
+        },
+        waits: (String) -> Void, ends: () throws -> Bool
+    ) async throws -> Bool {
+        var told = false
+        while true {
+            if try ends() { return false }
+            let now = memory()
+            guard let reason = limits.warmBlocker(pressure: now.pressure, freePercent: now.freePercent) else { return true }
+            if !told {
+                told = true
+                waits(reason)
+            }
+            do { try await Task.sleep(for: interval) } catch { return false }
+        }
+    }
+
+    static func check(at directory: URL, limits: Limits = .standard) throws {
         let attributes = try FileManager.default.attributesOfFileSystem(forPath: directory.path)
         let bytes = (attributes[.systemFreeSize] as? NSNumber)?.uint64Value
-        try require(available: bytes, pressure: memoryPressure())
+        try require(available: bytes, pressure: memoryPressure(), limits: limits)
+    }
+
+    /// Why no device may be made or started at `directory` now, as a word for whoever booked one. A
+    /// Mac that does not say how it stands makes none.
+    static func shortage(
+        at directory: URL, limits: Limits = .standard, pressure: MemoryPressure? = MemoryPressure.current()
+    ) -> HubCreationFailure? {
+        guard DiskFloor(minimum: limits.freeDisk, folders: [directory]).reading() == .enough else { return .lowDisk }
+        if limits.pressure == .off { return nil }
+        guard let pressure, !limits.pressure.isReached(by: pressure) else { return .lowMemory }
+        return nil
     }
 
     /// The daemon retains this guard through provider cleanup and marker
     /// removal. A standalone worker manages only its own private device.
     struct Retirement: Sendable {
-        /// Why an unclaimed guest left: a pool drain, critical memory pressure, a supervisor's
+        /// Why an unclaimed guest left: a pool drain, memory pressure, a supervisor's
         /// release request, or a started guest that stopped running by itself.
         enum Cause: Sendable { case drained, pressure, released, crashed }
         let cause: Cause
@@ -46,7 +99,7 @@ enum FleetWorkerCapacity {
     /// device does not cost a lease.
     static func monitorWorker(
         _ sessions: DeviceSessions, device: String, pool: FleetWorkerPool?,
-        releasesBefore: Int? = nil,
+        limits: Limits = .standard, releasesBefore: Int? = nil,
         stopped: (@Sendable () async -> Bool)? = nil,
         verify: @escaping @Sendable () throws -> Void
     ) -> Task<Retirement?, Never> {
@@ -74,7 +127,7 @@ enum FleetWorkerCapacity {
                         return retirement
                     }
                 }
-                if let retirement = await reclaimIfNeeded(sessions, device: device, pool: pool, verify: verify) {
+                if let retirement = await reclaimIfNeeded(sessions, device: device, pool: pool, limits: limits, verify: verify) {
                     return retirement
                 }
                 do { try await Task.sleep(for: .seconds(3)) } catch { break }
@@ -98,12 +151,16 @@ enum FleetWorkerCapacity {
     /// Sample again after obtaining the lock and the session actor. A worker
     /// waiting behind an earlier retirement may no longer need to leave.
     static func reclaimIfNeeded(
-        _ sessions: DeviceSessions, device: String, pool: FleetWorkerPool?,
-        verify: @Sendable () throws -> Void, pressure: @Sendable () -> Int32? = memoryPressure
+        _ sessions: DeviceSessions, device: String, pool: FleetWorkerPool?, limits: Limits = .standard,
+        verify: @Sendable () throws -> Void, pressure: @escaping @Sendable () -> Int32? = memoryPressure
     ) async -> Retirement? {
         guard !Task.isCancelled else { return nil }
+        // Without a reading nothing is given back.
+        let isShort: @Sendable () -> Bool = {
+            pressure().flatMap(MemoryPressure.init(rawValue:)).map(limits.warmPressure.isReached(by:)) ?? false
+        }
         let draining = (try? pool?.draining()) == true
-        guard draining || pressure() == 4 else { return nil }
+        guard draining || isShort() else { return nil }
         let lock: FleetWorkerPool.DirectoryLock?
         if let pool {
             guard let acquired = try? pool.tryPressureLock() else { return nil }
@@ -116,7 +173,7 @@ enum FleetWorkerCapacity {
                 try pool?.verify()
                 try verify()
                 if draining { return try pool?.draining() == true }
-                return pressure() == 4
+                return isShort()
             } catch {
                 return false
             }
@@ -124,15 +181,17 @@ enum FleetWorkerCapacity {
         return sealed ? Retirement(draining: draining, poolLock: lock) : nil
     }
 
-    static func require(available: UInt64?, pressure: Int32?) throws {
-        guard let available, let pressure, [1, 2, 4].contains(pressure) else {
+    static func require(available: UInt64?, pressure: Int32?, limits: Limits = .standard) throws {
+        let level = pressure.flatMap(MemoryPressure.init(rawValue:))
+        guard let available, level != nil || limits.pressure == .off else {
             throw DeviceError.operationFailed("Could not verify available storage and memory pressure for the Fleet worker.")
         }
-        guard available >= minimumBytes else {
-            throw DeviceError.operationFailed("Free at least 4 GiB on the Fleet worker volume before trying again.")
-        }
-        guard pressure != 4 else {
-            throw DeviceError.operationFailed("The Mac is under critical memory pressure. Retry when memory is available.")
+        // The same sentence as everywhere else on the Mac, with how much is free and how much stays free.
+        try DiskFloor(minimum: limits.freeDisk) { available }.check()
+        if let level, limits.pressure.isReached(by: level) {
+            throw DeviceError.operationFailed(
+                "The Mac is under \(level == .critical ? "critical " : "")memory pressure. Retry when memory is available."
+            )
         }
     }
 }

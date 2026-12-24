@@ -3,9 +3,9 @@
 //! computer ([`tether_hub_link::administration`]); this sends them over HTTPS.
 
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tether_fleet_client::http_client::HttpClient;
+use tether_fleet_client::http_client::{HttpClient, Listened};
 use tether_fleet_client::problem::Problem;
 use tether_fleet_client::remote_connect::authorization;
 use tether_fleet_client::session::exit;
@@ -43,8 +43,12 @@ const HELP: &str = "Usage: tether-fleet admin [--hub <origin>] <command> [option
       --yes                    Revoke more than one
   events                       The hub's event history
       --lines <count>  --since <time>  --after <id>  --event <name>  --host <mac>
+      --follow                 Go on with each event as it happens, also after the hub was away
   usage                        Bookings and device time
       --since <time>  --by <group>
+  logs                         The newest lines of the hub's log that name no address or file
+      --lines <count>  --since <time>
+      --level <level>          Only error, or also warn, info, debug: these and the graver ones
   settings                     Every setting in force and where it comes from; no secret is shown
 
 Set TETHER_HUB_ADMIN_TOKEN to an administrator token, or TETHER_HUB_ADMIN_TOKEN_FILE to a private
@@ -137,6 +141,9 @@ pub fn run(args: &[String], given: &Given) -> Result<i32, Problem> {
             )
         })?;
     let client = HttpClient::hub(&origin, "--hub", Some(&token))?;
+    if command.follows() {
+        return follow(&client, &command, line.json);
+    }
     let mut session = command.session(line.json);
     loop {
         let call = session.call();
@@ -174,6 +181,77 @@ pub fn run(args: &[String], given: &Given) -> Result<i32, Problem> {
             }
         }
     }
+}
+
+/// The shortest and the longest wait before the hub is asked again for the stream it lost.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// Prints the hub's events as they happen. Once there was a stream, a lost one is taken up again
+/// after the last event, so that nothing is missed and nothing printed twice.
+fn follow(client: &HttpClient, command: &Command, json: bool) -> Result<i32, Problem> {
+    let mut session = command.session(json);
+    let path = session.call().far();
+    let mut last = None;
+    let mut connected = false;
+    let mut away = false;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        let mut failed = None;
+        let mut out = std::io::stdout().lock();
+        let began = Instant::now();
+        let listened = client.listen(&path, &mut last, &mut |data| {
+            let Some(line) = command.told(data, json) else {
+                return true;
+            };
+            let printed = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+            failed = printed.err();
+            failed.is_none()
+        });
+        match listened {
+            Ok(Listened::Enough) => {
+                return match failed {
+                    // Whoever read this, such as `head`, has what it wanted.
+                    None => Ok(exit::OK),
+                    Some(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(exit::OK),
+                    Some(error) => Err(error.to_string().into()),
+                };
+            }
+            Ok(Listened::Lost) => {
+                connected = true;
+                away = false;
+                if began.elapsed() > LONGEST_PAUSE {
+                    pause = FIRST_PAUSE;
+                }
+            }
+            // The hub, or a proxy while it starts again, may have room for this in a moment.
+            Ok(Listened::Refused(answer)) if connected && passes(answer.status) => {}
+            Ok(Listened::Refused(answer)) => {
+                let message = match session.answered(answer.status, answer.answer) {
+                    Step::Refused { message, .. } => message,
+                    _ => "The hub gave no stream of events.".to_owned(),
+                };
+                return Err(Problem::answered(answer.status, answer.refusal, message));
+            }
+            Err(problem)
+                if connected
+                    && matches!(
+                        problem.refusal.code(),
+                        Some(Code::ConnectionLost | Code::HubUnreachable)
+                    ) => {}
+            Err(problem) => return Err(problem),
+        }
+        if !std::mem::replace(&mut away, true) {
+            eprintln!("tether-fleet: The stream of events ended. Trying again.");
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
+}
+
+/// Whether a refusal with this status says nothing about the request itself.
+fn passes(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
 }
 
 /// Adds what a lost answer to a change means.
@@ -227,7 +305,9 @@ mod tests {
             "tokens",
             "tokens revoke t1",
             "events",
+            "events --follow",
             "usage",
+            "logs",
             "settings",
         ] {
             let words: Vec<&str> = text.split(' ').collect();
@@ -236,7 +316,7 @@ mod tests {
         }
         for (name, _) in OPTIONS {
             // Making a token is for the hub's own computer.
-            if !matches!(*name, "admin" | "name" | "days") {
+            if !matches!(*name, "admin" | "kind" | "name" | "for" | "days" | "pool") {
                 assert!(HELP.contains(&format!("--{name}")), "{name}");
             }
         }

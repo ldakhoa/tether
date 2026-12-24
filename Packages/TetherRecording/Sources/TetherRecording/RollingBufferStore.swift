@@ -18,6 +18,9 @@ public actor RollingBufferStore: RollingBufferService {
         for buffer in active { await buffer.stop() }
     }
 
+    /// Whether a buffer keeps frames of the device.
+    public func isActive(_ deviceID: DeviceID) -> Bool { buffers[deviceID] != nil }
+
     public func recordEvent(_ event: RecordingInputEvent, deviceID: DeviceID) async {
         await buffers[deviceID]?.recordEvent(event)
     }

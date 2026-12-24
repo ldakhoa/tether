@@ -27,6 +27,10 @@ pub(crate) struct Metadata {
     /// The ABI folders of an APK's native libraries, comma separated. Empty for an APK
     /// without native code, and `None` for an iOS build.
     pub abis: Option<String>,
+    /// What an iOS build runs on: `simulator` or `device`. `None` for an APK, which serves both.
+    pub target: Option<&'static str>,
+    /// The oldest iOS version an iOS build runs on, when it names one.
+    pub minimum_os: Option<String>,
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -38,10 +42,12 @@ const BAD_PATH: &str = "The archive contains an unsafe path.";
 const BAD_TYPE: &str = "The archive contains a link or special file.";
 const TOO_LARGE: &str = "The archive unpacks beyond the build size limit.";
 const APP_ROOT: &str = "The archive must contain one .app folder at the top level.";
-const DEVICE_BUILD: &str =
-    "An .ipa is a device build. Build for an iOS simulator instead and upload the .app.zip.";
+const PAYLOAD: &str = "The .ipa must contain one .app folder inside Payload.";
 const BUNDLE: &str = "An .aab cannot be installed. Upload the APK instead.";
-const BAD_NAME: &str = "Upload a simulator .app.zip, .tar.gz or .tgz, or an Android .apk.";
+const BAD_NAME: &str =
+    "Upload an iOS .app.zip, .tar.gz or .tgz, a signed .ipa, or an Android .apk.";
+/// What only a signed build for real devices carries at the top of its `.app` folder.
+const PROFILE: &str = "embedded.mobileprovision";
 
 /// Checks the uploaded build at `source` and writes the file the hub keeps to `output`. `limit`
 /// bounds the upload and the stored file, `unpacked` what the entries of the archive may add up to.
@@ -65,13 +71,11 @@ fn prepare_file(
     let filename = filename.to_ascii_lowercase();
     let apk = filename.ends_with(".apk");
     let tar = filename.ends_with(".tgz") || filename.ends_with(".tar.gz");
-    if filename.ends_with(".ipa") {
-        return Err(DEVICE_BUILD.into());
-    }
+    let packaged = filename.ends_with(".ipa");
     if filename.ends_with(".aab") {
         return Err(BUNDLE.into());
     }
-    if !apk && !tar && !filename.ends_with(".app.zip") {
+    if !apk && !tar && !packaged && !filename.ends_with(".app.zip") {
         return Err(BAD_NAME.into());
     }
     let mut source = File::open(source)?;
@@ -97,6 +101,8 @@ fn prepare_file(
                 remaining: limit,
             })))
         },
+        packaged,
+        profile: false,
         app: None,
         manifest: Vec::new(),
         resources: Vec::new(),
@@ -110,9 +116,11 @@ fn prepare_file(
         read_zip(source.try_clone()?, &mut contents)?;
     }
     let metadata = if let Some(ipa) = contents.ipa {
-        let app = contents.app.ok_or(APP_ROOT)?;
+        let app = contents
+            .app
+            .ok_or(if packaged { PAYLOAD } else { APP_ROOT })?;
         ipa.finish()?.flush()?;
-        ios::metadata(&contents.manifest, &app, output)?
+        ios::metadata(&contents.manifest, &app, contents.profile, output)?
     } else {
         let mut metadata = android::metadata(&contents.manifest, &contents.resources)?;
         metadata.abis = Some(abis(&contents.paths));
@@ -194,6 +202,10 @@ impl Write for LimitedWriter {
 
 struct Contents {
     ipa: Option<ZipArchiveWriter<BufWriter<LimitedWriter>>>,
+    /// The upload is an `.ipa` already, so its app is inside `Payload`.
+    packaged: bool,
+    /// The app holds a provisioning profile. The hub never reads what is in it.
+    profile: bool,
     app: Option<String>,
     manifest: Vec<u8>,
     resources: Vec<u8>,
@@ -276,6 +288,16 @@ impl Contents {
             }
             return discard(data, size);
         };
+        let app_root = if self.packaged { PAYLOAD } else { APP_ROOT };
+        let path = if self.packaged {
+            // An .ipa may hold symbols and support files beside the app. Nothing installs them.
+            match path.strip_prefix("Payload/") {
+                Some(path) => path,
+                None => return discard(data, size),
+            }
+        } else {
+            path
+        };
         let (root, relative) = path.split_once('/').unwrap_or((path, ""));
         if !root.ends_with(".app") || root.starts_with("._") {
             return discard(data, size);
@@ -284,10 +306,10 @@ impl Contents {
             || root.contains(['*', '?', '[', ']'])
             || (!directory && relative.is_empty())
         {
-            return Err(APP_ROOT.into());
+            return Err(app_root.into());
         }
         if self.app.get_or_insert_with(|| root.to_owned()) != root {
-            return Err(APP_ROOT.into());
+            return Err(app_root.into());
         }
         let name = format!("Payload/{path}");
         if directory {
@@ -296,6 +318,7 @@ impl Contents {
                 .create()?;
             return discard(data, size);
         }
+        self.profile |= relative == PROFILE && size != 0;
         if relative == "Info.plist" {
             self.manifest = read_small(data, size, MAX_MANIFEST)?;
             write_file(ipa, &name, mode, &mut self.manifest.as_slice())?;

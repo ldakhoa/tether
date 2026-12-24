@@ -104,6 +104,7 @@ struct SimulatorAppActionsLiveTests {
     @Test func pushReachesAnInstalledAppAndAMissingAppIsOneClearSentence() async throws {
         try await withFixture { session, _ in
             let before = pushTemporaryFiles()
+            try await session.changePermission(.grant, of: .notifications, for: AppActionsFixtureApp.bundleID)
             try await session.sendPushNotification(Data(PushPayload.example.utf8), to: AppActionsFixtureApp.bundleID)
             // Again, with the key Xcode's tools use to name the app.
             let named = #"{"Simulator Target Bundle": "\#(AppActionsFixtureApp.bundleID)", "aps": {"alert": "Named"}}"#
@@ -121,6 +122,46 @@ struct SimulatorAppActionsLiveTests {
                 try await session.sendPushNotification(Data("{".utf8), to: AppActionsFixtureApp.bundleID)
             }
             #expect(pushTemporaryFiles() == before, "a temporary payload file was left behind")
+        }
+    }
+
+    @Test func aNotificationPermissionCountsAtOnce() async throws {
+        try await withFixture { session, _ in
+            let app = AppActionsFixtureApp.bundleID
+            func decisions() async throws -> [String] {
+                let listed = try await session.listPermissions(for: app).entries
+                return listed.filter { $0.service == .notifications || $0.service == .notificationsCritical }.map(\.authorization)
+            }
+            func push() async throws {
+                try await session.sendPushNotification(Data(PushPayload.example.utf8), to: app)
+            }
+            let refused = DeviceError.operationFailed(
+                "\(app) is not allowed to show notifications on \(session.device.name). Grant its notifications permission, then send it again.")
+            // Nobody has decided anything yet, and an app that asks for nothing has no settings.
+            #expect(try await decisions() == [])
+            await #expect(throws: refused) { try await push() }
+
+            try await session.changePermission(.grant, of: .notifications, for: app)
+            try await push()
+            #expect(try await decisions() == ["granted", "denied"])
+            try await session.changePermission(.grant, of: .notificationsCritical, for: app)
+            try await push()
+            #expect(try await decisions() == ["granted", "granted"])
+            try await session.changePermission(.revoke, of: .notificationsCritical, for: app)
+            try await push()
+            #expect(try await decisions() == ["granted", "denied"])
+
+            try await session.changePermission(.revoke, of: .notifications, for: app)
+            await #expect(throws: refused) { try await push() }
+            #expect(try await decisions() == ["denied", "denied"])
+            // Without an app, every app but Apple's own.
+            try await session.changePermission(.reset, of: .notifications, for: nil)
+            #expect(try await decisions() == [])
+            await #expect(throws: refused) { try await push() }
+
+            await #expect(throws: DeviceError.self) {
+                try await session.changePermission(.grant, of: .notifications, for: "com.example.tether-not-installed")
+            }
         }
     }
 

@@ -210,6 +210,13 @@ pub fn check(program: &str, binary: &str, commands: &[String]) -> Vec<String> {
                 known.extend(options_in(&say(binary, &[run, "--help"])));
             }
         }
+        if let ("tether-fleet", Some("device"), Some(verb)) =
+            (program, command.as_deref(), words.next())
+            && !verb.starts_with('-')
+        {
+            // Some commands for a held device have options and a help of their own.
+            known.extend(options_in(&say(binary, &["device", verb, "--help"])));
+        }
         let from_main = options_in(&main);
         for word in &line.words {
             // What follows a bare `--` belongs to the command the line runs, not to the program.

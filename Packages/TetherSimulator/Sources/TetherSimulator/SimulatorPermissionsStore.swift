@@ -96,6 +96,10 @@ struct SimulatorPermissionsStore: Sendable {
     let dataPath: URL
     let simctl: Simctl
     let udid: String
+    /// Has iOS change the notification settings of some apps while the simulator runs. It answers
+    /// false on an iOS version that has no way to, and it is nil where Tether has no program for
+    /// the system. The saved settings are edited then, and the simulator reads them when it starts.
+    var changeInGuest: (@Sendable (NotificationSettingsChange, _ apps: [String]) async throws -> Bool)?
 
     private struct TCCRow: Decodable {
         let client: String
@@ -155,6 +159,7 @@ struct SimulatorPermissionsStore: Sendable {
         if bundleID == nil, change != .reset {
             throw DeviceError.operationFailed("Specify the app’s bundle identifier to change critical alert permissions.")
         }
+        if try await askGuest(change == .reset ? .resetCritical : .revokeCritical, for: bundleID) { return }
         try await runBlocking {
             try SimulatorNotificationPermissions.clearCriticalAlerts(at: notificationFile, bundleID: bundleID, reset: change == .reset)
         }
@@ -179,6 +184,13 @@ struct SimulatorPermissionsStore: Sendable {
     }
 
     private func updateNotifications(_ change: SimulatorPermissionChange, for bundleID: String?) async throws {
+        let settings: NotificationSettingsChange = switch change {
+        case .grant(critical: true): .grantCritical
+        case .grant: .grant
+        case .revoke: .revoke
+        default: .reset
+        }
+        if try await askGuest(settings, for: bundleID) { return }
         try await runBlocking {
             if let bundleID {
                 try SimulatorNotificationPermissions.change(change, at: notificationFile, bundleID: bundleID)
@@ -186,6 +198,18 @@ struct SimulatorPermissionsStore: Sendable {
                 try SimulatorNotificationPermissions.resetAll(at: notificationFile)
             }
         }
+    }
+
+    /// Without an app, asks for every app with a saved decision except Apple's own: those never ask,
+    /// so nothing would allow them again.
+    private func askGuest(_ change: NotificationSettingsChange, for bundleID: String?) async throws -> Bool {
+        guard let changeInGuest else { return false }
+        if let bundleID { return try await changeInGuest(change, [bundleID]) }
+        let decided = try await runBlocking {
+            try SimulatorNotificationPermissions.list(at: notificationFile, bundleID: nil).map(\.bundleID)
+        }
+        let apps = decided.filter { !$0.hasPrefix("com.apple.") }
+        return apps.isEmpty ? true : try await changeInGuest(change, apps)
     }
 
     private func updateTCC(_ change: SimulatorPermissionChange, service: SimulatorPermissionService, for bundleID: String?) async throws {

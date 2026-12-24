@@ -8,6 +8,7 @@ use tether_service::ops::quoted;
 
 use super::child;
 use super::config::WorkersFile;
+use super::foreign::{self, What};
 use super::learn::Learned;
 use super::marker;
 use super::recover::{self, Guests};
@@ -67,6 +68,7 @@ fn compare(file: &WorkersFile, path: &Path, guests: &dyn Guests) -> Vec<Finding>
         guests,
         supervised: supervisor_running(file),
         learned: Learned::load(&paths::learned(file)),
+        running: guests.running().ok(),
         now: now_ms(),
     };
     let mut findings = vec![if look.supervised {
@@ -116,6 +118,8 @@ struct Look<'a> {
     guests: &'a dyn Guests,
     supervised: bool,
     learned: Learned,
+    /// The devices that run. `None` when they cannot be listed, which says nothing about any.
+    running: Option<Vec<String>>,
     now: u64,
 }
 
@@ -256,6 +260,37 @@ impl Look<'_> {
                 );
             }
         }
+        // Its worker logs that it makes a device before there is one, so this is somebody else's.
+        if record.state == State::Open
+            && recover::devices(self.file, slot).is_ok_and(|there| !there.is_empty())
+        {
+            return self.found(
+                "slot_unexpected",
+                Status::Fail,
+                format!(
+                    "Slot {slot} is open and has made no device yet, but its folder holds one. No \
+                     record says who made it, and the next worker may refuse to start beside it. \
+                     Look at it in slots/{slot}/daemon, and remove it by hand if nobody needs it."
+                ),
+            );
+        }
+        if let Some(runs) = self.runs(slot, record) {
+            let what = if runs {
+                "runs, and its worker did not start it. Shut it down where it was started"
+            } else {
+                "does not run, and its worker did not stop it. A worker gives such a device back \
+                 by itself"
+            };
+            return self.found(
+                "device_foreign_state",
+                Status::Warning,
+                format!(
+                    "Slot {slot} is ready in its record, but its device {what}. If the supervisor \
+                     parks the slot, run: {}",
+                    self.recover(slot)
+                ),
+            );
+        }
         // A file that loaded has a duration here.
         let after = self
             .file
@@ -275,6 +310,19 @@ impl Look<'_> {
             );
         }
         None
+    }
+
+    /// The comparison the supervisor makes itself: whether the slot's own device runs, where the
+    /// record says otherwise.
+    fn runs(&self, slot: u8, record: &SlotRecord) -> Option<bool> {
+        let there = recover::devices(self.file, slot).ok()?;
+        foreign::judge(record, &there, self.running.as_ref()?)?
+            .iter()
+            .find_map(|found| match found.what {
+                What::Running => Some(true),
+                What::Stopped => Some(false),
+                What::Foreign | What::Missing => None,
+            })
     }
 
     /// A slot above `limits.total`: nobody follows it, whatever its record says.
@@ -332,6 +380,7 @@ fn word(state: State) -> &'static str {
     match state {
         State::Free => "free",
         State::Provisioning => "provisioning",
+        State::Open => "open",
         State::Starting => "starting",
         State::Ready => "ready",
         State::Held => "held",

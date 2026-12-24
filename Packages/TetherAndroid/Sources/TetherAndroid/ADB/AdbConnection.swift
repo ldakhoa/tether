@@ -131,7 +131,7 @@ final class AdbConnection: AdbTransport, Sendable {
                     case AdbMessage.auth where message.arg0 == AdbMessage.authToken:
                         guard !signed else {
                             throw DeviceError.operationFailed(
-                                "The emulator's adb did not accept this Mac's adb key (\(AdbKey.defaultURL().path(percentEncoded: false))). Cold-boot the emulator so it picks up the key."
+                                "The emulator's adb did not accept the adb key \((key.file ?? AdbKey.defaultURL()).path(percentEncoded: false)). Cold-boot the emulator so it picks up the key."
                             )
                         }
                         signed = true

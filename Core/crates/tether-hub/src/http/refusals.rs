@@ -270,7 +270,7 @@ mod tests {
     /// sends a build.
     #[test]
     fn the_hub_says_every_sentence_that_means_nothing_was_installed() {
-        let devices = include_str!("devices.rs");
+        let devices = concat!(include_str!("devices.rs"), include_str!("devices/runs.rs"));
         for sentence in tether_hub_link::agent::INSTALL_NOT_SENT {
             assert!(devices.contains(&format!("\"{sentence}\"")), "{sentence}");
         }

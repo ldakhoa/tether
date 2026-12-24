@@ -161,7 +161,22 @@ pub(super) async fn handle(
     if request.method() != Method::POST {
         return Err(missing());
     }
-    target.authorize(&shared.history.database(), &actor, crate::fleet::now())?;
+    // Asked again before anything is written: the upload may outlast the start of a hold.
+    let step: Vec<String> = ["flows", number_text, "video"]
+        .iter()
+        .chain(tail)
+        .map(|part| (*part).to_owned())
+        .collect();
+    let run = run.to_owned();
+    let kept = move |database: &rusqlite::Connection| {
+        let step: Vec<&str> = step.iter().map(String::as_str).collect();
+        crate::unkept::check_run(database, &run, &step, &Value::Null)
+    };
+    {
+        let database = shared.history.database();
+        target.authorize(&database, &actor, crate::fleet::now())?;
+        kept(&database)?;
+    }
     let (parts, body) = request.into_parts();
     let write = Write::parse(tail, &parts.headers)?;
     let chunk = matches!(write, Write::Chunk { .. });
@@ -198,6 +213,7 @@ pub(super) async fn handle(
         let actor = authenticate(&worker, &parts.method, "runs", &parts.headers)?;
         let mut database = worker.history.database();
         let now = crate::fleet::now();
+        kept(&database)?;
         if let Write::Chunk {
             seq,
             start_ms,

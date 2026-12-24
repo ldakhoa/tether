@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::activity::{Activity, Counted};
+use super::commands::{self, CommandDevice};
 use super::data::{self, DataReader, DataWriter, Size};
 use super::markers::HoldMarkers;
 use super::ports::{PortDevice, Ports};
@@ -33,6 +34,11 @@ pub trait LeaseDevice: Send + Sync + 'static {
     /// The way to this device's ports, made anew for each hold. None for a device whose ports
     /// Tether does not reach, such as a physical one.
     fn ports(&self) -> Option<Arc<dyn PortDevice>> {
+        None
+    }
+
+    /// The way to this device's shell. None for a device that is no emulator.
+    fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
         None
     }
 }
@@ -164,6 +170,7 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
         let refused = Answer {
             message: match feature {
                 Feature::Ports => NO_PORTS,
+                Feature::Commands => commands::NO_COMMANDS,
                 _ => NO_FILES,
             }
             .into(),
@@ -185,6 +192,14 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
     }
     channel.activity.touch();
     let mut stream = channel.activity.count(stream);
+    let head = match head {
+        Head::Run {
+            words,
+            input,
+            seconds,
+        } => return commands::serve(stream, channel, words, input, seconds).await,
+        head => head,
+    };
     let Ok(_transfer) = channel.transfers.try_acquire() else {
         let busy = Answer {
             message: TRANSFERS_BUSY.into(),
@@ -243,7 +258,9 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
                 None => Code::InvalidRequest.into(),
             })
         }
-        Head::Reverse { .. } | Head::Forward { .. } | Head::Connect { .. } => None,
+        Head::Reverse { .. } | Head::Forward { .. } | Head::Connect { .. } | Head::Run { .. } => {
+            None
+        }
     };
     if let Some(reply) = reply {
         let _ = answer(&mut stream, reply).await;
@@ -475,6 +492,10 @@ async fn get(
             None
         }
         EntryKind::Folder => {
+            // A range is part of a file. A folder goes as a whole.
+            if offset > 0 || length.is_some() {
+                return Some(Code::NotAFile.into());
+            }
             let ready = Answer {
                 kind: Some(EntryKind::Folder),
                 ..Code::Ok.into()
@@ -554,7 +575,7 @@ async fn copy_to_device(
         Err(code) => return code.into(),
     };
     if entry.kind != EntryKind::File {
-        return Code::InvalidRequest.into();
+        return Code::NotAFile.into();
     }
     let room = match channel.store.copy_room(entry.size) {
         Ok(room) => room,
@@ -563,7 +584,13 @@ async fn copy_to_device(
     let (code, kept) = run(stream, channel, device, operation(path), (hold, room)).await;
     // These answers say that nothing reached the device.
     if let (
-        Code::Busy | Code::Declined | Code::NeedsApproval | Code::DeviceLimit,
+        Code::Busy
+        | Code::Declined
+        | Code::NeedsApproval
+        | Code::DeviceLimit
+        | Code::NotAFile
+        | Code::NotAFolder
+        | Code::UnknownApp,
         Some((_, room)),
     ) = (code, kept)
     {
@@ -582,7 +609,11 @@ async fn install(stream: &mut Stream, channel: &Channel, name: &str, kind: Entry
         Err(code) => return code.into(),
     };
     if kind != entry.kind {
-        return Code::InvalidRequest.into();
+        return match kind {
+            EntryKind::File => Code::NotAFile,
+            EntryKind::Folder => Code::NotAFolder,
+        }
+        .into();
     }
     // An `.apk` is the only file among builds.
     if kind == EntryKind::File && entry.size > MAX_APK_BYTES {

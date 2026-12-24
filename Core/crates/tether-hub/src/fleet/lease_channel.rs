@@ -12,8 +12,8 @@ use super::{
     MAX_PENDING_CIRCUITS, PendingCircuit, Shared, lock, secrets,
 };
 
-/// What a Mac's hello says a lease channel can do there. Adb only on a Mac that gives each
-/// device to one agent once.
+/// What a Mac's hello says a lease channel can do there. Adb and commands only on a Mac that gives
+/// each device to one agent once: nothing could undo what they change in it.
 pub(super) fn features(features: &HostFeatures) -> Vec<Feature> {
     let mut offered = Vec::new();
     if features.lease_files {
@@ -22,8 +22,12 @@ pub(super) fn features(features: &HostFeatures) -> Vec<Feature> {
     if features.lease_ports {
         offered.push(Feature::Ports);
     }
-    if features.lease_adb && features.agents_only && features.single_use {
+    let disposable = features.agents_only && features.single_use;
+    if features.lease_adb && disposable {
         offered.push(Feature::Adb);
+    }
+    if features.lease_commands && disposable {
+        offered.push(Feature::Commands);
     }
     offered
 }
@@ -64,7 +68,8 @@ impl Shared {
     }
 
     /// What a lease channel may do on hold `target`: what its Mac offers, narrowed by the
-    /// Mac's pool. Never what a device row says, which the Mac wrote. Adb only on Android.
+    /// Mac's pool. Never what a device row says, which the Mac wrote. Adb and commands
+    /// only on Android.
     pub(crate) fn lease_allowed(&self, target: &ChannelTarget, android: bool) -> Vec<Feature> {
         let fleet = self.fleet();
         let hosts = lock(&self.hosts);
@@ -79,16 +84,23 @@ impl Shared {
         self.lease_allow(mac, host)
             .into_iter()
             .filter_map(Feature::parse)
-            .filter(|feature| android || *feature != Feature::Adb)
+            .filter(|feature| android || !feature.is_android_only())
             .collect()
     }
 
-    /// What Mac `host` itself offers, whatever the pools say.
-    pub(crate) fn lease_offered(&self, host: &str) -> Vec<Feature> {
+    /// Whether Mac `host` itself offers anything for such a device, whatever the pools say.
+    pub(crate) fn lease_offered(&self, host: &str, android: bool) -> bool {
+        lock(&self.hosts).get(host).is_some_and(|host| {
+            let mut offered = host.lease_features.iter();
+            offered.any(|feature| android || !feature.is_android_only())
+        })
+    }
+
+    /// Whether `host` is connected and is not a Mac.
+    pub(crate) fn is_without_a_mac(&self, host: &str) -> bool {
         lock(&self.hosts)
             .get(host)
-            .map(|host| host.lease_features.clone())
-            .unwrap_or_default()
+            .is_some_and(|host| !host.system.is_mac())
     }
 
     /// Whether the hold `target` still stands: the same connection of its Mac, the same device

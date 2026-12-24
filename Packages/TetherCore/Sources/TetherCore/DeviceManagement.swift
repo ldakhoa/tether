@@ -63,10 +63,20 @@ public struct SimulatorServiceTier: Hashable, Sendable, Codable {
 
     public let name: Name
     public let keep: Set<Feature>
+    /// Features to turn off beside the ones the tier turns off anyway.
+    public let except: Set<Feature>
 
-    public init(_ name: Name, keep: Set<Feature> = []) {
+    public init(_ name: Name, keep: Set<Feature> = [], except: Set<Feature> = []) {
         self.name = name
         self.keep = keep
+        self.except = except
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(Name.self, forKey: .name)
+        keep = try container.decode(Set<Feature>.self, forKey: .keep)
+        except = try container.decodeIfPresent(Set<Feature>.self, forKey: .except) ?? []
     }
 
     public static func supports(platform: DevicePlatform?, version: String?) -> Bool {

@@ -20,6 +20,12 @@ use serde::{Deserialize, Serialize};
 /// The feature a Mac and a hub list when they offer and understand lab phones.
 pub const FEATURE_LAB_DEVICES: &str = "lab_devices_v1";
 
+/// The feature of a Mac whose lab phones take builds from the hub's library: it checks what a
+/// build is for ([`crate::agent::build::Target`]) and knows
+/// [`crate::agent::UNINSTALL_APP`]. Listed only beside [`FEATURE_LAB_DEVICES`]. Without it the hub
+/// sends neither to the Mac.
+pub const FEATURE_LAB_BUILDS: &str = "lab_builds_v1";
+
 /// The request header a device-control client sends to be offered real devices instead of
 /// virtual ones (`tether fleet devices --physical`). Its only accepted value is `1`.
 pub const REAL_DEVICES_HEADER: &str = "x-tether-real-devices";
@@ -44,6 +50,10 @@ pub struct LabSummary {
 
 /// Lab states a hub may grant: only a ready phone.
 pub const LAB_READY: &str = "ready";
+/// The lab state of a phone that waits for its cleanup.
+pub const LAB_CLEANING: &str = "cleaning";
+/// Why a lab phone takes no hold while an install of the last one may still go on.
+pub const LAB_UNFINISHED: &str = "An operation of the last hold may still be running on this phone. It stays closed until that is over and the phone is cleaned.";
 
 /// Whether `id` has the shape of a lab alias: `lab-ios-` or `lab-android-` and eight lowercase
 /// hex digits. A row that claims to be a lab phone under any other ID is dropped.

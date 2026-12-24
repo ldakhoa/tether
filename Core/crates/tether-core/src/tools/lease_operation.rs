@@ -25,6 +25,12 @@ pub struct LeaseFile {
 
 /// What a pull hears when the app has no such file.
 pub const NO_APP_FILE: &str = "The app has no file at that path.";
+/// What a copy into or out of an app hears when the device does not list the app.
+pub const APP_NOT_ON_DEVICE: &str = "The app is not installed on the device.";
+/// What it hears when the app has a folder where a file is needed.
+pub const APP_PATH_IS_FOLDER: &str = "The app has a folder at that path, and a file is needed.";
+/// What it hears when one of the folders on the way to the path is a file.
+pub const APP_PATH_THROUGH_FILE: &str = "A folder on the way to that path is a file.";
 /// What a pull hears when the app file is larger than the room left for it.
 pub const APP_FILE_TOO_LARGE: &str = "The app file is larger than the room left for it.";
 /// How a request that timed out waiting for the person at the Mac starts.

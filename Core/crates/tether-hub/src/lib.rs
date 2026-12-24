@@ -52,6 +52,7 @@ pub mod origin;
 mod page;
 mod prompt;
 mod public_https;
+mod recent_log;
 mod runs;
 pub mod secrets;
 pub mod service;
@@ -61,6 +62,7 @@ mod shares;
 mod sign_in_proxy;
 pub mod status;
 pub mod store;
+pub mod unkept;
 mod updates;
 mod uploads;
 mod webhooks;
@@ -68,6 +70,7 @@ pub mod webpage;
 
 pub use fleet::{ACCOUNT_SESSIONS, INVITE_SESSIONS, SESSION_LIFETIME};
 pub use http::{MAX_CONFIG_BYTES, attachment, download_name, page_policy};
+use operations::LogLevel;
 use origin::{Origin, OriginPolicy};
 use store::StateDir;
 
@@ -93,15 +96,15 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) type ConnectionPermit = Arc<OwnedSemaphorePermit>;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
-/// The [`operations::LogLevel`] in effect, as a number: 0 error, 1 info, 2 debug.
-static LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+/// The [`operations::LogLevel`] in effect, as a number.
+static LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(LogLevel::Info as u8);
 
-/// Sets how much [`log`], [`log_error`] and [`log_debug`] write, for the whole process.
-pub fn set_log_level(level: operations::LogLevel) {
+/// Sets how much is written to the hub's log, for the whole process.
+pub fn set_log_level(level: LogLevel) {
     LEVEL.store(level as u8, Ordering::Relaxed);
 }
 
-pub(crate) fn level_enabled(level: operations::LogLevel) -> bool {
+pub(crate) fn level_enabled(level: LogLevel) -> bool {
     #[cfg(test)]
     if let Some(captured) = CAPTURED_LEVEL.get() {
         return level <= captured;
@@ -109,27 +112,38 @@ pub(crate) fn level_enabled(level: operations::LogLevel) -> bool {
     level as u8 <= LEVEL.load(Ordering::Relaxed)
 }
 
+// Every line of the log has a level, and is either for the hub's own computer or `open`: then an
+// administrator token reads it from elsewhere too (`GET /api/v1/admin/logs`, see `recent_log`).
+// The functions without `open` are for lines that say, or could say, an address, a path, a file, a
+// person's name or address, or what another program wrote. When in doubt, a line stays here.
+
 /// Writes a line about a failure to the hub's log, at every log level.
 pub fn log_error(message: &str) {
-    write_log(message);
+    write_log(LogLevel::Error, message, false);
 }
 
-/// Writes a line to the hub's log at `--log-level debug` only.
-pub fn log_debug(message: &str) {
-    if level_enabled(operations::LogLevel::Debug) {
-        write_log(message);
-    }
+/// Writes a line to the hub's log about something that works less well than it should.
+pub(crate) fn log_warn(message: &str) {
+    write_log(LogLevel::Warn, message, false);
 }
 
 /// Writes a line to the hub's log (standard error). Never give it a token, cookie, invite
 /// secret or pairing code.
 pub fn log(message: &str) {
-    if level_enabled(operations::LogLevel::Info) {
-        write_log(message);
-    }
+    write_log(LogLevel::Info, message, false);
 }
 
-fn write_log(message: &str) {
+/// Writes a line that may be read from another computer: IDs, codes, names of settings and fixed
+/// words only.
+pub(crate) fn log_open(level: LogLevel, message: &str) {
+    write_log(level, message, true);
+}
+
+fn write_log(level: LogLevel, message: &str, open: bool) {
+    if !level_enabled(level) {
+        return;
+    }
+    recent_log::RECENT.add(fleet::now(), level, message, open);
     #[cfg(test)]
     if CAPTURED.with(|captured| {
         captured
@@ -151,7 +165,7 @@ fn write_log(message: &str) {
 #[cfg(test)]
 thread_local! {
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
-    static CAPTURED_LEVEL: std::cell::Cell<Option<operations::LogLevel>> = const { std::cell::Cell::new(None) };
+    static CAPTURED_LEVEL: std::cell::Cell<Option<LogLevel>> = const { std::cell::Cell::new(None) };
 }
 
 /// Runs `run`, and returns what it gave and the lines it logged on this thread instead.
@@ -165,10 +179,7 @@ pub(crate) fn capture_log<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
 
 /// As [`capture_log`], with the log level `level` for this thread.
 #[cfg(test)]
-pub(crate) fn capture_log_at<T>(
-    level: operations::LogLevel,
-    run: impl FnOnce() -> T,
-) -> (T, Vec<String>) {
+pub(crate) fn capture_log_at<T>(level: LogLevel, run: impl FnOnce() -> T) -> (T, Vec<String>) {
     CAPTURED_LEVEL.set(Some(level));
     let captured = capture_log(run);
     CAPTURED_LEVEL.set(None);
@@ -364,7 +375,7 @@ impl Hub {
                 page.file_count(),
                 page.total_bytes() / 1024
             )),
-            None => log(
+            None => log_warn(
                 "started without the browser page, so members cannot open a Mac: build it with `make standalone-web` in a Tether checkout and start the hub with --web-root build/standalone/web",
             ),
         }
@@ -398,6 +409,9 @@ impl Hub {
         shared.apply_settings(config.settings.clone());
         shared.start_launch_defaults().map_err(StartError::Config)?;
         shared.operations = operations::Operations::new(config.operations.clone());
+        let known = operations::events::origins(&shared.history.database(), journal::ORIGIN_LIMIT)
+            .unwrap_or_default();
+        shared.notices.events.know(&known);
         let shared = Arc::new(shared);
         shared.notices.events.record(journal::Event::Started, None);
         if shared.page.is_none() {
@@ -442,7 +456,10 @@ impl Hub {
             Ok(network) => {
                 tokio::spawn(alerts::run(shared.clone(), https_status, Arc::new(network)));
             }
-            Err(_) => log_error("alerts are off: could not set up TLS for them"),
+            Err(_) => log_open(
+                LogLevel::Error,
+                "alerts are off: could not set up TLS for them",
+            ),
         }
         let status = status_listener
             .map(|listener| tokio::spawn(status::serve(shared.clone(), listener, info)));
@@ -457,7 +474,8 @@ impl Hub {
                         () = shared.shutdown.cancelled() => return,
                         _ = tick.tick() => {
                             for line in shared.notices.flush(std::time::Instant::now()) {
-                                log(&line);
+                                // How many were left out, of kinds that have fixed names.
+                                log_open(LogLevel::Info, &line);
                             }
                             shared.refresh();
                             shared.follow_settings();
@@ -500,7 +518,7 @@ impl Hub {
                                 Ok(Ok(())) if failing => {
                                     failing = false;
                                     shared.notices.events.record(journal::Event::HistoryRecovered, None);
-                                    log("writing the load history works again");
+                                    log_open(LogLevel::Info, "writing the load history works again");
                                 }
                                 _ => {}
                             }
@@ -586,7 +604,7 @@ impl Hub {
         {
             log_error(&format!("could not write the load history: {error}"));
         }
-        log("the hub stopped");
+        log_open(LogLevel::Info, "the hub stopped");
     }
 }
 

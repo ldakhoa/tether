@@ -38,18 +38,17 @@ private final class ResetTransport: AdbTransport {
 struct AndroidAppDataTests {
     private let app = "com.example.notes"
 
-    @Test func onlyClearsTheExactAppForTheActiveUser() async throws {
+    @Test(arguments: [DeviceKind.emulator, .physical])
+    func onlyClearsTheExactAppForTheActiveUser(_ kind: DeviceKind) async throws {
         let adb = ResetTransport(user: "11\n", listing: "package:com.example.notes uid:1110121\npackage:com.example.notes.debug uid:1110122\n")
-        try await AndroidAppData.clear(app, kind: .emulator, over: adb)
+        try await AndroidAppData.clear(app, kind: kind, over: adb)
         #expect(adb.commands == ["am get-current-user", "pm list packages -3 -U --user 11", "pm list packages -U --user 11",
             "am get-current-user", "pm clear --user 11 'com.example.notes'"])
     }
 
-    @Test func refusesPhysicalDevicesAndMalformedIdentifiersBeforeCallingADB() async {
+    @Test func refusesOtherKindsAndMalformedIdentifiersBeforeCallingADB() async {
         let adb = ResetTransport()
-        for kind in [DeviceKind.physical, .simulator] {
-            await #expect(throws: DeviceError.self) { try await AndroidAppData.clear(app, kind: kind, over: adb) }
-        }
+        await #expect(throws: DeviceError.self) { try await AndroidAppData.clear(app, kind: .simulator, over: adb) }
         for target in ["", "Notes", "com..notes", ".example", "com.notes\n", "com.9notes", "com.test;", "com.'name'", "../a.b", "com." + String(repeating: "a", count: 252)] {
             await #expect(throws: DeviceError.self) { try await AndroidAppData.clear(target, kind: .emulator, over: adb) }
         }

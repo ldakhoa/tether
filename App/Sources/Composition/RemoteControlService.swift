@@ -172,6 +172,9 @@ final class LiveRemoteControl: RemoteControlService {
 
     func stop() { current?.stop() }
 
+    /// Whether a paired device or browser shows the device or works on it now.
+    func isUsing(_ id: DeviceID) async -> Bool { await current?.isUsing(id) == true }
+
     var pairingState: RemotePairingState { current?.pairingState ?? .closed }
 
     func pairingUpdates() -> AsyncStream<RemotePairingState> {

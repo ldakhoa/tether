@@ -86,6 +86,25 @@ async fn a_request_waits_for_a_place_on_the_mac_and_says_which_limit() {
 }
 
 #[tokio::test]
+async fn a_request_waits_while_the_mac_is_short_of_memory() {
+    let (_folder, shared) = agent_hub();
+    let (_link, _) = agent_host(&shared, "one");
+    let mut short = simulators(1, 4);
+    short.ios.next = Some("low_memory".into());
+    report(&shared, "one", Some(short), shut_down);
+    let a = revision(&shared, "a");
+    assert_eq!(blockers(&shared, "a"), [Code::LowMemory]);
+    let mut waiting = Box::pin(shared.wait_agent("one", "a", &a, "p", deadline()));
+    parked(&mut waiting).await;
+    report(&shared, "one", Some(simulators(1, 4)), |_| {});
+    let lease = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("free memory wakes the request")
+        .unwrap();
+    assert_eq!(lease.device, "a");
+}
+
+#[tokio::test]
 async fn a_device_given_away_takes_the_last_place_before_it_starts() {
     let (_folder, shared) = agent_hub();
     let (_link, _) = agent_host(&shared, "one");

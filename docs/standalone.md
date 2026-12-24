@@ -286,6 +286,15 @@ tether serve config unset offer
 An option wins over its `TETHER_SERVE_…` variable, and the variable over the file. A change counts from
 the next start. See [A Mac's settings file](fleet-configuration.md#a-macs-settings-file) for every key and
 [Offering part of a Mac](fleet-macs.md#offering-part-of-a-mac) for what happens to the other devices.
+`idle-shutdown` and `idle-delete` stop and delete the virtual devices Tether started or made here once
+[nobody uses them](fleet-sessions.md#devices-nobody-uses); both are off until you set them. While the disk
+has less than `free-disk` left, 4 GB unless you set another amount,
+[nothing new fills it](fleet-sessions.md#when-the-disk-fills): installs, recordings and new devices are
+refused with `insufficient_disk`, and `idle-delete` takes devices unused for an hour before their time.
+On a Mac that keeps sessions, `pressure` says at which macOS memory pressure device starts
+[wait](fleet-sessions.md#when-memory-is-short). `command-timeout` stops a command on a device that
+[takes too long](fleet-sessions.md#a-command-that-takes-too-long). `adb`, `android-dns` and
+`android-grpc-port` choose the [Android tools](fleet-configuration.md#android-tools).
 
 ## One person per device
 

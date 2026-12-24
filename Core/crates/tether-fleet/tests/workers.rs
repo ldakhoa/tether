@@ -25,7 +25,7 @@ $| = 1;
 my $me = dirname($0);
 my %o; my @a = @ARGV;
 for (my $i = 0; $i < @a; $i++) {
-  if ($a[$i] =~ /^--(state-dir|fleet-worker-pool|fleet-baseline|socket|hub|fleet-worker-idle|allow)$/) { $o{$1} = $a[++$i]; }
+  if ($a[$i] =~ /^--(state-dir|fleet-worker-pool|fleet-baseline|fleet-create|socket|hub|fleet-worker-idle|allow)$/) { $o{$1} = $a[++$i]; }
   elsif ($a[$i] eq '--fleet-worker-warm') { $o{warm} = 1; }
 }
 my ($slot) = $o{'state-dir'} =~ m{/slots/(\d+)/daemon$};
@@ -49,11 +49,24 @@ emit('supervision', version => '1');
 if ($b eq 'garbage') { print "not json\n"; print "x" x 70000, "\n"; print "[1,2]\n"; }
 my $gen = sprintf("%08X-0000-4000-8000-%012X", $$, time);
 my ($n, $lock);
+# A worker without a device goes as far with one as its order file says, and waits there.
+my $order = "$me/order/$slot";
+my %far = (reserve => 1, provision => 2, boot => 3, claim => 4, done => 5, cancel => 1, die => 2);
+sub order { open(my $f, '<', $order) or return ''; my $w = <$f> // ''; chomp $w; return $w; }
+if ($o{'fleet-create'}) {
+  emit('started');
+  emit('hub_connected');
+  until (order()) {
+    exit 0 unless -d $me;
+    if ($usr1 || $term) { emit('slot_closed'); emit('stopped'); exit 0; }
+    select(undef, undef, undef, 0.05);
+  }
+}
 for my $i (1 .. 16) {
   my $p = "$o{'fleet-worker-pool'}/$i";
   next unless -d $p;
   next if -e "$p/.tether-on-demand" && $o{warm};
-  my $android = $o{'fleet-baseline'} =~ /^pixel/;
+  my $android = ($o{'fleet-baseline'} // '') =~ /^pixel/;
   next if -e "$p/.tether-ios-only" && $android;
   next if -e "$p/.tether-android-only" && !$android;
   open(my $fh, '<', $p) or next;
@@ -71,6 +84,30 @@ rename($prep, "$ps/.tether-occupied") or die;
 emit('pool_reserved', worker_generation => $gen, pool_slot => $n);
 exit 1 if $b eq 'exit_early';
 my $dev = sprintf("00000000-0000-4000-8000-%012d", $$);
+if ($o{'fleet-create'}) {
+  my $at = 1;
+  while (1) {
+    exit 0 unless -d $me;
+    my $w = order(); my $to = $far{$w} // 1;
+    if ($at < 2 && $to >= 2) { $at = 2; emit('provisioned', worker_generation => $gen, pool_slot => $n, device => $dev); }
+    if ($at < 3 && $to >= 3) { $at = 3; emit('warmed', worker_generation => $gen); }
+    if ($at < 4 && $to >= 4) { $at = 4; emit('claimed', worker_generation => $gen); }
+    if ($w eq 'die') { unlink $order; kill 'KILL', $$; }
+    if ($w eq 'done' || $term) {
+      unlink $order;
+      emit('retiring', worker_generation => $gen);
+      rmdir("$ps/.tether-occupied") or die;
+      emit('retired', worker_generation => $gen); emit('stopped'); exit 0;
+    }
+    if ($w eq 'cancel') {
+      unlink $order;
+      emit('creation_failed', reason => 'cancelled');
+      rmdir("$ps/.tether-occupied") or die;
+      emit('slot_closed'); emit('stopped'); exit 0;
+    }
+    select(undef, undef, undef, 0.05);
+  }
+}
 emit('provisioned', worker_generation => $gen, pool_slot => $n, device => $dev);
 emit('started');
 emit($b eq 'refused' ? 'hub_refused' : 'hub_connected');
@@ -133,7 +170,7 @@ impl World {
         let root = dir.path().canonicalize().unwrap();
         private(&root);
         let fake = root.join("fake");
-        for sub in ["seen", "behavior", "signals"] {
+        for sub in ["seen", "behavior", "signals", "order"] {
             private(&fake.join(sub));
         }
         fs::write(fake.join("tether"), FAKE).unwrap();
@@ -190,6 +227,14 @@ impl World {
 
     fn behave(&self, slot: u8, behavior: &str) {
         fs::write(self.fake.join("behavior").join(slot.to_string()), behavior).unwrap();
+    }
+
+    /// How far the worker on this slot goes with the device it was asked to make.
+    fn order(&self, slot: u8, step: &str) {
+        // Whole at once: the worker reads it at any moment.
+        let next = self.fake.join("order.next");
+        fs::write(&next, step).unwrap();
+        fs::rename(next, self.fake.join("order").join(slot.to_string())).unwrap();
     }
 
     fn start(&mut self) -> usize {
@@ -294,6 +339,13 @@ impl World {
                     .exists()
             })
             .count()
+    }
+
+    /// The events that wait in the pool for a worker with a link; no fake worker takes them.
+    fn told(&self) -> Vec<Value> {
+        let path = self.root.join("pool/.tether-events/events.json");
+        let stored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        stored["events"].as_array().unwrap().clone()
     }
 
     /// Every file the supervisor wrote: its own output, status, records and learned counts.
@@ -645,6 +697,100 @@ fn two_supervisors_cannot_share_a_pool() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Another supervisor"));
     world.signal(0, "-TERM");
     assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
+}
+
+/// One target whose workers wait without a device, on `slots` slots.
+fn phones(slots: u8) -> Value {
+    json!([{"create": {"platform": "ios", "models": ["apple/iphone-17*"], "os": ["26.*"]},
+        "slots": slots}])
+}
+
+#[test]
+fn an_open_slot_makes_one_device_for_one_booking_and_opens_again() {
+    let mut world = World::new(2, json!({}), phones(1));
+    let check = world.cli(&["check", "--json"]).output().unwrap();
+    let check: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check["valid"], true, "{check:#}");
+    assert_eq!(check["warnings"], json!([]), "{check:#}");
+    world.start();
+    let status = world.wait("an open slot", |s| {
+        W::states(s).contains(&"open".to_owned()) && s["targets"][0]["bookable"] == 1
+    });
+    let slot = W::states(&status).iter().position(|s| s == "open").unwrap() as u8 + 1;
+    let state = |status: &Value| W::states(status)[usize::from(slot) - 1].clone();
+    assert_eq!(world.markers(), 0, "nothing is made before a booking");
+    let started = world.seen();
+    assert_eq!(started.len(), 1);
+    assert!(started[0].contains("--fleet-create\n{\"platform\":\"ios\""));
+    assert!(
+        !started[0].contains("--fleet-baseline") && !started[0].contains("--fleet-worker-warm")
+    );
+    for (step, shown) in [
+        ("reserve", "provisioning"),
+        ("provision", "starting"),
+        ("boot", "starting"),
+        ("claim", "held"),
+    ] {
+        world.order(slot, step);
+        let status = world.wait(step, |s| state(s) == shown);
+        assert_eq!(status["targets"][0]["open"], 0, "{step}");
+        assert_eq!(status["targets"][0]["bookable"], 0, "{step}");
+        assert_eq!(world.markers(), 1, "{step}");
+    }
+    // The target has one slot, so its use makes no second worker.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(world.seen().len(), 1);
+    world.order(slot, "done");
+    world.wait("a new worker", |s| {
+        s["targets"][0]["open"] == 1 && world.seen().len() == 2
+    });
+    assert_eq!(world.markers(), 0);
+    world.signal(0, "-TERM");
+    assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
+    assert!(W::states(&world.status()).iter().all(|s| s == "free"));
+}
+
+#[test]
+fn a_cancelled_creation_gives_its_place_back_and_a_killed_one_is_parked() {
+    let mut world = World::new(1, json!({}), phones(1));
+    world.start();
+    world.wait("open", |s| W::states(s) == ["open"]);
+    world.order(1, "reserve");
+    world.wait("reserved", |s| W::states(s) == ["provisioning"]);
+    world.order(1, "cancel");
+    let status = world.wait("open again", |s| {
+        W::states(s) == ["open"] && world.seen().len() == 2
+    });
+    assert_eq!(status["targets"][0]["failures"], 0);
+    assert_eq!(world.markers(), 0);
+    // The daemon dies while its device exists: nobody may use the slot until that is settled.
+    world.order(1, "die");
+    let status = world.wait("parked", |s| W::states(s) == ["parked"]);
+    assert_eq!(status["slots"][0]["reason"], "occupancy_record_left");
+    assert_eq!(world.markers(), 1);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(world.seen().len(), 2);
+}
+
+#[test]
+fn a_restarted_supervisor_follows_an_open_slot_and_the_device_it_makes() {
+    let mut world = World::new(1, json!({}), phones(1));
+    world.start();
+    world.wait("open", |s| W::states(s) == ["open"]);
+    world.signal(0, "-KILL");
+    world.wait_exit(0, Duration::from_secs(10));
+    world.order(1, "boot");
+    world.start();
+    world.wait("followed", |s| {
+        s["running"] == true && W::states(s) == ["starting"]
+    });
+    world.order(1, "claim");
+    world.wait("held", |s| W::states(s) == ["held"]);
+    world.order(1, "done");
+    world.wait("open again", |s| {
+        W::states(s) == ["open"] && world.seen().len() == 2
+    });
+    assert_eq!(world.markers(), 0);
 }
 
 #[test]
@@ -1197,23 +1343,36 @@ fn after_a_restart_the_supervisor_recovers_what_the_old_session_left_and_keeps_p
     );
     let log = fs::read_to_string(world.root.join("supervisor-1.log")).unwrap();
     assert!(log.contains("recovered_after_restart"), "{log}");
-    // The next worker on that slot is told, so that it can tell the hub; once its link is up the
-    // record holds nothing more.
-    let told: Vec<String> = fs::read_dir(world.fake.join("seen"))
-        .unwrap()
-        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-        .filter_map(|seen| {
-            let past = seen.lines().find_map(|line| line.strip_prefix("past="))?;
-            (!past.is_empty()).then(|| past.to_owned())
-        })
+    // The hub hears of it from whichever worker of the pool has a link: it waits in the pool.
+    let told = world.told();
+    let kinds: Vec<&str> = told
+        .iter()
+        .map(|event| event["event"].as_str().unwrap())
+        .filter(|kind| !kind.starts_with("device_foreign"))
         .collect();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].starts_with("recovered:"), "{told:?}");
-    world.wait_until("nothing left to tell", || {
-        !fs::read_to_string(world.slot_record(1))
-            .unwrap()
-            .contains("\"past\"")
-    });
+    assert_eq!(
+        kinds,
+        ["reconciled", "recovered", "cleanup_finished", "reconciled"],
+        "one start with nothing to do, then the one after the restart: {told:?}"
+    );
+    let of = |kind: &str| {
+        let event = told.iter().rfind(|event| event["event"] == kind).unwrap();
+        (&event["reason"], &event["more"])
+    };
+    assert_eq!(of("recovered").1["slot"], 1);
+    assert_eq!(of("recovered").1["baseline"], "phone@1");
+    let (reason, more) = of("cleanup_finished");
+    assert_eq!(reason, "start");
+    assert_eq!(
+        more["counts"],
+        json!({"removed": 1, "failed": 0, "kept": 0})
+    );
+    let (reason, more) = of("reconciled");
+    assert_eq!(reason, "start");
+    assert_eq!(
+        more["counts"],
+        json!({"kept": 0, "retired": 0, "repaired": 1, "left": 1})
+    );
     world.signal(1, "-TERM");
     assert_eq!(world.wait_exit(1, Duration::from_secs(30)), Some(13));
 }

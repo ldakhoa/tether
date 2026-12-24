@@ -79,8 +79,8 @@ private struct PairedBrowser {
     let client: SessionCore
 
     init(installer: (any RemoteToolRunner)?, devices: [DeviceDescriptor]? = nil, maxVersion: UInt16? = nil,
-         sessions: DeviceSessions? = nil) async throws {
-        loop = try await BrowserLoopback(toolRunner: installer, devices: devices, deviceSessions: sessions)
+         sessions: DeviceSessions? = nil, disk: DiskFloor? = nil) async throws {
+        loop = try await BrowserLoopback(toolRunner: installer, devices: devices, deviceSessions: sessions, disk: disk)
         let channel = loop.webSocketChannel(origin: loop.origin)
         try await channel.start(timeout: .seconds(5))
         let member = sessions == nil ? nil : FleetMember(id: "member-a", name: "Ana")
@@ -192,6 +192,22 @@ struct BrowserAppUploadTests {
         await (try #require(loop.server.uploadSweep)).value
         #expect(!exists(abandoned))
         #expect(exists(receiving))
+    }
+
+    @Test func aMacShortOfDiskSpaceTakesNoNewUploadAndFinishesOneThatBegan() async throws {
+        let installer = TestInstaller()
+        let free = Mutex<UInt64?>(0)
+        let browser = try await PairedBrowser(installer: installer, disk: DiskFloor { free.withLock { $0 } })
+        defer { browser.close() }
+        let refused = try await browser.chunk(archive)
+        #expect(try #require(message(of: refused)).hasPrefix("insufficient_disk: "))
+        #expect(browser.folders.isEmpty)
+
+        free.withLock { $0 = .max }
+        guard case .done = try await browser.chunk(archive.prefix(8)) else { throw TestFailure("the first chunk was refused") }
+        free.withLock { $0 = 0 }
+        guard case .done = try await browser.chunk(archive.suffix(from: 8), at: 8) else { throw TestFailure("the upload was cut off") }
+        #expect(installer.installs.map(\.contents) == [archive])
     }
 
     @Test func keepsOnlyAHarmlessNameOfTheFile() throws {

@@ -207,9 +207,10 @@ pub(crate) fn failed(shared: &Shared, name: &str, code: &str) {
         None,
         Detail::default().label(name).reason(code),
     );
-    crate::log_error(&format!(
-        "an alert to {name} could not be delivered ({code})"
-    ));
+    crate::log_open(
+        crate::LogLevel::Error,
+        &format!("an alert to {name} could not be delivered ({code})"),
+    );
 }
 
 /// Counts the changes the senders should look at: `alerts.json` was loaded (0 means not yet) or a
@@ -272,7 +273,7 @@ async fn sender(
             Ok(Ok(due)) => due,
             _ => {
                 if !unreadable {
-                    crate::log_error("could not read the alert queue");
+                    crate::log_open(crate::LogLevel::Error, "could not read the alert queue");
                 }
                 unreadable = true;
                 sleep(Duration::from_secs(30)).await;
@@ -307,7 +308,7 @@ async fn sender(
             }
             _ => {
                 if !unreadable {
-                    crate::log_error("could not read the alert queue");
+                    crate::log_open(crate::LogLevel::Error, "could not read the alert queue");
                 }
                 unreadable = true;
                 sleep(Duration::from_secs(30)).await;
@@ -340,7 +341,10 @@ async fn sender(
         })
         .await;
         if !matches!(removed, Ok(Ok(_))) {
-            crate::log_error("could not remove a sent alert from the queue");
+            crate::log_open(
+                crate::LogLevel::Error,
+                "could not remove a sent alert from the queue",
+            );
         }
     }
 }
@@ -412,7 +416,10 @@ pub(crate) async fn run(
                 })
                 .await;
                 if !matches!(dropped, Ok(Ok(_))) {
-                    crate::log_error("could not drop the alerts of removed destinations");
+                    crate::log_open(
+                        crate::LogLevel::Error,
+                        "could not drop the alerts of removed destinations",
+                    );
                 }
                 known = Some(names);
             }

@@ -25,9 +25,13 @@ struct EmulatorIsolation: Equatable, Sendable {
 
     static let sandbox = URL(filePath: "/usr/bin/sandbox-exec")
 
-    /// "localhost" covers every address of this Mac itself. The last rule that matches decides.
+    /// "localhost" covers every IPv4 address of this Mac itself, and not every IPv6 way to write
+    /// one (`::ffff:0.0.0.0`), so the emulator has no IPv6 except to the ports it may reach here.
+    /// Both denials name their version: next to one for `ip6`, one for `ip` is not applied to IPv4.
+    /// The last rule that matches decides.
     var profile: String {
-        "(version 1)(allow default)(deny network-outbound (remote ip \"localhost:*\"))"
+        "(version 1)(allow default)(deny network-outbound (remote ip4 \"localhost:*\"))"
+            + "(deny network-outbound (remote ip6 \"*:*\"))"
             + [modemPort, proxyPort, Self.metroPort, Self.namePort]
             .map { "(allow network-outbound (remote ip \"localhost:\($0)\"))" }.joined()
     }
@@ -72,7 +76,8 @@ struct EmulatorIsolation: Equatable, Sendable {
 
     /// Closes the guest to its own apps. False when it answered that it is not closed.
     static func close(_ emulator: RunningEmulator) async throws -> Bool {
-        let adb = try await AdbConnection.connect(port: emulator.adbPort, key: AdbKey.load(), timeout: .seconds(10))
+        let adb = try await AdbConnection.connect(
+            port: emulator.adbPort, key: AdbKey.load(emulator: emulator.avdName), timeout: .seconds(10))
         defer { adb.close() }
         return isClosed(output: try await adb.shell(guestCommand, timeout: .seconds(30)).output)
     }

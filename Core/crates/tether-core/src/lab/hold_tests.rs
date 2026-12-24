@@ -80,7 +80,8 @@ impl Lab {
             keep_new_apps,
         };
         let checked = enroll::check(&self.store, None, &*self.probe, &request).await?;
-        enroll::enroll(&self.store, None, &*self.probe, &request, &checked, 1).await
+        let now = self.clock.load(Ordering::SeqCst);
+        enroll::enroll(&self.store, None, &*self.probe, &request, &checked, now).await
     }
 
     /// The lab lock, as a running host holds it.
@@ -476,14 +477,56 @@ async fn a_hold_ends_when_its_phone_is_locked_for_a_minute_and_is_cleaned_on_ret
 }
 
 #[tokio::test]
+async fn a_phone_is_offered_with_the_system_and_abis_it_says_now() {
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    lab.enroll("SERIAL-A").await.unwrap();
+    let host = lab.host();
+    // Before it was seen: the version from its enrollment, and no ABI.
+    assert_eq!(host.snapshot()[0].os, "15");
+    assert!(host.snapshot()[0].abis.is_empty());
+    lab.set("SERIAL-A", |seen| seen.os = "16".into());
+    host.check().await;
+    let phone = &host.snapshot()[0];
+    assert_eq!(phone.os, "16");
+    assert_eq!(phone.abis, ["arm64-v8a"]);
+    // A locked phone keeps what it last said.
+    lab.set("SERIAL-A", |seen| {
+        seen.condition = Condition::Locked;
+        seen.os = String::new();
+        seen.abis.clear();
+    });
+    host.check().await;
+    assert_eq!(host.snapshot()[0].os, "16");
+}
+
+#[tokio::test]
 async fn the_cleanup_removes_what_the_hold_added_and_reports_what_went_missing() {
     let lab = Lab::new(vec![android("SERIAL-A")]);
     lab.apps("SERIAL-A", &[KEPT, "com.example.kept2"]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
     let host = lab.host();
     host.begin_hold(&phone.alias, LEASE).await.unwrap();
-    // An app under a kept ID is refused before it is installed.
-    assert!(host.installing("SERIAL-A", LEASE, KEPT).is_err());
+    // An app under a kept ID is refused before it is installed, and is not uninstalled.
+    assert_eq!(
+        host.installing("SERIAL-A", LEASE, KEPT),
+        Err(AppRefusal::Kept)
+    );
+    assert_eq!(
+        host.uninstalling("SERIAL-A", LEASE, KEPT),
+        Err(AppRefusal::Kept)
+    );
+    assert_eq!(
+        host.installing("SERIAL-A", LEASE, "--all"),
+        Err(AppRefusal::InvalidId)
+    );
+    assert_eq!(
+        host.uninstalling("SERIAL-A", LEASE, "com.example.job"),
+        Ok(())
+    );
+    assert_eq!(
+        host.uninstalling("SERIAL-A", "client-2", "com.example.job"),
+        Err(AppRefusal::Ended)
+    );
     host.installing("SERIAL-A", LEASE, "com.example.job")
         .unwrap();
     assert!(
@@ -759,6 +802,182 @@ async fn a_cleanup_waits_until_the_device_sessions_let_the_phone_go() {
     assert_eq!(lab.uninstalled(), ["com.example.job"]);
     assert!(lab.marker(&phone.alias).is_none());
     assert!(gate.asked.lock().unwrap().iter().all(|id| id == "SERIAL-A"));
+}
+
+/// Device sessions that let every phone go at once, and an operation of the last hold that the
+/// phone may still finish until the test or an enrollment after `since` says that it is over.
+#[derive(Default)]
+struct Operation {
+    left: std::sync::atomic::AtomicBool,
+    since: AtomicI64,
+}
+
+#[async_trait]
+impl SessionsGate for Operation {
+    async fn settled(&self, _: &str) -> bool {
+        true
+    }
+
+    fn may_still_change(&self, phone: &Phone) -> bool {
+        self.left.load(Ordering::SeqCst) && phone.checked_at <= self.since.load(Ordering::SeqCst)
+    }
+}
+
+impl Operation {
+    fn on(lab: &Lab) -> Arc<Self> {
+        let since = lab.clock.load(Ordering::SeqCst).into();
+        let left = true.into();
+        Arc::new(Self { left, since })
+    }
+
+    fn over(&self) {
+        self.left.store(false, Ordering::SeqCst);
+    }
+}
+
+const LATE: &str = "com.example.late";
+
+#[tokio::test]
+async fn an_app_whose_install_ends_after_its_hold_is_removed_before_the_phone_is_offered() {
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let operation = Operation::on(&lab);
+    operation.over();
+    let host = Arc::new(lab.host().with_gate(operation.clone()));
+    start(&host).await;
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    host.installing("SERIAL-A", LEASE, LATE).unwrap();
+    // The hold ends during the install.
+    operation.left.store(true, Ordering::SeqCst);
+    assert!(host.end_hold(&phone.alias, LEASE));
+    let cleaning = tokio::spawn({
+        let (host, alias) = (host.clone(), phone.alias.clone());
+        async move { host.clean_after_release(&alias).await }
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    host.tick().await;
+    let marker = lab.marker(&phone.alias).unwrap();
+    assert_eq!(marker.phase, Phase::Cleaning);
+    assert_eq!(marker.waiting_since, Some(1_000));
+    assert_eq!(
+        state_of(&host.snapshot(), &phone.alias),
+        PhoneState::Cleaning
+    );
+    assert!(host.begin_hold(&phone.alias, "client-2").await.is_err());
+    {
+        // Enrolling now would keep the app that is still to come.
+        let _running = lab.running_host();
+        let refused = enroll::unenroll(&lab.store, None, "SERIAL-A").unwrap_err();
+        assert_eq!(refused.code(), "busy");
+        assert_eq!(lab.enroll("SERIAL-A").await.unwrap_err().code(), "busy");
+    }
+    // The phone finishes the install by itself.
+    lab.apps("SERIAL-A", &[LATE]);
+    operation.over();
+    cleaning.await.unwrap();
+    assert_eq!(lab.uninstalled(), [LATE]);
+    assert!(lab.marker(&phone.alias).is_none());
+    assert!(host.begin_hold(&phone.alias, "client-2").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_host_that_starts_again_waits_for_what_the_last_one_left_running() {
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let stopped = lab.host();
+    stopped.begin_hold(&phone.alias, LEASE).await.unwrap();
+    stopped.installing("SERIAL-A", LEASE, LATE).unwrap();
+    drop(stopped);
+    let operation = Operation::on(&lab);
+    let host = lab.host().with_gate(operation.clone());
+    start(&host).await;
+    host.tick().await;
+    assert_eq!(
+        state_of(&host.snapshot(), &phone.alias),
+        PhoneState::Cleaning
+    );
+    assert!(host.begin_hold(&phone.alias, LEASE).await.is_err());
+    lab.apps("SERIAL-A", &[LATE]);
+    operation.over();
+    host.tick().await;
+    assert_eq!(lab.uninstalled(), [LATE]);
+    assert_eq!(state_of(&host.snapshot(), &phone.alias), PhoneState::Ready);
+}
+
+#[tokio::test]
+async fn a_phone_whose_operation_never_ends_is_closed_until_the_operator_enrolls_it_again() {
+    let limit = OPERATION_LIMIT.as_secs() as i64;
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let operation = Operation::on(&lab);
+    let host = lab.host().with_gate(operation.clone());
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    assert!(host.end_hold(&phone.alias, LEASE));
+    host.tick().await;
+    lab.advance(limit - 1);
+    // A restart does not begin the wait again.
+    drop(host);
+    let host = lab.host().with_gate(operation.clone());
+    start(&host).await;
+    let marker = lab.marker(&phone.alias).unwrap();
+    assert_eq!(marker.phase, Phase::Cleaning);
+    assert_eq!(marker.waiting_since, Some(1_000));
+    lab.advance(1);
+    host.tick().await;
+    let marker = lab.marker(&phone.alias).unwrap();
+    assert_eq!(marker.phase, Phase::Blocked);
+    assert_eq!(marker.reason.as_deref(), Some(OPERATION_UNFINISHED));
+    assert_eq!((marker.next_try, marker.waiting_since), (i64::MAX, None));
+    assert_eq!(
+        lab.events().last(),
+        Some(&LabEvent::CleanupFailed {
+            alias: phone.alias.clone(),
+            reason: OPERATION_UNFINISHED,
+            attempts: 0,
+            stopped: true,
+        })
+    );
+    // Neither time nor a restart opens it, nor an operation that ends after all.
+    operation.over();
+    lab.advance(1_000_000);
+    start(&host).await;
+    assert_eq!(
+        state_of(&host.snapshot(), &phone.alias),
+        PhoneState::Blocked
+    );
+    assert!(host.begin_hold(&phone.alias, LEASE).await.is_err());
+    assert!(lab.uninstalled().is_empty());
+    // The operator looks at the phone: nothing before that counts.
+    operation.left.store(true, Ordering::SeqCst);
+    lab.enroll("SERIAL-A").await.unwrap();
+    host.tick().await;
+    assert_eq!(state_of(&host.snapshot(), &phone.alias), PhoneState::Ready);
+}
+
+#[tokio::test]
+async fn the_wait_for_an_operation_goes_on_without_the_phone_and_without_its_marker() {
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let operation = Operation::on(&lab);
+    let host = lab.host().with_gate(operation.clone());
+    // Nobody holds the phone and it has no marker, as when it was enrolled again meanwhile.
+    host.tick().await;
+    let waiting = || lab.marker(&phone.alias).unwrap().waiting_since;
+    assert_eq!(waiting(), Some(1_000));
+    assert!(host.begin_hold(&phone.alias, LEASE).await.is_err());
+    // The clock was set back.
+    lab.advance(-500);
+    host.tick().await;
+    assert_eq!(waiting(), Some(500));
+    // Without this an absent phone could not be unenrolled while the host runs.
+    lab.unplug("SERIAL-A");
+    host.tick().await;
+    host.tick().await;
+    lab.advance(OPERATION_LIMIT.as_secs() as i64);
+    host.tick().await;
+    assert_eq!(lab.marker(&phone.alias).unwrap().phase, Phase::Blocked);
+    let _running = lab.running_host();
+    assert!(enroll::unenroll(&lab.store, None, "SERIAL-A").is_ok());
 }
 
 #[tokio::test]
@@ -1059,7 +1278,16 @@ async fn tethers_own_test_runner_always_stays_on_the_phone() {
     let phone = lab.enroll("PHONE-A").await.unwrap();
     let host = lab.host();
     host.begin_hold(&phone.alias, LEASE).await.unwrap();
-    assert!(host.installing("PHONE-A", LEASE, RUNNER).is_err());
+    for app in [RUNNER, "COM.example.Kept"] {
+        assert_eq!(
+            host.installing("PHONE-A", LEASE, app),
+            Err(AppRefusal::Kept)
+        );
+        assert_eq!(
+            host.uninstalling("PHONE-A", LEASE, app),
+            Err(AppRefusal::Kept)
+        );
+    }
     // `tether control on` installed it after enrollment.
     lab.apps("PHONE-A", &[KEPT, RUNNER, OTHER]);
     release(&host, &phone.alias, LEASE).await;
@@ -1231,6 +1459,7 @@ fn by_hand() -> Phone {
         wireless_debugging: false,
         automatic: false,
         enrolled_at: 1,
+        checked_at: 1,
     }
 }
 

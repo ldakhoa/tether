@@ -1,0 +1,613 @@
+//! Devices that do not exist yet, through the real routes: what disposable workers could make is
+//! one catalog without a Mac's name, held to the token's pools and to the filters of the list, and
+//! a booking that allows it gets one made, which is its alone and gone afterwards.
+use std::sync::Mutex;
+
+use tether_hub_link::Connector;
+use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::creation::{Entry, Failure, Installed, MOST, Offer, Rules};
+use tether_hub_link::protocol::DeviceSummary;
+use tokio::sync::Notify;
+
+use super::admission::{Setup, booking, one};
+use super::choices::attach;
+use super::*;
+
+fn phone(model: &str, os: &str) -> Entry {
+    Entry {
+        platform: "iOS".into(),
+        model_key: format!("apple/{model}"),
+        name: format!("Test {model}"),
+        form: Some("phone".into()),
+        os_version: os.into(),
+        abi: Some("arm64".into()),
+        image: format!(
+            "com.apple.CoreSimulator.SimRuntime.iOS-{}",
+            os.replace('.', "-")
+        ),
+    }
+}
+
+fn pixel() -> Entry {
+    Entry {
+        platform: "android".into(),
+        model_key: "google/pixel-9".into(),
+        name: "Pixel 9".into(),
+        form: Some("phone".into()),
+        os_version: "16".into(),
+        abi: Some("arm64-v8a".into()),
+        image: "android-36.google_apis.arm64-v8a".into(),
+    }
+}
+
+/// The id of every device a worker of these tests makes.
+const MADE: &str = "00000000-0000-0000-0000-00000000A0C1";
+
+/// A disposable worker without a device that has `installed` on its Mac, and makes one of it when
+/// the hub asks.
+#[derive(Default)]
+struct Worker {
+    installed: Vec<Entry>,
+    /// Set for a worker that goes on with making the device only when the test lets it.
+    held: Option<Notify>,
+    fails: Option<Failure>,
+    device: Mutex<Option<DeviceSummary>>,
+    asked: AtomicUsize,
+    discarded: AtomicBool,
+}
+
+impl Worker {
+    fn new(installed: Vec<Entry>) -> Self {
+        Self {
+            installed,
+            ..Default::default()
+        }
+    }
+
+    /// One that waits until the test lets it go on.
+    fn held(installed: Vec<Entry>) -> Arc<Self> {
+        Arc::new(Self {
+            held: Some(Notify::new()),
+            ..Self::new(installed)
+        })
+    }
+
+    fn offer(entry: &Entry) -> Offer {
+        Offer {
+            entry: entry.clone(),
+            template: format!("type.{}", entry.model_key),
+            runtime: format!("runtime.{}", entry.image),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    async fn takes_it_away(&self) {
+        eventually("the worker takes the device away", async || {
+            self.discarded.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+}
+
+/// An agent's hold on the device that was made.
+struct Guest;
+
+#[async_trait]
+impl DeviceAgent for Guest {
+    async fn claim(&self) -> Result<(), agent::ClaimError> {
+        Ok(())
+    }
+
+    async fn renew(&self) -> bool {
+        true
+    }
+
+    async fn frame(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    async fn release(&self) {}
+
+    async fn call(&self, _: Request, _: CancellationToken) -> Reply {
+        panic!("nothing is asked of it")
+    }
+
+    async fn install(&self, _: &agent::build::Staged, _: CancellationToken) -> Reply {
+        panic!("nothing is installed on it")
+    }
+}
+
+#[async_trait]
+impl HostActions for Worker {
+    async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+        Err("no".into())
+    }
+    async fn devices(&self) -> Vec<DeviceSummary> {
+        self.device.lock().unwrap().iter().cloned().collect()
+    }
+    fn reports_traits(&self) -> bool {
+        true
+    }
+    fn agent(
+        &self,
+        device: String,
+        _: tether_hub_link::watch::FrameSize,
+    ) -> Option<Arc<dyn DeviceAgent>> {
+        assert_eq!(device, MADE);
+        Some(Arc::new(Guest))
+    }
+    fn allows_agents(&self) -> bool {
+        true
+    }
+    fn agents_only(&self) -> bool {
+        true
+    }
+    fn single_use(&self) -> bool {
+        true
+    }
+    async fn installed(&self) -> Option<Installed> {
+        Some(Installed {
+            offers: self.installed.iter().map(Self::offer).collect(),
+            capabilities: Default::default(),
+        })
+    }
+    async fn create_device(&self, template: String, runtime: String) -> Result<String, Failure> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(held) = &self.held {
+            held.notified().await;
+        }
+        if let Some(reason) = self.fails.filter(|reason| *reason != Failure::Boot) {
+            return Err(reason);
+        }
+        let wanted = |entry: &&Entry| {
+            let offer = Self::offer(entry);
+            offer.template == template && offer.runtime == runtime
+        };
+        let entry = self.installed.iter().find(wanted).unwrap();
+        let mut device = StandIn::new(&entry.name).devices[0].clone();
+        device.id = MADE.into();
+        device.kind = entry.kind().into();
+        device.platform = entry.platform.clone();
+        device.os_version = Some(entry.os_version.clone());
+        device.model = Some(entry.name.clone());
+        device.worker_image = Some(entry.image.clone());
+        device.traits = entry.traits();
+        device.state = "shutdown".into();
+        *self.device.lock().unwrap() = Some(device);
+        Ok(MADE.into())
+    }
+    async fn boot_created(&self, _: Option<ServiceTier>) -> Result<(), Failure> {
+        if let Some(reason) = self.fails {
+            return Err(reason);
+        }
+        if let Some(device) = self.device.lock().unwrap().as_mut() {
+            device.state = "booted".into();
+        }
+        Ok(())
+    }
+    fn discard_created(&self) {
+        self.discarded.store(true, Ordering::SeqCst);
+        *self.device.lock().unwrap() = None;
+    }
+}
+
+const PHONES: &str = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]}"#;
+const PIXELS: &str = r#"{"platform":"android","models":["*"],"os":["*"]}"#;
+const ALL_PHONES: &str = r#"{"platform":"ios","models":["*"],"os":["*"]}"#;
+
+/// Connects a worker with these rules, which a Mac without a slot of this kind does not have.
+async fn connect(
+    fleet: &Fleet,
+    token: &str,
+    page: &PageServer,
+    worker: impl Into<Arc<Worker>>,
+    rules: Option<&str>,
+) -> Connector {
+    let worker: Arc<Worker> = worker.into();
+    fleet
+        .connect_configured(token, page, worker, |config| {
+            config.sessions = true;
+            config.reports_events = true;
+            config.creation = rules.map(|rules| Rules::parse(rules).unwrap());
+        })
+        .await
+}
+
+async fn host_token(setup: &Setup, name: &str) -> String {
+    let body = json!({"action":"token","name":name,"host":true,"devices":false,"write":false});
+    let made = ok(send(&setup.fleet, &setup.cookie, "POST", "/api/account", body).await);
+    made["token"].as_str().unwrap().to_owned()
+}
+
+async fn catalog(setup: &Setup, query: &str) -> Value {
+    let path = format!("/api/v1/catalog{query}");
+    ok(setup.call("GET", &path, Value::Null).await)
+}
+
+fn names(catalog: &Value) -> Vec<String> {
+    let items = catalog["items"].as_array().unwrap();
+    (items
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned()))
+    .collect()
+}
+
+#[tokio::test]
+async fn what_workers_could_make_is_one_list_that_names_no_mac() {
+    let setup = Setup::new("catalog", vec![]).await;
+    let page = PageServer::start("mac").await;
+    assert_eq!(catalog(&setup, "").await, json!({"items": []}));
+    let phones = || {
+        Worker::new(vec![
+            phone("iphone-17", "26.0"),
+            phone("iphone-17-pro", "26.4"),
+            // Neither is what the operator allows.
+            phone("iphone-16", "26.4"),
+            phone("iphone-17", "18.6"),
+        ])
+    };
+    let mut macs = Vec::new();
+    for (name, worker, rules) in [
+        ("Quiet Studio", phones(), Some(PHONES)),
+        ("Loud Studio", phones(), Some(PHONES)),
+        ("Pixels", Worker::new(vec![pixel()]), Some(PIXELS)),
+        // One whose operator offers nothing.
+        ("Silent", phones(), None),
+    ] {
+        let token = host_token(&setup, name).await;
+        macs.push(connect(&setup.fleet, &token, &page, worker, rules).await);
+    }
+    eventually("every catalog arrived", async || {
+        let items = catalog(&setup, "").await["items"].clone();
+        let workers = |row: &Value| row["workers"].as_u64().unwrap();
+        items.as_array().unwrap().iter().map(workers).sum::<u64>() == 5
+    })
+    .await;
+    let seen = catalog(&setup, "").await;
+    assert_eq!(names(&seen).len(), 3, "{seen}");
+    assert_eq!(seen["cut"], Value::Null);
+    let pro = seen["items"].as_array().unwrap();
+    let pro = pro.iter().find(|row| row["osVersion"] == "26.4").unwrap();
+    assert_eq!(
+        *pro,
+        json!({
+            "platform": "iOS", "kind": "simulator", "modelKey": "apple/iphone-17-pro",
+            "name": "Test iphone-17-pro", "form": "phone", "osVersion": "26.4", "abi": "arm64",
+            "image": "com.apple.CoreSimulator.SimRuntime.iOS-26-4", "workers": 2, "open": 2,
+        })
+    );
+    for private in ["Studio", "Pixels", "Silent", "type.", "runtime."] {
+        assert!(!seen.to_string().contains(private), "{private}: {seen}");
+    }
+
+    for (query, wanted) in [
+        ("?platform=android", &["Pixel 9"][..]),
+        ("?platform=ios&minOs=26.1", &["Test iphone-17-pro"]),
+        ("?model=apple/iphone-17", &["Test iphone-17"]),
+        ("?imageTag=google_apis", &["Pixel 9"]),
+        ("?imageTag=default", &[]),
+        ("?form=tablet", &[]),
+        ("?form=phone&platform=android", &["Pixel 9"]),
+        // A device has no tags before it exists.
+        ("?tag=ci", &[]),
+    ] {
+        assert_eq!(names(&catalog(&setup, query).await), wanted, "{query}");
+    }
+    for query in ["?platform=windows", "?form=robot", "?form=phone&form=phone"] {
+        let path = format!("/api/v1/catalog{query}");
+        let answer = setup.call("GET", &path, Value::Null).await;
+        assert_eq!(answer.status, 400, "{query}");
+    }
+    // It lists nothing that could be claimed.
+    let devices = ok(setup.call("GET", "/api/v1/devices", Value::Null).await);
+    assert_eq!(devices["items"], json!([]));
+    for mac in macs {
+        mac.stop().await;
+    }
+    eventually("the catalog left with the Macs", async || {
+        catalog(&setup, "").await == json!({"items": []})
+    })
+    .await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_catalog_over_the_limit_says_that_it_was_cut() {
+    let setup = Setup::new("catalog-cut", vec![]).await;
+    let page = PageServer::start("mac").await;
+    let installed = (0..MOST + 20)
+        .map(|n| phone(&format!("iphone-{n}"), "26.0"))
+        .collect();
+    let token = host_token(&setup, "Studio").await;
+    let worker = Worker::new(installed);
+    let mac = connect(&setup.fleet, &token, &page, worker, Some(ALL_PHONES)).await;
+    eventually("the catalog arrived", async || {
+        !names(&catalog(&setup, "").await).is_empty()
+    })
+    .await;
+    let seen = catalog(&setup, "").await;
+    assert!(names(&seen).len() <= MOST);
+    assert_eq!(seen["cut"], true);
+    mac.stop().await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_token_of_another_pool_learns_of_no_catalog() {
+    let mut setup = Setup::new("catalog-pool", vec![]).await;
+    let page = PageServer::start("mac").await;
+    let host = host_token(&setup, "Studio").await;
+    let body = json!({"action":"token","name":"Other","host":false,"devices":true,"write":false});
+    let other = ok(send(&setup.fleet, &setup.cookie, "POST", "/api/account", body).await);
+    let other = other["token"].as_str().unwrap().to_owned();
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let id = |name: &str| {
+        let tokens = account["tokens"].as_array().unwrap();
+        tokens.iter().find(|one| one["name"] == name).unwrap()["id"].clone()
+    };
+    std::fs::write(
+        setup.fleet.state_dir.join("device-pools.json"),
+        json!([{"mac": id("Studio"), "mode": "single_use", "tokens": [id("Device")]}]).to_string(),
+    )
+    .unwrap();
+    setup.fleet.restart().await;
+    let worker = Worker::new(vec![pixel()]);
+    let mac = connect(&setup.fleet, &host, &page, worker, Some(PIXELS)).await;
+    eventually("the pool's token sees it", async || {
+        names(&catalog(&setup, "").await) == ["Pixel 9"]
+    })
+    .await;
+    let bearer = format!("Bearer {other}");
+    let headers = [("authorization", bearer.as_str())];
+    let answer = setup
+        .fleet
+        .send("GET", "/api/v1/catalog", &headers, "")
+        .await;
+    assert_eq!(ok(answer), json!({"items": []}));
+    mac.stop().await;
+    setup.stop().await;
+}
+
+/// A hub with one Mac's token, and the page server its workers use.
+async fn hub(name: &str) -> (Setup, PageServer, String) {
+    let setup = Setup::new(name, vec![]).await;
+    let page = PageServer::start("mac").await;
+    let token = host_token(&setup, "Studio").await;
+    (setup, page, token)
+}
+
+fn pro() -> Vec<Entry> {
+    vec![phone("iphone-17-pro", "26.4")]
+}
+
+/// Connects `worker` and waits until its slot is open.
+async fn open(setup: &Setup, page: &PageServer, token: &str, worker: &Arc<Worker>) -> Connector {
+    let mac = connect(&setup.fleet, token, page, worker.clone(), Some(PHONES)).await;
+    eventually("the slot is open", async || slots(setup).await == 1).await;
+    mac
+}
+
+/// How many devices could be made now.
+async fn slots(setup: &Setup) -> u64 {
+    let seen = catalog(setup, "").await;
+    let rows = seen["items"].as_array().unwrap();
+    rows.iter().map(|row| row["open"].as_u64().unwrap()).sum()
+}
+
+/// What a booking asks for, which only a new device is.
+fn new_phone(create: bool) -> Value {
+    let mut asked = json!({"match": {"platform": "ios", "model": "apple/iphone-17-pro"},
+        "waitSeconds": 60});
+    if create {
+        asked["match"]["create"] = true.into();
+    }
+    asked
+}
+
+/// A booking that allows no new device finds none that fits.
+async fn not_there(setup: &Setup) {
+    let answer = setup.ask(&booking(), new_phone(false)).await;
+    assert_eq!(answer.status, 409, "{}", answer.text());
+    assert_eq!(answer.json()["code"], "requirements");
+}
+
+async fn at(setup: &Setup, id: &str, stage: &str) -> Value {
+    setup
+        .seen(id, stage, |receipt| receipt["creation"]["stage"] == stage)
+        .await
+}
+
+#[tokio::test]
+async fn a_booking_gets_the_device_made_for_it_and_nobody_else_does() {
+    let (setup, page, token) = hub("create").await;
+    let worker = Worker::held(pro());
+    let mac = open(&setup, &page, &token, &worker).await;
+    let asked = "/api/v1/devices/explain?platform=ios&minOs=26.4&maxOs=26.4";
+    let report = ok(setup.call("GET", asked, Value::Null).await);
+    let could = json!([{"platform": "iOS", "kind": "simulator", "model": "Test iphone-17-pro",
+        "osVersion": "26.4", "open": true}]);
+    assert_eq!(report["creatable"], could, "{report}");
+
+    // One that does not allow it is refused, as for any device nobody has.
+    not_there(&setup).await;
+    let id = booking();
+    ok(setup.ask(&id, new_phone(true)).await);
+    let receipt = at(&setup, &id, "creating").await;
+    assert_eq!(receipt["status"], "preparing", "{receipt}");
+    let made = json!({"host": "Studio", "platform": "iOS", "kind": "simulator",
+        "model": "Test iphone-17-pro", "osVersion": "26.4"});
+    assert_eq!(receipt["creation"]["device"], made);
+    // How long this may take, for whoever waits.
+    let limit = receipt["creation"]["limitMs"].as_u64().unwrap();
+    let most = tether_hub_link::creation::PREPARE_LIMIT.as_millis() as u64;
+    assert!((60_000..=most).contains(&limit), "{receipt}");
+    // The time to attach starts when the device is there.
+    for field in ["sessionId", "attachBy", "queueMs"] {
+        assert_eq!(receipt[field], Value::Null, "{field}: {receipt}");
+    }
+    assert_eq!(slots(&setup).await, 0);
+    worker.held.as_ref().unwrap().notify_one();
+
+    let receipt = setup.reserved(&id).await;
+    assert_eq!(receipt["creation"]["stage"], "ready", "{receipt}");
+    assert_eq!(receipt["creation"]["reason"], Value::Null);
+    assert_eq!(receipt["device"]["host"], "Studio");
+    assert!(receipt["queueMs"].is_u64() && receipt["attachBy"].is_i64());
+    let rows = ok(setup.call("GET", "/api/v1/devices", Value::Null).await);
+    let row = &rows["items"][0];
+    assert_eq!(row["sessionId"], receipt["sessionId"], "{rows}");
+    assert_eq!(row["madeForBooking"], true);
+    // Another token cannot even name it.
+    let body = json!({"action":"token","name":"Other","host":false,"devices":true,"write":false});
+    let other = ok(send(&setup.fleet, &setup.cookie, "POST", "/api/account", body).await);
+    let other = other["token"].as_str().unwrap();
+    let seen = ok(setup
+        .guest(other, "GET", "/api/v1/devices", Value::Null)
+        .await);
+    let rows = seen["items"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["revision"].is_null()), "{seen}");
+    assert!(setup.connect(&one(&receipt), other).await.is_err());
+    // Nor does another booking of the same token get it, nor a claim without one.
+    assert!(setup.connect(&one(&receipt), &setup.key).await.is_err());
+    not_there(&setup).await;
+
+    let hold = (setup.connect(&attach(&id, &receipt), &setup.key).await).unwrap();
+    assert!(!worker.discarded.load(Ordering::SeqCst));
+    drop(hold);
+    worker.takes_it_away().await;
+    eventually("the device is gone from the list", async || {
+        ok(setup.call("GET", "/api/v1/devices", Value::Null).await)["items"] == json!([])
+    })
+    .await;
+    // A worker makes one device in its life.
+    assert_eq!((worker.asked(), slots(&setup).await), (1, 0));
+    mac.stop().await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn two_bookings_never_share_a_slot_and_a_cancelled_one_leaves_nothing() {
+    let (setup, page, token) = hub("create-twice").await;
+    let first = Worker::held(pro());
+    let mac = open(&setup, &page, &token, &first).await;
+    let ids = [booking(), booking()];
+    let (first_answer, second_answer) = tokio::join!(
+        setup.ask(&ids[0], new_phone(true)),
+        setup.ask(&ids[1], new_phone(true))
+    );
+    ok(first_answer);
+    ok(second_answer);
+    let mut winner = 0;
+    eventually("one of them has the slot", async || {
+        for (index, id) in ids.iter().enumerate() {
+            let receipt = setup.seen(id, "known", |_| true).await;
+            if receipt["creation"]["stage"] == "creating" {
+                winner = index;
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    let loser = &ids[1 - winner];
+    let waits = setup
+        .seen(loser, "waits", |receipt| receipt["code"] == "held")
+        .await;
+    assert_eq!(waits["status"], "pending", "{waits}");
+    assert_eq!(waits["creation"], Value::Null);
+
+    // The worker is told while it still makes the device.
+    setup.cancel(&ids[winner]).await;
+    first.takes_it_away().await;
+    let ended = setup
+        .seen(&ids[winner], "ended", |receipt| {
+            receipt["status"] == "cancelled"
+        })
+        .await;
+    assert_eq!(ended["sessionId"], Value::Null, "{ended}");
+    assert_eq!((first.asked(), slots(&setup).await), (1, 0));
+    mac.stop().await;
+
+    // The next worker of the Mac serves the one that waited.
+    let second = Arc::new(Worker::new(pro()));
+    let mac = connect(&setup.fleet, &token, &page, second.clone(), Some(PHONES)).await;
+    let receipt = setup.reserved(loser).await;
+    assert_eq!(receipt["creation"]["stage"], "ready", "{receipt}");
+    // One that is cancelled before anybody attached goes as well.
+    setup.cancel(loser).await;
+    second.takes_it_away().await;
+    assert_eq!(second.asked(), 1);
+    mac.stop().await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_device_that_could_not_be_made_ends_the_booking_with_a_code() {
+    let (setup, page, token) = hub("create-fails").await;
+    for (fails, code) in [
+        (Failure::Create, "create_failed"),
+        (Failure::Boot, "create_failed"),
+        (Failure::TimedOut, "create_timed_out"),
+    ] {
+        let worker = Arc::new(Worker {
+            fails: Some(fails),
+            ..Worker::new(pro())
+        });
+        let mac = open(&setup, &page, &token, &worker).await;
+        let id = booking();
+        let mut asked = new_phone(true);
+        asked["waitSeconds"] = 0.into();
+        ok(setup.ask(&id, asked).await);
+        let ended = setup
+            .seen(&id, "ended", |receipt| receipt["status"] == "unavailable")
+            .await;
+        assert_eq!(ended["creation"]["stage"], "failed", "{ended}");
+        assert_eq!(ended["code"], code, "{ended}");
+        assert_eq!(ended["creation"]["reason"], fails.name(), "{ended}");
+        worker.takes_it_away().await;
+        // It is not asked again.
+        assert_eq!((worker.asked(), slots(&setup).await), (1, 0));
+        mac.stop().await;
+        eventually("the worker left", async || {
+            catalog(&setup, "").await["items"] == json!([])
+        })
+        .await;
+    }
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_lost_worker_or_a_restarted_hub_ends_the_preparation() {
+    let (mut setup, page, token) = hub("create-lost").await;
+    let worker = Worker::held(pro());
+    let mac = open(&setup, &page, &token, &worker).await;
+    let id = booking();
+    ok(setup.ask(&id, new_phone(true)).await);
+    at(&setup, &id, "creating").await;
+    mac.stop().await;
+    let ended = setup
+        .seen(&id, "ended", |receipt| receipt["code"] == "create_failed")
+        .await;
+    assert_eq!(ended["creation"]["reason"], "disconnected", "{ended}");
+    worker.takes_it_away().await;
+
+    let worker = Worker::held(pro());
+    let mac = open(&setup, &page, &token, &worker).await;
+    let id = booking();
+    ok(setup.ask(&id, new_phone(true)).await);
+    at(&setup, &id, "creating").await;
+    setup.fleet.restart().await;
+    // The hub that starts knows of no order, and the worker's connection is gone.
+    worker.takes_it_away().await;
+    let ended = setup
+        .seen(&id, "interrupted", |receipt| {
+            receipt["status"] == "interrupted"
+        })
+        .await;
+    assert_eq!(ended["sessionId"], Value::Null, "{ended}");
+    mac.stop().await;
+    setup.stop().await;
+}

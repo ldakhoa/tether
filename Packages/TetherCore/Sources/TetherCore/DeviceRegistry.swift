@@ -25,6 +25,12 @@ public actor DeviceRegistry {
     public nonisolated let capacity: DeviceCapacity
     /// The starts and stops Tether makes itself. Pass it to another registry over the same devices.
     public nonisolated let stops: DeviceStops
+    /// Where the devices made here are written down; nil keeps no record, and nothing made here
+    /// can then be deleted for being idle.
+    public nonisolated let created: CreatedDeviceRecord?
+    /// The disk space kept free here. Below it no device is made, and nothing else begins that
+    /// fills the disk; nil keeps none, as the Mac app does.
+    public nonisolated let disk: DiskFloor?
     private var runs = DeviceRuns()
     /// The latest news, with a number that only grows.
     private var news: [(number: UInt64, news: DeviceNews)] = []
@@ -34,6 +40,13 @@ public actor DeviceRegistry {
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var inventory: [DeviceDescriptor] = []
     // A new object marks each uninterrupted period of unambiguous ownership.
+    /// One start of a device. A registration stays the same when its device stops and starts again,
+    /// so a start has a token of its own.
+    private struct Start {
+        let registration: Presence
+        let token = UUID()
+    }
+
     // Keep entries only for visible devices. Suspended callers retain their own token.
     private final class Presence: Sendable {
         // A state change retires a pending proof, but not the registration
@@ -61,6 +74,11 @@ public actor DeviceRegistry {
         }
     }
     private var presence: [DeviceID: Presence] = [:]
+    /// The devices that were shut down when this registry started them, for as long as they run.
+    /// Not kept across a restart of Tether: what ran before it is not its own to stop.
+    private var startedHere: [DeviceID: Start] = [:]
+    /// How many copies of each device are being made, by lowercased id.
+    private var copying: [String: Int] = [:]
     private var conflicts: Set<String> = []
     private var starting: Set<String> = []
     private var maintenance: Set<String> = []
@@ -85,9 +103,14 @@ public actor DeviceRegistry {
     public init(
         backends: [any DeviceBackend], offer: DeviceOffer = .everything, policy: SimulatorServicePolicy = .standard,
         limits: CapacitySettings = .standard, timeouts: StartTimeouts = .standard,
-        memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory, stops: DeviceStops = DeviceStops()
+        memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory, stops: DeviceStops = DeviceStops(),
+        created: CreatedDeviceRecord? = nil, disk: DiskFloor? = nil,
+        creationStalled: @escaping @Sendable (NewDevice) -> Void = { _ in }
     ) {
         self.backends = backends
+        self.creationStalled = creationStalled
+        self.disk = disk
+        self.created = created
         self.stops = stops
         self.offer = offer
         self.policy = policy
@@ -95,6 +118,12 @@ public actor DeviceRegistry {
         capacity = DeviceCapacity(
             settings: limits, slimByDefault: policy.defaultTier.map { $0 != .stock } ?? false, memoryBytes: memoryBytes)
     }
+
+    /// How a device is made, for the report of one that takes long.
+    public enum NewDevice: String, Sendable { case create, clone }
+    /// Called once for a device whose making is not over after `BootWatch.usualCreation`. It may
+    /// still go on.
+    private let creationStalled: @Sendable (NewDevice) -> Void
 
     /// The devices named in the offer that this Mac does not have now, as they were written.
     /// Each is offered once it appears.
@@ -379,11 +408,17 @@ public actor DeviceRegistry {
         // From here on the device runs, and what happens to it is no part of the start.
         stops.end(key, asked, settles: false)
         await refreshAfterChange()
+        let prior = device
         if let device = inventory.first(where: { $0.id == id }), device.isBooted, let backend = snapshots[device.backendID] {
             // The start is over, so a tier that was not certain while it lasted is now.
             let found = follow(backend, from: device.backendID, first: false)
             if !found.isEmpty { updates.send(inventory) }
+            if self.wasShutDown(prior), let entry = exactPresence(id) { startedHere[id] = Start(registration: entry) }
         }
+    }
+
+    private func wasShutDown(_ device: DeviceDescriptor?) -> Bool {
+        device?.state == .shutdown && (device?.kind == .simulator || device?.kind == .emulator)
     }
 
     @discardableResult
@@ -433,11 +468,13 @@ public actor DeviceRegistry {
     // Closing can suspend while an open finishes. Never redirect maintenance
     // to a replacement provider or operate over a newly opened session.
     private func performMaintenance(
-        _ id: DeviceID, requiring token: UUID? = nil, operation: @Sendable (any DeviceBackend) async throws -> Void
+        _ id: DeviceID, requiring token: UUID? = nil, unlessCopying: Bool = false,
+        operation: @Sendable (any DeviceBackend) async throws -> Void
     ) async throws {
         let owner = try await backend(owning: id)
         let key = id.rawValue.lowercased()
         try checkNotStarting(key)
+        if unlessCopying, copying[key] != nil { throw DeviceKept.copying }
         maintenance.insert(key)
         defer { maintenance.remove(key) }
         guard let original = exactPresence(id), original.backendID == owner.id,
@@ -470,6 +507,64 @@ public actor DeviceRegistry {
 
     public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {
         try await performMaintenance(id, requiring: token) { try await $0.shutdown(id) }
+    }
+
+    // MARK: Idle devices
+
+    /// The running virtual devices that this registry started, which were shut down before, each
+    /// with the token of that start.
+    public func devicesStartedHere() -> [(device: DeviceDescriptor, token: UUID)] {
+        inventory.compactMap { device in
+            guard device.isBooted, let start = startedHere[device.id], presence[device.id] === start.registration else {
+                return nil
+            }
+            return (device, start.token)
+        }
+    }
+
+    /// Shuts down a device this registry started, if it still runs since the start `token` names.
+    public func shutdownStartedHere(_ id: DeviceID, requiring token: UUID) async throws {
+        guard let start = startedHere[id], start.token == token, presence[id] === start.registration else {
+            throw DeviceKept.changed
+        }
+        try await shutdown(id, requiring: start.registration.token)
+    }
+
+    /// Deletes `entry`, a device this Mac's record says Tether made, if it is still exactly that
+    /// device, shut down, and nothing changed its files after `cutoff`. All of it is read again
+    /// here, while no start, copy or other maintenance of the device can begin.
+    public func deleteCreated(_ entry: CreatedDevice, unusedSince cutoff: Date, requiring token: UUID) async throws {
+        guard let created, created.device(entry.id)?.footprint == entry.footprint else { throw DeviceKept.notRecorded }
+        try await performMaintenance(DeviceID(entry.id), requiring: token, unlessCopying: true) { backend in
+            let rows = try await backend.devices().filter { $0.id.rawValue.lowercased() == entry.id.lowercased() }
+            guard rows.count == 1, let device = rows.first, entry.names(device) else { throw DeviceKept.changed }
+            guard device.state == .shutdown else { throw DeviceKept.notShutDown }
+            guard let folder = await backend.deviceFootprint(device.id), folder == entry.footprint else {
+                throw DeviceKept.changed
+            }
+            guard let change = folder.lastChange(), change <= cutoff else { throw DeviceKept.usedElsewhere }
+            try await backend.deleteDevice(device.id)
+        }
+        created.remove(entry.id)
+    }
+
+    /// Written after the device exists and before anyone is told of it. Without a footprint there
+    /// is nothing to recognise it by later, so it is not recorded and stays.
+    private func record(_ device: DeviceDescriptor, on backend: any DeviceBackend) async {
+        guard let created, device.kind == .simulator || device.kind == .emulator,
+              let footprint = await backend.deviceFootprint(device.id) else { return }
+        created.add(CreatedDevice(device, footprint: footprint))
+    }
+
+    private func beginCopying(_ id: DeviceID) throws {
+        try checkMaintenance(id)
+        copying[id.rawValue.lowercased(), default: 0] += 1
+    }
+
+    private func endCopying(_ id: DeviceID) {
+        let key = id.rawValue.lowercased()
+        let left = (copying[key] ?? 1) - 1
+        copying[key] = left > 0 ? left : nil
     }
 
     // MARK: Creating and removing devices
@@ -509,9 +604,15 @@ public actor DeviceRegistry {
             }
             try checkOffered(newDevice: name, kind: template.platform == .android ? .emulator : .simulator)
         }
+        try disk?.check()
         let creating = try await beginCreating(templateID, on: backend)
         defer { if let creating { capacity.endCreating(creating) } }
-        let device = try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        let device = try await BootWatch.run(
+            limit: BootWatch.usualCreation, stalled: { [creationStalled] in creationStalled(.create) }
+        ) {
+            try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        }
+        await record(device, on: backend)
         await refreshAfterChange()
         return device
     }
@@ -557,10 +658,18 @@ public actor DeviceRegistry {
 
     public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
         let owner = try await backend(owning: id)
+        try beginCopying(id)
+        defer { endCopying(id) }
         try checkOffered(newDevice: name, kind: .simulator)
+        try disk?.check()
         let creating = try capacity.beginCreating(.simulator)
         defer { capacity.endCreating(creating) }
-        let copy = try await owner.cloneSimulator(id, name: name)
+        let copy = try await BootWatch.run(
+            limit: BootWatch.usualCreation, stalled: { [creationStalled] in creationStalled(.clone) }
+        ) {
+            try await owner.cloneSimulator(id, name: name)
+        }
+        await record(copy, on: owner)
         await refreshAfterChange()
         return copy
     }
@@ -571,6 +680,7 @@ public actor DeviceRegistry {
 
     public func deleteDevice(_ id: DeviceID) async throws {
         try await performMaintenance(id) { try await $0.deleteDevice(id) }
+        created?.remove(id.rawValue)
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
@@ -596,10 +706,14 @@ public actor DeviceRegistry {
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> DeviceDescriptor {
         let owner = try await backend(owning: id)
+        try beginCopying(id)
+        defer { endCopying(id) }
         try checkOffered(newDevice: name, kind: .emulator)
+        try disk?.check()
         let creating = try capacity.beginCreating(.emulator)
         defer { capacity.endCreating(creating) }
         let copy = try await owner.duplicateDevice(id, name: name, progress: progress)
+        await record(copy, on: owner)
         await refreshAfterChange()
         return copy
     }
@@ -629,6 +743,7 @@ public actor DeviceRegistry {
             guard let runtimes = try? await backend.simulatorRuntimes(), runtimes.contains(where: { $0.runtimeID == runtimeID }) else {
                 continue
             }
+            try disk?.check()
             let built = try await backend.buildSharedCache(runtimeID: runtimeID)
             await refreshAfterChange()
             return built
@@ -848,6 +963,7 @@ public actor DeviceRegistry {
         // A replacement can already be booted. Detach both ready and opening
         // sessions before another caller can observe the new registration.
         let booted = Set(inventory.filter(\.isBooted).map(\.id))
+        startedHere = startedHere.filter { id, start in booted.contains(id) && current[id] === start.registration }
         for id in sessions.keys where !booted.contains(id) || previous[id] !== current[id] {
             beginClose(id)
         }

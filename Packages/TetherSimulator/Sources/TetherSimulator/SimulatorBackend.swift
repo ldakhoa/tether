@@ -460,6 +460,10 @@ public final class SimulatorBackend: DeviceBackend {
         try await connectionOrThrow().simctl
     }
 
+    func dataPath(of id: DeviceID) async -> String? {
+        try? await bridgeDevice(id).1.info().dataPath
+    }
+
     private func bridgeDevice(_ id: DeviceID) async throws -> (Connection, TSBDevice) {
         let connection = try await connectionOrThrow()
         let device = try await runBlocking { connection.deviceSet.device(withUDID: id.rawValue) }
@@ -549,7 +553,7 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     /// Asked once: a Mac's graphics processor does not come and go.
-    private static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+    static let hasMetal = MTLCreateSystemDefaultDevice() != nil
 
     /// `temporary` is the ids an agent made as temporary; left out, it is read from the record.
     static func record(from info: TSBDeviceInfo, temporary: Set<String>? = nil) -> SimulatorRecord {

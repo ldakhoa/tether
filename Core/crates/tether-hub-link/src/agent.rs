@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::capacity::{MAX_START_SECONDS, REASONS_ARGUMENT, START_SECONDS};
 
 pub mod build;
+pub mod guest;
 pub mod local;
 pub mod services;
 #[cfg(test)]
@@ -34,11 +35,28 @@ pub const SERVICE_TIER_UNAVAILABLE: &str = "service_tier_unavailable: This Mac d
 pub const SERVICE_TIER_REFUSAL: &str = "This Mac does not accept the requested service tier.";
 /// The Mac's answer to a live view when its owner turned them off (`tether serve --watching off`).
 pub const WATCHING_OFF: &str = "Live views are turned off on this Mac.";
+/// The answer of the hub and of the Mac to a live view or a recording of a device whose holder
+/// asked that nothing of it is kept (`retention: none`).
+pub const NOTHING_KEPT: &str = "This device was booked with retention none, so nothing of it is recorded, shared or stored. Nothing was kept.";
 /// The Mac's answer to `install_app` when nobody there could approve the install. The fleet client
 /// matches it to say which option or setting on the Mac allows installs.
 pub const INSTALL_NEEDS_APPROVAL: &str = "Nobody at the Mac could approve the install.";
 /// The Mac's answer to `install_app` when the person there declined it, or the hold ended.
 pub const INSTALL_DECLINED: &str = "The Mac denied the install or the hold ended.";
+/// The Mac's answer to a step that would fill its disk below what it keeps free (`tether serve
+/// --free-disk`). Its own tools also say how much is free, which stays on the Mac.
+pub const INSUFFICIENT_DISK: &str = "insufficient_disk: This Mac has less free disk space than it keeps free. Nothing was changed. Free some space on it, or use another Mac.";
+
+/// Whether the Mac refused a step because its disk is too full. Only the reason at the front
+/// counts (`DiskFloor.reason` in Swift).
+pub fn disk_is_short(message: &str) -> bool {
+    message.starts_with("insufficient_disk: ")
+}
+
+/// The Mac's answer to a command it stopped at its owner's time limit (`tether serve
+/// --command-timeout`).
+pub const COMMAND_STOPPED: &str = "The Mac stopped this command at its time limit. It may have taken effect: look at the device first.";
+
 /// The hub's answers to `install_app` when it sent no build to the Mac.
 pub const INSTALL_NOT_SENT: &[&str] = &[
     "No Fleet builds are supported on this platform.",
@@ -54,13 +72,65 @@ pub const INSTALL_NOT_SENT: &[&str] = &[
     "The build file has changed.",
 ];
 
+/// What the hub and the Mac both answer to a build made for the other kind of device. The hub
+/// says it before it sends anything, and the Mac checks again before it asks for approval.
+pub const BUILD_FOR_DEVICES: &str =
+    "This build is for real devices, and this is a simulator or emulator. Nothing was installed.";
+pub const BUILD_FOR_SIMULATORS: &str =
+    "This build is for simulators, and this is a real device. Nothing was installed.";
+pub const BUILD_FOR_OTHER_PLATFORM: &str =
+    "This build is for another platform than this phone's. Nothing was installed.";
+/// The hub's answer to a build or an uninstall for a lab phone of a Mac from before them.
+pub const LAB_BUILDS_UNSUPPORTED: &str = "The Mac's Tether is too old to install apps on lab phones. Update Tether on the Mac. Nothing was sent to it.";
+/// The Mac's answers to a build that this phone does not take. The first three come from the
+/// app's own provisioning profile, and name nothing in it.
+pub const PROFILE_EXPIRED: &str =
+    "The build's provisioning profile has expired. Sign the app again. Nothing was installed.";
+pub const PROFILE_WITHOUT_PHONE: &str = "The build's provisioning profile does not contain this phone. Add the phone to the profile and sign the app again. Nothing was installed.";
+pub const PROFILE_UNREADABLE: &str =
+    "The build's provisioning profile cannot be read. Nothing was installed.";
+/// The Mac's answer to a build for a lab phone whose app ID it cannot read itself.
+pub const BUILD_UNREADABLE: &str =
+    "The Mac cannot read this build's app ID. Nothing was installed.";
+pub const APP_KEPT_ON_PHONE: &str =
+    "This app belongs to the phone, so a hold does not replace or remove it. Nothing was changed.";
+/// How the hub's refusal of a build begins that this device cannot run: the ABIs of an APK, and
+/// the system version an app needs. What follows names the two values.
+pub const ABI_REFUSED: &str = "This APK has native code for ";
+pub const OS_REFUSED: &str = "This build needs iOS ";
+/// The Mac's answers to clearing an app's data on a lab iPhone or iPad. iOS cannot clear one app,
+/// so the Mac uninstalls it and installs the same build again.
+pub const REINSTALL_NOT_POSSIBLE: &str = "iOS cannot clear one app's data, so Tether installs the app again, and the Mac has no copy of its build from this hold. Install it with install_app first. Nothing was changed.";
+pub const REINSTALLED: &str = "Uninstalled the app and installed the same build again, because iOS cannot clear one app's data. The app is not running. Its Keychain items may still be there.";
+pub const REINSTALL_FAILED: &str =
+    "The app was uninstalled and could not be installed again. Install it with install_app.";
+/// The Mac's answers to an uninstall on a lab phone, and to a clear there that uninstalls the app.
+pub const UNINSTALL_NOT_INSTALLED: &str = "This app is not installed on the phone, came with its system, or its app list could not be read. Nothing was changed.";
+pub const UNINSTALL_UNFINISHED: &str = "The Mac did not finish this in time: nobody approved it, or the uninstall still runs. Look at the phone before you go on.";
+pub const APP_REMOVAL_NOBODY: &str = "Nobody at the Mac could be asked to approve this step, so it did not run. Someone has to answer each time an app or its data is removed: open Tether on the Mac, or run `tether serve` in a terminal someone watches.";
+
 /// Whether a failed `install_app` is known to have installed nothing. Any other failure leaves
 /// that open.
 pub fn nothing_installed(sentence: &str) -> bool {
     matches!(
         sentence,
-        INSTALL_NEEDS_APPROVAL | INSTALL_DECLINED | build::TOO_MANY_BUILDS
+        BUILD_FOR_DEVICES
+            | BUILD_FOR_SIMULATORS
+            | BUILD_FOR_OTHER_PLATFORM
+            | LAB_BUILDS_UNSUPPORTED
+            | INSTALL_NEEDS_APPROVAL
+            | INSTALL_DECLINED
+            | INSUFFICIENT_DISK
+            | PROFILE_EXPIRED
+            | PROFILE_WITHOUT_PHONE
+            | PROFILE_UNREADABLE
+            | BUILD_UNREADABLE
+            | APP_KEPT_ON_PHONE
+            | APP_CONTROL_HOLD_ENDED
+            | build::TOO_MANY_BUILDS
     ) || INSTALL_NOT_SENT.contains(&sentence)
+        || sentence.starts_with(ABI_REFUSED)
+        || sentence.starts_with(OS_REFUSED)
 }
 
 /// What a Mac answers to a request it does not know, or that holds an argument it does not know.
@@ -111,6 +181,9 @@ pub const RESTART_UNANSWERED: &str = "Nobody at the Mac answered the request to 
 pub const RESTART_DECLINED: &str =
     "The Mac declined the restart with the build, or the hold ended. Nothing was restarted.";
 pub const RESTART_NO_TURN: &str = "The Mac would not start the device now: it may be cleaning up, at its load or agent device limit, or starting another device. Nothing was restarted.";
+/// Remove an app from a held lab phone. Only for a Mac that lists
+/// [`crate::lab::FEATURE_LAB_BUILDS`].
+pub const UNINSTALL_APP: &str = "uninstall_app";
 pub const SHARE: &str = "share_live";
 pub const FRAME: &str = "watch_frame";
 pub const ACTIVITY: &str = "watch_activity";
@@ -236,6 +309,13 @@ impl Request {
         } else {
             crate::protocol::APP_CONTROL_STEP_REFUSED
         })
+    }
+
+    /// The answer to a step inside the device ([`guest`]) that never reaches the Mac: a tool a
+    /// held device does not offer, or a step the Mac is too old for when `supported` is false.
+    pub fn guest_refusal(&self, supported: bool) -> Option<&'static str> {
+        guest::not_offered(&self.tool)
+            .or_else(|| (!supported && guest::kind(&self.tool).is_some()).then_some(guest::TOO_OLD))
     }
 
     /// The hub resolves the library digest. Callers cannot nominate one.
@@ -472,7 +552,7 @@ impl Request {
                 }
                 ("open_url", &["url"])
             }
-            _ => return None,
+            tool => return guest::operation(tool, &args),
         };
         args.keys()
             .all(|key| fields.contains(&key.as_str()))
@@ -657,6 +737,12 @@ pub trait DeviceAgent: Send + Sync + 'static {
         crate::capacity::START_SECONDS
     }
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply;
+    /// The build of this hold that `request` installs again, as clearing an app's data does on a
+    /// lab iPhone. The call is then an operation like an install, which may go on after the answer
+    /// and is reported with [`build::Staged::ended`].
+    fn kept_build(&self, _request: &Request) -> Option<build::Staged> {
+        None
+    }
     /// Install `build` on the held device. An install that may go on after the answer is
     /// reported with [`build::Staged::ended`].
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply;
@@ -800,15 +886,39 @@ pub(crate) async fn serve(
     agent: Arc<dyn DeviceAgent>,
     library_transfers: bool,
 ) {
-    serve_idle(stream, agent, library_transfers, IDLE).await;
+    let terms = Terms {
+        library_transfers,
+        ..Terms::default()
+    };
+    serve_on(stream, agent, terms).await;
 }
 
-/// [`serve`] with a hold that ends after `idle` without a request.
-pub(crate) async fn serve_idle(
+/// What the hub said of a hold when it opened the hold's circuit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Terms {
+    /// The circuit carries builds from the library.
+    pub library_transfers: bool,
+    /// The hold ends after so long without a request.
+    pub idle: Duration,
+    /// Nothing of the hold is recorded or shared.
+    pub keep_nothing: bool,
+}
+
+impl Default for Terms {
+    fn default() -> Self {
+        Self {
+            library_transfers: false,
+            idle: IDLE,
+            keep_nothing: false,
+        }
+    }
+}
+
+/// [`serve`] on the terms the hub gave.
+pub(crate) async fn serve_on(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     agent: Arc<dyn DeviceAgent>,
-    library_transfers: bool,
-    idle_limit: Duration,
+    terms: Terms,
 ) {
     // Schedule cleanup before any debug trace output, including on cancellation.
     let mut trace;
@@ -833,14 +943,7 @@ pub(crate) async fn serve_idle(
         Err(_) => return,
     }
     trace = local::LeaseTrace::new();
-    let end = run_claimed(
-        &mut stream,
-        agent.as_ref(),
-        library_transfers,
-        idle_limit,
-        &mut trace,
-    )
-    .await;
+    let end = run_claimed(&mut stream, agent.as_ref(), terms, &mut trace).await;
     trace.end = Some(end);
     // Stop renewal first. A provider may revoke access immediately and
     // still need time to close its streams. Never confirm a timed-out release.
@@ -868,10 +971,14 @@ fn stopped_reply() -> Reply {
 async fn run_claimed(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     agent: &dyn DeviceAgent,
-    library_transfers: bool,
-    idle_limit: Duration,
+    terms: Terms,
     trace: &mut local::LeaseTrace,
 ) -> SessionEnd {
+    let Terms {
+        library_transfers,
+        idle: idle_limit,
+        keep_nothing,
+    } = terms;
     let refresh = async {
         let mut stopped = None;
         loop {
@@ -910,6 +1017,17 @@ async fn run_claimed(
             // command must not restart the idle budget at the boundary.
             if Instant::now() >= idle {
                 return Ok(SessionEnd::Idle);
+            }
+            if keep_nothing && matches!(request.tool.as_str(), SHARE | VIDEO_START) {
+                let refused = Reply::Failed {
+                    message: NOTHING_KEPT.into(),
+                };
+                timeout_at(
+                    idle.min(Instant::now() + CONTROL_WRITE),
+                    send(stream, &refused, MAX_REPLY),
+                )
+                .await??;
+                continue;
             }
             if request.tool == SHARE && !agent.allows_watching() {
                 let refused = Reply::Failed {
@@ -987,8 +1105,10 @@ async fn run_claimed(
             let before = (installs == lease_installs)
                 .then(|| installed.clone())
                 .flatten();
-            if matches!(request.tool.as_str(), "install_app" | "shutdown_device")
-                || installs != lease_installs
+            if matches!(
+                request.tool.as_str(),
+                "install_app" | "shutdown_device" | UNINSTALL_APP
+            ) || installs != lease_installs
             {
                 installed = None;
                 lease_installs = installs;
@@ -1038,7 +1158,8 @@ async fn run_claimed(
                 || matches!(
                     request.tool.as_str(),
                     "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
-                );
+                )
+                || guest::reads(&request.tool);
             // Nothing more reaches a device that stopped by itself, nor one that someone started
             // again: what the holder did on it may be gone.
             if agent.stopped() {
@@ -1095,7 +1216,15 @@ async fn run_claimed(
                         message: "Cannot verify this installation on the held device.".into(),
                     };
                 }
-                agent.call(request, cancel).await
+                let clears = request.tool == "clear_app_data";
+                let reply = agent.call(request, cancel).await;
+                // On a lab iPhone the clear uninstalls the app and installs it again.
+                if clears
+                    && matches!(&reply, Reply::Failed { message } if message == REINSTALL_FAILED)
+                {
+                    installed = None;
+                }
+                reply
             };
             let reply = tokio::select! {
                 biased;

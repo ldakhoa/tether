@@ -1,5 +1,6 @@
-//! `init`: the first setup of a hub in one command. It asks for the address people open, how the
-//! hub is reached there, and the first administrator; shows what it will do; and then does it:
+//! `init`: the first setup of a hub in one command. It asks where people will open the hub,
+//! whether this Mac lends its devices, whether both run as services, and for the first
+//! administrator; shows what it will do and the same setup as one command; and then does it:
 //! the administrator, the settings file and, when asked, the service.
 //!
 //! Everything is asked and checked before anything is written, so stopping at a question leaves
@@ -221,6 +222,9 @@ fn run_with(
 
     let plan = decide(init, settings, front, variable, there, ask, &named)?;
     write!(out, "{}", plan.text(front)).map_err(written)?;
+    if !init.yes {
+        write!(out, "{}", plan.command(front, init, &named)).map_err(written)?;
+    }
     out.flush().map_err(written)?;
     if !init.yes && !yes(ask, "Go ahead? [y/N] ")? {
         return Err(Problem::Failed(NOTHING.to_owned()));
@@ -335,6 +339,22 @@ fn decide(
         )));
     }
 
+    let join = init.join
+        || asks && front.joins && yes(ask, "Should this Mac lend its devices to the hub? [y/N] ")?;
+    if asks && needs_certificate {
+        ask.say("The hub can become a service once its certificate is imported.");
+    }
+    let service = init.service
+        || asks
+            && !needs_certificate
+            && yes(
+                ask,
+                if join {
+                    "Run the hub and this Mac as services, now and at every login? [y/N] "
+                } else {
+                    "Run the hub as a service, now and at every login? [y/N] "
+                },
+            )?;
     let administrator = if found.admin {
         None
     } else {
@@ -352,23 +372,6 @@ fn decide(
         })
     };
 
-    let join = init.join
-        || asks
-            && front.joins
-            && yes(
-                ask,
-                "Join this Mac to the hub, so that people can use its devices? [y/N] ",
-            )?;
-    if asks && needs_certificate {
-        ask.say("The hub can become a service once its certificate is imported.");
-    }
-    let service = init.service
-        || asks
-            && !needs_certificate
-            && yes(
-                ask,
-                "Run the hub as a service, now and at every login? [y/N] ",
-            )?;
     let plan = Plan {
         folder,
         found,
@@ -410,15 +413,34 @@ fn given(settings: &Settings) -> Result<BTreeMap<String, String>, Problem> {
     Ok(values)
 }
 
-/// The address people open and how the hub is reached there.
+/// Where people open the hub.
+enum Place {
+    Here,
+    Network,
+    Public,
+}
+
+/// Where people will open the hub and how it is reached there.
 fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<(), Problem> {
     if !values.contains_key("public-origin") {
-        ask_setting(
-            ask,
-            values,
-            "public-origin",
-            "The address people open, such as https://fleet.example.com (empty: only this computer): ",
-        )?;
+        ask.say("Where will people open the hub?\n  1  only this computer\n  2  this network\n  3  a public address");
+        let place = ask_until(ask, "Choose 1, 2 or 3 [1]: ", |answer| match answer {
+            "" | "1" => Ok(Place::Here),
+            "2" => Ok(Place::Network),
+            "3" => Ok(Place::Public),
+            _ => Err("Answer 1, 2 or 3.".to_owned()),
+        })?;
+        match place {
+            Place::Here => return Ok(()),
+            Place::Network => return ask_network(ask, values),
+            Place::Public => ask_needed(
+                ask,
+                values,
+                "public-origin",
+                "The address people open, such as https://fleet.example.com: ",
+                None,
+            )?,
+        }
     }
     let shared = values
         .get("public-origin")
@@ -434,17 +456,73 @@ fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Resu
         ask,
         values,
         "https",
-        "This computer's private IP address, to serve HTTPS there with a certificate you import (empty: a reverse proxy or a tunnel does): ",
+        "This computer's private IP address, to serve HTTPS there with a certificate you import [none: a reverse proxy or a tunnel does]: ",
     )?;
     if !values.contains_key("https") {
         ask_setting(
             ask,
             values,
             "listen",
-            "The address the proxy reaches the hub at (empty: 127.0.0.1:48640, for a proxy on this computer): ",
+            "The address the proxy reaches the hub at [127.0.0.1:48640, for a proxy on this computer]: ",
         )?;
     }
     Ok(())
+}
+
+/// The hub serves this network itself, over HTTPS: there is no other way for other computers to
+/// reach it without a proxy.
+fn ask_network(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<(), Problem> {
+    ask.say("The hub serves HTTPS there itself, with a certificate you import. For a reverse proxy instead, choose a public address.");
+    if !values.contains_key("https") {
+        let found = network_address().map(|address| address.to_string());
+        let default = found
+            .as_ref()
+            .map(|address| format!(" [{address}]"))
+            .unwrap_or_default();
+        ask_needed(
+            ask,
+            values,
+            "https",
+            &format!("This computer's private IP address on that network{default}: "),
+            found.as_deref(),
+        )?;
+    }
+    let address = values.get("https").cloned().unwrap_or_default();
+    let host = if address.contains(':') {
+        format!("[{address}]")
+    } else {
+        address
+    };
+    let default = format!("https://{host}:8443");
+    loop {
+        ask_needed(
+            ask,
+            values,
+            "public-origin",
+            &format!("The address people open on this network [{default}]: "),
+            Some(&default),
+        )?;
+        let secure = values
+            .get("public-origin")
+            .and_then(|text| Origin::parse(text))
+            .is_some_and(|origin| origin.secure);
+        if secure {
+            return Ok(());
+        }
+        values.remove("public-origin");
+        ask.say("Use an https:// address: the hub serves this network over HTTPS.");
+    }
+}
+
+/// This computer's private address on its network, to offer as the default. Choosing the route
+/// sends no packet.
+fn network_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let address = socket.local_addr().ok()?.ip().to_string();
+    crate::access::listener::bind_address(&address)
+        .ok()
+        .filter(|address| !address.is_loopback())
 }
 
 /// Asks for one setting until it is one, or nothing.
@@ -465,6 +543,29 @@ fn ask_setting(
     if !answer.is_empty() {
         values.insert(key.to_owned(), answer);
     }
+    Ok(())
+}
+
+/// Asks for a setting that cannot be left out; an empty answer takes `default`.
+fn ask_needed(
+    ask: &mut dyn Ask,
+    values: &mut BTreeMap<String, String>,
+    key: &str,
+    question: &str,
+    default: Option<&str>,
+) -> Result<(), Problem> {
+    let setting = settings::known(key).map_err(Problem::Failed)?;
+    let answer = ask_until(ask, question, |text| {
+        let text = if text.is_empty() {
+            default.ok_or("Give an answer.")?
+        } else {
+            text
+        };
+        (setting.check)(text, "That")?;
+        suits(key, text)?;
+        Ok(text.to_owned())
+    })?;
+    values.insert(key.to_owned(), answer);
     Ok(())
 }
 
@@ -691,6 +792,38 @@ impl Plan {
             text += &format!("  {name:<14}{value}\n");
         }
         text
+    }
+
+    /// The same setup as one command, to keep for another time. The password stays in a file.
+    fn command(&self, front: &Front, init: &Init, named: &str) -> String {
+        let mut command = format!("{} init{named}", front.program);
+        for (key, value) in &self.values {
+            command += &format!(" --{key} {}", quoted(value));
+        }
+        let mut note = "";
+        if let Some(administrator) = &self.administrator {
+            command += &format!(" --admin-email {}", quoted(&administrator.email));
+            let file = match &init.admin_password_file {
+                Some(file) => quoted(&absolute(file).to_string_lossy()),
+                None => {
+                    note =
+                        "  <file> holds the password alone, on one line; only you may read it.\n";
+                    "<file>".to_owned()
+                }
+            };
+            command += &format!(" --admin-password-file {file}");
+        }
+        for (option, on) in [
+            ("--join", self.join),
+            ("--service", self.service),
+            ("--force", init.force),
+        ] {
+            if on {
+                command += " ";
+                command += option;
+            }
+        }
+        format!("The same as one command:\n  {command} --yes\n{note}")
     }
 
     /// Writes it all, in the order that is safe to stop. Returns where the old settings went.

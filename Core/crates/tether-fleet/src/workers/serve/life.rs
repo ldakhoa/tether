@@ -21,6 +21,7 @@ use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
 use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
 use tether_hub_link::service_headers::HeaderFile;
 use tether_hub_link::sessions::DEFAULT_GRACE;
+use tether_hub_link::spool::Spool;
 use tether_hub_link::system::HostSystem;
 
 use super::actions::{Host, Measured, Parts as HostParts, row};
@@ -39,6 +40,9 @@ const LEAST_DISK_GB: f64 = 4.0;
 const LOOK: Duration = Duration::from_secs(3);
 /// After this a start is reported as slow.
 const SLOW_START: Duration = Duration::from_secs(120);
+/// The same for creating the device and for deleting it.
+const SLOW_CREATION: Duration = Duration::from_secs(60);
+const SLOW_CLEANUP: Duration = Duration::from_secs(120);
 /// The agent whose lease ended still gets the answer to its last request.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How long the end waits for the hub to take the last events.
@@ -394,7 +398,10 @@ impl Life {
         }
         let connector =
             link.insert(Connector::start(config, host.clone()).map_err(|error| error.to_string())?);
-        self.story.output.link(connector.event_outbox());
+        let outbox = connector.event_outbox();
+        // The supervisor has no link of its own: one worker of the pool takes its events along.
+        outbox.carry(Spool::of_pool(&self.worker.options.pool));
+        self.story.output.link(outbox);
         #[cfg(test)]
         if let Some(linked) = &self.worker.linked {
             let _ = linked.send(host);
@@ -482,7 +489,18 @@ impl Life {
                 Ok(())
             }) as Fill
         });
-        let made = self.worker.machine.make(request, fill).await?;
+        let made = noticed(
+            self.worker.machine.make(request, fill),
+            SLOW_CREATION,
+            || {
+                self.story.say(
+                    "creation_stalled",
+                    "Creating the device takes unusually long.",
+                    &[("stage", "create")],
+                );
+            },
+        )
+        .await?;
         if let Some(copy) = copied
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -648,7 +666,14 @@ impl Life {
             self.story
                 .say("retiring", "Deleting the disposable device.", &[]);
         }
-        let mut gone = self.worker.machine.retire().await;
+        let mut gone = noticed(self.worker.machine.retire(), SLOW_CLEANUP, || {
+            self.story.say(
+                "cleanup_stalled",
+                "Deleting the device takes unusually long.",
+                &[("stage", "delete")],
+            );
+        })
+        .await;
         if gone.is_ok() {
             gone = self.place.release();
         }
@@ -668,6 +693,22 @@ impl Life {
             ),
         }
         gone
+    }
+}
+
+/// Waits for `work` as long as it takes, and calls `slow` once when `limit` is over before.
+pub(super) async fn noticed<T>(
+    work: impl Future<Output = T>,
+    limit: Duration,
+    slow: impl FnOnce(),
+) -> T {
+    let mut work = std::pin::pin!(work);
+    match tokio::time::timeout(limit, work.as_mut()).await {
+        Ok(done) => done,
+        Err(_) => {
+            slow();
+            work.await
+        }
     }
 }
 

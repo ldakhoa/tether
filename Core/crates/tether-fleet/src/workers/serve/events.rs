@@ -2,10 +2,13 @@
 //! Mac's workers use, and the few of them that a hub keeps.
 use std::collections::VecDeque;
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rustix::fs::CWD;
 use serde_json::{Map, Value};
+use tether_fleet_client::worker::private_dir;
 use tether_hub_link::outbox::EventOutbox;
 use tether_hub_link::protocol::{HostEvent, HostEventKind};
 
@@ -88,6 +91,29 @@ impl Output {
         }
     }
 
+    /// The line of a Mac's worker that refuses its folder, when `folder` is there and is not a
+    /// private one of this account. It names no folder.
+    pub fn refused_root(&self, folder: &Path) {
+        if std::fs::symlink_metadata(folder).is_ok() && private_dir(CWD, folder).is_err() {
+            self.emit(
+                "root_rejected",
+                "Refused a folder of this worker: it must be a private folder of this account, in \
+                 its original place.",
+                &[],
+            );
+        }
+    }
+
+    /// The same for what keeps the worker's device apart from every other one.
+    pub fn refused_sandbox(&self) {
+        self.emit(
+            "sandbox_rejected",
+            "Refused the private device storage of this worker: it was changed, or it holds \
+             something else.",
+            &[],
+        );
+    }
+
     fn hub(&self) -> MutexGuard<'_, Hub> {
         self.hub.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -140,6 +166,8 @@ fn for_the_hub(event: &str, fields: &[(&str, &str)]) -> Option<HostEvent> {
         "cleanup_unconfirmed" => (HostEventKind::CleanupUnconfirmed, None),
         "worker_crashed" => (HostEventKind::Crashed, None),
         "boot_stalled" => (HostEventKind::BootStalled, field("stage")),
+        "creation_stalled" => (HostEventKind::CreationStalled, field("stage")),
+        "cleanup_stalled" => (HostEventKind::CleanupStalled, field("stage")),
         _ => return None,
     };
     Some(HostEvent {
@@ -148,6 +176,7 @@ fn for_the_hub(event: &str, fields: &[(&str, &str)]) -> Option<HostEvent> {
         device: field("device"),
         reason,
         count,
+        more: None,
     })
 }
 
@@ -179,6 +208,7 @@ fn past_events(text: &str, now: i64) -> Vec<HostEvent> {
                 device: word(device, 128)?,
                 reason: word(reason, 32)?,
                 count: None,
+                more: None,
             })
         })
         .take(PAST_LIMIT)
@@ -272,6 +302,29 @@ pub mod tests {
             ]
         );
         assert_eq!(events[0].at, 1_700_000_000);
+    }
+
+    #[test]
+    fn a_step_that_takes_too_long_is_told_with_its_name() {
+        let told = |event, fields: &[(&str, &str)]| {
+            let told = for_the_hub(event, fields).unwrap();
+            (told.event, told.device, told.reason)
+        };
+        assert_eq!(
+            told("creation_stalled", &[("stage", "create")]),
+            (HostEventKind::CreationStalled, None, Some("create".into()))
+        );
+        assert_eq!(
+            told(
+                "cleanup_stalled",
+                &[("stage", "delete"), ("device", "Fleet-CI-1")]
+            ),
+            (
+                HostEventKind::CleanupStalled,
+                Some("Fleet-CI-1".into()),
+                Some("delete".into())
+            )
+        );
     }
 
     #[test]

@@ -247,7 +247,7 @@ accept this option.
 
 **Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU
-or memory use, critically low memory, another start ahead of this one, or no room under the
+or memory use, too little free memory, another start ahead of this one, or no room under the
 [agent device limit](fleet-sessions.md#when-a-mac-is-full). Without `--queue-seconds`, before the first grant, a parallel
 worker can switch to an unused match if admission must wait or the hub reports an
 existing reservation. Workers share up to one spare per worker from the initial list.
@@ -1218,7 +1218,8 @@ steps:
 
 - A string prefers the exact identifier, then the full label, part of a label, and finally the
   displayed value of a text field (which can be its placeholder). A label ignores case and accents;
-  `exact: true` disables substring matching. An `id` is case-sensitive.
+  `exact: true` disables substring matching. An `id` is case-sensitive. On Android it is the view's
+  full resource name, such as `com.example.lakeside:id/search`, as `tether elements` shows it.
 - Mapping fields narrow the match together. `role` uses Tether's role names; `index` starts at zero
   in snapshot order. Touching multiple matches is an error. `visible` needs at least one match;
   `absent` waits for none. These checks use the on-screen accessibility snapshot, not image matching.
@@ -1493,7 +1494,7 @@ simulator of this Mac or a held fleet device. A hold takes the same choice with
 default. `keys` presses US keyboard keys, so it refuses other characters and never pastes.
 `direct` hands the text to the field itself: it works only for the app under test on an iPhone or
 iPad simulator whose Mac operator listed that app in `TETHER_SIMULATOR_TEXT_APPS`, and is refused
-elsewhere with nothing typed.
+elsewhere with nothing typed. A step that also clears the field may have emptied it by then.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action
@@ -1802,8 +1803,9 @@ reconnect and check the actual state before retrying: earlier steps are not roll
 
 No flow step restarts a held device with its build: an agent does that with
 [`restart_with_build`](fleet-device-control.md#restarting-with-the-build-under-test) and then
-replays. [Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent), the real phones a Mac
-lends, run no flows.
+replays. A held [lab phone](fleet-lab-phones.md#hold-a-phone-from-an-agent), a real phone a Mac
+lends, replays flows too, with its own keyboard and network settings. There `clear_state` works as
+[described for phones](fleet-lab-phones.md#clear-an-apps-data).
 
 ### Author a flow from an agent
 

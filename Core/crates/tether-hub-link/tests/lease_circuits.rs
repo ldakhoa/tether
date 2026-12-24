@@ -11,7 +11,9 @@ use tether_hub_link::agent::{
     send as send_frame,
 };
 use tether_hub_link::byte_stream::WsByteStream;
+use tether_hub_link::lab::{FEATURE_LAB_DEVICES, LAB_READY, LabSummary};
 use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::markers::may_still_run;
 use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::protocol::{CIRCUIT_PATH_PREFIX, CONTROL_PATH};
 use tether_hub_link::{
@@ -31,8 +33,10 @@ const AT_ONCE: Duration = Duration::from_secs(4);
 type Socket = WebSocketStream<TcpStream>;
 
 const DEVICE: &str = "00000000-0000-0000-0000-00000000A001";
+const LAB_PHONE: &str = "lab-ios-0123abcd";
 
 struct Mac {
+    device: &'static str,
     folder: std::path::PathBuf,
     features: Vec<Feature>,
 }
@@ -44,10 +48,21 @@ impl HostActions for Mac {
     }
 
     async fn devices(&self) -> Vec<DeviceSummary> {
+        let lab = self.lab_devices().then(|| LabSummary {
+            tags: Vec::new(),
+            state: LAB_READY.into(),
+            reason: None,
+            form: None,
+        });
         vec![DeviceSummary {
-            id: DEVICE.into(),
-            name: "Test iPhone".into(),
-            kind: "simulator".into(),
+            id: self.device.into(),
+            name: self.device.into(),
+            kind: if lab.is_some() {
+                "physical"
+            } else {
+                "simulator"
+            }
+            .into(),
             platform: "iOS".into(),
             os_version: None,
             service_tier: None,
@@ -58,7 +73,7 @@ impl HostActions for Mac {
             start: None,
             model: None,
             unavailable_reason: None,
-            lab: None,
+            lab,
             tags: Vec::new(),
             traits: Default::default(),
         }]
@@ -68,10 +83,19 @@ impl HostActions for Mac {
         true
     }
 
+    fn agents_only(&self) -> bool {
+        self.lab_devices()
+    }
+
+    fn lab_devices(&self) -> bool {
+        self.device == LAB_PHONE
+    }
+
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.folder.clone(),
             features: self.features.clone(),
+            keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
 
@@ -138,10 +162,11 @@ async fn send(control: &mut Socket, message: serde_json::Value) {
         .unwrap();
 }
 
-/// A Mac that offers `features` and keeps its holds in `folder`, joined to a hub that is this
-/// test. Returns the control channel and what the Mac said in its hello.
+/// A Mac that offers `device` and `features` and keeps its holds in `folder`, joined to a hub that
+/// is this test. Returns the control channel and what the Mac said in its hello.
 async fn join(
     folder: &tempfile::TempDir,
+    device: &'static str,
     features: Vec<Feature>,
 ) -> (TcpListener, Connector, Socket, String) {
     let hub = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -153,6 +178,7 @@ async fn join(
     config.sessions = true;
     config.load_source = None;
     let mac = Mac {
+        device,
         folder: folder.path().join("Lease Files"),
         features,
     };
@@ -167,7 +193,7 @@ async fn join(
         &mut control,
         json!({
             "type": "welcome", "protocol": PROTOCOL_VERSION,
-            "host_id": "studio", "host_name": "Studio",
+            "host_id": "studio", "host_name": "Studio", "features": [FEATURE_LAB_DEVICES],
         }),
     )
     .await;
@@ -177,7 +203,7 @@ async fn join(
 #[tokio::test]
 async fn abandoned_channel_requests_leave_circuits_for_other_agents() {
     let folder = tempfile::tempdir().unwrap();
-    let (hub, connector, mut control, _) = join(&folder, vec![Feature::Files]).await;
+    let (hub, connector, mut control, _) = join(&folder, DEVICE, vec![Feature::Files]).await;
     let agent = |circuit: &str, device: &str| json!({"type":"open_agent_circuit","circuit":circuit,"device":device});
     let channel = |circuit: &str| json!({"type":"open_lease_channel","circuit":circuit,"agent_circuit":"first","allow":["files"]});
     send(&mut control, agent("first", DEVICE)).await;
@@ -204,12 +230,35 @@ async fn abandoned_channel_requests_leave_circuits_for_other_agents() {
 #[tokio::test]
 async fn a_mac_that_offers_no_files_keeps_a_device_out_after_a_build_was_cut_off() {
     let folder = tempfile::tempdir().unwrap();
-    let (hub, connector, mut control, hello) = join(&folder, Vec::new()).await;
+    let (state, says) = cut_off_a_build(&folder, DEVICE).await;
+    assert_eq!(state, json!("unavailable"));
+    assert!(says.contains("still running on this device"), "{says}");
+}
+
+/// Nobody sees an install finish that the phone goes on with after its hold: without this the lab
+/// would clean the phone too early and offer it.
+#[tokio::test]
+async fn a_lab_phone_is_not_offered_after_a_build_was_cut_off() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, says) = cut_off_a_build(&folder, LAB_PHONE).await;
+    assert_eq!(state, json!("cleaning"));
+    assert!(says.contains("still be running on this phone"), "{says}");
+    let leases = folder.path().join("Lease Files");
+    assert!(may_still_run(&leases, LAB_PHONE, 0));
+}
+
+/// Drops the hub's side of a hold on `device` while it installs a build. Returns the state the Mac
+/// then reports for the device, a lab phone's own, and why it is not offered.
+async fn cut_off_a_build(
+    folder: &tempfile::TempDir,
+    device: &'static str,
+) -> (serde_json::Value, String) {
+    let (hub, connector, mut control, hello) = join(folder, device, Vec::new()).await;
     for feature in Feature::ALL {
         assert!(!hello.contains(feature.hello()), "{hello}");
     }
     let open = json!({
-        "type": "open_agent_circuit", "circuit": "first", "device": DEVICE,
+        "type": "open_agent_circuit", "circuit": "first", "device": device,
         "library_transfers": true,
     });
     send(&mut control, open).await;
@@ -233,6 +282,11 @@ async fn a_mac_that_offers_no_files_keeps_a_device_out_after_a_build_was_cut_off
         id: 7,
         platform: build::Platform::Ios,
         bytes: bytes.len() as u64,
+        target: if device == LAB_PHONE {
+            build::Target::Device
+        } else {
+            Default::default()
+        },
     };
     send_frame(&mut hold, &head, 1024).await.unwrap();
     let digest = build::transfer(&mut bytes.as_slice(), &mut hold, bytes.len() as u64)
@@ -250,14 +304,19 @@ async fn a_mac_that_offers_no_files_keeps_a_device_out_after_a_build_was_cut_off
 
     let reported = async {
         while let Some(Ok(message)) = control.next().await {
-            if let Message::Text(text) = message
-                && text.contains("still running on this device")
-            {
-                return text.contains(r#""state":"unavailable""#);
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let row = &message["devices"][0];
+            if let Some(reason) = row["unavailable_reason"].as_str() {
+                let state = row["lab"].get("state").unwrap_or(&row["state"]);
+                return Some((state.clone(), reason.to_owned()));
             }
         }
-        false
+        None
     };
-    assert!(timeout(Duration::from_secs(15), reported).await.unwrap());
+    let reported = timeout(Duration::from_secs(15), reported).await.unwrap();
     connector.stop().await;
+    reported.expect("the Mac reports the device")
 }

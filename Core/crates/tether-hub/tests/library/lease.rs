@@ -10,6 +10,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
 use tether_hub_link::dial::Dialer;
+use tether_hub_link::lease::commands::{Command, CommandDevice, Frame, Output};
 use tether_hub_link::lease::data::{self, DataWriter};
 use tether_hub_link::lease::ports::{Arrivals, PortDevice};
 use tether_hub_link::lease::scope::{Io, LeaseConfig};
@@ -24,11 +25,17 @@ use tokio_util::sync::CancellationToken;
 use super::support::{Fleet, PageServer, StandIn, eventually};
 use super::{admin, ok, send};
 
-/// A Mac with one simulator whose row claims every lease feature, whatever it offers.
+/// A Mac with one device whose row claims every lease feature, whatever it offers.
 #[derive(Clone)]
 struct LeaseMac {
     files: Option<PathBuf>,
     features: Vec<Feature>,
+    /// Its device is an Android emulator, and else a simulator.
+    android: bool,
+    /// It serves agents only, as a Linux worker does.
+    agents_only: bool,
+    /// Its device goes away with its one hold.
+    single_use: bool,
     held: Arc<AtomicBool>,
 }
 
@@ -41,6 +48,37 @@ impl LeaseMac {
         Arc::new(Self {
             files,
             features,
+            android: false,
+            agents_only: false,
+            single_use: false,
+            held: Arc::default(),
+        })
+    }
+
+    /// `agents_only` and `single_use` are both on for a disposable worker.
+    fn with_an_emulator(
+        files: PathBuf,
+        features: Vec<Feature>,
+        agents_only: bool,
+        single_use: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            files: Some(files),
+            features,
+            android: true,
+            agents_only,
+            single_use,
+            held: Arc::default(),
+        })
+    }
+
+    fn linux_worker(files: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            files: Some(files),
+            features: Vec::new(),
+            android: true,
+            agents_only: true,
+            single_use: false,
             held: Arc::default(),
         })
     }
@@ -55,7 +93,14 @@ impl HostActions for LeaseMac {
     async fn devices(&self) -> Vec<DeviceSummary> {
         let mut devices = StandIn::new("Lease").devices.clone();
         // A Mac's row cannot grant what the hub and the pool decide.
-        devices[0].capabilities = vec!["files".into(), "ports".into(), "adb".into()].into();
+        devices[0].capabilities = ["files", "ports", "adb", "commands"]
+            .map(Into::into)
+            .to_vec()
+            .into();
+        if self.android {
+            devices[0].platform = "android".into();
+            devices[0].kind = "emulator".into();
+        }
         devices
     }
 
@@ -63,10 +108,19 @@ impl HostActions for LeaseMac {
         true
     }
 
+    fn agents_only(&self) -> bool {
+        self.agents_only
+    }
+
+    fn single_use(&self) -> bool {
+        self.single_use
+    }
+
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.files.clone()?,
             features: self.features.clone(),
+            keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
 
@@ -126,6 +180,27 @@ impl LeaseDevice for Echo {
 
     fn ports(&self) -> Option<Arc<dyn PortDevice>> {
         Some(Arc::new(Echo))
+    }
+
+    fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
+        Some(Arc::new(Echo))
+    }
+}
+
+/// Its shell prints the words of a command and what it reads.
+#[async_trait]
+impl CommandDevice for Echo {
+    async fn run(
+        &self,
+        command: Command,
+        output: tokio::sync::mpsc::Sender<Output>,
+        _: CancellationToken,
+    ) -> Result<u8, Code> {
+        let _ = output.send(Output::Started).await;
+        let words = command.words.join(" ").into_bytes();
+        let _ = output.send(Output::Stdout(words)).await;
+        let _ = output.send(Output::Stderr(command.input)).await;
+        Ok(7)
     }
 }
 
@@ -221,10 +296,10 @@ impl Hub {
         listed["items"].as_array().cloned().unwrap_or_default()
     }
 
-    /// Hold the Mac's simulator and wait for the Mac's go-ahead.
+    /// Hold the Mac's device and wait for the Mac's go-ahead.
     async fn hold(&self, token: &str) -> WsByteStream<tether_hub_link::dial::HubStream> {
         let mut items = Vec::new();
-        eventually("the simulator is listed", async || {
+        eventually("the device is listed", async || {
             items = self.devices(token).await;
             !items.is_empty()
         })
@@ -429,11 +504,91 @@ async fn the_pool_and_the_mac_decide_what_a_channel_may_do() {
         .await;
     let mut held = hub.hold(&token).await;
     let capabilities = hub.devices(&token).await[0]["capabilities"].clone();
-    for name in ["files", "ports", "adb"] {
+    for name in ["files", "ports", "adb", "commands"] {
         assert!(!capabilities.as_array().unwrap().contains(&json!(name)));
     }
     let refused = ask_for_channel(&mut held).await.unwrap_err();
     assert!(refused.contains("allow list"), "{refused}");
+}
+
+/// Whoever finishes a booking for its owner gets files only when the owner said so.
+#[tokio::test]
+async fn a_booking_that_was_handed_over_opens_files_only_when_its_owner_allowed_them() {
+    let hub = Hub::start("lease-guest").await;
+    let (mac_token, _) = hub.token("Worker", true).await;
+    let (token, _) = hub.token("Agent", false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let _mac = hub
+        .fleet
+        .connect_actions(
+            &mac_token,
+            &hub.page,
+            LeaseMac::new(Some(folder.path().join("Lease Files"))),
+            true,
+        )
+        .await;
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    for (allow, files) in [(json!([]), false), (json!(["files"]), true)] {
+        let id = format!(
+            "{}-{}",
+            chrono::Utc::now().timestamp(),
+            uuid::Uuid::new_v4()
+        );
+        let path = format!("/api/v1/bookings/{id}");
+        let body = json!({"match": {"platform": "ios"}, "leaseSeconds": 60, "waitSeconds": 60});
+        eventually("the simulator is listed", async || {
+            let answer = (hub.fleet)
+                .send("POST", &path, &headers, body.to_string())
+                .await;
+            answer.status == StatusCode::OK
+        })
+        .await;
+        let mut receipt = Value::Null;
+        eventually("the booking has it", async || {
+            receipt = ok(hub.fleet.send("GET", &path, &headers, "").await);
+            receipt["status"] == "reserved"
+        })
+        .await;
+        let made = ok(hub
+            .fleet
+            .send(
+                "POST",
+                &format!("{path}/handover"),
+                &headers,
+                json!({"allow": allow}).to_string(),
+            )
+            .await);
+        assert_eq!(made["allow"], allow);
+        let secret = made["secret"].as_str().unwrap();
+        let route = format!(
+            "{path}/attach?sessionId={}&revision={}",
+            receipt["sessionId"].as_str().unwrap(),
+            receipt["revision"].as_str().unwrap()
+        );
+        let mut held = WsByteStream::new(hub.dialer().open(&route, secret).await.unwrap());
+        assert!(matches!(
+            agent::receive(&mut held, MAX_REPLY).await.unwrap(),
+            Reply::Ready
+        ));
+        let asked = ask_for_channel(&mut held).await;
+        if files {
+            let grant = asked.unwrap();
+            assert_eq!(grant.allow, vec![Feature::Files]);
+            // The channel belongs to whoever holds the device, and that is not the owner now.
+            assert!(open_channel(&hub, &token, &grant.key).await.is_err());
+            let channel = open_channel(&hub, secret, &grant.key).await.unwrap();
+            assert_eq!(put(&channel, "a.txt", b"hello").await, Code::Ok);
+        } else {
+            assert!(asked.unwrap_err().contains("owner did not allow"));
+        }
+        drop(held);
+        eventually("the booking is over", async || {
+            let receipt = ok(hub.fleet.send("GET", &path, &headers, "").await);
+            receipt["status"] == "ended"
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -481,6 +636,114 @@ async fn a_pool_that_names_only_ports_grants_only_ports() {
 }
 
 #[tokio::test]
+async fn a_disposable_emulator_takes_commands_and_its_answers_cross_the_hub() {
+    let hub = Hub::start("lease-commands").await;
+    let (mac_token, _) = hub.token("Worker", true).await;
+    let (token, _) = hub.token("Agent", false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mac = LeaseMac::with_an_emulator(
+        folder.path().join("Lease Files"),
+        vec![Feature::Commands],
+        true,
+        true,
+    );
+    let _mac = hub
+        .fleet
+        .connect_actions(&mac_token, &hub.page, mac, true)
+        .await;
+    let mut held = hub.hold(&token).await;
+    let capabilities = hub.devices(&token).await[0]["capabilities"].clone();
+    let capabilities = capabilities.as_array().unwrap();
+    assert!(capabilities.contains(&json!("commands")));
+    assert!(!capabilities.contains(&json!("files")));
+    let grant = ask_for_channel(&mut held).await.unwrap();
+    assert_eq!(grant.allow, vec![Feature::Commands]);
+    let channel = open_channel(&hub, &token, &grant.key).await.unwrap();
+    let head = Head::Run {
+        words: vec!["getprop".into(), "ro.serialno".into()],
+        input: 0,
+        seconds: 60,
+    };
+    let (mut stream, answer) = ask(&channel, head).await.unwrap();
+    assert_eq!(answer.code, Code::Ok);
+    let mut printed = Vec::new();
+    let ending = loop {
+        match Frame::read(&mut stream).await.unwrap() {
+            Frame::Stdout(bytes) => printed.extend(bytes),
+            Frame::Ended(ending) => break ending,
+            Frame::Alive | Frame::Stderr(_) => {}
+        }
+    };
+    assert_eq!(printed, b"getprop ro.serialno");
+    assert_eq!((ending.code, ending.status), (Code::Ok, Some(7)));
+}
+
+#[tokio::test]
+async fn an_emulator_that_stays_takes_no_commands_whatever_its_mac_offers() {
+    for (name, agents_only) in [("lease-lasting", false), ("lease-lasting-agents", true)] {
+        let hub = Hub::start(name).await;
+        let (mac_token, _) = hub.token("Worker", true).await;
+        let (token, _) = hub.token("Agent", false).await;
+        let folder = tempfile::tempdir().unwrap();
+        let mac = LeaseMac::with_an_emulator(
+            folder.path().join("Lease Files"),
+            vec![Feature::Files, Feature::Commands],
+            agents_only,
+            false,
+        );
+        let _mac = hub
+            .fleet
+            .connect_actions(&mac_token, &hub.page, mac, true)
+            .await;
+        let mut held = hub.hold(&token).await;
+        let capabilities = hub.devices(&token).await[0]["capabilities"].clone();
+        let capabilities = capabilities.as_array().unwrap();
+        assert!(capabilities.contains(&json!("files")));
+        assert!(!capabilities.contains(&json!("commands")));
+        let grant = ask_for_channel(&mut held).await.unwrap();
+        assert_eq!(grant.allow, vec![Feature::Files]);
+        let channel = open_channel(&hub, &token, &grant.key).await.unwrap();
+        let head = Head::Run {
+            words: vec!["id".into()],
+            input: 0,
+            seconds: 60,
+        };
+        let (_, answer) = ask(&channel, head).await.unwrap();
+        assert_eq!(answer.code, Code::NotAllowed);
+        assert_eq!(answer.message, lease::commands::NO_COMMANDS);
+    }
+}
+
+#[tokio::test]
+async fn a_simulator_takes_no_commands_whatever_its_mac_offers() {
+    let hub = Hub::start("lease-no-commands").await;
+    let (mac_token, _) = hub.token("Worker", true).await;
+    let (token, _) = hub.token("Agent", false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mac = LeaseMac::offering(
+        Some(folder.path().join("Lease Files")),
+        vec![Feature::Commands],
+    );
+    let _mac = hub
+        .fleet
+        .connect_actions(&mac_token, &hub.page, mac, true)
+        .await;
+    let mut held = hub.hold(&token).await;
+    let capabilities = hub.devices(&token).await[0]["capabilities"].clone();
+    assert!(
+        !capabilities
+            .as_array()
+            .unwrap()
+            .contains(&json!("commands"))
+    );
+    // Nothing of this Mac is for a simulator, so the pool is not blamed.
+    assert_eq!(
+        ask_for_channel(&mut held).await.unwrap_err(),
+        lease::OLD_OR_CLOSED_MAC
+    );
+}
+
+#[tokio::test]
 async fn a_mac_without_files_says_so() {
     let hub = Hub::start("lease-closed").await;
     let (mac_token, _) = hub.token("Worker", true).await;
@@ -507,6 +770,27 @@ async fn a_mac_without_files_says_so() {
     };
     agent::send(&mut held, &request, MAX_REQUEST).await.unwrap();
     assert!(agent::receive::<Reply>(&mut held, MAX_REPLY).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_linux_worker_says_that_these_need_a_mac() {
+    let hub = Hub::start("lease-linux").await;
+    let (worker_token, _) = hub.token("Worker", true).await;
+    let (token, _) = hub.token("Agent", false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let worker = LeaseMac::linux_worker(folder.path().join("Leases"));
+    let _worker = hub
+        .fleet
+        .connect_configured(&worker_token, &hub.page, worker, |config| {
+            config.sessions = true;
+            config.system = tether_hub_link::system::HostSystem::LinuxX86;
+        })
+        .await;
+    let mut held = hub.hold(&token).await;
+    assert_eq!(
+        ask_for_channel(&mut held).await.unwrap_err(),
+        lease::NOT_ON_LINUX
+    );
 }
 
 /// How the channel ends with the hold, each way it can end, mid-transfer.

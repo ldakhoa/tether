@@ -140,6 +140,11 @@ the command and the Mac's daemon then clear. The
 test command that `tether-fleet run` starts gets none of the tokens either. See
 [The `tether-fleet` command and its MCP server](fleet-configuration.md#the-tether-fleet-command-and-its-mcp-server).
 
+[`tether-fleet setup agent`](fleet-agents.md#3-connect-an-agent) writes no token into a coding
+agent's configuration: the entry names a variable or a private file. It changes a file only with
+`--write`, keeps the earlier one beside it with the same permissions, and hides values written into
+an existing entry when it shows them. The backup holds whatever the file held before, including
+secrets of your other servers, so treat it like the file.
 
 ## What is end-to-end encrypted and what is not
 
@@ -152,6 +157,7 @@ test command that `tether-fleet run` starts gets none of the tokens either. See
 | Live flow sharing and fleet agent control, and the requests and replies of agents | The hub. |
 | A download from a Mac | The hub passes it on without storing it. |
 | [Files and ports of a held device](fleet-files-and-ports.md) over its lease channel | The hub: TLS ends there, and it forwards the bytes without reading or keeping them. They are not encrypted from end to end, unless what goes through a port is. |
+| Steps and commands [inside a held device](fleet-device-control.md#work-inside-the-held-device), with their logs and output | The hub, which forwards them without keeping them. |
 | Everything between a browser or client and the hub | Whoever sits between them, unless it is HTTPS: see below. |
 
 ## Network exposure
@@ -210,6 +216,11 @@ test command that `tether-fleet run` starts gets none of the tokens either. See
   network stay the same for the next one. It is not a fresh virtual machine, and
   `isolation=vm` never matches. See
   [What a fresh guest is, and is not](fleet-disposable-workers.md#what-a-fresh-guest-is-and-is-not).
+- **What retention `none` promises.** A [booking that asks for
+  it](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind) gets only a guest that is
+  deleted afterwards. The hub and the Mac refuse to store or share anything of it, and the receipt says
+  whether the Mac confirmed the deletion. The installed build stays in the library, and what the caller
+  fetches is the caller's to protect.
 - **What copies of a saved device share.** Each worker made from a
   [saved device](fleet-disposable-workers.md#save-a-device-you-set-up) gets its own copy and is deleted
   after its lease, so nothing passes from one lease to the next. All copies start with the accounts,
@@ -238,8 +249,8 @@ test command that `tether-fleet run` starts gets none of the tokens either. See
 - **What separates disposable emulators on one machine.** An emulator image for development gives a
   root shell to whoever reaches its adb port, so the way from a guest to the machine's loopback is
   closed before the device is offered. On a Mac the emulator's process cannot connect to the Mac at
-  all, except to ports 53 and 8081; that holds against a root shell in the guest too, and covers an
-  adb server on port 5037. On Linux, rules inside Android do it; they hold against every app, and
+  all, except to ports 53 and 8081, nor anywhere over IPv6; that holds against a root shell in the
+  guest too, and covers an adb server on port 5037. On Linux, rules inside Android do it; they hold against every app, and
   not against someone with a shell on the device. On both, apps cannot reach their own device's adb
   daemon. Not guaranteed: anything on ports 53 and 8081, the machine's local network, other users of
   the machine, who reach every emulator's ports, up to 30 seconds after a crash of Android's network
@@ -249,6 +260,44 @@ test command that `tether-fleet run` starts gets none of the tokens either. See
   every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
   there, and what they copy reaches the Mac. See
   [Simulators and the Mac's clipboard](fleet-sessions.md#simulators-and-the-macs-clipboard).
+
+## Commands inside a held device
+
+An agent never gets `simctl`, and that is not caution about single commands. A program that a
+simulator starts is a process of the Mac: it runs as the Mac's user and can read and write that
+user's files. `simctl` itself also copies from and to paths of the Mac. A way to run either would be
+a way to run anything on the Mac. So a job names a step, such as a permission or a location, and the
+Mac runs its own tool for it on the held device only. No step takes a device, a path of the Mac or
+the words of a command ([Work inside the held device](fleet-device-control.md#work-inside-the-held-device)).
+
+An Android emulator is a virtual machine, and its shell stays in the guest. What a command changes
+there cannot be listed, and so not put back for the next person. A job may therefore run any command,
+but only in the emulator of a [single-use worker](fleet-disposable-workers.md#disposable-workers) on a
+Mac, which serves one hold and is deleted with it. An emulator that stays refuses commands.
+
+Three people have to agree: the agent's operator with `--allow-guest-commands`, the person at the Mac
+at the first command of each hold or with `--allow run_in_guest`, and the hub's operator, whose pool
+can leave `"commands"` out. No answer at the Mac is remembered for a later hold. Tether opens the
+connection to the emulator's adb daemon itself, for one command at a time, and never hands it to the
+agent. A worker on a Linux machine offers no commands.
+
+- **What a step tells about the Mac.** A failed step gives a fixed sentence. In answers, logs and
+  crash reports the paths of the Mac and its user name are replaced. This works on text: a log line
+  in which an app wrote such a path in another form, encoded for example, passes. Logs and crash
+  reports also contain whatever the apps of the hold wrote there, and an agent's model reads it.
+- **What a command can reach.** The guest's network, as an app in it can: the internet and the
+  machines on the Mac's network. The worker's sandbox refuses the emulator every connection to the
+  Mac itself but ports 53 and 8081, also from a root shell. [What a leased app can
+  reach](fleet-configuration.md#what-a-leased-app-can-reach) has the details.
+- **What outlives a command.** Ending a command ends the processes it started, found by a mark in
+  their environment. One that removes the mark goes on until the hold ends. Then the emulator is
+  stopped and its folder deleted, with its files, accounts and logs. If the worker is ended before
+  that, the emulator is offered to nobody again, and a new worker starts with a new one.
+- **What a command can use up.** One is refused while the Mac has less free space than its owner
+  keeps. One that already runs can fill the emulator's own disk, which has a fixed size.
+- **What outlives the hold.** Nothing of a disposable device. On a device that stays, the Mac puts
+  settings, permissions, language and location back and keeps the device from everyone who comes
+  through the hub until that worked, also when Tether was ended in between. Data of an app stays.
 
 ## What an installed build can reach
 
@@ -366,6 +415,12 @@ their destinations and Slack's secret URLs are in `alerts.json`, which only the 
 read, and a destination on a private address needs `"private": true`. The hub's log goes to standard error, outside
 the folder, and names the addresses and paths of the requests it refused.
 
+What a caller says about itself, a booking's `--label` and an agent's label, is kept only in memory
+with the booking or the held device. The hub shows both to its owner and to administrators, and
+`--label` also to somebody the booking is handed to. It never writes them to its events, its log or
+a webhook. Both are names the caller chose: nothing is decided by them. A run ID made in CI is a
+hash, but of values somebody who knows the repository may guess, so treat it as public.
+
 To delete everything the hub holds, stop it, then remove its state folder and its log. `host remove`
 disconnects one Mac and stops its token, but keeps its load history until it is as old as the history
 the hub keeps (30 days by default). Each Mac keeps its own state folder, which is deleted
@@ -394,7 +449,7 @@ update check of the Mac app happens only when someone set it up or asked for it.
 | Updates of a standalone Tether | Someone runs `tether update`, or an administrator updates a Mac that allows it | A request to Homebrew's or npm's servers, by that package manager | Do not run it; leave `--hub-updates` out |
 | Runtime and tool downloads | Someone runs `tether-fleet setup`, or downloads a runtime in Xcode | A request to Apple, Google or Homebrew | Do not run setup; install by hand |
 | [Jev tap routing](../Core/README.md#tap-routing) | A standalone Mac, with the setting on, cannot match an intent locally | The request and the visible button labels, to OpenCode's model service | Off by default; a Mac joined to a hub never uses it |
-| An agent's model | A person connects their own agent | What the agent reads: screen text, and screenshots when allowed | Do not connect an agent, or leave out `--allow-screenshots` |
+| An agent's model | A person connects their own agent | What the agent reads: screen text, and screenshots, logs and the output of commands when allowed | Do not connect an agent, or leave out `--allow-screenshots`, `--allow-logs` and `--allow-guest-commands` |
 | `run_goal` | `tether serve --run-goal` | Screen text, to the agent's vendor | Off by default |
 
 Run records and videos are kept on the hub. Reports without a build are deleted seven days after
@@ -434,4 +489,9 @@ whole store is limited to 20,480 MiB, both set in **Settings → Defaults**. See
 
 Lab phones: a Mac lends only the real phones its operator enrolled, under random aliases, to tokens
 a device pool names, and cleans each phone after a hold ([Lab phones for agents and
-CI](fleet-lab-phones.md)).
+CI](fleet-lab-phones.md)). Every operation passes one check on the Mac: the device is virtual, or
+it is enrolled there and held by the caller's own hold. A build for real devices is stored as it was
+signed. The hub and the Mac never sign one and have no place for a signing identity, and of the
+provisioning profile the Mac reads only when it expires and whether it contains the phone. An app
+installed on a phone runs in the phone's own sandbox and not on the Mac, but it can reach what the
+phone can, such as the network it is on.

@@ -23,6 +23,25 @@ const receipt = await fleet.create(id, {
 });
 ```
 
+To let the hub choose, say what the device must be instead of naming one:
+
+```ts
+const { hub } = await fleet.tokenStatus();
+if (!hub.features.includes('booking-match')) throw new Error('Update the hub.');
+const receipt = await fleet.create(id, {
+  match: { platform: 'ios', osVersion: '26.0', require: 'tag=ci', pool: 'mobile' },
+  serviceTier: { name: 'lean', except: ['push'] }, label: 'Nightly checkout',
+  leaseSeconds: 600, waitSeconds: 120,
+});
+```
+
+Or pass `candidates`, 1 to 15 pins of which any will do. A selection has exactly one of a pin,
+`candidates` and `match`. The receipt has no `sessionId` and `revision` while the hub still chooses;
+then they, and `device`, say what it chose. A `serviceTier` keeps out devices that cannot run so, and
+restarts none: call `boot_device` with `{ admission: 'immediate', serviceTier: { name, keep, except } }`
+once you hold the device. `keep` has to be there, empty or not, and a `waiting` reply means that the
+Mac started nothing yet. [What each field means](../../docs/fleet-api.md#post-apiv1bookingsid).
+
 `leaseSeconds` is optional: leave it out and the hub uses its default length, when its operator set
 one. A length from 1 to 43200 seconds is sent as it is and the hub's own limit decides. When the
 hub refuses a request, the thrown `FleetError` carries its status and its one-sentence reason in
@@ -58,19 +77,55 @@ and use its session and revision together. `item.traits` holds what the Mac
 [measured](../../docs/fleet-device-control.md#what-the-mac-measures), and
 `item.conflicts` the traits the operator declared otherwise.
 
+With `create: true` in `match`, a Mac may make the device when no free one fits
+([Have a device made](../../docs/fleet-cli.md#have-a-device-made)); the hub feature is
+`booking-create`. The receipt is `preparing` meanwhile, `creation.stage` says how far it is, and a
+failure ends the booking as `unavailable` with the `code` `create_failed` or `create_timed_out`.
+`withWorkerDevices` takes `create` too and waits for it.
+
 A successful create can still be pending. Use `fleet.status(id)` after a lost
 reply and while queued. To display queue position, observe the same request
 and its original device revision. Each read is a GET. The iterator stops
-after the first nonpending reply, on a failure, or after 310 seconds.
+after the first reply that is neither `pending` nor `preparing`, or on a failure. Leave the
+revision out for a booking whose device the hub chooses.
 
 ```ts
 for await (const update of fleet.reservationUpdates(id, selected)) {
   if (update.status === 'pending') {
     console.log('Queue position', update.queuePosition ?? 'unknown');
+  } else if (update.status === 'preparing') {
+    console.log('A Mac makes the device', update.creation?.stage);
   } else if (update.status !== 'reserved') {
     throw new Error('Check the original booking before proceeding.');
   }
 }
+```
+
+`fleet.follow(id)` tells more, and as it happens: that the booking has its device, another place in
+line, that the time is nearly up, that the device stopped, and the end.
+
+```ts
+for await (const { id: seen, event, data } of fleet.follow(id)) {
+  if (event === 'granted') attachNow(data);
+  if (event === 'expires_soon') await fleet.renew(id, 1200);
+}
+```
+
+It ends with the booking. A lost connection is made again and goes on after the last event; after
+about two minutes without the hub it throws. Pass the last event's `id` as the second argument to go
+on in another process. A hub that restarted no longer knows the booking and answers with an error
+of status 404 or 409: check `fleet.status(id)`. Following does not keep a booking, and a token has at
+most 8 listeners. It needs the hub feature `booking-events`.
+
+`fleet.handover(id, ['files'])` makes a secret with which another process finishes this booking: it
+passes the secret where a token goes, reads the pin and attaches. Whoever attaches first has the
+device, so hand over before that. `fleet.revokeHandover(id)` takes it back.
+[What the secret can do](../../docs/fleet-cli.md#hand-a-booking-over).
+
+```ts
+const guest = fleetClient(TETHER_HUB_URL, secret);
+const { sessionId, revision } = await guest.status(id);
+const device = await attach(TETHER_HUB_URL, secret, id, { sessionId, revision });
 ```
 
 For a single read that waits for admission, call `fleet.waitForBooking(id, 5)`.
@@ -82,7 +137,7 @@ Stopping observation leaves the booking in place. The attachment deadline
 continues to run while the client waits. After the hub reports reserved, attach once with
 `attach()` from [device.ts](device.ts), with MCP
 [connect_device](../../docs/fleet-cli.md#recover-a-reservation), or with
-`tether-fleet device connect --booking`, using the same ID, session and revision.
+`tether-fleet device connect --booking`, using the same ID.
 
 Call `fleet.renew(id, 240)` for a **total** of 240 seconds from attachment.
 Use `fleet.cancel(id)` to abandon or finish the booking. The client never
@@ -93,7 +148,7 @@ Check the original run and device before issuing further work.
 For CI cleanup, generate a separate `runId` with `bookingId()` and include it
 in each selection in the group. Use `fleet.listBookings(runId)` to inspect
 unfinished requests in that run or omit the ID for all of this token’s active
-requests. Keep IDs for final status checks after entries leave the list.
+requests. `fleet.directHolds()` lists the devices the token holds without a booking. Keep IDs for final status checks after entries leave the list.
 Call `fleet.closeRun(runId)` in the coordinator's
 cleanup step with the same token to cancel matching bookings and refuse late
 arrivals. Check [run limits and recovery](../../docs/fleet-cli.md#close-a-ci-run).
@@ -102,6 +157,28 @@ Every operation takes an optional trailing AbortSignal. Aborting a local
 request stops waiting for its reply. It does not cancel a booking. Requests
 time out after 30 seconds, a create after two minutes. A FleetError may include an HTTP status. The
 client keeps only the sentence and the code of an error's body and refuses redirects.
+
+## Builds, runs and history
+
+The same token reads the hub's library and its test runs, with the types of the
+[HTTP API](../../docs/fleet-api.md#shapes):
+
+```ts
+const { items } = await fleet.builds({ platform: 'ios', limit: 5 });
+const build = await fleet.build(items[0].id);
+const { items: failed, nextCursor } = await fleet.runs({ status: 'failed', build: build.id });
+const run = await fleet.run(failed[0].id); // with its flows and steps
+```
+
+Pass `nextCursor` as `before` for older runs. `fleet.history({ since: '1h' })` reads the hub's
+operational history, which only an [operations token](../../docs/fleet-api.md#operational-history) or an
+administrator token may; hand its `cursor` back as `after` to read on. What happens to one booking
+comes from `fleet.follow(id)`.
+
+A booking takes up to 8 short texts of your own as `meta: { ticket: 'QA-1' }`. You and
+administrators get them back with the booking; check for `booking-meta` in
+`tokenStatus().hub.features` first, since an older hub refuses the field. The client has no
+administrator actions.
 
 ## Drive a device
 
@@ -132,10 +209,15 @@ signal is already aborted; aborting later ends the connection. When the connecti
 ends before the reply, `call` rejects with `OutcomeUnknownError`: the action
 may have run, so never repeat it on its own. There is no reconnection; a
 booking attaches once. `close()` releases the device with `disconnect_device`.
-`attach` takes a booking, so it reaches simulators and emulators; a
-[lab phone](../../docs/fleet-device-protocol.md#lab-phones) is claimed without one.
+`attach` takes any booking. A [lab phone](../../docs/fleet-lab-phones.md) is booked with
+`match: { kind: 'device' }`.
 
-For CI, `withWorkerDevices` holds one device per worker, runs `setup` and then
+For CI, `withWorkerDevices` holds one device per worker. Its options say what the devices must be, as
+in `match`, and the hub chooses them; with `serviceTier` each is started in that tier once its worker
+holds it. When fewer devices than workers are free, the others wait up to `waitSeconds` for one, and a
+worker that gets none has the hub's refusal in its result. On a hub that cannot book this way yet, the
+client chooses from the list as before: it throws when fewer devices than workers match, and refuses
+the options that hub would not understand. The function runs `setup` and then
 the work on each, renews up to `maxLeaseSeconds` and always releases. `leaseSeconds`
 is optional here too and may be up to 43200, as the hub allows. Every
 booking shares one run ID, and the run is closed at the end, also after a

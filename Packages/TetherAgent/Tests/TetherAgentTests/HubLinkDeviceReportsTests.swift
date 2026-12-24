@@ -154,12 +154,38 @@ import TetherRemoteHost
         let id = DeviceID(Self.phone)
         for item: DeviceReport in [
             .tier(id, .slim), .tierRefused(id, .slim), .cleanupFailed(Self.phone, attempts: 3), .cleanupRecovered(Self.phone),
-            .cleanupAbandoned(Self.phone),
+            .cleanupAbandoned(Self.phone), .cleanupStalled(Self.phone, .shutdown),
         ] { reports.take(item) }
         #expect(link.events == [
             Event(name: "tier", reason: "slim"), Event(name: "tier", reason: "slim-refused"),
             Event(name: "cleanup_retried", count: 3), Event(name: "cleanup_recovered"), Event(name: "cleanup_abandoned"),
+            Event(name: "cleanup_stalled", reason: "shutdown"),
         ])
+    }
+
+    /// A Mac that quits waits neither for a restart nor for the end of a crash loop.
+    @Test func aMacThatQuitsTellsAtOnceWhatWaited() async throws {
+        let link = Link()
+        let reports = link.reports()
+        for _ in 0..<3 { reports.take(Self.stop(.processEnded)) }
+        reports.take(Self.stop(.asked(.tool)))
+        #expect(link.events.isEmpty)
+        reports.leave()
+        let told = [
+            Event(name: "stopped", reason: "outside"), Event(name: "stopped", reason: "tool"),
+        ]
+        #expect(Array(link.events.prefix(2)) == told)
+        reports.take(Self.stop(.asked(.person)))
+        #expect(link.events.last == Event(name: "stopped", reason: "person"))
+        // The rest of the loop is told as one event with its count.
+        #expect(link.events.contains(Event(name: "stopped", reason: "outside", count: 3)))
+        let count = link.events.count
+        // The waits that end later find nothing to tell.
+        for wait in [HubLinkDeviceReports.restartWait, HubLinkDeviceReports.restartWait, HubLinkDeviceReports.loopWindow] {
+            try await link.pass(wait)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(link.events.count == count)
     }
 
     /// A disposable worker's device is made, stopped and deleted with events of its own.
@@ -169,6 +195,7 @@ import TetherRemoteHost
         for item in [
             Self.stop(.asked(.hold)), Self.stop(.asked(.tool)), Self.stop(.processEnded), Self.stop(.serviceEnded),
             .cleanupFailed(Self.phone, attempts: 1), .cleanupRecovered(Self.phone), .cleanupAbandoned(Self.phone),
+            .cleanupStalled(Self.phone, .calls),
         ] { reports.take(item) }
         #expect(link.events.isEmpty && link.waiting == 0)
         reports.take(Self.stop(.serviceEnded, held: true))

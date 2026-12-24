@@ -56,6 +56,22 @@ struct AndroidGuestFactsTests {
         #expect(starting.facts?.renderer == nil)
     }
 
+    @Test func aDeviceThatCouldBeMadeSaysWhatTheFinishedOneSays() throws {
+        let abi = DeviceCatalog.androidSystemImageABI
+        let image = SystemImage(
+            path: "system-images/android-35/google_apis/\(abi)/", apiLevel: 35, tag: "google_apis",
+            tagDisplay: "Google APIs", abi: abi)
+        var foreign = image
+        foreign.abi = "riscv64"
+        let found = AndroidBackend.blueprints(images: [image, foreign])
+        #expect(Set(found.map(\.runtimeID)) == [image.path])
+        #expect(Set(found.map(\.templateID)).count == found.count)
+        #expect(found.allSatisfy { $0.platform == .android && $0.osVersion == "15" && !$0.modelName.isEmpty })
+        #expect(found.allSatisfy { $0.facts.architectures == [abi] && !$0.facts.metal })
+        // Foldables say so before they are made.
+        #expect(Set(found.compactMap(\.facts.form)).isSuperset(of: [.phone, .foldable]))
+    }
+
     @Test func theFormIsReadAndNeverGuessedFromAName() {
         func form(
             _ change: [String: String] = [:], hinge: Bool = false, characteristics: [String] = []

@@ -41,8 +41,12 @@ public final class AndroidPhysicalBackend: DeviceBackend {
 
     /// - Parameter onlySerials: the serials of the only devices to list (a Mac that offers its
     ///   enrolled lab phones); nil lists every real device.
-    public init(port: Int? = nil, onlySerials: (@Sendable () -> Set<String>)? = nil) {
-        self.server = AdbServerClient(port: port ?? AdbServerClient.defaultPort())
+    /// - Parameter serverRefused: called when what listens on adb's port is no adb server: once,
+    ///   and again only after a real one answered in between.
+    public init(
+        port: Int? = nil, onlySerials: (@Sendable () -> Set<String>)? = nil, serverRefused: @escaping @Sendable () -> Void = {}
+    ) {
+        self.server = AdbServerClient(port: port ?? AdbServerClient.defaultPort(), refused: serverRefused)
         self.onlySerials = onlySerials
     }
 
@@ -81,6 +85,9 @@ public final class AndroidPhysicalBackend: DeviceBackend {
     public func availability() async -> BackendAvailability {
         if server.isAvailable {
             return .available
+        }
+        if let problem = AndroidSDK.namedAdbProblem() {
+            return .unavailable(reason: problem.reason, recovery: problem.recovery)
         }
         return .unavailable(
             reason: "Android platform-tools (adb) is not installed, so real Android devices are not available.",

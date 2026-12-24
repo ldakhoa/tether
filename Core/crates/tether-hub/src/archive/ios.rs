@@ -10,9 +10,13 @@ use super::{Metadata, Result, text};
 
 const BAD_PLIST: &str = "The app must have a readable Info.plist.";
 const BAD_EXECUTABLE: &str = "The app has a missing or invalid executable.";
-const DEVICE: &str = "This build contains device-only slices. Build for an iOS simulator instead.";
+const MIXED: &str =
+    "This build mixes simulator and device slices. Upload one build for each of them.";
+const UNSIGNED: &str = "This build is for real devices and has no provisioning profile. Sign it with a profile that contains the test phones.";
 
-pub(super) fn metadata(bytes: &[u8], app: &str, ipa: File) -> Result<Metadata> {
+/// Reads what the hub shows of an app. `profile` says whether the app holds a provisioning
+/// profile; a build for real devices without one cannot be installed anywhere.
+pub(super) fn metadata(bytes: &[u8], app: &str, profile: bool, ipa: File) -> Result<Metadata> {
     let plist = read_plist(bytes)?;
     let fields = plist.as_dictionary().ok_or(BAD_PLIST)?;
     let string = |key: &str| fields.get(key).and_then(Value::as_string).and_then(text);
@@ -23,7 +27,21 @@ pub(super) fn metadata(bytes: &[u8], app: &str, ipa: File) -> Result<Metadata> {
     if executable.is_empty() || executable.contains(['/', '\\']) || executable == "Info.plist" {
         return Err(BAD_EXECUTABLE.into());
     }
-    check_executable(ipa, &format!("Payload/{app}/{executable}"))?;
+    let slices = check_executable(ipa, &format!("Payload/{app}/{executable}"))?;
+    let device = match slices {
+        Slices {
+            simulator: true,
+            device: true,
+        } => return Err(MIXED.into()),
+        Slices {
+            simulator: false,
+            device: false,
+        } => profile,
+        Slices { device, .. } => device,
+    };
+    if device && !profile {
+        return Err(UNSIGNED.into());
+    }
     let version = |key: &str| {
         string(key).or_else(|| {
             fields
@@ -40,7 +58,25 @@ pub(super) fn metadata(bytes: &[u8], app: &str, ipa: File) -> Result<Metadata> {
         version: version("CFBundleShortVersionString"),
         number: version("CFBundleVersion"),
         abis: None,
+        target: Some(if device { "device" } else { "simulator" }),
+        minimum_os: string("MinimumOSVersion").filter(|value| plain_version(value)),
     })
+}
+
+/// Whether this is a version of up to three numbers, such as `17.4`.
+fn plain_version(value: &str) -> bool {
+    value.split('.').count() <= 3
+        && value.split('.').all(|part| {
+            (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// What the slices of an executable say they were built for. A slice from before iOS 12, or in
+/// a format this does not read, says nothing.
+#[derive(Default, Clone, Copy)]
+struct Slices {
+    simulator: bool,
+    device: bool,
 }
 
 fn read_plist(bytes: &[u8]) -> Result<Value> {
@@ -71,7 +107,7 @@ fn read_plist(bytes: &[u8]) -> Result<Value> {
     Value::from_events(events).map_err(|_| BAD_PLIST.into())
 }
 
-fn check_executable(ipa: File, executable: &str) -> Result<()> {
+fn check_executable(ipa: File, executable: &str) -> Result<Slices> {
     let mut buffer = vec![0; RECOMMENDED_BUFFER_SIZE];
     let archive = ZipArchive::from_file(ipa, &mut buffer)?;
     let mut entries = archive.entries(&mut buffer);
@@ -110,15 +146,17 @@ fn skip(reader: &mut dyn Read, count: u64) -> Result<()> {
     Ok(())
 }
 
-fn check_platforms(reader: &mut dyn Read, size: u64) -> Result<()> {
+fn check_platforms(reader: &mut dyn Read, size: u64) -> Result<Slices> {
+    let mut found = Slices::default();
     if size < 4 {
-        return Ok(());
+        return Ok(found);
     }
     let magic = word(reader, false)?;
     let little = matches!(magic.swap_bytes(), FAT_MAGIC | FAT_MAGIC_64);
     let fat = if little { magic.swap_bytes() } else { magic };
     if !matches!(fat, FAT_MAGIC | FAT_MAGIC_64) {
-        return check_slice(reader, magic, size);
+        check_slice(reader, magic, size, &mut found)?;
+        return Ok(found);
     }
     let count = word(reader, little)?;
     if !(1..=64).contains(&count) {
@@ -152,14 +190,14 @@ fn check_platforms(reader: &mut dyn Read, size: u64) -> Result<()> {
         skip(reader, offset - position)?;
         let mut slice = reader.take(length);
         let magic = word(&mut slice, false)?;
-        check_slice(&mut slice, magic, length)?;
+        check_slice(&mut slice, magic, length, &mut found)?;
         previous_end = offset + length;
         position = previous_end - slice.limit();
     }
-    Ok(())
+    Ok(found)
 }
 
-fn check_slice(reader: &mut dyn Read, magic: u32, size: u64) -> Result<()> {
+fn check_slice(reader: &mut dyn Read, magic: u32, size: u64, found: &mut Slices) -> Result<()> {
     let little = matches!(magic.swap_bytes(), MH_MAGIC | MH_MAGIC_64);
     let header_size = match if little { magic.swap_bytes() } else { magic } {
         MH_MAGIC => 28,
@@ -186,11 +224,10 @@ fn check_slice(reader: &mut dyn Read, magic: u32, size: u64) -> Result<()> {
             }
             let platform = word(reader, little)?;
             let minimum = word(reader, little)?;
-            if platform == PLATFORM_IOS && (minimum == 0 || minimum >> 16 >= 12) {
-                return Err(DEVICE.into());
-            }
-            if !matches!(platform, PLATFORM_IOS | PLATFORM_IOSSIMULATOR) {
-                return Err("This executable was not built for the iOS simulator.".into());
+            match platform {
+                PLATFORM_IOS => found.device |= minimum == 0 || minimum >> 16 >= 12,
+                PLATFORM_IOSSIMULATOR => found.simulator = true,
+                _ => return Err("This executable was not built for iOS.".into()),
             }
             skip(reader, u64::from(length - 16))?;
         } else {

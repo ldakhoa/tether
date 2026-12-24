@@ -40,14 +40,17 @@ pub(super) async fn not_applied<S: AsyncRead + Unpin>(
 /// compared with the sentences this hub knows.
 fn refused(message: &str, note: Option<String>) -> Reply {
     // A sentence with a code ends or changes what a client does, and clients compare it as a
-    // whole, so nothing is added to it. After none of these does the app run with the defaults.
-    let known = Code::of_sentence(message).is_some()
-        || matches!(message, agent::LAUNCH_NOT_INSTALLED | agent::UNSUPPORTED);
+    // whole, so nothing is added to it. After none of these does the app run with the defaults,
+    // but it may after a launch that the Mac stopped at its time limit.
+    let known = message != agent::COMMAND_STOPPED
+        && (Code::of_sentence(message).is_some()
+            || matches!(message, agent::LAUNCH_NOT_INSTALLED | agent::UNSUPPORTED));
     let mut message = match message {
         known_sentence if known => known_sentence,
         agent::OPERATION_DENIED => DENIED,
         agent::ARGUMENTS_REFUSED => REFUSED,
         agent::OPERATION_CANCELLED => CANCELLED,
+        agent::COMMAND_STOPPED => agent::COMMAND_STOPPED,
         _ => FAILED,
     }
     .to_owned();
@@ -303,6 +306,10 @@ mod tests {
             Code::of_sentence(&answered(failure(agent::DEVICE_STOPPED)).await),
             Some(Code::DeviceStopped)
         );
+        // The app may run with the defaults after this one, so the caller hears of them too.
+        let stopped = answered(failure(agent::COMMAND_STOPPED)).await;
+        assert_eq!(Code::of_sentence(&stopped), Some(Code::OutcomeUnknown));
+        assert!(stopped.ends_with("variables APP_TOKEN."), "{stopped}");
     }
 
     #[tokio::test]

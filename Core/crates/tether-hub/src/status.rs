@@ -53,11 +53,11 @@ use serde_json::{Value, json};
 use tether_update::{Stage, Version};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::StartError;
 use crate::administration::{self, Action, By};
 use crate::fleet::{Shared, now};
 use crate::history::History;
 use crate::store::StateDir;
-use crate::{StartError, log};
 
 /// The socket's file name in the state folder.
 pub const SOCKET_FILE: &str = "hub.sock";
@@ -91,7 +91,7 @@ pub struct HubInfo {
 pub fn bind(state: &Path) -> Result<Option<UnixListener>, StartError> {
     let path = socket_path(state);
     if path.as_os_str().len() > MAX_SOCKET_PATH {
-        log(&format!(
+        crate::log_warn(&format!(
             "the state folder's path is too long for the status socket ({} bytes; at most {MAX_SOCKET_PATH}), so `status` cannot reach this hub",
             path.as_os_str().len()
         ));
@@ -293,7 +293,10 @@ pub(crate) fn live(shared: &Shared, info: &HubInfo) -> Value {
         },
         "hosts": shared.operator_listing(),
         // Who holds a device and who waits for one (see `operations::bookings::overview`).
-        "bookings": crate::operations::bookings::overview(shared),
+        "bookings": crate::operations::bookings::overview(
+            shared,
+            crate::operations::bookings::OVERVIEW_LIMIT,
+        ),
         // Whether the event history cannot be written now: `logs` then shows only what was saved.
         "eventHistory": {"failing": shared.operations.failing()},
     });

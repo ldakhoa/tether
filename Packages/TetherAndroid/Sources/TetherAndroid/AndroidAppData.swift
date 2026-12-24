@@ -5,15 +5,17 @@ enum AndroidAppData {
     private static func currentUser(over adb: any AdbTransport) async throws -> UInt32 {
         let current = try await adb.check("am get-current-user", timeout: .seconds(5), operation: "checking the active user")
         guard let user = UInt32(current.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw DeviceError.operationFailed("Cannot determine the active emulator user.")
+            throw DeviceError.operationFailed("Cannot determine the active user.")
         }
         return user
     }
 
     static func clear(_ package: String, kind: DeviceKind, over adb: any AdbTransport) async throws {
-        guard kind == .emulator, package.utf8.count <= 255,
+        // Who may clear an app on a real phone is decided before this call: an agent reaches only a
+        // lab phone it holds.
+        guard kind == .emulator || kind == .physical, package.utf8.count <= 255,
             package.wholeMatch(of: /[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+/) != nil
-        else { throw DeviceError.unsupported("clearing data without an exact Android emulator package") }
+        else { throw DeviceError.unsupported("clearing data without an exact Android package") }
         try Task.checkCancellation()
         let user = try await currentUser(over: adb)
         let installed = try await adb.check("pm list packages -3 -U --user \(user)", timeout: .seconds(10), operation: "checking installed apps")

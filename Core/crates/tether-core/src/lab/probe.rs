@@ -164,6 +164,7 @@ fn devicectl_device(device: &Value, lock: &impl Fn(&str) -> Option<bool>) -> Opt
         connection,
         model: model.to_owned(),
         os: os.to_owned(),
+        abis: Vec::new(),
         form,
         condition,
         virtual_device,
@@ -214,6 +215,7 @@ pub fn adb_serials(listing: &str) -> Vec<(String, String)> {
 pub const ADB_PROBE: &str = "echo mfr=$(getprop ro.product.manufacturer); \
      echo model=$(getprop ro.product.model); \
      echo rel=$(getprop ro.build.version.release); \
+     echo abi=$(getprop ro.product.cpu.abilist); \
      echo ser=$(getprop ro.serialno); \
      echo char=$(getprop ro.build.characteristics); \
      echo qemu=$(getprop ro.kernel.qemu); \
@@ -272,6 +274,13 @@ pub fn adb_device(serial: &str, state: &str, probe: Option<&str>) -> Attached {
         },
         model,
         os: field("rel").to_owned(),
+        abis: field("abi")
+            .split(',')
+            .map(str::trim)
+            .filter(|abi| !abi.is_empty())
+            .take(8)
+            .map(str::to_owned)
+            .collect(),
         form: if field("char").contains("tablet") {
             Form::Tablet
         } else {
@@ -472,6 +481,10 @@ impl Default for SystemProbe {
 }
 
 fn find_adb() -> Option<PathBuf> {
+    // The one the Mac's owner names (`tether serve --adb`), and then no other.
+    if let Some(named) = std::env::var_os("TETHER_SERVE_ADB").filter(|path| !path.is_empty()) {
+        return Some(PathBuf::from(named)).filter(|path| path.is_file());
+    }
     let mut candidates = Vec::new();
     for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Some(root) = std::env::var_os(key) {
@@ -824,11 +837,12 @@ mod tests {
             192.0.2.4:5555 device product:x model:x transport_id:4\n";
         let serials = adb_serials(listing);
         assert_eq!(serials.len(), 4);
-        let probe =
-            "mfr=Example\nmodel=Test Phone\nrel=15\nser=R5CT00000A\nchar=phone\nqemu=\nlock=0\n";
+        let probe = "mfr=Example\nmodel=Test Phone\nrel=15\nabi=arm64-v8a,armeabi-v7a\nser=R5CT00000A\nchar=phone\nqemu=\nlock=0\n";
         let phone = adb_device("R5CT00000A", "device", Some(probe));
         assert_eq!(phone.model, "Example Test Phone");
         assert_eq!(phone.os, "15");
+        assert_eq!(phone.abis, ["arm64-v8a", "armeabi-v7a"]);
+        assert!(adb_device("X", "device", Some("rel=15\n")).abis.is_empty());
         assert_eq!(phone.condition, Condition::Ready);
         assert_eq!(phone.hardware.as_deref(), Some("R5CT00000A"));
         assert_eq!(phone.connection, Connection::Usb);

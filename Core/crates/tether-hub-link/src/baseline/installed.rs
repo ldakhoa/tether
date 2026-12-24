@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Baseline, Platform, auto};
+use crate::creation::Rules;
+use crate::device_traits::{ModelSource, model_key};
 
 const SIMCTL_LIMIT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 8 << 20;
@@ -228,6 +230,22 @@ impl Installed {
             .map(|(_, spec)| spec)
     }
 
+    /// Whether anything installed fits `rules`. `None` when this machine could not be asked, and
+    /// for Android, whose profiles only the worker reads.
+    pub fn could_make(&self, rules: &Rules) -> Option<bool> {
+        if rules.is_android() {
+            return None;
+        }
+        let mut all = self.ios.as_ref()?.iter();
+        Some(all.any(|(id, runtime)| {
+            id.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-")
+                && runtime.types.iter().any(|(_, kind)| {
+                    model_key(ModelSource::SimulatorType(kind))
+                        .is_some_and(|key| rules.allow_kind(&key, &runtime.version))
+                })
+        }))
+    }
+
     /// The spec of an installed Android kind: `profile` as recipes name it ("pixel-9") and `api`
     /// as the API level.
     pub fn emulator_spec(&self, profile: &str, api: &str) -> Option<String> {
@@ -297,6 +315,23 @@ mod tests {
         });
         assert_eq!(one.kind(), Kind::Image);
         one
+    }
+
+    #[test]
+    fn rules_that_fit_nothing_installed_are_found_out() {
+        let now = Installed::from_parts(Some(RUNTIMES), None);
+        let could = |platform: &str, model: &str, os: &str| {
+            let text = format!(r#"{{"platform":"{platform}","models":["{model}"],"os":["{os}"]}}"#);
+            now.could_make(&Rules::parse(&text).unwrap())
+        };
+        assert_eq!(could("ios", "apple/iphone-17*", "27.*"), Some(true));
+        assert_eq!(could("ios", "apple/iphone-16", "27.*"), Some(false));
+        // Listed but unusable counts as gone.
+        assert_eq!(could("ios", "*", "26.*"), Some(false));
+        assert_eq!(could("android", "*", "*"), None);
+        let unknown = Installed::default();
+        let any = Rules::parse(r#"{"platform":"ios","models":["*"],"os":["*"]}"#).unwrap();
+        assert_eq!(unknown.could_make(&any), None);
     }
 
     #[test]

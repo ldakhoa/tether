@@ -78,6 +78,8 @@ pub struct Request {
     pub fleet_emulator_hardware: Option<String>,
     /// The baseline both came from, as `name@version#digest`.
     pub fleet_baseline_pin: Option<String>,
+    /// `--fleet-create`: the rules for a device that is made once a booking asks for one.
+    pub fleet_create: Option<String>,
     /// `--fleet-prepare`: one private device for setting up a baseline, kept at the end.
     pub fleet_prepare: bool,
     pub fleet_worker_pool: Option<String>,
@@ -106,7 +108,8 @@ pub struct Request {
     pub browser_microphone: bool,
     /// `--run-goal`: offer `run_goal` to Claude Code, Codex and Gemini in Antigravity.
     pub run_goal: bool,
-    /// What this Mac offers and how its simulators start, by key ([`mac_settings::OFFER_KEYS`]):
+    /// What this Mac offers, how its simulators start and what it keeps free, by key
+    /// ([`mac_settings::OFFER_KEYS`], [`mac_settings::PROTECT_KEYS`]):
     /// the options' texts, and once [`mac_settings::resolve`] ran also the variables' and the
     /// settings file's.
     pub settings: BTreeMap<&'static str, String>,
@@ -249,7 +252,7 @@ pub fn plan(
     if let Some(path) = &request.state_dir {
         arguments.extend(["--state-dir".into(), path.clone()]);
     }
-    if !allowed.tools.is_empty() {
+    if !allowed.is_empty() {
         arguments.extend(["--allow".into(), allowed.names()]);
     }
     if request.demo {
@@ -309,6 +312,7 @@ pub fn plan(
             // A daemon that does not know this option refuses to start: it would make a new
             // device where a copy of a saved one is wanted.
             ("--fleet-baseline-pin", &request.fleet_baseline_pin),
+            ("--fleet-create", &request.fleet_create),
             ("--fleet-worker-pool", &request.fleet_worker_pool),
         ] {
             if let Some(value) = value {
@@ -443,18 +447,8 @@ fn allow_notes(allowed: &AllowList) -> Vec<String> {
             )
         })
         .collect();
-    if !allowed.left_out.is_empty() {
-        let left_out: Vec<String> = allowed
-            .left_out
-            .iter()
-            .map(|tool| {
-                if tool.action_key(true) == tool.name() {
-                    tool.name().to_owned()
-                } else {
-                    format!("{} with source", tool.name())
-                }
-            })
-            .collect();
+    let left_out = allowed.left_out_names();
+    if !left_out.is_empty() {
         notes.push(format!(
             "--allow all leaves out {}: asked every time unless you name the tool in --allow.",
             spoken_list(&left_out)
@@ -1036,6 +1030,7 @@ mod tests {
                 fleet_emulator: None,
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
+                fleet_create: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -1225,6 +1220,29 @@ mod tests {
                 .arguments
                 .windows(2)
                 .any(|w| w == ["--fleet-simulator", "phone@runtime"])
+        );
+
+        let rules = r#"{"platform":"ios","models":["*"],"os":["*"]}"#;
+        let waiting = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agents_only: true,
+                detached: true,
+                fleet_create: Some(rules.into()),
+                fleet_worker_pool: Some("/tmp/pool".into()),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            waiting
+                .arguments
+                .windows(2)
+                .any(|w| w == ["--fleet-create", rules])
         );
 
         // A preparation carries its device without any hub.

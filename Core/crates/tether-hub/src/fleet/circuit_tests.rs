@@ -1194,6 +1194,60 @@ async fn dispatched_agent_stops_when_the_mac_reports_another_owner() {
     }
 }
 
+/// Before a Mac deletes an idle device it reports it as unavailable, and only the hub knows whether
+/// somebody in the fleet holds it or waits for it.
+#[tokio::test]
+async fn a_mac_is_told_which_closed_devices_nobody_wants() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "mac");
+    let connection = lock(&shared.hosts)["mac"].connection;
+    let rows = lock(&shared.hosts)["mac"].devices.clone();
+    let unwanted = |rows: Vec<DeviceSummary>| {
+        shared.set_devices("mac", connection, rows);
+        match shared.unwanted_devices("mac", connection) {
+            Some(HubMessage::UnwantedDevices { devices }) => Some(devices),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let names = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+    let closed = |rows: &[DeviceSummary]| {
+        let mut rows = rows.to_vec();
+        for row in &mut rows {
+            row.state = "unavailable".into();
+        }
+        rows
+    };
+    // A Mac that did not ask, one from before this for example, is told nothing.
+    assert_eq!(unwanted(closed(&rows)), None);
+    lock(&shared.hosts).get_mut("mac").unwrap().asks_unwanted = true;
+    // What can be taken needs no answer, and a real device is never named.
+    assert_eq!(unwanted(rows.clone()), None);
+    assert_eq!(unwanted(closed(&rows)), names(&["a", "b"]));
+    assert!(shared.unwanted_devices("mac", connection + 1).is_none());
+
+    // Held by an agent, then waited for by another one.
+    unwanted(rows.clone());
+    let held = shared.reserve_agent("mac", "a", &revisions["a"]).unwrap();
+    assert_eq!(unwanted(closed(&rows)), names(&["b"]));
+    unwanted(rows.clone());
+    let wait = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut queued = Box::pin(shared.wait_agent("mac", "a", &revisions["a"], "p", wait));
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("granted while held"),
+        _ = std::future::ready(()) => {}
+    }
+    drop(held);
+    assert_eq!(unwanted(closed(&rows)), names(&["b"]));
+    drop(queued);
+
+    // An inventory with one id twice names neither.
+    let mut twice = closed(&rows);
+    twice.push(twice[1].clone());
+    assert_eq!(unwanted(twice), names(&["a"]));
+}
+
 #[tokio::test]
 async fn member_confirmation_requires_current_mac_unique_device_and_live_roster() {
     use tether_hub_link::protocol::{

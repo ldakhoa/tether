@@ -51,10 +51,16 @@ enum AndroidAppActions {
             return ["android.permission.RECORD_AUDIO"]
         case .motion:
             return apiLevel >= 29 ? ["android.permission.ACTIVITY_RECOGNITION"] : nil
+        case .camera:
+            return ["android.permission.CAMERA"]
+        case .notifications:
+            return apiLevel >= 33 ? ["android.permission.POST_NOTIFICATIONS"] : nil
         case .all:
-            let common: [PrivacyService] = [.location, .contacts, .calendar, .photos, .microphone, .mediaLibrary]
+            let common: [PrivacyService] = [
+                .location, .contacts, .calendar, .photos, .microphone, .mediaLibrary, .camera, .notifications,
+            ]
             return Array(Set(common.flatMap { androidPermissions(for: $0, apiLevel: apiLevel) ?? [] })).sorted()
-        case .reminders, .siri, .camera, .notifications, .notificationsCritical, .photosLimited, .speech, .faceID, .userTracking, .homeKit:
+        case .reminders, .siri, .notificationsCritical, .photosLimited, .speech, .faceID, .userTracking, .homeKit:
             return nil
         }
     }
@@ -153,10 +159,7 @@ extension AndroidSession: AppActionsSession {
             throw DeviceError.operationFailed("Name an Android package to \(change.rawValue) \(service.rawValue) permission for.")
         }
         if change == .reset {
-            try await adb.check(
-                "pm reset-permissions \(AndroidParsing.shellQuoted(bundleID))",
-                operation: "resetting permissions for \(bundleID)"
-            )
+            try await AndroidPermissions(adb: adb, apiLevel: apiLevel).reset(service, for: bundleID)
             return
         }
         guard let permissions = AndroidAppActions.androidPermissions(for: service, apiLevel: apiLevel), !permissions.isEmpty else {
@@ -179,6 +182,11 @@ extension AndroidSession: AppActionsSession {
                 "Could not \(subcommand) \(service.rawValue) for \(bundleID): \(lastError ?? "the app may not declare that permission")."
             )
         }
+    }
+
+    public func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot {
+        guard let bundleID else { throw DeviceError.unsupported("listing the permissions of every app at once on Android") }
+        return try await AndroidPermissions(adb: adb, apiLevel: apiLevel).list(for: bundleID)
     }
 
     public func statusBarOverride() async throws -> StatusBarOverride? {

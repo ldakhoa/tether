@@ -5,6 +5,7 @@
 pub(crate) mod child;
 pub(crate) mod compare;
 pub(crate) mod config;
+mod foreign;
 pub(crate) mod host;
 mod learn;
 pub(crate) mod marker;
@@ -16,6 +17,8 @@ pub(crate) mod serve;
 mod slots;
 mod status;
 pub(crate) mod store;
+mod tell;
+mod told;
 
 pub use run::supervisor_running;
 
@@ -77,6 +80,10 @@ pub mod paths {
     }
     pub fn status(file: &WorkersFile) -> PathBuf {
         file.state.join("status.json")
+    }
+    /// What the hub was told and is not over yet.
+    pub fn told(file: &WorkersFile) -> PathBuf {
+        file.state.join("told.json")
     }
     /// `worker empty --apply` leaves this for a running supervisor.
     pub fn empty_request(file: &WorkersFile) -> PathBuf {
@@ -226,6 +233,23 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     }
     let mut targets = Vec::new();
     for target in &file.targets {
+        if let Some(create) = &target.create {
+            if let Err(refusal) = file.creates() {
+                problems.push(format!("{} {refusal}", target.id()));
+            }
+            let platform = create.rules.platform.as_str();
+            if installed.could_make(&create.rules) == Some(false) {
+                warnings.push(format!(
+                    "Nothing installed fits the rules of {}, so its workers have nothing to make. \
+                     Nothing is downloaded for a target.",
+                    target.id()
+                ));
+            }
+            problems.extend(not_allowed(&file, target.id(), platform));
+            targets.push(json!({"baseline": target.id(), "platform": platform,
+                "create": create.rules, "slots": target.slots}));
+            continue;
+        }
         if let Some(name) = target.automatic() {
             // Its own problem is named above, and a recipe that is not made yet is none.
             let made =
@@ -273,14 +297,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                     Platform::Ios => "ios",
                     Platform::Android => "android",
                 };
-                if (platform == "ios" && file.limits.ios == 0)
-                    || (platform == "android" && file.limits.android == 0)
-                {
-                    problems.push(format!(
-                        "{} is {platform}, but limits allow no {platform} devices.",
-                        target.id()
-                    ));
-                }
+                problems.extend(not_allowed(&file, target.id(), platform));
                 let started = match target.started() {
                     Started::Count(n) => json!(n),
                     Started::Learn { most } => json!({"learn": true, "most": most}),
@@ -337,8 +354,8 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     let arguments = child::arguments(
         &file,
         1,
-        &file.targets[0].baseline,
-        true,
+        file.targets[0].source(),
+        file.targets[0].create.is_none(),
         file.timing()?.idle.as_secs(),
     );
     // The worker would refuse them too, but only once it starts.
@@ -361,6 +378,15 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             println!("Problem: {problem}");
         }
         for target in &targets {
+            if target["create"].is_object() {
+                println!(
+                    "{} ({}): keep {} slot(s) open to make a device for a booking.",
+                    target["baseline"].as_str().unwrap_or(""),
+                    target["platform"].as_str().unwrap_or(""),
+                    target["slots"]
+                );
+                continue;
+            }
             println!(
                 "{} ({}): keep {} ready, started {}.",
                 target["baseline"].as_str().unwrap_or(""),
@@ -392,6 +418,15 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     } else {
         exit::FAILED
     })
+}
+
+fn not_allowed(file: &WorkersFile, id: &str, platform: &str) -> Option<String> {
+    let most = if platform == "ios" {
+        file.limits.ios
+    } else {
+        file.limits.android
+    };
+    (most == 0).then(|| format!("{id} is {platform}, but limits allow no {platform} devices."))
 }
 
 /// What a machine must have to serve Android without a Mac: the lines of `doctor android --serve`,

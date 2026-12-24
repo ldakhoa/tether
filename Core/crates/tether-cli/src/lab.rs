@@ -245,7 +245,7 @@ pub async fn execute(
                 let rows: Vec<Value> = file
                     .phones
                     .iter()
-                    .map(|phone| row(phone, state(&file, phone)))
+                    .map(|phone| row(phone, state(&file, phone), blocked_reason(&file, phone)))
                     .collect();
                 render::print_json(&json!({"phones": rows}));
             } else if file.phones.is_empty() {
@@ -255,13 +255,16 @@ pub async fn execute(
             } else {
                 for phone in &file.phones {
                     println!(
-                        "{}  {}  {} {} ({})  {}{}{}",
+                        "{}  {}  {} {} ({})  {}{}{}{}",
                         phone.alias,
                         phone.id,
                         phone.model,
                         phone.os,
                         phone.form.as_str(),
                         state(&file, phone),
+                        blocked_reason(&file, phone)
+                            .map(|reason| format!(": {reason}"))
+                            .unwrap_or_default(),
                         if phone.tags.is_empty() {
                             String::new()
                         } else {
@@ -310,7 +313,7 @@ pub async fn execute(
             let phone = &enrolled.phone;
             let control = enroll::control_set_up(store.dir(), phone);
             if json {
-                let mut answer = json!({"enrolled": row(phone, "enrolled")});
+                let mut answer = json!({"enrolled": row(phone, "enrolled", None)});
                 answer["new_apps"] = json!(enrolled.new_apps);
                 answer["new_apps_kept"] = json!(enroll_request.keep_new_apps == Some(true));
                 if let Some(control) = control {
@@ -356,7 +359,7 @@ pub async fn execute(
             let id = request.id.as_deref().unwrap_or_default();
             let (phone, held) = enroll::tag(store, id, request.tags.clone().unwrap_or_default())?;
             if json {
-                render::print_json(&json!({"phone": row(&phone, "enrolled"), "held": held}));
+                render::print_json(&json!({"phone": row(&phone, "enrolled", None), "held": held}));
             } else {
                 if phone.tags.is_empty() {
                     println!("{} has no tags.", phone.alias);
@@ -448,8 +451,20 @@ fn state(file: &tether_core::lab::store::LabFile, phone: &Phone) -> &'static str
     }
 }
 
-fn row(phone: &Phone, state: &str) -> Value {
-    json!({
+/// Why the phone is blocked, as the Mac's log names it.
+fn blocked_reason<'a>(
+    file: &'a tether_core::lab::store::LabFile,
+    phone: &Phone,
+) -> Option<&'a str> {
+    let hold = file.holds.get(&phone.alias)?;
+    (hold.phase == Phase::Blocked)
+        .then_some(hold.reason.as_deref())
+        .flatten()
+}
+
+/// One phone of `tether lab list --json`. `reason` is there for a blocked phone only.
+fn row(phone: &Phone, state: &str, reason: Option<&str>) -> Value {
+    let mut row = json!({
         "id": phone.id,
         "alias": phone.alias,
         "platform": phone.platform.as_str(),
@@ -461,7 +476,11 @@ fn row(phone: &Phone, state: &str) -> Value {
         "automatic": phone.automatic,
         "apps_kept": phone.apps.len(),
         "state": state,
-    })
+    });
+    if let Some(reason) = reason {
+        row["reason"] = json!(reason);
+    }
+    row
 }
 
 #[cfg(test)]
@@ -551,6 +570,31 @@ mod tests {
                 .apps
                 .contains(&"com.example.new".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn the_list_says_why_a_phone_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LabStore::new(dir.path());
+        let probe = FakeProbe::with(vec![iphone("PHONE-A", "HW-A")]);
+        let enroll = request(&words("enroll PHONE-A"), None, false, true, None, None).unwrap();
+        execute(&enroll, &store, None, &*probe, true, &NO)
+            .await
+            .unwrap();
+        let mut file = store.read().unwrap();
+        let phone = file.phones[0].clone();
+        let listed = |file: &tether_core::lab::store::LabFile| {
+            row(&phone, state(file, &phone), blocked_reason(file, &phone))
+        };
+        let mut hold = tether_core::lab::store::Hold::new(Phase::Cleaning, "", 1);
+        hold.reason = Some("operation_unfinished".into());
+        file.holds.insert(phone.alias.clone(), hold.clone());
+        assert_eq!(listed(&file)["state"], "cleaning");
+        assert!(listed(&file).get("reason").is_none());
+        hold.phase = Phase::Blocked;
+        file.holds.insert(phone.alias.clone(), hold);
+        assert_eq!(listed(&file)["state"], "blocked");
+        assert_eq!(listed(&file)["reason"], "operation_unfinished");
     }
 
     #[tokio::test]

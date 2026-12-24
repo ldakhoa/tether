@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::DeviceAgent;
 use crate::byte_stream::WsByteStream;
+use crate::creation::creator::{Creator, INSTALLED_TIMEOUT, Order, Serving};
 use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
 use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
 use crate::protocol::{
@@ -126,6 +127,34 @@ pub trait HostActions: Send + Sync + 'static {
         None
     }
 
+    /// Every device this Mac could make from what is installed on it now. Asked only with
+    /// [`ConnectorConfig::creation`]; None when it cannot be read now.
+    async fn installed(&self) -> Option<crate::creation::Installed> {
+        None
+    }
+
+    /// Makes a new device from an [`crate::creation::Offer`]'s own names, shut down, and returns
+    /// its id. Asked once in a worker's life and never dropped halfway.
+    async fn create_device(
+        &self,
+        _template: String,
+        _runtime: String,
+    ) -> Result<String, crate::creation::Failure> {
+        Err(crate::creation::Failure::NotOffered)
+    }
+
+    /// Starts the device that was made, with a service tier or as this Mac starts its devices.
+    async fn boot_created(
+        &self,
+        _tier: Option<crate::agent::services::ServiceTier>,
+    ) -> Result<(), crate::creation::Failure> {
+        Err(crate::creation::Failure::NotOffered)
+    }
+
+    /// Nobody uses the device that was made: delete it, also when it is still being made. Return
+    /// promptly.
+    fn discard_created(&self) {}
+
     /// Whether this host measures its devices' traits ([`crate::device_traits`]).
     fn reports_traits(&self) -> bool {
         false
@@ -162,6 +191,15 @@ pub trait HostActions: Send + Sync + 'static {
     }
 
     async fn confirmed_sessions(&self, _sessions: Vec<crate::protocol::ConfirmedSession>) {}
+
+    /// Whether this Mac asks the hub before it deletes an idle device.
+    fn asks_about_unwanted_devices(&self) -> bool {
+        false
+    }
+
+    /// The devices this Mac reported as unavailable that nobody holds or waits for at the hub, in
+    /// answer to the report. A full replacement.
+    async fn unwanted_devices(&self, _devices: Vec<String>) {}
 
     fn manages_devices(&self) -> bool {
         false
@@ -271,6 +309,9 @@ pub struct ConnectorConfig {
     pub watching: bool,
     /// The system this machine runs. The hello names every one but a Mac.
     pub system: crate::system::HostSystem,
+    /// What the hub may have this Mac make for a booking, on a disposable worker that starts
+    /// without a device. None offers nothing.
+    pub creation: Option<crate::creation::Rules>,
 }
 
 impl ConnectorConfig {
@@ -292,6 +333,7 @@ impl ConnectorConfig {
             tiers: crate::mac::Tiers::default(),
             watching: true,
             system: crate::system::HostSystem::Mac,
+            creation: None,
         }
     }
 }
@@ -315,6 +357,7 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("tiers", &self.tiers)
             .field("watching", &self.watching)
             .field("system", &self.system)
+            .field("creation", &self.creation)
             .finish()
     }
 }
@@ -431,6 +474,8 @@ impl Connector {
             tiers: config.tiers,
             watching: config.watching,
             system: config.system,
+            creation: config.creation,
+            created: Arc::default(),
             dialer,
             token: config.token.trim().to_owned(),
             page: config.page,
@@ -524,6 +569,9 @@ struct Link {
     tiers: crate::mac::Tiers,
     watching: bool,
     system: crate::system::HostSystem,
+    creation: Option<crate::creation::Rules>,
+    /// Whether this Mac took an order for a device, across connections.
+    created: Arc<std::sync::atomic::AtomicBool>,
     dialer: Dialer,
     token: String,
     page: SocketAddr,
@@ -645,6 +693,7 @@ impl Link {
         let opened_here = self.cancel.child_token();
         let _end_circuits = opened_here.clone().drop_guard();
         let mut capabilities = Vec::new();
+        let mut creates = None;
         let confirm = self.sessions
             && self.actions.supports_confirmation()
             && !self.actions.agents_only()
@@ -678,6 +727,12 @@ impl Link {
         if self.sessions && self.actions.allows_agents() {
             capabilities.push(crate::protocol::FEATURE_LEASE_IDLE.to_owned());
         }
+        let asks_unwanted = self.sessions
+            && self.actions.asks_about_unwanted_devices()
+            && !self.actions.single_use();
+        if asks_unwanted {
+            capabilities.push(crate::protocol::FEATURE_UNWANTED_DEVICES.to_owned());
+        }
         let supports_rescan = self.actions.supports_rescan();
         if supports_rescan {
             capabilities.push(crate::protocol::FEATURE_RESCAN.to_owned());
@@ -695,6 +750,8 @@ impl Link {
             if self.actions.allows_agents() {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
                 capabilities.push(crate::protocol::FEATURE_APP_CONTROL.to_owned());
+                capabilities.push(crate::protocol::FEATURE_SERVICE_EXCEPT.to_owned());
+                capabilities.push(crate::protocol::FEATURE_GUEST_TOOLS.to_owned());
                 if let Some(lease) = &self.lease {
                     capabilities.extend(
                         lease
@@ -710,8 +767,21 @@ impl Link {
                     capabilities.push(crate::protocol::FEATURE_AGENTS_ONLY.to_owned());
                     if self.actions.single_use() {
                         capabilities.push(crate::protocol::FEATURE_SINGLE_USE.to_owned());
+                        capabilities.push(crate::protocol::FEATURE_KEEP_NOTHING.to_owned());
+                        if let Some(rules) = &self.creation
+                            && !self.created.load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            capabilities.push(crate::protocol::FEATURE_CREATE_DEVICE.to_owned());
+                            creates = Some(rules);
+                        }
                     } else if self.actions.lab_devices() {
-                        capabilities.push(crate::lab::FEATURE_LAB_DEVICES.to_owned());
+                        capabilities.extend(
+                            [
+                                crate::lab::FEATURE_LAB_DEVICES,
+                                crate::lab::FEATURE_LAB_BUILDS,
+                            ]
+                            .map(str::to_owned),
+                        );
                     }
                 }
             }
@@ -840,6 +910,28 @@ impl Link {
                 outgoing.clone(),
                 self.events.clone(),
             )))
+        });
+        let creates = creates.filter(|_| {
+            features
+                .iter()
+                .any(|feature| feature == crate::protocol::FEATURE_CREATE_DEVICE)
+        });
+        let _catalog = creates.map(|rules| {
+            AbortOnDrop(tokio::spawn(report_catalog(
+                self.actions.clone(),
+                outgoing.clone(),
+                rules.clone(),
+            )))
+        });
+        let creator = creates.map(|rules| {
+            Creator::new(
+                self.actions.clone(),
+                rules.clone(),
+                self.tiers,
+                outgoing.clone(),
+                self.devices_changed.clone(),
+                self.created.clone(),
+            )
         });
         let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
         let _grace = (updates_grace
@@ -990,27 +1082,39 @@ impl Link {
                                 }
                             }
                             Ok(HubMessage::OpenCircuit { circuit }) => {
-                                self.open_circuit(circuit, None, opened_here.clone(), circuits);
+                                self.open_circuit(circuit, None, None, opened_here.clone(), circuits);
                             }
-                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge, idle_seconds }) => {
+                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge, idle_seconds, keep_nothing }) => {
                                 if self.sessions && self.actions.allows_agents()
                                     && crate::protocol::agent_device_id(&device)
+                                    // A device made for a booking is used once, and not at all
+                                    // when it is on its way out.
+                                    && let Ok(serving) = creator.as_ref().map(|creator| creator.serve(&device).ok_or(())).transpose()
                                     && let Some(agent) = self.actions.agent(device.clone(), crate::watch::FrameSize::negotiated(watch_edge)) {
                                     let idle = idle_seconds
                                         .filter(|seconds| (crate::agent::MIN_IDLE..=crate::agent::MAX_IDLE).contains(&Duration::from_secs(*seconds)))
                                         .map_or(crate::agent::IDLE, Duration::from_secs);
                                     // The Mac waits for what a hold still does on the device,
                                     // ends its channel and deletes its files before the device is
-                                    // released. A lab phone's hold takes no builds and no channel.
+                                    // released.
                                     let agent = match &self.lease {
-                                        Some(lease) if !crate::lab::valid_alias(&device) => {
-                                            lease.wrap(circuit.clone(), device, agent)
-                                        }
-                                        _ => Some(agent),
+                                        Some(lease) => lease.wrap(circuit.clone(), device, agent),
+                                        None => Some(agent),
                                     };
                                     if let Some(agent) = agent {
-                                        self.open_circuit(circuit, Some((agent, library_transfers, idle)), opened_here.clone(), circuits);
+                                        let terms = crate::agent::Terms { library_transfers, idle, keep_nothing };
+                                        self.open_circuit(circuit, Some((agent, terms)), serving, opened_here.clone(), circuits);
                                     }
+                                }
+                            }
+                            Ok(HubMessage::CreateDevice { booking, entry, service_tier }) => {
+                                if let Some(creator) = &creator {
+                                    creator.take(Order { booking, entry, service_tier });
+                                }
+                            }
+                            Ok(HubMessage::CancelCreation { booking }) => {
+                                if let Some(creator) = &creator {
+                                    creator.cancel(&booking);
                                 }
                             }
                             Ok(HubMessage::OpenLeaseChannel { circuit, agent_circuit, allow }) => {
@@ -1085,6 +1189,16 @@ impl Link {
                                     }
                                 }
                             }
+                            Ok(HubMessage::UnwantedDevices { devices }) => {
+                                // Too late or too long an answer is none, and the device stays.
+                                if asks_unwanted && devices.len() <= MAX_DEVICES {
+                                    let apply = self.actions.unwanted_devices(devices);
+                                    tokio::select! {
+                                        () = session.cancelled() => return Ended::Stopped,
+                                        _ = timeout(ACTION_TIMEOUT, apply) => {}
+                                    }
+                                }
+                            }
                             // A newer hub's message this version does not know, or a repeated
                             // welcome: neither needs an answer.
                             Ok(HubMessage::Welcome { .. }) | Err(_) => {}
@@ -1106,7 +1220,8 @@ impl Link {
     fn open_circuit(
         &self,
         id: String,
-        agent: Option<(Arc<dyn DeviceAgent>, bool, Duration)>,
+        agent: Option<(Arc<dyn DeviceAgent>, crate::agent::Terms)>,
+        serving: Option<Serving>,
         ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
@@ -1126,12 +1241,13 @@ impl Link {
         let page = self.page;
         circuits.spawn(async move {
             let _permit = permit;
-            if let Some((agent, library_transfers, idle)) = agent {
+            let _serving = serving;
+            if let Some((agent, terms)) = agent {
                 tokio::select! {
                     () = ended.cancelled() => {}
                     () = async {
                         if let Some(socket) = dial_circuit(&dialer, &token, &id).await {
-                            crate::agent::serve_idle(WsByteStream::new(socket), agent, library_transfers, idle).await;
+                            crate::agent::serve_on(WsByteStream::new(socket), agent, terms).await;
                         }
                     } => {}
                 }
@@ -1376,6 +1492,37 @@ async fn report_baselines(
                 last = Some(report.clone());
                 if outgoing
                     .send(HostMessage::Baselines { report })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+/// Sends what the Mac could make after the welcome and when it changes. A reading that failed
+/// leaves the last answer: the Mac checks again before it makes anything.
+async fn report_catalog(
+    actions: Arc<dyn HostActions>,
+    outgoing: mpsc::Sender<HostMessage>,
+    rules: crate::creation::Rules,
+) {
+    let mut last = None;
+    loop {
+        if let Ok(Some(installed)) = timeout(INSTALLED_TIMEOUT, actions.installed()).await {
+            let (offers, cut) = rules.offers(installed.offers);
+            let report = crate::creation::Report {
+                entries: offers.into_iter().map(|offer| offer.entry).collect(),
+                cut,
+                capabilities: installed.capabilities,
+            };
+            if last.as_ref() != Some(&report) {
+                last = Some(report.clone());
+                if outgoing
+                    .send(HostMessage::Catalog { report })
                     .await
                     .is_err()
                 {
@@ -2122,6 +2269,7 @@ mod tests {
             device: Some("00000000-0000-0000-0000-00000000A001".into()),
             reason: None,
             count: None,
+            more: None,
         }
     }
 
@@ -2215,6 +2363,93 @@ mod tests {
                     timeout(Duration::from_secs(60), reported)
                         .await
                         .expect("a report in time");
+                }
+                connector.stop().await;
+            }
+        });
+    }
+
+    /// A disposable worker that has no device yet and could make one.
+    struct Empty;
+
+    #[async_trait::async_trait]
+    impl HostActions for Empty {
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            Vec::new()
+        }
+        fn allows_agents(&self) -> bool {
+            true
+        }
+        fn agents_only(&self) -> bool {
+            true
+        }
+        fn single_use(&self) -> bool {
+            true
+        }
+        async fn installed(&self) -> Option<crate::creation::Installed> {
+            let phone = |model: &str| crate::creation::Offer {
+                entry: crate::creation::Entry {
+                    platform: "iOS".into(),
+                    model_key: format!("apple/{model}"),
+                    name: format!("Test {model}"),
+                    form: Some("phone".into()),
+                    os_version: "26.0".into(),
+                    abi: None,
+                    image: "com.apple.CoreSimulator.SimRuntime.iOS-26-0".into(),
+                },
+                template: "type".into(),
+                runtime: "runtime".into(),
+            };
+            Some(crate::creation::Installed {
+                offers: vec![phone("iphone-17"), phone("iphone-16")],
+                capabilities: Default::default(),
+            })
+        }
+    }
+
+    #[test]
+    fn what_a_worker_could_make_is_told_only_to_a_hub_that_can_ask_for_it() {
+        use crate::protocol::FEATURE_CREATE_DEVICE;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let rules = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["*"]}"#;
+            for (features, allowed) in [
+                (&[][..], true),
+                (&[FEATURE_CREATE_DEVICE], false),
+                (&[FEATURE_CREATE_DEVICE], true),
+            ] {
+                let (hub, mut types) = hub(features).await;
+                let mut config = reporting_events(hub);
+                config.sessions = true;
+                if allowed {
+                    config.creation = Some(crate::creation::Rules::parse(rules).unwrap());
+                }
+                let connector = Connector::start(config, Arc::new(Empty)).unwrap();
+                connected(&connector).await;
+                if features.is_empty() || !allowed {
+                    sleep(Duration::from_millis(400)).await;
+                    assert!(matches!(connector.status(), LinkStatus::Connected { .. }));
+                    while let Ok(kind) = types.try_recv() {
+                        assert_ne!(kind, "catalog");
+                    }
+                } else {
+                    let reported = async {
+                        while let Some(kind) = types.recv().await {
+                            if kind == "catalog" {
+                                return;
+                            }
+                        }
+                        panic!("the link ended");
+                    };
+                    timeout(Duration::from_secs(60), reported)
+                        .await
+                        .expect("a catalog in time");
                 }
                 connector.stop().await;
             }
@@ -2545,6 +2780,59 @@ mod tests {
                 .collect();
             assert_eq!(said, named);
             connector.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_mac_that_asks_hears_which_devices_nobody_wants() {
+        struct Asking(bool, std::sync::Mutex<Vec<Vec<String>>>);
+
+        #[async_trait::async_trait]
+        impl HostActions for Asking {
+            fn asks_about_unwanted_devices(&self) -> bool {
+                self.0
+            }
+            async fn unwanted_devices(&self, devices: Vec<String>) {
+                self.1.lock().unwrap().push(devices);
+            }
+            async fn devices(&self) -> Vec<DeviceSummary> {
+                vec![]
+            }
+            async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+                Ok("123456".into())
+            }
+        }
+
+        for asks in [true, false] {
+            let (hub, mut messages) = scripted_hub(
+                serde_json::json!({"features":["sessions"]}),
+                vec![
+                    serde_json::json!({"type":"unwanted_devices","devices":["phone"]}),
+                    serde_json::json!({"type":"unwanted_devices","devices":vec!["x"; MAX_DEVICES + 1]}),
+                    serde_json::json!({"type":"unwanted_devices","devices":[]}),
+                    pairing_request(true),
+                ],
+            )
+            .await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            config.sessions = true;
+            let actions = Arc::new(Asking(asks, Default::default()));
+            let _connector = Connector::start(config, actions.clone()).unwrap();
+            let hello = timeout(Duration::from_secs(5), async {
+                let hello = messages.recv().await.unwrap();
+                while messages.recv().await.unwrap()["type"] != "pairing_code" {}
+                hello
+            })
+            .await
+            .unwrap();
+            let listed = hello["features"].as_array().unwrap();
+            let feature = crate::protocol::FEATURE_UNWANTED_DEVICES;
+            assert_eq!(listed.iter().any(|name| name == feature), asks);
+            let heard = actions.1.lock().unwrap();
+            // A list no hub would send is not taken.
+            let expected: &[&[&str]] = if asks { &[&["phone"], &[]] } else { &[] };
+            assert_eq!(*heard, expected);
         }
     }
 

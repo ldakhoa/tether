@@ -67,6 +67,18 @@ struct Direct {
     until: Option<tokio::time::Instant>,
 }
 
+impl Direct {
+    fn live(&self, clock: tokio::time::Instant) -> Live {
+        Live {
+            facts: self.facts.clone(),
+            started: self.started,
+            left: self
+                .until
+                .map(|until| until.saturating_duration_since(clock).as_secs()),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     next: u64,
@@ -204,18 +216,26 @@ impl Sessions {
             .collect()
     }
 
+    /// The devices device token `token` took without a booking, oldest first.
+    pub(crate) fn taken_by(&self, token: &str) -> Vec<Live> {
+        let clock = tokio::time::Instant::now();
+        let state = self.state();
+        let mut taken: Vec<_> = (state.direct.iter())
+            .filter(|(_, hold)| hold.facts.token.as_deref() == Some(token))
+            .collect();
+        taken.sort_by_key(|(id, _)| **id);
+        taken
+            .into_iter()
+            .map(|(_, hold)| hold.live(clock))
+            .collect()
+    }
+
     /// What is held now without a booking. The member of a person's session is the id their Macs
     /// know them by.
     pub(crate) fn live(&self) -> Vec<Live> {
         let clock = tokio::time::Instant::now();
         let state = self.state();
-        let direct = state.direct.values().map(|hold| Live {
-            facts: hold.facts.clone(),
-            started: hold.started,
-            left: hold
-                .until
-                .map(|until| until.saturating_duration_since(clock).as_secs()),
-        });
+        let direct = state.direct.values().map(|hold| hold.live(clock));
         let people = state.people.values().map(|person| Live {
             facts: person.facts.clone(),
             started: person.since,

@@ -24,7 +24,7 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 | `--trusted-proxies <ips>` | `TETHER_HUB_TRUSTED_PROXIES` | none | A comma-separated list of the exact IP addresses of reverse proxies whose forwarding headers the hub believes: no ports, no prefixes. See [Trusted reverse proxies](fleet-proxy.md). |
 | `--tunnel <file>` | `TETHER_HUB_TUNNEL` | off | Publish the hub through an [SSH reverse tunnel](fleet-access.md#reach-the-hub-through-an-ssh-tunnel) to a server whose HTTPS proxy serves the `https://` public origin. The file is private JSON settings; check it with `access tunnel-check`. |
 | `--web-root <folder>` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in | The folder with the browser page the hub serves. A folder you give must hold a built `index.html`, or the hub does not start. The default folder is used only when it holds one; without it the hub starts, logs that it has no page, and members cannot open a Mac. |
-| `--session-grace <time>` | `TETHER_HUB_SESSION_GRACE` | `5m` | How long a device session survives a lost connection. Seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours. See [One person per device](fleet-sessions.md#one-person-per-device). |
+| `--session-grace <time>` | `TETHER_HUB_SESSION_GRACE` | `5m` | How long a device session survives a lost connection. Seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours. See [One person per device](fleet-sessions.md#one-person-per-device) and [the two graces](#a-lost-connection-and-the-two-graces). |
 | `--load-limit <percent>` | `TETHER_HUB_LOAD_LIMIT` | `80` | The share of processor or memory use, in percent, above which a Mac hands out no free device. A number from 1 to 99, or `off`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
 | `--agent-devices <number>` | `TETHER_HUB_AGENT_DEVICES` | `auto` | How many devices agents may keep started on each Mac: a number from 1 to 64, or `auto`, which lets each Mac work it out from its memory (half its memory in gigabytes, from 1 to 8, an Android emulator counting as two). |
 | `--lease-default <time>` | `TETHER_HUB_LEASE_DEFAULT` | none: a client states its length | The length of a [booking](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release) when the client sends none: 30 seconds up to `--lease-max`. Applies without a restart when set in the settings file. |
@@ -51,7 +51,7 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 | `--min-free-disk <size>` | `TETHER_HUB_MIN_FREE_DISK` | `64MiB` | What an upload of a build, a comment image, a recording or a run's screenshot must leave free on the disk of the state folder: `0` to `1TiB`. Otherwise it is refused with HTTP 507 and the code `disk_reserve`. Run videos keep this much free too, and never less than a tenth of the disk or 1 GiB. Applies without a restart when set in the settings file. |
 | `--event-days <days>` | `TETHER_HUB_EVENT_DAYS` | `30` | How many days of [hub events](fleet-hub.md#recent-hub-events) `hub.sqlite3` keeps, from 1 to 365. It never keeps more than 100,000 events. |
 | `--usage-days <days>` | `TETHER_HUB_USAGE_DAYS` | `90` | How many days of [usage figures](fleet-operations.md#usage) `hub.sqlite3` keeps, from 1 to 400. It never keeps more than 200,000 finished bookings. |
-| `--log-level <level>` | `TETHER_HUB_LOG_LEVEL` | `info` | What the hub writes to standard error: `error`, `info` or `debug` (every event by name and IDs). See [How much the hub logs](fleet-hub.md#how-much-the-hub-logs). |
+| `--log-level <level>` | `TETHER_HUB_LOG_LEVEL` | `info` | What the hub writes to standard error: `error`, `warn`, `info` or `debug` (every event by name and IDs), and which lines `tether-fleet admin logs` can show. See [How much the hub logs](fleet-hub.md#how-much-the-hub-logs). |
 | none | `TETHER_HUB_ADMIN_EMAIL`, `TETHER_HUB_ADMIN_PASSWORD` | none | When the hub starts with no account, creates the administrator from them. Set both or neither. Once an account exists they are ignored. See [Adding people](fleet-people.md). |
 | none | `TETHER_HUB_REQUIRE_DEVICE_POOLS` | unset | When set to any value, even an empty one, the hub requires a valid `device-pools.json`. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
 | none | `TETHER_HUB_SMTP_CONFIG` | disabled | Private JSON configuration for [email invitations and password resets](fleet-people.md#email-invitations-and-password-resets). Use this file or the individual SMTP settings below. |
@@ -66,6 +66,29 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 The three size variables and `TETHER_BUILD_TTL_DAYS` take a whole number; a value that is not a
 number, or is zero, is ignored and the default applies. A size such as `<size>` above is a whole
 number of bytes, or a number with `KiB`, `MiB`, `GiB` or `TiB`. See [Builds and reviews](fleet-builds.md).
+
+### A lost connection and the two graces
+
+Two clocks run when a connection breaks. They do not know of each other:
+
+| Question | A person's session | A Mac's link to the hub |
+| --- | --- | --- |
+| What broke | The last browser that shows the device closed, or its connection did | Nothing arrived from the Mac |
+| How long | `--session-grace`, 5 minutes by default | 45 seconds; it cannot be changed. The hub asks every 15 seconds |
+| Who counts | The Mac | The hub, and the Mac in the same way for a hub that went silent |
+| Until then | The device waits for that person | The hub still shows the Mac as connected |
+| Afterwards | The session ends, and a device it started shuts down | The hub shows the Mac as not connected and sends nobody to it. The Mac dials again by itself |
+
+So a Mac that slept or lost its network for a few minutes keeps its sessions: when it joins again
+within the grace, whoever comes back goes on with the same one. The 45 seconds end no session, and
+the Mac joining again does not restart a grace that already runs. With a grace below 45 seconds a
+session can end before the hub counts its Mac as gone. In the hub's records, what people held on a
+Mac that stays away for 15 minutes counts as over (`mac-lost`), whatever the grace is.
+
+An agent's hold has no grace. It ends with the agent's connection to the device, and with the Mac's
+link: at once when the link closes, after the 45 seconds when it goes silent. The Mac puts back what
+the hold changed, and the next one can have the device. A booking that had its device is over then,
+so book again.
 
 ### Commands
 
@@ -83,7 +106,7 @@ number of bytes, or a number with `KiB`, `MiB`, `GiB` or `TiB`. See [Builds and 
 | `holds`, `release` | Lists who holds or waits for a device, and [ends holds](fleet-hub.md#end-a-hold). They ask the running hub, as do `settings` and `token`. |
 | `device list`, `device tag` | Lists the devices with their tags, and gives one [tags from the hub](fleet-macs.md#tags-from-the-hub). |
 | `settings` | Prints every setting in force and where it came from ([The settings file](#the-settings-file)). |
-| `token list`, `revoke`, `create --admin` | Lists and [revokes tokens](fleet-hub.md#tokens-nobody-uses), and makes an [administrator token](fleet-hub.md#from-another-computer). |
+| `token list`, `revoke`, `create` | Lists and [revokes tokens](fleet-hub.md#tokens-nobody-uses), and makes an [administrator token](fleet-hub.md#from-another-computer) (`--admin`) or a [view, build or device token](fleet-hub.md#tokens-without-the-fleet-page) (`--kind`). |
 | `usage` | Prints [usage figures](fleet-operations.md#usage): `--since 7d`, `--by mac\|member\|token\|model`, `--json` or `--csv`. |
 | `admission test --request <file>` | Runs the [admission program](fleet-admission.md#try-it-by-hand) once with the request in the file and prints its decision. Books nothing. |
 | `launch-defaults check`, `launch-defaults list` | Checks [`launch-defaults.json`](#launch-defaults), or lists what a launch of each app gets, without the values. |
@@ -315,15 +338,18 @@ same (0600). A second hub on the same folder is refused. See
 `device-pools.json` must be a regular file of at most 65536 bytes. The hub reads it as invalid, and
 refuses device control for every token, when it holds an unknown field, a Mac twice, an invalid ID,
 a `max_lease_seconds` that is zero, null or not a whole number, a `max_held` outside 1 to 512, or
-an `allow` list with a name other than `files`, `ports` and `adb`. The message is "Invalid
+an `allow` list with a name other than `files`, `ports`, `adb` and `commands`. The message is "Invalid
 device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles,
-optional positive lease limits, allow lists and tags."
+optional positive lease limits, allow lists and tags. Names have 1 to 32 letters, digits, dots,
+hyphens or underscores, and list Macs that have a row."
 Without the file the hub allows everything, unless `TETHER_HUB_REQUIRE_DEVICE_POOLS` is set; a file
 holding `[]` allows nothing. Mac IDs and token IDs are 22 characters of letters, digits, `_` and
 `-`. A grant in mode `agents_only` may list `lab_phones`: lab phone aliases or `tag:<tag>`, at most
 256; no token gets a real phone without the file ([Lab phones](fleet-lab-phones.md)).
 A grant may list up to 16 `tags`: it then covers only devices that have all of these, from their
 Mac or from the hub ([Tags](fleet-macs.md#tags)).
+The file is a list of grants, or an object with that list as `pools` and up to 64 `names` for groups
+of its Macs ([Name groups of Macs](fleet-device-control.md#name-groups-of-macs)).
 See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool).
 
 ## A Mac that joins the hub
@@ -350,6 +376,7 @@ the hub's) and `--mac-component-installs` (the Mac's `--component-installs`, for
 | `--fleet-simulator`, `--fleet-emulator` | none | see [Adding Macs](fleet-macs.md#adding-macs) | With `--fleet-agents-only`: creates one private simulator (`<type>@<runtime>`) or emulator (`<profile>@<system image>`), retires it after the first lease and exits. See [Capacity and single-use workers](fleet-disposable-workers.md). |
 | `--fleet-avd-idle-exit` | none | see [Capacity and single-use workers](fleet-disposable-workers.md) | Stops an Android emulator after it has been idle. |
 | `--fleet-baseline <name@version[#digest]>` | none | [Local baselines](fleet-disposable-workers.md#save-a-versioned-baseline) | Select one saved recipe or saved device in a private worker pool. Requires agent-only mode. Mutually exclusive with a direct simulator or emulator specification. |
+| `--fleet-create <rules>` | none | [Slots that make a device on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand) | Start without a device and make one when a booking asks for it. The rules are the JSON of a `create` target, at most 4096 bytes; `tether-fleet worker run` passes them. Needs `--fleet-agents-only` and `--fleet-worker-pool`. Not with a baseline, `--fleet-worker-warm`, `--fleet-worker-idle` or `--fleet-worker-limit`. |
 | `--fleet-worker-pool <path>` | none | see [Capacity and single-use workers](fleet-disposable-workers.md) | The single-use worker pool folder: an absolute path, given once. |
 | `--fleet-worker-limit <number>` | none | see [Capacity and single-use workers](fleet-disposable-workers.md) | How many single-use workers run at once: 1 to 16. Needs `--detached` and `--fleet-worker-warm`. |
 | `--fleet-worker-warm` | none | see [Capacity and single-use workers](fleet-disposable-workers.md) | Keeps a prepared worker. Needs `--fleet-worker-idle`. |
@@ -361,6 +388,12 @@ the hub's) and `--mac-component-installs` (the Mac's `--component-installs`, for
 | `--session-grace`, `--load-limit` | `TETHER_SERVE_SESSION_GRACE`, `TETHER_SERVE_LOAD_LIMIT` | the hub's value | The same settings as on the hub. Used until the Mac joins a hub; a joined Mac uses the hub's value. |
 | `--agent-devices` | `TETHER_SERVE_AGENT_DEVICES` | the hub's value | The same setting as on the hub. The Mac's own value wins over the hub's. |
 | `--ios-devices`, `--android-devices`, `--running-devices`, `--device-weight`, `--device-memory`, `--reserve-memory`, `--existing-simulators`, `--existing-emulators`, `--starts-at-once`, `--ios-start-timeout`, `--slim-start-timeout`, `--android-start-timeout`, `--create-timeout` | `TETHER_SERVE_…` | no limit | How much runs on this Mac ([Limits](#limits-on-what-runs)). Refused with a single-use worker. |
+| `--command-timeout` | `TETHER_SERVE_COMMAND_TIMEOUT` | off | The longest one command on a device may take ([Time, disk and pressure](#time-disk-and-pressure)). Refused with a single-use worker. |
+| `--ios-fps`, `--ios-max-size`, `--android-fps`, `--android-max-size` | `TETHER_IOS_FPS`, `TETHER_IOS_MAX_SIZE`, `TETHER_ANDROID_FPS`, `TETHER_ANDROID_MAX_SIZE` | auto | Limits of the picture a browser gets ([The picture](#the-picture-a-browser-gets)). Refused with a single-use worker. |
+| `--adb`, `--android-dns`, `--android-grpc-port` | `TETHER_SERVE_ADB`, `TETHER_SERVE_ANDROID_DNS`, `TETHER_SERVE_ANDROID_GRPC_PORT` | auto | Which adb real Android devices use, and the name servers and gRPC port of the emulators Tether starts ([Android tools](#android-tools)). Refused with a single-use worker. |
+| `--idle-shutdown`, `--idle-delete` | `TETHER_SERVE_…` | off | What happens to devices nobody uses ([Time, disk and pressure](#time-disk-and-pressure)). Refused with a single-use worker. |
+| `--free-disk` | `TETHER_SERVE_FREE_DISK` | 4G | The disk space this Mac keeps free ([Time, disk and pressure](#time-disk-and-pressure)). A single-use worker takes it too. |
+| `--pressure`, `--warm-pressure`, `--warm-free-memory` | `TETHER_SERVE_…` | critical, critical, off | When device starts wait for memory ([Time, disk and pressure](#time-disk-and-pressure)). A single-use worker takes them too. |
 | `--device-sessions`, `--device-sound`, `--no-device-sound`, `--browser-microphone`, `--device-set`, `--android-only`, `--boot-avd`, `--allow` | `TETHER_SIM_DEVICE_SET` for `--device-set`, `TETHER_SERVE_DEVICE_SOUND` for the sound | see [Using a device in the browser](fleet-sessions.md) | Which devices and features the page offers. |
 | `--state-dir <folder>` | none | `~/Library/Application Support/Tether/standalone` | The Mac's own state folder. |
 | `--port <number>` | none | 48632 | The Mac's page port. |
@@ -424,6 +457,69 @@ they work together.
 
 In `device-weight` and `device-memory` a kind that is left out keeps its default.
 
+#### The picture a browser gets
+
+These keys limit every live view of this Mac's devices, whoever watches: less for the Mac to encode and
+for the network to carry. A browser that asks for less gets less, and a screen is never enlarged.
+
+| Key | Variable | Values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `ios-fps` | `TETHER_IOS_FPS` | 1 to 60, or `auto` | `auto` | The most frames per second of an iPhone or iPad. `auto`: what the browser asks for. |
+| `ios-max-size` | `TETHER_IOS_MAX_SIZE` | 160 to 16384, `off` or `auto` | `auto` | The longest side of an iPhone's or iPad's picture in pixels, rounded down to an even number. `auto`: `TETHER_MAX_SIZE` where it is set. `off`: no limit, even then. |
+| `android-fps` | `TETHER_ANDROID_FPS` | 1 to 60, or `auto` | `auto` | The same as `ios-fps` for Android. `auto`: 30 through a hub, else what the browser asks for. |
+| `android-max-size` | `TETHER_ANDROID_MAX_SIZE` | 160 to 16384, `off` or `auto` | `auto` | The same as `ios-max-size` for Android. |
+
+```sh
+tether serve config set android-max-size 1280
+tether serve config set ios-fps 30
+```
+
+These variables are older than the file: a wrong value in one is ignored, as it always was, and the file
+counts then. A wrong option or a wrong value in the file stops the start. The other variables of the
+picture are in [Browsers and the stream](remote.md#browsers-and-the-stream).
+
+#### Android tools
+
+| Key | Variable | Values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `adb` | `TETHER_SERVE_ADB` | an absolute path, or `auto` | `auto` | The adb Tether uses for real Android devices. `auto`: the first that runs on this Mac, from the SDK, Homebrew or `PATH`. |
+| `android-dns` | `TETHER_SERVE_ANDROID_DNS` | up to 4 IP addresses separated by commas, or `auto` | `auto` | The DNS servers of the emulators Tether starts. `auto`: what the emulator takes from the Mac. |
+| `android-grpc-port` | `TETHER_SERVE_ANDROID_GRPC_PORT` | 1024 to 65535, or `auto` | `auto` | The one gRPC port of the emulators Tether starts. `auto`: [a free one](devices.md#managing-simulators-and-emulators). |
+
+```sh
+tether serve config set adb /opt/homebrew/bin/adb
+tether serve config set android-dns 192.0.2.53,192.0.2.54
+tether serve config set android-grpc-port 8554
+```
+
+- **A named adb is the only one.** When it is missing, is no program or is made for another processor,
+  Tether says so as it starts and serves no real Android devices, instead of trying another. The rest of
+  the Mac works. An adb server that already runs on the Mac is used as it is, whichever adb started it.
+- **With a fixed gRPC port one emulator runs at a time**, as with `android-devices` at 1: a second start
+  waits and is then refused with `android_limit`. An `android-devices` above 1 does not go with it. When
+  another program has the port, a start is refused and says so.
+- An emulator that already runs keeps the name servers and the port it was started with.
+
+#### Time, disk and pressure
+
+These keys say what the Mac does with devices nobody uses, when its disk fills and when it is short of
+memory. The rules are in [Devices nobody uses](fleet-sessions.md#devices-nobody-uses),
+[When the disk fills](fleet-sessions.md#when-the-disk-fills),
+[When memory is short](fleet-sessions.md#when-memory-is-short) and
+[A command that takes too long](fleet-sessions.md#a-command-that-takes-too-long).
+
+| Key | Variable | Values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `idle-shutdown` | `TETHER_SERVE_IDLE_SHUTDOWN` | 1 minute to 24 hours, or `off` | `off` | Shuts down a virtual device that Tether started once nobody has held, shown or waited for it this long. |
+| `idle-delete` | `TETHER_SERVE_IDLE_DELETE` | 10 minutes to 30 days, or `off` | `off` | Deletes a virtual device that Tether made on this Mac once it has been shut down and unused this long. With less than `free-disk` left, an hour is enough. |
+| `free-disk` | `TETHER_SERVE_FREE_DISK` | `1G` to `500G` | `4G` | Disk space this Mac keeps free. Below it nothing new fills the disk: no new device, app install, recording, file copy or [command in an emulator](fleet-device-control.md#run-a-command-in-an-emulator). |
+| `command-timeout` | `TETHER_SERVE_COMMAND_TIMEOUT` | 10 seconds to 30 minutes, or `off` | `off` | The longest one command on a device may take. A shorter limit of the command itself stays. |
+| `pressure` | `TETHER_SERVE_PRESSURE` | `off`, `warn`, `critical` | `critical` | The macOS memory pressure at which a device start waits. |
+| `warm-pressure` | `TETHER_SERVE_WARM_PRESSURE` | `off`, `warn`, `critical` | `critical` | The memory pressure at which a [warm worker](fleet-disposable-workers.md) starts no device ahead of a booking, and gives back one that nobody took. |
+| `warm-free-memory` | `TETHER_SERVE_WARM_FREE_MEMORY` | 1 to 90 percent, or `off` | `off` | The share of memory that must be free before a warm worker starts a device ahead of a booking. |
+
+A time is a number with `s`, `m`, `h` or `d`: `90s`, `5m`, `12h`, `30d`.
+
 ```sh
 tether serve config list
 tether serve config set offer 'Test iPhone,Test Pixel'
@@ -443,8 +539,10 @@ its own add `--state-dir <folder>`, the one `tether hub serve --join` calls `--m
   `--browser-network-capture` and `--browser-microphone`. They give others more power, so they are
   said at each start. `component-installs` is a key all the same: what it allows is a short fixed
   list of installations. An `off` at the start wins over the file.
-- **A single-use worker does not read it**, nor the `TETHER_SERVE_…` variables. Its command says all
-  of what it offers. `--demo` without `--state-dir` does not read the file either.
+- **A single-use worker reads only what protects the Mac**: `free-disk`, `pressure`, `warm-pressure` and
+  `warm-free-memory`, since its device fills the same disk and memory. It takes them as options, as
+  variables and from the file in its own state folder, and leaves every other key and variable alone:
+  its command says all of what it offers. `--demo` without `--state-dir` does not read the file either.
 - `Settings.json` in the same folder holds [the app's settings](standalone.md#settings-without-the-app)
   and is another file.
 
@@ -509,8 +607,9 @@ variable it leaves out.
 - The hub's settings in the tables above, except the secrets below.
 - The Mac's settings: the variables of [its settings file](#a-macs-settings-file),
   `TETHER_SIM_DEVICE_SET`, `TETHER_SIMULATOR_NETWORK`,
-  `TETHER_ALLOW_DISPLAY_SLEEP`, `TETHER_ANDROID_EMULATOR_TRANSPORT`, and the size variables
-  `TETHER_MAX_SIZE`, `TETHER_IOS_MAX_SIZE`, `TETHER_ANDROID_MAX_SIZE` and `TETHER_MAX_SIZE_LAN`.
+  `TETHER_ALLOW_DISPLAY_SLEEP`, `TETHER_ANDROID_EMULATOR_TRANSPORT`, and the picture's
+  `TETHER_MAX_SIZE`, `TETHER_IOS_MAX_SIZE`, `TETHER_ANDROID_MAX_SIZE`, `TETHER_MAX_SIZE_LAN`,
+  `TETHER_IOS_FPS` and `TETHER_ANDROID_FPS`.
 - The workers' `TETHER_ANDROID_AGENT_DEX` (see
   [An Android worker without a Mac](#an-android-worker-without-a-mac)).
 - `TETHER_MCP_SOCKET` goes into the unit as `--socket`.
@@ -520,8 +619,9 @@ Secrets never go into a unit. `install` refuses while `TETHER_HUB_TOKEN` is set 
 `TETHER_HUB_SMTP_PASSWORD` or `TETHER_HUB_SMTP_PASS` is set for the hub (create the administrator
 first; name the SMTP password's file in `TETHER_HUB_SMTP_PASSWORD_FILE`). It leaves out
 `TETHER_HUB_ADMIN_TOKEN`, `TETHER_HUB_API_TOKEN`, `TETHER_HUB_RUN_TOKEN` and `TETHER_AUTH_TOKEN`.
-`TETHER_DEVICE`, `TETHER_FLEET_SESSION`, `TETHER_HUB_ADMIN_TOKEN_FILE`,
-`TETHER_HUB_API_TOKEN_FILE` and `TETHER_HUB_URL` belong to the commands a person runs.
+`TETHER_DEVICE`, `TETHER_FLEET_AGENT`, `TETHER_FLEET_BOOKING`, `TETHER_FLEET_RUN`,
+`TETHER_FLEET_SESSION`, `TETHER_HUB_ADMIN_TOKEN_FILE`, `TETHER_HUB_API_TOKEN_FILE` and
+`TETHER_HUB_URL` belong to the commands a person runs.
 
 ## An Android worker without a Mac
 
@@ -554,7 +654,7 @@ reads from `TETHER_HUB_TOKEN` only:
 | `--fleet-baseline <name@version>` | required | The pool's Android baseline to make the device from. One for iOS is refused. |
 | `--fleet-worker-warm` | off | Start the device before joining the hub. Needs `--idle`. |
 | `--idle <duration>` (or `--fleet-worker-idle`) | none | Give up a device nobody took in this time. |
-| `--allow <tools>` | none | What agents may do without being asked, such as `install_app,clear_app_data`, or `all`. The workers file sets it with `limits.approve`. |
+| `--allow <tools>` | none | What agents may do without being asked, such as `install_app,launch_app`, or `all`. Everything else is refused, because nobody is at this machine. What erases data, such as `clear_app_data`, is refused even when it is named here. The workers file sets it with `limits.approve`. |
 | `--load-limit <percent>` | 80 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
 | `--memory-limit <percent>` | off | The same for memory alone, whatever the hub says. |
 | `--max-lease <duration>` | none | End a lease after this time even when its agent is busy. |
@@ -566,12 +666,13 @@ covers erasing a device.
 
 **What this host does not offer.** The device is for agents: a browser cannot control it, because
 hands-on control needs a Mac, though pictures of a lease and its
-[watch link](fleet-runs.md) work. [Files and ports](fleet-files-and-ports.md),
-adb for the holder, videos of a flow, folding, the on-screen keyboard switch and shutting the
-device down while it starts are refused or missing from its capabilities, so
-`--capabilities` never picks this host for them. It names its processor's native code: `abi_x86_64`
-on an x86-64 machine, and a build that only holds `arm64-v8a` code is refused there before it is
-installed.
+[watch link](fleet-runs.md) work. [Files and ports](fleet-files-and-ports.md), adb for the holder,
+[commands in the emulator](fleet-device-control.md#run-a-command-in-an-emulator), videos of a flow,
+folding, the on-screen keyboard switch and shutting the device down while it starts are refused or
+missing from its capabilities, so `--capabilities` never picks this host for them. It names its
+processor's native code: `abi_x86_64` on an x86-64 machine, and a build that only holds `arm64-v8a`
+code is refused there before it is installed. Most
+[steps inside the held device](fleet-device-control.md#on-a-linux-worker) work.
 
 One worker process holds one emulator for one lease. It keeps everything in its own folder (mode
 0700): its own `ANDROID_AVD_HOME`, and its own adb server listening on a Unix socket in that folder,
@@ -604,7 +705,7 @@ worker closes that way before it offers a device:
 
 | | On a Mac | On Linux |
 | --- | --- | --- |
-| What closes it | The emulator's process runs in a sandbox (`sandbox-exec`) that refuses every connection to the Mac itself. | Firewall rules inside Android, set over adb and read back before the device is offered and every 30 seconds. |
+| What closes it | The emulator's process runs in a sandbox (`sandbox-exec`) that refuses every connection to the Mac itself, and IPv6 to anywhere. | Firewall rules inside Android, set over adb and read back before the device is offered and every 30 seconds. |
 | Whom it holds against | Everything in the guest, a root shell included. | Every app. Not a shell on the device: whoever has one can become root and remove the rules. |
 | What stays open | Port 8081 (Metro) and port 53 (a name server), TCP and UDP. | Port 8081 (TCP) and port 53. |
 | The Mac's or the machine's address on the local network | Closed as well. | Open: a service that listens on it is reachable, as from any other machine. |
@@ -624,7 +725,9 @@ and so do [port rules](fleet-files-and-ports.md) where a host offers them.
   is, since its adb daemon asks for a key.
 - A lease with its network blocked reaches nothing at all, on both systems.
 - Restarting Android ends the emulator, and with it the lease.
-- The machine's network and the internet stay reachable, as from the machine itself.
+- The machine's network and the internet stay reachable, as from the machine itself. On a Mac that
+  is over IPv4 only, because the sandbox cannot tell every IPv6 way to write the Mac's own address
+  from other addresses. An app that needs a server with nothing but IPv6 does not reach it.
 
 Close the rest yourself:
 
@@ -669,7 +772,24 @@ table inet tether_fleet {
 | `TETHER_HUB_ADMIN_TOKEN`, `TETHER_HUB_ADMIN_TOKEN_FILE` | none | The [administrator token](fleet-hub.md#from-another-computer) of `tether-fleet admin`, or the private file (`chmod 600`, yours alone) that holds it. No other command uses them. |
 | `TETHER_FLEET_HEADERS_FILE` | none | A private JSON file (`chmod 600`) of at most 8 headers an access proxy in front of the hub asks for, sent with every request and WebSocket to the hub. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs). |
 | `TETHER_FLEET_SESSION` | set by `tether-fleet run` | The ID of the held device session, given to the test command that `run` starts. |
+| `--run <id>`, `TETHER_FLEET_RUN` | [from CI](fleet-cli.md#group-a-jobs-bookings), else none | The run that `bookings create`, `device connect` and the MCP server put their bookings into, so that `bookings close-run` ends them together. An ID from `bookings new-id`. `--run` wins over the variable, and the variable over CI. `--no-run` books without one. |
+| `--agent-label <text>`, `TETHER_FLEET_AGENT` | the MCP client's name, else none | Which agent or script this is, 1 to 80 printable characters. The hub shows it to you and to administrators beside the booking or hold. It grants nothing. |
 | `--json` | off | Prints machine-readable output. |
+
+[`tether-fleet setup agent`](fleet-agents.md#3-connect-an-agent) takes `--hub`, `--token-file`,
+`--json`, the switches of `mcp` and these. It reads `TETHER_HUB_API_TOKEN`,
+`TETHER_HUB_API_TOKEN_FILE` and `TETHER_FLEET_HEADERS_FILE` only to name them in the entry, never
+their values.
+
+| Option or variable | Default | What it does |
+| --- | --- | --- |
+| `--scope user\|project` | `user` | Your account's configuration, or that of the project in the current folder. |
+| `--write` | off | Makes the change that is shown. |
+| `--remove` | off | Takes the entry and the skill out again. |
+| `--home <folder>` | `HOME` | Another folder in place of your home folder, to try the command out. `CODEX_HOME`, `COPILOT_HOME` and `CLAUDE_CONFIG_DIR` are not read then. |
+| `CODEX_HOME` | `~/.codex` | Where Codex keeps your configuration. |
+| `COPILOT_HOME` | `~/.copilot` | Where VS Code's agent keeps your configuration and skills. |
+| `CLAUDE_CONFIG_DIR` | none | When set, the entry for your Claude Code account is printed and not written. |
 
 When the hub refuses a token that came from a file, the command reads the file again once and
 repeats the refused request with the new token. So a long MCP server or a device hold goes on after
@@ -705,6 +825,9 @@ days, or does not expire. See [Connect agents and CI](fleet-agents.md#2-create-a
 | `--allow-clear-state` | Clearing an app's data. |
 | `--allow-files <folder>` | Keeping [files on the held device's Mac](fleet-files-and-ports.md), with local paths inside this folder only. |
 | `--allow-ports` | Connecting `localhost` ports of the held device with this machine ([Files and ports](fleet-files-and-ports.md#the-device_ports-tool)). |
+| `--allow-device-changes` | Reading and changing the held device's apps, permissions and settings, and sending it notifications ([Work inside the held device](fleet-device-control.md#work-inside-the-held-device)). |
+| `--allow-logs` | Reading the held device's logs and crash reports. |
+| `--allow-guest-commands` | [Running commands](fleet-device-control.md#run-a-command-in-an-emulator) in the shell of a held Android emulator that is deleted with its hold. |
 | `--share-live` | Sharing the live view with the run's viewers. |
 | `--live-grid` | With Fleet MCP `--share-live`, showing the unredacted screen and redacted steps in Sessions to every signed-in teammate. Off by default. |
 | `--share-verified-flows` | Showing watchers of the live view the names and verified YAML of flows (selectors, app IDs and non-secret input). Needs `--share-live` and `--allow-clear-state`. |
@@ -722,6 +845,7 @@ Each switch but `--allow-screenshots` needs `--allow-devices`.
 | `--hub`, `--session`, `--build` | none | The hub, an existing session, the build to install. |
 | `--no-install` | off | Skips installing the build. |
 | `--no-record` | off | Does not record the run on the hub. |
+| `--retention none` | off | Uses only devices that are deleted afterwards, and [keeps nothing of them](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind): no run record and no `--share-…` option. Needs `--hub`. |
 | `--parallel <n>` | 1 | How many devices run at once: 1 to 16. |
 | `--queue-seconds <n>` | see [Flow runs](fleet-runs.md) | How long to wait in a device's queue: 1 to 3600, and at most the hub's `queue-wait-max`. Needs `--parallel`, and must fit within `--admission-timeout`. |
 | `--admission-timeout <seconds>` | 600 | How long to wait for a Mac to take the session; 0 tries once; at most 86400. |
@@ -752,6 +876,8 @@ commands act on it. See [Hold a device from the shell](fleet-cli.md#hold-a-devic
 | Option or variable | Default | What it does |
 | --- | --- | --- |
 | `TETHER_FLEET_DEVICE` | none | The device session a `device` command acts on when `--name` is not given. Without either, the only session on the machine. |
+| `TETHER_FLEET_BOOKING` | written by `device env` | The booking that holds the device, for your own scripts. No command reads it. |
+| `--shell <sh\|fish\|powershell\|json>` | `sh` | How `device env` writes the variables. |
 | `--name <name>`, `-n` | see above | The device session to act on: 1 to 40 letters, digits, `.`, `_` or `-`. |
 | `--lease-seconds <n>` | the hub's `lease-default` | Connection time from the attachment: 1 to 43200, up to the hub's `lease-max`. Where the hub has no default, 600 or the hub's longest booking if that is shorter. With `--physical`, the longest hold the hub lists for the phone. |
 | `--max-lease-seconds <n>` | the lease; the hub's longest booking with `--keep` | The total that renewals may reach: 1 to 43200, up to the hub's `lease-max`. |
@@ -762,6 +888,7 @@ commands act on it. See [Hold a device from the shell](fleet-cli.md#hold-a-devic
 | `--bind-pid <pid>` | none | Disconnects when this process exits. Its start time is checked, so a reused number does not count. |
 | `--allow-screenshots`, `--allow-installs`, `--allow-clear-state`, `--allow-recordings`, `--share-live`, `--live-grid`, `--share-verified-flows` | off | What the session may do, as for the MCP server. Fixed when connecting. |
 | `--allow-files <folder>`, `--allow-ports` | off | [Files and ports](fleet-cli.md#files-and-ports-from-the-shell) of the held device. Not with `--physical`. Fixed when connecting. |
+| `--allow-device-changes`, `--allow-logs`, `--allow-guest-commands` | off | [Work inside the held device](fleet-device-control.md#work-inside-the-held-device). Not with `--physical`. Fixed when connecting. |
 | `$XDG_STATE_HOME/tether/fleet-devices` | `~/.local/state/tether/fleet-devices` | The private folder (mode 700) that holds each session's record, lock, log and socket. Sessions that ended more than a day ago are removed when you connect. |
 
 ### The `doctor` command
@@ -814,7 +941,9 @@ separate. See [One supervisor for a Mac's workers](fleet-disposable-workers.md#o
 | `limits.approve` | none | Tools agents may use without approval on the Mac, as for `tether serve --allow`. |
 | `targets[].baseline` | required, or the next row | A saved baseline, `name@version`, best with `#digest`. Each baseline once; 1 to 16 targets. |
 | `targets[].platform`, `targets[].model`, `targets[].os` | none | In place of `baseline`, all three together: `ios` or `android`, a device model or profile, and an OS version or API level. The recipe is made from what is installed. |
-| `targets[].ready` | required | Unused devices of this baseline to keep, 1 to 16; held devices do not count once every target has `ready` devices. |
+| `targets[].create` | none | In place of a baseline: `platform` (`ios` or `android`), `models` and `os`, each a list of 1 to 32 patterns, for devices that are [made on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand). Each set of rules once. Needs a Mac. |
+| `targets[].slots` | required with `create` | How many workers wait for such a booking or serve one: 1 to 16. |
+| `targets[].ready` | required, not with `create` | Unused devices of this baseline to keep, 1 to 16; held devices do not count once every target has `ready` devices. |
 | `targets[].started` | 0 | How many free devices to boot ahead: a number up to `ready`, or `"learn"` (which counts held devices too). |
 | `targets[].most` | none | With `"learn"`: the most to boot ahead, 1 to `ready`. |
 
@@ -864,7 +993,7 @@ None of these can be changed. (Limits an operator can change are in the hub tabl
 | Installations and removals the hub remembers; lists | 32; 8 |
 | Time a Mac has to take an installation; to answer a list | 60 seconds; 150 seconds |
 | Size of a Mac's `config.json` | 64 KiB |
-| Heartbeat of a Mac's control channel; silence after which it counts as lost | 15 seconds; 45 seconds |
+| Heartbeat of a Mac's control channel; silence after which it counts as lost | 15 seconds; 45 seconds. See [the two graces](#a-lost-connection-and-the-two-graces) |
 | Time a new Mac has to say hello; time for a write | 10 seconds; 5 seconds |
 | Size of one control message | 1 MiB |
 | Circuits waiting to be joined by a Mac | 32 |
@@ -885,6 +1014,7 @@ None of these can be changed. (Limits an operator can change are in the hub tabl
 | Review hook destinations | 32 |
 | Alert destinations; alerts to one an hour; of those about one Mac; alerts waiting to be sent; single alerts kept while the database cannot take them | 16; 30; 10; 1,000; 256 |
 | Events a Mac keeps while it cannot send them; before its link starts; time a retiring worker waits for them to go; events the hub takes from one Mac a minute | 256; 32; 3 seconds; 120 |
+| Events the supervisor of a worker pool keeps for the hub; size of their file; how far back one may be dated | 256; 256 KiB; 30 days |
 | Review hook retries; how long they continue; timeout of one | 15 seconds, 1, 5, 30 minutes, 2 and 6 hours; 24 hours; 10 seconds |
 | Devices a Mac reports | 500 |
 | Addresses in a forwarded chain the hub reads | 16 |

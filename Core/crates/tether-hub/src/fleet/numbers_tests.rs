@@ -266,6 +266,7 @@ fn a_worker_tells_how_its_prepared_device_stands_and_an_older_one_does_not() {
         device: Some("one".into()),
         reason: None,
         count: None,
+        more: None,
     };
     // Events of a connection that is over say nothing about this one.
     shared.note_warmed("new", mac + 1, std::slice::from_ref(&warmed));

@@ -226,7 +226,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             throw DeviceError.backendUnavailable("This emulator reports no gRPC port. Start it from Tether or set TETHER_ANDROID_BACKEND to auto.")
         }
         let adbPort = emulator.adbPort
-        let adb = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
+        let adb = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load(emulator: emulator.avdName))
         var controller: EmulatorController?
         var opened = false
         defer {
@@ -237,7 +237,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         }
         let reconnect: @Sendable () async throws -> any AdbTransport = {
             try owner?.verify(emulator)
-            let socket = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
+            let socket = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load(emulator: emulator.avdName))
             do {
                 try owner?.verify(emulator)
                 return socket
@@ -2071,11 +2071,16 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     public func setSimulatedLocation(_ location: GeoLocation?) async throws {
-        state.withLock { state in
-            state.routeTask?.cancel()
+        let route = state.withLock { state in
+            let task = state.routeTask
+            task?.cancel()
             state.routeTask = nil
             state.simulatedLocation = location
+            return task
         }
+        // A point may already be on its way to the emulator. Send the replacement
+        // only after that request ends, including when restoring a Fleet hold.
+        await route?.value
         if let location { try await sendLocation(location) }
     }
 
@@ -2091,7 +2096,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     public func playRoute(_ route: [GeoLocation], speed: Double) async throws {
         guard let first = route.first else { return }
-        try await sendLocation(first)
+        try await setSimulatedLocation(first)
         let task = Task { [weak self] in
             var previous = first
             for point in route.dropFirst() {
@@ -2105,7 +2110,9 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
                         latitude: previous.latitude + (point.latitude - previous.latitude) * progress,
                         longitude: previous.longitude + (point.longitude - previous.longitude) * progress)
                     try? await self.sendLocation(here)
-                    self.state.withLock { $0.simulatedLocation = here }
+                    self.state.withLock { state in
+                        if !Task.isCancelled { state.simulatedLocation = here }
+                    }
                 }
                 previous = point
             }

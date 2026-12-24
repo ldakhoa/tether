@@ -2,13 +2,16 @@ import Foundation
 import Security
 import TetherCore
 
-/// The RSA key this Mac's adb clients sign in to devices with (`~/.android/adbkey`).
+/// The RSA key an adb client signs in to a device with: this Mac's (`~/.android/adbkey`), or the
+/// one made for a single emulator of a worker (`WorkerAdbKey`).
 ///
-/// The emulator passes the matching public key (`adbkey.pub`) to the device at boot, so a
-/// connection signed with it is accepted without a prompt on the device. Tether only reads the
-/// key; when there is none, the emulator creates one the first time it starts.
+/// The emulator passes the matching public key to the device at boot, so a connection signed with
+/// it is accepted without a prompt on the device. Tether only reads this Mac's key; when there is
+/// none, the emulator creates one the first time it starts.
 struct AdbKey: @unchecked Sendable {
     let privateKey: SecKey
+    /// The file it was read from.
+    var file: URL?
 
     /// Where adb keeps its key: `ANDROID_USER_HOME`, then `ANDROID_SDK_HOME/.android`, then
     /// `~/.android`.
@@ -27,7 +30,16 @@ struct AdbKey: @unchecked Sendable {
             throw DeviceError.backendUnavailable(
                 "There is no adb key at \(url.path(percentEncoded: false)). Start any emulator once (it creates the key), then try again.")
         }
-        return try AdbKey(pem: pem)
+        var key = try AdbKey(pem: pem)
+        key.file = url
+        return key
+    }
+
+    /// The key to sign in to the emulator named `emulator` with. There is none for a worker's
+    /// emulator that does not run.
+    static func load(emulator: String) throws -> AdbKey {
+        guard DedicatedEmulator.isWorkerName(emulator) else { return try load() }
+        return try load(from: WorkerAdbKey.file(emulator: emulator))
     }
 
     init(pem: String) throws {

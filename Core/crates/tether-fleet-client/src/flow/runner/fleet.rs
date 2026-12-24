@@ -26,7 +26,7 @@ use super::{
 use crate::devices::Row;
 use crate::fleet_mcp::devices::{Connection, OpenError, QueueWait, valid_image};
 use crate::flow::{
-    fleet::{Fleet, Selection, group_queued},
+    fleet::{Fleet, Selection, Unkept, group_queued},
     live, replay,
     video::{Capture, Publisher},
 };
@@ -49,6 +49,7 @@ const CLAIM: Duration = Duration::from_secs(25).saturating_add(metadata::LONGEST
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
 const INSTALL_NEEDS_APPROVAL: &str = "Build installation needs approval on the Mac, and nobody there could give it. Start that Mac's host with --allow install_app (for example tether serve --hub <origin> --fleet-agent-access --detached --allow install_app, or the same options on tether hub serve --join), or have someone at the Mac approve the install in Tether and choose Always.";
 const INSTALL_DECLINED: &str = "The Mac declined the build installation, or the device hold ended. Ask the person at the Mac, or start its host with --allow install_app.";
+const INSTALL_NO_ROOM: &str = "The Mac has less free disk space than it keeps free, so it did not install the build. Free some space on that Mac, or use another one.";
 const INSTALL_FAILED: &str = "Build installation failed on the Mac. Check that the build is for this device (platform, architecture and minimum OS), and that the Mac allows installs: --allow install_app on a standalone host, or an approval in the Tether app.";
 
 /// What to say about a device that the hub or the Mac did not give. The hub's own sentence, when
@@ -74,6 +75,9 @@ fn install_problem(reply: &Reply) -> Option<&'static str> {
         }
         Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_DECLINED => {
             Some(INSTALL_DECLINED)
+        }
+        Reply::Failed { message } if message == tether_hub_link::agent::INSUFFICIENT_DISK => {
+            Some(INSTALL_NO_ROOM)
         }
         _ => Some(INSTALL_FAILED),
     }
@@ -321,7 +325,9 @@ impl Device {
         let timed = !fleet.admission_timeout.is_zero();
         let deadline = started + fleet.admission_timeout;
         let mut queued = None;
-        if let Some(seconds) = fleet.queue_seconds {
+        if let Some(seconds) = fleet.queue_seconds
+            && fleet.unkept.is_none()
+        {
             let expires = started + Duration::from_secs(seconds);
             let pool = alternates.ok_or(REFUSED)?;
             queued = device.runtime.block_on(async {
@@ -343,10 +349,24 @@ impl Device {
         let mut refreshed = false;
         let mut granted = false;
         loop {
-            let row = &selection.row;
             let claim = if let Some(connection) = queued.take() {
                 Some(Ok(connection))
+            } else if let Some(unkept) = &fleet.unkept {
+                let over = || {
+                    fleet.stop.is_cancelled()
+                        || drained.is_cancelled()
+                        || (timed && Instant::now() >= deadline)
+                };
+                let claim = device.claim_unkept(fleet, unkept, selection, &over);
+                if fleet.stop.is_cancelled() {
+                    return Err(CANCELLED);
+                }
+                if drained.is_cancelled() {
+                    return Ok(None);
+                }
+                Some(claim)
             } else {
+                let row = &selection.row;
                 device.runtime.block_on(async {
                     let connect = async {
                         if last.is_some() {
@@ -372,6 +392,7 @@ impl Device {
                     }
                 })?
             };
+            let row = &selection.row;
             // Only explicit admission responses may redirect a worker. A lost
             // connection or a boot attempt permanently rules out reselection.
             let available_elsewhere = match &claim {
@@ -380,7 +401,9 @@ impl Device {
                     message == tether_hub_link::agent::RESERVED
                 }
                 _ => false,
-            };
+            } || (fleet.unkept.is_some()
+                && matches!(&claim, Some(Err(error))
+                    if error.refusal().code().map(exit_status) == Some(exit::NO_DEVICE)));
             if !granted
                 && available_elsewhere
                 && Instant::now() < deadline
@@ -461,6 +484,13 @@ impl Device {
                             device.timing.boot = Some(boot_start.elapsed());
                             return Ok(Some(device));
                         }
+                        // This device is deleted once it is let go: ask again on the same hold.
+                        Reply::Waiting { reason } if fleet.unkept.is_some() => {
+                            device.timing.grants -= 1;
+                            queued = device.connection.take();
+                            std::thread::sleep(Duration::from_secs(2));
+                            reason
+                        }
                         Reply::Waiting { reason } => {
                             device.release()?;
                             reason
@@ -487,6 +517,39 @@ impl Device {
                 return Err(EXPIRED);
             }
         }
+    }
+
+    /// Books one of the devices of `selection` with retention `none` and attaches it.
+    fn claim_unkept(
+        &self,
+        fleet: &Fleet,
+        unkept: &Unkept,
+        selection: &mut Selection,
+        over: &dyn Fn() -> bool,
+    ) -> Result<Connection, OpenError> {
+        let booked = fleet
+            .book_unkept(unkept, selection, over)
+            .map_err(|problem| {
+                OpenError::Refused(problem.message().to_owned(), Some(problem.refusal.clone()))
+            })?;
+        let connection = self.runtime.block_on(async {
+            let open = Connection::open_booking(
+                &fleet.dialer,
+                &fleet.token,
+                &booked.id,
+                &selection.row.id,
+                &booked.revision,
+            );
+            tokio::select! {
+                biased;
+                _ = fleet.stop.cancelled() => Err(CANCELLED.into()),
+                result = timeout(CLAIM, open) => result.unwrap_or_else(|_| Err(REFUSED.into())),
+            }
+        });
+        if connection.is_err() {
+            fleet.cancel_booking(&booked.id);
+        }
+        connection
     }
 
     fn exchange(&mut self, request: &Request) -> Result<Reply, &'static str> {

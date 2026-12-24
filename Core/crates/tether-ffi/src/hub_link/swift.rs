@@ -1,11 +1,13 @@
 //! What Swift implements for the hub's agents, as `tether-device-agent` asks for it: the Mac's
 //! device sessions ([`FfiHubLinkHost`]) and its devices' ports ([`FfiDevicePorts`]).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use tether_device_agent::{
-    AgentHost, DevicePorts, HoldAnswer, HoldRequest, StartAnswer, VideoAnswer, VideoRequest,
+    AgentHost, DevicePorts, HoldAnswer, HoldRequest, HoldRestore, StartAnswer, VideoAnswer,
+    VideoRequest,
 };
 use tether_hub_link::lease::ports::broker::{Family, Socket};
 
@@ -13,6 +15,7 @@ use super::{
     FfiAgentAccess, FfiAgentRequest, FfiFlowVideoRequest, FfiFlowVideoResult, FfiHubLinkHost,
 };
 use crate::device_holds::FfiStartAnswer;
+use crate::{on_runtime, runtime};
 
 /// A TCP socket on this Mac's loopback interface, as the process that owns it sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -39,15 +42,51 @@ pub trait FfiDevicePorts: Send + Sync {
     /// The loopback port the adb daemon of emulator `device` answers on, while it runs.
     async fn adb_port(&self, device: String) -> Option<u16>;
 
-    /// `token` signed with this Mac's adb key.
-    async fn adb_sign(&self, token: Vec<u8>) -> Option<Vec<u8>>;
+    /// `token` signed with the adb key that emulator `device` trusts.
+    async fn adb_sign(&self, device: String, token: Vec<u8>) -> Option<Vec<u8>>;
+}
+
+/// What a hold changed on its device and has to be put back before the next owner gets it.
+#[derive(uniffi::Object)]
+pub struct FfiHoldRestore(HoldRestore);
+
+#[uniffi::export]
+impl FfiHoldRestore {
+    /// Waits for a step that is still on its way, puts everything back and says whether all of it
+    /// is. After false it can be called again and goes on with what is left. The work goes on
+    /// when the caller stops waiting.
+    pub async fn run(&self) -> bool {
+        let restore = self.0.clone();
+        on_runtime(async move { restore.run().await }).await
+    }
+}
+
+/// Hands `host` what an ended run of this Mac did not put back. The device's agents wait for it
+/// from before this returns.
+pub(super) fn hand_over_leftovers(
+    lease: &Path,
+    tools: &Arc<tether_core::tools::ToolHost>,
+    host: &Arc<dyn FfiHubLinkHost>,
+) {
+    let sessions: Arc<dyn AgentHost> = Arc::new(Sessions(host.clone()));
+    for (device, restore) in tether_device_agent::take_leftovers(lease, tools, &sessions) {
+        let host = host.clone();
+        runtime().spawn(async move {
+            host.restore_leftover(device, Arc::new(FfiHoldRestore(restore)))
+                .await;
+        });
+    }
 }
 
 /// The Mac's device sessions.
 pub(super) struct Sessions(pub Arc<dyn FfiHubLinkHost>);
 
 /// What the Mac knows of its devices' ports.
-pub(super) struct Ports(pub Arc<dyn FfiDevicePorts>);
+struct Ports(Arc<dyn FfiDevicePorts>);
+
+pub(super) fn ports(ports: Arc<dyn FfiDevicePorts>) -> Arc<dyn DevicePorts> {
+    Arc::new(Ports(ports))
+}
 
 #[async_trait]
 impl AgentHost for Sessions {
@@ -88,6 +127,20 @@ impl AgentHost for Sessions {
 
     async fn release(&self, device: String, owner: String) {
         self.0.release_agent(device, owner).await;
+    }
+
+    fn single_use(&self) -> bool {
+        self.0.single_use()
+    }
+
+    async fn restore_after_hold(
+        &self,
+        device: String,
+        owner: String,
+        restore: HoldRestore,
+    ) -> bool {
+        let restore = Arc::new(FfiHoldRestore(restore));
+        self.0.restore_after_hold(device, owner, restore).await
     }
 
     async fn flow_video(
@@ -131,7 +184,7 @@ impl DevicePorts for Ports {
         self.0.adb_port(device).await
     }
 
-    async fn adb_sign(&self, token: Vec<u8>) -> Option<Vec<u8>> {
-        self.0.adb_sign(token).await
+    async fn adb_sign(&self, device: String, token: Vec<u8>) -> Option<Vec<u8>> {
+        self.0.adb_sign(device, token).await
     }
 }

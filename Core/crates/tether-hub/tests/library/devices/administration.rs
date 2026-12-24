@@ -401,6 +401,21 @@ async fn more_than_one_hold_ends_only_with_yes_and_each_only_once() {
         assert_eq!(receipt["reason"], REASON);
     }
     events(&fleet, &admin, "admin.hold-released", 2).await;
+    for row in events(&fleet, &admin, "booking.released", 2).await {
+        assert_eq!(row["reason"], "ended-by-administrator", "{row}");
+    }
+
+    // The journal tells one that its own client ended from those.
+    let own = id(0, 4);
+    ok(client.post(&booking(&own), select(&row, "own")).await);
+    client.until(&own, "reserved").await;
+    ok(client
+        .post(&format!("{}/cancel", booking(&own)), json!({}))
+        .await);
+    until_held(&fleet, &admin, 0).await;
+    let ended = events(&fleet, &admin, "booking.released", 3).await;
+    let mine = ended.iter().find(|row| row["booking"] == own.as_str());
+    assert_eq!(mine.unwrap()["reason"], "cancelled", "{ended:?}");
 
     // A hold its own client ends at the same moment is over either way.
     ok(client.post(&booking(&third), select(&row, "last")).await);
@@ -780,6 +795,109 @@ async fn an_administrator_token_works_only_while_everything_behind_it_stands() {
         code(&key, &[]).await == StatusCode::UNAUTHORIZED
     })
     .await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn an_administrator_token_follows_the_events_while_it_works() {
+    let mut fleet = Fleet::start("admin-stream").await;
+    let admin = admin(&fleet).await;
+    let stream = "/api/v1/admin/events/stream";
+    let (id, key) = admin_token(&fleet, &admin).await;
+    let bearer = format!("Bearer {key}");
+    let headers = [("authorization", bearer.as_str())];
+    let mut open = fleet.listen(stream, &headers).await;
+    assert_eq!(open.status, StatusCode::OK);
+    open.until("\"hub.started\"").await;
+    // The history says that it was read with this token, and the listener hears of that too.
+    open.until(&format!("\"actor\":\"{id}\"")).await;
+    assert!(!open.text.contains(&key));
+
+    let devices = format!("Bearer {}", token(&fleet, &admin, true).await);
+    for (refused, status) in [
+        (vec![], StatusCode::UNAUTHORIZED),
+        (
+            vec![("authorization", devices.as_str())],
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            vec![headers[0], ("x-forwarded-for", "192.0.2.4")],
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let answer = fleet.listen(stream, &refused).await;
+        assert_eq!(answer.status, status, "{:?}", answer.headers);
+    }
+    // The page's own routes take no administrator token for it.
+    let answer = fleet.listen("/api/operations/events/stream", &headers);
+    assert_eq!(answer.await.status, StatusCode::FORBIDDEN);
+
+    allow_tokens(&fleet, false);
+    open.ended().await;
+    allow_tokens(&fleet, true);
+    let mut again = None;
+    eventually("the setting allows it", async || {
+        let answer = fleet.listen(stream, &headers).await;
+        let allowed = answer.status == StatusCode::OK;
+        again = Some(answer);
+        allowed
+    })
+    .await;
+    end_token(&fleet, &id);
+    again.unwrap().ended().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn the_hubs_log_is_read_with_an_administrator_token_and_without_its_private_lines() {
+    let mut fleet = Fleet::start("admin-logs").await;
+    let admin = admin(&fleet).await;
+    let logs = "/api/v1/admin/logs";
+    let (_, key) = admin_token(&fleet, &admin).await;
+    tether_hub::log_error("could not read /Users/someone/zebra.json for 192.0.2.4");
+    let mut read = Value::Null;
+    // Turning the tokens on is such a line.
+    eventually("the setting that changed is logged", async || {
+        read = ok(with(&fleet, &key, &format!("{logs}?limit=1000&format=text"), &[]).await);
+        read["text"].as_str().unwrap().contains("admin-tokens")
+    })
+    .await;
+    assert!(read["keptHere"].as_u64().unwrap() >= 1, "{read}");
+    for line in read["lines"].as_array().unwrap() {
+        let text = line["text"].as_str().unwrap();
+        for private in ["zebra", "/", "@", "192.0.2.4", "127.0.0.1", key.as_str()] {
+            assert!(!text.contains(private), "{text}");
+        }
+    }
+    assert!(!read["text"].as_str().unwrap().contains("zebra"));
+    let failures = ok(with(&fleet, &key, &format!("{logs}?level=error"), &[]).await);
+    for line in failures["lines"].as_array().unwrap() {
+        assert_eq!(line["level"], "error", "{line}");
+    }
+
+    // Whoever is signed in on the page does not get it, and no other token does.
+    assert_eq!(fleet.get(logs, &admin).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(fleet.get(logs, "").await.status, StatusCode::UNAUTHORIZED);
+    let fields = json!({"action":"token","name":"Ops","operations":true,"host":false,
+        "write":false,"devices":false});
+    let operations = ok(send(&fleet, &admin, "POST", "/api/account", fields).await);
+    for other in [
+        token(&fleet, &admin, true).await,
+        operations["token"].as_str().unwrap().to_owned(),
+    ] {
+        let answer = with(&fleet, &other, logs, &[]).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    }
+    for bad in [
+        "level=loud",
+        "limit=0",
+        "limit=1001",
+        "since=yesterday",
+        "path=x",
+    ] {
+        let answer = with(&fleet, &key, &format!("{logs}?{bad}"), &[]).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
     fleet.stop().await;
 }
 

@@ -195,7 +195,10 @@ impl Listener {
                         if let Some(replacement) = replacement {
                             active = replacement;
                             sender.send_replace(active.clone());
-                            log("loaded the new HTTPS certificate");
+                            crate::log_open(
+                                crate::LogLevel::Info,
+                                "loaded the new HTTPS certificate",
+                            );
                         } else if !recheck {
                             continue;
                         }
@@ -209,7 +212,10 @@ impl Listener {
                         Some(message) => crate::log_error(&format!(
                             "HTTPS certificate recheck failed. Keeping the last valid certificate until it expires. {message}"
                         )),
-                        None => log("HTTPS certificate recheck succeeded"),
+                        None => crate::log_open(
+                            crate::LogLevel::Info,
+                            "HTTPS certificate recheck succeeded",
+                        ),
                     }
                 }
                 problem = error;

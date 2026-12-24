@@ -16,6 +16,8 @@ import TetherCore
     /// routed to a device, writing down every request.
     final class RecordingAdbServer: Sendable {
         let requests = Mutex<[String]>([])
+        /// Off, it answers as a web server on adb's port would.
+        let speaksAdb = Mutex(true)
         let port: Int
         private let listener: Int32
 
@@ -68,6 +70,10 @@ import TetherCore
                   let body = read(client, length) {
                 let request = String(decoding: body, as: UTF8.self)
                 requests.withLock { $0.append(request) }
+                guard speaksAdb.withLock({ $0 }) else {
+                    write(client, "HTTP/1.1 400 Bad Request\r\n\r\n")
+                    return
+                }
                 if request == "host:devices-l" {
                     let list = """
                         \(LabSerialFilterTests.enrolled) device usb:1-1 product:lab model:Test_Phone device:lab transport_id:1
@@ -113,5 +119,23 @@ import TetherCore
         defer { server.close() }
         let backend = AndroidPhysicalBackend(server: AdbServerClient(port: server.port, adbExecutable: { nil }))
         #expect(Set(try await backend.devices().map(\.id)) == [DeviceID(Self.enrolled), DeviceID(Self.other)])
+    }
+
+    @Test func anotherProgramOnTheAdbPortIsToldOnceUntilAServerAnswersAgain() async throws {
+        let server = try RecordingAdbServer()
+        defer { server.close() }
+        let refusals = Mutex(0)
+        let backend = AndroidPhysicalBackend(server: AdbServerClient(
+            port: server.port, adbExecutable: { nil }, refused: { refusals.withLock { $0 += 1 } }
+        ))
+        _ = try await backend.devices()
+        #expect(refusals.withLock { $0 } == 0)
+        for expected in 1...2 {
+            server.speaksAdb.withLock { $0 = false }
+            for _ in 0..<2 { await #expect(throws: DeviceError.self) { _ = try await backend.devices() } }
+            #expect(refusals.withLock { $0 } == expected)
+            server.speaksAdb.withLock { $0 = true }
+            #expect(try await backend.devices().count == 2)
+        }
     }
 }

@@ -41,6 +41,9 @@ pub enum HostError {
     /// The worker folder, the SDK or a program the host needs is not usable.
     #[error("{0}")]
     Setup(String),
+    /// A folder of the worker belongs to somebody else, is open to others or is no folder.
+    #[error("{0}")]
+    NotPrivate(String),
     #[error(
         "Another worker already uses this folder. Stop it first, or give this one its own folder."
     )]
@@ -70,7 +73,9 @@ impl From<HostError> for DeviceError {
         match error {
             HostError::Device(error) => error,
             HostError::TimedOut(what) => DeviceError::TimedOut(what),
-            HostError::Setup(message) => DeviceError::BackendUnavailable(message),
+            HostError::Setup(message) | HostError::NotPrivate(message) => {
+                DeviceError::BackendUnavailable(message)
+            }
             other => DeviceError::OperationFailed(other.to_string()),
         }
     }

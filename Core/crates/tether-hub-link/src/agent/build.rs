@@ -52,12 +52,32 @@ impl Platform {
     }
 }
 
+/// What the hub takes a build to be for. The Mac installs it only on a device of that kind, so a
+/// mistake on one side alone never puts a build on the wrong one.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// A simulator or an emulator. Left out of the message, which an older Mac then still reads.
+    #[default]
+    Virtual,
+    /// A lab phone. Sent only to a Mac that lists [`crate::lab::FEATURE_LAB_BUILDS`].
+    Device,
+}
+
+impl Target {
+    fn is_virtual(&self) -> bool {
+        *self == Self::Virtual
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Build {
     pub id: i64,
     pub platform: Platform,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Target::is_virtual")]
+    pub target: Target,
 }
 
 pub fn sha256_hex(bytes: &[u8; 32]) -> String {
@@ -73,6 +93,7 @@ pub fn sha256_hex(bytes: &[u8; 32]) -> String {
 #[derive(Clone)]
 pub struct Staged {
     pub(super) receipt: String,
+    target: Target,
     file: Arc<StagedFile>,
 }
 
@@ -81,12 +102,46 @@ struct StagedFile {
     /// How the device's work with the build ended ([`Staged::ended`]).
     end: Mutex<End>,
     _directory: tempfile::TempDir,
-    _permit: SemaphorePermit<'static>,
+    permit: Mutex<Option<SemaphorePermit<'static>>>,
 }
 
 impl Staged {
     pub fn path(&self) -> &Path {
         &self.file.path
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+
+    /// Gives back this copy's room among the copies of running installs, for a holder that keeps
+    /// the file after the install. It must bound such copies itself.
+    pub fn kept(&self) {
+        let mut permit = self
+            .file
+            .permit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *permit = None;
+    }
+
+    /// A build as the hub would have sent it, for the tests of the crates that install one. The
+    /// file's name says which platform it is for.
+    #[doc(hidden)]
+    pub fn for_tests(name: &str, contents: &[u8], target: Target) -> Self {
+        let directory = tempfile::tempdir().expect("a temporary folder");
+        let path = directory.path().join(name);
+        std::fs::write(&path, contents).expect("a staged file");
+        Self {
+            receipt: "1:test".into(),
+            target,
+            file: Arc::new(StagedFile {
+                path,
+                end: Mutex::new(End::Known),
+                _directory: directory,
+                permit: Mutex::new(None),
+            }),
+        }
     }
 
     /// Say whether the device may still work with this build once the agent answered: the Mac's
@@ -162,11 +217,12 @@ pub(super) async fn stage(
     }
     Ok(Some(Staged {
         receipt: format!("{id}:{}", sha256_hex(&digest)),
+        target: build.target,
         file: Arc::new(StagedFile {
             path,
             end: Mutex::new(End::Known),
             _directory: directory,
-            _permit: permit,
+            permit: Mutex::new(Some(permit)),
         }),
     }))
 }
@@ -174,6 +230,31 @@ pub(super) async fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_on_a_virtual_device_reads_the_same_to_an_older_mac() {
+        let build = |target| Build {
+            id: 7,
+            platform: Platform::Ios,
+            bytes: 9,
+            target,
+        };
+        let text = |target| serde_json::to_string(&build(target)).unwrap();
+        assert_eq!(
+            text(Target::Virtual),
+            r#"{"id":7,"platform":"ios","bytes":9}"#
+        );
+        assert_eq!(
+            text(Target::Device),
+            r#"{"id":7,"platform":"ios","bytes":9,"target":"device"}"#
+        );
+        let older: Build = serde_json::from_str(&text(Target::Virtual)).unwrap();
+        assert_eq!(older.target, Target::Virtual);
+        assert!(
+            serde_json::from_str::<Build>(r#"{"id":7,"platform":"ios","bytes":9,"target":"tv"}"#)
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn staging_requires_exact_id_length_and_digest_and_removes_the_copy() {
@@ -198,6 +279,7 @@ mod tests {
                         id,
                         bytes,
                         platform: Platform::Ios,
+                        target: Target::Device,
                     },
                     1024,
                 )
@@ -221,6 +303,12 @@ mod tests {
                 let path = file.path().to_owned();
                 assert_eq!(path.file_name().unwrap(), "build-1.ipa");
                 assert_eq!(std::fs::read(&path).unwrap(), contents);
+                assert_eq!(file.target(), Target::Device);
+                // A copy kept for later no longer takes the room of one that installs.
+                assert_eq!(copies().available_permits(), COPIES - 1);
+                file.kept();
+                assert_eq!(copies().available_permits(), COPIES);
+                assert!(path.exists());
                 drop(file);
                 assert!(!path.exists());
             } else {

@@ -48,6 +48,9 @@ pub struct FfiServerConfig {
     /// mirror. False by default.
     #[uniffi(default = false)]
     pub headless: bool,
+    /// The longest one command on a device may take. `None`: only the tools' own limits.
+    #[uniffi(default = None)]
+    pub command_timeout: Option<Duration>,
     /// The `build_history` store, shared with the app's Build tab. `None`:
     /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
     #[uniffi(default = None)]
@@ -148,6 +151,7 @@ impl FfiAgentServer {
         host.holds = holds.map(|h| Arc::new(DeviceHoldsAdapter(h)) as _);
         host.review_host = reviews.map(|r| Arc::new(ReviewHostAdapter(r)) as _);
         host.headless = config.headless;
+        host.command_timeout = config.command_timeout;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
         }

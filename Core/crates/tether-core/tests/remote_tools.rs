@@ -2349,6 +2349,7 @@ async fn fleet_builds_require_a_virtual_device_lease_and_install_approval() {
                 AgentClient::new("Fleet agent"),
                 device,
                 lease.clone(),
+                None,
                 path,
                 CancellationToken::new(),
             )
@@ -2430,6 +2431,7 @@ async fn a_fleet_install_has_its_own_time_after_the_question() {
                 AgentClient::new("Fleet agent"),
                 "FAKE-IPHONE",
                 lease,
+                None,
                 &uploaded("build-24.ipa"),
                 CancellationToken::new(),
             )

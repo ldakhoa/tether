@@ -465,6 +465,32 @@ async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_hold_that_keeps_nothing_is_neither_shared_nor_recorded_and_goes_on() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    let terms = Terms {
+        keep_nothing: true,
+        ..Terms::default()
+    };
+    tokio::spawn(serve_on(host, mac.clone(), terms));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    for tool in [SHARE, VIDEO_START] {
+        request(&mut client, tool).await;
+        assert!(
+            matches!(
+                reply(&mut client).await,
+                Reply::Failed { message } if message == NOTHING_KEPT
+            ),
+            "{tool}"
+        );
+    }
+    // What goes to the caller alone still does.
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_mac_without_live_views_refuses_one_and_keeps_the_hold() {
     let (mut client, mac) = connect_to(Mac {
         watching_off: true,
@@ -958,7 +984,7 @@ async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
         mac.revoked
             .store(expected == SessionEnd::RenewalDenied, Ordering::SeqCst);
         let mut trace = local::LeaseTrace::default();
-        let session = run_claimed(&mut host, &mac, false, IDLE, &mut trace);
+        let session = run_claimed(&mut host, &mac, Terms::default(), &mut trace);
         let driver = async {
             assert!(matches!(reply(&mut client).await, Reply::Ready));
             request(&mut client, "boot_device").await;
@@ -985,7 +1011,11 @@ async fn the_hold_ends_after_the_idle_time_the_hub_asked_for() {
         let (mut client, mut host) = duplex(4096);
         let mac = Mac::default();
         let mut trace = local::LeaseTrace::default();
-        let session = run_claimed(&mut host, &mac, false, idle, &mut trace);
+        let terms = Terms {
+            idle,
+            ..Terms::default()
+        };
+        let session = run_claimed(&mut host, &mac, terms, &mut trace);
         let driver = async {
             assert!(matches!(reply(&mut client).await, Reply::Ready));
             // A device action keeps the hold for the same time again.
@@ -1451,12 +1481,11 @@ async fn a_hold_whose_device_stopped_does_not_wait_for_its_holder_for_ever() {
     // An idle hold of this hub may last half an hour.
     let mac = Arc::new(Mac::default());
     let (mut client, host) = duplex(4096);
-    tokio::spawn(serve_idle(
-        host,
-        mac.clone(),
-        false,
-        Duration::from_secs(1800),
-    ));
+    let terms = Terms {
+        idle: Duration::from_secs(1800),
+        ..Terms::default()
+    };
+    tokio::spawn(serve_on(host, mac.clone(), terms));
     assert!(matches!(reply(&mut client).await, Reply::Ready));
     mac.stopped.store(true, Ordering::SeqCst);
     let started = Instant::now();

@@ -21,6 +21,7 @@ public struct TetherHost: Sendable {
     public let webInspector: WebInspectorClient
     private let recorder: SurfaceRecorder
     private let rollingBuffer: RollingBufferStore
+    private let capturing: @Sendable (DeviceID) async -> Bool
 
     /// `configure` supplies the host's controls, permissions and storage paths before the
     /// server is made. Disabling a tool there leaves the window's own service available.
@@ -54,6 +55,16 @@ public struct TetherHost: Sendable {
             lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: webInspector
         )
         configure(&options)
+        let capturing: @Sendable (DeviceID) async -> Bool = { [recording, network] id in
+            if await recording.activeRecordings().contains(where: { $0.deviceID == id }) { return true }
+            if let status = await network?.status(for: id), status.isCapturing || status.routeResetPending { return true }
+            return await rollingBuffer.isActive(id)
+        }
+        self.capturing = capturing
+        options.deviceInUse = { [inUse = options.deviceInUse] id in
+            if await capturing(id) { return true }
+            return await inUse(id)
+        }
         agentServer = TetherAgentServer(
             registry: registry, approvals: approvals, handoff: handoff, recording: recording,
             rollingBuffer: rollingBuffer,
@@ -72,6 +83,12 @@ public struct TetherHost: Sendable {
         )
         // Subscribe before the first call so browsers that pair later see earlier activity.
         activity = AgentActivityFeed(server: agentServer, address: socketURL, helper: helper, environment: helperEnvironment)
+    }
+
+    /// Whether the host records the device, captures its traffic or keeps its last frames, or
+    /// still has to undo a capture's settings on it.
+    public func isCapturing(_ id: DeviceID) async -> Bool {
+        await capturing(id)
     }
 
     /// Restore proxy routes first, even if finishing movies takes longer than the app can

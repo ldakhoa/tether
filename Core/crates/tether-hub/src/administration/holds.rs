@@ -139,8 +139,9 @@ fn all(shared: &Shared) -> Vec<Hold> {
                 (false, None) => "waiting",
             },
             host_name: label(&facts.host).or(facts.label),
-            host: Some(facts.host),
-            device: Some(facts.device),
+            // One that waits for any of several devices has none yet.
+            host: Some(facts.host).filter(|host| !host.is_empty()),
+            device: Some(facts.device).filter(|device| !device.is_empty()),
             device_name: facts.name,
             holder: (facts.token.as_ref())
                 .and_then(|id| tokens.get(id))
@@ -434,7 +435,7 @@ pub(super) fn release(shared: &Arc<Shared>, by: &By, body: &Value, text: bool) -
         // Bookings and connections are told now, while the authority just checked stands. A
         // person's session takes a request to the Mac, whose task checks once more.
         let asked = match &hold.handle {
-            Handle::Booking(key) => shared.bookings.end(key, reason.as_deref()),
+            Handle::Booking(key) => shared.bookings.end(shared, key, reason.as_deref()),
             Handle::Direct { operator, .. } => {
                 let first = !operator.is_asked();
                 operator.ask(reason.as_deref());

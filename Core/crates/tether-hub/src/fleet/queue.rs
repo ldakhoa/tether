@@ -1,5 +1,7 @@
 use super::{AgentLease, AgentPurpose, CircuitError, LiveHost, Shared, lock};
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tether_hub_link::refusal::Code;
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
@@ -28,6 +30,9 @@ pub(crate) struct Rank {
     pub priority: i32,
     /// Since when the request waits.
     pub since: Instant,
+    /// Tells this request from every other of the hub. One request may stand in line for several
+    /// devices of a Mac, and takes one place of the Mac's and its account's limit there.
+    request: u64,
 }
 
 impl Rank {
@@ -36,9 +41,11 @@ impl Rank {
     const STEP: i64 = 100;
 
     pub(crate) fn new(priority: i32) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
             priority,
             since: Instant::now(),
+            request: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -161,32 +168,42 @@ impl Queue {
             .is_some_and(|entry| ticket.is_none_or(|own| !Arc::ptr_eq(&entry.ready, own)))
     }
 
-    /// Why another request of `principal` cannot wait here now, if it cannot.
+    /// The different requests that wait here, those of `principal` only when one is given.
+    fn requests(&self, principal: Option<&str>) -> HashSet<u64> {
+        let now = Instant::now();
+        self.0
+            .iter()
+            .filter(|entry| entry.deadline > now)
+            .filter(|entry| principal.is_none_or(|principal| entry.principal == principal))
+            .map(|entry| entry.rank.request)
+            .collect()
+    }
+
+    /// Why another request of `principal` cannot wait here now, if it cannot. `own` is a request
+    /// that may wait here already, for another device: it has its place.
     pub(super) fn full(
         &self,
         limits: &crate::settings::Limits,
         principal: Option<&str>,
+        own: Option<Rank>,
     ) -> Option<Code> {
-        let now = Instant::now();
-        let waiting = || self.0.iter().filter(|entry| entry.deadline > now);
-        if waiting().count() >= limits.queue_per_mac {
+        let all = self.requests(None);
+        if own.is_some_and(|own| all.contains(&own.request)) {
+            return None;
+        }
+        if all.len() >= limits.queue_per_mac {
             return Some(Code::QueueFull);
         }
         principal
             .is_some_and(|principal| {
-                waiting()
-                    .filter(|entry| entry.principal == principal)
-                    .count()
-                    >= limits.queue_per_account
+                self.requests(Some(principal)).len() >= limits.queue_per_account
             })
             .then_some(Code::AccountQueueFull)
     }
 
-    /// How many requests of `principal` wait here.
-    pub(super) fn waiting_by(&self, principal: &str) -> usize {
-        let now = Instant::now();
-        let mine = |entry: &&Entry| entry.principal == principal && entry.deadline > now;
-        self.0.iter().filter(mine).count()
+    /// The requests of `principal` that wait here.
+    pub(super) fn waiting_by(&self, principal: &str) -> HashSet<u64> {
+        self.requests(Some(principal))
     }
 
     pub(super) fn wake(&self, device: &str) {
@@ -238,6 +255,7 @@ impl Drop for Ticket<'_> {
 impl LiveHost {
     fn available_for_queue(&self, device: &str) -> bool {
         !self.takes_no_grants()
+            && !self.creates
             && self.pending_circuits < super::MAX_PENDING_CIRCUITS
             && !self.agent_leases.contains_key(device)
             && self.agent_cold(device).is_some()
@@ -311,7 +329,10 @@ impl<'a> AgentLease<'a> {
 type Reservation<'a> = Result<(usize, AgentLease<'a>), CircuitError>;
 
 struct Candidate<'a, 'p> {
-    target: (&'a str, &'a str, &'a str),
+    host: &'a str,
+    device: &'a str,
+    revision: String,
+    ready: Arc<Notify>,
     index: usize,
     state: CandidateState<'a, 'p>,
 }
@@ -345,28 +366,70 @@ impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
     }
 
     pub(crate) fn append(&mut self, target: (&'a str, &'a str, &'a str)) {
-        self.pending.push(Candidate {
-            target,
-            index: self.count,
-            state: CandidateState::Join,
-        });
-        self.count += 1;
+        self.append_ticket(target, Arc::new(Notify::new()));
+    }
+
+    /// [`Self::append`] with the caller's own ticket, by which it can ask for the place in the
+    /// queue. The answer is the number the group gives the device.
+    pub(crate) fn append_ticket(
+        &mut self,
+        target: (&'a str, &'a str, &str),
+        ready: Arc<Notify>,
+    ) -> usize {
+        self.push(target, ready, CandidateState::Join)
     }
 
     /// Gives up the place for `target`, which the request may not have any more. The others keep
     /// theirs, and the group ends as unavailable when none is left.
     pub(crate) fn remove(&mut self, target: (&str, &str, &str)) {
-        self.pending.retain(|candidate| candidate.target != target);
+        self.pending.retain(|candidate| {
+            (
+                candidate.host,
+                candidate.device,
+                candidate.revision.as_str(),
+            ) != target
+        });
     }
 
     /// A probe that loses to another hold must never acquire a queue position or retry.
     pub(crate) fn probe_idle(&mut self, target: (&'a str, &'a str, &'a str)) {
+        self.push(target, Arc::new(Notify::new()), CandidateState::Probe);
+    }
+
+    fn push(
+        &mut self,
+        (host, device, revision): (&'a str, &'a str, &str),
+        ready: Arc<Notify>,
+        state: CandidateState<'a, 'p>,
+    ) -> usize {
+        let index = self.count;
         self.pending.push(Candidate {
-            target,
-            index: self.count,
-            state: CandidateState::Probe,
+            host,
+            device,
+            revision: revision.to_owned(),
+            ready,
+            index,
+            state,
         });
         self.count += 1;
+        index
+    }
+
+    /// Leaves the queue of device `index`. The other places stay as they are.
+    pub(crate) fn withdraw(&mut self, index: usize) {
+        self.pending.retain(|candidate| candidate.index != index);
+    }
+
+    /// Whether the group still waits for device `index`.
+    pub(crate) fn waits_for(&self, index: usize) -> bool {
+        self.pending
+            .iter()
+            .any(|candidate| candidate.index == index)
+    }
+
+    /// Whether nothing is left to wait for. A group that is polled then ends.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
     }
 }
 
@@ -387,19 +450,19 @@ impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
                 return Poll::Ready(Err(CircuitError::QueueExpired));
             }
             let candidate = &mut group.pending[index];
-            let (host, device, revision) = candidate.target;
+            let (host, device) = (candidate.host, candidate.device);
             let result = match &mut candidate.state {
                 CandidateState::Join => {
-                    candidate.state =
-                        CandidateState::Waiting(Box::pin(group.shared.wait_with_ticket(
-                            host,
-                            device,
-                            revision,
-                            group.principal,
-                            group.deadline,
-                            Arc::new(Notify::new()),
-                            group.rank,
-                        )));
+                    let (shared, principal) = (group.shared, group.principal);
+                    let (deadline, rank) = (group.deadline, group.rank);
+                    let (revision, ready) = (candidate.revision.clone(), candidate.ready.clone());
+                    candidate.state = CandidateState::Waiting(Box::pin(async move {
+                        shared
+                            .wait_with_ticket(
+                                host, device, &revision, principal, deadline, ready, rank,
+                            )
+                            .await
+                    }));
                     continue;
                 }
                 CandidateState::Full(timer) => {
@@ -422,7 +485,7 @@ impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
                     match group.shared.reserve_agent_for(
                         host,
                         device,
-                        revision,
+                        &candidate.revision,
                         Some(group.principal),
                     ) {
                         Err(CircuitError::AccountFull) => {
@@ -490,18 +553,29 @@ impl Shared {
         principal: &'p str,
         deadline: Instant,
     ) -> WaitGroup<'a, 'p> {
-        let mut group = WaitGroup {
-            shared: self,
-            principal,
-            deadline,
-            rank: Rank::new(0),
-            pending: Vec::new(),
-            count: 0,
-        };
+        let mut group = self.wait_group(principal, deadline, Rank::new(0));
         for candidate in candidates {
             group.append(candidate);
         }
         group
+    }
+
+    /// A group with nothing in it yet. With the `rank` of an earlier one it is the same request,
+    /// which has waited since then.
+    pub(crate) fn wait_group<'a: 'p, 'p>(
+        &'a self,
+        principal: &'p str,
+        deadline: Instant,
+        rank: Rank,
+    ) -> WaitGroup<'a, 'p> {
+        WaitGroup {
+            shared: self,
+            principal,
+            deadline,
+            rank,
+            pending: Vec::new(),
+            count: 0,
+        }
     }
 
     #[cfg(test)]
@@ -595,7 +669,7 @@ impl Shared {
             }
             let now = Instant::now();
             host.queue.0.retain(|entry| entry.deadline > now);
-            match host.queue.full(&self.limits(), Some(principal)) {
+            match host.queue.full(&self.limits(), Some(principal), Some(rank)) {
                 Some(Code::AccountQueueFull) => return Err(CircuitError::AccountQueueFull),
                 Some(_) => return Err(CircuitError::QueueFull),
                 None => {}

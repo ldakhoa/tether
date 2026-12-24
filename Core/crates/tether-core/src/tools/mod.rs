@@ -19,6 +19,7 @@ pub mod device_list;
 pub mod emulator_events;
 pub mod exec;
 mod gesture;
+pub mod guest;
 pub mod language;
 pub mod lease_operation;
 mod left_running;
@@ -31,6 +32,7 @@ pub mod network;
 mod picker;
 pub mod reach;
 pub mod remote;
+pub mod restore;
 pub mod review;
 mod routing;
 mod scroll;
@@ -85,6 +87,16 @@ pub enum ToolFailure {
     Denied(String),
     /// The call was cancelled.
     Cancelled,
+}
+
+/// How the failure of a command ends that ran into [`ToolHost::command_timeout`].
+const STOPPED_AT_LIMIT: &str = "It may have taken effect: look at the device before you repeat it.";
+
+impl ToolFailure {
+    /// Whether the command was stopped at the time limit the Mac's owner set.
+    pub fn stopped_at_limit(&self) -> bool {
+        matches!(self, Self::Failed(message) if message.ends_with(STOPPED_AT_LIMIT))
+    }
 }
 
 impl fmt::Display for ToolFailure {
@@ -240,6 +252,9 @@ pub struct ToolHost {
     pub remote_snapshots: remote::RemoteSnapshots,
     /// How long an approval question waits for an answer before the call gives up.
     pub approval_timeout: Duration,
+    /// The longest one command on a device may take once it is approved (`tether serve
+    /// --command-timeout`). `None`: only the tools' own limits count.
+    pub command_timeout: Option<Duration>,
     pub paths: HostPaths,
     /// Tether runs headless (`tether headless`): nobody sees its window or a mirror, so the
     /// instructions ask agents to show the person a screenshot when a task ends or fails.
@@ -315,6 +330,7 @@ impl ToolHost {
             remote_simulators: remote::RemoteSimulators::default(),
             remote_snapshots: remote::RemoteSnapshots::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
+            command_timeout: None,
             goals: Arc::new(crate::goal::Goals::new(paths.home.clone())),
             paths,
             headless: false,

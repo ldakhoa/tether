@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Synchronization
 import TetherAgent
 import TetherAndroid
 import TetherCore
@@ -11,6 +12,15 @@ import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
 import TetherViewProbe
+
+/// The browsers and devices paired with this Mac, for the host that is made before them.
+private final class PairedBrowsers: Sendable {
+    let remote = Mutex<LiveRemoteControl?>(nil)
+
+    func isUsing(_ id: DeviceID) async -> Bool {
+        await remote.withLock { $0 }?.isUsing(id) == true
+    }
+}
 
 /// Builds the environment the shipping app runs against.
 ///
@@ -52,6 +62,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         mode: Preferences.automationMode(), store: secrets.passcodeStore(), person: handoffs,
         unlockers: LiveServices.unlockers(registry: registry)
     )
+    // Remote control is made after the host, whose agent server runs its tools.
+    let browsers = PairedBrowsers()
     let host = TetherHost(
         registry: registry, approvals: approvals, handoff: automation,
         recordingOptions: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame,
@@ -64,6 +76,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         options.app = appControl
         options.browser = appControl
         options.deviceHolds = fleet
+        options.deviceInUse = { await browsers.isUsing($0) }
         // Headless runs retain the app's automation and settings without the window tools.
         options.headless = LaunchOptions.current.headless != nil
         options.screenGate = automation
@@ -86,6 +99,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let remote = LiveRemoteControl(
         registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: host.activity
     )
+    browsers.remote.withLock { $0 = remote }
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
@@ -94,17 +108,19 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             // longer than quitting waits, and must not hold up taking simulators off the proxy.
             async let fleetStopped: Void = fleet.stop(quitting: true)
             await host.stopCaptures()
-            // Simulators an agent made as temporary go with the app, by id. Quitting waits only a
-            // few seconds for this; what it misses stays on the record and goes at the next launch.
+            // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
+            // seconds for this; what it misses stays on the record and goes at the next launch.
             await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
             // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
             if Preferences.stopsSimulatorsOnQuit() {
                 let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
-                await withTaskGroup(of: Void.self) { group in
+                let stopped = await withTaskGroup(of: String?.self) { group in
                     for device in running {
-                        group.addTask { try? await registry.shutdown(device.id) }
+                        group.addTask { await (try? registry.shutdown(device.id)).map { device.id.rawValue } }
                     }
+                    return await group.reduce(into: [String]()) { ids, id in ids += id.map { [$0] } ?? [] }
                 }
+                await fleet.stoppedAtQuit(stopped)
             }
             await fleetStopped
         }

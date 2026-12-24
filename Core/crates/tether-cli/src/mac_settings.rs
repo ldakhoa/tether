@@ -6,8 +6,9 @@
 //! command reads the file and hands the daemon options; the daemon checks the values again and
 //! never opens the file. No tool and no hub can read or change it: it is this Mac's own.
 //!
-//! A disposable worker ([`is_worker`]) takes neither the file nor the variables. Its command line
-//! says all of what it offers, so a setting made for the ordinary Mac cannot change it.
+//! The command line of a disposable worker ([`is_worker`]) says all of what it offers, so a setting
+//! made for the ordinary Mac cannot change it. From the variables and the file it takes only what
+//! protects the Mac it runs on ([`PROTECT_KEYS`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -307,6 +308,118 @@ pub const TABLE: &[Setting] = &[
         capacity::check_timeout,
     ),
     Setting::new(
+        "command-timeout",
+        Some("TETHER_SERVE_COMMAND_TIMEOUT"),
+        capacity::OFF,
+        Apply::Restart,
+        "The longest one command on a device may take, 10s to 30m; or off. A tool's own shorter limit stays, and starting, creating and building have their own.",
+        capacity::check_command_timeout,
+    ),
+    Setting::new(
+        "ios-fps",
+        Some("TETHER_IOS_FPS"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The most frames per second a browser gets of iPhones and iPads, 1 to 60; or auto, as many as it asks for.",
+        capacity::check_fps,
+    ),
+    Setting::new(
+        "ios-max-size",
+        Some("TETHER_IOS_MAX_SIZE"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The longest side in pixels a browser gets of iPhones and iPads, 160 to 16384; off for no limit; or auto, the limit for every device.",
+        capacity::check_max_size,
+    ),
+    Setting::new(
+        "android-fps",
+        Some("TETHER_ANDROID_FPS"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The most frames per second a browser gets of Android devices, 1 to 60; or auto, 30 through a hub.",
+        capacity::check_fps,
+    ),
+    Setting::new(
+        "android-max-size",
+        Some("TETHER_ANDROID_MAX_SIZE"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The longest side in pixels a browser gets of Android devices, 160 to 16384; off for no limit; or auto, the limit for every device.",
+        capacity::check_max_size,
+    ),
+    Setting::new(
+        "adb",
+        Some("TETHER_SERVE_ADB"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The adb this Mac uses for real Android devices, as an absolute path; or auto, the first that runs here.",
+        capacity::check_adb,
+    ),
+    Setting::new(
+        "android-dns",
+        Some("TETHER_SERVE_ANDROID_DNS"),
+        capacity::AUTO,
+        Apply::Restart,
+        "Up to 4 DNS servers, by address, for the Android emulators Tether starts; or auto, what the emulator chooses.",
+        capacity::check_dns,
+    ),
+    Setting::new(
+        "android-grpc-port",
+        Some("TETHER_SERVE_ANDROID_GRPC_PORT"),
+        capacity::AUTO,
+        Apply::Restart,
+        "The one gRPC port of the Android emulators Tether starts, 1024 to 65535, so that only one emulator runs at a time; or auto, a free one.",
+        capacity::check_port,
+    ),
+    Setting::new(
+        "idle-shutdown",
+        Some("TETHER_SERVE_IDLE_SHUTDOWN"),
+        capacity::OFF,
+        Apply::Restart,
+        "How long a virtual device that Tether started may run while nobody holds, shows or waits for it, 1m to 24h; or off.",
+        capacity::check_idle_shutdown,
+    ),
+    Setting::new(
+        "idle-delete",
+        Some("TETHER_SERVE_IDLE_DELETE"),
+        capacity::OFF,
+        Apply::Restart,
+        "How long a virtual device that Tether made on this Mac may stay shut down and unused before it is deleted, 10m to 30d; or off. With less than free-disk left, an hour is enough.",
+        capacity::check_idle_delete,
+    ),
+    Setting::new(
+        "free-disk",
+        Some("TETHER_SERVE_FREE_DISK"),
+        "4G",
+        Apply::Restart,
+        "Disk space this Mac keeps free, 1G to 500G. Below it nothing new fills the disk: no new device, app install, recording or file copy.",
+        capacity::check_free_disk,
+    ),
+    Setting::new(
+        "pressure",
+        Some("TETHER_SERVE_PRESSURE"),
+        "critical",
+        Apply::Restart,
+        "The macOS memory pressure at which a start waits on a Mac that keeps sessions: off, warn or critical.",
+        capacity::check_pressure,
+    ),
+    Setting::new(
+        "warm-pressure",
+        Some("TETHER_SERVE_WARM_PRESSURE"),
+        "critical",
+        Apply::Restart,
+        "The same for a device that a disposable worker starts before anyone asks for it. A device started that way and not taken yet is given back at this pressure.",
+        capacity::check_pressure,
+    ),
+    Setting::new(
+        "warm-free-memory",
+        Some("TETHER_SERVE_WARM_FREE_MEMORY"),
+        capacity::OFF,
+        Apply::Restart,
+        "Memory that must be free before a disposable worker starts a device ahead, in percent from 1 to 90; or off.",
+        capacity::check_warm_free_memory,
+    ),
+    Setting::new(
         "allow-display-sleep",
         Some("TETHER_ALLOW_DISPLAY_SLEEP"),
         "off",
@@ -359,7 +472,25 @@ pub const OFFER_KEYS: &[&str] = &[
     "slim-start-timeout",
     "android-start-timeout",
     "create-timeout",
+    "command-timeout",
+    "ios-fps",
+    "ios-max-size",
+    "android-fps",
+    "android-max-size",
+    "adb",
+    "android-dns",
+    "android-grpc-port",
+    "idle-shutdown",
+    "idle-delete",
 ];
+
+/// The settings that keep the Mac itself working. A disposable worker fills the same disk and memory
+/// as any other device, so it takes these too.
+pub const PROTECT_KEYS: &[&str] = &["free-disk", "pressure", "warm-pressure", "warm-free-memory"];
+
+/// Settings whose variables are older than the file. The daemon always ignored a wrong one, so a wrong
+/// one stops no start.
+const PICTURE_KEYS: &[&str] = &["ios-fps", "ios-max-size", "android-fps", "android-max-size"];
 
 pub static SETTINGS: SettingsFile = SettingsFile {
     name: FILE,
@@ -368,6 +499,12 @@ pub static SETTINGS: SettingsFile = SettingsFile {
     table: TABLE,
     together,
 };
+
+/// Whether the daemon reads the variable of this setting itself. It inherits the variable, so an
+/// option that asks for the default has to reach it as well.
+fn is_read_as_variable(key: &str) -> bool {
+    key == "adb" || PICTURE_KEYS.contains(&key)
+}
 
 fn one_of(text: &str, label: &str, words: &[&str]) -> Result<(), String> {
     if words.contains(&text) {
@@ -451,6 +588,16 @@ fn check_disabled(text: &str, label: &str) -> Result<(), String> {
 
 /// The settings that are only right together.
 fn together(lookup: Lookup) -> Result<(), String> {
+    if let Some((port, by)) = lookup("android-grpc-port")
+        && port.trim() != capacity::AUTO
+        && let Some((count, label)) = lookup("android-devices")
+        && count.trim().parse::<u32>().is_ok_and(|count| count > 1)
+    {
+        return Err(format!(
+            "{label} is {}, and with {by} only one emulator runs at a time",
+            count.trim()
+        ));
+    }
     let Some((tiers, label)) = lookup("service-tiers") else {
         return Ok(());
     };
@@ -543,6 +690,9 @@ fn given(request: &Request, variable: &dyn Fn(&str) -> Option<String>) -> Given 
             if setting.key == "allow-display-sleep" && switch(&text, setting.key).is_err() {
                 text = "off".into();
             }
+            if PICTURE_KEYS.contains(&setting.key) && (setting.check)(&text, setting.key).is_err() {
+                return None;
+            }
             Some((setting.key, (text, Source::Variable)))
         })
         .collect()
@@ -563,28 +713,14 @@ pub fn resolve(
                 "--{key} is for a Mac that serves its own devices. A disposable worker offers the one device it makes"
             ));
         }
-        return Ok((request.clone(), Vec::new()));
+        return protect(request, variable);
     }
     let file = match folder(request, variable) {
         Some(folder) => SETTINGS.read(&folder)?,
         None => BTreeMap::new(),
     };
     let given = given(request, variable);
-    let lookup = |key: &str| {
-        if let Some((text, source)) = given.get(key) {
-            let label = match source {
-                Source::Variable => SETTINGS
-                    .find(key)
-                    .and_then(|setting| setting.variable)
-                    .unwrap_or(key)
-                    .to_owned(),
-                _ => format!("--{key}"),
-            };
-            return Some((text.clone(), label));
-        }
-        file.get(key)
-            .map(|text| (text.clone(), SETTINGS.label(key)))
-    };
+    let lookup = |key: &str| find(key, &given, &file);
     for setting in TABLE {
         if let Some((text, label)) = lookup(setting.key) {
             (setting.check)(&text, &label)?;
@@ -592,6 +728,46 @@ pub fn resolve(
     }
     together(&lookup)?;
     apply(request, &lookup, &given)
+}
+
+/// The value of `key` and the name of where it comes from: an option, a variable or the file.
+fn find(key: &str, given: &Given, file: &BTreeMap<String, String>) -> Option<(String, String)> {
+    if let Some((text, source)) = given.get(key) {
+        let label = match source {
+            Source::Variable => SETTINGS
+                .find(key)
+                .and_then(|setting| setting.variable)
+                .unwrap_or(key)
+                .to_owned(),
+            _ => format!("--{key}"),
+        };
+        return Some((text.clone(), label));
+    }
+    file.get(key)
+        .map(|text| (text.clone(), SETTINGS.label(key)))
+}
+
+/// A disposable worker's request with what protects the Mac filled in. The rest of the file is not
+/// for a worker, so nothing in it stops one.
+fn protect(
+    request: &Request,
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Request, Vec<String>), String> {
+    let file = match folder(request, variable) {
+        Some(folder) => SETTINGS.read_keys(&folder, PROTECT_KEYS)?,
+        None => BTreeMap::new(),
+    };
+    let given = given(request, variable);
+    let mut request = request.clone();
+    for key in PROTECT_KEYS {
+        if let Some(setting) = SETTINGS.find(key)
+            && let Some((text, label)) = find(key, &given, &file)
+        {
+            (setting.check)(&text, &label)?;
+            request.settings.insert(setting.key, text.trim().to_owned());
+        }
+    }
+    Ok((request, Vec::new()))
 }
 
 /// Puts the values into the request. They are valid; what is checked here is whether they go with
@@ -605,12 +781,14 @@ fn apply(
     let mut notes = Vec::new();
     let is_option = |key: &str| matches!(given.get(key), Some((_, Source::Option)));
     let mut settings = BTreeMap::new();
-    for key in OFFER_KEYS {
+    for key in OFFER_KEYS.iter().chain(PROTECT_KEYS) {
         let Some(setting) = SETTINGS.find(key) else {
             continue;
         };
         if let Some((text, _)) = lookup(key)
-            && (text != setting.default || *key == "service-tier")
+            && (text != setting.default
+                || *key == "service-tier"
+                || is_read_as_variable(key) && is_option(key))
         {
             settings.insert(setting.key, text.trim().to_owned());
         }
@@ -845,6 +1023,23 @@ mod tests {
             ("slim-start-timeout", ["30s", "2m", "15m"]),
             ("android-start-timeout", ["30s", "2m", "15m"]),
             ("create-timeout", ["30s", "3m", "15m"]),
+            ("command-timeout", ["30m", "2m", "10s"]),
+            ("ios-fps", ["24", "30", "60"]),
+            ("ios-max-size", ["720", "1280", "off"]),
+            ("android-fps", ["24", "30", "60"]),
+            ("android-max-size", ["720", "1280", "off"]),
+            ("adb", ["/opt/one/adb", "/opt/two/adb", "/opt/three/adb"]),
+            (
+                "android-dns",
+                ["192.0.2.53", "192.0.2.53,192.0.2.54", "2001:db8::53"],
+            ),
+            ("android-grpc-port", ["8554", "9000", "65535"]),
+            ("idle-shutdown", ["1m", "2h", "24h"]),
+            ("idle-delete", ["10m", "12h", "30d"]),
+            ("free-disk", ["1G", "20G", "500G"]),
+            ("pressure", ["warn", "off", "critical"]),
+            ("warm-pressure", ["warn", "off", "critical"]),
+            ("warm-free-memory", ["20", "35", "off"]),
             ("allow-display-sleep", ["on", "off", "on"]),
             ("component-installs", ["administrators", "bookings", "off"]),
             ("accept-android-licenses", ["on", "off", "on"]),
@@ -966,6 +1161,36 @@ mod tests {
             ("slim-start-timeout", vec!["", "29s", "16m"]),
             ("android-start-timeout", vec!["", "29s", "16m"]),
             ("create-timeout", vec!["", "29s", "16m", "auto"]),
+            ("command-timeout", vec!["", "9s", "31m", "0", "soon"]),
+            ("ios-fps", vec!["", "0", "61", "off", "29.97"]),
+            ("ios-max-size", vec!["", "159", "16385", "-1", "1280x720"]),
+            ("android-fps", vec!["", "0", "61", "off", "29.97"]),
+            (
+                "android-max-size",
+                vec!["", "159", "16385", "-1", "1280x720"],
+            ),
+            ("adb", vec!["", "adb", "./adb", "~/adb", "off"]),
+            (
+                "android-dns",
+                vec![
+                    "",
+                    "dns.example.com",
+                    "192.0.2.1,",
+                    "192.0.2.1,192.0.2.1",
+                    "0.0.0.0",
+                    "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5",
+                ],
+            ),
+            (
+                "android-grpc-port",
+                vec!["", "1023", "65536", "off", "+9000"],
+            ),
+            ("idle-shutdown", vec!["", "59s", "25h", "1d1h", "auto"]),
+            ("idle-delete", vec!["", "9m", "31d", "0", "auto"]),
+            ("free-disk", vec!["", "0", "4", "0.5G", "501G", "off"]),
+            ("pressure", vec!["", "on", "high", "4", "warning"]),
+            ("warm-pressure", vec!["", "on", "high", "4", "warning"]),
+            ("warm-free-memory", vec!["", "0", "91", "20G", "-5", "1.5"]),
             ("allow-display-sleep", vec!["", "maybe"]),
             ("component-installs", vec!["", "on", "everyone"]),
             ("accept-android-licenses", vec!["", "yes"]),
@@ -987,6 +1212,15 @@ mod tests {
                     assert_eq!(bench.value(&bench.request(), key), "off");
                     continue;
                 }
+                if PICTURE_KEYS.contains(&key) {
+                    let resolved = bench.resolve(&bench.request()).unwrap().0;
+                    assert!(resolved.settings.is_empty(), "{key} {value:?}");
+                    let bench = Bench::new();
+                    write_file(&bench, &serde_json::json!({key: value}));
+                    let error = bench.resolve(&bench.request()).unwrap_err();
+                    assert!(error.contains(key) && error.contains(FILE), "{error}");
+                    continue;
+                }
                 let error = bench.resolve(&bench.request()).unwrap_err();
                 assert!(error.contains(setting.variable.unwrap()), "{error}");
                 let bench = Bench::new();
@@ -995,6 +1229,48 @@ mod tests {
                 assert!(error.contains(key) && error.contains(FILE), "{error}");
             }
         }
+    }
+
+    /// The daemon inherits the variable, so it has to hear that the option does not want it.
+    #[test]
+    fn an_option_that_asks_for_the_default_picture_reaches_the_daemon() {
+        for key in PICTURE_KEYS {
+            let mut bench = Bench::new();
+            let variable = SETTINGS.find(key).unwrap().variable.unwrap();
+            assert!(!variable.starts_with("TETHER_SERVE_"));
+            bench.variables.insert(variable, "wrong".into());
+            write_file(&bench, &serde_json::json!({*key: "auto"}));
+            let request = bench.request();
+            assert!(bench.resolve(&request).unwrap().0.settings.is_empty());
+            let request = with_option(request, key, "auto");
+            assert_eq!(bench.resolve(&request).unwrap().0.settings[key], "auto");
+        }
+        let mut bench = Bench::new();
+        bench
+            .variables
+            .insert("TETHER_SERVE_ADB", "/opt/adb".into());
+        let request = with_option(bench.request(), "adb", "auto");
+        assert_eq!(bench.resolve(&request).unwrap().0.settings["adb"], "auto");
+    }
+
+    #[test]
+    fn a_fixed_emulator_port_leaves_room_for_one_emulator() {
+        let bench = Bench::new();
+        bench.config(&["set", "android-devices", "3"]).unwrap();
+        let error = bench
+            .config(&["set", "android-grpc-port", "9000"])
+            .unwrap_err();
+        assert!(
+            error.contains("only one emulator runs at a time"),
+            "{error}"
+        );
+        bench.config(&["set", "android-devices", "1"]).unwrap();
+        bench.config(&["set", "android-grpc-port", "9000"]).unwrap();
+        let request = with_option(bench.request(), "android-devices", "2");
+        let error = bench.resolve(&request).unwrap_err();
+        assert!(error.contains("--android-devices is 2"), "{error}");
+        let request = with_option(request, "android-grpc-port", "auto");
+        bench.resolve(&request).unwrap();
     }
 
     fn write_file(bench: &Bench, settings: &serde_json::Value) {
@@ -1104,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disposable_worker_takes_nothing_from_the_file_or_the_variables() {
+    fn a_disposable_worker_takes_only_what_protects_the_mac_from_the_file_and_the_variables() {
         for (key, [file, variable, _]) in samples() {
             let mut bench = Bench::new();
             bench.config(&["set", key, file]).unwrap();
@@ -1126,9 +1402,13 @@ mod tests {
                     ..bench.request()
                 },
             ] {
+                let mut expected = worker.clone();
+                if PROTECT_KEYS.contains(&key) {
+                    expected.settings.insert(key, variable.into());
+                }
                 assert_eq!(
                     bench.resolve(&worker).unwrap(),
-                    (worker.clone(), Vec::new()),
+                    (expected, Vec::new()),
                     "{key}"
                 );
                 if OFFER_KEYS.contains(&key) {
@@ -1136,9 +1416,13 @@ mod tests {
                     asked.settings.insert(key, file.into());
                     let error = bench.resolve(&asked).unwrap_err();
                     assert!(error.contains(&format!("--{key}")), "{error}");
+                } else if PROTECT_KEYS.contains(&key) {
+                    let mut asked = worker;
+                    asked.settings.insert(key, file.into());
+                    assert_eq!(bench.resolve(&asked).unwrap().0.settings[key], file);
                 }
             }
-            // Even a file that would stop an ordinary Mac.
+            // Even with a file that would stop an ordinary Mac.
             write_file(&bench, &serde_json::json!({"unknown": "x"}));
             let worker = Request {
                 fleet_simulator: Some("type@runtime".into()),
@@ -1146,6 +1430,28 @@ mod tests {
             };
             assert!(bench.resolve(&worker).is_ok());
         }
+    }
+
+    #[test]
+    fn a_disposable_worker_reads_the_file_where_no_variable_says_more() {
+        let mut bench = Bench::new();
+        bench.config(&["set", "warm-pressure", "warn"]).unwrap();
+        bench.config(&["set", "watching", "off"]).unwrap();
+        let worker = Request {
+            fleet_simulator: Some("type@runtime".into()),
+            ..bench.request()
+        };
+        let (resolved, notes) = bench.resolve(&worker).unwrap();
+        assert_eq!(
+            resolved.settings,
+            BTreeMap::from([("warm-pressure", "warn".to_owned())])
+        );
+        assert!(notes.is_empty());
+        bench
+            .variables
+            .insert("TETHER_SERVE_WARM_PRESSURE", "high".into());
+        let error = bench.resolve(&worker).unwrap_err();
+        assert!(error.contains("TETHER_SERVE_WARM_PRESSURE"), "{error}");
     }
 
     /// What a hub may install is this Mac's choice, so an `off` on the command line wins over the
@@ -1274,11 +1580,16 @@ mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        let mut offered = list(options, "offerOptions = [", "]");
-        let mut expected: Vec<String> = OFFER_KEYS.iter().map(|key| format!("--{key}")).collect();
-        offered.sort();
-        expected.sort();
-        assert_eq!(offered, expected);
+        for (name, keys) in [
+            ("offerOptions = [", OFFER_KEYS),
+            ("protectOptions = [", PROTECT_KEYS),
+        ] {
+            let mut theirs = list(options, name, "]");
+            let mut ours: Vec<String> = keys.iter().map(|key| format!("--{key}")).collect();
+            theirs.sort();
+            ours.sort();
+            assert_eq!(theirs, ours, "{name}");
+        }
         let slim = include_str!(
             "../../../../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorServiceTiers.swift"
         );

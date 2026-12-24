@@ -44,6 +44,12 @@ fn live_item(id: &str, live: &Live, names: &Names) -> Value {
         "device_id": facts.device, "device": facts.name, "model": facts.model,
         "platform": facts.platform, "started": live.started, "run_id": facts.run,
     });
+    if let Some(label) = &facts.purpose {
+        item["label"] = json!(label);
+    }
+    if let Some(agent) = &facts.agent {
+        item["agentLabel"] = json!(agent);
+    }
     if let Some(left) = live.left {
         item["ends_in_seconds"] = json!(left);
     }

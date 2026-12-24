@@ -28,6 +28,10 @@
 //! device that does not confirm it is quarantined while Tether tries again. They need no marker
 //! on the disk: each belongs to a socket of this process, and ends with it in a crash.
 //!
+//! A lab phone takes no channel, no files and no port rules, but its installs are operations like
+//! any other. Nothing here shuts a phone down, so one that met its time limit is over only once the
+//! phone's operator made sure of it ([`markers::may_still_run`]).
+//!
 //! A restart does not free a device. Each hold has markers on the disk ([`markers`]), so the next
 //! run keeps out the device of every folder it cannot delete, and of every operation that may
 //! still go on.
@@ -69,6 +73,7 @@ use super::{
     QUARANTINED_UNSURE, STALL, TOOL,
 };
 use crate::agent::{ClaimError, DeviceAgent, Rebuilt, Reply, Request, build};
+use crate::lab::{LAB_CLEANING, LAB_READY, LAB_UNFINISHED, valid_alias};
 use crate::protocol::DeviceSummary;
 
 /// Where a Mac that lets agents hold devices keeps track of the holds, and what its owner
@@ -80,6 +85,8 @@ pub struct LeaseConfig {
     pub folder: PathBuf,
     /// What a hold may do through a channel; empty offers none.
     pub features: Vec<Feature>,
+    /// The free disk space, in bytes, that files kept for a hold and copies to its device leave.
+    pub keep_free: u64,
 }
 
 /// The most holds a registry tracks at once. Each takes an agent circuit, which the connector
@@ -124,6 +131,7 @@ pub struct Registry {
     session: PathBuf,
     _lock: std::fs::File,
     features: Vec<Feature>,
+    keep_free: u64,
     free: FreeSpace,
     stall: Duration,
     slots: Mutex<HashMap<String, Slot>>,
@@ -378,6 +386,7 @@ impl Registry {
             session,
             _lock: lock_file,
             features,
+            keep_free: config.keep_free,
             free,
             stall,
             slots: Mutex::default(),
@@ -417,7 +426,12 @@ impl Registry {
 
     /// Why `device` takes no new hold, when it does not.
     fn quarantined_for(&self, device: &str) -> Option<&'static str> {
-        self.quarantine.reason(&markers::digest(device))
+        let reason = self.quarantine.reason(&markers::digest(device))?;
+        Some(if valid_alias(device) {
+            LAB_UNFINISHED
+        } else {
+            reason
+        })
     }
 
     /// Report a quarantined device as unavailable, unless what it says of itself, or the time,
@@ -426,6 +440,16 @@ impl Registry {
         self.quarantine
             .settle(&markers::digest(&device.id), &device.state);
         if let Some(reason) = self.quarantined_for(&device.id) {
+            if let Some(lab) = &mut device.lab {
+                // The lab closes the phone for the same operation and says so itself, unless it
+                // has not looked since.
+                if device.state == "unavailable" {
+                    return;
+                }
+                if lab.state == LAB_READY {
+                    lab.state = LAB_CLEANING.into();
+                }
+            }
             device.state = "unavailable".into();
             device.unavailable_reason = Some(reason.into());
             device.session = None;
@@ -723,7 +747,7 @@ async fn all_ended(operations: &[TaskTracker]) {
     }
 }
 
-fn random_name() -> String {
+pub(super) fn random_name() -> String {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
@@ -772,14 +796,19 @@ impl ScopedAgent {
             return Ok(());
         }
         let folder = self.registry.session.join(random_name());
+        // A hold that gets no channel still has its builds marked.
+        state.markers = Some(HoldMarkers::begin(&folder, &self.device)?);
+        if valid_alias(&self.device) {
+            // Nothing of a hold may stay on a lab phone, so it takes no channel.
+            return Ok(());
+        }
         let store = Store::sharing(
             folder.clone(),
             self.registry.free.clone(),
             self.registry.reserved.clone(),
+            self.registry.keep_free,
         );
         let (deliver, mut delivery) = oneshot::channel();
-        // A hold that gets no channel still has its builds marked.
-        state.markers = Some(HoldMarkers::begin(&folder, &self.device)?);
         {
             let mut slots = lock(&self.registry.slots);
             if slots.len() >= MAX_SLOTS {
@@ -1029,7 +1058,21 @@ impl DeviceAgent for ScopedAgent {
                 message: OLD_HUB.into(),
             };
         }
-        self.inner.call(request, cancel).await
+        let Some(build) = self.inner.kept_build(&request) else {
+            return self.inner.call(request, cancel).await;
+        };
+        let inner = self.inner.clone();
+        self.run_build(
+            &build,
+            false,
+            async move { inner.call(request, cancel).await },
+        )
+        .await
+        .unwrap_or_else(|failed| failed.reply)
+    }
+
+    fn kept_build(&self, request: &Request) -> Option<build::Staged> {
+        self.inner.kept_build(request)
     }
 
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply {

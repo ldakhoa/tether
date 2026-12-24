@@ -297,8 +297,9 @@ restrict tokens. Reusable guests can retain state across jobs.
 1. **List.** `GET /api/v1/devices` in `tether-hub/src/http/devices.rs` validates
    the Device control credential and filters the authorized inventory.
    `tether-hub-link/src/device_filter.rs` separates host flags from device
-   capabilities. Physical devices can be explicitly offered to browsers, but
-   Fleet automation targets virtual devices only.
+   capabilities. Physical devices can be explicitly offered to browsers. Fleet
+   automation targets virtual devices, and the
+   [lab phones](fleet-lab-phones.md) a Mac's operator enrolled when the request asks for them.
 2. **Select.** Keep the opaque key and revision together. A pinned request addresses
    `/api/v1/devices/<sessionId>`. Automatic selection can submit a bounded set
    of candidates to `/api/v1/devices/any`. The hub validates each offer. See

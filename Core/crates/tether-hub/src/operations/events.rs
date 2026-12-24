@@ -24,8 +24,9 @@ pub(crate) fn insert(transaction: &Connection, records: &[Record]) -> rusqlite::
         let mut insert = transaction.prepare_cached(
             "INSERT INTO ops_events
                 (at, event, host_id, label, booking, device, actor, reason, number, repeated,
-                 connection)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 connection, more, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT (origin) WHERE origin IS NOT NULL DO NOTHING",
         )?;
         for record in records {
             let detail = &record.detail;
@@ -43,6 +44,10 @@ pub(crate) fn insert(transaction: &Connection, records: &[Record]) -> rusqlite::
                 record
                     .connection
                     .map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+                (!detail.more.is_empty())
+                    .then(|| serde_json::to_string(&detail.more).ok())
+                    .flatten(),
+                record.origin,
             ])?;
         }
         transaction.execute(
@@ -52,6 +57,16 @@ pub(crate) fn insert(transaction: &Connection, records: &[Record]) -> rusqlite::
         )?;
     }
     Ok(())
+}
+
+/// The ids of the newest events that have one, at most `most`: see [`Record::origin`].
+pub(crate) fn origins(database: &Connection, most: usize) -> rusqlite::Result<Vec<String>> {
+    database
+        .prepare(
+            "SELECT origin FROM ops_events WHERE origin IS NOT NULL ORDER BY id DESC LIMIT ?1",
+        )?
+        .query_map([most as i64], |row| row.get(0))?
+        .collect()
 }
 
 /// Removes events older than `days` at `now`.
@@ -124,11 +139,20 @@ pub(crate) fn select(
     let event = query.event().map(Event::name);
     let host = query.host();
     let since = query.since();
-    let columns = "SELECT id, at, event, host_id, label, booking, device, actor, reason, number,
-                          repeated, connection FROM ops_events
-                   WHERE (?1 IS NULL OR event = ?1)
-                     AND (?2 IS NULL OR host_id = ?2 OR (host_id IS NOT NULL AND label = ?2))
-                     AND (?3 IS NULL OR at >= ?3)";
+    // `tether-hub logs` may be newer than the running hub, whose table has no such column yet.
+    let more: bool = database.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ops_events') WHERE name = 'more')",
+        [],
+        |row| row.get(0),
+    )?;
+    let more = if more { "more" } else { "NULL" };
+    let columns = format!(
+        "SELECT id, at, event, host_id, label, booking, device, actor, reason, number, repeated,
+                connection, {more} FROM ops_events
+         WHERE (?1 IS NULL OR event = ?1)
+           AND (?2 IS NULL OR host_id = ?2 OR (host_id IS NOT NULL AND label = ?2))
+           AND (?3 IS NULL OR at >= ?3)"
+    );
     let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Entry> {
         let name: String = row.get(2)?;
         Ok(Entry::from_row(
@@ -144,6 +168,10 @@ pub(crate) fn select(
                 actor: row.get(7)?,
                 reason: row.get(8)?,
                 number: row.get(9)?,
+                more: row
+                    .get::<_, Option<String>>(12)?
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
             },
             row.get::<_, i64>(10)?.max(0) as u64,
         ))

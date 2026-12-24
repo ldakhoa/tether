@@ -39,7 +39,7 @@ struct AndroidGuestFacts: Equatable, Sendable {
 
     /// Asks a booted emulator over its own adb port. Nil when it does not answer in time.
     static func read(_ emulator: RunningEmulator) async -> AndroidGuestFacts? {
-        guard let key = try? AdbKey.load(),
+        guard let key = try? AdbKey.load(emulator: emulator.avdName),
               let adb = try? await AdbConnection.connect(port: emulator.adbPort, key: key, timeout: .seconds(3))
         else { return nil }
         defer { adb.close() }

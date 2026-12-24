@@ -7,7 +7,8 @@
 //! listens on the Mac.
 //!
 //! The daemon also gives a shell, so a rule never leads to a port the daemon
-//! itself listens on. An app on the device could still pass a connection on to it.
+//! itself listens on. An app on the device could still pass a connection on to it. The commands a
+//! hold may run ([`shell`]) have connections of their own.
 //!
 //! The wire format is adb's own: packets of a 24-byte header and a payload, and streams that each
 //! have one unanswered write at most, which is what holds a fast sender back.
@@ -26,6 +27,8 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::super::Code;
 use super::{Arrivals, Io, PortDevice};
 
+pub mod shell;
+
 /// What signing in to the adb daemon of one held emulator takes.
 #[async_trait::async_trait]
 pub trait AdbLogin: Send + Sync + 'static {
@@ -33,7 +36,7 @@ pub trait AdbLogin: Send + Sync + 'static {
     /// emulator does not run.
     async fn port(&self) -> Option<u16>;
 
-    /// Sign `token` with this Mac's adb key.
+    /// Sign `token` with the adb key this emulator trusts.
     async fn sign(&self, token: Vec<u8>) -> Option<Vec<u8>>;
 }
 
@@ -70,7 +73,7 @@ const VERSION: u32 = 0x0100_0001;
 const TOKEN: u32 = 1;
 const SIGNATURE: u32 = 2;
 
-/// Greet the daemon on `socket`, and sign the token it asks this Mac to prove itself with.
+/// Greet the daemon on `socket`, and sign the token it asks for.
 async fn sign_in(mut socket: Box<dyn Io>, login: &dyn AdbLogin) -> Option<AdbSocket> {
     let greeting = Packet {
         // No optional features: the daemon then speaks the plain protocol below.
@@ -88,7 +91,7 @@ async fn sign_in(mut socket: Box<dyn Io>, login: &dyn AdbLogin) -> Option<AdbSoc
                     max_payload: packet.to as usize,
                 });
             }
-            // A second token means that the daemon does not know this Mac's key.
+            // A second token means that the daemon does not know the key.
             (AUTH, TOKEN) if !signed => {
                 signed = true;
                 let answer = Packet {

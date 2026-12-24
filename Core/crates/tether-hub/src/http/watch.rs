@@ -442,7 +442,11 @@ fn authorized(shared: &Shared, headers: &HeaderMap, run: Option<&str>) -> Result
     }
     let actor = library::authenticate(shared, &Method::POST, "runs", headers)?;
     if let Some(run) = run {
-        crate::runs::writable(&shared.history.database(), &actor, run)?;
+        let database = shared.history.database();
+        crate::runs::writable(&database, &actor, run)?;
+        crate::unkept::check_run(&database, run, &["watch", "0"], &Value::Null)?;
+    } else {
+        crate::unkept::check_watch(&shared.history.database(), &actor.id)?;
     }
     Ok(actor)
 }
@@ -466,7 +470,7 @@ pub(super) fn publish(
         shared.watches.register(run, slot, source, &actor.id)
     }) {
         Ok(id) => id,
-        Err(Error(status, message)) => return error(&shared, status, &message),
+        Err(failure) => return library::failed(&shared, &failure),
     };
     let publication = Publication { shared, id };
     let run = run.map(str::to_owned);

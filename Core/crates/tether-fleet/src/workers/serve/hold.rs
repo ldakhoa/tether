@@ -9,7 +9,7 @@ use tether_android_host::AndroidHost;
 use tether_android_host::host::HostState;
 use tether_core::device_holds::DeviceHolds;
 use tether_device_agent::{
-    AgentHost, HoldAnswer, HoldRequest, StartAnswer, VideoAnswer, VideoRequest,
+    AgentHost, HoldAnswer, HoldRequest, HoldRestore, StartAnswer, VideoAnswer, VideoRequest,
 };
 use tether_hub_link::admission::overload;
 use tether_hub_link::capacity::START_SECONDS;
@@ -429,6 +429,15 @@ impl AgentHost for Holds {
         {
             self.finish(&mut state);
         }
+    }
+
+    /// The device is deleted when its hold ends, so a step inside it leaves nothing to put back.
+    fn single_use(&self) -> bool {
+        true
+    }
+
+    async fn restore_after_hold(&self, _: String, _: String, _: HoldRestore) -> bool {
+        false
     }
 
     async fn flow_video(&self, _: String, _: String, _: VideoRequest) -> VideoAnswer {

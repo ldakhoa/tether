@@ -630,7 +630,7 @@ pub(crate) fn private_folder(path: &Path) -> Result<(), HostError> {
     }
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
-        return Err(HostError::Setup(format!(
+        return Err(HostError::NotPrivate(format!(
             "{} is not a folder.",
             path.display()
         )));
@@ -638,13 +638,13 @@ pub(crate) fn private_folder(path: &Path) -> Result<(), HostError> {
     // SAFETY: `geteuid` reads a process attribute.
     let user = unsafe { libc::geteuid() };
     if metadata.uid() != user {
-        return Err(HostError::Setup(format!(
+        return Err(HostError::NotPrivate(format!(
             "{} belongs to another user.",
             path.display()
         )));
     }
     if metadata.mode() & 0o077 != 0 {
-        return Err(HostError::Setup(format!(
+        return Err(HostError::NotPrivate(format!(
             "Other users can open {}. Run `chmod 700 {}` or choose another folder.",
             path.display(),
             path.display()
@@ -701,7 +701,9 @@ mod tests {
         let (_dir, root) = root();
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        let error = World::open(&root).unwrap_err().to_string();
+        let error = World::open(&root).unwrap_err();
+        assert!(matches!(error, HostError::NotPrivate(_)), "{error}");
+        let error = error.to_string();
         assert!(error.contains("chmod 700"), "{error}");
     }
 

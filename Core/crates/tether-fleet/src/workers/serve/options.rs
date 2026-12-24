@@ -48,7 +48,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "allow",
         "tools",
-        "What agents may do without being asked, such as install_app,clear_app_data, or all. \
+        "What agents may do without being asked, such as install_app,launch_app, or all. \
          Nobody can answer here: everything else that needs approval is refused.",
     ),
     Opt::value(

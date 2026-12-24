@@ -256,6 +256,7 @@ impl HostActions for ScriptedMac {
         Some(LeaseConfig {
             folder: self.files.clone()?,
             features: vec![Feature::Files],
+            keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
 

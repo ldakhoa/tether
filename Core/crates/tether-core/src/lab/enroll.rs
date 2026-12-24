@@ -406,6 +406,7 @@ pub async fn enroll(
             apps: kept,
             automatic: request.automatic,
             enrolled_at: earlier.as_ref().map_or(now, |known| known.enrolled_at),
+            checked_at: now,
         };
         file.holds.remove(&record.alias);
         if !new_apps.is_empty() && request.keep_new_apps == Some(false) {

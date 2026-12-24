@@ -78,6 +78,33 @@ pub(super) struct Selection {
     pub start_seconds: u64,
 }
 
+impl Selection {
+    /// Stands in while the devices of a selection are being booked.
+    fn none() -> Self {
+        Self {
+            host: String::new(),
+            alternatives: Vec::new(),
+            row: Row {
+                id: String::new(),
+                name: String::new(),
+                kind: String::new(),
+                platform: String::new(),
+                os: String::new(),
+                state: String::new(),
+                reason: None,
+            },
+            revision: None,
+            start_seconds: 0,
+        }
+    }
+}
+
+/// A booking whose device is reserved for the next 15 seconds.
+pub(super) struct Booked {
+    pub id: String,
+    pub revision: String,
+}
+
 pub(super) struct Fleet {
     pub stop: CancellationToken,
     pub dialer: Dialer,
@@ -89,6 +116,10 @@ pub(super) struct Fleet {
     pub admission_timeout: Duration,
     pub queue_seconds: Option<u64>,
     pub service_tier: Option<ServiceTier>,
+    /// Use only disposable devices that start from this baseline.
+    baseline: Option<String>,
+    /// The bookings of a run with `--retention none`; without it devices are claimed directly.
+    pub unkept: Option<Unkept>,
     /// Leave out devices that have one service tier only, when another is asked for.
     strict_tier: bool,
     pub live: bool,
@@ -103,6 +134,47 @@ pub(super) struct Fleet {
     mac: Option<String>,
     session: Option<String>,
     allow_clear: bool,
+}
+
+/// How a run with `--retention none` books its devices.
+pub(super) struct Unkept {
+    /// The longest booking the hub allows, which is what the run asks for.
+    pub lease_seconds: u64,
+    metadata: serde_json::Map<String, Value>,
+}
+
+/// What a run would send to the hub, and `--retention none` rules out.
+const SHARES: [&str; 6] = [
+    "share-live",
+    "share-video",
+    "share-screenshots",
+    "share-selectors",
+    "share-messages",
+    "record-hub",
+];
+
+impl Unkept {
+    fn read(parsed: &Parsed, client: &HttpClient) -> Result<Option<Self>, Problem> {
+        if !crate::choosing::keeps_nothing(parsed)? {
+            return Ok(None);
+        }
+        let status = match crate::library::token_status(client) {
+            Ok(status) if crate::choosing::names(&status, crate::choosing::KEEPS_NOTHING) => status,
+            Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
+            _ => return Err(crate::choosing::too_old("--retention")),
+        };
+        Ok(Some(Self {
+            lease_seconds: crate::choosing::ceiling(&status).unwrap_or(3600),
+            metadata: super::meta(parsed)?,
+        }))
+    }
+
+    /// The options that ask for something the hub would keep or show.
+    fn conflict(parsed: &Parsed) -> Option<&'static str> {
+        SHARES
+            .into_iter()
+            .find(|option| parsed.has(option) || parsed.value(option).is_some())
+    }
 }
 
 /// The apps of `GET /api/v1/launch-defaults` that get variables. `None` for an answer in a
@@ -193,6 +265,9 @@ impl Fleet {
             (super::MAX_OS, "maxOs"),
             (super::CAPABILITIES, "capabilities"),
             (super::TAG, "tag"),
+            (super::POOL, "pool"),
+            (crate::choosing::FORM, "form"),
+            (crate::choosing::IMAGE_TAG, "imageTag"),
         ] {
             if let Some(text) = parsed.value(option.long) {
                 if parsed.values(option.long).len() != 1 || parsed.value("hub").is_none() {
@@ -212,6 +287,9 @@ impl Fleet {
                 "admission-timeout",
                 "service-tier",
                 "keep",
+                "except",
+                "baseline",
+                "retention",
                 "strict-tier",
                 "platform",
                 "no-record",
@@ -241,6 +319,9 @@ impl Fleet {
             "admission-timeout",
             "service-tier",
             "keep",
+            "except",
+            "baseline",
+            "retention",
         ] {
             if parsed.values(option).len() > 1 {
                 return Err(format!("pass --{option} only once with --hub").into());
@@ -256,6 +337,11 @@ impl Fleet {
                 "do not combine --hub with MCP connection options, --record-hub or --build-id"
                     .into(),
             );
+        }
+        if parsed.value("retention").is_some()
+            && let Some(option) = Unkept::conflict(parsed)
+        {
+            return Err(format!("--{option} keeps or shows something of the device, which --retention none rules out").into());
         }
         let name = parsed.value("device");
         let session = parsed.value("session");
@@ -326,18 +412,13 @@ impl Fleet {
             .filter(|seconds| *seconds == 0.0 || (0.001..=86_400.0).contains(seconds))
             .map(Duration::from_secs_f64)
             .ok_or("--admission-timeout needs 0 or 0.001 to 86400 seconds")?;
-        let service_tier = match (parsed.value("service-tier"), parsed.value("keep")) {
-            (None, Some(_)) => return Err("--keep requires --service-tier lean or slim".into()),
-            (None, None) => None,
-            (Some(name), keep) => {
-                let features = keep
-                    .into_iter()
-                    .flat_map(|value| value.split(','))
-                    .map(|feature| feature.trim().to_owned())
-                    .collect();
-                Some(ServiceTier::new(name, features)?)
-            }
-        };
+        let service_tier = crate::choosing::tier(parsed, "keep", "except")?;
+        let baseline = parsed.value("baseline").map(str::to_owned);
+        tether_hub_link::choice::Match {
+            baseline: baseline.clone(),
+            ..Default::default()
+        }
+        .read()?;
         let strict_tier = parsed.has("strict-tier");
         if strict_tier
             && !service_tier
@@ -350,10 +431,19 @@ impl Fleet {
             text.parse::<u64>().ok().filter(|n| parallel.is_some() && (1..=LONGEST_WAIT_SECONDS).contains(n) && *n <= admission_timeout.as_secs())
                 .ok_or("--queue-seconds requires --parallel and 1 to 3600 seconds within --admission-timeout")
         }).transpose()?;
-        let client = HttpClient::hub(raw, "--hub", token)?;
+        let agent = crate::caller::agent(parsed)?;
+        let client = HttpClient::hub(raw, "--hub", token)?.with_agent_label(agent.clone());
+        // Such a hub names no Mac that takes the list, and does not record a run with one.
+        if service_tier.as_ref().is_some_and(ServiceTier::has_except)
+            && !crate::choosing::offers(&client, crate::choosing::BY_MATCH)?
+        {
+            return Err(crate::choosing::too_old("--except"));
+        }
+        let unkept = Unkept::read(parsed, &client)?;
         let dialer = Dialer::for_fleet(HubAddress::parse(raw).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?
             .with_metadata(&super::meta(parsed)?)
+            .with_agent_label(agent)
             .for_flow();
         let build = build_id
             .map(|id| Build::fetch(&client, id, !parsed.has("no-install")))
@@ -378,6 +468,8 @@ impl Fleet {
             admission_timeout,
             queue_seconds,
             service_tier,
+            baseline,
+            unkept,
             strict_tier,
             platform: platform.map(str::to_owned),
             name: name.map(str::to_owned),
@@ -387,6 +479,77 @@ impl Fleet {
             requires_ios: false,
             app_control: Vec::new(),
         }))
+    }
+
+    /// Books one of the devices of `selection`, which becomes the one it got, so that nothing of
+    /// it is kept. The hub waits for a busy one as long as `--queue-seconds` says.
+    pub fn book_unkept(
+        &self,
+        unkept: &Unkept,
+        selection: &mut Selection,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Booked, Problem> {
+        let mut first = std::mem::replace(selection, Selection::none());
+        let others = std::mem::take(&mut first.alternatives);
+        let mut choices = vec![first];
+        choices.extend(others);
+        let asked = self.unkept_booking(unkept, &choices);
+        let id = crate::library::booking_id();
+        let receipt = asked.and_then(|asked| {
+            crate::library::reserve(
+                &self.client,
+                &id,
+                Some(asked),
+                self.queue_seconds,
+                cancelled,
+            )
+        });
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(problem) => {
+                *selection = choices.remove(0);
+                selection.alternatives = choices;
+                return Err(problem);
+            }
+        };
+        let got = (choices.iter()).position(|one| receipt["sessionId"] == one.row.id.as_str());
+        *selection = choices.swap_remove(got.unwrap_or(0));
+        let revision = receipt["revision"].as_str().filter(|it| valid_session(it));
+        let (Some(_), Some(revision)) = (got, revision) else {
+            self.cancel_booking(&id);
+            return Err(Problem::new(
+                Code::HubTooOld,
+                "The hub does not say which device the booking got.",
+            ));
+        };
+        selection.revision = Some(revision.to_owned());
+        Ok(Booked {
+            id,
+            revision: revision.to_owned(),
+        })
+    }
+
+    fn unkept_booking(&self, unkept: &Unkept, choices: &[Selection]) -> Result<Value, Problem> {
+        let devices = choices
+            .iter()
+            .map(|one| Some(json!({"sessionId": one.row.id, "revision": one.revision.as_deref()?})))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| crate::choosing::too_old("--retention"))?;
+        let mut asked = json!({
+            "candidates": devices,
+            "retention": tether_hub_link::choice::KEEP_NOTHING,
+            "leaseSeconds": unkept.lease_seconds,
+            "waitSeconds": self.queue_seconds.unwrap_or(0),
+        });
+        if !unkept.metadata.is_empty() {
+            asked["metadata"] = json!(unkept.metadata);
+        }
+        Ok(asked)
+    }
+
+    /// Lets go of a booking that was not attached. One that was ends with its connection.
+    pub fn cancel_booking(&self, id: &str) {
+        let _ = crate::library::booking(&self.client, "cancel", id, Value::Null);
     }
 
     /// After a claim: says once in a run that the hub has no use for the metadata.
@@ -526,6 +689,7 @@ impl Fleet {
             .service_tiers
             .as_ref()
             .is_none_or(|accepted| accepted.iter().any(|name| name == tier.name()))
+            && (!tier.has_except() || entry.service_except)
     }
 
     fn select_devices(
@@ -595,8 +759,18 @@ impl Fleet {
             }
             if !self
                 .constraints
-                .matches_statement(&json!({"tags": entry.tags}))
+                .matches_statement(&json!({"tags": entry.tags, "pools": entry.pools}))
             {
+                continue;
+            }
+            if self
+                .baseline
+                .as_deref()
+                .is_some_and(|wanted| !entry.starts_from(wanted))
+            {
+                continue;
+            }
+            if self.unkept.is_some() && !entry.leaves_nothing() {
                 continue;
             }
             if !self.constraints.matches_metadata(
@@ -731,6 +905,18 @@ struct Device {
     /// The tags the device has from its Mac and from the hub; none from a hub from before.
     #[serde(default)]
     tags: Vec<Value>,
+    /// The groups the operator put the Mac in; none from a hub from before.
+    #[serde(default)]
+    pools: Vec<Value>,
+    /// What a disposable device starts from.
+    #[serde(default)]
+    baseline: Value,
+    /// Whether its Mac keeps nothing of a hold when asked.
+    #[serde(default)]
+    keeps_nothing: bool,
+    /// Whether the Mac turns off single services beside a tier's own.
+    #[serde(default)]
+    service_except: bool,
     /// The service tiers the Mac takes; absent when it takes all, or does not say.
     service_tiers: Option<Vec<Value>>,
     /// Absent at the usual time.
@@ -738,6 +924,18 @@ struct Device {
     state: String,
     busy: bool,
     hidden: bool,
+}
+
+impl Device {
+    /// Whether a booking with retention `none` can have it.
+    fn leaves_nothing(&self) -> bool {
+        self.keeps_nothing && self.traits["retention"] == "discarded"
+    }
+
+    fn starts_from(&self, wanted: &str) -> bool {
+        serde_json::from_value::<tether_hub_link::baseline::report::Summary>(self.baseline.clone())
+            .is_ok_and(|one| one.answers(wanted))
+    }
 }
 
 // Only for unpinned parallel flows. Keep discovery order on ties. A Mac
@@ -884,14 +1082,25 @@ mod scheduling_tests {
     /// The names chosen from a Mac that takes every tier, one that takes some, an emulator and a
     /// simulator too old for tiers.
     fn chosen(extra: &[&str]) -> Result<Vec<String>, String> {
+        chosen_by(prepared(extra)?)
+    }
+
+    fn chosen_by(fleet: Fleet) -> Result<Vec<String>, String> {
         let rows: Vec<_> = [
-            ("open", "iOS", "simulator", "26.0", json!({"tags":["ci"]})),
+            (
+                "open",
+                "iOS",
+                "simulator",
+                "26.0",
+                json!({"tags":["ci"],"pools":["mobile"],"baseline":{"name":"signed-in",
+                    "version":3,"kind":"image","platform":"ios","digest":"0".repeat(64)}}),
+            ),
             (
                 "some",
                 "iOS",
                 "simulator",
                 "26.0",
-                json!({"tags":["ci","gpu"],"serviceTiers":["stock","lean"],
+                json!({"tags":["ci","gpu"],"serviceTiers":["stock","lean"],"serviceExcept":true,
                     "model":"iPhone 17 Pro","traits":{"modelKey":"apple/iphone-17-pro"}}),
             ),
             ("old", "iOS", "simulator", "18.4", json!({})),
@@ -912,7 +1121,7 @@ mod scheduling_tests {
         })
         .collect();
         let bytes = serde_json::to_vec(&json!({"items":rows})).unwrap();
-        let mut names: Vec<_> = prepared(extra)?
+        let mut names: Vec<_> = fleet
             .select_devices(&bytes, 4, &HashSet::new(), false)?
             .into_iter()
             .map(|selection| selection.row.name)
@@ -949,6 +1158,31 @@ mod scheduling_tests {
         ] {
             assert!(with(&wrong).unwrap_err().contains("--strict-tier"));
         }
+    }
+
+    #[test]
+    fn a_run_uses_only_devices_of_its_pool_and_its_baseline() {
+        let with = |option: &str, value: &str| chosen(&["--platform", "ios", option, value]);
+        assert_eq!(with("--pool", "mobile").unwrap(), ["open"]);
+        assert!(with("--pool", "nightly").is_err());
+        assert_eq!(with("--baseline", "signed-in").unwrap(), ["open"]);
+        assert_eq!(with("--baseline", "signed-in@3").unwrap(), ["open"]);
+        assert!(with("--baseline", "signed-in@2").is_err());
+        assert!(with("--baseline", "../x").is_err());
+    }
+
+    #[test]
+    fn a_run_that_turns_off_single_services_leaves_out_macs_that_cannot() {
+        let mut fleet = prepared(&[
+            "--platform",
+            "ios",
+            "--strict-tier",
+            "--service-tier",
+            "lean",
+        ])
+        .unwrap();
+        fleet.service_tier = Some(ServiceTier::without("lean", vec!["push".into()]).unwrap());
+        assert_eq!(chosen_by(fleet).unwrap(), ["some"]);
     }
 
     #[test]

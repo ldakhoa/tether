@@ -363,6 +363,7 @@ fn registry_with_ports(folder: &Path) -> Arc<Registry> {
     let config = LeaseConfig {
         folder: folder.to_owned(),
         features: vec![Feature::Files, Feature::Ports],
+        keep_free: crate::lease::MIN_FREE_BYTES,
     };
     Registry::open_with(&config, plenty(), STALL).unwrap()
 }

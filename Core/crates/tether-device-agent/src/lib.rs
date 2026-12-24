@@ -9,11 +9,16 @@
 
 mod agent;
 mod capabilities;
+mod commands;
+mod guest;
 mod host;
 mod lease_files;
+mod package;
 mod ports;
+mod restore;
 
 pub use agent::{Opening, open};
 pub use capabilities::device_capabilities;
 pub use host::{AgentHost, HoldAnswer, HoldRequest, StartAnswer, VideoAnswer, VideoRequest};
 pub use ports::DevicePorts;
+pub use restore::{HoldRestore, take_leftovers};

@@ -6,6 +6,11 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use tether_core::keyboard;
+pub use tether_fleet_client::steps::number_value;
+use tether_fleet_client::steps::{
+    self, at_most, bundle, number, only, opt_number, opt_whole, positional, read_source, set,
+    set_flag, set_text, snake, whole,
+};
 
 use crate::app::{AppVerb, McpVerb, SetupAgent};
 use crate::skill::{Agent, Request, Verb};
@@ -228,57 +233,6 @@ pub fn command_for_tool(tool: &str) -> String {
 
 // MARK: Reading arguments
 
-/// `200` rather than `200.0` when the number is whole, so what the tool receives reads as typed.
-pub fn number_value(number: f64) -> Value {
-    if number.fract() == 0.0 && number.abs() < 9.0e15 {
-        json!(number as i64)
-    } else {
-        json!(number)
-    }
-}
-
-fn number(text: &str, what: &str) -> Result<f64, String> {
-    text.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
-        .ok_or_else(|| format!("{what} must be a number, not \"{text}\""))
-}
-
-fn whole(text: &str, what: &str) -> Result<u64, String> {
-    text.trim()
-        .parse::<u64>()
-        .map_err(|_| format!("{what} must be a whole number, not \"{text}\""))
-}
-
-fn opt_number(p: &Parsed, name: &str) -> Result<Option<Value>, String> {
-    p.value(name)
-        .map(|v| number(v, &format!("--{name}")).map(number_value))
-        .transpose()
-}
-
-fn opt_whole(p: &Parsed, name: &str) -> Result<Option<Value>, String> {
-    p.value(name)
-        .map(|v| whole(v, &format!("--{name}")).map(|n| json!(n)))
-        .transpose()
-}
-
-fn set(args: &mut Map<String, Value>, key: &str, value: Option<Value>) {
-    if let Some(value) = value {
-        args.insert(key.into(), value);
-    }
-}
-
-fn set_text(args: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    set(args, key, value.map(|v| json!(v)));
-}
-
-fn set_flag(args: &mut Map<String, Value>, key: &str, on: bool) {
-    if on {
-        args.insert(key.into(), json!(true));
-    }
-}
-
 /// A path as the tool wants it: absolute. `~` is left for the app to expand.
 pub fn absolute(path: &str) -> String {
     if path.starts_with('/') || path.starts_with('~') {
@@ -290,15 +244,36 @@ pub fn absolute(path: &str) -> String {
     }
 }
 
-fn positional<'a>(p: &'a Parsed, index: usize, what: &str) -> Result<&'a str, String> {
-    p.positionals
-        .get(index)
-        .map(String::as_str)
-        .ok_or_else(|| format!("missing {what}"))
-}
-
 fn plan(tool: &'static str, args: Map<String, Value>) -> Built {
     Ok(Plan::of(Action::Tool { tool, args }))
+}
+
+/// A command that `tether-fleet device` has too, with the same words.
+fn shared(built: steps::Built) -> Built {
+    let (tool, args) = built?;
+    plan(tool, args)
+}
+
+/// As [`shared`]. With `--json`, a command that only reads asks the tool for JSON as well.
+fn shared_json(p: &Parsed, built: steps::Built, reads: &str) -> Built {
+    let (tool, mut args) = built?;
+    if tool == reads {
+        json_format(p, &mut args);
+    }
+    plan(tool, args)
+}
+
+fn device_settings(p: &Parsed) -> Built {
+    shared_json(p, steps::device_settings(p), "get_device_settings")
+}
+
+fn defaults(p: &Parsed) -> Built {
+    shared_json(p, steps::defaults(p), "get_user_defaults")
+}
+
+fn logs(p: &Parsed) -> Built {
+    // Reading the log is no reason to start Tether.
+    Ok(shared(steps::logs(p))?.without_launch())
 }
 
 /// `x,y` as a point.
@@ -353,11 +328,6 @@ fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
     set(&mut args, "x", opt_number(p, "x")?);
     set(&mut args, "y", opt_number(p, "y")?);
     Ok(args)
-}
-
-/// `volume-up`, `Volume Up` and `volume_up` are the same name.
-fn snake(words: &[String]) -> String {
-    words.join("_").to_lowercase().replace(['-', ' '], "_")
 }
 
 // MARK: Agent setup
@@ -537,43 +507,6 @@ fn device_set_path(path: &str) -> Result<String, String> {
         .map_err(|error| format!("could not resolve --device-set: {error}"))
 }
 
-fn permissions(p: &Parsed) -> Built {
-    use tether_core::app_actions::{PermissionChange, PrivacyService};
-
-    let action = positional(p, 0, "permission action (grant, revoke, reset or list)")?;
-    let mut args = Map::new();
-    if action == "list" {
-        if p.value("service").is_some() || p.positionals.len() > 2 {
-            return Err("permissions list accepts only a bundle identifier".into());
-        }
-        let bundle = p.positionals.get(1).map(String::as_str);
-        if bundle.is_some() && p.value("bundle-id").is_some() {
-            return Err("give the bundle identifier once".into());
-        }
-        set_text(&mut args, "bundle_id", p.value("bundle-id").or(bundle));
-        return plan("list_app_permissions", args);
-    }
-    let change = PermissionChange::from_name(action).ok_or("use grant, revoke, reset or list")?;
-    let mut values = p.positionals[1..].iter().map(String::as_str);
-    let service = p
-        .value("service")
-        .or_else(|| values.next())
-        .ok_or("missing permission service")?;
-    let service = PrivacyService::from_name(service)
-        .ok_or_else(|| format!("unknown permission service {service}"))?;
-    let bundle = p.value("bundle-id").or_else(|| values.next());
-    if values.next().is_some() {
-        return Err("unexpected extra permission argument".into());
-    }
-    if bundle.is_none() && change != PermissionChange::Reset {
-        return Err("grant and revoke require an app bundle identifier".into());
-    }
-    set_text(&mut args, "action", Some(change.as_str()));
-    set_text(&mut args, "service", Some(service.as_str()));
-    set_text(&mut args, "bundle_id", bundle);
-    plan("set_app_permission", args)
-}
-
 fn camera(p: &Parsed) -> Built {
     let verb = p.positionals.first().map_or("status", String::as_str);
     let value = p.positionals.get(1).map(String::as_str);
@@ -654,10 +587,6 @@ fn ca_debug(p: &Parsed) -> Built {
             ("enabled".into(), json!(enabled)),
         ]),
     )
-}
-
-fn memory_warning(_: &Parsed) -> Built {
-    plan("simulate_memory_warning", Map::new())
 }
 
 fn add_media(p: &Parsed) -> Built {
@@ -889,6 +818,8 @@ struct FleetWorker {
     /// The exact baseline, as `name@version#digest`: the daemon opens it itself, to keep it from
     /// being removed and, for a saved device, to copy it.
     baseline_pin: Option<String>,
+    /// The rules for a device that is made once a booking asks for one.
+    create: Option<String>,
 }
 
 /// What a Mac offers for a device an agent holds means nothing while agents are kept out.
@@ -904,7 +835,12 @@ fn check_hold_extras(p: &Parsed) -> Result<(), String> {
 fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
     use tether_fleet_client::worker::{Baseline, Platform};
 
-    let options = ["fleet-simulator", "fleet-emulator", "fleet-baseline"];
+    let options = [
+        "fleet-simulator",
+        "fleet-emulator",
+        "fleet-baseline",
+        "fleet-create",
+    ];
     if p.has("auto-enroll") && !p.has("lab-devices") {
         return Err("--auto-enroll needs --lab-devices".into());
     }
@@ -926,10 +862,27 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
     if baseline.is_some() && p.value("fleet-worker-pool").is_none() {
         return Err("--fleet-baseline requires --fleet-worker-pool".into());
     }
+    let create = p.value("fleet-create");
+    if let Some(rules) = create {
+        let rules = tether_hub_link::creation::Rules::parse(rules)
+            .map_err(|problem| format!("--fleet-create: {problem}"))?;
+        if p.value("fleet-worker-pool").is_none() {
+            return Err("--fleet-create requires --fleet-worker-pool".into());
+        }
+        if !rules.is_android() && p.has("android-only") {
+            return Err("iOS rules cannot be used with --android-only.".into());
+        }
+        if p.has("fleet-prepare")
+            || p.has("fleet-worker-warm")
+            || p.value("fleet-worker-idle").is_some()
+        {
+            return Err("--fleet-create starts without a device: omit --fleet-prepare, --fleet-worker-warm and --fleet-worker-idle".into());
+        }
+    }
     if let Some(path) = p.value("fleet-worker-pool") {
         if count == 0 {
             return Err(
-                "--fleet-worker-pool requires --fleet-simulator, --fleet-emulator or --fleet-baseline".into(),
+                "--fleet-worker-pool requires --fleet-simulator, --fleet-emulator, --fleet-baseline or --fleet-create".into(),
             );
         }
         if !path.starts_with('/') || p.values("fleet-worker-pool").len() != 1 {
@@ -1002,7 +955,7 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
                 "--{option} requires a dedicated --fleet-agents-only host with its own device storage"
             ));
         }
-        if option != "fleet-baseline"
+        if !matches!(option, "fleet-baseline" | "fleet-create")
             && !spec.split_once('@').is_some_and(|(model, runtime)| {
                 !model.is_empty() && !runtime.is_empty() && !runtime.contains('@')
             })
@@ -1049,6 +1002,7 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
         emulator: p.value("fleet-emulator").map(str::to_owned),
         emulator_hardware: None,
         baseline_pin: None,
+        create: create.map(str::to_owned),
     };
     if let (Some(id), Some(pool)) = (baseline, p.value("fleet-worker-pool")) {
         let selected = Baseline::load(Path::new(pool), id)?;
@@ -1067,11 +1021,11 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
     Ok(worker)
 }
 
-/// The options that say what this Mac offers, checked; the settings file fills the rest at start.
+/// The options that say what this Mac offers and what it keeps free, checked; the settings file fills the rest at start.
 fn mac_offer(p: &Parsed) -> Result<std::collections::BTreeMap<&'static str, String>, String> {
-    use crate::mac_settings::{OFFER_KEYS, SETTINGS};
+    use crate::mac_settings::{OFFER_KEYS, PROTECT_KEYS, SETTINGS};
     let mut given = std::collections::BTreeMap::new();
-    for key in OFFER_KEYS {
+    for key in OFFER_KEYS.iter().chain(PROTECT_KEYS) {
         if let Some(text) = p.value(key) {
             if let Some(setting) = SETTINGS.find(key) {
                 (setting.check)(text, &setting.option())?;
@@ -1086,11 +1040,12 @@ fn mac_offer(p: &Parsed) -> Result<std::collections::BTreeMap<&'static str, Stri
         "fleet-simulator",
         "fleet-emulator",
         "fleet-baseline",
+        "fleet-create",
         "fleet-worker-pool",
     ]
     .iter()
     .any(|option| p.value(option).is_some());
-    if worker && let Some(key) = given.keys().next() {
+    if worker && let Some(key) = given.keys().find(|key| OFFER_KEYS.contains(key)) {
         return Err(format!(
             "--{key} is for a Mac that serves its own devices. A disposable worker offers the one device it makes"
         ));
@@ -1290,6 +1245,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_emulator: worker.emulator,
         fleet_emulator_hardware: worker.emulator_hardware,
         fleet_baseline_pin: worker.baseline_pin,
+        fleet_create: worker.create,
         fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
         fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
         fleet_prepare: p.has("fleet-prepare"),
@@ -1331,6 +1287,7 @@ fn is_single_use(p: &Parsed) -> bool {
         "fleet-simulator",
         "fleet-emulator",
         "fleet-baseline",
+        "fleet-create",
         "fleet-worker-pool",
     ]
     .iter()
@@ -1539,6 +1496,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_emulator: worker.emulator,
             fleet_emulator_hardware: worker.emulator_hardware,
             fleet_baseline_pin: worker.baseline_pin,
+            fleet_create: worker.create,
             fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
             fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
             fleet_worker_warm: p.has("fleet-worker-warm"),
@@ -1625,6 +1583,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-simulator",
     "fleet-emulator",
     "fleet-baseline",
+    "fleet-create",
     "fleet-worker-idle",
     "recover-simulators",
     "real-devices",
@@ -1656,6 +1615,20 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "slim-start-timeout",
     "android-start-timeout",
     "create-timeout",
+    "command-timeout",
+    "ios-fps",
+    "ios-max-size",
+    "android-fps",
+    "android-max-size",
+    "adb",
+    "android-dns",
+    "android-grpc-port",
+    "idle-shutdown",
+    "idle-delete",
+    "free-disk",
+    "pressure",
+    "warm-pressure",
+    "warm-free-memory",
 ];
 
 fn tools(p: &Parsed) -> Built {
@@ -1862,7 +1835,26 @@ fn boot(p: &Parsed) -> Built {
 }
 
 fn shutdown(p: &Parsed) -> Built {
-    plan("shutdown_device", device_argument(p)?)
+    let request = crate::shutdown_all::Request {
+        yes: p.has("yes"),
+        include_held: p.has("include-held"),
+    };
+    if !p.has("all") {
+        if request != crate::shutdown_all::Request::default() {
+            return Err("--yes and --include-held go with --all".into());
+        }
+        return plan("shutdown_device", device_argument(p)?);
+    }
+    if !p.positionals.is_empty() || p.value("device").is_some() {
+        return Err("give a device or --all, not both".into());
+    }
+    if request.yes && request.include_held {
+        return Err(
+            "--include-held ends other people's sessions, so it always asks: leave out --yes"
+                .into(),
+        );
+    }
+    Ok(Plan::of(Action::ShutdownAll(request)).without_launch())
 }
 
 fn restart(p: &Parsed) -> Built {
@@ -2766,19 +2758,6 @@ fn fill(p: &Parsed) -> Built {
 
 // MARK: Apps
 
-fn apps_with_running(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    set_flag(&mut args, "include_system", p.has("system"));
-    set_flag(&mut args, "running_only", p.has("running"));
-    plan("list_apps", args)
-}
-
-fn bundle(p: &Parsed) -> Result<Map<String, Value>, String> {
-    let mut args = Map::new();
-    args.insert("bundle_id".into(), json!(positional(p, 0, "bundle id")?));
-    Ok(args)
-}
-
 fn launch(p: &Parsed) -> Built {
     let mut args = Map::new();
     match (p.positionals.first(), p.value("name")) {
@@ -2813,10 +2792,6 @@ fn terminate(p: &Parsed) -> Built {
     plan("terminate_app", bundle(p)?)
 }
 
-fn uninstall(p: &Parsed) -> Built {
-    plan("uninstall_app", bundle(p)?)
-}
-
 fn install(p: &Parsed) -> Built {
     let mut args = Map::new();
     args.insert(
@@ -2832,57 +2807,6 @@ fn open_url(p: &Parsed) -> Built {
     plan("open_url", args)
 }
 
-fn foreground(_: &Parsed) -> Built {
-    plan("get_foreground_app", Map::new())
-}
-
-fn crashes(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    set_text(&mut args, "kind", p.value("kind"));
-    set_text(&mut args, "app", p.value("app"));
-    set(&mut args, "limit", opt_whole(p, "limit")?);
-    set(&mut args, "wait_seconds", opt_whole(p, "wait")?);
-    plan("list_crash_reports", args)
-}
-
-fn crash(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    if p.has("latest") {
-        if !p.positionals.is_empty() {
-            return Err("give a report id or --latest, not both".into());
-        }
-        args.insert("latest".into(), json!(true));
-        set_text(&mut args, "app", p.value("app"));
-        set(&mut args, "wait_seconds", opt_whole(p, "wait")?);
-    } else {
-        if p.value("app").is_some() || p.value("wait").is_some() {
-            return Err("--app and --wait go with --latest".into());
-        }
-        args.insert(
-            "id".into(),
-            json!(positional(
-                p,
-                0,
-                "report id (see `tether crashes`), or --latest"
-            )?),
-        );
-    }
-    set_flag(&mut args, "raw", p.has("raw"));
-    plan("read_crash_report", args)
-}
-
-fn logs(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    set_text(&mut args, "process", p.value("process"));
-    set_text(&mut args, "subsystem", p.value("subsystem"));
-    set_text(&mut args, "text", p.value("text"));
-    set_text(&mut args, "level", p.value("level"));
-    set(&mut args, "last_seconds", opt_whole(p, "last")?);
-    set(&mut args, "limit", opt_whole(p, "limit")?);
-    // Reading the log is no reason to start Tether.
-    Ok(plan("read_logs", args)?.without_launch())
-}
-
 fn app_data(p: &Parsed) -> Built {
     let mut args = bundle(p)?;
     set_text(
@@ -2891,42 +2815,6 @@ fn app_data(p: &Parsed) -> Built {
         p.value("to").map(absolute).as_deref(),
     );
     plan("download_app_data", args)
-}
-
-/// `fr_FR` and `pt-BR` name a language and a region; `fr` and `zh-Hans` name a language only.
-fn is_locale(text: &str) -> bool {
-    match text.rfind(['_', '-']) {
-        Some(at) => {
-            let tail = &text[at + 1..];
-            tail.len() == 2 && tail.chars().all(|c| c.is_ascii_alphabetic())
-        }
-        None => false,
-    }
-}
-
-fn language(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    match (p.positionals.first(), p.value("region")) {
-        (Some(text), region) if is_locale(text) => {
-            if region.is_some() {
-                return Err(
-                    "give a locale such as fr_FR, or a language and --region, not both".into(),
-                );
-            }
-            args.insert("locale".into(), json!(text));
-        }
-        (Some(text), region) => {
-            args.insert("language".into(), json!(text));
-            set_text(&mut args, "region", region);
-        }
-        (None, Some(region)) => {
-            args.insert("region".into(), json!(region));
-        }
-        (None, None) => {
-            return Err("missing language (fr), locale (fr_FR) or --region (FR)".into());
-        }
-    }
-    plan("set_device_language", args)
 }
 
 /// The app and the optional app group every file command takes.
@@ -3100,25 +2988,6 @@ fn build_run(p: &Parsed) -> Built {
 
 // MARK: Reading arguments for commands with actions
 
-fn at_most(p: &Parsed, count: usize) -> Result<(), String> {
-    match p.positionals.get(count) {
-        Some(word) => Err(format!("unexpected argument \"{word}\"")),
-        None => Ok(()),
-    }
-}
-
-/// Each action of a command takes some of its options; one it does not take is a mistake, not
-/// ignored.
-fn only(p: &Parsed, options: &[Opt], action: &str, allowed: &[&str]) -> Result<(), String> {
-    for option in options {
-        let given = p.value(option.long).is_some() || p.has(option.long);
-        if given && !allowed.contains(&option.long) {
-            return Err(format!("--{} does not apply to {action}", option.long));
-        }
-    }
-    Ok(())
-}
-
 /// With `--json`, ask the tool for its answer as JSON too.
 fn json_format(p: &Parsed, args: &mut Map<String, Value>) {
     if p.has("json") {
@@ -3137,231 +3006,7 @@ fn named_device(p: &Parsed, word: Option<&String>) -> Result<Map<String, Value>,
     Ok(Map::from_iter([("device".into(), json!(name))]))
 }
 
-/// The text of `source`: standard input for `-`, else the file there.
-fn read_source(source: &str) -> Result<String, String> {
-    if source == "-" {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|e| format!("could not read UTF-8 text from stdin: {e}"))?;
-        Ok(text)
-    } else {
-        std::fs::read_to_string(source).map_err(|e| format!("could not read {source}: {e}"))
-    }
-}
-
 // MARK: Device settings and simulated hardware
-
-fn device_settings(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    match p.positionals.first().map_or("get", String::as_str) {
-        "get" => {
-            at_most(p, 1)?;
-            json_format(p, &mut args);
-            plan("get_device_settings", args)
-        }
-        "set" => {
-            let setting = positional(p, 1, "setting (`tether device-settings` lists them)")?;
-            let value = positional(p, 2, "value")?;
-            at_most(p, 3)?;
-            let setting = snake(std::slice::from_ref(&setting.to_owned()));
-            // `half-open` is the tool's `half_open`; other values keep their own spelling.
-            let value = if setting == "posture" {
-                snake(std::slice::from_ref(&value.to_owned()))
-            } else {
-                value.to_owned()
-            };
-            args.insert("setting".into(), json!(setting));
-            args.insert("value".into(), json!(value));
-            plan("set_device_setting", args)
-        }
-        other => Err(format!("unknown action \"{other}\"; use get or set")),
-    }
-}
-
-/// `latitude,longitude` in degrees.
-fn coordinate(latitude: &str, longitude: &str) -> Result<Value, String> {
-    Ok(json!({
-        "latitude": number_value(number(latitude, "latitude")?),
-        "longitude": number_value(number(longitude, "longitude")?),
-    }))
-}
-
-fn coordinate_pair(text: &str) -> Result<Value, String> {
-    let (latitude, longitude) = text
-        .split_once(',')
-        .ok_or_else(|| format!("\"{text}\" is not latitude,longitude, for example 51.5,-0.12"))?;
-    coordinate(latitude, longitude)
-}
-
-fn location(p: &Parsed) -> Built {
-    let action = positional(p, 0, "action: set, clear or route")?;
-    match action {
-        "set" => {
-            only(p, LOCATION_OPTIONS, "location set", &[])?;
-            let first = positional(p, 1, "latitude and longitude")?;
-            let place = if first.contains(',') {
-                at_most(p, 2)?;
-                coordinate_pair(first)?
-            } else {
-                at_most(p, 3)?;
-                coordinate(first, positional(p, 2, "longitude")?)?
-            };
-            let Value::Object(args) = place else {
-                return Err("latitude and longitude are needed".into());
-            };
-            plan("set_location", args)
-        }
-        "clear" => {
-            only(p, LOCATION_OPTIONS, "location clear", &[])?;
-            at_most(p, 1)?;
-            plan("clear_location", Map::new())
-        }
-        "route" => {
-            let mut words: Vec<String> = p.positionals[1..].to_vec();
-            if let Some(source) = p.value("file") {
-                if !words.is_empty() {
-                    return Err("give the points or --file, not both".into());
-                }
-                words = read_source(source)?
-                    .split(|c: char| c.is_whitespace() || c == ';')
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-            }
-            if words.len() < 2 {
-                return Err("a route needs at least two points as latitude,longitude".into());
-            }
-            let points: Vec<Value> = words
-                .iter()
-                .map(|word| coordinate_pair(word))
-                .collect::<Result<_, _>>()?;
-            let mut args = Map::new();
-            args.insert("points".into(), Value::Array(points));
-            set(&mut args, "speed", opt_number(p, "speed")?);
-            plan("play_route", args)
-        }
-        other => Err(format!(
-            "unknown action \"{other}\"; use set, clear or route"
-        )),
-    }
-}
-
-/// Whether a lone argument of `tether push` is the payload rather than the app to notify.
-fn looks_like_payload(text: &str) -> bool {
-    text == "-"
-        || text.trim_start().starts_with('{')
-        || text.ends_with(".json")
-        || text.ends_with(".apns")
-        || Path::new(text).is_file()
-}
-
-/// A notification payload: JSON written out, a file, or `-` for standard input.
-fn payload(source: &str) -> Result<Value, String> {
-    let text = if source.trim_start().starts_with('{') {
-        source.to_owned()
-    } else {
-        read_source(source)?
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(object @ Value::Object(_)) => Ok(object),
-        Ok(_) => Err("the payload must be a JSON object with an \"aps\" object".into()),
-        Err(e) => Err(format!("the payload is not valid JSON: {e}")),
-    }
-}
-
-fn push(p: &Parsed) -> Built {
-    let mut alert = Map::new();
-    set_text(&mut alert, "title", p.value("title"));
-    set_text(&mut alert, "subtitle", p.value("subtitle"));
-    set_text(&mut alert, "body", p.value("body"));
-    let mut aps = Map::new();
-    if !alert.is_empty() {
-        aps.insert("alert".into(), Value::Object(alert));
-    }
-    set(&mut aps, "badge", opt_whole(p, "badge")?);
-    set_text(&mut aps, "sound", p.value("sound"));
-    let (bundle, body) = if aps.is_empty() {
-        match p.positionals.as_slice() {
-            [bundle, source] => (Some(bundle.as_str()), payload(source)?),
-            [source] if looks_like_payload(source) => (None, payload(source)?),
-            [] | [_] => {
-                return Err(
-                    "missing payload: a JSON file, JSON, - for stdin, or --title and --body".into(),
-                );
-            }
-            [_, _, extra, ..] => return Err(format!("unexpected argument \"{extra}\"")),
-        }
-    } else {
-        if p.positionals.len() > 1 {
-            return Err("give a payload or --title, --body, --badge and --sound, not both".into());
-        }
-        let bundle = positional(p, 0, "bundle id")?;
-        (Some(bundle), json!({"aps": aps}))
-    };
-    let mut args = Map::new();
-    args.insert("payload".into(), body);
-    set_text(&mut args, "bundle_id", bundle);
-    plan("send_push_notification", args)
-}
-
-fn status_bar(p: &Parsed) -> Built {
-    let action = positional(p, 0, "action: clean, set or clear")?;
-    at_most(p, 1)?;
-    let mut args = Map::new();
-    match action {
-        "clear" => {
-            only(p, STATUS_BAR_OPTIONS, "status-bar clear", &[])?;
-            plan("clear_status_bar", args)
-        }
-        "clean" | "set" => {
-            set_flag(&mut args, "clean", action == "clean");
-            set_text(&mut args, "time", p.value("time"));
-            set_text(&mut args, "data_network", p.value("data-network"));
-            set_text(&mut args, "wifi_mode", p.value("wifi-mode"));
-            set(&mut args, "wifi_bars", opt_whole(p, "wifi-bars")?);
-            set_text(&mut args, "cellular_mode", p.value("cellular-mode"));
-            set(&mut args, "cellular_bars", opt_whole(p, "cellular-bars")?);
-            set_text(&mut args, "operator_name", p.value("operator"));
-            set_text(&mut args, "battery_state", p.value("battery-state"));
-            set(&mut args, "battery_level", opt_whole(p, "battery-level")?);
-            if args.is_empty() {
-                return Err("say what to show, for example --time 9:41, or use clean".into());
-            }
-            plan("set_status_bar", args)
-        }
-        other => Err(format!(
-            "unknown action \"{other}\"; use clean, set or clear"
-        )),
-    }
-}
-
-fn keychain(p: &Parsed) -> Built {
-    let action = positional(p, 0, "action: reset")?;
-    if action != "reset" {
-        return Err(format!("unknown action \"{action}\"; use reset"));
-    }
-    at_most(p, 1)?;
-    plan("reset_keychain", Map::new())
-}
-
-fn biometric(p: &Parsed) -> Built {
-    let sensor = match positional(p, 0, "sensor")? {
-        "face-id" | "faceid" | "face_id" => "face_id",
-        "touch-id" | "touchid" | "touch_id" => "touch_id",
-        _ => return Err("use face-id or touch-id".into()),
-    };
-    let action = positional(p, 1, "action")?;
-    if !matches!(action, "enroll" | "unenroll" | "match" | "nonmatch") {
-        return Err("use enroll, unenroll, match or nonmatch".into());
-    }
-    plan(
-        "simulate_biometric",
-        Map::from_iter([
-            ("sensor".into(), json!(sensor)),
-            ("action".into(), json!(action)),
-        ]),
-    )
-}
 
 fn radio(p: &Parsed) -> Built {
     let name = positional(p, 0, "radio")?.replace('-', "_");
@@ -3438,36 +3083,6 @@ fn media_feed(p: &Parsed) -> Built {
     plan("simulate_media", args)
 }
 
-fn incoming_call(p: &Parsed) -> Built {
-    let first = positional(p, 0, "phone number")?;
-    let (action, number) = if matches!(first, "ring" | "end") {
-        at_most(p, 2)?;
-        (first, positional(p, 1, "phone number")?)
-    } else {
-        at_most(p, 1)?;
-        ("ring", first)
-    };
-    plan(
-        "incoming_call",
-        Map::from_iter([
-            ("action".into(), json!(action)),
-            ("number".into(), json!(number)),
-        ]),
-    )
-}
-
-fn sms(p: &Parsed) -> Built {
-    let number = positional(p, 0, "phone number it comes from")?;
-    positional(p, 1, "message text")?;
-    plan(
-        "incoming_sms",
-        Map::from_iter([
-            ("number".into(), json!(number)),
-            ("text".into(), json!(p.positionals[1..].join(" "))),
-        ]),
-    )
-}
-
 fn emulator(p: &Parsed) -> Built {
     let action = positional(p, 0, "action: edit, duplicate or wipe")?;
     match action {
@@ -3533,50 +3148,6 @@ fn snapshots(p: &Parsed) -> Built {
 }
 
 // MARK: App preferences
-
-fn defaults(p: &Parsed) -> Built {
-    let bundle = positional(p, 0, "bundle id")?;
-    let action = p.positionals.get(1).map_or("get", String::as_str);
-    let mut args = Map::new();
-    args.insert("bundle_id".into(), json!(bundle));
-    set_text(&mut args, "domain", p.value("domain"));
-    match action {
-        "get" => {
-            only(p, DEFAULTS_OPTIONS, "defaults get", &["domain"])?;
-            at_most(p, 3)?;
-            set_text(&mut args, "key", p.positionals.get(2).map(String::as_str));
-            json_format(p, &mut args);
-            plan("get_user_defaults", args)
-        }
-        "set" => {
-            let key = positional(p, 2, "key")?;
-            let raw = positional(p, 3, "value")?;
-            at_most(p, 4)?;
-            let kind = p.value("type");
-            // Text, a date and base64 data stay as typed; anything else is read as JSON when it
-            // is JSON (true, 3, 1.5, [1,2]) and as text when it is not.
-            let value = if matches!(kind, Some("string" | "date" | "data")) {
-                json!(raw)
-            } else {
-                serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
-            };
-            args.insert("key".into(), json!(key));
-            args.insert("value".into(), value);
-            set_text(&mut args, "type", kind);
-            plan("set_user_default", args)
-        }
-        "delete" => {
-            only(p, DEFAULTS_OPTIONS, "defaults delete", &["domain"])?;
-            let key = positional(p, 2, "key")?;
-            at_most(p, 3)?;
-            args.insert("key".into(), json!(key));
-            plan("delete_user_default", args)
-        }
-        other => Err(format!(
-            "unknown action \"{other}\"; use get, set or delete"
-        )),
-    }
-}
 
 // MARK: Inspecting
 
@@ -4015,43 +3586,6 @@ const NETWORK_OPTIONS: &[Opt] = &[
 
 const SUBMIT: Opt = Opt::flag("submit", "Press Return afterwards.");
 
-const LOCATION_OPTIONS: &[Opt] = &[
-    Opt::value(
-        "speed",
-        "m/s",
-        "route: speed in metres per second. Default 10; walking is about 1.4.",
-    ),
-    Opt::value(
-        "file",
-        "file",
-        "route: read the points from this file (- for stdin), as latitude,longitude words.",
-    ),
-];
-
-const STATUS_BAR_OPTIONS: &[Opt] = &[
-    Opt::value("time", "time", "The time shown, for example 9:41."),
-    Opt::value(
-        "data-network",
-        "name",
-        "The data network beside the signal bars, for example wifi, lte or 5g.",
-    ),
-    Opt::value("wifi-mode", "mode", "searching, failed or active."),
-    Opt::value("wifi-bars", "0-3", "Wi-Fi signal bars."),
-    Opt::value(
-        "cellular-mode",
-        "mode",
-        "notSupported, searching, failed or active.",
-    ),
-    Opt::value("cellular-bars", "0-4", "Cellular signal bars."),
-    Opt::value("operator", "name", "Carrier name; \"\" shows none."),
-    Opt::value(
-        "battery-state",
-        "state",
-        "charging, charged or discharging.",
-    ),
-    Opt::value("battery-level", "0-100", "Battery percentage."),
-];
-
 const EMULATOR_OPTIONS: &[Opt] = &[
     Opt::value("name", "name", "edit: the emulator's new name."),
     Opt::value("memory", "MB", "edit: memory in megabytes, 512 to 65536."),
@@ -4060,19 +3594,6 @@ const EMULATOR_OPTIONS: &[Opt] = &[
         "boot",
         "quick|cold",
         "edit: resume the saved state at start, or boot from cold every time.",
-    ),
-];
-
-const DEFAULTS_OPTIONS: &[Opt] = &[
-    Opt::value(
-        "domain",
-        "name",
-        "Another preference domain of the app, such as an app group.",
-    ),
-    Opt::value(
-        "type",
-        "type",
-        "set: string, integer, real, bool, date, data, array or dictionary. Default: from the value.",
     ),
 ];
 
@@ -4196,7 +3717,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
             tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
             tether_fleet_client::fleet_mcp::PHYSICAL,
@@ -4210,6 +3731,9 @@ pub static COMMANDS: &[Cmd] = &[
             tether_fleet_client::fleet_mcp::ALLOW_RECORDINGS,
             tether_fleet_client::fleet_mcp::ALLOW_FILES,
             tether_fleet_client::fleet_mcp::ALLOW_PORTS,
+            tether_fleet_client::fleet_mcp::ALLOW_DEVICE_CHANGES,
+            tether_fleet_client::fleet_mcp::ALLOW_LOGS,
+            tether_fleet_client::fleet_mcp::ALLOW_GUEST_COMMANDS,
             tether_fleet_client::fleet_mcp::ALLOW_SCREENSHOTS,
             tether_fleet_client::token::OPTION,
             Opt::value("watch-hub", "origin", "With replay: permit one-use live links for the unredacted test screen on a trusted hub. Requires TETHER_HUB_API_TOKEN."),
@@ -4232,14 +3756,11 @@ pub static COMMANDS: &[Cmd] = &[
         group: Group::Control,
         summary: "Manage simulator app permissions.",
         usage: "grant|revoke|reset <service> [<bundle-id>] | list [<bundle-id>]",
-        options: &[
-            Opt::value("service", "service", "The permission service."),
-            Opt::value("bundle-id", "id", "The app bundle identifier."),
-        ],
+        options: steps::PERMISSION_OPTIONS,
         max_positionals: 3,
         notes: "Set or list recorded permissions. Reset can omit the app.",
         example: "tether permissions list",
-        build: permissions,
+        build: |p| shared(steps::permissions(p)),
     },
     Cmd {
         name: "camera",
@@ -4275,7 +3796,7 @@ pub static COMMANDS: &[Cmd] = &[
         max_positionals: 0,
         notes: "",
         example: "tether memory-warning",
-        build: memory_warning,
+        build: |p| shared(steps::memory_warning(p)),
     },
     Cmd {
         name: "add-media",
@@ -4342,7 +3863,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing and manage_browser_clients: name those to allow them). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
@@ -4461,6 +3982,11 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "recover-simulators",
                 "End Xcode's simulator service when it is broken, ending it can help, and no simulator, Xcode build, Simulator or Device Hub is in use. At most once in ten minutes.",
+            ),
+            Opt::value(
+                "fleet-create",
+                "rules",
+                "Start without a device and make one these rules allow when a booking asks for it. tether-fleet passes the rules of a create target. Requires --fleet-worker-pool and --fleet-agents-only.",
             ),
             Opt::value(
                 "fleet-baseline",
@@ -4694,6 +4220,76 @@ pub static COMMANDS: &[Cmd] = &[
                 "How long creating or copying a simulator may take, 30s to 15m (default 2m). Or TETHER_SERVE_CREATE_TIMEOUT; also a setting.",
             ),
             Opt::value(
+                "command-timeout",
+                "duration|off",
+                "The longest one command on a device may take, 10s to 30m, or off (default off). It is stopped then, and may have taken effect. A tool's own shorter limit stays; waiting for an answer, starting, creating, building and stopping are not counted. Or TETHER_SERVE_COMMAND_TIMEOUT; also a setting.",
+            ),
+            Opt::value(
+                "ios-fps",
+                "count|auto",
+                "The most frames per second a browser gets of iPhones and iPads, 1 to 60 (default auto: what the browser asks for). Or TETHER_IOS_FPS; also a setting.",
+            ),
+            Opt::value(
+                "ios-max-size",
+                "pixels|off|auto",
+                "The longest side in pixels a browser gets of iPhones and iPads, 160 to 16384; off for no limit (default auto: TETHER_MAX_SIZE where it is set). Or TETHER_IOS_MAX_SIZE; also a setting.",
+            ),
+            Opt::value(
+                "android-fps",
+                "count|auto",
+                "The most frames per second a browser gets of Android devices, 1 to 60 (default auto: 30 through a hub, else what the browser asks for). Or TETHER_ANDROID_FPS; also a setting.",
+            ),
+            Opt::value(
+                "android-max-size",
+                "pixels|off|auto",
+                "The longest side in pixels a browser gets of Android devices, 160 to 16384; off for no limit (default auto: TETHER_MAX_SIZE where it is set). Or TETHER_ANDROID_MAX_SIZE; also a setting.",
+            ),
+            Opt::value(
+                "adb",
+                "path|auto",
+                "The adb to use for real Android devices, as an absolute path (default auto: the SDK's, then Homebrew's, then PATH). No other is tried when it cannot run. Or TETHER_SERVE_ADB; also a setting.",
+            ),
+            Opt::value(
+                "android-dns",
+                "addresses|auto",
+                "Up to 4 DNS servers, by address and separated by commas, for the Android emulators Tether starts (default auto: what the emulator chooses). Or TETHER_SERVE_ANDROID_DNS; also a setting.",
+            ),
+            Opt::value(
+                "android-grpc-port",
+                "port|auto",
+                "The one gRPC port for the Android emulators Tether starts, 1024 to 65535 (default auto: a free one). Only one emulator runs at a time then. Or TETHER_SERVE_ANDROID_GRPC_PORT; also a setting.",
+            ),
+            Opt::value(
+                "idle-shutdown",
+                "duration|off",
+                "Shut down a virtual device that Tether started once nobody has held, shown or waited for it this long, 1m to 24h (default off). Or TETHER_SERVE_IDLE_SHUTDOWN; also a setting.",
+            ),
+            Opt::value(
+                "idle-delete",
+                "duration|off",
+                "Delete a virtual device that Tether itself made on this Mac once it has been shut down and unused this long, 10m to 30d (default off). With less than --free-disk left, an hour unused is enough. Every other device stays. Or TETHER_SERVE_IDLE_DELETE; also a setting.",
+            ),
+            Opt::value(
+                "free-disk",
+                "size",
+                "Disk space to keep free, 1G to 500G (default 4G). Below it no device is created, no app installed, no recording started and no file copied to a device; what already runs goes on. A disposable worker takes this option too. Or TETHER_SERVE_FREE_DISK; also a setting.",
+            ),
+            Opt::value(
+                "pressure",
+                "off|warn|critical",
+                "The macOS memory pressure at which a start waits, as it does for a full Mac (default critical). Nothing that runs is stopped. Needs --device-sessions or a hub; a disposable worker takes this option too and refuses its start. Or TETHER_SERVE_PRESSURE; also a setting.",
+            ),
+            Opt::value(
+                "warm-pressure",
+                "off|warn|critical",
+                "With --fleet-worker-warm: the memory pressure at which no device is started ahead and one that nobody took yet is given back (default critical). Or TETHER_SERVE_WARM_PRESSURE; also a setting.",
+            ),
+            Opt::value(
+                "warm-free-memory",
+                "percent|off",
+                "With --fleet-worker-warm: start a device ahead only while this share of the memory is free, 1 to 90 percent (default off). Or TETHER_SERVE_WARM_FREE_MEMORY; also a setting.",
+            ),
+            Opt::value(
                 "device-set",
                 "path",
                 "Use this CoreSimulator device set for the run.",
@@ -4710,7 +4306,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing and manage_browser_clients: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
+                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
             ),
             Opt::value(
                 "http-port",
@@ -4835,7 +4431,7 @@ whether or not tether serve runs; a running host picks up the change on its next
         name: "hub",
         group: Group::Control,
         summary: "Run a fleet hub, alone or with this Mac joined, and manage its Macs and invites.",
-        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--https <ip>] [--trusted-proxies <ips>] [--web-root <path>] [--tunnel <settings.json>] [--lease-max <duration> …] | health | status | logs | events [--event <name>] [--host <mac>] [--csv] | usage [--since 7d] [--by mac|member|token|model] [--csv] | holds | release <hold>…|--token <id>|--run <run>|--host <mac>|--all [--reason <text>] [--yes] | settings | token list | token revoke <id>…|--unused-for <90d>|--person <id> [--yes] | token create --admin --name <name> --days <count> [--person <id>] | device list | device tag <device> [--set <tag,tag> | --clear] | launch-defaults check|list | alerts list|check | alerts test <destination> | config list|get|set|unset|check|path | component list|install|remove [ios <version> | android <level>] [--host <mac>]… [--all-hosts] | access import|replace <chain> <key> [<ca>] | access status|rollback|resume | access dns-check|issue|renew|tunnel-check <settings.json> | access issue --staging <settings.json> | access publish-address <settings.json> [--address <ip>] [--dry-run] [--yes] [--allow-shared-range] [--public] [--remove] | init [--admin-email <email>] [--admin-password-file <file>] [--public-origin <url>] [--listen <address> | --https <ip>] [--join] [--service] [--yes] [--force] | admin init | host add|list|remove|drain-agents|resume-agents [<name>] | host update <name>…|--all [--version <x.y.z>] [--now] [--detach] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
+        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--https <ip>] [--trusted-proxies <ips>] [--web-root <path>] [--tunnel <settings.json>] [--lease-max <duration> …] | health | status | logs | events [--event <name>] [--host <mac>] [--csv] | usage [--since 7d] [--by mac|member|token|model] [--csv] | holds | release <hold>…|--token <id>|--run <run>|--host <mac>|--all [--reason <text>] [--yes] | settings | token list | token revoke <id>…|--unused-for <90d>|--person <id> [--yes] | token create --admin --name <name> --days <count> [--person <id>] | token create --kind view|build|device --name <name> --for <id> [--days <count>] [--pool <name>] | device list | device tag <device> [--set <tag,tag> | --clear] | launch-defaults check|list | alerts list|check | alerts test <destination> | config list|get|set|unset|check|path | component list|install|remove [ios <version> | android <level>] [--host <mac>]… [--all-hosts] | access import|replace <chain> <key> [<ca>] | access status|rollback|resume | access dns-check|issue|renew|tunnel-check <settings.json> | access issue --staging <settings.json> | access publish-address <settings.json> [--address <ip>] [--dry-run] [--yes] [--allow-shared-range] [--public] [--remove] | init [--admin-email <email>] [--admin-password-file <file>] [--public-origin <url>] [--listen <address> | --https <ip>] [--join] [--service] [--yes] [--force] | admin init | host add|list|remove|drain-agents|resume-agents [<name>] | host update <name>…|--all [--version <x.y.z>] [--now] [--detach] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
         options: &[
             Opt::flag(
                 "join",
@@ -5000,6 +4596,76 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "With --join: how long creating or copying a simulator may take, 30s to 15m (default 2m). Or TETHER_SERVE_CREATE_TIMEOUT; also a setting.",
             ),
             Opt::value(
+                "command-timeout",
+                "duration|off",
+                "With --join: the longest one command on a device may take, 10s to 30m, or off (default off). It is stopped then, and may have taken effect. A tool's own shorter limit stays; waiting for an answer, starting, creating, building and stopping are not counted. Or TETHER_SERVE_COMMAND_TIMEOUT; also a setting.",
+            ),
+            Opt::value(
+                "ios-fps",
+                "count|auto",
+                "With --join: the most frames per second a browser gets of iPhones and iPads, 1 to 60 (default auto: what the browser asks for). Or TETHER_IOS_FPS; also a setting.",
+            ),
+            Opt::value(
+                "ios-max-size",
+                "pixels|off|auto",
+                "With --join: the longest side in pixels a browser gets of iPhones and iPads, 160 to 16384; off for no limit (default auto: TETHER_MAX_SIZE where it is set). Or TETHER_IOS_MAX_SIZE; also a setting.",
+            ),
+            Opt::value(
+                "android-fps",
+                "count|auto",
+                "With --join: the most frames per second a browser gets of Android devices, 1 to 60 (default auto: 30 through a hub, else what the browser asks for). Or TETHER_ANDROID_FPS; also a setting.",
+            ),
+            Opt::value(
+                "android-max-size",
+                "pixels|off|auto",
+                "With --join: the longest side in pixels a browser gets of Android devices, 160 to 16384; off for no limit (default auto: TETHER_MAX_SIZE where it is set). Or TETHER_ANDROID_MAX_SIZE; also a setting.",
+            ),
+            Opt::value(
+                "adb",
+                "path|auto",
+                "With --join: the adb to use for real Android devices, as an absolute path (default auto: the SDK's, then Homebrew's, then PATH). No other is tried when it cannot run. Or TETHER_SERVE_ADB; also a setting.",
+            ),
+            Opt::value(
+                "android-dns",
+                "addresses|auto",
+                "With --join: up to 4 DNS servers, by address and separated by commas, for the Android emulators Tether starts (default auto: what the emulator chooses). Or TETHER_SERVE_ANDROID_DNS; also a setting.",
+            ),
+            Opt::value(
+                "android-grpc-port",
+                "port|auto",
+                "With --join: the one gRPC port for the Android emulators Tether starts, 1024 to 65535 (default auto: a free one). Only one emulator runs at a time then. Or TETHER_SERVE_ANDROID_GRPC_PORT; also a setting.",
+            ),
+            Opt::value(
+                "idle-shutdown",
+                "duration|off",
+                "With --join: shut down a virtual device that Tether started once nobody has held, shown or waited for it this long, 1m to 24h (default off). Or TETHER_SERVE_IDLE_SHUTDOWN; also a setting.",
+            ),
+            Opt::value(
+                "idle-delete",
+                "duration|off",
+                "With --join: delete a virtual device that Tether itself made on this Mac once it has been shut down and unused this long, 10m to 30d (default off). With less than --free-disk left, an hour unused is enough. Every other device stays. Or TETHER_SERVE_IDLE_DELETE; also a setting.",
+            ),
+            Opt::value(
+                "free-disk",
+                "size",
+                "With --join: disk space to keep free, 1G to 500G (default 4G). Below it no device is created, no app installed, no recording started and no file copied to a device; what already runs goes on. A disposable worker takes this option too. Or TETHER_SERVE_FREE_DISK; also a setting.",
+            ),
+            Opt::value(
+                "pressure",
+                "off|warn|critical",
+                "With --join: the macOS memory pressure at which a start waits, as it does for a full Mac (default critical). Nothing that runs is stopped. Needs --device-sessions or a hub; a disposable worker takes this option too and refuses its start. Or TETHER_SERVE_PRESSURE; also a setting.",
+            ),
+            Opt::value(
+                "warm-pressure",
+                "off|warn|critical",
+                "With --join and --fleet-worker-warm: the memory pressure at which no device is started ahead and one that nobody took yet is given back (default critical). Or TETHER_SERVE_WARM_PRESSURE; also a setting.",
+            ),
+            Opt::value(
+                "warm-free-memory",
+                "percent|off",
+                "With --join and --fleet-worker-warm: start a device ahead only while this share of the memory is free, 1 to 90 percent (default off). Or TETHER_SERVE_WARM_FREE_MEMORY; also a setting.",
+            ),
+            Opt::value(
                 "device-set",
                 "path",
                 "With --join: use this CoreSimulator device set for the run.",
@@ -5053,6 +4719,11 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::flag(
                 "recover-simulators",
                 "End Xcode's simulator service when it is broken, ending it can help, and no simulator, Xcode build, Simulator or Device Hub is in use. At most once in ten minutes.",
+            ),
+            Opt::value(
+                "fleet-create",
+                "rules",
+                "Start without a device and make one these rules allow when a booking asks for it. tether-fleet passes the rules of a create target. Requires --fleet-worker-pool and --fleet-agents-only.",
             ),
             Opt::value(
                 "fleet-baseline",
@@ -5348,7 +5019,10 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::value("unused-for", "duration", "With token revoke: the tokens nobody used for this long, such as 90d."),
             Opt::value("person", "id", "With token revoke: this person's tokens. With token create: whose token it is, if there are several administrators."),
             Opt::flag("admin", "With token create: a token for tether-fleet admin. Needs the setting admin-tokens."),
-            Opt::value("days", "count", "With token create: how many days the token works, 1 to 90."),
+            Opt::value("days", "count", "With token create: how many days the token works: 1 to 90 with --admin, 1 to 365 with --kind. A --kind token made without it does not expire."),
+            Opt::value("kind", "view|build|device", "With token create: a token that views the fleet, writes builds or controls virtual devices. On the hub's own computer only."),
+            Opt::value("for", "id or address", "With token create --kind: the person the token belongs to, whose role limits what it may do."),
+            Opt::value("pool", "name", "With token create --kind device: say which Macs of this name in device-pools.json need the token's ID. The hub does not write that file."),
             Opt::value("set", "tag,tag", "With device tag: the tags the device has from the hub, beside those of its Mac (up to 16, or none)."),
             Opt::flag("clear", "With device tag: take the hub's tags off the device."),
             Opt::value("platform", "ios|android", "With component list: only this platform."),
@@ -5358,7 +5032,7 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::value("by", "mac|member|token|model", "For usage, group the figures this way (default mac)."),
             Opt::value("event-days", "days", "Days of hub events to keep, 1 to 365 (default 30). Or TETHER_HUB_EVENT_DAYS."),
             Opt::value("usage-days", "days", "Days of usage figures to keep, 1 to 400 (default 90). Or TETHER_HUB_USAGE_DAYS."),
-            Opt::value("log-level", "error|info|debug", "How much the hub writes to standard error (default info). Or TETHER_HUB_LOG_LEVEL."),
+            Opt::value("log-level", "error|warn|info|debug", "How much the hub writes to standard error (default info). Or TETHER_HUB_LOG_LEVEL."),
         ],
         max_positionals: 32,
         notes: "\
@@ -5644,11 +5318,15 @@ are left out unless --real-devices is given.",
     Cmd {
         name: "shutdown",
         group: Group::Devices,
-        summary: "Shut a device down.",
-        usage: "<device>",
-        options: &[],
+        summary: "Shut a device down, or every simulator and emulator that Tether started.",
+        usage: "<device> | --all [--yes | --include-held]",
+        options: &[
+            Opt::flag("all", "List the running simulators and emulators that this Tether started, ask, and shut them down."),
+            Opt::flag("yes", "With --all: do not ask."),
+            Opt::flag("include-held", "With --all: end the sessions on devices in use and shut those down too. Always asks."),
+        ],
         max_positionals: 1,
-        notes: "",
+        notes: "--all leaves alone what somebody uses and what something else started, such as Xcode or a Tether that has quit since, and names both. It works on the Mac itself, not over --url.",
         example: "tether shutdown \"iPhone 17\"",
         build: shutdown,
     },
@@ -5823,15 +5501,11 @@ are left out unless --real-devices is given.",
         group: Group::Devices,
         summary: "Change the device's language and region (a simulator or an Android emulator).",
         usage: "<language | locale> [--region <code>]",
-        options: &[Opt::value(
-            "region",
-            "code",
-            "The region as a country code such as FR. Dates, numbers and currency follow it.",
-        )],
+        options: steps::LANGUAGE_OPTIONS,
         max_positionals: 1,
         notes: "A language (fr, de, zh-Hans) or a locale (fr_FR, pt-BR); a part you leave out stays as it is. The whole device changes: the home screen restarts and apps launched afterwards use it, while an app already running keeps its language until `tether launch --restart`. `tether call get_device_settings` shows the current language and region; set the old ones again when you are done. To try one language for one launch of one app, use the launch tool's language option through `tether call launch_app` instead. Real iPhones and iPads cannot be changed.",
         example: "tether language fr_FR\n  tether language de --region AT\n  tether language --region JP",
-        build: language,
+        build: |p| shared(steps::language(p)),
     },
     // Screen
     Cmd {
@@ -5861,22 +5535,22 @@ are left out unless --real-devices is given.",
         group: Group::Devices,
         summary: "Set the location a device reports, play a route, or go back to the real one.",
         usage: "set <latitude> <longitude> | clear | route <lat,lon> <lat,lon>…",
-        options: LOCATION_OPTIONS,
+        options: steps::LOCATION_OPTIONS,
         max_positionals: usize::MAX,
         notes: "Simulators and Android emulators. set also takes the two numbers as one word, 51.5,-0.12. route moves from point to point and returns at once; clear stops it.",
         example: "tether location set 51.5007 -0.1246\n  tether location route 37.3349,-122.009 37.3317,-122.0301 --speed 1.4\n  tether location clear",
-        build: location,
+        build: |p| shared(steps::location(p)),
     },
     Cmd {
         name: "status-bar",
         group: Group::Devices,
         summary: "Override what the status bar shows, for screenshots, or show the real one again.",
         usage: "clean | set <options> | clear",
-        options: STATUS_BAR_OPTIONS,
+        options: steps::STATUS_BAR_OPTIONS,
         max_positionals: 1,
         notes: "clean shows 9:41 with full signal and battery, and any option replaces that part of it. set shows exactly the options given and the real value for the rest. clear removes every override. Simulators and Android devices.",
         example: "tether status-bar clean\n  tether status-bar set --time 12:00 --battery-level 40\n  tether status-bar clear",
-        build: status_bar,
+        build: |p| shared(steps::status_bar(p)),
     },
     Cmd {
         name: "keychain",
@@ -5887,7 +5561,7 @@ are left out unless --real-devices is given.",
         max_positionals: 1,
         notes: "Every app on the simulator loses the passwords and tokens it saved. It cannot be undone, so it is asked about every time.",
         example: "tether keychain reset",
-        build: keychain,
+        build: |p| shared(steps::keychain(p)),
     },
     Cmd {
         name: "biometric",
@@ -5898,7 +5572,7 @@ are left out unless --real-devices is given.",
         max_positionals: 2,
         notes: "",
         example: "tether biometric face-id match",
-        build: biometric,
+        build: |p| shared(steps::biometric(p)),
     },
     Cmd {
         name: "radio",
@@ -5920,10 +5594,7 @@ are left out unless --real-devices is given.",
         max_positionals: 1,
         notes: "",
         example: "tether timezone Asia/Singapore",
-        build: |p| {
-            let zone = positional(p, 0, "time zone")?;
-            plan("set_time_zone", Map::from_iter([("zone".into(), json!(zone))]))
-        },
+        build: |p| shared(steps::timezone(p)),
     },
     Cmd {
         name: "contacts",
@@ -6003,7 +5674,7 @@ are left out unless --real-devices is given.",
         max_positionals: 2,
         notes: "Android emulators only. The number is the caller: digits, with an optional + in front.",
         example: "tether incoming-call +15555550100\n  tether incoming-call end +15555550100",
-        build: incoming_call,
+        build: |p| shared(steps::incoming_call(p)),
     },
     Cmd {
         name: "sms",
@@ -6014,7 +5685,7 @@ are left out unless --real-devices is given.",
         max_positionals: usize::MAX,
         notes: "Android emulators only. The number is the sender.",
         example: "tether sms +15555550100 \"Your code is 123456\"",
-        build: sms,
+        build: |p| shared(steps::sms(p)),
     },
     Cmd {
         name: "emulator",
@@ -6736,17 +6407,11 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         group: Group::Apps,
         summary: "List the installed apps with their bundle ids.",
         usage: "[--system] [--running]",
-        options: &[
-            Opt::flag("system", "Include the apps that ship with the OS."),
-            Opt::flag(
-                "running",
-                "Only the apps running now (system apps included), where the device can tell.",
-            ),
-        ],
+        options: steps::APPS_OPTIONS,
         max_positionals: 0,
         notes: "",
         example: "tether apps\n  tether apps --running",
-        build: apps_with_running,
+        build: |p| shared(steps::apps_with_running(p)),
     },
     Cmd {
         name: "launch",
@@ -6805,7 +6470,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         max_positionals: 1,
         notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
         example: "tether uninstall com.example.Notes",
-        build: uninstall,
+        build: |p| shared(steps::uninstall(p)),
     },
     Cmd {
         name: "clear-app-data",
@@ -6838,100 +6503,36 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         max_positionals: 0,
         notes: "",
         example: "tether foreground",
-        build: foreground,
+        build: |p| shared(steps::foreground(p)),
     },
     Cmd {
         name: "crashes",
         group: Group::Apps,
         summary: "List crash reports, hangs and diagnostics, newest first.",
         usage: "[--kind <kind>] [--app <name>] [--limit <n>] [--wait <seconds>]",
-        options: &[
-            Opt::value(
-                "kind",
-                "crash|hang|diagnostic|all",
-                "Which reports. Default all.",
-            ),
-            Opt::value(
-                "app",
-                "name-or-bundle-id",
-                "Only this process or bundle id.",
-            ),
-            Opt::value("limit", "n", "At most this many, 1 to 200. Default 20."),
-            Opt::value(
-                "wait",
-                "seconds",
-                "Keep looking until a report newer than this command appears, up to 120 seconds. Default: look once.",
-            ),
-        ],
+        options: steps::CRASHES_OPTIONS,
         max_positionals: 0,
         notes: "A report can take up to a minute to be written after a crash: right after one, pass --wait.",
         example: "tether crashes --app com.example.Notes\n  tether crashes --app Trailmix --wait 60",
-        build: crashes,
+        build: |p| shared(steps::crashes(p)),
     },
     Cmd {
         name: "crash",
         group: Group::Apps,
         summary: "Read one crash report: exception, reason, crashed thread.",
         usage: "<id> | --latest [--app <name>] [--wait <seconds>] [--raw]",
-        options: &[
-            Opt::flag("latest", "The newest crash report instead of one by id."),
-            Opt::value(
-                "app",
-                "name-or-bundle-id",
-                "With --latest: only this process or bundle id.",
-            ),
-            Opt::value(
-                "wait",
-                "seconds",
-                "With --latest: keep looking until a crash report newer than this command appears, up to 120 seconds, then read the newest.",
-            ),
-            Opt::flag(
-                "raw",
-                "Also the report as the system wrote it, cut at 64 KB.",
-            ),
-        ],
+        options: steps::CRASH_OPTIONS,
         max_positionals: 1,
         notes: "Ids come from `tether crashes`. Right after a crash, `tether crash --latest --app <name> --wait 60` reads the report as soon as it is written.",
         example: "tether crash NotesDemo-2026-12-03-101500.ips\n  tether crash --latest --app Trailmix --wait 60",
-        build: crash,
+        build: |p| shared(steps::crash(p)),
     },
     Cmd {
         name: "logs",
         group: Group::Apps,
         summary: "Read recent lines of the device's system log.",
         usage: "[--process <name>] [--subsystem <id>] [--text <text>] [--level <level>] [--last <seconds>] [--limit <n>]",
-        options: &[
-            Opt::value(
-                "process",
-                "name",
-                "Only lines from this process, as the log shows it.",
-            ),
-            Opt::value(
-                "subsystem",
-                "id",
-                "Only lines from this subsystem, e.g. com.example.app.",
-            ),
-            Opt::value(
-                "text",
-                "text",
-                "Only lines whose message contains this, ignoring case.",
-            ),
-            Opt::value(
-                "level",
-                "debug|info|notice|error|fault",
-                "The lowest level. Default notice.",
-            ),
-            Opt::value(
-                "last",
-                "seconds",
-                "How far back to look, 1 to 86400. Default 300.",
-            ),
-            Opt::value(
-                "limit",
-                "n",
-                "At most this many of the newest lines, 1 to 1000. Default 100.",
-            ),
-        ],
+        options: steps::LOGS_OPTIONS,
         max_positionals: 0,
         notes: "",
         example: "tether logs --process Notes --level error --last 60",
@@ -7061,28 +6662,18 @@ options marked with its name.",
         group: Group::Apps,
         summary: "Deliver a push notification to an app on a simulator.",
         usage: "<bundle-id> (<payload.json|JSON|-> | --title <t> --body <b>)",
-        options: &[
-            Opt::value("title", "text", "Alert title, instead of a payload."),
-            Opt::value("subtitle", "text", "Alert subtitle."),
-            Opt::value("body", "text", "Alert body."),
-            Opt::value("badge", "count", "Badge number."),
-            Opt::value(
-                "sound",
-                "name",
-                "Sound name; default plays the standard one.",
-            ),
-        ],
+        options: steps::PUSH_OPTIONS,
         max_positionals: 2,
         notes: "The payload is what a push server would send, with an \"aps\" object. A payload that names its app under \"Simulator Target Bundle\" needs no bundle id.",
         example: "tether push com.example.notes --title \"Hello\" --body \"World\"\n  tether push com.example.notes notification.apns",
-        build: push,
+        build: |p| shared(steps::push(p)),
     },
     Cmd {
         name: "defaults",
         group: Group::Apps,
         summary: "Read, set or delete what an app saved in its preferences (UserDefaults).",
         usage: "<bundle-id> [get [<key>] | set <key> <value> | delete <key>]",
-        options: DEFAULTS_OPTIONS,
+        options: steps::DEFAULTS_OPTIONS,
         max_positionals: 4,
         notes: "Simulators. set reads true, 3, 1.5 and JSON lists and objects as those types and anything else as text; --type says otherwise. An app that read a preference at launch keeps the old value until `tether launch --restart` starts it again.",
         example: "tether defaults com.example.notes\n  tether defaults com.example.notes set onboardingDone false\n  tether defaults com.example.notes delete lastSync",
@@ -7563,6 +7154,20 @@ mod tests {
             "slim-start-timeout",
             "android-start-timeout",
             "create-timeout",
+            "idle-shutdown",
+            "idle-delete",
+            "free-disk",
+            "pressure",
+            "warm-pressure",
+            "warm-free-memory",
+            "command-timeout",
+            "ios-fps",
+            "ios-max-size",
+            "android-fps",
+            "android-max-size",
+            "adb",
+            "android-dns",
+            "android-grpc-port",
         ] {
             let setting = crate::mac_settings::TABLE
                 .iter()
@@ -7724,6 +7329,41 @@ mod tests {
             assert!(built("serve", &[&prepare[..], extra].concat()).is_err());
         }
         assert!(built("serve", &["--fleet-prepare", "--detached"]).is_err());
+        // A worker that makes its device later gets the rules as they are, and no device.
+        let rules = r#"{"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]}"#;
+        let waiting = [
+            &["--hub", "https://fleet.example.com"][..],
+            &scope,
+            &["--fleet-create", rules],
+        ]
+        .concat();
+        let Action::Serve(host) = built("serve", &waiting).unwrap().action else {
+            panic!()
+        };
+        assert_eq!(host.fleet_create.as_deref(), Some(rules));
+        assert!(host.fleet_simulator.is_none() && host.fleet_baseline_pin.is_none());
+        for extra in [
+            &["--fleet-baseline", "test@1"][..],
+            &["--fleet-worker-warm", "--fleet-worker-idle", "1m"],
+            &["--fleet-worker-idle", "1m"],
+            &["--android-only"],
+            &["--tags", "ci"],
+            &["--demo"],
+        ] {
+            assert!(
+                built("serve", &[&waiting[..], extra].concat()).is_err(),
+                "{extra:?}"
+            );
+        }
+        for bad in [
+            "",
+            "{}",
+            r#"{"platform":"ios","models":["iPhone 17"],"os":["*"]}"#,
+        ] {
+            let args = [&waiting[..waiting.len() - 1], &[bad]].concat();
+            assert!(built("serve", &args).is_err(), "{bad}");
+        }
+        assert!(built("serve", &["--fleet-create", rules]).is_err());
         assert!(built("hub", &[&join[..], &["--android-only"]].concat()).is_err());
         assert!(built("hub", &[&["serve"][..], &flags].concat()).is_err());
         assert!(built("serve", &["--fleet-baseline", "test@1"]).is_err());
@@ -8309,6 +7949,27 @@ mod tests {
                 .unwrap_err()
                 .contains("--allow-ports requires --allow-devices")
         );
+        let inside = [
+            "--allow-device-changes",
+            "--allow-logs",
+            "--allow-guest-commands",
+        ];
+        for flag in inside {
+            assert!(
+                ports(&[flag])
+                    .unwrap_err()
+                    .contains(&format!("{flag} requires --allow-devices"))
+            );
+        }
+        let Action::FleetMcp { devices, .. } = ports(&["--allow-devices", inside[0], inside[2]])
+            .unwrap()
+            .action
+        else {
+            panic!("mcp fleet plans a FleetMcp action");
+        };
+        assert!(devices.is_some_and(|access| {
+            access.device_changes && access.guest_commands && !access.logs
+        }));
     }
 
     #[test]
@@ -8453,6 +8114,7 @@ mod tests {
                 fleet_emulator: None,
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
+                fleet_create: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -9025,6 +8687,7 @@ mod tests {
                 fleet_emulator: None,
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
+                fleet_create: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -9096,6 +8759,7 @@ mod tests {
                 fleet_emulator: None,
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
+                fleet_create: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,

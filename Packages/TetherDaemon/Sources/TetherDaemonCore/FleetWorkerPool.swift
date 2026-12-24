@@ -22,11 +22,14 @@ final class FleetWorkerPool: Sendable {
 
     private static func openDirectory(_ parent: Int32, _ path: String) throws -> FileHandle {
         let fd = openat(parent, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the Fleet worker pool or slot.") }
+        guard fd >= 0 else {
+            let refusal = HostRefusal.root.ifUntrusted(errno)
+            throw DaemonOptionError(message: "Cannot open the Fleet worker pool or slot.", refusal: refusal)
+        }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
-            throw DaemonOptionError(message: "Fleet pool directories must be private and owned by this user.")
+            throw DaemonOptionError(message: "Fleet pool directories must be private and owned by this user.", refusal: .root)
         }
         return handle
     }
@@ -238,14 +241,14 @@ final class FleetWorkerPool: Sendable {
     private func verify(in pool: FileHandle) throws {
         defer { withExtendedLifetime(pool) {} }
         guard try Self.identity(originalPool) == Self.identity(pool) else {
-            throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
+            throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.", refusal: .root)
         }
         let current = try Self.openDirectory(pool.fileDescriptor, String(number))
         let occupant = try Self.openDirectory(current.fileDescriptor, Self.marker)
         let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
         let identities = try [stateDirectory, current, occupant].map(Self.identity)
         guard record == Array(([generation, String(number)] + identities).joined(separator: ":").utf8) else {
-            throw DaemonOptionError(message: "Fleet worker directories changed. Inspect the pool before reuse.")
+            throw DaemonOptionError(message: "Fleet worker directories changed. Inspect the pool before reuse.", refusal: .root)
         }
         try checkRecord()
     }
@@ -341,7 +344,7 @@ final class FleetWorkerPool: Sendable {
             try verify(in: pool)
             let current = try Self.openDirectory(AT_FDCWD, root.path)
             guard try Self.identity(current) == Self.identity(pool) else {
-                throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
+                throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.", refusal: .root)
             }
             return lock
         } ?? nil

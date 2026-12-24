@@ -70,6 +70,11 @@ pub const FEATURE_SESSIONS: &str = "sessions";
 /// The hub acknowledges member holds on this control connection after
 /// applying the full inventory. Neither peer assumes support from sessions alone.
 pub const FEATURE_CONFIRM_SESSIONS: &str = "confirm_sessions_v1";
+/// A Mac lists it in [`HostMessage::Hello`] when it may delete idle devices. It closes such a device
+/// first, which makes it unavailable, and deletes it only when the hub's answer to that report,
+/// [`HubMessage::UnwantedDevices`], names it. A hub from before this answers nothing, so nothing
+/// is deleted.
+pub const FEATURE_UNWANTED_DEVICES: &str = "unwanted_devices_v1";
 pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
 /// A Mac lists it in [`HostMessage::Hello`] when its device agents take
 /// [`crate::agent::RESTART_WITH_BUILD`]. A hub refuses that request for a Mac that does not list
@@ -87,6 +92,10 @@ pub const APP_CONTROL_FLOW_REFUSED: &str = "This Mac is too old for the flow's o
 /// The same for one device step.
 pub const APP_CONTROL_STEP_REFUSED: &str =
     "This Mac is too old for this device step. Update Tether on the Mac. Nothing was sent.";
+/// A Mac that takes the steps of [`crate::agent::guest`] on a held device: its apps, their
+/// permissions and preferences, settings, location, events, logs and crash reports. A hub sends
+/// such a step only to a Mac that lists it, and says which side to update otherwise.
+pub const FEATURE_GUEST_TOOLS: &str = "guest_tools_v1";
 
 /// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
 /// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
@@ -109,6 +118,18 @@ pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
 /// it; a Mac without it ends a hold that sits idle after [`crate::agent::IDLE`], and the hub still
 /// ends one earlier when its own limit is lower.
 pub const FEATURE_LEASE_IDLE: &str = "lease_idle_v1";
+/// A disposable worker that writes no recording and offers no live view for a hold whose holder
+/// asked that nothing is kept ([`HubMessage::OpenAgentCircuit::keep_nothing`]). A hub gives such a
+/// booking only a device of a Mac that lists it.
+pub const FEATURE_KEEP_NOTHING: &str = "keep_nothing_v1";
+/// A disposable worker without a device, whose operator lets the hub have one made for a booking.
+/// It tells what it could make ([`HostMessage::Catalog`]) and makes one device
+/// ([`HubMessage::CreateDevice`]). Sent only to a hub that lists it.
+pub const FEATURE_CREATE_DEVICE: &str = "create_device_v1";
+/// A Mac that starts a simulator with a tier and turns more features off beside it (`except` in
+/// [`crate::agent::services::ServiceTier`]). A hub gives a request with `except` only to a Mac
+/// that lists it.
+pub const FEATURE_SERVICE_EXCEPT: &str = "service_except_v1";
 /// The Mac keeps files for each device a client holds, through a lease channel
 /// ([`crate::lease`]). Sent only when the Mac's owner turned files on.
 pub const FEATURE_LEASE_FILES: &str = "lease_files_v1";
@@ -117,6 +138,9 @@ pub const FEATURE_LEASE_PORTS: &str = "lease_ports_v1";
 /// The Mac lends adb for each Android device a client holds. Sent only when the owner turned it
 /// on.
 pub const FEATURE_LEASE_ADB: &str = "lease_adb_v1";
+/// The Mac runs commands in the shell of an Android emulator a client holds, once the person
+/// there allowed it for the hold.
+pub const FEATURE_LEASE_COMMANDS: &str = "lease_commands_v1";
 /// The feature that says a side reports, or records, what happens on a Mac as typed events
 /// ([`HostMessage::Events`]). A Mac lists it in [`HostMessage::Hello`] when it can report them; a
 /// hub lists it in [`HubMessage::Welcome`] only when the Mac did and it records them. A Mac sends
@@ -222,6 +246,16 @@ pub enum HostMessage {
     /// hub whose welcome lists [`FEATURE_BASELINES`].
     Baselines {
         report: crate::baseline::report::Report,
+    },
+    /// What this Mac could make for a booking, sent when it changes and only to a hub whose
+    /// welcome lists [`FEATURE_CREATE_DEVICE`].
+    Catalog {
+        report: crate::creation::Report,
+    },
+    /// How far the device of [`HubMessage::CreateDevice`] for `booking` is.
+    Creation {
+        booking: String,
+        progress: crate::creation::Progress,
     },
     /// The pairing code for the browser of [`HubMessage::StartPairing`] number `request`.
     PairingCode {
@@ -345,7 +379,9 @@ pub enum HostEventKind {
     BaselineStale,
     /// A started device waits until its own processes are quiet.
     SettleStarted,
-    /// That wait ended (`count`: its seconds).
+    /// That wait ended (`count`: its seconds; `reason`: `quiet`, `limit` when the device was still
+    /// busy after the longest wait, or `interrupted`; the baseline is in [`More::baseline`]). Macs
+    /// from before that give the baseline as the reason.
     SettleEnded,
     /// A device stopped by itself while someone held it (`reason`: `process_ended`, `disconnected`
     /// or `outside`; `count`: how often by then, when more than once).
@@ -368,6 +404,35 @@ pub enum HostEventKind {
     CleanupRecovered,
     /// Tether no longer tries: only a person can help (`count` and `reason` as above).
     CleanupAbandoned,
+    /// The supervisor of a worker pool compared its slots with what runs (`reason`: `start` or
+    /// `repair`; [`More::counts`]: `kept`, `retired`, `repaired` and `left` for a person).
+    Reconciled,
+    /// One clean-up over a pool's slots ended (`reason`: `recover`, `empty` or `start`;
+    /// [`More::counts`]: `removed`, `failed` and `kept`).
+    CleanupFinished,
+    /// A pool has had fewer started devices of a baseline than its workers file asks for, for
+    /// longer than they usually take (`reason`: why, in the supervisor's own word, such as
+    /// `limit_memory`; `count`: how many are missing).
+    TargetMissed,
+    /// What [`Self::TargetMissed`] named is over (`reason`: `met`, or `not_wanted` when the file
+    /// or a drain no longer asks for the devices).
+    TargetMet,
+    /// A device is in a pool slot and no record says who made it.
+    DeviceForeign,
+    /// A pool device runs, stopped or went away, and neither its worker nor the supervisor did it
+    /// (`reason`: `running`, `stopped` or `missing`).
+    DeviceForeignState,
+    /// What one of the two kinds above named is over.
+    DeviceForeignEnded,
+    /// The cleanup after a hold takes much longer than cleanups usually do (`reason`: what it
+    /// waits for, `calls`, `cleanup`, `shutdown` or `delete`). Once for each cleanup.
+    CleanupStalled,
+    /// Making a device takes much longer than usual (`reason`: `create` or `clone`). Once for each
+    /// device; it has no ID yet.
+    CreationStalled,
+    /// The Mac's owner changed settings since the Mac was last connected ([`More::keys`]: their
+    /// names; `count`: how many).
+    SettingsChanged,
     /// A kind from a later version: the hub ignores it.
     #[serde(other)]
     Unknown,
@@ -390,6 +455,59 @@ pub struct HostEvent {
     /// A number that says more, such as the GiB free on the disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// What only some events have. A hub from before it reads the rest of the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<Box<More>>,
+}
+
+impl HostEvent {
+    /// `event` at `at`, in seconds since 1970, with nothing else said yet.
+    pub fn new(event: HostEventKind, at: i64) -> Self {
+        Self {
+            event,
+            at,
+            device: None,
+            reason: None,
+            count: None,
+            more: None,
+        }
+    }
+}
+
+/// The most entries of [`More::counts`] a hub keeps.
+pub const COUNTS_LIMIT: usize = 8;
+
+/// The most entries of [`More::keys`] a hub keeps.
+pub const KEYS_LIMIT: usize = 32;
+
+/// The rest of an event that waited in a file (see [`crate::spool`]) or is about a worker pool.
+/// Ids, slot numbers and short codes only: never a path or a name a person gave a device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct More {
+    /// Names the event wherever it is sent again, so that a hub keeps it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The worker pool, by a random id. Any of the pool's workers may bring the event, so the
+    /// Mac it came over says nothing about the slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// The slot of the pool's workers file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u8>,
+    /// A baseline's `name@version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
+    /// Numbers by a short code, at most [`COUNTS_LIMIT`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub counts: std::collections::BTreeMap<String, u32>,
+    /// Names of settings, never their values, at most [`KEYS_LIMIT`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+/// What a [`More::id`] and a [`More::pool`] look like: letters, digits and `-`, at most 64.
+pub fn event_word(text: &str) -> bool {
+    (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// How busy a Mac is, as it reports it to a hub.
@@ -470,6 +588,10 @@ pub enum HubMessage {
         /// seconds. Sent only to a Mac that lists [`FEATURE_LEASE_IDLE`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idle_seconds: Option<u64>,
+        /// Whether the holder asked that nothing of the hold is kept. Sent only to a Mac that
+        /// lists [`FEATURE_KEEP_NOTHING`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_nothing: bool,
     },
     /// Dial circuit `circuit` and serve the lease channel of the hold on agent circuit
     /// `agent_circuit` on it, doing only what `allow` names. Sent only to a Mac whose hello lists
@@ -503,6 +625,12 @@ pub enum HubMessage {
     ConfirmedSessions {
         sessions: Vec<ConfirmedSession>,
     },
+    /// The virtual devices a report calls unavailable that nobody holds or waits for at the hub: a
+    /// full replacement, in answer to a [`HostMessage::Devices`] with an unavailable virtual device.
+    /// Sent only to a Mac whose hello lists [`FEATURE_UNWANTED_DEVICES`].
+    UnwantedDevices {
+        devices: Vec<String>,
+    },
     DisconnectGrace {
         seconds: u64,
     },
@@ -515,6 +643,19 @@ pub enum HubMessage {
     Update(tether_update::Request),
     /// The answer to a [`HostMessage::Updates`] with an update.
     UpdateNoted(tether_update::Noted),
+    /// Make the device `entry` for `booking` and start it with `service_tier`. Sent only to a Mac
+    /// whose hello lists [`FEATURE_CREATE_DEVICE`], which holds it to its operator's rules and
+    /// answers with [`HostMessage::Creation`].
+    CreateDevice {
+        booking: String,
+        entry: crate::creation::Entry,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_tier: Option<serde_json::Value>,
+    },
+    /// Nobody wants the device of `booking` any more: stop making it, or take it away.
+    CancelCreation {
+        booking: String,
+    },
     /// A member asks, from the hub's page, to end their waiting session on device `device`.
     /// Sent only to a Mac whose hello lists [`FEATURE_END_SESSION`]. The Mac ends it only when
     /// the session is member `member`'s, and answers [`HostMessage::SessionEndAnswer`].
@@ -1413,6 +1554,24 @@ mod tests {
         }
         let text = serde_json::to_string(&message).unwrap();
         assert!(text.contains(r#""idle_seconds":90"#), "{text}");
+        assert_eq!(serde_json::from_str::<HubMessage>(&text).unwrap(), message);
+    }
+
+    #[test]
+    fn keeping_nothing_is_additive_on_the_agent_circuit() {
+        let old = r#"{"type":"open_agent_circuit","circuit":"c","device":"phone"}"#;
+        let mut message: HubMessage = serde_json::from_str(old).unwrap();
+        assert!(
+            !serde_json::to_string(&message)
+                .unwrap()
+                .contains("keep_nothing")
+        );
+        let HubMessage::OpenAgentCircuit { keep_nothing, .. } = &mut message else {
+            panic!("another message");
+        };
+        assert!(!std::mem::replace(keep_nothing, true));
+        let text = serde_json::to_string(&message).unwrap();
+        assert!(text.contains(r#""keep_nothing":true"#), "{text}");
         assert_eq!(serde_json::from_str::<HubMessage>(&text).unwrap(), message);
     }
 

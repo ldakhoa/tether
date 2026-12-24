@@ -232,7 +232,12 @@ async fn a_port_in_use_on_either_side_is_refused_and_leaves_no_rule() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = taken.local_addr().unwrap().port();
     let refused = mac.channel.forward(port, 9000).await.unwrap_err();
-    assert!(matches!(&refused, ChannelError::Local(why) if why.contains(&port.to_string())));
+    assert!(matches!(refused, ChannelError::LocalPortInUse(named) if named == port));
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("Port {port} is in use"))
+    );
     let refused = mac.channel.reverse(9999, port).await.unwrap_err();
     assert_eq!(code(refused), Code::PortInUse);
     assert!(mac.channel.rules().is_empty());

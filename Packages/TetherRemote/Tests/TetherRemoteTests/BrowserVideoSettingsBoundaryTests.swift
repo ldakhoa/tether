@@ -32,6 +32,7 @@ struct BrowserVideoSettingsBoundaryTests {
     @Test(arguments: [("0", nil), ("1", 1), ("60", 60), ("61", nil), ("-5", nil), ("30.5", nil)] as [(String, Int?)])
     func aFrameRateIsTakenFromOneTo60(_ value: String, _ expected: Int?) {
         #expect(BrowserVideoSettings(environment: ["TETHER_ANDROID_FPS": value]).androidFPS == expected)
+        #expect(BrowserVideoSettings(environment: ["TETHER_IOS_FPS": value]).iosFPS == expected)
     }
 
     @Test(arguments: [("0", nil), ("0.01", 0.01), ("1", 1.0), ("1.0", 1.0), ("1.01", nil), ("-0.5", nil)] as [(String, Double?)])

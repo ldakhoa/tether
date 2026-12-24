@@ -353,6 +353,9 @@ extension DeviceIdentityTests {
         await #expect(throws: DeviceError.self) { try await registry.session(for: id) }
         await #expect(throws: DeviceError.self) { try await registry.boot(id) }
         await #expect(throws: DeviceError.self) { try await registry.deleteDevice(id) }
+        let busy = DeviceError.operationFailed("Device maintenance is in progress. Wait for it to finish.")
+        await #expect(throws: busy) { try await registry.cloneSimulator(id, name: "Copy") }
+        await #expect(throws: busy) { try await registry.duplicateDevice(id, name: "Copy") }
         gate.finish.continuation.finish()
         if fails {
             await #expect(throws: DeviceError.self) { try await shutdown.value }

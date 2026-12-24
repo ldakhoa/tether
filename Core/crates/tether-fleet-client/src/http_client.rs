@@ -19,6 +19,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio_rustls::TlsConnector;
 use tokio_util::io::ReaderStream;
 
+use tether_hub_link::agent_label::{self, AgentLabel};
 use tether_hub_link::client::{CLIENT_HEADER, THIS_CLIENT};
 use tether_hub_link::refusal::{Code, Refusal};
 use tether_hub_link::service_headers::{self, HeaderFile, ServiceHeaders};
@@ -46,6 +47,7 @@ pub enum RpcError {
 
 pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
+const EVENT_STREAM: &str = "text/event-stream";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 /// How long a screenshot, a video chunk or another small upload to the hub may take.
@@ -63,6 +65,8 @@ pub(crate) const RENEWAL_TIMEOUT: Duration = UPLOAD_TIMEOUT;
 /// The longest answer to an administrator, such as a page of events, and how long it may take.
 const ADMINISTRATION_LIMIT: usize = 8 * 1024 * 1024;
 const ADMINISTRATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the hub may say nothing on a stream of events: three of its heartbeats.
+const SILENCE: Duration = Duration::from_secs(45);
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many more times a request is sent when the hub had no turn for it. The hub says so with
 /// 503, `Retry-After` and its own mark only before it has done anything with the request, so
@@ -95,6 +99,16 @@ pub struct HubAnswer {
     pub refusal: Refusal,
     /// The answer's JSON, or null for a refusal that had none.
     pub answer: serde_json::Value,
+}
+
+/// How a stream of events ended ([`HttpClient::listen`]).
+pub enum Listened {
+    /// The hub gave no stream, and this instead.
+    Refused(HubAnswer),
+    /// The stream was there, and it or the connection ended.
+    Lost,
+    /// Whoever was told the events wants no more.
+    Enough,
 }
 
 type Payload = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -201,6 +215,8 @@ pub struct HttpClient {
     headers: Arc<HeaderFile>,
     /// Ask the hub's device-control API for real devices instead of virtual ones.
     real_devices: bool,
+    /// Who asks, sent with every booking once it is known ([`crate::caller`]).
+    agent: AgentLabel,
 }
 
 impl HttpClient {
@@ -245,6 +261,7 @@ impl HttpClient {
             protocol: None,
             headers: HeaderFile::none(),
             real_devices: false,
+            agent: AgentLabel::default(),
         })
     }
 
@@ -280,6 +297,17 @@ impl HttpClient {
     pub fn with_real_devices(mut self) -> Self {
         self.real_devices = true;
         self
+    }
+
+    /// Says who asks with every booking made once `label` is set.
+    pub fn with_agent_label(mut self, label: AgentLabel) -> Self {
+        self.agent = label;
+        self
+    }
+
+    /// Whether this client asks for lab phones and nothing else.
+    pub(crate) fn asks_for_real_devices(&self) -> bool {
+        self.real_devices
     }
 
     pub fn post(&mut self, body: Vec<u8>, timeout: Duration) -> Result<Bytes, RpcError> {
@@ -465,25 +493,98 @@ impl HttpClient {
             .runtime
             .block_on(self.ask(method, body, ADMINISTRATION_TIMEOUT, request))
             .map_err(|error| describe(error, ADMINISTRATION_TIMEOUT))?;
-        let status = reply.status;
-        if reply.sign_in.is_some() || reply.refusal.required_version.is_some() {
-            // Neither is an answer to this request: `expect` has the words for both.
-            return Err(match expect(reply, StatusCode::OK) {
-                Err(problem) => problem,
-                Ok(_) => describe(RpcError::Closed, ADMINISTRATION_TIMEOUT),
-            });
-        }
-        let answer = match serde_json::from_slice(&reply.body) {
-            Ok(answer) => answer,
-            // A refusal without words is told by its status.
-            Err(_) if !status.is_success() => serde_json::Value::Null,
-            Err(error) => return Err(describe(io(error), ADMINISTRATION_TIMEOUT)),
-        };
-        Ok(HubAnswer {
-            status: status.as_u16(),
-            refusal: reply.refusal,
-            answer,
+        administered(reply)
+    }
+
+    /// Follows the hub's stream of events at `path`, after the event `last` if there is one.
+    /// `heard` is told each event's data and says whether to go on. `last` is always the ID to
+    /// go on from when the stream is lost. An error means that there was no stream at all.
+    pub fn listen(
+        &self,
+        path: &str,
+        last: &mut Option<String>,
+        heard: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Listened, Problem> {
+        self.runtime.block_on(async {
+            let mut opened = self.open_stream(path, last.as_deref()).await;
+            if let Ok(Err(reply)) = &opened
+                && matches!(reply.status.as_u16(), 401 | 403)
+                && reply.sign_in.is_none()
+                && self.renew_token()
+            {
+                opened = self.open_stream(path, last.as_deref()).await;
+            }
+            let mut open = match opened.map_err(|error| describe(error, ADMINISTRATION_TIMEOUT))? {
+                Ok(open) => open,
+                Err(reply) => return administered(reply).map(Listened::Refused),
+            };
+            let mut reader = crate::events::Reader::default();
+            loop {
+                let frame = tokio::time::timeout(SILENCE, open.response.body_mut().frame()).await;
+                let Ok(Some(Ok(frame))) = frame else {
+                    return Ok(Listened::Lost);
+                };
+                let Some(bytes) = frame.data_ref() else {
+                    continue;
+                };
+                let Ok(events) = reader.take(bytes) else {
+                    return Ok(Listened::Lost);
+                };
+                for (data, id) in events {
+                    if !heard(&data) {
+                        return Ok(Listened::Enough);
+                    }
+                    if id.is_some() {
+                        *last = id;
+                    }
+                }
+                if let Some(id) = reader.id() {
+                    *last = Some(id.to_owned());
+                }
+            }
         })
+    }
+
+    /// Asks for a stream of events. The inner error is any other answer the hub gave.
+    async fn open_stream(
+        &self,
+        path: &str,
+        last: Option<&str>,
+    ) -> Result<Result<Open, Reply>, RpcError> {
+        let hub = HubRequest {
+            path,
+            mime: "application/json",
+            accept: EVENT_STREAM,
+            limit: ADMINISTRATION_LIMIT,
+            upload_length: None,
+            video_chunk: None,
+        };
+        let opening = async {
+            let mut request = self.prepared(Method::GET, full(Bytes::new()), Some(&hub))?;
+            if let Some(last) = last {
+                let last = HeaderValue::from_str(last).map_err(io)?;
+                request.headers_mut().insert("last-event-id", last);
+            }
+            let stream = self.connected(true).await?;
+            let open = begin(stream, request).await?;
+            let headers = open.response.headers();
+            let streams = open.response.status() == StatusCode::OK
+                && (headers.get(CONTENT_TYPE))
+                    .is_some_and(|mime| mime.as_bytes().starts_with(EVENT_STREAM.as_bytes()));
+            if streams {
+                return Ok(Ok(open));
+            }
+            finish(open, hub.limit, self.url.tls(), self.url.authority(), path)
+                .await
+                .map(Err)
+        };
+        let mut opened = tokio::time::timeout(ADMINISTRATION_TIMEOUT, opening)
+            .await
+            .unwrap_or(Err(RpcError::TimedOut))?;
+        if let Err(reply) = &mut opened {
+            self.name_headers(reply);
+        }
+        Ok(opened)
     }
 
     /// Asks the hub once for its device list, to learn whether the token may control devices. The
@@ -658,87 +759,106 @@ impl HttpClient {
         timeout: Duration,
         hub: Option<HubRequest<'_>>,
     ) -> Result<Reply, RpcError> {
-        let authorization = self.authorization().header.clone();
         let request = async {
-            let mut request = Request::builder()
-                .method(method)
-                .uri(
-                    hub.as_ref()
-                        .map_or_else(|| self.url.mcp_path(), |request| request.path),
-                )
-                .header(HOST, self.url.authority())
-                .header(AUTHORIZATION, authorization)
-                .header(CONNECTION, "close")
-                .header(
-                    CONTENT_TYPE,
-                    hub.as_ref()
-                        .map_or("application/json", |request| request.mime),
-                );
-            let limit = if let Some(hub) = &hub {
-                request = request
-                    .header(ACCEPT, hub.accept)
-                    .header(CLIENT_HEADER, THIS_CLIENT);
-                if self.real_devices && hub.path.starts_with("/api/v1/devices") {
-                    request = request.header(tether_hub_link::lab::REAL_DEVICES_HEADER, "1");
-                }
-                if let Some(sequence) = hub.video_chunk {
-                    request = request.header("x-start-ms", "0");
-                    if sequence == 0 {
-                        request = request.header("x-keyframe", "1");
-                    }
-                }
-                if let Some(length) = hub.upload_length {
-                    request = request.header(http::header::CONTENT_LENGTH, length);
-                }
-                hub.limit
-            } else {
-                request = request.header(ACCEPT, "application/json, text/event-stream");
-                if let Some(session) = &self.session {
-                    request = request.header(SESSION_HEADER, session);
-                }
-                if let Some(version) = &self.protocol {
-                    request = request.header(PROTOCOL_HEADER, version);
-                }
-                MAX_RESPONSE
-            };
-            // Read again when the file changed, so that a replaced service token is used.
-            let request = self
-                .headers
-                .current()
-                .apply_to(request)
-                .body(body)
-                .map_err(io)?;
-            let stream = TcpStream::connect((self.url.host(), self.url.port()))
-                .await
-                .map_err(|error| {
-                    RpcError::Unreachable(format!(
-                        "Cannot reach {}: {error}. Check the address, the port and the network.",
-                        self.url.authority()
-                    ))
-                })?;
-            if let Some(tls) = &self.tls {
-                let name = ServerName::try_from(self.url.host().to_owned()).map_err(io)?;
-                let stream = tls.connect(name, stream).await.map_err(|error| {
-                    RpcError::Unreachable(tls::describe_handshake_failure(&error, self.url.host()))
-                })?;
-                exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
-            } else {
-                if hub.is_some() && !stream.peer_addr().map_err(io)?.ip().is_loopback() {
-                    return Err(io("plain HTTP requires a loopback connection"));
-                }
-                exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
-            }
+            let limit = hub.as_ref().map_or(MAX_RESPONSE, |hub| hub.limit);
+            let request = self.prepared(method, body, hub.as_ref())?;
+            let stream = self.connected(hub.is_some()).await?;
+            exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
         };
         let mut reply = tokio::time::timeout(timeout, request)
             .await
             .unwrap_or(Err(RpcError::TimedOut))?;
+        self.name_headers(&mut reply);
+        Ok(reply)
+    }
+
+    /// Where an access proxy asked for a sign-in, says which file has the headers for it.
+    fn name_headers(&self, reply: &mut Reply) {
         if reply.sign_in.is_some() {
             reply.sign_in = Some(
                 self.headers
                     .sign_in_sentence(service_headers::FLEET_VARIABLE),
             );
         }
-        Ok(reply)
+    }
+
+    /// A request with everything that goes with it, to the hub or else to a remote MCP server.
+    fn prepared(
+        &self,
+        method: Method,
+        body: Payload,
+        hub: Option<&HubRequest<'_>>,
+    ) -> Result<Request<Payload>, RpcError> {
+        let authorization = self.authorization().header.clone();
+        let mut request = Request::builder()
+            .method(method)
+            .uri(hub.map_or_else(|| self.url.mcp_path(), |request| request.path))
+            .header(HOST, self.url.authority())
+            .header(AUTHORIZATION, authorization)
+            .header(CONNECTION, "close")
+            .header(
+                CONTENT_TYPE,
+                hub.map_or("application/json", |request| request.mime),
+            );
+        if let Some(hub) = hub {
+            request = request
+                .header(ACCEPT, hub.accept)
+                .header(CLIENT_HEADER, THIS_CLIENT);
+            if self.real_devices && hub.path.starts_with("/api/v1/devices") {
+                request = request.header(tether_hub_link::lab::REAL_DEVICES_HEADER, "1");
+            }
+            if let Some(label) = self.agent.get()
+                && hub.path.starts_with("/api/v1/bookings/")
+            {
+                request = request.header(agent_label::HEADER, agent_label::header(label));
+            }
+            if let Some(sequence) = hub.video_chunk {
+                request = request.header("x-start-ms", "0");
+                if sequence == 0 {
+                    request = request.header("x-keyframe", "1");
+                }
+            }
+            if let Some(length) = hub.upload_length {
+                request = request.header(http::header::CONTENT_LENGTH, length);
+            }
+        } else {
+            request = request.header(ACCEPT, "application/json, text/event-stream");
+            if let Some(session) = &self.session {
+                request = request.header(SESSION_HEADER, session);
+            }
+            if let Some(version) = &self.protocol {
+                request = request.header(PROTOCOL_HEADER, version);
+            }
+        }
+        // Read again when the file changed, so that a replaced service token is used.
+        (self.headers.current())
+            .apply_to(request)
+            .body(body)
+            .map_err(io)
+    }
+
+    /// A connection to the address of this client. A hub is spoken to without TLS on this
+    /// computer only.
+    async fn connected(&self, hub: bool) -> Result<Box<dyn Connection>, RpcError> {
+        let stream = TcpStream::connect((self.url.host(), self.url.port()))
+            .await
+            .map_err(|error| {
+                RpcError::Unreachable(format!(
+                    "Cannot reach {}: {error}. Check the address, the port and the network.",
+                    self.url.authority()
+                ))
+            })?;
+        if let Some(tls) = &self.tls {
+            let name = ServerName::try_from(self.url.host().to_owned()).map_err(io)?;
+            let stream = tls.connect(name, stream).await.map_err(|error| {
+                RpcError::Unreachable(tls::describe_handshake_failure(&error, self.url.host()))
+            })?;
+            return Ok(Box::new(stream));
+        }
+        if hub && !stream.peer_addr().map_err(io)?.ip().is_loopback() {
+            return Err(io("plain HTTP requires a loopback connection"));
+        }
+        Ok(Box::new(stream))
     }
 }
 
@@ -763,15 +883,55 @@ async fn exchange(
     authority: &str,
 ) -> Result<Reply, RpcError> {
     let asked = request.uri().path().to_owned();
+    let open = begin(stream, request).await?;
+    finish(open, limit, secure, authority, &asked).await
+}
+
+/// A connection of either kind.
+trait Connection: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Connection for T {}
+
+/// An answer whose body has not been read. The connection lives as long as this.
+struct Open {
+    response: http::Response<hyper::body::Incoming>,
+    _sender: hyper::client::conn::http1::SendRequest<Payload>,
+    _connection: tokio::task::JoinSet<hyper::Result<()>>,
+}
+
+/// Sends `request` and waits for the head of its answer.
+async fn begin(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    request: Request<Payload>,
+) -> Result<Open, RpcError> {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io)?;
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(connection);
     let response = sender.send_request(request).await.map_err(io)?;
+    Ok(Open {
+        response,
+        _sender: sender,
+        _connection: tasks,
+    })
+}
+
+/// Reads the rest of an answer to a request for the path `asked`.
+async fn finish(
+    open: Open,
+    limit: usize,
+    secure: bool,
+    authority: &str,
+    asked: &str,
+) -> Result<Reply, RpcError> {
+    let Open {
+        response,
+        _sender,
+        _connection,
+    } = open;
     let status = response.status();
     let sign_in =
-        service_headers::asks_for_sign_in(status, response.headers(), secure, authority, &asked)
+        service_headers::asks_for_sign_in(status, response.headers(), secure, authority, asked)
             .then(|| service_headers::sign_in_sentence(service_headers::FLEET_VARIABLE));
     if !status.is_success() {
         let headers = response.headers();
@@ -827,6 +987,29 @@ async fn exchange(
     })
 }
 
+/// An administrator's answer: what the hub said, refusals included.
+fn administered(reply: Reply) -> Result<HubAnswer, Problem> {
+    let status = reply.status;
+    if reply.sign_in.is_some() || reply.refusal.required_version.is_some() {
+        // Neither is an answer to this request: `expect` has the words for both.
+        return Err(match expect(reply, StatusCode::OK) {
+            Err(problem) => problem,
+            Ok(_) => describe(RpcError::Closed, ADMINISTRATION_TIMEOUT),
+        });
+    }
+    let answer = match serde_json::from_slice(&reply.body) {
+        Ok(answer) => answer,
+        // A refusal without words is told by its status.
+        Err(_) if !status.is_success() => serde_json::Value::Null,
+        Err(error) => return Err(describe(io(error), ADMINISTRATION_TIMEOUT)),
+    };
+    Ok(HubAnswer {
+        status: status.as_u16(),
+        refusal: reply.refusal,
+        answer,
+    })
+}
+
 /// What a request that got no answer from the hub means, in one sentence.
 pub(crate) fn describe(error: RpcError, timeout: Duration) -> Problem {
     match error {
@@ -861,11 +1044,22 @@ fn expect(reply: Reply, expected: StatusCode) -> Result<Bytes, Problem> {
                 crate::command_name(),
                 env!("CARGO_PKG_VERSION")
             ),
-            None => status_problem(reply.status),
+            None => own_sentence(&reply).unwrap_or_else(|| status_problem(reply.status)),
         };
         return Err(Problem::answered(status, reply.refusal, message));
     }
     Ok(reply.body)
+}
+
+/// What the hub itself says about a request it refused with a code, for a status that says nothing
+/// alone: what is wrong with a build, say. The words of a proxy or an older hub are not repeated.
+fn own_sentence(reply: &Reply) -> Option<String> {
+    let status = reply.status.as_u16();
+    let bare = matches!(status, 400 | 409 | 410 | 413 | 415 | 422);
+    let sentence = refusal_sentence(&reply.body).filter(|_| bare && reply.refusal.named)?;
+    Some(format!(
+        "the hub refused the request (HTTP {status}): {sentence}"
+    ))
 }
 
 fn io(error: impl std::fmt::Display) -> RpcError {

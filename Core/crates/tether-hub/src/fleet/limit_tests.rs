@@ -490,3 +490,81 @@ async fn a_mac_is_told_the_idle_limit_only_when_it_says_it_understands_it() {
         assert_eq!(idle_in(receiver.try_recv().unwrap()), Some(90));
     }
 }
+
+/// A booking that takes any of several devices is one request, however many it stands in line for.
+#[tokio::test]
+async fn a_request_for_several_devices_of_a_mac_takes_one_place_of_its_limits() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        queue_per_mac: 2,
+        queue_per_account: 1,
+        ..Limits::default()
+    });
+    let _a = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let b = shared.reserve_agent("one", "b", &one["b"]).unwrap();
+    let ticket = Arc::new(tokio::sync::Notify::new());
+    let mut any = shared.wait_group("p", deadline(), Rank::new(0));
+    let at_a = any.append_ticket(
+        ("one", "a", &one["a"]),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let at_b = any.append_ticket(("one", "b", &one["b"]), ticket.clone());
+    parked(&mut any).await;
+    assert_eq!(shared.queue_position("one", "b", &ticket), Some(1));
+    // The account's one place is taken; the Mac has a second one, for somebody else.
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "p", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    let mut other = Box::pin(shared.wait_agent("one", "a", &one["a"], "q", deadline()));
+    parked(&mut other).await;
+    assert!(matches!(
+        shared
+            .wait_agent("one", "b", &one["b"], "r", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    // It gives up one device and keeps its turn at the other.
+    any.withdraw(at_a);
+    assert!(!any.waits_for(at_a) && any.waits_for(at_b) && !any.is_empty());
+    parked(&mut any).await;
+    assert_eq!(shared.queue_position("one", "b", &ticket), Some(1));
+    drop(b);
+    let Ok((got, _lease)) = any.await else {
+        panic!("the device it waits for is free");
+    };
+    assert_eq!(got, at_b);
+}
+
+#[tokio::test]
+async fn a_request_for_several_devices_takes_one_and_leaves_the_other_queues() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    let a = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let b = shared.reserve_agent("two", "b", &two["b"]).unwrap();
+    let mut any = shared.wait_group("p", deadline(), Rank::new(0));
+    for target in [
+        ("one", "a", one["a"].as_str()),
+        ("two", "b", two["b"].as_str()),
+    ] {
+        any.append_ticket(target, Arc::new(tokio::sync::Notify::new()));
+    }
+    parked(&mut any).await;
+    // Both are free at once, and it still gets one of them.
+    drop(a);
+    drop(b);
+    let Ok((got, _lease)) = (&mut any).await else {
+        panic!("a device it waits for is free");
+    };
+    assert!(any.is_empty());
+    let left = if got == 0 {
+        shared.reserve_agent("two", "b", &two["b"])
+    } else {
+        shared.reserve_agent("one", "a", &one["a"])
+    };
+    assert!(left.is_ok(), "nobody waits for the other device");
+}

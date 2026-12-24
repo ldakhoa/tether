@@ -38,14 +38,14 @@ fn run(command: &mut Command) -> (Option<i32>, String) {
 /// A hub on loopback that answers the one request it gets with `status` and a body the command
 /// must not repeat.
 fn hub_answering(status: &str) -> (String, thread::JoinHandle<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
     let body = if status.starts_with("200") {
         r#"{"items":[]}"#
     } else {
         r#"{"error":"private-response from the hub"}"#
     };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
     let reply = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -116,6 +116,27 @@ fn a_status_with_no_sentence_of_its_own_is_named_by_number_and_the_run_could_not
             "{status}: {text}"
         );
         assert!(!text.contains("private-response"), "{status}: {text}");
+    }
+}
+
+#[test]
+fn a_refusal_with_a_code_is_told_in_the_hubs_words_and_a_strangers_answer_is_not() {
+    for (body, expected) in [
+        (
+            r#"{"error":"This build has no provisioning profile.","code":"bad_request","retryable":false}"#,
+            "the hub refused the request (HTTP 400): This build has no provisioning profile.",
+        ),
+        (
+            r#"{"error":"private-response from a proxy"}"#,
+            "unexpected HTTP status 400",
+        ),
+    ] {
+        let home = tempdir().unwrap();
+        let (origin, server) = hub_saying(vec![("400 Bad Request", body)]);
+        let (_, text) = run(cli(home.path()).args(["--hub", &origin, "devices", "list"]));
+        server.join().unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("private-response"), "{text}");
     }
 }
 

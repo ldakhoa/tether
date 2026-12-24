@@ -151,10 +151,20 @@ codes! {
         "Agents keep as many devices started on the Mac as it allows them.";
     MemoryBudget "memory_budget" [] true
         "What runs on the Mac leaves too little of its memory for this device.";
+    LowMemory "low_memory" [] true
+        "The Mac is short of memory, and starts wait until some is free.";
     LoadUnknown "load_unknown" [] true
         "The Mac has not reported its load lately, so the hub cannot tell whether it has room.";
     DeviceBusy "device_busy" [409] true
         "Someone uses the device, it is starting, or it is being cleaned.";
+    DeviceCleaning "device_cleaning" [] true
+        "The Mac removes what the last hold left on the lab phone. The phone is free afterwards.";
+    DeviceLocked "device_locked" [] true
+        "The lab phone is locked. Someone at the Mac has to unlock it.";
+    DeviceAbsent "device_absent" [] true
+        "The Mac does not see the lab phone, or cannot use it as it is. Someone has to look at the phone.";
+    DeviceBlocked "device_blocked" [] true
+        "The Mac could not clean the lab phone after its last hold. It tries again and gives the phone to nobody until then.";
     HostFull "host_full" [] true
         "The Mac opens as many connections as it can already.";
     Queued "queued" [] true
@@ -199,6 +209,10 @@ codes! {
         "The booking is attached already.";
     QueueExpired "queue_expired" [] true
         "No device was free before the wait ended.";
+    CreateFailed "create_failed" [] true
+        "The Mac could not make the device for the booking. The receipt's `creation.reason` says why. What it had made of it is deleted.";
+    CreateTimedOut "create_timed_out" [] true
+        "The device the Mac made for the booking was not ready in time. It is deleted.";
     AttachExpired "attach_expired" [409] false
         "Nobody attached in time, so the hub let the device go. Make a new booking.";
     Cancelled "cancelled" [409] false
@@ -229,12 +243,26 @@ codes! {
         "The Mac does not start simulators with the service tier asked for. Nothing was started.";
     WatchingOff "watching_off" [] false
         "The Mac's owner turned live views off.";
+    NothingKept "nothing_kept" [409] false
+        "The device was booked with retention `none`: the hub and the Mac store and share nothing of it.";
     TooManyBuilds "too_many_builds" [] true
         "The Mac installs as many builds as it takes at once. Nothing was sent to the device.";
     PreloadRefused "preload_refused" [] false
         "The build was refused before anything was installed. The hold has ended.";
     PreloadFailed "preload_failed" [] false
         "Installing the build did not succeed, and `installed` is `unknown`: look before you use the device. The hold has ended.";
+
+    // Whether a build runs on a device.
+    WrongTarget "wrong_target" [] false
+        "The build is made for another kind of device: another platform, a simulator instead of a real device, or the reverse.";
+    WrongAbi "wrong_abi" [] false
+        "The device runs none of the ABIs the APK has native code for.";
+    OsTooOld "os_too_old" [] false
+        "The device's system version is older than the build needs.";
+    ProfileRefused "profile_refused" [] false
+        "The build's provisioning profile has expired, does not contain the lab phone, or cannot be read. Nothing was installed.";
+    AppKept "app_kept" [] false
+        "The app belongs to the lab phone. A hold does not replace or remove it.";
 
     // Installing and removing iOS runtimes and Android images.
     MacTooOld "mac_too_old" [] false
@@ -254,7 +282,7 @@ codes! {
     InstallTimeout "install_timeout" [] true
         "The installation did not finish within its time limit and was stopped.";
     InsufficientDisk "insufficient_disk" [] false
-        "The Mac has too little free disk space for the runtime or image.";
+        "The Mac has too little free disk space for what was asked: a runtime or image, a build, a recording or a copied file.";
     LicenceNotAccepted "licence_not_accepted" [] false
         "The Android image asks for a license that nobody accepted on the Mac.";
     ToolsMissing "tools_missing" [] false
@@ -269,6 +297,8 @@ codes! {
     // What the client finds by itself.
     Usage "usage" [] false
         "The command or its settings are wrong. Nothing was sent.";
+    LocalPortInUse "local_port_in_use" [] false
+        "Another program on this computer listens on the local port asked for. No rule was made.";
     HubUnreachable "hub_unreachable" [] true
         "The client could not connect to the hub. Nothing was sent.";
     ConnectionLost "connection_lost" [] false
@@ -428,8 +458,13 @@ impl Code {
             agent::INSTALL_DECLINED | agent::APP_CONTROL_DECLINED | agent::RESTART_DECLINED => {
                 Self::Declined
             }
+            agent::guest::DECLINED => Self::Declined,
+            agent::guest::NEEDS_APPROVAL
+            | agent::guest::NOBODY_AT_A_WORKER
+            | agent::guest::UNANSWERED => Self::NobodyHere,
             agent::INSTALL_NEEDS_APPROVAL
             | agent::APP_CONTROL_NOBODY
+            | agent::APP_REMOVAL_NOBODY
             | agent::RESTART_NEEDS_APPROVAL
             | agent::RESTART_UNANSWERED => Self::NobodyHere,
             agent::APP_CONTROL_HOLD_ENDED => Self::HoldEnded,
@@ -437,8 +472,22 @@ impl Code {
             // The Mac had no room and restarted nothing.
             agent::RESTART_NO_TURN => Self::HostPressure,
             agent::build::TOO_MANY_BUILDS => Self::TooManyBuilds,
+            agent::INSUFFICIENT_DISK => Self::InsufficientDisk,
             agent::SERVICE_TIER_UNAVAILABLE => Self::ServiceTierUnavailable,
             agent::WATCHING_OFF => Self::WatchingOff,
+            agent::NOTHING_KEPT => Self::NothingKept,
+            agent::BUILD_FOR_DEVICES
+            | agent::BUILD_FOR_SIMULATORS
+            | agent::BUILD_FOR_OTHER_PLATFORM => Self::WrongTarget,
+            agent::PROFILE_EXPIRED | agent::PROFILE_WITHOUT_PHONE | agent::PROFILE_UNREADABLE => {
+                Self::ProfileRefused
+            }
+            agent::APP_KEPT_ON_PHONE => Self::AppKept,
+            agent::LAB_BUILDS_UNSUPPORTED => Self::MacTooOld,
+            // A hub adds a line about its launch defaults to it.
+            _ if sentence.lines().next() == Some(agent::COMMAND_STOPPED) => Self::OutcomeUnknown,
+            _ if sentence.starts_with(agent::ABI_REFUSED) => Self::WrongAbi,
+            _ if sentence.starts_with(agent::OS_REFUSED) => Self::OsTooOld,
             _ if StartLimit::from_sentence(sentence).is_some() => {
                 return StartLimit::from_sentence(sentence).map(StartLimit::code);
             }
@@ -680,6 +729,30 @@ mod tests {
         assert_eq!(
             Code::of_sentence(crate::agent::WATCHING_OFF),
             Some(Code::WatchingOff)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::NOTHING_KEPT),
+            Some(Code::NothingKept)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::INSUFFICIENT_DISK),
+            Some(Code::InsufficientDisk)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::COMMAND_STOPPED),
+            Some(Code::OutcomeUnknown)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::DECLINED),
+            Some(Code::Declined)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::NEEDS_APPROVAL),
+            Some(Code::NobodyHere)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::NOBODY_AT_A_WORKER),
+            Some(Code::NobodyHere)
         );
         assert_eq!(Code::of_sentence("Something else."), None);
     }

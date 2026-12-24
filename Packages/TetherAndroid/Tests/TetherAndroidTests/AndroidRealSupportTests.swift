@@ -684,6 +684,34 @@ struct AndroidAVDCreationTests {
         #expect(odd.all == [5600, 5601, 10005])
     }
 
+    /// `tether serve --android-grpc-port`: that port or none.
+    @Test func aFixedGRPCPortServesOneEmulator() throws {
+        let first = try AndroidBackend.LaunchPorts.select(
+            consoles: [5554, 5556], grpcBase: "8554", grpcPort: 9000, occupied: [], available: { _ in true })
+        #expect(first.all == [5554, 5555, 9000])
+        let refused = #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(
+                consoles: [5554, 5556], grpcBase: nil, grpcPort: 9000, occupied: Set(first.all), available: { _ in true })
+        }
+        #expect(refused?.localizedDescription.contains("only one runs at a time") == true)
+        #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(
+                consoles: [5554], grpcBase: nil, grpcPort: 9000, occupied: [], available: { $0 != 9000 })
+        }
+        // The console and adb ports keep clear of it.
+        let shared = try AndroidBackend.LaunchPorts.select(
+            consoles: [5554, 5556], grpcBase: nil, grpcPort: 5555, occupied: [], available: { _ in true })
+        #expect(shared.all == [5556, 5557, 5555])
+    }
+
+    @Test func dnsServersReachTheEmulator() {
+        let plain = AndroidBackend.emulatorArguments(avdName: "Test_Pixel", consolePort: 5554, grpcPort: 8554, coldBoot: false)
+        #expect(!plain.contains("-dns-server"))
+        let arguments = AndroidBackend.emulatorArguments(
+            avdName: "Test_Pixel", consolePort: 5554, grpcPort: 8554, coldBoot: false, dnsServers: ["192.0.2.53", "192.0.2.54"])
+        #expect(arguments == plain + ["-dns-server", "192.0.2.53,192.0.2.54"])
+    }
+
     @Test func emulatorLaunchRejectsInvalidPortsAndExhaustionInsteadOfReusingABusyPort() throws {
         for value in ["", "0", "not a port", "1023", "65536", "-1", "99999999999999999999999999"] {
             #expect(throws: DeviceError.self) {

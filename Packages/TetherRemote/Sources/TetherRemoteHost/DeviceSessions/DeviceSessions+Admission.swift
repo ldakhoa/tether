@@ -40,8 +40,8 @@ public struct SessionPlaces: Sendable {
 public struct SessionAdmission: Sendable {
     /// The load limit unless one is given, in percent.
     public static let defaultLoadLimit = 80
-    /// At or above this share of memory in use, a start waits for memory to free up (at most as
-    /// long as a start waits for another).
+    /// Where the system does not say how short memory is, a start waits at or above this share of
+    /// memory in use.
     public static let criticalMemoryPercent: Double = 95
     /// How long a person's start waits for its turn before it goes ahead anyway.
     public static let personStartWait: TimeInterval = 60
@@ -68,6 +68,11 @@ public struct SessionAdmission: Sendable {
     /// The latest recent reading of the Mac's load; nil when there is none, and then nothing is
     /// refused for load.
     public var readings: @Sendable () -> SessionLoad?
+    /// The memory pressure at which a start waits for memory to free up, at most as long as a
+    /// start waits for another.
+    public var pressureLimit = MemoryPressureLimit.critical
+    /// The memory pressure now; nil when the system does not say.
+    public var pressure: @Sendable () -> MemoryPressure? = { nil }
 
     /// The Mac's limits on what runs.
     public var places = SessionPlaces()
@@ -96,6 +101,13 @@ public struct SessionAdmission: Sendable {
         self.readings = readings
     }
 
+    /// Whether a start has to wait for memory. Without any reading none does.
+    var isShortOfMemory: Bool {
+        guard pressureLimit != .off else { return false }
+        if let pressure = pressure() { return pressureLimit.isReached(by: pressure) }
+        return readings().map { $0.memoryPercent >= Self.criticalMemoryPercent } ?? false
+    }
+
     /// How many devices agents may keep started, an Android emulator counting as two.
     public var agentCap: Int {
         agentDevices ?? fleetAgentDevices ?? Self.automaticAgentCap(memoryBytes: memoryBytes)
@@ -118,6 +130,9 @@ extension DeviceSessions {
     public func setFleetAgentDevices(_ count: Int?) {
         admission.fleetAgentDevices = count
     }
+
+    /// Whether macOS is so short of memory that starts wait for it.
+    public var isShortOfMemory: Bool { admission.isShortOfMemory }
 
     /// The agents' cap now.
     public var agentCap: Int { admission.agentCap }

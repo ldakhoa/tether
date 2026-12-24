@@ -18,7 +18,7 @@
 //! | SSH tunnel    | `--tunnel`        | `TETHER_HUB_TUNNEL`        | off                             |
 //! | event history | `--event-days`    | `TETHER_HUB_EVENT_DAYS`    | `30` (days, 1 to 365)           |
 //! | usage history | `--usage-days`    | `TETHER_HUB_USAGE_DAYS`    | `90` (days, 1 to 400)           |
-//! | log level     | `--log-level`     | `TETHER_HUB_LOG_LEVEL`     | `info` (`error`, `debug`)       |
+//! | log level     | `--log-level`     | `TETHER_HUB_LOG_LEVEL`     | `info` (or `error`, `warn`, `debug`) |
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -40,7 +40,7 @@ use crate::settings::{self, Applied, Limits, Source, TABLE};
 pub use crate::sign_in_proxy::Operation as SignInProxyOperation;
 use crate::store::StateDir;
 pub use crate::updates::{OPTIONS as UPDATE_OPTIONS, UpdateCommand};
-use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
+use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root};
 
 /// The environment variable of each setting.
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
@@ -82,6 +82,10 @@ Usage:
   {program} token create --admin --name <name> --days <1 to 90> [--person <id>] [--json]
                                     A token for tether-fleet admin on another computer, shown
                                     once; needs the setting admin-tokens
+  {program} token create --kind view|build|device --name <name> --for <id or address>
+                    [--days <1 to 365>] [--pool <name>] [--json]
+                                    A token of that person, as Settings on the fleet page
+                                    makes it, shown once
   {program} device list [--json]    The devices, with their Macs' tags and the hub's own
   {program} device tag <device> [--set <tag,tag> | --clear] [--json]
                                     The tags of one device, by its session ID or
@@ -817,7 +821,7 @@ pub async fn run(
             let mut stop = StopSignals::new().map_err(|error| error.to_string())?;
             let hub = start(settings, std::env::current_exe().ok().as_deref()).await?;
             stop.recv().await;
-            log("stopping");
+            crate::log_open(crate::LogLevel::Info, "stopping");
             hub.shutdown().await;
             Ok(())
         }
@@ -1450,7 +1454,7 @@ mod tests {
             ),
             ("event-days", "10", "20", "40"),
             ("usage-days", "10", "20", "40"),
-            ("log-level", "error", "debug", "info"),
+            ("log-level", "error", "warn", "info"),
             ("lease-default", "60s", "90s", "120s"),
             ("lease-max", "2h", "3h", "4h"),
             ("lease-idle", "60s", "90s", "120s"),

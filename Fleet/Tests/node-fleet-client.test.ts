@@ -357,3 +357,166 @@ test('a booking carries metadata, and a decision of the hub keeps its code and i
   }
   assert.equal(bodies.length, 5);
 });
+
+// A loopback hub that keeps what it was asked and answers with `reply`.
+async function listen(t: { after(fn: () => void): void }, reply: Parameters<typeof createServer>[1]) {
+  const server = createServer(reply!);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  return fleetClient('http://127.0.0.1:' + address.port, token);
+}
+
+test('a booking says what the device must be or names a few, and only one of the ways', async t => {
+  const id = bookingId();
+  const other = { sessionId: 't'.repeat(43), revision: 'q'.repeat(43) };
+  const bodies: Record<string, unknown>[] = [];
+  const client = await listen(t, async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk.toString();
+    if (data) bodies.push(JSON.parse(data));
+    const kind = req.url?.includes('wait=') ? undefined : 'booking';
+    res.end(JSON.stringify({ kind, status: 'pending', sessionId: null, revision: null, device: null, label: 'Nightly' }));
+  });
+  const receipt = await client.create(id, { match: { platform: 'ios', require: 'tag=ci', model: undefined }, waitSeconds: 60,
+    serviceTier: { name: 'lean', keep: ['push'] }, label: 'Nightly' });
+  // While the hub chooses there is no device to name.
+  assert.deepEqual(receipt, { requestId: id, kind: 'booking', status: 'pending', device: null, label: 'Nightly' });
+  await client.create(id, { candidates: [{ ...pin }, other] });
+  assert.deepEqual(bodies, [
+    { match: { platform: 'ios', require: 'tag=ci' }, waitSeconds: 60, serviceTier: { name: 'lean', keep: ['push'] }, label: 'Nightly' },
+    { candidates: [pin, other] },
+  ]);
+  // A request for one device never accepts a receipt without it.
+  await assert.rejects(client.create(id, { ...pin }), FleetError);
+  await assert.rejects(client.waitForBooking(id, 1), FleetError);
+  const sent = bodies.length;
+  const wrong = [
+    {}, { ...pin, match: {} }, { match: {}, candidates: [pin] }, { sessionId: pin.sessionId },
+    { candidates: [] }, { candidates: [pin, pin] }, { candidates: Array.from({ length: 16 }, () => pin) },
+    { match: { colour: 'red' } }, { match: { osVersion: '26.0', minOs: '25.0' } }, { match: { model: '' } },
+    { ...pin, serviceTier: { name: 'fast' } }, { ...pin, serviceTier: { name: 'lean', keep: ['push'], except: ['photos'] } },
+    { ...pin, serviceTier: { name: 'stock', keep: ['push'] } }, { ...pin, label: '' }, { ...pin, label: 'x'.repeat(81) }, { ...pin, label: 'a\nb' },
+  ];
+  for (const bad of wrong) await assert.rejects(client.create(id, bad as never), TypeError, JSON.stringify(bad));
+  assert.equal(bodies.length, sent);
+});
+
+test('a device made for a booking is asked for by name and waited for', async t => {
+  const id = bookingId();
+  const device = { host: 'Test Mac', platform: 'iOS', kind: 'simulator', model: 'iPhone 17', osVersion: '26.0' };
+  const creation = { stage: 'creating', ms: 5, reason: null, device };
+  const none = { kind: 'booking', sessionId: null, revision: null };
+  const replies: Record<string, unknown>[] = [
+    { ...none, status: 'pending' },
+    { ...none, status: 'preparing', creation },
+    { ...none, status: 'unavailable', code: 'create_failed', creation: { ...creation, stage: 'failed', reason: 'boot' } },
+    { items: [{ ...none, requestId: id, runId: null, status: 'preparing', creation }] },
+  ];
+  const bodies: unknown[] = [];
+  const client = await listen(t, async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk.toString();
+    if (data) bodies.push(JSON.parse(data));
+    res.end(JSON.stringify(replies.shift()));
+  });
+  await client.create(id, { match: { platform: 'ios', create: true } });
+  assert.deepEqual(bodies, [{ match: { platform: 'ios', create: true } }]);
+  const seen = [];
+  for await (const receipt of client.reservationUpdates(id)) seen.push([receipt.status, receipt.creation?.stage, receipt.code]);
+  assert.deepEqual(seen, [['preparing', 'creating', undefined], ['unavailable', 'failed', 'create_failed']]);
+  // A list with such a booking is no malformed answer.
+  assert.equal((await client.listBookings())[0].status, 'preparing');
+  for (const match of [{ create: 'yes' }, { create: true, baseline: 'shop' }, { create: true, kind: 'device' }]) {
+    await assert.rejects(client.create(id, { match } as never), TypeError, JSON.stringify(match));
+  }
+});
+
+test('following a booking goes on after the last event and ends with the booking', async t => {
+  const id = bookingId();
+  const asked: (string | undefined)[] = [];
+  const line = (n: number, event: string, data: object) => 'id: ' + n + '\nevent: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+  const client = await listen(t, (req, res) => {
+    assert.equal(req.url, '/api/v1/bookings/' + id + '/events');
+    assert.equal(req.headers.accept, 'text/event-stream');
+    asked.push(req.headers['last-event-id'] as string | undefined);
+    if (asked.length === 3) { res.statusCode = 503; return res.end('{"error":"Restarting.","code":"internal","retryable":true}'); }
+    if (asked.length === 5) { res.statusCode = 204; return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (asked.length === 1) {
+      // One event in two pieces, a comment, and then the connection is lost.
+      const text = line(1, 'position', { status: 'pending', queuePosition: 1 });
+      res.write(text.slice(0, 20));
+      setTimeout(() => { res.write(text.slice(20) + ':\n\n' + line(2, 'granted', { status: 'reserved', ...pin })); }, 50);
+      setTimeout(() => res.destroy(), 150);
+      return;
+    }
+    if (asked.length === 2) return res.end(':\n\n');
+    res.end(line(3, 'released', { status: 'ended', release: 'done' }));
+  });
+  const heard = [];
+  for await (const event of client.follow(id)) heard.push([event.id, event.event, event.data.status]);
+  assert.deepEqual(heard, [[1, 'position', 'pending'], [2, 'granted', 'reserved'], [3, 'released', 'ended']]);
+  assert.deepEqual(asked, [undefined, '2', '2', '2', '3']);
+});
+
+test('following ends at once on a refusal, a malformed event or an abort', async t => {
+  const id = bookingId();
+  const answers: [number, string, string][] = [
+    [404, 'application/json', '{"error":"No such booking.","code":"no_such_booking","retryable":false}'],
+    [200, 'text/event-stream', 'id: 1\nevent: status\ndata: not json\n\n'],
+    [200, 'text/event-stream', 'data: ' + 'x'.repeat(80 * 1024)],
+    [200, 'application/json', '{}'],
+  ];
+  let next = 0;
+  const client = await listen(t, (_req, res) => {
+    const answer = answers[next++];
+    res.writeHead(answer?.[0] ?? 200, { 'content-type': answer?.[1] ?? 'text/event-stream' });
+    if (answer) res.end(answer[2]);
+    else res.write(':\n\n');
+  });
+  await assert.rejects(client.follow(id).next(), (error: unknown) => error instanceof FleetError && error.status === 404 && error.code === 'no_such_booking');
+  for (let i = 1; i < answers.length; i++) await assert.rejects(client.follow(id).next(), FleetError);
+  assert.equal(next, answers.length);
+  const stop = new AbortController();
+  const waiting = client.follow(id, 4, stop.signal).next();
+  setTimeout(() => stop.abort(), 100);
+  await assert.rejects(waiting, FleetError);
+  assert.throws(() => client.follow('../other'), TypeError);
+  assert.throws(() => client.follow(id, -1), TypeError);
+});
+
+test('a booking is handed over with a secret that works like a token, and direct holds are listed apart', async t => {
+  const id = bookingId();
+  const secret = 'thub_hold_' + 'e'.repeat(43);
+  const hold = { kind: 'direct', status: 'attached', sessionId: pin.sessionId,
+    device: { name: 'Test iPhone', host: 'Test Mac', platform: 'iOS', model: null }, startedAt: 1, expiresAt: null };
+  const seen: string[] = [];
+  let shown: unknown = secret;
+  const reply: Parameters<typeof createServer>[1] = async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk.toString();
+    seen.push(req.method + ' ' + req.url!.replace(id, 'ID') + ' ' + data + (req.headers.authorization === 'Bearer ' + secret ? ' guest' : ''));
+    if (req.url!.endsWith('/handover')) return res.end(JSON.stringify({ secret: shown, allow: ['files'], status: 'reserved' }));
+    if (req.url!.endsWith('/active')) return res.end(JSON.stringify({ items: [], ...(seen.length < 5 ? { direct: [hold] } : {}) }));
+    res.end(JSON.stringify({ kind: 'booking', status: 'reserved', ...pin, handover: 'open' }));
+  };
+  const server = createServer(reply);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const client = fleetClient(origin, token);
+  assert.deepEqual(await client.handover(id, ['files']), { secret, allow: ['files'] });
+  // The secret takes the token's place for this booking.
+  assert.equal((await fleetClient(origin, secret).status(id)).sessionId, pin.sessionId);
+  assert.equal((await client.revokeHandover(id)).handover, 'open');
+  assert.deepEqual(await client.directHolds(), [hold]);
+  // A hub from before says nothing of them.
+  assert.deepEqual(await client.directHolds(), []);
+  assert.deepEqual(seen, ['POST /api/v1/bookings/ID/handover {"allow":["files"]}', 'GET /api/v1/bookings/ID  guest',
+    'POST /api/v1/bookings/ID/handover/revoke {}', 'GET /api/v1/bookings/active ', 'GET /api/v1/bookings/active ']);
+  for (const bad of [['install'], ['files', 'files'], 'files']) await assert.rejects(client.handover(id, bad as never), TypeError);
+  shown = 'not a secret';
+  await assert.rejects(client.handover(id), FleetError);
+});

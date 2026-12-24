@@ -1,8 +1,13 @@
-/// Notices a boot that takes much longer than boots usually do, while it is still going on.
+/// Notices a boot, or another step of a device's life, that takes much longer than usual while it
+/// is still going on.
 public enum BootWatch {
     /// How long a whole boot usually takes at most. A boot may go on after it: each step has its
     /// own, longer limit.
     public static let usual: Duration = .seconds(120)
+    /// The same for making a device, or a copy of one.
+    public static let usualCreation: Duration = .seconds(60)
+    /// The same for cleaning a device after its session, its shutdown included.
+    public static let usualCleanup: Duration = .seconds(120)
 
     /// Runs `boot` and calls `stalled` once if it is not over after `limit`. A boot that ends
     /// earlier, well or not, is never called stalled.

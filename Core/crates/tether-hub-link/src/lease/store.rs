@@ -66,6 +66,7 @@ impl Reserved {
 pub struct Store {
     folder: PathBuf,
     free: FreeSpace,
+    keep_free: u64,
     /// Locked after `state`, never before it.
     volume: Reserved,
     state: Mutex<State>,
@@ -97,14 +98,21 @@ impl State {
 impl Store {
     /// A store whose folder is `folder`. Nothing is created until the first write.
     pub fn new(folder: PathBuf, free: FreeSpace) -> Arc<Self> {
-        Self::sharing(folder, free, Reserved::default())
+        Self::sharing(folder, free, Reserved::default(), MIN_FREE_BYTES)
     }
 
-    /// As [`Self::new`], on a volume whose room other stores reserve from too.
-    pub fn sharing(folder: PathBuf, free: FreeSpace, volume: Reserved) -> Arc<Self> {
+    /// As [`Self::new`], on a volume whose room other stores reserve from too, and which keeps
+    /// `keep_free` bytes free.
+    pub fn sharing(
+        folder: PathBuf,
+        free: FreeSpace,
+        volume: Reserved,
+        keep_free: u64,
+    ) -> Arc<Self> {
         Arc::new(Self {
             folder,
             free,
+            keep_free,
             volume,
             state: Mutex::new(State::default()),
         })
@@ -225,11 +233,11 @@ impl Store {
         })
     }
 
-    /// What the volume of `path` has above the space kept for device starts, once transfers in
+    /// What the volume of `path` has above the space the Mac keeps free, once transfers in
     /// progress took their `reserved` bytes.
     fn volume_room(&self, path: &Path, reserved: u64) -> Result<u64, Code> {
         let free = (self.free)(path).map_err(|_| Code::Internal)?;
-        Ok(free.saturating_sub(reserved).saturating_sub(MIN_FREE_BYTES))
+        Ok(free.saturating_sub(reserved).saturating_sub(self.keep_free))
     }
 
     /// Set aside room for a copy of `size` bytes to the device, whose data is on the Mac's

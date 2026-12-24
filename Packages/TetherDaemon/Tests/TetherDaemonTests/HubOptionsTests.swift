@@ -29,6 +29,18 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         }
     }
 
+    /// A hub hears the names of the settings that changed between two connections.
+    @Test func whatTheOwnerSetIsKnownByNameWithoutWhatOneStartIsAbout() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test", "TETHER_IOS_FPS": "60", "TETHER_ANDROID_FPS": ""]
+        let hub = ["--hub", "https://fleet.example.com", "--socket", "/Users/someone/tether.sock"]
+        #expect(try DaemonOptions.parse(hub, environment: env).given == ["ios-fps": "60"])
+        let given = try DaemonOptions.parse(
+            hub + ["--platforms", "all", "--ios-fps", "30", "--fleet-agent-access", "--boot-avd", "One", "--boot-avd", "Two"],
+            environment: env
+        ).given
+        #expect(given == ["platforms": "all", "ios-fps": "30", "fleet-agent-access": "on", "boot-avd": "One,Two"])
+    }
+
     @Test func screenPreviewsAreOffAndNeedAHubThatPeopleUse() throws {
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
         let hub = ["--hub", "https://fleet.example.com"]
@@ -129,6 +141,32 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
             #expect(throws: DaemonOptionError.self) {
                 try DaemonOptions.parse(dedicated + ["--fleet-emulator", value], environment: env)
             }
+        }
+    }
+
+    @Test func aWorkerWithoutADeviceNeedsAPoolAndRulesTheLinkReads() throws {
+        let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let pool = ["--fleet-worker-pool", "/tmp/pool"]
+        let phones = ["--fleet-create", #"{"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]}"#]
+        let pixels = ["--fleet-create", #"{"platform":"android","models":["*"],"os":["15"]}"#]
+        let dedicated = hub + ["--fleet-agents-only"]
+        let options = try DaemonOptions.parse(dedicated + pool + phones, environment: env)
+        #expect(options.fleetCreate?.rules == phones[1])
+        #expect(options.makesItsDevice && options.makesSimulator && !options.androidOnly && !options.realDevices)
+        let android = try DaemonOptions.parse(dedicated + pool + pixels, environment: env)
+        #expect(android.makesItsDevice && !android.makesSimulator && android.androidOnly)
+        for invalid in [hub + pool + phones, dedicated + phones, dedicated + pool + phones + pixels,
+                        dedicated + pool + phones + ["--fleet-simulator", "phone@runtime"],
+                        dedicated + pool + phones + ["--fleet-worker-idle", "60s"],
+                        dedicated + pool + phones + ["--fleet-worker-warm", "--fleet-worker-idle", "60s"],
+                        dedicated + pool + phones + ["--fleet-baseline-pin", "phone@1#abc"],
+                        dedicated + pool + phones + ["--android-only"],
+                        dedicated + pool + phones + ["--device-set", "/tmp"],
+                        dedicated + pool + pixels + ["--boot-avd", "pixel"],
+                        dedicated + pool + ["--fleet-create", "{}"],
+                        dedicated + pool + ["--fleet-create", #"{"platform":"watch","models":["*"],"os":["*"]}"#]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(invalid, environment: env) }
         }
     }
 

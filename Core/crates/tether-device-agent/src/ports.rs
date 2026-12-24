@@ -28,13 +28,13 @@ pub trait DevicePorts: Send + Sync {
     /// The loopback port the adb daemon of emulator `device` answers on, while it runs.
     async fn adb_port(&self, device: String) -> Option<u16>;
 
-    /// `token` signed with this machine's adb key.
-    async fn adb_sign(&self, token: Vec<u8>) -> Option<Vec<u8>>;
+    /// `token` signed with the adb key that emulator `device` trusts.
+    async fn adb_sign(&self, device: String, token: Vec<u8>) -> Option<Vec<u8>>;
 }
 
-struct Device {
-    ports: Arc<dyn DevicePorts>,
-    id: String,
+pub(crate) struct Device {
+    pub(crate) ports: Arc<dyn DevicePorts>,
+    pub(crate) id: String,
 }
 
 #[async_trait]
@@ -55,7 +55,7 @@ impl AdbLogin for Device {
     }
 
     async fn sign(&self, token: Vec<u8>) -> Option<Vec<u8>> {
-        self.ports.adb_sign(token).await
+        self.ports.adb_sign(self.id.clone(), token).await
     }
 }
 
@@ -155,7 +155,7 @@ mod tests {
             self.0.lock().unwrap().push(format!("{device} adb"));
             None
         }
-        async fn adb_sign(&self, _token: Vec<u8>) -> Option<Vec<u8>> {
+        async fn adb_sign(&self, _device: String, _token: Vec<u8>) -> Option<Vec<u8>> {
             None
         }
     }

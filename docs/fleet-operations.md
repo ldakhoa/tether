@@ -33,11 +33,21 @@ will run as:
 tether hub init
 ```
 
-It asks for the address people open, how the hub is reached there, the first administrator's email
-and password, whether this Mac joins, and whether to install the [service](#start-at-login). It
-shows the plan and writes nothing before you agree. Then it creates the administrator, writes the
-[settings file](fleet-configuration.md#the-settings-file), installs the service if you asked for
-it, and prints how to add a Mac, invite someone and check the hub with `tether-fleet doctor hub`.
+It asks one question at a time, and Return takes what stands in brackets:
+
+1. Where people will open the hub: only this computer (the default), this network, or a public
+   address. For this network the hub serves HTTPS itself, on a private address it offers, with a
+   certificate you [import](fleet-access.md). For a public address it asks the `https://` address,
+   and either the private address for HTTPS of its own or where a reverse proxy reaches it.
+2. On a Mac, whether this Mac should lend its devices to the hub.
+3. Whether to run the hub, and this Mac if it joins, as a [service](#start-at-login).
+4. The first administrator's email and password.
+
+Then it shows the plan and the same setup as one command, and writes nothing before you agree. The
+end of input or Control-C at any question leaves nothing behind. Once you agree it creates the
+administrator, writes the [settings file](fleet-configuration.md#the-settings-file), installs the
+service if you asked for it, and prints how to add a Mac, invite someone and check the hub with
+`tether-fleet doctor hub`.
 
 An option answers its question in advance, and every other
 [setting of the hub](fleet-configuration.md#the-hub) is an option here too; what you give is kept
@@ -58,7 +68,7 @@ With `--https`, the hub cannot start before it has a certificate. `init` then of
 refuses `--service`; its next steps are the [import](fleet-access.md) and the command that installs
 the service.
 
-**When it stops halfway.** Up to the plan, stopping leaves nothing behind. After that, run the same
+**When it stops halfway.** Until you agree to the plan, stopping leaves nothing behind. After that, run the same
 command again: it says that an earlier setup did not finish, and continues. The administrator is
 created first, so no state in between lets somebody else claim the hub.
 
@@ -98,7 +108,7 @@ tether service status
 tether hub health
 ```
 
-[`init`](#set-up-a-hub) asks for the address people open and for the first administrator. For a hub
+[`init`](#set-up-a-hub) asks where people will open the hub and for the first administrator. For a hub
 that is set up already, or to give the service options of its own, install it separately:
 
 ```sh
@@ -556,6 +566,23 @@ outcomes and timings from the history, across restarts. `tether-fleet devices li
 the last connect time on that Mac for that model, and over 7 days the p50 and p90, each shown
 only from 5 samples on.
 
+### How long history is kept
+
+| What | Kept for | Changed with |
+| --- | --- | --- |
+| Each Mac's [load samples](fleet-macs.md#history) | 30 days | `--load-history`, 1 to 365 |
+| [Hub events](fleet-hub.md#recent-hub-events) | 30 days, at most 100,000 | `--event-days`, 1 to 365 |
+| Usage figures and past device sessions | 90 days, at most 200,000 finished ones | `--usage-days`, 1 to 400 |
+| The answer to an ended booking | 1 hour | `--booking-records`, 1 to 24 hours |
+| Run reports that name no build | 7 days | Nothing: it is fixed |
+| Videos of flows that passed | 3 days | **Settings → Defaults** on the fleet page, 0 to 365 |
+| Videos of flows that failed | As long as their report, unless the disk needs room | The shared limit on the same page |
+| Builds | Until deleted, or 7 days after **Schedule Deletion** | `TETHER_BUILD_TTL_DAYS`, for the 7 days |
+| Recordings made to download | 72 hours | Nothing: it is fixed |
+
+The options are in the [configuration reference](fleet-configuration.md), and
+[run videos](run-videos.md#manage-storage) says what goes first when the disk fills.
+
 ### Copying the database while the hub runs
 
 `hub.sqlite3` is a SQLite database in write-ahead mode, next to the files it refers to (builds,
@@ -573,8 +600,10 @@ ssh hub.example.com tether-hub logs --lines 50
 ssh hub.example.com tether service logs hub --lines 200
 ```
 
-Without a shell there, an administrator reads the events over HTTPS, below. The hub's own log
-text is not served over HTTP.
+Without a shell there, an administrator reads and follows the events over HTTPS, below. With an
+administrator token, `tether-fleet admin logs` also shows
+[the newest lines of the hub's own log](fleet-hub.md#from-another-computer), except those that may
+name an address, a file or a person.
 
 ## Operational history over HTTPS
 
@@ -584,17 +613,22 @@ bookings, the usage and what needs attention:
 | Route | Answers |
 | --- | --- |
 | `GET /api/operations/events` | `lines`, `since`, `after`, `event`, `host` and `format=json\|csv`, as `tether-hub logs`. A cursor that is foreign or expired answers 410. |
-| `GET /api/operations/bookings` | Who holds devices and who waits, as `status --json` has them under `bookings`. |
+| [`GET /api/operations/events/stream`](fleet-api.md#get-apioperationseventsstream) | The same events as they happen, as server-sent events. A listener goes on after the last one it saw, also after a restart of the hub. |
+| `GET /api/operations/bookings` | Who holds devices and who waits, as `status --json` has them under `bookings`; `format=json\|csv`. |
 | `GET /api/operations/usage` | `since`, `by` and `format=json\|csv`, as `tether hub usage`. |
 | [`GET /api/operations/attention`](fleet-api.md#get-apioperationsattention) | What needs someone now, worst first: the conditions behind the [alerts](fleet-alerts.md#alerts), paused Macs, devices out of use and alerts that were given up, each with the guide that helps. It needs no `alerts.json`. |
 
 Make the token as a signed-in administrator by sending
-`{"action":"token","name":"Monitoring","operations":true}` to `POST /api/account`. Such a
-token reads the operational history and nothing else: it cannot be combined with build, device
-or Mac access. Only an administrator can make one, and it works only while its owner is one;
-revoking it, or the owner losing the role, refuses it at the next request. Members who are not
-administrators, build tokens and device tokens are refused. A hub from before this version does
+`{"action":"token","name":"Monitoring","operations":true}` to `POST /api/account`. Such a token
+reads the operational history and nothing else: it cannot be combined with build, device or Mac
+access. Only an administrator can make one, and it works only while its owner is one; revoking it,
+or the owner losing the role, refuses it at the next request and closes its streams. Members who are
+not administrators, build tokens and device tokens are refused. A hub from before this version does
 not recognise the token at all, so going back to it never widens what the token can do.
+
+In the tables that `format=csv` gives, a cell that begins with `=`, `+`, `-` or `@` has a `'`
+in front, so that a spreadsheet never takes it for a formula, and a control character, such as a tab,
+is a `?`.
 
 ## Update Tether
 
@@ -651,6 +685,21 @@ The command waits and exits 0 only when every chosen Mac runs the version, or a 
 `--detach` returns at once. The hub goes on when the command is stopped, but a hub that restarts
 asks nobody again. A Mac that was asked goes on in either case, and reports how it ended when it
 is connected again.
+
+### Machines that only run workers
+
+The hub cannot update a machine that runs [disposable workers](fleet-disposable-workers.md) and
+nothing else. A worker takes no `--hub-updates`, so `tether hub host update` skips each of its
+slots with `too_old`, and `--all` does not exit 0 until those machines run the version too. Update
+them there, or over SSH:
+
+- On a Mac whose workers run as [`tether service install workers`](#start-at-login), from Homebrew
+  or npm, run `tether update`. It lets the workers drain, installs and starts them again.
+- On a [Linux machine](#workers-of-a-linux-machine), install the new `tether-fleet` the way you
+  installed it, then run `tether-fleet service restart`, which lets the workers drain first.
+
+A Mac that also serves its own devices as a service with `--hub-updates` is different: when the hub
+updates it, its workers are updated with it.
 
 ### What an update does
 

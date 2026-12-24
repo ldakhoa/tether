@@ -230,6 +230,8 @@ pub(in crate::flow) struct Active(Run);
 pub(in crate::flow) struct Preparation {
     request: Option<(HttpClient, Value)>,
     pending: Option<Run>,
+    /// The device keeps nothing, so there is no run.
+    unrecorded: bool,
 }
 
 impl Preparation {
@@ -241,10 +243,23 @@ impl Preparation {
         Self {
             request: Some((client, body)),
             pending: None,
+            unrecorded: false,
+        }
+    }
+
+    /// For a command nothing of which reaches the hub.
+    pub(in crate::flow) fn unrecorded() -> Self {
+        Self {
+            request: None,
+            pending: None,
+            unrecorded: true,
         }
     }
 
     pub(in crate::flow) fn reserve(&mut self) -> Result<(), &'static str> {
+        if self.unrecorded {
+            return Ok(());
+        }
         if let Some((client, body)) = self.request.take() {
             let run = Run::create(client, body, false).map_err(|(_, error)| {
                 diagnostic!("Report failed: {error}");
@@ -276,11 +291,15 @@ impl Preparation {
         }
     }
 
+    /// The run, once the hub knows its device; None for a command without one.
     pub(in crate::flow) fn begin(
         &mut self,
         row: &Row,
         watch: Option<&str>,
-    ) -> Result<Active, String> {
+    ) -> Result<Option<Active>, String> {
+        if self.unrecorded {
+            return Ok(None);
+        }
         // A failed device or start acknowledgement still leaves a pending
         // command. Keep the handle so abort_pending can close it after release.
         let run = self.pending.as_ref().ok_or("Missing Fleet run.")?;
@@ -295,7 +314,7 @@ impl Preparation {
         run.post("flows/0/start", device)?;
         let run = self.pending.take().ok_or("Missing Fleet run.")?;
         diagnostic!("Started Fleet run {}", run.id);
-        Ok(Active(run))
+        Ok(Some(Active(run)))
     }
 }
 

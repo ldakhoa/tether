@@ -8,7 +8,7 @@ import TetherHubLink
 /// after a crash. A pre-existing directory is never opened for cleanup.
 final class FleetAVDHome: Sendable {
     let directory: URL
-    let name = "Fleet-CI-" + UUID().uuidString
+    let name = FleetWorkerRoot.deviceName()
     private let parent: Int32
     private let home: Int32
     private static let component = "FleetAVDs"
@@ -55,7 +55,7 @@ final class FleetAVDHome: Sendable {
         guard fstat(home, &original) == 0, original.st_uid == geteuid(), original.st_mode & 0o077 == 0,
               lstat(directory.path, &actual) == 0,
               actual.st_dev == original.st_dev, actual.st_ino == original.st_ino else {
-            throw DaemonOptionError(message: "The Fleet Android home changed or is no longer private.")
+            throw DaemonOptionError(message: "The Fleet Android home changed or is no longer private.", refusal: .sandbox)
         }
     }
 
@@ -71,7 +71,7 @@ final class FleetAVDHome: Sendable {
               fstatat(home, folder, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFDIR,
               fstatat(home, pointer, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_nlink == 1, info.st_size < 8192 else {
-            throw DaemonOptionError(message: "Unexpected contents in the Fleet Android home.")
+            throw DaemonOptionError(message: "Unexpected contents in the Fleet Android home.", refusal: .sandbox)
         }
     }
 
@@ -160,7 +160,7 @@ final class FleetAVDHome: Sendable {
                   fstatat(folder, "config.ini", &current, AT_SYMLINK_NOFOLLOW) == 0,
                   current.st_dev == held.st_dev, current.st_ino == held.st_ino,
                   matches(config, generatedConfig), matches(pointer, generatedPointer) else {
-                throw DaemonOptionError(message: "Unexpected contents in the unbooted Fleet AVD. Inspect the worker before reuse.")
+                throw DaemonOptionError(message: "Unexpected contents in the unbooted Fleet AVD. Inspect the worker before reuse.", refusal: .sandbox)
             }
         }
 
@@ -178,13 +178,13 @@ final class FleetAVDHome: Sendable {
                 guard fstat(fd, &held) == 0,
                       fstatat(owner.home, owner.name + suffix, &current, AT_SYMLINK_NOFOLLOW) == 0,
                       held.st_dev == current.st_dev, held.st_ino == current.st_ino else {
-                    throw DaemonOptionError(message: "The Fleet AVD was replaced.")
+                    throw DaemonOptionError(message: "The Fleet AVD was replaced.", refusal: .sandbox)
                 }
             }
             var buffer = [UInt8](repeating: 0, count: 8192)
             let size = pread(pointer, &buffer, buffer.count, 0)
             guard size > 0, size < buffer.count, let ini = String(bytes: buffer.prefix(size), encoding: .utf8) else {
-                throw DaemonOptionError(message: "Invalid Fleet AVD pointer.")
+                throw DaemonOptionError(message: "Invalid Fleet AVD pointer.", refusal: .sandbox)
             }
             try owner.checkPointer(ini)
         }
@@ -220,7 +220,7 @@ final class FleetAVDHome: Sendable {
         let absolute = "path=\(directory.appending(path: folder).path)"
         guard paths.count == 2, paths[0] == absolute || paths[0] == absolute + "/",
               paths[1] == "path.rel=avd/\(folder)" else {
-            throw DaemonOptionError(message: "The Fleet AVD pointer is not local to the worker.")
+            throw DaemonOptionError(message: "The Fleet AVD pointer is not local to the worker.", refusal: .sandbox)
         }
     }
 

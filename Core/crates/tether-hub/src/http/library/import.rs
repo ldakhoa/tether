@@ -51,11 +51,6 @@ fn address(link: &str) -> Result<Uri> {
     if uri.path().ends_with('/') {
         return Err(invalid("Link to a file. For an .app folder, zip it first."));
     }
-    if uri.path().to_ascii_lowercase().ends_with(".ipa") {
-        return Err(invalid(
-            "Use a ZIP containing a simulator .app. Device .ipa files won’t work.",
-        ));
-    }
     Ok(uri)
 }
 
@@ -67,6 +62,8 @@ fn archive_name(uri: &Uri) -> &'static str {
         "build.apk"
     } else if path.ends_with(".tgz") || path.ends_with(".tar.gz") {
         "build.tgz"
+    } else if path.ends_with(".ipa") {
+        "build.ipa"
     } else {
         "build.app.zip"
     }

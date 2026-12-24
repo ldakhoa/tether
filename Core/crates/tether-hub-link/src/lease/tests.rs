@@ -17,6 +17,7 @@ use crate::agent::{ClaimError, DeviceAgent, Reply, Request, build};
 
 mod bounds;
 mod builds;
+mod command_runs;
 mod ports_rules;
 mod restart;
 
@@ -874,7 +875,23 @@ async fn only_a_file_can_be_added_as_media() {
         },
     )
     .await;
-    assert_eq!(answer.code, Code::InvalidRequest);
+    assert_eq!(answer.code, Code::NotAFile);
+    // A part of a folder is no file either.
+    assert_eq!(
+        get(&fixture.opener, "Lakeside.app", 1, None).await,
+        Err(Code::NotAFile)
+    );
+    // A file named like a folder build.
+    let stored = put(&fixture.opener, "Other.app", EntryKind::File, b"x", false).await;
+    assert_eq!(stored.code, Code::Ok);
+    let (_, answer) = ask(
+        &fixture.opener,
+        Head::Install {
+            name: "Other.app".into(),
+        },
+    )
+    .await;
+    assert_eq!(answer.code, Code::NotAFolder);
     assert!(device.seen.lock().unwrap().is_empty());
 }
 
@@ -1139,7 +1156,13 @@ fn unavailable_reason(registry: &Registry, device: &str) -> Option<String> {
 
 /// As [`unavailable_reason`], for a device that says it is in `state`.
 fn reason_in_state(registry: &Registry, device: &str, state: &str) -> Option<String> {
-    let mut row = crate::protocol::DeviceSummary {
+    let mut row = row(device, state);
+    registry.mark(&mut row);
+    row.unavailable_reason
+}
+
+fn row(device: &str, state: &str) -> crate::protocol::DeviceSummary {
+    crate::protocol::DeviceSummary {
         id: device.into(),
         name: "Test iPhone".into(),
         kind: "simulator".into(),
@@ -1156,9 +1179,7 @@ fn reason_in_state(registry: &Registry, device: &str, state: &str) -> Option<Str
         lab: None,
         tags: Vec::new(),
         traits: Default::default(),
-    };
-    registry.mark(&mut row);
-    row.unavailable_reason
+    }
 }
 
 /// Wait up to `limit` for `done`.
@@ -1177,6 +1198,7 @@ fn registry(folder: &Path) -> Arc<Registry> {
     let config = LeaseConfig {
         folder: folder.to_owned(),
         features: vec![Feature::Files],
+        keep_free: MIN_FREE_BYTES,
     };
     Registry::open_with(&config, plenty(), STALL).unwrap()
 }

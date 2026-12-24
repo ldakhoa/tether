@@ -79,6 +79,13 @@ pub(crate) enum Return {
     Changed,
 }
 
+/// A device as its Mac reports it at this moment. One that starts neither runs nor is stopped.
+pub(crate) struct DeviceNow {
+    pub runs: bool,
+    pub stopped: bool,
+    pub service_tier: Option<String>,
+}
+
 /// The platform of a simulator or emulator, as the filters name it.
 fn platform_of(row: &DeviceSummary) -> Option<&'static str> {
     match (row.kind.as_str(), row.platform.as_str()) {
@@ -297,6 +304,7 @@ impl LiveHost {
         }
         let free = rows.any(|row| {
             self.agent_cold(&row.id).is_some()
+                && !self.creates
                 && !self.agent_leases.contains_key(&row.id)
                 && !self.queue.pending(&row.id)
         });
@@ -529,9 +537,22 @@ impl Shared {
             .count();
         let waiting = hosts
             .values()
-            .map(|host| host.queue.waiting_by(owner))
-            .sum();
+            .flat_map(|host| host.queue.waiting_by(owner))
+            .collect::<HashSet<_>>()
+            .len();
         (held, waiting)
+    }
+
+    /// What Mac `id` says of `device` now. None when the Mac is away or does not list it.
+    pub(crate) fn device_now(&self, id: &str, device: &str) -> Option<DeviceNow> {
+        let hosts = lock(&self.hosts);
+        let row = (hosts.get(id)?.devices.iter()).find(|row| row.id == device)?;
+        let usable = row.unavailable_reason.is_none();
+        Some(DeviceNow {
+            runs: usable && row.state == "booted",
+            stopped: !usable || (row.start.is_none() && row.state == "shutdown"),
+            service_tier: row.service_tier.clone(),
+        })
     }
 
     /// What Mac `id` lists of an agent's hold on `device` now. An error when the hub cannot tell

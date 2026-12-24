@@ -94,7 +94,9 @@ public actor DeviceSessions {
     public static let defaultGrace: TimeInterval = 300
 
     struct Hold {
-        var sessionID = UUID()
+        var sessionID = UUID() { didSet { useID = UUID() } }
+        /// Names the session where its own id must not go, since that one can resume it.
+        var useID = UUID()
         // Public to paired spectators, never usable as a member resume link.
         var takeoverID = UUID()
         var offer: UUID? {
@@ -221,7 +223,7 @@ public actor DeviceSessions {
     private var observers: [UUID: AsyncStream<[DeviceSessionState]>.Continuation] = [:]
     private var timer: Task<Void, Never>?
     private var timerDeadline: Date?
-    private var shutdowns: [String: Task<Void, Never>] = [:]
+    var shutdowns: [String: Task<Void, Never>] = [:]
     private let shutdownStore: SessionShutdownStore?
     var failedShutdowns: Set<String> = []
     /// What `DeviceSessions+Reports.swift` told about cleanups: the devices that are not clean
@@ -229,6 +231,14 @@ public actor DeviceSessions {
     var failingCleanups: Set<String> = []
     var abandonedCleanups: Set<String> = []
     var reportObservers: [UUID: AsyncStream<DeviceReport>.Continuation] = [:]
+    var reportsEnded = false
+    /// The stops these sessions asked for that the registry has not told of yet, and since when.
+    var untoldStops: [String: Date] = [:]
+    /// Whether `endAll` ran: what the registry says is no longer followed.
+    var isEnding = false
+    /// The cleanups under way that `DeviceSessions+Reports.swift` tells of when they take long.
+    var stallWatches: [String: Task<Void, Never>] = [:]
+    var stallLimit: Duration = BootWatch.usualCleanup
     // Whether this session took the device cold. A restart of a developer's
     // already-running simulator must leave it powered on.
     private var releasedStarts: [String: (cold: Bool, marker: SessionShutdownStore.Marker?)] = [:]
@@ -244,15 +254,19 @@ public actor DeviceSessions {
     /// Devices an earlier manager (of a fleet connection that was replaced) still cleans up
     /// after: see `holdBack(_:cleanedUpBy:)`.
     var heldBack: Set<String> = []
+    /// Devices nobody uses that the Mac shuts down or deletes now: see `DeviceSessions+Idle.swift`.
+    var idling: Set<String> = []
+    var unwantedAtHub: Set<String> = []
     /// The people who watched an agent's session that ended with nobody taking the device, by
     /// device, then by connection: the person, and the access they watch with. They watch on
     /// until someone takes the device (`newHold`).
     private var formerWatchers: [String: [UUID: (person: String, grant: SessionAccessGrant)]] = [:]
 
-    func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
+    /// `closing`: asked by what closed the device itself.
+    func cleanupRefusal(_ deviceID: String, closing: Bool = false) -> SessionRefusal? {
         if drains[deviceID] != nil { return .cleaningUp }
         if failedCleanups[deviceID] != nil || lateWork[deviceID] != nil || heldBack.contains(deviceID) { return .cleanupFailed }
-        if shutdowns[deviceID] != nil { return .shuttingDown }
+        if shutdowns[deviceID] != nil || (!closing && idling.contains(deviceID)) { return .shuttingDown }
         if failedShutdowns.contains(deviceID) { return .shutdownFailed }
         if holds[deviceID] == nil, devices[deviceID]?.isReal != true, shutdownStore?.pending(deviceID) == true {
             return .shutdownFailed
@@ -298,7 +312,7 @@ public actor DeviceSessions {
     /// Snapshot retirement alongside holds so release cannot look like fresh capacity.
     public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String], retiring: Bool) {
         var unavailable: [String: String] = [:]
-        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups.keys).union(drains.keys).union(lateWork.keys).union(heldBack) {
+        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups.keys).union(drains.keys).union(lateWork.keys).union(heldBack).union(idling) {
             guard let refusal = cleanupRefusal(id) else { continue }
             unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
         }
@@ -900,12 +914,7 @@ public actor DeviceSessions {
             return "The session changed. Refresh and choose it again."
         }
         let showing = connections.values.filter { $0.person.key == person.key && $0.shows(deviceID) }
-        for (id, var other) in connections where other.person.key == person.key {
-            other.touched.remove(deviceID)
-            other.shown.remove(deviceID)
-            other.previews.remove(deviceID)
-            connections[id] = other
-        }
+        stopShowing(deviceID, to: person)
         let reason = owner == memberID
             ? "You ended your session on \(name(of: deviceID)) from the fleet page."
             : "A fleet administrator ended your session on \(name(of: deviceID))."
@@ -914,6 +923,17 @@ public actor DeviceSessions {
         settle()
         await finishCleanup(deviceID)
         return nil
+    }
+
+    /// Forgets that the person's connections show the device, so that none of them takes it again
+    /// by itself.
+    func stopShowing(_ deviceID: String, to person: SessionPerson) {
+        for (id, var other) in connections where other.person.key == person.key {
+            other.touched.remove(deviceID)
+            other.shown.remove(deviceID)
+            other.previews.remove(deviceID)
+            connections[id] = other
+        }
     }
 
     /// The agent is done with a device. Returns whether it held a session there.
@@ -989,6 +1009,7 @@ public actor DeviceSessions {
         hurryDrains()
         for deviceID in Array(formerWatchers.keys) { dropFormerWatchers(of: deviceID) }
         following?.cancel()
+        reportUntoldStops()
         timer?.cancel()
         timer = nil
         timerDeadline = nil
@@ -1237,6 +1258,7 @@ public actor DeviceSessions {
 
     func publishCleanup() {
         reportCleanups()
+        watchStalls()
         let snapshot = states()
         for observer in observers.values { observer.yield(snapshot) }
     }
@@ -1250,6 +1272,7 @@ public actor DeviceSessions {
         shutdowns[deviceID] = Task {
             // What the session left running stops before the device does.
             while let drain = drains[deviceID]?.task { await drain.value }
+            stopBegins(deviceID)
             do {
                 if let target {
                     try await target.stop()
@@ -1264,13 +1287,23 @@ public actor DeviceSessions {
                         id: deviceID, name: device.name, isRunning: false, isReal: false, isEmulator: device.isEmulator
                     )
                 }
+                stopEnded(deviceID, stopped: true)
             } catch {
                 failedShutdowns.insert(deviceID)
+                stopEnded(deviceID, stopped: false)
             }
             shutdowns[deviceID] = nil
             publishCleanup()
         }
+        watchStalls()
     }
+
+    /// Whether a shutdown is under way, and not only waiting for a start to end.
+    func isShuttingDown(_ deviceID: String) -> Bool {
+        shutdowns[deviceID] != nil && releasedStarts[deviceID] == nil
+    }
+
+    var shutdownsUnderWay: [String] { shutdowns.keys.filter(isShuttingDown) }
 
     /// Delivers a notice to the person's connections, or keeps it until they connect.
     private func tell(_ person: SessionPerson, _ notice: SessionNotice) {

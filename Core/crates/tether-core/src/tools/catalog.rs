@@ -5,6 +5,8 @@
 
 use serde_json::{Map, Value, json};
 
+use super::guest::RUN_IN_GUEST;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     ListDevices,
@@ -560,6 +562,23 @@ impl Tool {
         }
     }
 
+    /// Whether the time the Mac's owner allows one command (`ToolHost::command_timeout`) counts for
+    /// this tool. Starts have limits of their own, an Xcode build is no command to the device, and
+    /// what ends something has to finish.
+    pub fn has_time_limit(self) -> bool {
+        !matches!(
+            self,
+            Self::BootDevice
+                | Self::RestartDevice
+                | Self::EraseDevice
+                | Self::ShutdownDevice
+                | Self::ReleaseDevice
+                | Self::StopRecording
+                | Self::BufferStop
+                | Self::BuildAndRun
+        )
+    }
+
     /// Tools that take turns on a device for input, app changes or settling the UI.
     /// `build_and_run` takes the turn only for installing and launching, and `batch` for
     /// its whole run.
@@ -652,6 +671,27 @@ impl Tool {
                 | Self::UnpairDevice
                 | Self::SetUpDeviceControl
                 | Self::RemoveDeviceControl
+        )
+    }
+
+    /// Whether the tool puts something large on this Mac's disk, so that it does not begin while the
+    /// Mac has less free space than it keeps (`free-disk`). A screenshot, a log or an export of
+    /// what was captured already is small, and stopping a recording has to work on a full disk.
+    pub fn fills_disk(self) -> bool {
+        matches!(
+            self,
+            Self::InstallApp
+                | Self::BuildAndRun
+                | Self::StartRecording
+                | Self::BufferStart
+                | Self::AddMedia
+                | Self::DownloadAppData
+                | Self::WriteAppFile
+                | Self::CreateSimulator
+                | Self::CloneSimulator
+                | Self::BuildSharedCache
+                | Self::DuplicateEmulator
+                | Self::SaveEmulatorSnapshot
         )
     }
 
@@ -2898,9 +2938,36 @@ pub struct AllowList {
     /// What `all` left out because it asks every time unless stopped: the tool, or for
     /// `write_app_file` only the calls with `source`. Filled by `all` only.
     pub left_out: Vec<Tool>,
+    /// [`RUN_IN_GUEST`] was named: a fleet hold runs commands inside its emulator without a
+    /// question. It is asked for as an action of its own and is no tool, and `all` leaves it out.
+    pub guest_commands: bool,
 }
 
 impl AllowList {
+    /// Whether the run allows nothing ahead of time.
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty() && !self.guest_commands
+    }
+
+    /// What `all` left out, in words. Empty unless `all` was given.
+    pub fn left_out_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .left_out
+            .iter()
+            .map(|tool| {
+                if tool.action_key(true) == tool.name() {
+                    tool.name().to_owned()
+                } else {
+                    format!("{} with source", tool.name())
+                }
+            })
+            .collect();
+        if !names.is_empty() {
+            names.push(RUN_IN_GUEST.to_owned());
+        }
+        names
+    }
+
     /// The action keys allowed for the run, comma-separated, as the app takes them: the tool
     /// names, and for a named `write_app_file` the key of copying a Mac file as well.
     pub fn names(&self) -> String {
@@ -2910,6 +2977,9 @@ impl AllowList {
             if self.named_every_time.contains(tool) && tool.action_key(true) != tool.name() {
                 keys.push(tool.action_key(true));
             }
+        }
+        if self.guest_commands {
+            keys.push(RUN_IN_GUEST);
         }
         keys.join(",")
     }
@@ -2925,8 +2995,8 @@ pub fn tools_that_ask() -> Vec<Tool> {
 
 /// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
 /// but the ones that erase data and the calls that are asked every time unless stopped or named
-/// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`, `manage_browser_clients`); naming one
-/// of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
+/// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`,
+/// `manage_browser_clients`, and [`RUN_IN_GUEST`], which is no tool); naming one of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
 /// asks. A name that is not a tool that asks is refused with the valid names.
 pub fn parse_allow(text: &str) -> Result<AllowList, String> {
     let words: Vec<&str> = text
@@ -2953,10 +3023,15 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
         tools_that_ask()
             .iter()
             .map(|tool| tool.name())
+            .chain([RUN_IN_GUEST])
             .collect::<Vec<_>>()
             .join(", ")
     };
     for word in words {
+        if word == RUN_IN_GUEST {
+            list.guest_commands = true;
+            continue;
+        }
         let tool = Tool::from_name(word)
             .filter(|tool| tool.needs_approval())
             .ok_or_else(|| {
@@ -3187,6 +3262,22 @@ mod tests {
         assert_eq!(mixed.tools, [Tool::EvaluateWebviewJs]);
         assert_eq!(mixed.still_ask, [Tool::UninstallApp]);
         assert_eq!(mixed.names(), "evaluate_webview_js");
+    }
+
+    #[test]
+    fn commands_inside_an_emulator_are_allowed_by_name_only() {
+        assert_eq!(Tool::from_name(RUN_IN_GUEST), None);
+        let all = parse_allow("all").unwrap();
+        assert!(!all.guest_commands && !all.names().contains(RUN_IN_GUEST));
+        assert_eq!(all.left_out_names().last().unwrap(), RUN_IN_GUEST);
+        let named = parse_allow("run_in_guest").unwrap();
+        assert!(named.guest_commands && !named.is_empty() && named.tools.is_empty());
+        assert_eq!(named.names(), "run_in_guest");
+        assert!(named.left_out_names().is_empty());
+        let both = parse_allow("run_in_guest,open_url,run_in_guest").unwrap();
+        assert_eq!(both.names(), "open_url,run_in_guest");
+        assert!(parse_allow("fly").unwrap_err().ends_with(", run_in_guest"));
+        assert!(AllowList::default().is_empty());
     }
 
     #[test]

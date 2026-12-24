@@ -60,6 +60,9 @@ pub(super) struct Question<'a> {
     /// What the caller asked for besides the devices.
     pub requirements: Value,
     pub candidates: &'a [Candidate<'a>],
+    /// The session of the device the claim gets if the program agrees; None while it may still
+    /// be any of the candidates, or one that is not there yet.
+    pub device: Option<&'a str>,
     pub metadata: Option<&'a Map<String, Value>>,
 }
 
@@ -113,6 +116,7 @@ pub(super) fn input(shared: &Shared, hash: &str, question: &Question<'_>) -> Vec
         "token": {"id": token, "label": label},
         "requirements": question.requirements,
         "candidates": candidates,
+        "device": question.device,
         "waiting": waiting,
         "holding": {"token": of_token, "member": of_member},
         "metadata": question.metadata.cloned().unwrap_or_default(),
@@ -296,6 +300,10 @@ pub(super) async fn connect(
             run: None,
             requirements,
             candidates: &candidates,
+            device: match targets {
+                [only] => Some(only.session()),
+                _ => None,
+            },
             metadata: metadata.as_ref(),
         };
         priority = decide(shared, hash, &program, &question)

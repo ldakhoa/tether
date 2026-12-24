@@ -16,7 +16,7 @@ protocol FleetWorkerSlot: DeviceBackend {
     func guestProcesses() async -> [pid_t]
     /// Has the guest write what its apps saved to its disk, before it is shut down to be kept.
     func flushGuest() async throws
-    /// Repairs the slot's own device after `error` at a boot before the hub link starts, while
+    /// Repairs the slot's own device after `error` at its first boot, while
     /// nobody can hold it. Returns whether it did, so the boot may be tried once more.
     func repairBeforeUse(after error: any Error) async throws -> Bool
 }
@@ -27,15 +27,16 @@ extension FleetWorkerSlot {
     func repairBeforeUse(after _: any Error) async throws -> Bool { false }
     func flushGuest() async throws {}
 
-    /// Called before the hub link starts. The caller must retire this slot on any failure.
-    func warmUp() async throws {
+    /// Called while nobody can hold the device: before the hub link starts, or before a device
+    /// made for a booking is offered. The caller must retire this slot on any failure.
+    func warmUp(options: BootOptions = BootOptions()) async throws {
         try Task.checkCancellation()
         do {
-            try await boot(created.id)
+            try await boot(created.id, options: options)
         } catch {
             guard try await repairBeforeUse(after: error) else { throw error }
             try Task.checkCancellation()
-            try await boot(created.id)
+            try await boot(created.id, options: options)
         }
         try Task.checkCancellation()
         let inventory = try await devices()
@@ -59,6 +60,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     nonisolated let created: DeviceDescriptor
     private let sdk: AndroidSDK
     private let files: FleetAVDHome.Files
+    private let limits: FleetWorkerCapacity.Limits
     private let bootStalled: @Sendable (DeviceID) -> Void
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     // Only this actor writes the handle. Admission runs synchronously
@@ -83,7 +85,8 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     static func create(
         in state: URL, template: String, runtime: String,
         hardware: AndroidWorkerHardware = AndroidWorkerHardware(),
-        copying: (@Sendable (URL) throws -> FleetBaseline.Copy)? = nil, beforeProvisioning: () throws -> Void = {},
+        copying: (@Sendable (URL) throws -> FleetBaseline.Copy)? = nil,
+        limits: FleetWorkerCapacity.Limits = .standard, beforeProvisioning: () throws -> Void = {},
         bootStalled: @escaping @Sendable (DeviceID) -> Void = { _ in }
     ) async throws -> FleetEmulatorSlot {
         // Validate the catalog before creating the directory that fences a
@@ -96,7 +99,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         }
         try hardware.check()
         try Task.checkCancellation()
-        try FleetWorkerCapacity.check(at: state)
+        try FleetWorkerCapacity.check(at: state, limits: limits)
         let home = try FleetAVDHome(state: state, beforeProvisioning: beforeProvisioning)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
@@ -120,13 +123,14 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
                 throw FleetProvisioningUndone(cause: error)
             }
         }
-        return FleetEmulatorSlot(sdk: sdk, device: worker, files: files, bootStalled: bootStalled)
+        return FleetEmulatorSlot(sdk: sdk, device: worker, files: files, limits: limits, bootStalled: bootStalled)
     }
 
     private init(
         sdk: AndroidSDK, device: DeviceDescriptor, files: FleetAVDHome.Files,
-        bootStalled: @escaping @Sendable (DeviceID) -> Void
+        limits: FleetWorkerCapacity.Limits, bootStalled: @escaping @Sendable (DeviceID) -> Void
     ) {
+        self.limits = limits
         self.bootStalled = bootStalled
         self.sdk = sdk
         self.created = device
@@ -204,7 +208,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         }
         guard state == .shutdown, process == nil else { throw DeviceError.operationFailed("The emulator is not stopped.") }
         try Task.checkCancellation()
-        try FleetWorkerCapacity.check(at: files.directory)
+        try FleetWorkerCapacity.check(at: files.directory, limits: limits)
         let child = try DedicatedEmulator(sdk: sdk, device: created) {
             try Task.checkCancellation()
             try files.verify()

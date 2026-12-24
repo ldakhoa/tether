@@ -23,6 +23,8 @@ use tokio::net::{TcpListener, UnixStream};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use tether_core::server::LOCAL_METHODS;
+
 use crate::remote_connect::random_token;
 
 pub(crate) use tether_fleet_client::http_client::{MAX_RESPONSE, SESSION_HEADER};
@@ -201,6 +203,14 @@ impl State {
         if id.is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64()) {
             return empty(StatusCode::BAD_REQUEST);
         }
+        // Shutting down everyone's devices is for the person at the Mac, never for a remote client.
+        let method = message.get("method").and_then(Value::as_str);
+        if method.is_some_and(|method| LOCAL_METHODS.contains(&method)) {
+            let Some(id) = id else {
+                return empty(StatusCode::ACCEPTED);
+            };
+            return json_reply(method_not_found(id).to_string());
+        }
         let id_header = session_id(&parts.headers);
         if id_header.is_none()
             && message.get("method").and_then(Value::as_str) == Some("initialize")
@@ -305,13 +315,17 @@ async fn forward(
             let answer = if method == "ping" {
                 json!({"jsonrpc": "2.0", "id": server_id, "result": {}})
             } else {
-                json!({"jsonrpc": "2.0", "id": server_id, "error": {"code": -32601, "message": "Method not found"}})
+                method_not_found(server_id)
             };
             send_line(socket, &answer).await?;
         } else if response.get("id") == Some(id) {
             return Ok(Some(line));
         }
     }
+}
+
+fn method_not_found(id: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
 }
 
 async fn send_line(socket: &mut BufReader<UnixStream>, message: &Value) -> io::Result<()> {

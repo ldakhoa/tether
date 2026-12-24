@@ -112,10 +112,16 @@ impl Connection {
                 .arguments
                 .insert("dashboard".into(), Value::Bool(true));
         }
-        let Reply::Watching { id, origin } = self.request(&start).await? else {
-            return Err(
-                "Live sharing is unavailable. Check hub and Mac support and available watch slots. The device was disconnected.",
-            );
+        let (id, origin) = match self.request(&start).await? {
+            Reply::Watching { id, origin } => (id, origin),
+            Reply::Failed { message } if message == tether_hub_link::agent::NOTHING_KEPT => {
+                return Err(tether_hub_link::agent::NOTHING_KEPT);
+            }
+            _ => {
+                return Err(
+                    "Live sharing is unavailable. Check hub and Mac support and available watch slots. The device was disconnected.",
+                );
+            }
         };
         let url = crate::flow::watch_url(dialer, origin.as_deref(), &id).ok_or(LOST)?;
         self.timeline = Some(Timeline::default());

@@ -358,7 +358,7 @@ impl Password {
             Ok::<_, io::Error>(())
         });
         if let Err(error) = saved {
-            crate::log(&format!(
+            crate::log_warn(&format!(
                 "could not store a password with more work: {error}"
             ));
         }
@@ -412,6 +412,97 @@ fn token_refusal(role: Role, host: bool, write: bool, devices: bool) -> Option<&
         }
         _ => return None,
     })
+}
+
+/// What a new token may do. Without any of these it reads the fleet and the build library.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Scope {
+    /// Connects a Mac.
+    pub host: bool,
+    /// Writes builds.
+    pub write: bool,
+    /// Controls virtual devices.
+    pub devices: bool,
+    /// Reads the operational history.
+    pub operations: bool,
+}
+
+/// Makes a token of `person`, with the checks of their role and the limits every token has.
+/// Returns its id and its secret, of which only the hash is kept.
+fn add_token(
+    person: &mut Person,
+    hosts: &mut Vec<HostRecord>,
+    name: &str,
+    days: Option<u32>,
+    scope: Scope,
+) -> Result<(String, String), Error> {
+    let Scope {
+        host,
+        write,
+        devices,
+        operations,
+    } = scope;
+    if let Some(refusal) = token_refusal(person.role, host, write, devices) {
+        return Err(Error::Refused(refusal));
+    }
+    if let Some(refusal) = crate::operations::token_refusal(
+        person.role == Role::Admin,
+        operations,
+        host || write || devices,
+    ) {
+        return Err(Error::Refused(refusal));
+    }
+    if days.is_some_and(|days| !(1..=365).contains(&days)) {
+        return Err(Error::Invalid(
+            "Choose a lifetime of 1 to 365 days, or no expiration.",
+        ));
+    }
+    let name = label(name)?;
+    if person.tokens.len() >= 100 {
+        return Err(Error::Invalid("Revoke an old token before adding another."));
+    }
+    let secret = if host {
+        secrets::host_token()
+    } else {
+        format!("thub_api_{}", secrets::random_secret())
+    };
+    let hash = if operations {
+        format!("{OPERATIONS_HASH}{}", secrets::hash(&secret))
+    } else {
+        secrets::hash(&secret)
+    };
+    let host_id = if host {
+        let id = slug(&name).ok_or(Error::Invalid(
+            "Use a Mac name with at least one letter or digit.",
+        ))?;
+        if hosts.iter().any(|record| record.id == id) {
+            return Err(Error::Invalid("That Mac name is already taken."));
+        }
+        hosts.push(HostRecord {
+            device_tags: Default::default(),
+            drain_agents: false,
+            id: id.clone(),
+            name: name.clone(),
+            token_hash: hash.clone(),
+            created_at: now(),
+        });
+        Some(id)
+    } else {
+        None
+    };
+    let created = now();
+    let id = identifier();
+    person.tokens.push(Token {
+        name,
+        created: Some(created),
+        id: id.clone(),
+        hash,
+        host: host_id,
+        write: !host && write,
+        devices,
+        expires: days.map(|days| created + i64::from(days) * 86400),
+    });
+    Ok((id, secret))
 }
 
 /// What a person is told when the hub could not save their change.
@@ -692,7 +783,7 @@ impl SignIns {
     /// Says once, in the log, that a trusted proxy does not report its clients' addresses.
     pub fn warn_unknown_client(&self, proxy: IpAddr) {
         if !self.warned.swap(true, Ordering::Relaxed) {
-            crate::log(&format!(
+            crate::log_warn(&format!(
                 "warning: the trusted proxy {proxy} passed on an account request without an X-Forwarded-For header, so the hub cannot tell its clients apart; until the proxy sets that header, failed sign-ins are limited per account only, for everyone behind it together"
             ));
         }
@@ -1909,65 +2000,13 @@ fn change(
             devices,
             operations,
         } => {
-            if let Some(refusal) = token_refusal(person.role, host, write, devices) {
-                return Err(Error::Refused(refusal));
-            }
-            if let Some(refusal) = crate::operations::token_refusal(
-                person.role == Role::Admin,
-                operations,
-                host || write || devices,
-            ) {
-                return Err(Error::Refused(refusal));
-            }
-            if days.is_some_and(|days| !(1..=365).contains(&days)) {
-                return Err(Error::Invalid(
-                    "Choose a lifetime of 1 to 365 days, or no expiration.",
-                ));
-            }
-            let name = label(&name)?;
-            if person.tokens.len() >= 100 {
-                return Err(Error::Invalid("Revoke an old token before adding another."));
-            }
-            let secret = if host {
-                secrets::host_token()
-            } else {
-                format!("thub_api_{}", secrets::random_secret())
-            };
-            let hash = if operations {
-                format!("{OPERATIONS_HASH}{}", secrets::hash(&secret))
-            } else {
-                secrets::hash(&secret)
-            };
-            let host_id = if host {
-                let id = slug(&name).ok_or(Error::Invalid(
-                    "Use a Mac name with at least one letter or digit.",
-                ))?;
-                if fleet.hosts.iter().any(|record| record.id == id) {
-                    return Err(Error::Invalid("That Mac name is already taken."));
-                }
-                fleet.hosts.push(HostRecord {
-                    device_tags: Default::default(),
-                    drain_agents: false,
-                    id: id.clone(),
-                    name: name.clone(),
-                    token_hash: hash.clone(),
-                    created_at: now(),
-                });
-                Some(id)
-            } else {
-                None
-            };
-            let created = now();
-            person.tokens.push(Token {
-                name,
-                created: Some(created),
-                id: identifier(),
-                hash,
-                host: host_id,
-                write: !host && write,
+            let scope = Scope {
+                host,
+                write,
                 devices,
-                expires: days.map(|days| created + i64::from(days) * 86400),
-            });
+                operations,
+            };
+            let (_, secret) = add_token(person, &mut fleet.hosts, &name, days, scope)?;
             result = json!({"token":secret});
         }
         Action::Revoke { id } => {

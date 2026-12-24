@@ -71,6 +71,10 @@ pub struct Phone {
     #[serde(default)]
     pub automatic: bool,
     pub enrolled_at: i64,
+    /// When the operator last enrolled it, also again, and so made sure of what is on it. Zero in
+    /// a file from before this was kept.
+    #[serde(default)]
+    pub checked_at: i64,
 }
 
 /// What a phone is doing beyond being ready. Written before a hold starts and removed only
@@ -110,6 +114,10 @@ pub struct Hold {
     /// when its host stopped is not running any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
+    /// Since when this cleanup waits for an operation of an earlier hold that may still change the
+    /// phone ([`super::SessionsGate::may_still_change`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<i64>,
     /// The phone's tags when the hold began. The hub sees these until the hold ends, so that
     /// `tether lab tag` never changes a phone under a running job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,13 +135,15 @@ impl Hold {
             installed: Vec::new(),
             reason: None,
             running: false,
+            waiting_since: None,
             tags: None,
         }
     }
 
-    /// A hold, or a cleanup that runs now: neither may lose its marker.
+    /// A hold, a cleanup that runs now, or one that waits for an operation which may still put an
+    /// app on the phone: none may lose its marker.
     pub fn busy(&self) -> bool {
-        self.phase == Phase::Held || self.running
+        self.phase == Phase::Held || self.running || self.waiting_since.is_some()
     }
 }
 
@@ -581,6 +591,7 @@ mod tests {
             wireless_debugging: false,
             automatic: false,
             enrolled_at: 1,
+            checked_at: 1,
         }
     }
 
@@ -618,6 +629,8 @@ mod tests {
         .unwrap();
         let file = store.read().unwrap();
         assert_eq!(file.phones[0].alias, "lab-ios-1");
+        // Written before the last enrollment was kept.
+        assert_eq!(file.phones[0].checked_at, 0);
         fs::write(store.path(), "{").unwrap();
         let error = store.read().unwrap_err();
         assert!(error.to_string().contains("damaged"));

@@ -51,8 +51,14 @@ struct DaemonShutdownTests {
             verify: { throw ChangedProvider() }, pressure: { 4 })
         #expect(replaced == nil)
         #expect(await !worker.fleetInventory().retiring)
-        let ended = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "one", pool: nil,
-            verify: {}, pressure: { 4 })
+        var limits = FleetWorkerCapacity.Limits()
+        limits.warmPressure = .off
+        let kept = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "one", pool: nil, limits: limits,
+            verify: { Issue.record("The owner turned this off") }, pressure: { 4 })
+        #expect(kept == nil)
+        limits.warmPressure = .warn
+        let ended = await FleetWorkerCapacity.reclaimIfNeeded(worker, device: "one", pool: nil, limits: limits,
+            verify: {}, pressure: { 2 })
         #expect(ended != nil)
         #expect(await worker.fleetInventory().retiring)
         #expect(await !worker.workerClaimed)

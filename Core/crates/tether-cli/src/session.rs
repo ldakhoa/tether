@@ -257,6 +257,21 @@ impl Session {
         self.client.request(method, json!({}), self.timeout).ok()
     }
 
+    /// Calls a method that only the Mac's own socket answers
+    /// ([`tether_core::server::LOCAL_METHODS`]).
+    pub fn local(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        let timeout = self.timeout;
+        self.client
+            .request(method, params, timeout)
+            .map_err(|error| match error {
+                RpcError::Server { code: -32601, .. } => Failure::new(
+                    exit::MISSING_TOOL,
+                    "This Tether cannot do that: it is older than this command, or it is reached over HTTP. Run the command on the Mac itself, with a Tether of the same version.",
+                ),
+                error => failure_of(error, method, timeout),
+            })
+    }
+
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
         if name == "request_user" {

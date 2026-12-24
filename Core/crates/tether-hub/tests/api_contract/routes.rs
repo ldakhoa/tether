@@ -85,14 +85,15 @@ impl Who {
 
     /// The callers a name in a `**Callers:**` line stands for: one caller or a group. An
     /// operations token is no caller of its own here: everywhere but the operational history it
-    /// is an unknown token, and the calls to the history show it.
+    /// is an unknown token, and the calls to the history show it. The secret of one booking is
+    /// none either; `tests/library/devices/choices.rs` holds it against every other route.
     pub fn named(name: &str) -> Option<Vec<Who>> {
         let one = Who::ALL.iter().find(|who| who.name() == name);
         Some(match (one, name) {
             (Some(who), _) => vec![*who],
             (_, "anyone") => Who::ALL.to_vec(),
             (_, "members") => vec![Who::Admin, Who::Developer, Who::Qa, Who::Viewer],
-            (_, "operations token") => Vec::new(),
+            (_, "operations token" | "booking secret") => Vec::new(),
             _ => return None,
         })
     }
@@ -145,6 +146,8 @@ pub struct Call {
     pub channel: bool,
     /// Repeat the call until the reply holds this text at the JSON pointer.
     pub until: Option<(&'static str, &'static str)>,
+    /// The answer goes on for as long as somebody listens: only its beginning is read.
+    pub stream: bool,
 }
 
 pub struct Route {
@@ -223,6 +226,12 @@ impl Route {
         self
     }
 
+    /// The last call is answered with a stream that goes on: see [`Call::stream`].
+    pub fn stream(mut self) -> Self {
+        self.last().stream = true;
+        self
+    }
+
     pub fn with_mac(mut self) -> Self {
         self.mac = true;
         self
@@ -290,6 +299,7 @@ impl Route {
             hold: None,
             channel: false,
             until: None,
+            stream: false,
         });
         self
     }
@@ -813,7 +823,7 @@ fn devices() -> Vec<Route> {
     let route = list(route, "");
     let route = list(
         route,
-        "?kind=simulator&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean",
+        "?kind=simulator&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis",
     )
     .call(DeviceToken, "/api/v1/devices?platform=windows", 400)
     .loose()
@@ -826,6 +836,16 @@ fn devices() -> Vec<Route> {
         Route::new("GET /api/v1/baselines")
             .call(DeviceToken, "/api/v1/baselines", 200)
             .call(DeviceToken, "/api/v1/baselines", 401)
+            .header("origin", "https://hub.example.com"),
+    );
+    let everything = "?platform=ios&kind=simulator&model=Phone&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean&pool=mobile&form=phone&imageTag=google_apis";
+    routes.push(
+        Route::new("GET /api/v1/catalog")
+            .call(DeviceToken, "/api/v1/catalog", 200)
+            .call(DeviceToken, &format!("/api/v1/catalog{everything}"), 200)
+            .call(DeviceToken, "/api/v1/catalog?platform=windows", 400)
+            .loose()
+            .call(DeviceToken, "/api/v1/catalog", 401)
             .header("origin", "https://hub.example.com"),
     );
     routes.push(
@@ -860,8 +880,9 @@ fn devices() -> Vec<Route> {
         "?sessionId={sim}&revision=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         200,
     );
-    let every = "?platform=ios&kind=simulator&model=Phone&minOs=18&maxOs=99&capabilities=ui_tree&tag=ci&serviceTier=lean";
-    let route = explain(route, every, 200);
+    let route = explain(route, everything, 200);
+    let route = explain(route, "?buildId={build}", 200);
+    let route = explain(route, "?buildId=999999999", 404);
     // Nothing has this system.
     let route = explain(route, "?platform=ios&minOs=98", 200);
     routes.push(explain(route, "?sessionId=short", 400).loose());
@@ -1019,7 +1040,7 @@ fn bookings() -> Vec<Route> {
         .as_secs();
     let id = |n: u32| format!("{now}-00000000-0000-4000-8000-{n:012}");
     let (first, second, run, third, unknown) = (id(1), id(2), id(3), id(4), id(9));
-    let (unfit, unread) = (id(13), id(14));
+    let (unfit, unread, any) = (id(13), id(14), id(15));
     let path = |id: &str, action: &str| {
         let action = if action.is_empty() {
             String::new()
@@ -1028,7 +1049,7 @@ fn bookings() -> Vec<Route> {
         };
         format!("/api/v1/bookings/{id}{action}")
     };
-    let choose = |lease: u64| json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":lease,"maxLeaseSeconds":1200,"waitSeconds":30});
+    let choose = |lease: u64| json!({"sessionId":"{sim}","revision":"{sim_rev}","label":"Nightly","meta":{"ticket":"QA-1"},"leaseSeconds":lease,"maxLeaseSeconds":1200,"waitSeconds":30});
     let waiting = json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":300,"runId":run});
     let missing = json!({"sessionId":"{sim}","revision":ANY_REVISION,"leaseSeconds":60});
     let post = |route: Route, id: &str, action: &str, status, body: Value| {
@@ -1048,7 +1069,8 @@ fn bookings() -> Vec<Route> {
     let mut routes = Vec::new();
 
     let make = Route::new("POST /api/v1/bookings/:id");
-    let route = post(make, &first, "", 200, choose(600));
+    let route = post(make, &first, "", 200, choose(600))
+        .header("tether-agent-label", "\"contract-agent 1a2b\"");
     let route = post(route, &first, "", 200, choose(600));
     let route = post(route, &first, "", 409, choose(300));
     let route = post(route, &id(7), "", 400, choose(0));
@@ -1083,7 +1105,31 @@ fn bookings() -> Vec<Route> {
     let mut unnamed = job("release");
     unnamed.as_object_mut().unwrap().remove("waitSeconds");
     let route = post(route, &release, "", 200, unnamed);
-    routes.push(post(route, &second, "", 200, waiting.clone()));
+    let route = post(route, &second, "", 200, waiting.clone())
+        .header("tether-agent-label", "\"contract-agent 3c4d\"");
+    // The hub chooses: any device that is what the request says, or one of a few.
+    let asked = json!({
+        "match": {"platform": "ios", "kind": "simulator", "model": "Phone", "require": "tag=ci"},
+        "serviceTier": {"name": "lean", "except": ["photos"]}, "label": "Checkout, PR 42",
+        "leaseSeconds": 60, "waitSeconds": 300,
+    });
+    let route = post(route, &any, "", 200, asked.clone());
+    let route = post(route, &any, "", 409, choose(600));
+    let mut both = asked.clone();
+    both["candidates"] = json!([{"sessionId": "{sim}", "revision": "{sim_rev}"}]);
+    let route = post(route, &id(16), "", 400, both);
+    let gone = json!({"candidates": [{"sessionId": "{sim}", "revision": ANY_REVISION}],
+        "serviceTier": {"name": "lean", "keep": ["push"]}, "leaseSeconds": 60});
+    let route = post(route, &id(17), "", 404, gone);
+    let every = json!({"match": {
+        "platform": "ios", "kind": "simulator", "model": "Phone", "minOs": "18", "maxOs": "98",
+        "capabilities": "logs", "form": "phone", "image": "ios-26", "imageTag": "google_apis",
+        "baseline": "shop@1", "pool": "mobile",
+    }, "retention": "none", "leaseSeconds": 60});
+    let route = post(route, &id(18), "", 409, every);
+    let version = json!({"match": {"platform": "ios", "osVersion": "98", "create": true},
+        "leaseSeconds": 60});
+    routes.push(post(route, &id(19), "", 409, version));
 
     let status = Route::new("GET /api/v1/bookings/:id");
     let route = get(status, &path(&first, ""), 200).until("/status", "reserved");
@@ -1095,8 +1141,13 @@ fn bookings() -> Vec<Route> {
     routes.push(
         Route::new("GET /api/operations/bookings")
             .call(Admin, "/api/operations/bookings", 200)
+            .save("booking_token", "/held/items/0/token")
             .call(Nobody, "/api/operations/bookings", 200)
-            .header("authorization", "Bearer {opstoken}"),
+            .header("authorization", "Bearer {opstoken}")
+            .call(Admin, "/api/operations/bookings?format=csv", 200)
+            .call(Admin, "/api/operations/bookings?format=text", 200)
+            .call(Admin, "/api/operations/bookings?format=xml", 400)
+            .loose(),
     );
     routes.push(Route::new("GET /api/account/overview").calls(
         &PEOPLE,
@@ -1119,6 +1170,39 @@ fn bookings() -> Vec<Route> {
             .calls(&PEOPLE, "/api/account/sessions", 200)
             .call(Admin, "/api/account/sessions?state=live&limit=1", 200),
     );
+
+    // Handing over a booking that nobody attached yet, and one that somebody did.
+    let route = Route::new("POST /api/v1/bookings/:id/handover");
+    let route = post(route, &any, "handover", 200, json!({"allow": ["files"]}));
+    let route = post(
+        route,
+        &any,
+        "handover",
+        400,
+        json!({"allow": ["everything"]}),
+    );
+    let route = post(route, &first, "handover", 409, json!({}));
+    routes.push(post(route, &unknown, "handover", 404, json!({})));
+    let route = Route::new("GET /api/v1/bookings/:id");
+    routes.push(get(route, &path(&any, ""), 200).until("/handover", "open"));
+    let route = Route::new("POST /api/v1/bookings/:id/handover/revoke");
+    let route = get(route, &path(&any, "handover/revoke"), 200);
+    routes.push(get(route, &path(&unknown, "handover/revoke"), 404));
+    let administered = |id: &str, action: &str| format!("/api/operations/bookings/{id}/{action}");
+    let of = json!({"tokenId": "{booking_token}"});
+    for (action, attached) in [("handover", 409), ("handover/revoke", 200)] {
+        routes.push(
+            Route::new(&format!("POST /api/operations/bookings/:id/{action}"))
+                .call(Admin, &administered(&any, action), 200)
+                .json(of.clone())
+                .call(Admin, &administered(&first, action), attached)
+                .json(of.clone())
+                .call(Admin, &administered(&any, action), 400)
+                .json(json!({}))
+                .call(Admin, &administered(&unknown, action), 404)
+                .json(of.clone()),
+        );
+    }
 
     let renew = |seconds: u64| json!({"leaseSeconds":seconds});
     let route = post(
@@ -1167,8 +1251,46 @@ fn bookings() -> Vec<Route> {
     routes.push(
         Route::new("GET /api/v1/bookings/:id")
             .call(DeviceToken, &path(&first, ""), 200)
+            .until("/status", "cancelled")
+            // It is the turn of the one that let the hub choose.
+            .call(DeviceToken, &path(&any, ""), 200)
+            .until("/status", "reserved")
+            .call(DeviceToken, &path(&release, ""), 200)
             .until("/status", "cancelled"),
     );
+    // The stream of a booking that is over ends by itself.
+    let events = path(&release, "events");
+    let route = get(Route::new("GET /api/v1/bookings/:id/events"), &events, 200);
+    let route = get(route, &events, 204).header("last-event-id", "{last_event}");
+    let route = get(route, &events, 400).header("last-event-id", "999");
+    routes.push(get(route, &path(&unknown, "events"), 404));
+    // The one of all bookings goes on for as long as somebody listens.
+    let all = "/api/v1/bookings/events";
+    let route = Route::new(&format!("GET {all}")).probe(&format!("{all}?none=1"), json!({}));
+    let route = get(route, all, 200).stream();
+    let route = (get(route, all, 200).stream()).header("last-event-id", "{last_event}");
+    let route = get(route, all, 400).header("last-event-id", "999");
+    routes.push(get(route, all, 410).header("last-event-id", "AAAAAAAAAAAAAAAA:1"));
+    let route = Route::new("POST /api/v1/bookings/:id/cancel");
+    routes.push(get(route, &path(&any, "cancel"), 200));
+    routes.push(
+        Route::new("GET /api/v1/bookings/:id")
+            .call(DeviceToken, &path(&any, ""), 200)
+            .until("/status", "cancelled"),
+    );
+    // A device taken without a booking is listed with the bookings.
+    routes.push(
+        Route::new("GET /api/v1/devices/:sessionId")
+            .call(
+                DeviceToken,
+                "/api/v1/devices/{sim}?revision={sim_rev}&wait=1",
+                101,
+            )
+            .header("tether-agent-label", "\"contract-agent 5e6f\"")
+            .hold(false),
+    );
+    let route = Route::new("GET /api/v1/bookings/active");
+    routes.push(get(route, "/api/v1/bookings/active", 200).until("/direct/0/kind", "direct"));
     routes
 }
 
@@ -1217,6 +1339,10 @@ fn operations() -> Vec<Route> {
         .call(Admin, &format!("{events}?lines=0"), 400)
         .loose()
         .call(Admin, &format!("{events}?after=AAAAAAAAAAAAAAAA:1"), 410);
+    let live = follow(events, &[Admin])
+        .call(Nobody, &format!("{events}/stream"), 200)
+        .stream()
+        .header("authorization", ops);
     let figures = Route::new("GET /api/operations/usage")
         .call(Admin, usage, 200)
         .call(
@@ -1242,20 +1368,50 @@ fn operations() -> Vec<Route> {
         .call(Viewer, &format!("{list}&limit=5&cursor=999999"), 200)
         .call(Admin, &format!("{list}&cursor=none"), 400)
         .loose();
-    vec![history, figures, own, sessions]
+    vec![history, live, figures, own, sessions]
+}
+
+/// The history below `events` as a stream, which each of `who` may follow.
+fn follow(events: &str, who: &[Who]) -> Route {
+    let path = format!("{events}/stream");
+    let mut route = Route::new(&format!("GET {path}")).probe(&format!("{path}?lines=0"), json!({}));
+    for who in who {
+        route = route
+            .call(*who, &path, 200)
+            .stream()
+            .call(*who, &format!("{path}?after={{last_event}}&host=Mac"), 200)
+            .stream();
+    }
+    let who = who[0];
+    route
+        .call(
+            who,
+            &format!("{path}?lines=5&since=0&event=hub.started&format=text"),
+            200,
+        )
+        .stream()
+        .call(who, &path, 200)
+        .stream()
+        .header("last-event-id", "{last_event}")
+        .call(who, &format!("{path}?lines=0"), 400)
+        .loose()
+        .call(who, &path, 410)
+        .header("last-event-id", "AAAAAAAAAAAAAAAA:1")
 }
 
 // MARK: Hub administration
 
 /// Every route an administrator token may use. The contract test compares this list with what the
 /// hub answers, so a new route is refused to such a token until someone adds it here.
-pub const FOR_ADMINISTRATOR_TOKENS: [&str; 16] = [
+pub const FOR_ADMINISTRATOR_TOKENS: [&str; 18] = [
     "GET /api/operations/events",
     "GET /api/operations/usage",
     "GET /api/v1/admin/devices",
     "GET /api/v1/admin/devices/:device/tags",
+    "GET /api/v1/admin/events/stream",
     "GET /api/v1/admin/holds",
     "GET /api/v1/admin/hosts",
+    "GET /api/v1/admin/logs",
     "GET /api/v1/admin/pools",
     "GET /api/v1/admin/releases/:id",
     "GET /api/v1/admin/settings",
@@ -1421,6 +1577,21 @@ fn administration() -> Vec<Route> {
         "/api/operations/usage?format=text",
         200,
     ));
+    routes.push(follow(&at("events"), &[AdminToken, Admin]));
+    let logs = at("logs");
+    routes.push(
+        Route::new("GET /api/v1/admin/logs")
+            .call(AdminToken, &logs, 200)
+            .call(
+                AdminToken,
+                &format!("{logs}?since=1d&level=info&limit=5&format=text"),
+                200,
+            )
+            .call(AdminToken, &format!("{logs}?level=loud"), 400)
+            .loose()
+            // Not for the page, whoever is signed in there.
+            .call(Admin, &logs, 403),
+    );
     routes
 }
 
@@ -1702,6 +1873,9 @@ fn library() -> Vec<Route> {
         Route::new("POST /api/v1/builds")
             .call(Admin, "/api/v1/builds", 400)
             .form("empty.txt", b"not an app".to_vec(), &[])
+            // A link takes the place of a file; it never comes with one.
+            .call(Admin, "/api/v1/builds", 400)
+            .form("sample.apk", apk(), &[("url", "https://files.example.com/sample.apk")])
             .call(Admin, "/api/v1/builds", 201)
             .form(
                 "sample.apk",
@@ -1715,10 +1889,14 @@ fn library() -> Vec<Route> {
             .save("build_b", "/id"),
         Route::new("GET /api/v1/builds")
             .calls(&READERS, "/api/v1/builds", 200)
-            .call(Admin, "/api/v1/builds?limit=1&page=1&app_id={app}&q=sample&platform=android&status=Backlog&sort=version_name&dir=asc", 200),
+            .call(Admin, "/api/v1/builds?limit=1&page=1&app_id={app}&q=sample&platform=android&target=device&status=Backlog&sort=version_name&dir=asc", 200),
         Route::new("GET /api/v1/builds/:id")
             .call(Admin, "/api/v1/builds/999999", 404)
             .calls(&READERS, "/api/v1/builds/{build}", 200),
+        // So that the comments below have an author with a picture.
+        Route::new("PUT /api/v1/profile/picture")
+            .call(Admin, "/api/v1/profile/picture", 200)
+            .raw("image/png", png()),
         Route::new("POST /api/v1/comments")
             .call(Admin, "/api/v1/comments", 400)
             .json(json!({"build_id":"#{build}","body":""}))

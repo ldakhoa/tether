@@ -67,6 +67,8 @@ pub enum Kind {
     MemoryPressure,
     LowDisk,
     DeviceLost,
+    PoolBelowTarget,
+    DeviceForeign,
     BookingWaiting,
     Certificate,
     SettingsRefused,
@@ -76,13 +78,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 12] = [
         Kind::MacOffline,
         Kind::MacRefused,
         Kind::CleanupUnconfirmed,
         Kind::MemoryPressure,
         Kind::LowDisk,
         Kind::DeviceLost,
+        Kind::PoolBelowTarget,
+        Kind::DeviceForeign,
         Kind::BookingWaiting,
         Kind::Certificate,
         Kind::SettingsRefused,
@@ -98,6 +102,8 @@ impl Kind {
             Kind::MemoryPressure => "memory.pressure",
             Kind::LowDisk => "disk.low",
             Kind::DeviceLost => "device.lost",
+            Kind::PoolBelowTarget => "pool.below-target",
+            Kind::DeviceForeign => "device.foreign",
             Kind::BookingWaiting => "booking.waiting",
             Kind::Certificate => "certificate.due",
             Kind::SettingsRefused => "settings.refused",
@@ -116,7 +122,12 @@ impl Kind {
     pub fn lasting(self) -> bool {
         !matches!(
             self,
-            Kind::MacRefused | Kind::CleanupUnconfirmed | Kind::DeviceLost | Kind::Test
+            Kind::MacRefused
+                | Kind::CleanupUnconfirmed
+                | Kind::DeviceLost
+                | Kind::PoolBelowTarget
+                | Kind::DeviceForeign
+                | Kind::Test
         )
     }
 
@@ -131,6 +142,18 @@ impl Kind {
                 Some(label) => format!("The hub refused {label}: its token has expired."),
                 None => "The hub refused a Mac whose token has expired.".into(),
             },
+            (Kind::CleanupUnconfirmed, _) if subject.pool.is_some() => format!(
+                "A used device could not be cleaned up and waits for a person: {}.",
+                subject.in_pool(mac)
+            ),
+            (Kind::PoolBelowTarget, _) => format!(
+                "The worker pool of {mac} has had too few started devices of {} for a while.",
+                subject.part.as_deref().unwrap_or("a baseline")
+            ),
+            (Kind::DeviceForeign, _) => format!(
+                "Something other than Tether made, started or stopped a device: {}.",
+                subject.in_pool(mac)
+            ),
             (Kind::CleanupUnconfirmed, _) => format!(
                 "{mac} could not confirm that a used device was cleaned up; it keeps the device out of use."
             ),
@@ -164,13 +187,16 @@ impl Kind {
 }
 
 /// Who an alert is about: a Mac (by id, with its label), or the hub itself, and for some kinds a
-/// part of it: the device of `cleanup.unconfirmed` and `device.lost`, the file of
-/// `settings.refused`.
+/// part of it: the device of `cleanup.unconfirmed`, `device.lost` and `device.foreign`, the file of
+/// `settings.refused`, the baseline of `pool.below-target`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subject {
     pub mac: Option<String>,
     pub label: Option<String>,
     pub part: Option<String>,
+    /// The worker pool, by its random id, and the slot in it. The Mac is then only the worker
+    /// that told the hub.
+    pub pool: Option<(String, Option<u8>)>,
 }
 
 impl Subject {
@@ -182,7 +208,27 @@ impl Subject {
         Self {
             mac: Some(id.to_owned()),
             label: label.map(str::to_owned),
-            part: None,
+            ..Self::default()
+        }
+    }
+
+    /// The Mac an event is about, and the pool.
+    fn of(detail: &Detail) -> Self {
+        let pool = detail.more.pool.clone();
+        Self {
+            pool: pool.map(|pool| (pool, detail.more.slot)),
+            ..Self::mac(
+                detail.mac.as_deref().unwrap_or_default(),
+                detail.label.as_deref(),
+            )
+        }
+    }
+
+    /// The slot in words, for a pool that worker `mac` belongs to.
+    fn in_pool(&self, mac: &str) -> String {
+        match &self.pool {
+            Some((_, Some(slot))) => format!("slot {slot} in the worker pool of {mac}"),
+            _ => format!("a device on {mac}"),
         }
     }
 
@@ -193,10 +239,15 @@ impl Subject {
 
     /// What `alert_state` keys it by.
     fn key(&self) -> String {
-        let mac = self.mac.as_deref().unwrap_or("hub");
+        let mac = match &self.pool {
+            // Whichever worker of the pool brings it.
+            Some((pool, Some(slot))) => format!("{pool}/{slot}"),
+            Some((pool, None)) => pool.clone(),
+            None => self.mac.clone().unwrap_or_else(|| "hub".into()),
+        };
         match &self.part {
             Some(part) => format!("{mac}/{part}"),
-            None => mac.to_owned(),
+            None => mac,
         }
     }
 }
@@ -447,6 +498,13 @@ pub(crate) fn uses(event: Event, detail: &Detail) -> bool {
         | Event::DeviceRecovered
         | Event::CleanupAbandoned
         | Event::CleanupRecovered
+        | Event::PurgeFailed
+        | Event::RecoveryFailed
+        | Event::TargetMissed
+        | Event::TargetMet
+        | Event::DeviceForeign
+        | Event::DeviceForeignState
+        | Event::DeviceForeignEnded
         | Event::MemoryPressure => detail.mac.is_some(),
         Event::Refused => detail.mac.is_some() && detail.reason.as_deref() == Some("token-expired"),
         Event::ReloadFailed
@@ -577,7 +635,7 @@ impl Watch {
         self.standing.event(event, at, detail);
         let mac = detail.mac.as_deref();
         let reason = detail.reason.as_deref();
-        let subject = || Subject::mac(mac.unwrap_or_default(), detail.label.as_deref());
+        let subject = || Subject::of(detail);
         match (event, mac) {
             (Event::Connected, Some(mac)) => {
                 if reason == Some("single-use") {
@@ -616,13 +674,31 @@ impl Watch {
             (Event::Refused, Some(_)) if reason == Some("token-expired") => {
                 self.single(Kind::MacRefused, subject(), None);
             }
-            (Event::DeviceQuarantined | Event::CleanupAbandoned, Some(_)) => {
+            (
+                Event::DeviceQuarantined
+                | Event::CleanupAbandoned
+                | Event::PurgeFailed
+                | Event::RecoveryFailed,
+                Some(_),
+            ) => {
                 let subject = subject().part(detail.device.as_deref().unwrap_or("unknown"));
                 self.single(Kind::CleanupUnconfirmed, subject, None);
             }
             (Event::DeviceAbsent, Some(_)) => {
                 let subject = subject().part(detail.device.as_deref().unwrap_or("unknown"));
                 self.single(Kind::DeviceLost, subject, None);
+            }
+            (Event::TargetMissed, Some(_)) => {
+                let baseline = detail.more.baseline.as_deref().unwrap_or("unknown");
+                self.single(
+                    Kind::PoolBelowTarget,
+                    subject().part(baseline),
+                    detail.number,
+                );
+            }
+            (Event::DeviceForeign | Event::DeviceForeignState, Some(_)) => {
+                let subject = subject().part(detail.device.as_deref().unwrap_or("unknown"));
+                self.single(Kind::DeviceForeign, subject, None);
             }
             (Event::DiskPressure, Some(mac)) => {
                 bounded_insert(
@@ -910,12 +986,16 @@ fn body(
                 "fleet": link,
             });
             if let Some(part) = subject.and_then(|subject| subject.part.as_deref()) {
-                let field = if kind == Some(Kind::SettingsRefused) {
-                    "file"
-                } else {
-                    "device"
+                let field = match kind {
+                    Some(Kind::SettingsRefused) => "file",
+                    Some(Kind::PoolBelowTarget) => "baseline",
+                    _ => "device",
                 };
                 body[field] = json!(part);
+            }
+            if let Some((pool, slot)) = subject.and_then(|subject| subject.pool.as_ref()) {
+                body["pool"] = json!(pool);
+                body["slot"] = json!(slot);
             }
             if let Message::Summary(held) = message {
                 body["held"] = held
@@ -1337,7 +1417,7 @@ impl Rounds {
                 }
                 drop(watch);
                 if !self.unqueued {
-                    crate::log_error("could not queue alerts");
+                    crate::log_open(crate::LogLevel::Error, "could not queue alerts");
                 }
                 self.unqueued = true;
                 None
