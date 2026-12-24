@@ -348,6 +348,10 @@ variables, in lowercase before uppercase:
 - A hub on this computer is never reached through a proxy, and neither is an `http://` address.
 - Files named by a web address are [downloaded](fleet-files-and-ports.md#a-file-or-a-build-from-a-web-address) directly, because this
   computer checks where the address leads before it connects.
+- A Mac's link [installed as a service](fleet-configuration.md#variables-a-service-keeps) keeps the variables that were set
+  when it was installed. A proxy address with a user name or password is left out, because a
+  service's file holds no secret, and `install` says so: such a Mac needs a proxy that asks for
+  none. Install the service again after the proxy changes.
 - [Disposable workers](fleet-disposable-workers.md#logs) do not get these variables and connect to
   the hub directly.
 

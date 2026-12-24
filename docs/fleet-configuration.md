@@ -647,6 +647,9 @@ The unit gets only these variables, from the environment of the command that ins
 keeps its absolute folders and is left out when none is left. `install` names each other `TETHER_…`
 variable it leaves out.
 
+- For a Mac's service, the [network's own proxy](fleet-proxy.md#out-through-a-forward-proxy):
+  `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lowercase. One whose address holds a user name
+  or password is left out and named.
 - Locations: `PATH`, `LANG`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`,
   `XDG_CACHE_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `ANDROID_USER_HOME`,
   `ANDROID_EMULATOR_HOME`, `ANDROID_SDK_HOME`, `ANDROID_ADB_SERVER_PORT`, `JAVA_HOME`,
