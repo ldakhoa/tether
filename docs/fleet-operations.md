@@ -517,6 +517,15 @@ installed again.
 
 ## What the hub is doing
 
+Administrators can open **Settings → Hub → Alerts** to see deliveries and failures.
+When editing a destination, leave the hidden address and signing secret blank to keep them.
+**Test** sends a real message after confirmation. Private addresses and file-based secrets
+stay under the control of the hub computer.
+
+Under **App launches**, select a bundle or package ID to change the arguments and variables
+that everyone gets at the next launch. Only names are visible. Review the changes before
+saving. Select **Remove** on a field to clear its value.
+
 Administrators can open **Resources → Event history** to filter by Mac, event name and
 time. **Follow live** shows recent events as they arrive. Download the selected page as
 CSV or continue from its cursor. If the hub no longer has the cursor, start over.
