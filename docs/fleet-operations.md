@@ -850,6 +850,10 @@ a new one. The hub records `host.retired` in [its events](fleet-hub.md#recent-hu
 the setting applies at once, so Macs that are over the limit already leave within a minute:
 `tether hub status` shows beforehand when each was last seen.
 
+On the fleet page, open **Hub → Settings**, edit `host-retention` and review the change.
+The preview lists offline Macs and estimates when each could leave based on its last connection.
+If a Mac never connected, check its join date before you save.
+
 A Mac stays on the list, however long it was away, while
 
 - it is paused for agents (`tether hub host drain-agents`), which is also how to keep a Mac you put

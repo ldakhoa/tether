@@ -3,6 +3,7 @@ import { noAnswerMessage } from './hubLink.ts';
 export interface Refusal {
   error?: string;
   code?: string;
+  key?: string;
   matches?: string[];
   more?: number;
 }

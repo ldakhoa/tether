@@ -12,6 +12,13 @@ variable or a fixed limit.
 
 ## The hub
 
+Administrators can open **Settings → Hub** to find a setting by name, value or source.
+The page shows which changes need a restart. Choose **Edit** on one or more rows,
+then **Review changes** to check them together before saving. **Use default** removes
+a value from the file. If someone else saves first, review their new values alongside
+your draft before trying again. The commands under **On the hub computer** cover
+settings that can only be changed there.
+
 `tether hub serve` and `tether-hub serve` read every setting below. `health` uses the listen
 address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `invite` use `--state-dir`.
 
@@ -72,6 +79,11 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 The three size variables and `TETHER_BUILD_TTL_DAYS` take a whole number; a value that is not a
 number, or is zero, is ignored and the default applies. A size such as `<size>` above is a whole
 number of bytes, or a number with `KiB`, `MiB`, `GiB` or `TiB`. See [Builds and reviews](fleet-builds.md).
+
+In **Settings ▸ Hub ▸ Settings**, find the variable and expand **Preview a change**. The browser
+converts whole MiB or GiB to bytes for the three upload limits. For scheduled deletion, enter
+days. The preview stays in the browser. Set the resulting environment variable on the hub
+computer and restart the hub. Changing the delay leaves existing deletion dates unchanged.
 
 ### A lost connection and the two graces
 
