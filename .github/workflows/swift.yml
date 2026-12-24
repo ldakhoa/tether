@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: swift-${{ github.ref }}
-  # A merge must not stop the checks of the one before it.
+  # A merge must not stop the checks that are running. Of the merges waiting behind them GitHub keeps
+  # the newest, which contains the others.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
