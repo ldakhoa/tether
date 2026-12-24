@@ -181,6 +181,7 @@ export function ReviewOverlay({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[aria-modal="true"]')) return;
       const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       if (event.key === 'Escape') {
         event.preventDefault();

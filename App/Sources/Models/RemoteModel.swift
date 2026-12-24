@@ -46,6 +46,8 @@ final class RemoteModel {
     /// it on; remembered in the live app and given to the service at once.
     private(set) var allowsDeviceSound: Bool
     private(set) var allowsBrowserMicrophone: Bool
+    /// Read from the preferences each time a browser asks, so a change counts at once.
+    private(set) var allowsBrowserSavedPasscodes: Bool
     private(set) var allowsSimulatorNetwork = false
     static let pairingDurations = [5, 15, 30, 60, 120, 240, 1440]
     private(set) var pairingMinutes: Int
@@ -122,6 +124,7 @@ final class RemoteModel {
         allowsBrowserNetworkCapture = store?.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool ?? true
         allowsDeviceSound = store?.object(forKey: Preferences.remoteDeviceSoundEnabled) as? Bool ?? DeviceSoundHub.defaultEnabled
         allowsBrowserMicrophone = store?.bool(forKey: Preferences.remoteBrowserMicrophone) ?? false
+        allowsBrowserSavedPasscodes = store?.bool(forKey: Preferences.remoteBrowserSavedPasscodes) ?? false
         status = .stopped
         pairing = .closed
         clients = []
@@ -401,6 +404,14 @@ final class RemoteModel {
         if allowed { store?.set(true, forKey: Preferences.remoteBrowserMicrophone) }
         else { store?.removeObject(forKey: Preferences.remoteBrowserMicrophone) }
         service.setAllowsBrowserMicrophone(allowed)
+    }
+
+    /// Allows or stops a paired browser using a passcode saved without Touch ID, and remembers it.
+    func setAllowsBrowserSavedPasscodes(_ allowed: Bool) {
+        guard allowed != allowsBrowserSavedPasscodes else { return }
+        allowsBrowserSavedPasscodes = allowed
+        if allowed { store?.set(true, forKey: Preferences.remoteBrowserSavedPasscodes) }
+        else { store?.removeObject(forKey: Preferences.remoteBrowserSavedPasscodes) }
     }
 
     /// Allows or stops a paired browser capturing network traffic, remembers the choice and

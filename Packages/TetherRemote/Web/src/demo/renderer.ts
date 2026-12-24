@@ -29,6 +29,8 @@ export interface View {
   transition?: { from: View; progress: number };
   /** Visitor guidance belongs only to the live picture, never a screenshot or review. */
   hintOpacity?: number;
+  /** A passcode prompt over the app, with this many digits entered. */
+  prompt?: { title: string; digits: number };
 }
 
 type Canvas = OffscreenCanvas | HTMLCanvasElement;
@@ -360,7 +362,39 @@ export async function drawUpright(view: View): Promise<Canvas> {
       busyButton(ctx, view, layout.places.signIn, 'Signing in…');
     }
   }
+  if (view.prompt) passcodePrompt(ctx, width, height, view.prompt);
   return canvas;
+}
+
+/** A passcode prompt over the whole screen: its title, the dots and the keys, without letters. */
+function passcodePrompt(ctx: Context, width: number, height: number, { title, digits }: NonNullable<View['prompt']>): void {
+  ctx.fillStyle = 'rgba(18, 20, 26, 0.93)';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1.25;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '400 18px -apple-system, system-ui, sans-serif';
+  ctx.fillText(title, width / 2, height * 0.19, width - 40);
+  for (let index = 0; index < 6; index += 1) {
+    ctx.beginPath();
+    ctx.arc(width / 2 + (index - 2.5) * 27, height * 0.24, 6, 0, Math.PI * 2);
+    if (index < digits) ctx.fill();
+    else ctx.stroke();
+  }
+  ctx.font = '400 34px -apple-system, system-ui, sans-serif';
+  for (const [index, key] of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0'].entries()) {
+    if (!key) continue;
+    const x = width / 2 + (index % 3 - 1) * 100;
+    const y = height * 0.38 + Math.floor(index / 3) * 92;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.beginPath();
+    ctx.arc(x, y, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(key, x, y + 1);
+  }
 }
 
 /** Screens already drawn that do not change while shown, so a fade draws each of them once. */
@@ -372,7 +406,7 @@ function isBusy(state: AppState): boolean {
 
 /** `drawUpright`, kept for a screen that has no spinner turning. */
 function drawUprightOnce(view: View): Promise<Canvas> {
-  if (isBusy(view.state)) return drawUpright(view);
+  if (isBusy(view.state) || view.prompt) return drawUpright(view);
   const kept = still.get(view.state);
   if (kept && kept.appearance === view.appearance && kept.layout === view.layout) return kept.canvas;
   const canvas = drawUpright(view);

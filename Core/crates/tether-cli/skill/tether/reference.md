@@ -285,7 +285,7 @@ Tether may offer more tools than this file lists.
   that supports postconditions. `return_ui` on the batch requests the final action’s
   snapshot in the first JSON content block, always in JSON even when the last step says
   `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
-  A failed step stops the sequence. Nested batches and `request_user` are unavailable.
+  A failed step stops the sequence. Nested batches, `request_user` and `unlock_device` are unavailable.
   If any step starts or stops a recording, network capture or rolling buffer, or sets
   network conditions, the whole batch belongs to the original device session. Even an earlier
   tap that is still waiting cannot run in a new session.
@@ -506,8 +506,16 @@ tether buffer stop
 
 - `request_user`: `message`*, `device`, `reason` (`authentication` | `device_locked` | `other`).
 
-  For an unlock, send `{"device":"Test iPhone","reason":"device_locked","message":"Please unlock this device."}`.
-  The person can use the Unlock keypad in the Mac mirror. Never include a passcode. Check the device after the handoff.
+  For a locked iPhone or iPad use `unlock_device` instead. Never include a passcode.
+- `unlock_device`: `device`*, `action` (`unlock` (default) | `enter` | `status` | `forget`), `remember`
+  (`touch_id` | `without_touch_id`, only with `enter`). `unlock` uses the passcode saved on the Mac: one saved
+  with Touch ID after a fingerprint there, one saved without it after an approval each time, unless Settings let
+  agents use it. With none saved it asks the person, as `request_user` does. On an unlocked device it answers a
+  passcode prompt, such as the one iOS shows before Tether's test runner may start. `enter` asks the person in the
+  terminal of the Tether command that made the call, so it fails for an agent. `status` says whether the device
+  is locked and how its passcode is saved. `forget` removes the saved copy after an approval. There is no
+  argument for a passcode, and a call that brings one is refused. A code is sent once: after a failure, ask the
+  person instead of calling again. Simulators, emulators and Fleet devices have no unlock.
 
 ## Visual review
 
@@ -747,7 +755,9 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether batch <file.json \| ->` | `batch` |
 | `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
 | `tether goal <goal> [--app a] [--max-steps n] [--save file] [--agent claude-code\|codex\|antigravity]` | `run_goal` |
-| `tether unlock --device <device>` | `request_user` with `device_locked` |
+| `tether unlock --device <device>` | `unlock_device` |
+| `tether unlock --device <device> --enter`, `--remember` or `--remember-without-touch-id` | `unlock_device` with `enter`; the person types the passcode in this terminal |
+| `tether unlock --device <device> --status` or `--forget` | `unlock_device` with `status` or `forget` |
 | `tether ask <message> [--reason r]` | `request_user` |
 | `tether review request <message>`, `tether review [list] [--open] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-after]`, `tether review save [--request id] [--approved\|--declined] [--prompt p] [--title t] [--note text]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |

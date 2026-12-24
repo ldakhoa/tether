@@ -215,6 +215,28 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         fileprivate func set(_ devices: [ScreenCaptureSources.KnownDevice]) { listed.withLock { $0 = devices } }
     }
 
+    /// The devices whose test runner is starting now, of those whose screen can be read without it.
+    final class RunnerStarts: Sendable {
+        private let starting = Mutex<Set<DeviceID>>([])
+        private let broadcaster = Broadcaster<Set<DeviceID>>(delivery: .latestOnly, replaysLatest: true, initial: [])
+
+        func set(_ id: DeviceID, isStarting: Bool) {
+            starting.withLock { starting in
+                if isStarting { starting.insert(id) } else { starting.remove(id) }
+                broadcaster.send(starting)
+            }
+        }
+
+        func updates() -> AsyncStream<Set<DeviceID>> { broadcaster.stream() }
+    }
+
+    let runnerStarts = RunnerStarts()
+
+    /// The real devices on which Tether's test runner is starting, now and after each change. iOS may
+    /// ask for the passcode of such a device ("Enable UI Automation") before the runner may go on,
+    /// and gives up after about a minute. Only devices whose screen `watchedTree()` reads meanwhile.
+    public func startingRunners() -> AsyncStream<Set<DeviceID>> { runnerStarts.updates() }
+
     let knownDevices = KnownDevices()
     let timing: WatchTiming
     /// Opens a device's live USB stream for a session; tests replace it.

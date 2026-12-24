@@ -12,9 +12,14 @@ import { nameProblem } from './newSimulator.ts';
 import { canErase, canRestart } from './powerCycle.ts';
 import { parseJSON } from './tools.ts';
 
-export function canRequestUnlock(device: Device | null, tools: ReadonlySet<string>): boolean {
-  return tools.has('request_unlock') && device?.kind === 'physical' && device.state === 'booted'
+/** Whether the device has a lock screen Tether can help with: a connected real iPhone or iPad. */
+export function canUnlock(device: Device | null): boolean {
+  return device?.kind === 'physical' && device.state === 'booted'
     && (device.platform === 'ios' || device.platform === 'ipadOs');
+}
+
+export function canRequestUnlock(device: Device | null, tools: ReadonlySet<string>): boolean {
+  return tools.has('request_unlock') && canUnlock(device);
 }
 
 export const BOOT_TOOL = 'boot_device';

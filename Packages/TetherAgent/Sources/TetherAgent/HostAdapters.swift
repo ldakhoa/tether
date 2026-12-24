@@ -280,6 +280,63 @@ final class HandoffAdapter: FfiHandoffHost {
     }
 }
 
+/// Serves `unlock_device`. Who may use a passcode is decided in the core before it gets here.
+final class UnlockAdapter: FfiUnlockHost {
+    private let provider: any DeviceUnlockProvider
+
+    init(_ provider: any DeviceUnlockProvider) { self.provider = provider }
+
+    func unlockStatus(deviceId: String) async -> FfiUnlockStatus {
+        let status = await provider.unlockStatus(of: DeviceID(deviceId), fresh: true)
+        let saved: FfiSavedPasscode = switch status.saved {
+        case .none: .none
+        case .touchID: .touchId
+        case .withoutTouchID: .withoutTouchId
+        case .unavailable: .unavailable
+        }
+        return FfiUnlockStatus(
+            canUnlock: status.canUnlock, locked: status.isLocked, saved: saved,
+            touchIdAvailable: status.isTouchIDAvailable, allowedForAgents: status.isAllowedForAgents,
+            asksForPasscode: status.asksForPasscode
+        )
+    }
+
+    func useSavedPasscode(deviceId: String, client: FfiAgentClient, allowWithoutTouchId: Bool) async -> FfiUnlockOutcome {
+        Self.outcome(await provider.useSavedPasscode(
+            on: DeviceID(deviceId), for: client.name, allowingWithoutTouchID: { allowWithoutTouchId }
+        ))
+    }
+
+    func enterPasscode(deviceId: String, passcode: String, remember: FfiRememberPasscode) async -> FfiUnlockOutcome {
+        guard let passcode = Passcode(passcode) else { return .failed(message: "Enter the device’s passcode.") }
+        let memory: PasscodeMemory = switch remember {
+        case .no: .no
+        case .touchId: .touchID
+        case .withoutTouchId: .withoutTouchID
+        }
+        return Self.outcome(await provider.enterPasscode(passcode, on: DeviceID(deviceId), remembering: memory))
+    }
+
+    func forgetPasscode(deviceId: String) async -> FfiUnlockOutcome {
+        do {
+            try await provider.forgetPasscode(of: DeviceID(deviceId))
+            return .done
+        } catch {
+            return .failed(message: (error as? DeviceUnlockError)?.message ?? "The saved passcode could not be removed.")
+        }
+    }
+
+    private static func outcome(_ outcome: DeviceUnlockOutcome) -> FfiUnlockOutcome {
+        switch outcome {
+        case .unlocked: .done
+        case .unlockedNotSaved: .doneNotSaved
+        case .stillLocked: .stillLocked
+        case .cancelled: .cancelled
+        case .failed(let message): .failed(message: message)
+        }
+    }
+}
+
 final class RecordingAdapter: FfiRecordingHost {
     private let service: any RecordingService
     private let registry: DeviceRegistry

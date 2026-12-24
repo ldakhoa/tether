@@ -100,6 +100,21 @@ struct MirrorPasscodeTests {
         #expect(sent.last == [.delete])
     }
 
+    @MainActor @Test func whileSomebodyElseTypesTheNextKeyBeginsAgain() async throws {
+        let keys = LockScreenKeys()
+        for digit in 0...2 {
+            keys.press(.digit(digit)) { _ in throw DeviceUnlockError("Someone else is typing.", isBusy: true) }
+        }
+        await keys.finish()
+        #expect(!keys.failed)
+        #expect(keys.refusal == "Someone else is typing.")
+        var sent: [[LockScreenKeys.Input]] = []
+        for digit in 3...4 { keys.press(.digit(digit)) { sent.append($0) } }
+        #expect(keys.refusal == nil)
+        await keys.finish()
+        #expect(sent.flatMap { $0 } == [.showKeypad, .clear, .digit(3), .digit(4)])
+    }
+
     @MainActor @Test func aFailedKeyStopsTheOnesBehindIt() async throws {
         let keys = LockScreenKeys()
         var attempts = 0

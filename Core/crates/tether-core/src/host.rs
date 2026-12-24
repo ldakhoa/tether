@@ -165,6 +165,111 @@ impl HandoffProvider for FixedHandoff {
     }
 }
 
+/// The passcode of a real iPhone or iPad, on its way from a person to the device's lock screen.
+/// It has no `Display`, its `Debug` shows a placeholder, and [`Passcode::reveal`] is the one way to
+/// the digits, so it cannot end up in a log, an error or the activity list by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Passcode(String);
+
+impl Passcode {
+    /// The lengths the iPhone's keypad sends by itself.
+    pub const LENGTHS: [usize; 2] = [4, 6];
+
+    /// `digits` when they are 4 or 6 ASCII digits. The caller says what is wrong without repeating
+    /// them.
+    pub fn new(digits: impl Into<String>) -> Option<Self> {
+        let digits = digits.into();
+        (Self::LENGTHS.contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(Self(digits))
+    }
+
+    /// The digits, for the device and nothing else.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Passcode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Passcode(hidden)")
+    }
+}
+
+/// Whether this Mac's Keychain keeps a device's passcode, and how it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SavedPasscode {
+    None,
+    /// Opened only by a fingerprint at this Mac.
+    TouchId,
+    WithoutTouchId,
+    /// The Keychain cannot be read now.
+    Unavailable,
+}
+
+/// What the host knows about unlocking one device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockStatus {
+    /// The host can type on this device's lock screen now.
+    pub can_unlock: bool,
+    /// `None`: the host cannot tell.
+    pub locked: Option<bool>,
+    pub saved: SavedPasscode,
+    pub touch_id_available: bool,
+    /// The person lets agents use a passcode saved without Touch ID without being asked
+    /// (Settings ▸ Automation).
+    pub allowed_for_agents: bool,
+    /// The device is not locked and shows a prompt for its passcode, which the same calls answer.
+    pub asks_for_passcode: bool,
+}
+
+/// Whether to save a passcode once it unlocked the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RememberPasscode {
+    No,
+    TouchId,
+    WithoutTouchId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockOutcome {
+    /// The device is unlocked, or its prompt took the passcode.
+    Done,
+    /// Unlocked, but the passcode could not be saved.
+    DoneNotSaved,
+    StillLocked,
+    /// The person dismissed the Touch ID prompt.
+    Cancelled,
+    /// A sentence for the person, never the passcode.
+    Failed(String),
+}
+
+/// Unlocks a real iPhone or iPad with a passcode a person typed or saved. Every code is sent
+/// once: neither the host nor the server tries one again. A saved passcode never leaves the host.
+#[async_trait]
+pub trait UnlockProvider: Send + Sync {
+    async fn unlock_status(&self, device_id: &str) -> UnlockStatus;
+    /// Uses the saved passcode. One behind Touch ID shows the prompt at this Mac, which names
+    /// `client`.
+    ///
+    /// `allow_without_touch_id`: the person agreed to one that needs no fingerprint. Without it
+    /// such a copy is refused, whatever `unlock_status` said before.
+    async fn use_saved_passcode(
+        &self,
+        device_id: &str,
+        client: AgentClient,
+        allow_without_touch_id: bool,
+    ) -> UnlockOutcome;
+    /// Sends `passcode`, and saves it as `remember` says once the device is unlocked.
+    async fn enter_passcode(
+        &self,
+        device_id: &str,
+        passcode: Passcode,
+        remember: RememberPasscode,
+    ) -> UnlockOutcome;
+    /// Removes the saved passcode from this Mac.
+    async fn forget_passcode(&self, device_id: &str) -> UnlockOutcome;
+}
+
 /// Records a device's display to a movie. The app's service, shared with its window.
 #[async_trait]
 pub trait RecordingService: Send + Sync {

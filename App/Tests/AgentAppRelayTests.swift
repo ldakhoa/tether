@@ -317,5 +317,6 @@ struct AgentBrowserRelayTests {
 
     @Test func theActionHasANameInSafety() {
         #expect(ApprovalPolicy.actionName(for: "start_browser_pairing") == "Open browser pairing")
+        #expect(ApprovalPolicy.actionName(for: "unlock_device") == "Unlock with a saved passcode")
     }
 }

@@ -90,7 +90,7 @@ final class AppModel {
     let handoffNotifier: HandoffNotifier
     /// Settings ▸ Agents ▸ Alert Me When a Device Needs Me: watches devices agents work on.
     let promptMonitor: DevicePromptMonitor
-    /// Settings ▸ Automation and the banner's Let Tether Do It.
+    /// Settings ▸ Automation and the passcode in the banner.
     let automation: AutomationSettings
     /// The Dock bounce and the sound for an approval or a handoff request that arrives while
     /// Tether is in the background.
@@ -182,11 +182,13 @@ final class AppModel {
         promptMonitor = DevicePromptMonitor(
             center: environment.handoffs,
             store: store,
+            isLocked: DevicePromptMonitor.liveLock(registry: environment.registry),
             source: DevicePromptMonitor.liveSource(registry: environment.registry)
         )
         automation = AutomationSettings(
             automation: environment.automation, handoffs: environment.handoffs, store: store,
-            keepsPasscodesUntilQuit: environment.secretStorage.keepsPasscodesUntilQuit
+            keepsPasscodesUntilQuit: environment.secretStorage.keepsPasscodesUntilQuit,
+            keypad: environment.keypadPasscodes
         )
         promptMonitor.automation = environment.automation
         // Remote control's clients are sent the devices as the sidebar's Recent order lists them.
@@ -254,6 +256,11 @@ final class AppModel {
                 self?.promptMonitor.agentActivity(event)
             }
         })
+        if let updates = environment.startingRunners?() {
+            tasks.append(Task { [weak self] in
+                for await devices in updates { self?.promptMonitor.runnersStarting(on: devices) }
+            })
+        }
         if let recorder = environment.recording {
             let updates = recorder.recordingUpdates()
             tasks.append(Task { [weak self] in

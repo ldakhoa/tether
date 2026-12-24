@@ -162,11 +162,30 @@ browsers until the server stops or five attempts fail.
 
 ### Mirror and control
 
-- **Request Unlock on Mac** asks the person at the Mac to unlock the selected real iPhone or
-  iPad. The host must offer browser tools and have someone available to respond in the
-  [Mac app](devices.md#real-iphones-and-ipads) or [standalone terminal](standalone.md#remembering-an-unlock-code).
-  The page sends only a request for that device. Passcode entry, saved passcodes and Touch ID stay
-  on the Mac.
+- **Unlock…** on a real iPhone or iPad with control set up opens the same keypad as the
+  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode, or check **Remember
+  Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
+  the device through the paired connection and are not kept. A saved passcode is used at the Mac
+  and never sent to the page. The button is on the device's screen, only while the device is locked.
+  - One saved with Touch ID asks for a fingerprint on the Mac's sensor, and the prompt names the
+    browser that is asking.
+  - One saved without Touch ID works in a browser once you have entered the right passcode there with
+    **Remember Passcode** on, until the passcode is forgotten or changed, or the browser is no longer
+    paired. Other browsers have to do the same. To allow every paired browser at once, turn on
+    **Settings ▸ Remote ▸ Let Browsers Use Saved Passcodes** in the Mac app, or start `tether serve`
+    with `--browser-saved-passcodes`.
+  - **Ask Someone at the Mac** sends a request for that device to the person at the
+    [Mac app](devices.md#unlocking-an-iphone-or-ipad) or the
+    [standalone terminal](standalone.md#remembering-an-unlock-code). It is there while someone can answer.
+  - Devices of a fleet, simulators and emulators have no keypad.
+- When a device needs you, for its passcode in an app's prompt or before Tether's test runner may
+  start, or because an agent says it is your turn, a card on the page says so and takes the passcode
+  or your answer. **Notify Me** on the card, or **Settings ▸ General ▸ Notifications** on the page,
+  lets the browser tell you while the page is hidden; browsers allow that only over HTTPS or on the
+  Mac itself. Tether types a passcode from the card on a
+  real iPhone or iPad with control set up and on an Android emulator, and can use a saved one under the
+  same rules as the keypad. The Mac shows the same requests, and an answer on either side counts for
+  both. Pages of a fleet or of a server that shares its devices out have no such card.
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
   bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either

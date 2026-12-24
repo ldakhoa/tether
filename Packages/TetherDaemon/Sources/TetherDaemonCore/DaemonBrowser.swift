@@ -30,6 +30,8 @@ final class DaemonBrowser: AgentBrowserManager {
     private let store: any RemoteSecureStore
     private let recency: DeviceRecency
     private let unlock: BrowserUnlock?
+    private let requests: BrowserRequests?
+    private let passcodeAccess: SavedPasscodeAccess?
     private let approvals: DaemonApprovals
     private let sessions: DeviceSessions?
     private let settings: DaemonAppControl
@@ -45,9 +47,12 @@ final class DaemonBrowser: AgentBrowserManager {
     init(
         options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency,
         approvals: DaemonApprovals, sessions: DeviceSessions?,
-        settings: DaemonAppControl, jevKeys: JevAPIKeyStore, unlock: BrowserUnlock? = nil
+        settings: DaemonAppControl, jevKeys: JevAPIKeyStore, unlock: BrowserUnlock? = nil, requests: BrowserRequests? = nil,
+        passcodeAccess: SavedPasscodeAccess? = nil
     ) {
+        self.passcodeAccess = passcodeAccess
         self.unlock = unlock
+        self.requests = requests
         self.settings = settings
         self.jevKeys = jevKeys
         self.options = options
@@ -157,7 +162,9 @@ final class DaemonBrowser: AgentBrowserManager {
     private func host() throws -> RemoteControlServer {
         guard !closed, let agent else { throw CancellationError() }
         if let remote { return remote }
-        let runner = AgentToolRunner(server: agent, isAttended: { [approvals] in await approvals.interactive }, unlock: unlock)
+        let runner = AgentToolRunner(
+            server: agent, isAttended: { [approvals] in await approvals.interactive }, unlock: unlock, requests: requests
+        )
         // A Fleet pairing must never grant authority over standalone
         // host credentials or the scope of an external choice service.
         let jev: any BrowserJevSettings.Runner = options.androidOnly || options.hub != nil ? runner : BrowserJevSettings(
@@ -189,6 +196,7 @@ final class DaemonBrowser: AgentBrowserManager {
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)
+        passcodeAccess?.follow(host)
         host.setAllowsBrowserNetworkCapture(options.browserNetworkCapture)
         host.setDeviceOrder { [recency] devices in await recency.ordered(devices) }
         remote = host

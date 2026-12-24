@@ -34,6 +34,10 @@ interface ToolbarProps {
   /** When the recording under way began, in `Date.now()` time. */
   recordingStartedAt: number | null;
   onPressButton: (button: HardwareButton) => void;
+  /**
+   * Asks the person at the Mac to unlock the device. Only for a host without the page's own keypad,
+   * which cannot say whether the device is locked.
+   */
   onRequestUnlock?: () => void;
   unlocking: boolean;
   onGoBack: () => void;

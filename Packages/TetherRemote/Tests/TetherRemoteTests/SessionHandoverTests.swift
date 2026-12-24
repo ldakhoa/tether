@@ -254,13 +254,20 @@ struct SessionHandoverTests {
             [
                 "start_recording", "stop_recording", "network_status", "network_start", "network_stop", "network_requests",
                 "network_clear", "clear_app_data", "set_location", "erase_device",
-                "read_logs", "list_crash_reports", "read_crash_report",
+                "read_logs", "list_crash_reports", "read_crash_report", RemoteToolLimits.passcodeKeypad,
             ].map { RemoteTool(name: $0, title: $0) }
         }
 
         func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
             state.withLock { $0.started.append(call.tool) }
             switch call.tool {
+            case RemoteToolLimits.passcodeKeypad:
+                // As the Touch ID prompt does: it stays until someone answers or the call ends.
+                do { try await Task.sleep(for: .seconds(60)) } catch {
+                    state.withLock { $0.finished.append(call.tool) }
+                    throw error
+                }
+                return RemoteToolOutput(text: "{}")
             case "start_recording":
                 record(call.deviceID)
                 if state.withLock({ $0.startsThenFails }) { throw RemoteToolRefusal("start_recording took too long.") }
@@ -3578,6 +3585,30 @@ struct SessionHandoverTests {
         try await eventually("the Mac to see the page go") { loop.server.connectedBrowsers.isEmpty }
         runner.release()
         try await eventually("the call to finish") { runner.finished("clear_app_data") }
+        _ = await call.result
+    }
+
+    /// The Unlock keypad is the exception: a Touch ID prompt must not outlive the page it asks for.
+    @Test(arguments: [false, true])
+    func aKeypadCallEndsWithItsPage(withSessions: Bool) async throws {
+        let runner: Runner
+        let loop: BrowserLoopback
+        let page: RemoteSession
+        if withSessions {
+            let pair = try await Pair()
+            try await pair.hold(pair.ana, as: Self.ana)
+            (runner, loop, page) = (pair.runner, pair.loop, pair.ana)
+            pair.ben.close()
+        } else {
+            runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+            loop = try await BrowserLoopback(toolRunner: runner)
+            page = try await loop.pairedSession()
+        }
+        defer { loop.cleanUp() }
+        let call = Task { try await page.callTool("passcode_keypad", on: Self.phone, argumentsJSON: #"{"action":"saved"}"#) }
+        try await eventually("the call to reach the Mac") { runner.started("passcode_keypad") }
+        page.close()
+        try await eventually("the prompt to go") { runner.finished("passcode_keypad") }
         _ = await call.result
     }
 

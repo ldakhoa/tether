@@ -41,6 +41,9 @@ public struct DaemonOptions: Sendable {
     public private(set) var network = false
     public private(set) var tailscale = false
     public private(set) var browserNetworkCapture = false
+    /// Paired browsers may use a passcode saved without Touch ID. One behind Touch ID always asks
+    /// for a fingerprint at this Mac.
+    public private(set) var browserSavedPasscodes = false
     public private(set) var allowedHosts: [String] = []
     public private(set) var pair = false
     public private(set) var sessionPair = false
@@ -175,6 +178,9 @@ public struct DaemonOptions: Sendable {
           --tailscale          Also serve the page over HTTPS on this Mac's Tailscale tailnet
           --browser-network-capture
                                Let paired browsers capture network traffic, which shows credentials
+          --browser-saved-passcodes
+                               Let every paired browser unlock an iPhone or iPad with a passcode saved here
+                               without Touch ID, not only the ones where it was entered to be remembered
           --allow-host <list>  Accept additional reverse proxy hosts, comma-separated or repeated
           --pair               Open a browser pairing code at startup
           --keychain           Store remote keys and pairings in Keychain
@@ -505,6 +511,7 @@ public struct DaemonOptions: Sendable {
                 options.web = true
             // Not a reason to start the page: it also covers one that start_browser_pairing starts.
             case "--browser-network-capture": options.browserNetworkCapture = true
+            case "--browser-saved-passcodes": options.browserSavedPasscodes = true
             case "--allow-host":
                 let entries = try value().components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 guard entries.allSatisfy({ entry in
@@ -733,6 +740,9 @@ public struct DaemonOptions: Sendable {
         }
         if options.hub != nil, options.sessionPair {
             throw DaemonOptionError(message: "Reusable browser links cannot be combined with --hub. Pair through the hub.")
+        }
+        if options.hub != nil, options.browserSavedPasscodes {
+            throw DaemonOptionError(message: "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock.")
         }
         if options.fleetAgentsOnly {
             guard options.fleetAgentAccess else {

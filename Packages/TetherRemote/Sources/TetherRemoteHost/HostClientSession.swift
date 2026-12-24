@@ -34,8 +34,12 @@ actor HostClientSession {
     private var toolCalls: [UUID: Task<Void, Never>] = [:]
     /// The tool calls in `toolCalls` that run on when the connection closes: a page reload only
     /// stops waiting for them. On a Mac that keeps sessions they belong to the device session,
-    /// whose end withdraws them; without sessions they run to their own end or time limit.
+    /// whose end withdraws them; without sessions they run to their own end or time limit. The
+    /// page's Unlock keypad is the exception.
     private var callsOutlivingConnection: Set<UUID> = []
+    /// The page's wait for a change in what the devices need their person for. Not one of the
+    /// `toolCalls`: a page always has one open. A newer one ends it, and so does the connection.
+    private var requestWait: (id: UUID, request: UInt32, task: Task<Void, Never>)?
     private let logWatch = BrowserLogWatch()
     private var replays: [String: (request: UInt32, call: UUID)] = [:]
 
@@ -153,6 +157,8 @@ actor HostClientSession {
     func close(reason: GoodbyeReason) async {
         guard !closed else { return }
         for call in toolCalls.values { call.cancel() }
+        requestWait?.task.cancel()
+        requestWait = nil
         link.send(.goodbye(reason: reason))
         flushing = true
         link.channel.closeAfterFlush()
@@ -172,6 +178,8 @@ actor HostClientSession {
         appInstall?.task.cancel()
         for (callID, call) in toolCalls where !callsOutlivingConnection.contains(callID) { call.cancel() }
         toolCalls.removeAll()
+        requestWait?.task.cancel()
+        requestWait = nil
         server.callsOutlived(callsOutlivingConnection, of: clientID ?? "")
         callsOutlivingConnection.removeAll()
         await logWatch.stop()
@@ -637,6 +645,9 @@ actor HostClientSession {
         if BrowserNetworkCapture.changesCapture(tool), captureAdmission == nil {
             return refuse(.unsupported, server.browserNetworkCaptureRefusal)
         }
+        if tool == RemoteToolLimits.personRequests, RemoteToolLimits.isWait(argumentsJSON) {
+            return waitForRequests(requestID, deviceID: deviceID, argumentsJSON: argumentsJSON, on: runner)
+        }
         // Calls of this browser's closed pages count too: reloading does not lift the limit.
         guard toolCalls.count + server.outlivedCalls(of: clientID ?? "") < RemoteToolLimits.maxConcurrentCalls else {
             return refuse(.busy, "Too many tool calls are running; wait for one to finish.")
@@ -854,7 +865,10 @@ actor HostClientSession {
                 if let holds, let work { await holds.endWork(work) }
                 await sessions?.endBrowserStart(deviceID, connection: sessionID)
                 result = .tool(RemoteToolLimits.reply(output))
-                server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
+                // A page asks for the lock state every few seconds while it shows the device.
+                if tool != RemoteToolLimits.passcodeKeypad || output.isError {
+                    server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
+                }
             } catch where withdrawal.isWithdrawn {
                 result = .failed(RemoteError(code: .failed, message: Self.withdrawn))
                 server.log("tool: \(tool) withdrawn: the device session ended")
@@ -874,7 +888,46 @@ actor HostClientSession {
         }
         withdrawal.attach(task)
         toolCalls[callID] = task
-        callsOutlivingConnection.insert(callID)
+        // The keypad's Touch ID prompt asks on behalf of the person at the page. Once the page is
+        // gone, no finger at the Mac should unlock the device for it.
+        if tool != RemoteToolLimits.passcodeKeypad { callsOutlivingConnection.insert(callID) }
+    }
+
+    private func waitForRequests(_ requestID: UInt32, deviceID: String, argumentsJSON: String, on runner: any RemoteToolRunner) {
+        if let older = requestWait {
+            older.task.cancel()
+            link.send(.reply(requestId: older.request, result: .failed(RemoteError(code: .failed, message: "A newer call took over the wait."))))
+        }
+        let tool = RemoteToolLimits.personRequests
+        let call = RemoteToolCall(
+            clientID: clientID ?? "", clientName: clientName ?? "Browser", deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON
+        )
+        let id = UUID()
+        let task = Task.detached { [weak self] in
+            let result: ReplyResult
+            do {
+                guard deviceID.isEmpty, await runner.hostTools().contains(tool), await runner.tools().contains(where: { $0.name == tool }) else {
+                    throw RemoteToolRefusal("\(tool) is not available on this Mac.")
+                }
+                let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) { try await runner.call(call) }
+                result = .tool(RemoteToolLimits.reply(output))
+            } catch let refusal as RemoteToolRefusal {
+                result = .failed(RemoteError(code: refusal.code, message: refusal.message))
+            } catch {
+                result = .failed(RemoteError(code: .failed, message: "The wait ended."))
+            }
+            await self?.requestWaitEnded(id, result)
+        }
+        requestWait = (id, requestID, task)
+    }
+
+    private func requestWaitEnded(_ id: UUID, _ result: ReplyResult) {
+        guard let wait = requestWait, wait.id == id else { return }
+        requestWait = nil
+        // Browser tools may have been turned off on the Mac meanwhile.
+        let isOff = server.browserToolRunner == nil
+        link.send(.reply(requestId: wait.request, result: isOff
+            ? .failed(RemoteError(code: .unsupported, message: "Debugging tools in the browser are turned off on the Mac.")) : result))
     }
 
     private static func prepareKeyboard(_ session: any DeviceSession, permitted: @Sendable () -> Bool) async throws {

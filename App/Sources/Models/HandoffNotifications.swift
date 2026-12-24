@@ -19,6 +19,8 @@ struct HandoffNotification: Equatable, Sendable {
     static let category = "dev.tether.handoff"
     /// A request Automation could do, with a passcode saved: Let Tether Do It on top.
     static let automationCategory = "dev.tether.handoff.automation"
+    /// The same for a prompt nobody waits for, which has nothing to answer.
+    static let automationPromptCategory = "dev.tether.handoff.automation.prompt"
 
     let requestID: UUID
     let title: String
@@ -27,6 +29,18 @@ struct HandoffNotification: Equatable, Sendable {
     let deviceID: DeviceID?
     /// Offers Let Tether Do It (Settings ▸ Automation).
     var offersAutomation = false
+    /// An agent waits for I'm Done or Decline.
+    var isAwaited = true
+
+    /// Which buttons it has; none for a prompt that nobody waits for and Tether cannot answer.
+    var categoryIdentifier: String {
+        switch (offersAutomation, isAwaited) {
+        case (true, true): Self.automationCategory
+        case (true, false): Self.automationPromptCategory
+        case (false, true): Self.category
+        case (false, false): ""
+        }
+    }
 }
 
 /// What the person chose on a notification.
@@ -52,6 +66,7 @@ enum HandoffNotificationAction: String, Sendable, CaseIterable {
 
     /// The buttons of a notification that offers Let Tether Do It.
     static let automationActions: [HandoffNotificationAction] = [.allowThisSession, .allowAlways, .done, .decline]
+    static let automationPromptActions: [HandoffNotificationAction] = [.allowThisSession, .allowAlways]
 }
 
 /// The Mac's notification centre, as the notifier uses it. Tests use a fake: they must never ask
@@ -150,7 +165,8 @@ final class HandoffNotifier {
             title: item.title,
             subtitle: [device, requester].compactMap { $0 }.joined(separator: " · "),
             body: item.request.message,
-            deviceID: item.deviceID
+            deviceID: item.deviceID,
+            isAwaited: item.origin == .agent
         )
     }
 
@@ -213,10 +229,9 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         let actions = [HandoffNotificationAction.done, .decline].map {
             UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: [])
         }
-        center.setNotificationCategories([
+        center.setNotificationCategories(Self.automationCategories.union([
             UNNotificationCategory(identifier: HandoffNotification.category, actions: actions, intentIdentifiers: []),
-            Self.automationCategory,
-        ])
+        ]))
     }
 
     /// Adds the approvals' buttons, for `tether headless`; the window's panel answers them
@@ -228,9 +243,8 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         let approvalActions = { (actions: [ApprovalNotificationAction]) in
             actions.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: $0 == .deny ? [.destructive] : []) }
         }
-        UNUserNotificationCenter.current().setNotificationCategories([
+        UNUserNotificationCenter.current().setNotificationCategories(Self.automationCategories.union([
             UNNotificationCategory(identifier: HandoffNotification.category, actions: handoffActions, intentIdentifiers: []),
-            Self.automationCategory,
             UNNotificationCategory(
                 identifier: ApprovalNotification.category,
                 actions: approvalActions([.allow, .allowForRun, .deny]), intentIdentifiers: []
@@ -243,7 +257,7 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
                 identifier: ApprovalNotification.stoppableCategory,
                 actions: approvalActions([.allow, .dontAskAgain, .deny]), intentIdentifiers: []
             ),
-        ])
+        ]))
     }
 
     func post(_ notification: ApprovalNotification) async {
@@ -276,12 +290,16 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         return granted ? .allowed : .denied
     }
 
-    /// A request Automation could do: Let Tether Do It, then the usual buttons.
-    private static var automationCategory: UNNotificationCategory {
-        let actions = HandoffNotificationAction.automationActions.map {
-            UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: [])
-        }
-        return UNNotificationCategory(identifier: HandoffNotification.automationCategory, actions: actions, intentIdentifiers: [])
+    /// Requests Automation could do: Let Tether Do It, then the usual buttons where an agent waits.
+    private static var automationCategories: Set<UNNotificationCategory> {
+        let kinds = [
+            (HandoffNotification.automationCategory, HandoffNotificationAction.automationActions),
+            (HandoffNotification.automationPromptCategory, HandoffNotificationAction.automationPromptActions),
+        ]
+        return Set(kinds.map { identifier, actions in
+            let buttons = actions.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: []) }
+            return UNNotificationCategory(identifier: identifier, actions: buttons, intentIdentifiers: [])
+        })
     }
 
     func post(_ notification: HandoffNotification) async {
@@ -289,7 +307,7 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         content.title = notification.title
         content.subtitle = notification.subtitle
         content.body = notification.body
-        content.categoryIdentifier = notification.offersAutomation ? HandoffNotification.automationCategory : HandoffNotification.category
+        content.categoryIdentifier = notification.categoryIdentifier
         content.sound = .default
         var info = [Self.requestKey: notification.requestID.uuidString]
         if let device = notification.deviceID { info[Self.deviceKey] = device.rawValue }

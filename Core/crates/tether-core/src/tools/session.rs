@@ -22,6 +22,7 @@ mod goal_runner;
 #[cfg(test)]
 mod lease_tests;
 mod step_runner;
+mod unlock;
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::RefOwner;
 use crate::device::current_cancellation;
@@ -1258,6 +1259,11 @@ impl ToolSession {
             ToolCall::RequestUser { message, reason } => {
                 self.request_user(message, *reason, device).await
             }
+            ToolCall::Unlock(call) => {
+                let recorder = Mutex::new(&mut recorder);
+                let note = |line: String| locked(&recorder).note(line);
+                self.unlock(*call, device, &note, &context).await
+            }
             ToolCall::Review(ReviewCall::Request { message, json }) => {
                 self.request_review(message, *json, device, review_selection)
                     .await
@@ -2301,6 +2307,17 @@ impl ToolSession {
         reason: HandoffReason,
         device: Option<&DeviceDescriptor>,
     ) -> Result<ToolOutput, ToolFailure> {
+        let outcome = self.hand_over_at_host(message, reason, device).await?;
+        self.hand_over_at_terminal(outcome, message, device).await
+    }
+
+    /// Asks the person the host has: the app's banner, or the terminal `tether serve` runs in.
+    async fn hand_over_at_host(
+        &self,
+        message: &str,
+        reason: HandoffReason,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<HandoffOutcome, ToolFailure> {
         let request = HandoffRequest {
             id: uuid::Uuid::new_v4().to_string(),
             client: Some(self.client()),
@@ -2310,10 +2327,20 @@ impl ToolSession {
             created_at: SystemTime::now(),
         };
         // No timeout: a person may take a while. The agent cancels the call to withdraw it.
-        let mut outcome = match self.host.handoff.as_ref() {
-            Some(handoff) => unless_cancelled(handoff.request_user(request)).await?,
-            None => HandoffOutcome::NobodyThere,
-        };
+        match self.host.handoff.as_ref() {
+            Some(handoff) => unless_cancelled(handoff.request_user(request)).await,
+            None => Ok(HandoffOutcome::NobodyThere),
+        }
+    }
+
+    /// Asks in the caller's terminal when `outcome` says the host had nobody, and turns the
+    /// answer into the call's result.
+    async fn hand_over_at_terminal(
+        &self,
+        mut outcome: HandoffOutcome,
+        message: &str,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
         let terminal = locked(&self.terminal).clone();
         if outcome == HandoffOutcome::NobodyThere
             && let Some(terminal) = terminal
@@ -3205,8 +3232,8 @@ enum StepOutcome {
 /// The launch option that answers `request` ahead of time on a host that takes one (the standalone
 /// daemon's and `tether headless`'s `--allow`), or `None` when only a person may allow it, each
 /// time. Mirrors the daemon's policy: a remembered tool is allowed by its name (or `all`); of the
-/// tools asked about every time, only those the person may stop being asked about, and browser
-/// pairing, by their action key; never one that erases data.
+/// tools asked about every time, only those that may be allowed by name
+/// ([`Asking::allowed_by_name_only`]), by their action key; never one that erases data.
 fn launch_allow_hint(request: &ApprovalRequest, tool: Tool) -> Option<String> {
     if request.erases_data {
         return None;
@@ -3214,9 +3241,8 @@ fn launch_allow_hint(request: &ApprovalRequest, tool: Tool) -> Option<String> {
     if !request.asked_every_time {
         return Some(format!("--allow {} (or --allow all)", request.tool));
     }
-    (request.can_stop_asking
-        || matches!(tool, Tool::StartBrowserPairing | Tool::ManageBrowserClients))
-    .then(|| format!("--allow {}", request.action_key))
+    (request.can_stop_asking || tool.asking(false) == Asking::EveryTimeUnlessNamed)
+        .then(|| format!("--allow {}", request.action_key))
 }
 
 /// Why a call that needs approval did not run when nobody could be asked. Never says the person

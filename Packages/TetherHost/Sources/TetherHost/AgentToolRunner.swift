@@ -3,41 +3,12 @@ import TetherAgent
 import TetherCore
 import TetherRemoteHost
 
-/// A paired page can ask the local person to unlock one phone. It cannot supply
-/// prompt text, a passcode, an Automation mode or another target in the arguments.
-public struct BrowserUnlock: Sendable {
-    static let tool = "request_unlock"
-    private let registry: DeviceRegistry
-    private let person: any HandoffProvider
-
-    public init(registry: DeviceRegistry, person: any HandoffProvider) {
-        self.registry = registry
-        self.person = person
-    }
-
-    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
-        guard call.argumentsJSON.wholeMatch(of: /[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*/) != nil,
-              !call.deviceID.isEmpty, let device = await registry.devices().first(where: { $0.id.rawValue == call.deviceID }),
-              device.kind == .physical, device.isBooted, device.platform == .iOS || device.platform == .iPadOS
-        else { throw RemoteToolRefusal("Choose a connected iPhone or iPad to request an unlock.") }
-        try Task.checkCancellation()
-        let outcome = await person.requestUser(HandoffRequest(
-            client: AgentClient(name: "Paired browser"), deviceID: device.id, reason: .deviceLocked,
-            message: "Please unlock this device for the paired browser."
-        ))
-        switch outcome {
-        case .done: return RemoteToolOutput(text: "Handoff completed. Check the device screen.")
-        case .declined: throw RemoteToolRefusal("The person declined the unlock request.")
-        case .cancelled: throw RemoteToolRefusal("The unlock request ended without an answer.")
-        }
-    }
-}
-
 /// Runs browser tools, replay steps and uploads through the host's agent server. The
 /// server checks each call again and records it under the browser's name.
 public final class AgentToolRunner: RemoteAppLogRunner {
     private let server: @Sendable () -> TetherAgentServer?
     private let unlock: BrowserUnlock?
+    private let requests: BrowserRequests?
     private let fleetRegistry: DeviceRegistry?
     private let isAttended: @Sendable () async -> Bool
     private let validateLog: @Sendable (String) async throws -> Void
@@ -50,8 +21,11 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     /// The runner for Tether.app, which keeps `server` alive. With `fleetRegistry`, every call
     /// that names a device must name a simulator or emulator in it, and app logs are followed only
     /// then.
-    public init(server: TetherAgentServer, fleetRegistry: DeviceRegistry? = nil, unlock: BrowserUnlock? = nil) {
+    public init(
+        server: TetherAgentServer, fleetRegistry: DeviceRegistry? = nil, unlock: BrowserUnlock? = nil, requests: BrowserRequests? = nil
+    ) {
         self.unlock = fleetRegistry == nil ? unlock : nil
+        self.requests = fleetRegistry == nil ? requests : nil
         self.server = { server }
         self.fleetRegistry = fleetRegistry
         isAttended = { true }
@@ -64,8 +38,14 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     /// The runner for the standalone daemon, which holds `server` weakly. The tools that ask the
     /// person are listed only while `isAttended` says someone can answer; the core still checks
     /// approval on each call, so a terminal that goes away after the list was read is no way in.
-    public init(server: TetherAgentServer, isAttended: @escaping @Sendable () async -> Bool, unlock: BrowserUnlock? = nil) {
+    ///
+    /// - Parameter requests: Offered also while nobody else can answer: the person is at the page.
+    public init(
+        server: TetherAgentServer, isAttended: @escaping @Sendable () async -> Bool, unlock: BrowserUnlock? = nil,
+        requests: BrowserRequests? = nil
+    ) {
         self.unlock = unlock
+        self.requests = requests
         self.server = { [weak server] in server }
         fleetRegistry = nil
         self.isAttended = isAttended
@@ -101,19 +81,18 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         var tools = (server()?.remoteTools(networkCapture: true) ?? [])
             .filter { attended || !$0.asksThePerson }
             .map { RemoteTool(name: $0.name, title: $0.title) }
-        if attended, unlock != nil, server() != nil {
-            tools.append(RemoteTool(name: BrowserUnlock.tool, title: "Request Unlock"))
-        }
+        if let unlock, server() != nil { tools += unlock.tools(attended: attended) }
+        if let requests, server() != nil { tools.append(requests.tool) }
         return tools
     }
 
     public func hostTools() async -> Set<String> {
-        Set((server()?.remoteTools() ?? []).filter { !$0.takesDevice }.map(\.name))
+        Set((server()?.remoteTools() ?? []).filter { !$0.takesDevice }.map(\.name) + (requests == nil ? [] : [BrowserRequests.name]))
     }
 
     public func askingTools() async -> Set<String> {
         var names = Set((server()?.remoteTools() ?? []).filter(\.asksThePerson).map(\.name))
-        if unlock != nil { names.insert(BrowserUnlock.tool) }
+        if let unlock { names.formUnion(unlock.askingTools) }
         return names
     }
 
@@ -132,9 +111,17 @@ public final class AgentToolRunner: RemoteAppLogRunner {
             call.networkChange?.confirmNotDispatched()
             throw error
         }
-        if call.tool == BrowserUnlock.tool {
+        if call.tool == BrowserRequests.name {
+            guard let requests else { throw RemoteToolRefusal("This Tether can’t show requests in the browser.") }
+            return try await requests.run(call)
+        }
+        if call.tool == BrowserUnlock.request {
             guard let unlock, await isAttended() else { throw RemoteToolRefusal("Nobody is available to unlock this device.") }
-            return try await unlock.call(call)
+            return try await unlock.requestUnlock(call)
+        }
+        if call.tool == BrowserUnlock.keypad {
+            guard let unlock else { throw RemoteToolRefusal("This Tether can’t unlock devices from the browser.") }
+            return try await unlock.pressKeypad(call)
         }
         if let movie = call.recordingCleanup {
             guard call.tool == "stop_recording", !call.deviceID.isEmpty, call.networkCleanup == nil else {

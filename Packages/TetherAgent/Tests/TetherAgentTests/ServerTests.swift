@@ -23,7 +23,7 @@ struct ServerTests {
             "list_devices", "screenshot", "tap", "double_tap", "pinch", "drag", "swipe", "fill", "batch",
             "system_action", "save_screenshot", "start_recording", "stop_recording", "list_crash_reports",
             "read_crash_report", "read_logs", "download_app_data", "list_schemes", "build_and_run", "build_history",
-            "get_user_defaults", "set_user_default", "delete_user_default", "request_user",
+            "get_user_defaults", "set_user_default", "delete_user_default", "request_user", "unlock_device",
             "set_device_language", "list_app_files", "read_app_file", "write_app_file",
             "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "add_media", "paste_text", "get_pasteboard", "get_camera_feed", "list_cameras",
         ] {

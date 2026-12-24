@@ -6,7 +6,7 @@ import TetherCore
 ///
 /// 1. `--allow` (``DaemonApprovalPolicy``): a remembered tool by its name or `all`; a tool asked
 ///    every time only by its action key, and only if the person may stop being asked about it or
-///    it is browser pairing; never a tool that erases data.
+///    it is one of ``DaemonApprovalPolicy/allowedOnlyByName``; never a tool that erases data.
 /// 2. The daemon's own terminal, when it runs attached to one (`tether serve`): `y`, `a` (this
 ///    tool for the rest of the run, not for a call asked every time) or `n` on its standard input.
 /// 3. Otherwise nobody: the daemon says so (``AttendanceAwareApprovalProvider``) rather than
@@ -14,6 +14,10 @@ import TetherCore
 ///    person is at it, or fails the call saying nobody was here (the command exits with code 7).
 
 public struct DaemonApprovalPolicy: Sendable {
+    /// Asked every time and never remembered at the terminal, but naming one at launch permits
+    /// unattended use, as in the app's headless approval policy.
+    static let allowedOnlyByName: Set<String> = ["start_browser_pairing", "manage_browser_clients", "unlock_device"]
+
     public var allowAll: Bool
     public var allowed: Set<String>
 
@@ -26,9 +30,7 @@ public struct DaemonApprovalPolicy: Sendable {
     public func automaticDecision(for request: ApprovalRequest) -> ApprovalDecision? {
         guard !request.erasesData else { return nil }
         if request.askedEveryTime {
-            // Pairing cannot be remembered through the terminal, but explicitly naming it at
-            // launch permits unattended use, as in the app's headless approval policy.
-            let permitsExplicitAllow = request.canStopAsking || ["start_browser_pairing", "manage_browser_clients"].contains(request.tool)
+            let permitsExplicitAllow = request.canStopAsking || Self.allowedOnlyByName.contains(request.tool)
             return permitsExplicitAllow && allowed.contains(request.actionKey) ? .allowedEarlier : nil
         }
         if allowed.contains(request.tool) { return .allowedEarlier }

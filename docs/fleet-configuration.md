@@ -440,7 +440,7 @@ its own add `--state-dir <folder>`, the one `tether hub serve --join` calls `--m
 
 - **The file is this Mac's own.** No tool an agent can call and no hub request reads or changes it.
 - **Some things are never a key**: tokens, the hub's address, `--allow`, `--run-goal`,
-  `--browser-network-capture` and `--browser-microphone`. They give others more power, so they are
+  `--browser-network-capture`, `--browser-saved-passcodes` and `--browser-microphone`. They give others more power, so they are
   said at each start. `component-installs` is a key all the same: what it allows is a short fixed
   list of installations. An `off` at the start wins over the file.
 - **A single-use worker does not read it**, nor the `TETHER_SERVE_…` variables. Its command says all

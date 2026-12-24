@@ -47,6 +47,7 @@ mod tap;
 pub mod targeting;
 pub mod tether_app;
 mod timeline;
+pub mod unlock;
 pub mod user_defaults;
 pub mod utilities;
 pub mod watch;
@@ -62,7 +63,9 @@ use crate::app_host::AppHost;
 use crate::browser_host::BrowserHost;
 use crate::build::XcodeBuilder;
 use crate::device::DeviceRegistry;
-use crate::host::{ApprovalProvider, HandoffProvider, RecordingService, ServerObserver};
+use crate::host::{
+    ApprovalProvider, HandoffProvider, RecordingService, ServerObserver, UnlockProvider,
+};
 use crate::lookin::LookinHost;
 use crate::model::DeviceError;
 use crate::network::NetworkHost;
@@ -195,6 +198,9 @@ pub struct ToolHost {
     pub registry: DeviceRegistry,
     pub approvals: Arc<dyn ApprovalProvider>,
     pub handoff: Option<Arc<dyn HandoffProvider>>,
+    /// Types a passcode on a real iPhone's or iPad's lock screen; with `None`, `unlock_device` can
+    /// only ask the person to unlock the device.
+    pub unlock: Option<Arc<dyn UnlockProvider>>,
     /// Visual review store shared by the MCP server, paired browsers, and the app UI.
     pub reviews: Arc<ReviewStore>,
     /// Presents `request_review` to the person watching Tether; `None` when headless.
@@ -292,6 +298,7 @@ impl ToolHost {
             registry,
             approvals,
             handoff: None,
+            unlock: None,
             reviews,
             review_host: None,
             recording: None,

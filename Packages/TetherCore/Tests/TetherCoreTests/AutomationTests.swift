@@ -31,7 +31,21 @@ private func emulator(_ id: DeviceID = pixel) -> DeviceDescriptor {
 }
 
 private func quickEntry(_ unlocker: any DeviceUnlocker) -> PasscodeEntry {
-    PasscodeEntry(unlocker: unlocker, settleTimeout: .milliseconds(30), checkInterval: .milliseconds(5)) { _ in }
+    var entry = PasscodeEntry(unlocker: unlocker, settleTimeout: .milliseconds(30), checkInterval: .milliseconds(5)) { _ in }
+    // A prompt that took the passcode is gone at the first look.
+    entry.closingTime = .zero
+    return entry
+}
+
+/// A Keychain that does not let go of what it holds.
+private struct StickyStore: PasscodeStore {
+    let inner = InMemoryPasscodeStore()
+    func saved() throws -> [SavedPasscode] { inner.saved() }
+    func passcode(for deviceID: DeviceID) throws -> Passcode? { inner.passcode(for: deviceID) }
+    func save(_ passcode: Passcode, for deviceID: DeviceID, deviceName: String) throws {
+        inner.save(passcode, for: deviceID, deviceName: deviceName)
+    }
+    func remove(_ deviceID: DeviceID) throws { throw DeviceError.operationFailed("The Keychain did not answer.") }
 }
 
 private func makeAutomation(
@@ -122,6 +136,17 @@ private func makeAutomation(
         let prompt = FakeUnlocker(locked: false, showingEntry: true)
         #expect(await quickEntry(prompt).answerPrompt(with: Passcode(secret)!) == .accepted)
         #expect(prompt.typed == [secret])
+    }
+
+    /// Someone cancels a prompt that did not take the passcode, or it cannot be read any more:
+    /// neither says that the passcode is right.
+    @Test func aPromptThatGoesLaterOrTurnsUnclearProvesNothing() async {
+        let cancelled = FakeUnlocker(locked: false, showingEntry: true)
+        cancelled.cancelPrompt(afterReadings: 2)
+        #expect(await quickEntry(cancelled).answerPrompt(with: Passcode("0000")!) == .dismissed)
+        let unclear = FakeUnlocker(locked: false, showingEntry: true)
+        unclear.isUnclearAfterTyping(true)
+        #expect(await quickEntry(unclear).answerPrompt(with: Passcode(secret)!) == .unconfirmed)
     }
 }
 
@@ -215,15 +240,142 @@ private func makeAutomation(
         let (automation, store) = makeAutomation(.always, unlocker: unlocker, person: person)
         let changed = Mutex(0)
         automation.setOnPasscodesChanged { changed.withLock { $0 += 1 } }
+        let forgotten = Mutex<[DeviceID]>([])
+        automation.setOnPasscodeForgotten { id in forgotten.withLock { $0.append(id) } }
         #expect(await automation.requestUser(locked()) == .done)
         #expect(unlocker.typed == [secret])
         #expect(store.passcode(for: pixel) == nil)
+        #expect(forgotten.withLock { $0 } == [pixel])
         #expect(person.asked.count == 1)
         #expect(changed.withLock { $0 } == 1)
         // The next time, nothing is typed: it is never tried twice.
         _ = await automation.requestUser(locked())
         #expect(unlocker.typed == [secret])
         #expect(person.asked.count == 2)
+    }
+
+    @Test func anotherPasscodeInItsPlaceForgetsTheOldOne() throws {
+        let (automation, _) = makeAutomation(.ask, unlocker: FakeUnlocker(correct: secret), saved: nil)
+        let forgotten = Mutex(0)
+        automation.setOnPasscodeForgotten { _ in forgotten.withLock { $0 += 1 } }
+        // The same one again takes no one's place.
+        for (text, times) in [(secret, 1), (secret, 1), ("2468", 2)] {
+            try automation.savePasscode(try #require(Passcode(text)), for: pixel, deviceName: "Test Pixel")
+            #expect(forgotten.withLock { $0 } == times)
+        }
+        try automation.forgetPasscode(of: pixel)
+        try automation.forgetPasscode(of: pixel)
+        #expect(forgotten.withLock { $0 } == 3)
+    }
+
+    @Test(arguments: [true, false])
+    func aTypedPasscodeIsSavedOnlyOnceTheDeviceTookIt(_ remembers: Bool) async throws {
+        let unlocker = FakeUnlocker(correct: secret)
+        let (automation, store) = makeAutomation(.ask, unlocker: unlocker, saved: nil)
+        let name = remembers ? "Test Pixel" : nil
+        let wrong = await automation.perform(.unlock, with: Passcode("0000")!, on: pixel, savingAs: name)
+        guard case .failed(let reason) = wrong else { Issue.record("\(wrong)"); return }
+        #expect(!reason.contains("0000"))
+        #expect(store.saved().isEmpty)
+        #expect(await automation.perform(.unlock, with: Passcode(secret)!, on: pixel, savingAs: name) == .done)
+        #expect(store.saved().map(\.deviceID) == (remembers ? [pixel] : []))
+        #expect(unlocker.typed == ["0000", secret])
+    }
+
+    @Test func aPasscodeWithoutAnAnswerIsNotTypedAgainForAnAgent() async throws {
+        let unlocker = FakeUnlocker(correct: "2468")
+        let person = RecordingPerson(.declined)
+        let (automation, store) = makeAutomation(.always, unlocker: unlocker, person: person)
+        let request = HandoffRequest(deviceID: pixel, reason: .deviceLocked, message: "Unlock it.")
+
+        // Nothing reached the device: that says nothing about the passcode.
+        unlocker.failBeforeTyping(true)
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) != .done)
+        unlocker.failBeforeTyping(false)
+        #expect(unlocker.typed.isEmpty)
+
+        unlocker.failReadingsAfterTyping(1)
+        #expect(await !automation.handles(request))
+        #expect(unlocker.typed == [secret])
+        #expect(store.saved().count == 1)
+        // The next request goes to the person, and so does the next tool.
+        #expect(await automation.requestUser(request) == .declined)
+        #expect(person.asked.count == 1)
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) != .done)
+        #expect(unlocker.typed == [secret])
+
+        // Saved anew, it may be tried; it is right this time.
+        try automation.savePasscode(try #require(Passcode("2468")), for: pixel, deviceName: "Test Pixel")
+        #expect(await automation.handles(request))
+        #expect(unlocker.typed == [secret, "2468"])
+    }
+
+    @Test func aPasscodeWhosePromptWasCancelledIsNeitherSavedNorTypedAgain() async throws {
+        let unlocker = FakeUnlocker(locked: false, showingEntry: true)
+        unlocker.cancelPrompt(afterReadings: 2)
+        let (typing, empty) = makeAutomation(.ask, unlocker: unlocker, saved: nil)
+        let wrong = try #require(Passcode("0000"))
+        // The prompt is gone, so there is nothing left to do; but nobody knows whether this is right.
+        #expect(await typing.perform(.passcodePrompt, with: wrong, on: pixel, savingAs: "Test Pixel") == .doneNotSaved)
+        #expect(empty.saved().isEmpty)
+
+        let (automation, store) = makeAutomation(.always, unlocker: unlocker, saved: "0000")
+        let failed = Mutex<[DeviceID]>([])
+        automation.setOnPasscodeFailed { id in failed.withLock { $0.append(id) } }
+        unlocker.showPrompt()
+        unlocker.cancelPrompt(afterReadings: 2)
+        #expect(await automation.perform(.passcodePrompt, on: pixel, isPersonAsking: false) == .done)
+        #expect(failed.withLock { $0 } == [pixel])
+        #expect(store.saved().count == 1)
+        unlocker.showPrompt()
+        #expect(await automation.perform(.passcodePrompt, on: pixel, isPersonAsking: false) != .done)
+        #expect(unlocker.typed == ["0000", "0000"])
+    }
+
+    /// The Unlock keypad keeps its own copy of the passcode: what one learns counts for the other.
+    @Test func aPasscodeThatFailedElsewhereIsNotTypedForAnAgent() async throws {
+        let unlocker = FakeUnlocker(correct: secret)
+        let (automation, _) = makeAutomation(.always, unlocker: unlocker)
+        automation.distrustPasscode(of: "TetherTest-Other")
+        automation.distrustPasscode(of: pixel)
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) != .done)
+        #expect(unlocker.typed.isEmpty)
+        // The person may, and then it is seen to work.
+        #expect(await automation.perform(.unlock, on: pixel) == .done)
+        unlocker.lock()
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) == .done)
+
+        let wrong = FakeUnlocker(correct: "2468")
+        let failed = Mutex<[DeviceID]>([])
+        let (rejected, _) = makeAutomation(.always, unlocker: wrong)
+        rejected.setOnPasscodeFailed { id in failed.withLock { $0.append(id) } }
+        #expect(await rejected.perform(.unlock, on: pixel, isPersonAsking: false) == .rejected)
+        #expect(failed.withLock { $0 } == [pixel])
+    }
+
+    @Test func aWrongPasscodeTheKeychainKeepsIsStillTypedOnce() async throws {
+        let unlocker = FakeUnlocker(correct: "2468")
+        let store = StickyStore()
+        try store.save(try #require(Passcode(secret)), for: pixel, deviceName: "Test Pixel")
+        let automation = DeviceAutomation(
+            mode: .always, store: store, person: RecordingPerson(.declined), unlockers: { _ in unlocker }, entry: quickEntry
+        )
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) == .rejected)
+        #expect(automation.hasPasscode(for: pixel))
+        #expect(await automation.perform(.unlock, on: pixel, isPersonAsking: false) != .done)
+        #expect(unlocker.typed == [secret])
+    }
+
+    @Test func twoRequestsAtOnceTypeAWrongPasscodeOnce() async throws {
+        let unlocker = FakeUnlocker(correct: "2468")
+        let (automation, store) = makeAutomation(.always, unlocker: unlocker, person: RecordingPerson(.declined))
+        async let one = automation.perform(.unlock, on: pixel, isPersonAsking: false)
+        async let other = automation.perform(.unlock, on: pixel, isPersonAsking: false)
+        let outcomes = await [one, other]
+        #expect(outcomes.contains(.rejected))
+        #expect(outcomes.contains(.noPasscode))
+        #expect(unlocker.typed == [secret])
+        #expect(store.saved().isEmpty)
     }
 
     @Test func theModeChangesOnlyThroughSetMode() {

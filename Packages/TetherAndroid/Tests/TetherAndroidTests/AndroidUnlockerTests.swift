@@ -138,6 +138,21 @@ struct AndroidUnlockerTests {
         #expect(!shell.commands.contains { $0.hasPrefix("input text") })
     }
 
+    @Test func aPasscodeIsNeverCutShortOnceItIsOnItsWay() async throws {
+        let finished = Mutex(false)
+        let unlocker = AndroidUnlocker { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            finished.withLock { $0 = true }
+            return ""
+        }
+        let started = Mutex(false)
+        let typing = Task { try await unlocker.type(try #require(Passcode("2468"))) { started.withLock { $0 = true } } }
+        while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+        typing.cancel()
+        try await typing.value
+        #expect(finished.withLock { $0 })
+    }
+
     @Test func aTypingErrorNeverRepeatsTheCommand() async throws {
         let unlocker = AndroidUnlocker { command in
             throw DeviceError.operationFailed("adb failed: \(command)")

@@ -19,8 +19,9 @@ use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
 use tether_core::device::{DeviceBackend, DeviceSession, TapDecision, TypingRoute};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
-    ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
-    RecordingService, ServerObserver, ServerStatus,
+    ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest, Passcode,
+    RecordingService, RememberPasscode, SavedPasscode, ServerObserver, ServerStatus, UnlockOutcome,
+    UnlockProvider, UnlockStatus,
 };
 use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::*;
@@ -1514,6 +1515,171 @@ impl HandoffProvider for HandoffAdapter {
             FfiHandoffOutcome::Cancelled => HandoffOutcome::Cancelled,
             FfiHandoffOutcome::NobodyThere => HandoffOutcome::NobodyThere,
         }
+    }
+}
+
+// MARK: Unlocking a real iPhone or iPad
+
+/// Whether this Mac's Keychain keeps a device's passcode, and how it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSavedPasscode {
+    None,
+    /// Opened only by a fingerprint at this Mac.
+    TouchId,
+    WithoutTouchId,
+    /// The Keychain cannot be read now.
+    Unavailable,
+}
+
+impl From<FfiSavedPasscode> for SavedPasscode {
+    fn from(saved: FfiSavedPasscode) -> Self {
+        match saved {
+            FfiSavedPasscode::None => Self::None,
+            FfiSavedPasscode::TouchId => Self::TouchId,
+            FfiSavedPasscode::WithoutTouchId => Self::WithoutTouchId,
+            FfiSavedPasscode::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUnlockStatus {
+    /// This host can type on this device's lock screen now.
+    pub can_unlock: bool,
+    /// `None`: cannot tell.
+    pub locked: Option<bool>,
+    pub saved: FfiSavedPasscode,
+    pub touch_id_available: bool,
+    /// Settings ▸ Automation lets agents use a passcode saved without Touch ID.
+    pub allowed_for_agents: bool,
+    /// Not locked, but shows a prompt for its passcode.
+    pub asks_for_passcode: bool,
+}
+
+impl From<FfiUnlockStatus> for UnlockStatus {
+    fn from(status: FfiUnlockStatus) -> Self {
+        Self {
+            can_unlock: status.can_unlock,
+            locked: status.locked,
+            saved: status.saved.into(),
+            touch_id_available: status.touch_id_available,
+            allowed_for_agents: status.allowed_for_agents,
+            asks_for_passcode: status.asks_for_passcode,
+        }
+    }
+}
+
+/// Whether to save a passcode once it unlocked the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRememberPasscode {
+    No,
+    TouchId,
+    WithoutTouchId,
+}
+
+impl From<RememberPasscode> for FfiRememberPasscode {
+    fn from(remember: RememberPasscode) -> Self {
+        match remember {
+            RememberPasscode::No => Self::No,
+            RememberPasscode::TouchId => Self::TouchId,
+            RememberPasscode::WithoutTouchId => Self::WithoutTouchId,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiUnlockOutcome {
+    Done,
+    /// Unlocked, but the passcode could not be saved.
+    DoneNotSaved,
+    StillLocked,
+    /// The Touch ID prompt was dismissed.
+    Cancelled,
+    /// A sentence for the person, never the passcode.
+    Failed {
+        message: String,
+    },
+}
+
+impl From<FfiUnlockOutcome> for UnlockOutcome {
+    fn from(outcome: FfiUnlockOutcome) -> Self {
+        match outcome {
+            FfiUnlockOutcome::Done => Self::Done,
+            FfiUnlockOutcome::DoneNotSaved => Self::DoneNotSaved,
+            FfiUnlockOutcome::StillLocked => Self::StillLocked,
+            FfiUnlockOutcome::Cancelled => Self::Cancelled,
+            FfiUnlockOutcome::Failed { message } => Self::Failed(message),
+        }
+    }
+}
+
+/// Unlocks a real iPhone or iPad. Every code is sent once, and a saved one never leaves the host.
+/// Cancelling the task withdraws the Touch ID prompt.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiUnlockHost: Send + Sync {
+    async fn unlock_status(&self, device_id: String) -> FfiUnlockStatus;
+    /// A passcode behind Touch ID shows the prompt at this Mac, which names `client`.
+    ///
+    /// `allow_without_touch_id`: the person agreed to one that needs no fingerprint. Without it
+    /// such a copy is refused, whatever `unlock_status` said before: check it where the copy is
+    /// loaded.
+    async fn use_saved_passcode(
+        &self,
+        device_id: String,
+        client: FfiAgentClient,
+        allow_without_touch_id: bool,
+    ) -> FfiUnlockOutcome;
+    /// `passcode` is 4 or 6 digits. It is saved as `remember` says once the device is unlocked.
+    /// Never log it, and never put it in an outcome's message.
+    async fn enter_passcode(
+        &self,
+        device_id: String,
+        passcode: String,
+        remember: FfiRememberPasscode,
+    ) -> FfiUnlockOutcome;
+    /// `Done` also when nothing was saved.
+    async fn forget_passcode(&self, device_id: String) -> FfiUnlockOutcome;
+}
+
+pub struct UnlockAdapter(pub Arc<dyn FfiUnlockHost>);
+
+#[async_trait]
+impl UnlockProvider for UnlockAdapter {
+    async fn unlock_status(&self, device_id: &str) -> UnlockStatus {
+        self.0.unlock_status(device_id.to_owned()).await.into()
+    }
+
+    async fn use_saved_passcode(
+        &self,
+        device_id: &str,
+        client: AgentClient,
+        allow_without_touch_id: bool,
+    ) -> UnlockOutcome {
+        self.0
+            .use_saved_passcode(device_id.to_owned(), client.into(), allow_without_touch_id)
+            .await
+            .into()
+    }
+
+    async fn enter_passcode(
+        &self,
+        device_id: &str,
+        passcode: Passcode,
+        remember: RememberPasscode,
+    ) -> UnlockOutcome {
+        self.0
+            .enter_passcode(
+                device_id.to_owned(),
+                passcode.reveal().to_owned(),
+                remember.into(),
+            )
+            .await
+            .into()
+    }
+
+    async fn forget_passcode(&self, device_id: &str) -> UnlockOutcome {
+        self.0.forget_passcode(device_id.to_owned()).await.into()
     }
 }
 

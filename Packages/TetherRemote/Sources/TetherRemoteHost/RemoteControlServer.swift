@@ -228,6 +228,7 @@ public final class RemoteControlServer: Sendable {
     /// The calls still running after the connection that sent them closed, with the browser's
     /// client id.
     private let outlived = Mutex<[UUID: String]>([:])
+    private let onUnpaired = Mutex<(@Sendable (Set<String>) -> Void)?>(nil)
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
     /// Where apps uploaded by browsers are kept until they are installed.
@@ -1025,6 +1026,17 @@ public final class RemoteControlServer: Sendable {
 
     public var pairedClients: [PairedClient] { state.withLock { $0.clients } }
 
+    /// Called with the clients whose pairing has ended, or was replaced by one with another key
+    /// under the same identifier: what was allowed to them ends with it.
+    public func setOnUnpaired(_ handler: (@Sendable (Set<String>) -> Void)?) {
+        onUnpaired.withLock { $0 = handler }
+    }
+
+    private func unpaired(_ clientIDs: Set<String>) {
+        guard !clientIDs.isEmpty else { return }
+        onUnpaired.withLock { $0 }?(clientIDs)
+    }
+
     /// The paired devices now, then every change.
     public func pairedClientUpdates() -> AsyncStream<[PairedClient]> { clientsBroadcaster.stream() }
 
@@ -1050,6 +1062,7 @@ public final class RemoteControlServer: Sendable {
             return (ids, state.clients, sessions)
         }
         guard !removed.isEmpty else { return [] }
+        unpaired(removed)
         try credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
         for session in sessions { await session.close(reason: .revoked) }
@@ -1070,6 +1083,7 @@ public final class RemoteControlServer: Sendable {
             }
             return (state.clients, ids.compactMap { state.sessions[$0] }, person)
         }
+        unpaired([clientID])
         try credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
         if let person, let deviceSessions {
@@ -1107,6 +1121,7 @@ public final class RemoteControlServer: Sendable {
         }
         polling?.cancel()
         guard !forgotten.isEmpty else { return }
+        unpaired(Set(forgotten.map(\.id)))
         clientsBroadcaster.send(clients)
         if let deviceSessions {
             let people = Set(forgotten.map { Self.sessionPerson(for: $0).key })
@@ -1173,7 +1188,7 @@ public final class RemoteControlServer: Sendable {
     /// was opened for a member whose pairings the Mac has forgotten since, or replaced too long
     /// ago to tell; the session that follows finds no pairing and closes.
     func clientPaired(_ client: TrustedClient, browser: Bool, generation: UInt64?) {
-        let recorded = state.withLock { state -> (PairedClient, [PairedClient])? in
+        let recorded = state.withLock { state -> (PairedClient, [PairedClient], Bool)? in
             guard let generation, let opened = state.openedCodes.last(where: { $0.generation == generation }) else {
                 return nil
             }
@@ -1181,13 +1196,15 @@ public final class RemoteControlServer: Sendable {
                 id: client.clientId, name: client.clientName, publicKey: client.publicKey, pairedAt: Date(),
                 member: opened.member
             )
+            let isAnother = state.clients.contains { $0.id == paired.id && $0.publicKey != paired.publicKey }
             state.clients.removeAll { $0.id == paired.id }
             state.clients.append(paired)
             if browser { state.browserClientIDs.insert(paired.id) }
             else { state.browserClientIDs.remove(paired.id) }
-            return (paired, state.clients)
+            return (paired, state.clients, isAnother)
         }
-        guard let (paired, clients) = recorded else { return }
+        guard let (paired, clients, isAnother) = recorded else { return }
+        if isAnother { unpaired([paired.id]) }
         try? credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
         // Pairing ends with this code only while it is the code the gate holds: a code opened

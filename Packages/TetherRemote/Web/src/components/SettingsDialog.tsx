@@ -19,6 +19,7 @@ import {
   withSetting,
 } from '../lib/tetherSettings.ts';
 import type { HostSetting } from '../lib/tetherSettings.ts';
+import { notificationNote, type NotificationState } from '../lib/requestNotifications.ts';
 import { replyText } from '../lib/tools.ts';
 import type { RemoteResult } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
@@ -57,6 +58,8 @@ const CODEC_OPTIONS: readonly { value: StreamCodecPreference; label: string }[] 
 ];
 
 interface SettingsDialogProps {
+  /** The switch for notifications of what devices need, when the host tells the page of it. */
+  notifications: { state: NotificationState; setOn: (on: boolean) => void } | null;
   jev: JevProps | null;
   /** The run_goal switch, when the host gives this browser one (`tether serve`). */
   runGoal: RunGoalProps | null;
@@ -104,6 +107,7 @@ function SettingCard({ title, children }: { title: string; children: ReactNode }
 }
 
 export function SettingsDialog({
+  notifications,
   jev,
   runGoal,
   open,
@@ -275,6 +279,16 @@ export function SettingsDialog({
                       onCheckedChange={onShowTouchesChange}
                     />
                   </SettingRow>
+                  {notifications && (
+                    <SettingRow title="Notifications" detail={notificationNote(notifications.state)}>
+                      <MacSwitch
+                        checked={notifications.state === 'on'}
+                        disabled={notifications.state === 'unsupported' || notifications.state === 'denied'}
+                        ariaLabel="Notifications"
+                        onCheckedChange={notifications.setOn}
+                      />
+                    </SettingRow>
+                  )}
                   <SettingRow
                     title="Stream Codec"
                     detail="Auto tries H.264 with the browser’s decoder, then software decoding, then MJPEG."

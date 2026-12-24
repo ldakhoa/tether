@@ -6,7 +6,7 @@
 // Emulator for the ones that are shut down.
 
 import { ArrowUpDown, ChevronDown, Plus, Settings } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
 import {
@@ -28,6 +28,7 @@ import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuNote, MacMen
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { Icon } from './Icon.tsx';
+import { RequestMark, RequestMarks } from './RequestCard.tsx';
 import { useSessionClock, useSessions } from './Sessions.tsx';
 import { sessionLabel } from '../lib/sessions.ts';
 
@@ -120,7 +121,8 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   // Who holds the device, on a Mac that keeps one person per device.
   const sessions = useSessions();
   const sessionText = sessionLabel(sessions, device.id, useSessionClock(sessions), device.state !== 'unavailable');
-  const details = [describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '', sessionText]
+  const needs = useContext(RequestMarks).get(device.id);
+  const details = [needs, describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '', sessionText]
     .filter(Boolean)
     .join(' · ');
 
@@ -166,8 +168,9 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
         )}
       </span>
       <span
-        className="text-[11px] tabular-nums whitespace-nowrap text-secondary"
+        className="flex items-center gap-1.5 text-[11px] tabular-nums whitespace-nowrap text-secondary"
       >
+        <RequestMark deviceId={device.id} />
         {device.osVersion ?? ''}
       </span>
     </button>

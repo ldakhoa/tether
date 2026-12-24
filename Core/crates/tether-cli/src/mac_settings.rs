@@ -1015,6 +1015,7 @@ mod tests {
             "run-goal",
             "browser-microphone",
             "browser-network-capture",
+            "browser-saved-passcodes",
         ] {
             let bench = Bench::new();
             assert!(

@@ -5,6 +5,15 @@ public enum DeviceScreenState: Equatable, Sendable {
     case available
     case asleep(locked: Bool)
     case locked
+
+    /// Nil for a dark screen that does not ask for the passcode yet, or did not say.
+    public var isLocked: Bool? {
+        switch self {
+        case .available: false
+        case .locked, .asleep(locked: true): true
+        case .asleep(locked: false): nil
+        }
+    }
 }
 
 public protocol DeviceAudioPreview: AnyObject, Sendable {
@@ -212,6 +221,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// A fresh tree to locate a gesture target. Backends can narrow hit tests when
     /// rechecking an unchanged screen. Observations and waits use `uiTree()`.
     func uiTreeForTarget() async throws -> UIElement
+    /// The UI tree, for something that only follows what is on screen. Unlike `uiTree()` it does not
+    /// start anything on the device where the tree can be read without that.
+    func watchedTree() async throws -> UIElement
 
     /// How long ago the last `uiTree()` asked the app for its elements, after any wait for a touch
     /// to take effect. A display that has been still for longer shows what that read found.
@@ -589,6 +601,8 @@ extension DeviceSession {
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree()
     }
+
+    public func watchedTree() async throws -> UIElement { try await uiTree() }
 
     public func installedApps() async throws -> [AppInfo] {
         throw DeviceError.unsupported("listing apps")

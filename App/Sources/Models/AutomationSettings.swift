@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TetherCore
+import TetherHost
 
 extension Preferences {
     /// The mode Tether starts in: "always" when the person chose it, else ask. "Until Tether
@@ -31,9 +32,15 @@ struct HandoffAutomationOffer: Equatable {
     var failure: String?
     /// A passcode typed here is kept only until Tether quits (a build signed ad hoc).
     var keepsPasscodeUntilQuit = false
+    /// What Tether does the next time.
+    var mode = AutomationMode.ask
+    /// The saved passcode is the one of the mirror's Unlock keypad, which only the person uses.
+    var isKeypads = false
+    /// Using it asks for a fingerprint.
+    var asksForTouchID = false
 }
 
-/// Settings ▸ Automation, and the handoff banner's "Let Tether Do It": the mode and the saved
+/// Settings ▸ Automation, and the passcode in the handoff banner: the mode and the saved
 /// passcodes. Only the person changes either, here or on the banner; no tool reaches this.
 ///
 /// Passcodes go from the secure fields straight to the store; this model never holds one, and
@@ -49,23 +56,29 @@ final class AutomationSettings {
     private(set) var saved: [SavedPasscode] = []
     /// Why reading or changing the saved passcodes failed, if it did.
     private(set) var storeError: String?
-    /// Requests Tether is entering a passcode for.
-    private(set) var working: Set<UUID> = []
     /// Why Tether could not do a request, by request.
     private(set) var failures: [UUID: String] = [:]
+    /// What the mirror's Unlock keypad has saved for the devices the banner asked about.
+    private var keypadSaved: [DeviceID: PersonRequest.PasscodeOffer.Saved] = [:]
 
     let automation: DeviceAutomation
     /// Saved passcodes are forgotten when Tether quits: a build signed ad hoc keeps them in memory
     /// (`SecretStorage.adHocBuild`). Settings and the banner say so instead of naming the Keychain.
     let keepsPasscodesUntilQuit: Bool
     private let handoffs: HandoffCenter
+    private let keypad: (any RequestPasscodes)?
     private let defaults: UserDefaults?
 
     /// - Parameters:
     ///   - store: where the mode is kept; nil (the demo, the tests) keeps it in memory.
     ///   - keepsPasscodesUntilQuit: whether `automation`'s store forgets them when Tether quits.
-    init(automation: DeviceAutomation, handoffs: HandoffCenter, store: UserDefaults?, keepsPasscodesUntilQuit: Bool = false) {
+    ///   - keypad: the passcodes of the mirror's Unlock keypad, used where `automation` has none.
+    init(
+        automation: DeviceAutomation, handoffs: HandoffCenter, store: UserDefaults?, keepsPasscodesUntilQuit: Bool = false,
+        keypad: (any RequestPasscodes)? = nil
+    ) {
         self.automation = automation
+        self.keypad = keypad
         self.keepsPasscodesUntilQuit = keepsPasscodesUntilQuit
         self.handoffs = handoffs
         self.defaults = store
@@ -135,7 +148,7 @@ final class AutomationSettings {
             return false
         }
         do {
-            try automation.store.save(passcode, for: device.id, deviceName: device.name)
+            try automation.savePasscode(passcode, for: device.id, deviceName: device.name)
             refresh()
             return true
         } catch {
@@ -146,7 +159,7 @@ final class AutomationSettings {
 
     func remove(_ deviceID: DeviceID) {
         do {
-            try automation.store.remove(deviceID)
+            try automation.forgetPasscode(of: deviceID)
             refresh()
         } catch {
             storeError = error.localizedDescription
@@ -161,41 +174,65 @@ final class AutomationSettings {
         guard let device, item.deviceID == device.id, Self.supports(device),
               DeviceAutomation.action(for: item.request) != nil
         else { return nil }
+        let keypads = hasPasscode(for: device.id) ? .none : keypadSaved[device.id] ?? .none
         return HandoffAutomationOffer(
-            hasSavedPasscode: hasPasscode(for: device.id), isWorking: working.contains(item.id), failure: failures[item.id],
-            keepsPasscodeUntilQuit: keepsPasscodesUntilQuit
+            hasSavedPasscode: hasPasscode(for: device.id) || keypads != .none, isWorking: handoffs.entering.contains(item.id),
+            failure: failures[item.id], keepsPasscodeUntilQuit: keepsPasscodesUntilQuit, mode: mode,
+            isKeypads: keypads != .none, asksForTouchID: keypads == .touchID
         )
     }
 
-    /// The banner's choice: sets the mode when one is given (Always, Only This Session), saves the
-    /// passcode the person typed when there was none, and enters it. The request is answered
-    /// I'm Done when that worked; otherwise it stays, with the reason.
-    func letTetherDoIt(_ item: HandoffCenter.Item, device: DeviceDescriptor, mode: AutomationMode?, typed: String? = nil) async {
-        guard let action = DeviceAutomation.action(for: item.request), item.deviceID == device.id,
-              !working.contains(item.id)
-        else { return }
-        if let mode { setMode(mode) }
-        if let typed, !typed.isEmpty {
-            guard save(typed, for: device) else {
-                failures[item.id] = storeError
-                return
-            }
+    /// Looks up what the Unlock keypad has saved for the device, for `offer`.
+    func refreshKeypad(for device: DeviceDescriptor) async {
+        guard let keypad, Self.supports(device) else { return }
+        keypadSaved[device.id] = await keypad.offer(for: device).saved
+    }
+
+    /// Let Tether Do It on a notification: enters the saved passcode and sets the mode.
+    func letTetherDoIt(_ item: HandoffCenter.Item, device: DeviceDescriptor, mode: AutomationMode) async {
+        await enterPasscode(HandoffPasscodeEntry(mode: mode), for: item, device: device)
+    }
+
+    /// Enters the passcode the person typed, or the saved one. When the device took it, the request
+    /// is answered I'm Done, and only then the passcode is kept and the mode changed; otherwise the
+    /// request stays, with the reason.
+    func enterPasscode(_ entry: HandoffPasscodeEntry, for item: HandoffCenter.Item, device: DeviceDescriptor) async {
+        guard let action = DeviceAutomation.action(for: item.request), item.deviceID == device.id else { return }
+        let typed = entry.typed.map(Passcode.init)
+        if case .some(nil) = typed {
+            failures[item.id] = "Enter the device’s passcode."
+            return
         }
-        working.insert(item.id)
+        // A paired page may be entering one, and shows this one as it is entered.
+        guard handoffs.beginEntering(item.id) != nil else { return }
         failures[item.id] = nil
-        let outcome = await automation.perform(action, on: device.id)
-        working.remove(item.id)
-        if let failure = Self.failure(outcome, deviceName: device.name) {
-            failures[item.id] = failure
+        let outcome = if case let passcode?? = typed {
+            await automation.perform(action, with: passcode, on: device.id, savingAs: entry.remembers ? device.name : nil)
+        } else if let keypad, !hasPasscode(for: device.id) {
+            await keypad.useSaved(for: action, on: device, by: nil, allowingWithoutTouchID: { true })
         } else {
-            handoffs.answer(item.id, with: .done)
+            await automation.perform(action, on: device.id)
         }
+        handoffs.endEntering(item.id)
+        refresh()
+        await refreshKeypad(for: device)
+        if let failure = Self.failure(outcome, deviceName: device.name) {
+            // The prompt went away meanwhile: nobody sees the reason any more.
+            if handoffs.item(item.id) != nil { failures[item.id] = failure }
+            return
+        }
+        if outcome == .doneNotSaved {
+            storeError = "The passcode for \(device.name) wasn’t saved."
+        } else if let mode = entry.mode {
+            setMode(mode)
+        }
+        handoffs.answer(item.id, with: .done)
     }
 
     /// What the banner says when Tether could not do it; nil when it did.
     static func failure(_ outcome: DeviceAutomation.Outcome, deviceName: String) -> String? {
         switch outcome {
-        case .done: nil
+        case .done, .doneNotSaved: nil
         case .noPasscode: "No passcode is saved for \(deviceName)."
         case .unsupported: "Tether can’t enter a passcode on \(deviceName)."
         case .rejected: "That passcode didn’t work, so Tether forgot it. Enter it again, or unlock \(deviceName) yourself."

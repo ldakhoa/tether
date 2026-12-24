@@ -13,3 +13,5 @@ export const CLIENT_NAME = 'This browser';
  * here, not read from `screens.ts`, so the page starts without loading the devices' drawings.
  */
 export const SELECTED_DEVICE_ID = '00000000-0000-0000-0000-00000000A002';
+/** The iPhone, which the demo opens on instead when it shows the Unlock keypad (`unlock.ts`). */
+export const IPHONE_ID = '00000000-0000-0000-0000-00000000A001';

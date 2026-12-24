@@ -43,6 +43,8 @@ pub struct Request {
     /// `--tailscale`: also serve the page to machines on this Mac's Tailscale tailnet.
     pub tailscale: bool,
     pub browser_network_capture: bool,
+    /// `--browser-saved-passcodes`: every paired browser may use a passcode saved without Touch ID.
+    pub browser_saved_passcodes: bool,
     pub allow_hosts: Vec<String>,
     pub tunnel: bool,
     pub public_origin: Option<RemoteUrl>,
@@ -266,6 +268,9 @@ pub fn plan(
     }
     if request.browser_network_capture {
         arguments.push("--browser-network-capture".into());
+    }
+    if request.browser_saved_passcodes {
+        arguments.push("--browser-saved-passcodes".into());
     }
     match request.real_devices {
         Some(true) => arguments.push("--real-devices".into()),
@@ -1019,6 +1024,7 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: true,
+                browser_saved_passcodes: true,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -1073,6 +1079,7 @@ mod tests {
                 "--demo",
                 "--detached",
                 "--browser-network-capture",
+                "--browser-saved-passcodes",
                 "--tags",
                 "ci,gpu",
                 "--web",

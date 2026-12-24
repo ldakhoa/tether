@@ -165,6 +165,7 @@ final class ApprovalPolicy {
         case "write_app_file": "Write files into apps"
         case ApprovalPolicy.copyMacFileKey: "Copy Mac files into apps"
         case "start_browser_pairing": "Open browser pairing"
+        case "unlock_device": "Unlock with a saved passcode"
         default:
             // A tool added later reads as its name until it is listed above.
             tool.replacingOccurrences(of: "_", with: " ").localizedCapitalized

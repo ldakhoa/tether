@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import TetherCore
+import TetherHost
 import TetherRemoteHost
 
 /// The Mac side of remote control as the app uses it: serving the devices to paired iPhones and
@@ -121,16 +122,19 @@ final class LiveRemoteControl: RemoteControlService {
     ///   - store: where the Mac's identity and the paired devices are kept.
     ///   - toolRunner: runs the debugging tools a paired browser calls; nil offers none.
     ///   - agents: the agent server's status and activity, for a paired browser's Agent tab.
+    ///   - passcodeAccess: what browsers earned, which ends with their pairing.
     convenience init(
         registry: DeviceRegistry, store: any RemoteSecureStore, toolRunner: (any RemoteToolRunner)? = nil,
-        agents: AgentActivityFeed? = nil, sessions: DeviceSessions? = nil
+        agents: AgentActivityFeed? = nil, sessions: DeviceSessions? = nil, passcodeAccess: SavedPasscodeAccess? = nil
     ) {
         self.init { allowedHosts, allowsNetwork in
-            try RemoteControlServer(
+            let server = try RemoteControlServer(
                 registry: registry, store: store, port: RemoteControlServer.defaultPort, browserPort: RemoteControlServer.defaultBrowserPort,
                 browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner, agents: agents,
                 deviceSessions: sessions
             )
+            passcodeAccess?.follow(server)
+            return server
         }
     }
 

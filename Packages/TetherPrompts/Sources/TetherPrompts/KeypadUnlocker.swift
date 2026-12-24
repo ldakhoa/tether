@@ -6,7 +6,9 @@ import TetherCore
 /// Set Up Control… installs): presses Home to wake it, swipes up for the passcode keypad, and taps
 /// the passcode's digits on the keypad it reads from the screen. A passcode with letters is typed
 /// into the passcode field instead. It types only while the screen shows a passcode keypad or
-/// field that `PromptRecognizer` reads as the system's passcode entry.
+/// field that `PromptRecognizer` reads as the system's passcode entry. Reading the screen does not
+/// start that runner where the device can be read without it: its start may be what waits for the
+/// passcode.
 ///
 /// Not tried on a real device yet: it is built on the session's own input and tree, the same
 /// calls `handle_alert` uses.
@@ -14,6 +16,13 @@ public struct KeypadUnlocker: DeviceUnlocker {
     public var session: any DeviceSession
     public var recognizer: PromptRecognizer
     var sleep: @Sendable (Duration) async throws -> Void
+    /// Runs what it is given while nothing else types on the device's lock screen, after deleting
+    /// up to `leftovers` characters that may still be in its passcode field.
+    public var alone: @Sendable (_ leftovers: Int, _ body: @escaping @Sendable () async throws -> Void) async throws -> Void
+        = { _, body in try await body() }
+    /// What the device itself says about its lock; nil when it does not say. Without it only the
+    /// screen is read, which tells a locked device by its words.
+    public var lockState: (@Sendable () async -> Bool?)?
 
     public init(session: any DeviceSession, recognizer: PromptRecognizer = PromptRecognizer()) {
         self.init(session: session, recognizer: recognizer) { try await Task.sleep(for: $0) }
@@ -29,19 +38,34 @@ public struct KeypadUnlocker: DeviceUnlocker {
         self.sleep = sleep
     }
 
-    /// Text on the Lock Screen that asks to open it.
-    static let lockScreenPhrases = ["swipe up to open", "swipe up to unlock", "press home to open", "press home to unlock"]
+    /// Text on the Lock Screen that asks to open it, or says that it takes no passcode for a while.
+    static let lockScreenPhrases = [
+        "swipe up to open", "swipe up to unlock", "press home to open", "press home to unlock",
+        "iphone unavailable", "ipad unavailable", "security lockout",
+    ]
 
     public func isLocked() async throws -> Bool? {
-        let tree = try await session.uiTree()
-        return showsPasscodeEntry(tree) || Self.showsLockScreen(tree)
+        let tree = try await session.watchedTree()
+        if showsPasscodeEntry(tree) || Self.showsLockScreen(tree) { return true }
+        return Self.mayAskForPasscode(tree) ? nil : false
+    }
+
+    public func confirmsLocked() async throws -> Bool? {
+        guard let lockState else { return try await isLocked() }
+        if let isLocked = await lockState() { return isLocked }
+        // Words this does not know, for example in another language, are no sign of an open device.
+        return try await isLocked() == true ? true : nil
     }
 
     public func showPasscodeEntry() async throws {
+        try await alone(0) { try await showEntryNow() }
+    }
+
+    private func showEntryNow() async throws {
         // Home wakes the screen; on a Face ID device the keypad then needs a swipe up.
         try await session.pressButton(.home)
         try await sleep(.milliseconds(600))
-        let tree = try await session.uiTree()
+        let tree = try await session.watchedTree()
         guard !showsPasscodeEntry(tree) else { return }
         let screen = tree.frame.isEmpty ? CGRect(x: 0, y: 0, width: 390, height: 844) : tree.frame
         try await session.swipe(
@@ -51,11 +75,23 @@ public struct KeypadUnlocker: DeviceUnlocker {
     }
 
     public func isShowingPasscodeEntry() async throws -> Bool {
-        showsPasscodeEntry(try await session.uiTree())
+        showsPasscodeEntry(try await session.watchedTree())
     }
 
-    public func type(_ passcode: Passcode) async throws {
-        let tree = try await session.uiTree()
+    public func isPasscodeEntryGone() async throws -> Bool? {
+        let tree = try await session.watchedTree()
+        if showsPasscodeEntry(tree) { return false }
+        return Self.mayAskForPasscode(tree) ? nil : true
+    }
+
+    public func type(_ passcode: Passcode, onFirstKey: @escaping @Sendable () -> Void) async throws {
+        // A six-digit code is taken at its sixth digit; a longer one waits for Return.
+        let isShort = passcode.isNumeric && passcode.withText { $0.count <= 6 }
+        try await alone(isShort ? 6 : 20) { try await typeNow(passcode, onFirstKey: onFirstKey) }
+    }
+
+    private func typeNow(_ passcode: Passcode, onFirstKey: @Sendable () -> Void) async throws {
+        let tree = try await session.watchedTree()
         // Checked again on the tree the taps use.
         guard showsPasscodeEntry(tree) else {
             throw DeviceError.operationFailed("The passcode entry went away before Tether typed.")
@@ -63,7 +99,9 @@ public struct KeypadUnlocker: DeviceUnlocker {
         let keys = Self.keypadKeys(in: tree)
         guard passcode.isNumeric, !keys.isEmpty else {
             // An alphanumeric passcode: its field has the focus; Return submits it.
-            try await passcode.withText { try await session.typeText($0 + "\n") }
+            try Task.checkCancellation()
+            onFirstKey()
+            try await Task { try await passcode.withText { try await session.typeText($0 + "\n") } }.value
             return
         }
         let points: [CGPoint]? = passcode.withText { text in
@@ -73,16 +111,22 @@ public struct KeypadUnlocker: DeviceUnlocker {
         guard let points else {
             throw DeviceError.operationFailed("The keypad on screen is missing a digit.")
         }
-        for point in points {
-            try await session.tap(at: point)
-            try await sleep(.milliseconds(120))
-        }
-        // A custom-length numeric passcode waits for OK; four and six digits go on their own.
-        try await sleep(.milliseconds(400))
-        let after = try await session.uiTree()
-        if showsPasscodeEntry(after), let confirm = Self.confirmButton(in: after) {
-            try await session.tap(at: CGPoint(x: confirm.frame.midX, y: confirm.frame.midY))
-        }
+        try Task.checkCancellation()
+        onFirstKey()
+        // The rest follows also when the caller is cancelled: a passcode cut short stays in the
+        // device's field and spoils the next one.
+        try await Task {
+            for point in points {
+                try await session.tap(at: point)
+                try await sleep(.milliseconds(120))
+            }
+            // A custom-length numeric passcode waits for OK; four and six digits go on their own.
+            try await sleep(.milliseconds(400))
+            let after = try await session.watchedTree()
+            if showsPasscodeEntry(after), let confirm = Self.confirmButton(in: after) {
+                try await session.tap(at: CGPoint(x: confirm.frame.midX, y: confirm.frame.midY))
+            }
+        }.value
     }
 
     // MARK: Reading the screen
@@ -92,6 +136,12 @@ public struct KeypadUnlocker: DeviceUnlocker {
     func showsPasscodeEntry(_ tree: UIElement) -> Bool {
         guard let prompt = recognizer.recognize(tree) else { return false }
         return prompt.kind == .passcode && prompt.matchedText
+    }
+
+    /// Whether the screen could still be a passcode entry that `showsPasscodeEntry` does not
+    /// recognise: a keypad or a password field without the words, or a reading with nothing on it.
+    static func mayAskForPasscode(_ tree: UIElement) -> Bool {
+        tree.children.isEmpty || !keypadKeys(in: tree).isEmpty || tree.flattened().contains(where: PromptRecognizer.isSecureField)
     }
 
     static func showsLockScreen(_ tree: UIElement) -> Bool {

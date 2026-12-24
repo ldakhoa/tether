@@ -7,23 +7,37 @@
 //! `/dev/tty` itself, never on standard input, and throws away anything typed before the question
 //! appeared, so input prepared in advance cannot answer it. Run from a script, a pipe or an agent's
 //! shell, it offers nothing and the call fails with exit code 7.
+//!
+//! A passcode is read the same way with the terminal's echo off ([`ask_passcode`]).
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 
-use tether_core::terminal::{Question, Reply};
+use tether_core::host::Passcode;
+use tether_core::terminal::{PasscodeReply, Question, Reply};
+
+use hidden::Hidden;
+
+mod hidden;
 
 /// Where a question is shown and answered.
 pub trait Console {
     fn show(&mut self, text: &str);
     /// One line, without its newline; `None` at end of input.
     fn read_line(&mut self) -> Option<String>;
+    /// One line that is not shown while it is typed; `None` when it cannot be hidden, or at end
+    /// of input.
+    fn read_hidden(&mut self) -> Option<String>;
 }
 
 /// Answers a question from the server, or `None` when nobody can answer.
 pub trait Asker: Send {
     fn ask(&mut self, question: &Question) -> Option<Reply>;
+
+    /// Asks `client`'s person for the passcode of `device`, without showing it
+    /// ([`Question::Passcode`]).
+    fn ask_passcode(&mut self, client: &str, device: &str) -> Option<PasscodeReply>;
 }
 
 /// Whether a person is at this command's terminal.
@@ -40,12 +54,20 @@ pub fn available() -> bool {
 /// The controlling terminal, opened for each question.
 pub struct Tty;
 
+/// One question at a time.
+static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Asker for Tty {
     fn ask(&mut self, question: &Question) -> Option<Reply> {
-        static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = PROMPT.lock().ok()?;
         let mut console = TtyConsole::open()?;
         answer(question, &mut console)
+    }
+
+    fn ask_passcode(&mut self, client: &str, device: &str) -> Option<PasscodeReply> {
+        let _guard = PROMPT.lock().ok()?;
+        let mut console = TtyConsole::open()?;
+        ask_passcode(client, device, &mut console)
     }
 }
 
@@ -84,6 +106,25 @@ impl Console for TtyConsole {
         match self.read.read_line(&mut line) {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(line.trim().to_owned()),
+        }
+    }
+
+    fn read_hidden(&mut self) -> Option<String> {
+        let hidden = Hidden::start(&self.write)?;
+        let line = hidden::read_line(self.read.by_ref().bytes().map_while(Result::ok));
+        drop(hidden);
+        self.show("\n");
+        match line {
+            hidden::Line::Entered(line) => Some(line),
+            hidden::Line::Ended => None,
+            hidden::Line::Interrupted => {
+                // As Control-C does everywhere else in this command, now that the echo is back.
+                // SAFETY: raises the signal the terminal would have sent.
+                unsafe {
+                    libc::raise(libc::SIGINT);
+                }
+                None
+            }
         }
     }
 }
@@ -139,7 +180,33 @@ pub fn answer(question: &Question, console: &mut dyn Console) -> Option<Reply> {
             }
             None
         }
+        // Only `ask_passcode` can answer this one with a yes.
+        Question::Passcode { .. } => Some(Reply::No),
     }
+}
+
+/// Asks for a passcode on `console`, once. Return alone declines, and so does anything that is
+/// not a passcode: nothing is sent to the device then.
+pub fn ask_passcode(
+    client: &str,
+    device: &str,
+    console: &mut dyn Console,
+) -> Option<PasscodeReply> {
+    console.show(&format!(
+        "\n{client} asks for the passcode of {device}, to unlock it once. Nothing is shown while you type, and it goes only to Tether on this Mac.\nPasscode, or Return alone to decline: "
+    ));
+    let line = console.read_hidden()?;
+    let line = line.trim();
+    if line.is_empty() {
+        return Some(PasscodeReply::Declined);
+    }
+    Some(match Passcode::new(line) {
+        Some(passcode) => PasscodeReply::Typed(passcode),
+        None => {
+            console.show("That is not 4 or 6 digits, so nothing was sent to the device.\n");
+            PasscodeReply::Declined
+        }
+    })
 }
 
 #[cfg(test)]
@@ -151,6 +218,8 @@ pub mod tests {
     #[derive(Default)]
     pub struct FakeConsole {
         pub lines: VecDeque<String>,
+        /// What is typed where nothing is shown.
+        pub hidden: VecDeque<String>,
         pub shown: String,
     }
 
@@ -158,7 +227,14 @@ pub mod tests {
         pub fn typing(lines: &[&str]) -> Self {
             Self {
                 lines: lines.iter().map(|l| (*l).to_owned()).collect(),
-                shown: String::new(),
+                ..Self::default()
+            }
+        }
+
+        pub fn typing_hidden(line: &str) -> Self {
+            Self {
+                hidden: [line.to_owned()].into(),
+                ..Self::default()
             }
         }
     }
@@ -169,6 +245,9 @@ pub mod tests {
         }
         fn read_line(&mut self) -> Option<String> {
             self.lines.pop_front()
+        }
+        fn read_hidden(&mut self) -> Option<String> {
+            self.hidden.pop_front()
         }
     }
 
@@ -240,6 +319,45 @@ pub mod tests {
                 .contains("tether-cli needs you on Test iPhone: Sign in")
         );
         let mut console = FakeConsole::typing(&["n"]);
+        assert_eq!(answer(&question, &mut console), Some(Reply::No));
+    }
+
+    #[test]
+    fn a_passcode_is_asked_once_and_never_shown() {
+        for digits in ["4829", "482913", " 482913 "] {
+            let mut console = FakeConsole::typing_hidden(digits);
+            let typed = Passcode::new(digits.trim()).unwrap();
+            assert_eq!(
+                ask_passcode("tether-cli", "Test iPhone", &mut console),
+                Some(PasscodeReply::Typed(typed))
+            );
+            assert!(console.shown.contains("the passcode of Test iPhone"));
+            assert!(!console.shown.contains("4829"), "{}", console.shown);
+        }
+        // Return alone declines; so does what is not a passcode, without a second try.
+        for wrong in ["", "48291", "abcdef", "4829137"] {
+            let mut console = FakeConsole::typing_hidden(wrong);
+            console.hidden.push_back("482913".into());
+            assert_eq!(
+                ask_passcode("tether-cli", "Test iPhone", &mut console),
+                Some(PasscodeReply::Declined)
+            );
+            assert_eq!(console.hidden.len(), 1);
+            assert!(wrong.is_empty() || !console.shown.contains(wrong));
+        }
+        // The terminal closed, or cannot hide what is typed: nobody. A visible line is not read.
+        let mut console = FakeConsole::typing(&["482913"]);
+        assert_eq!(
+            ask_passcode("tether-cli", "Test iPhone", &mut console),
+            None
+        );
+        assert_eq!(console.lines.len(), 1);
+        // The plain way to answer never answers it with a yes.
+        let question = Question::Passcode {
+            client: "tether-cli".into(),
+            device: "Test iPhone".into(),
+        };
+        let mut console = FakeConsole::typing(&["y"]);
         assert_eq!(answer(&question, &mut console), Some(Reply::No));
     }
 }

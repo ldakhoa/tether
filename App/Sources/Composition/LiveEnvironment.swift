@@ -6,7 +6,6 @@ import TetherCore
 import TetherHost
 import TetherInspector
 import TetherPhysical
-import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
@@ -50,8 +49,34 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // signed ad hoc), when the person allows it; else the person is asked, as before.
     let automation = DeviceAutomation(
         mode: Preferences.automationMode(), store: secrets.passcodeStore(), person: handoffs,
-        unlockers: LiveServices.unlockers(registry: registry)
+        unlockers: DeviceAutomation.unlockers(registry: registry)
     )
+    let keepsPasscodes = secrets == .keychain
+    // A build that forgets the passcodes when it quits forgets this too.
+    let passcodeAccess = SavedPasscodeAccess(
+        keepsPasscodes ? UserDefaults.standard.dictionary(forKey: Preferences.remoteBrowserPasscodeGrants) as? SavedPasscodeAccess.Record ?? [:] : [:],
+        allowsAll: { Preferences.allowsBrowserSavedPasscodes() }
+    ) { record in
+        guard keepsPasscodes else { return }
+        UserDefaults.standard.set(record.isEmpty ? nil : record, forKey: Preferences.remoteBrowserPasscodeGrants)
+    }
+    automation.setOnPasscodeForgotten { passcodeAccess.revoke(device: $0) }
+    // The keypad and Automation each keep a passcode for a device, probably the same one: when one
+    // did not work, the other is not sent after it.
+    if keepsPasscodes {
+        automation.setOnPasscodeFailed { await MirrorPasscode.shared.distrust($0) }
+        Task {
+            await MirrorPasscode.shared.setOnDoubtful { automation.distrustPasscode(of: $0) }
+            await MirrorPasscode.shared.setOnForgotten { passcodeAccess.revoke(device: $0) }
+        }
+    }
+    // The same passcodes as the mirror's Unlock keypad, for agents, browsers and `tether unlock`.
+    let unlockers = DeviceAutomation.unlockers(registry: registry)
+    let keypad = PasscodeUnlock(registry: registry, store: keepsPasscodes ? .shared : nil)
+    let keypadPasscodes = keepsPasscodes ? KeypadPasscodes(store: MirrorPasscode.shared, unlockers: unlockers) : nil
+    let prompts = PasscodePrompts(list: handoffs, unlockers: unlockers)
+    Task { await keypad.setPrompts(prompts) }
+    let unlock = AppDeviceUnlock(keypad: keypad, automation: automation)
     let host = TetherHost(
         registry: registry, approvals: approvals, handoff: automation,
         recordingOptions: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame,
@@ -67,6 +92,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         // Headless runs retain the app's automation and settings without the window tools.
         options.headless = LaunchOptions.current.headless != nil
         options.screenGate = automation
+        options.unlock = unlock
         options.jevScope = { Preferences.jevScope() }
         options.jevAPIKey = { try await Preferences.jevKeys.apiKey() }
         options.buildHistoryStore = buildHistoryStore
@@ -77,14 +103,24 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     }
     let server = host.agentServer
     reviewService.attach(server: server)
+    // The page shows the same requests as the app and answers them. A headless run without a
+    // terminal or notifications asks nobody.
+    let headless = LaunchOptions.current.headless
+    let requests = headless.map { $0.hasTerminal || $0.postsNotifications } ?? true
+        ? BrowserRequests(HostPersonRequests(registry: registry, list: handoffs, passcodes: AutomationPasscodes(
+            automation: automation, keypad: keypadPasscodes
+        )), access: passcodeAccess)
+        : nil
     let browserTools = BrowserJevSettings(
-        AgentToolRunner(server: server, unlock: LaunchOptions.current.headless == nil
-            ? BrowserUnlock(registry: registry, person: handoffs) : nil), keys: Preferences.jevKeys,
+        AgentToolRunner(server: server, unlock: BrowserUnlock(
+            // Headless, nobody sees a request to unlock the device.
+            registry: registry, person: headless == nil ? handoffs : nil, unlock: unlock, access: passcodeAccess
+        ), requests: requests), keys: Preferences.jevKeys,
         read: { Preferences.jevScope() },
         write: { UserDefaults.standard.set($0, forKey: Preferences.jevEnabled) }
     )
     let remote = LiveRemoteControl(
-        registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: host.activity
+        registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: host.activity, passcodeAccess: passcodeAccess
     )
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
@@ -123,6 +159,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         handoffs: handoffs,
         automation: automation,
         secretStorage: secrets,
+        keypadPasscodes: keypadPasscodes,
         handoffNotifications: notifications,
         attention: SystemUserAttention(),
         recording: host.recording,
@@ -144,6 +181,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         allowsAutomaticClipboard: true,
         clipboard: clipboard,
         deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control),
+        startingRunners: { physical.startingRunners() },
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,
         simulatorPairs: SimulatorPairs.live,
@@ -186,21 +224,6 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
 }
 
 enum LiveServices {
-    /// What unlocks each device for Automation: adb on an Android emulator, the input driver on a
-    /// real iPhone or iPad that has one. Simulators have no passcode.
-    static func unlockers(registry: DeviceRegistry) -> DeviceAutomation.UnlockerSource {
-        { id in
-            guard let session = try? await registry.session(for: id) else { return nil }
-            if let android = session as? AndroidSession { return AndroidUnlocker(session: android) }
-            let device = session.device
-            if device.kind == .physical, device.platform == .iOS || device.platform == .iPadOS,
-               session.capabilities.isSuperset(of: [.touch, .uiTree]) {
-                return KeypadUnlocker(session: session)
-            }
-            return nil
-        }
-    }
-
     /// Real iPhones and iPads. Input needs an XCUITest runner installed on the device, which
     /// Tether does only on devices the person set up (Set Up Control…), signed with the team
     /// they chose and built from the project the app carries. On USB the mirror is the live

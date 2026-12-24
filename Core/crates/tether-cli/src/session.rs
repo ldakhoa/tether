@@ -262,6 +262,9 @@ impl Session {
         if name == "request_user" {
             eprintln!("Waiting for the person…");
         }
+        if name == "unlock_device" && matches!(unlock_action(&arguments), None | Some("unlock")) {
+            eprintln!("Unlocking; if a person has to do it, this waits for them…");
+        }
         // The server says when it asks someone, so a call it refuses, or answers without a
         // question, prints only its answer.
         self.client.announces_questions = true;
@@ -277,6 +280,15 @@ impl Session {
         name: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, Failure> {
+        if name == "unlock_device"
+            && unlock_action(&arguments) == Some("enter")
+            && self.client.is_remote()
+        {
+            return Err(Failure::new(
+                exit::NOBODY_HERE,
+                "A passcode is never sent over a URL. Enter it on the Mac that has the device, with `tether unlock --enter` or in Tether's window, or in the browser page.",
+            ));
+        }
         let timeout = self.timeout;
         self.client
             .request(
@@ -286,6 +298,10 @@ impl Session {
             )
             .map_err(|e| failure_of(e, &format!("the call to {name}"), timeout))
     }
+}
+
+fn unlock_action(arguments: &Map<String, Value>) -> Option<&str> {
+    arguments.get("action").and_then(Value::as_str)
 }
 
 /// The agent whose model `run_goal` should use: `--agent`, else `TETHER_AGENT`, else Claude Code
