@@ -29,7 +29,11 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         var frameTimes: [ContinuousClock.Instant] = []
     }
 
+    /// Taken when a viewer leaves, while Swift holds the lock of the viewer's task. Waking a viewer and
+    /// cancelling a task take such a lock too, so neither is done while this is held.
     private let state: Mutex<State>
+    /// Held while a picture goes out, to keep the pictures in order.
+    private let publishing = Mutex(())
 
     /// - Parameters:
     ///   - interval: The pause between screenshots. The rate is limited by how long one takes:
@@ -47,7 +51,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     }
 
     deinit {
-        state.withLock { $0.loop?.cancel() }
+        state.withLock { $0.loop }?.cancel()
         broadcaster.finish()
     }
 
@@ -115,22 +119,25 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     /// - Parameter source: The frame the picture came in, for its times. Nil for a screenshot.
     @discardableResult
     func publish(_ surface: IOSurface, video: Bool, pending: Bool = false, from source: DisplayFrame? = nil) -> DisplayFrame {
-        state.withLock { state -> DisplayFrame in
-            if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
-                !video || pending, let latestFrame { return latestFrame }
-            if video { state.lastVideo = .now }
-            state.sequence += 1
-            state.lastError = nil
-            // Neither a decoder's pictures nor the ones drawn here say it themselves.
-            let colorSpaceName = state.info.colorSpaceName
-            if !surface.isShownAsDrawn(colorSpaceName: colorSpaceName) { surface.setColorSpace(named: colorSpaceName) }
-            state.frameTimes.append(.now)
-            if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
-            let frame = DisplayFrame(
-                surface: surface, sequence: state.sequence,
-                sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now, info: state.info
-            )
-            broadcaster.send(frame)
+        publishing.withLock { _ in
+            let (frame, isNew) = state.withLock { state -> (DisplayFrame, Bool) in
+                if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
+                    !video || pending, let latestFrame { return (latestFrame, false) }
+                if video { state.lastVideo = .now }
+                state.sequence += 1
+                state.lastError = nil
+                // Neither a decoder's pictures nor the ones drawn here say it themselves.
+                let colorSpaceName = state.info.colorSpaceName
+                if !surface.isShownAsDrawn(colorSpaceName: colorSpaceName) { surface.setColorSpace(named: colorSpaceName) }
+                state.frameTimes.append(.now)
+                if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
+                let frame = DisplayFrame(
+                    surface: surface, sequence: state.sequence,
+                    sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now, info: state.info
+                )
+                return (frame, true)
+            }
+            if isNew { broadcaster.send(frame) }
             return frame
         }
     }
@@ -144,13 +151,13 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     }
 
     private func unsubscribe() {
-        state.withLock { state in
+        let unwatched = state.withLock { state -> Task<Void, Never>? in
             state.subscribers = max(0, state.subscribers - 1)
-            if state.subscribers == 0 {
-                state.loop?.cancel()
-                state.loop = nil
-            }
+            guard state.subscribers == 0 else { return nil }
+            defer { state.loop = nil }
+            return state.loop
         }
+        unwatched?.cancel()
     }
 
     private func run() async {
@@ -162,7 +169,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     }
 
     func stop() {
-        state.withLock { $0.loop?.cancel() }
+        state.withLock { $0.loop }?.cancel()
         broadcaster.finish()
     }
 
