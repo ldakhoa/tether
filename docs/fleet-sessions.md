@@ -3,6 +3,14 @@
 How a person opens a device of a [fleet](fleet.md) in the browser, and how the Mac keeps each
 device for one person at a time.
 
+## Session history
+
+**Sessions → History** lists past sessions, why each ended and the sessions under way.
+Administrators see the whole workspace. Choose **Watch device** to wait for an agent to
+share that device with the team. This follows a device across sessions, including when
+a different agent shares it. It gives you no control. **Live Grid** shows the holder and
+remaining time when the hub knows them.
+
 ## Bookings and the queue
 
 On a hub with accounts, open **Sessions → My bookings** to see the requests your device

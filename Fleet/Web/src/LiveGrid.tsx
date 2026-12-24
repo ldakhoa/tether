@@ -137,6 +137,9 @@ export function LiveGrid({ refresh }: { refresh: number }) {
           <div className="min-w-0 wrap-anywhere">
             <h2 className="font-medium">{feed.device}</h2>
             <p className="text-xs text-secondary tabular-nums">{feed.host} · {feed.platform} · {elapsed(feed.elapsed + offset)}</p>
+            {(feed.owner || feed.remaining != null) && <p className="text-xs tabular-nums">
+              {[feed.owner, feed.remaining != null && elapsed(Math.max(0, feed.remaining - offset)) + ' remaining'].filter(Boolean).join(' · ')}
+            </p>}
           </div>
           <Button hub size="sm" variant="outline" data-list-item="main" aria-label={detail ? 'Back to grid' : 'Watch ' + feed.device + ' on ' + feed.host}
             onClick={() => inspect(detail ? null : feed.id)}>{detail ? 'Back' : 'Watch'}</Button>

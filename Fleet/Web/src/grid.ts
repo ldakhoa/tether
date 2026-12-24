@@ -14,6 +14,7 @@ export type Step = {
   flow: number; step: number; label: string; status: keyof typeof outcomes; direct: boolean; point?: Point; end?: Point;
 };
 export type Feed = {
+  owner?: string; remaining?: number;
   id: string; host: string; device: string; platform: string; elapsed: number; latest: Step | null; age: number | null;
 };
 
@@ -48,12 +49,15 @@ export function directory(data: unknown): Feed[] {
     if (typeof id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id) || ids.has(id)
       || typeof host !== 'string' || typeof device !== 'string' || typeof platform !== 'string' || !number(elapsed)) throw Error();
     ids.add(id);
-    return { id, host, device, platform, elapsed, latest: activity(item.latest), age: number(age) ? age : null };
+    return { id, host, device, platform, elapsed,
+      ...(typeof item.owner === 'string' && { owner: item.owner }),
+      ...(number(item.ends_in_seconds) && { remaining: item.ends_in_seconds }),
+      latest: activity(item.latest), age: number(age) ? age : null };
   }).sort((a, b) => a.host.localeCompare(b.host) || a.device.localeCompare(b.device) || a.id.localeCompare(b.id));
 }
 
 export function matching(feed: Feed, words: string, platform: string, state: string) {
-  const text = (feed.device + ' ' + feed.host).toLowerCase();
+  const text = [feed.device, feed.host, feed.owner].join(' ').toLowerCase();
   return (!platform || feed.platform === platform) && (!state || state === (feed.latest?.status ?? 'waiting'))
     && words.trim().toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
