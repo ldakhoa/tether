@@ -600,9 +600,7 @@ struct ConnectionSwitchTests {
         let closed = try #require(session.display as? PollingDisplay)
         let first = Task { for await _ in closed.frames() {} }
         defer { first.cancel() }
-        let start = ContinuousClock.now
-        while !closed.receivingVideo, ContinuousClock.now - start < .seconds(2) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(closed.latestFrame?.surface === cover)
+        #expect(try await shows(cover, on: closed, from: capture))
         deviceCtl.activePanel.withLock { $0 = "inner" }
         _ = try await session.screenshot()
         let opened = try #require(session.display as? PollingDisplay)
@@ -611,12 +609,23 @@ struct ConnectionSwitchTests {
         capture.video.send(DisplayFrame(surface: cover, sequence: 2))
         try await Task.sleep(for: .milliseconds(50))
         #expect(!opened.receivingVideo)
-        capture.video.send(DisplayFrame(surface: inner, sequence: 3))
-        let resumed = ContinuousClock.now
-        while !opened.receivingVideo, ContinuousClock.now - resumed < .seconds(2) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(opened.latestFrame?.surface === inner)
+        #expect(try await shows(inner, on: opened, from: capture))
         #expect(opens.withLock { $0 } == 1)
         await session.invalidate()
+    }
+
+    /// Whether `display` comes to show `picture` while `capture` keeps sending it, as a real one does.
+    ///
+    /// A second after the last video picture the display goes back to screenshots. Of a picture sent only
+    /// once, a busy Mac may see nothing: by the time the test looks, a screenshot has taken its place.
+    private func shows(_ picture: IOSurface, on display: PollingDisplay, from capture: FakeCapture) async throws -> Bool {
+        let start = ContinuousClock.now
+        while display.latestFrame?.surface !== picture {
+            guard ContinuousClock.now - start < .seconds(30) else { return false }
+            capture.video.send(DisplayFrame(surface: picture, sequence: (capture.latestFrame?.sequence ?? 0) + 1))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return true
     }
 
     @Test func panelRecoversFromMissingSourceAndWrongPanelWithoutReconnecting() async throws {
