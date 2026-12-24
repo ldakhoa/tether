@@ -19,8 +19,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use super::exec::CallReport;
 use super::session::unless_cancelled;
-use super::{ToolFailure, ToolHost};
+use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::ax_refs::RefOwner;
 use crate::device::current_cancellation;
 use crate::device_holds::{LeftRunning, WorkChange, WorkPermit};
@@ -213,12 +214,16 @@ pub(super) async fn stop_recording(
     stop(host, holds, device_id, RECORDING, stopping).await
 }
 
-/// Cleanup can still fail. The only thing we know when the start returns is that its
-/// session ended and the Mac has taken responsibility for stopping it.
-pub(super) fn cleanup_pending(what: &str, device_name: &str) -> String {
-    format!(
+/// The answer to a start whose session ended before it returned. Cleanup can still fail: all we
+/// know is that the Mac has taken responsibility for stopping it.
+///
+/// Nothing in it was read from the device, so `report` notes that the session's end refused the
+/// call. Without that, a start that took a second or more would only say that its outcome is not
+/// shown, and not that the Mac stops what it started.
+pub(super) fn cleanup_pending(report: &CallReport, what: &str, device_name: &str) -> ToolOutput {
+    ToolOutput::text(report.refuse(format!(
         "{what} on {device_name} is scheduled to stop because your session on the device had ended."
-    )
+    )))
 }
 
 #[cfg(test)]
