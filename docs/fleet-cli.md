@@ -416,7 +416,10 @@ tether-fleet login https://fleet.example.com --browser --token-file ~/.config/te
 ```
 
 It prints the page's address and a code, on standard error. Open the page on any computer, sign in,
-type the code, and choose what the token may do and for how long. The command waits for that, up to
+type the code and choose **Check code**. Compare the address and time with your request.
+Anyone can choose the name shown. Deny the request if you do not recognize it. Choose the
+access and lifetime, then **Approve sign-in**. A pool choice tells the operator where to grant
+access once the token is made. The command waits for that, up to
 10 minutes, writes the token to the file and saves the origin as above. From then on pass the same
 `--token-file`, or set `TETHER_HUB_API_TOKEN_FILE`. An existing file is replaced only when it is
 private, yours, and holds a token or nothing.

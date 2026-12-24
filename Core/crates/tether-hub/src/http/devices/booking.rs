@@ -982,8 +982,8 @@ struct Entry {
     places: Vec<Place>,
     /// The Macs that could make a device for the booking while it waits.
     openings: Vec<String>,
-    /// How the fleet was when it last went without a slot. None for a booking that no device is
-    /// made for, and for one that has not looked yet.
+    /// When the booking last checked the fleet for slots. Borrowers record their first
+    /// look at admission. Other bookings record it only if they wait for a slot.
     looked: Option<Instant>,
     /// Its place among the bookings that wait for the slot of any of these Macs, from 1.
     line: Option<usize>,
@@ -2383,6 +2383,11 @@ fn checked(
     );
     if let Wanted::Any(choice) = &target {
         entry.none = choice.none();
+        // Claiming a saved turn lets later bookings compete immediately. They must see
+        // this waiter's slots even if its task has not yet run.
+        if selection.until_my_turn && selection.creates() {
+            choice.note_openings(&mut entry);
+        }
     }
     entry.away = matches!(target, Wanted::Away(_));
     entry.priority = decided.priority.unwrap_or(0);

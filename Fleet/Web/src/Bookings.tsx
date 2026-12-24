@@ -1,3 +1,4 @@
+import { DeviceAvailability } from './DeviceAvailability.tsx';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
@@ -176,6 +177,7 @@ export function PersonalBookings({ refresh }: { refresh: number }) {
   const [notice, done] = useState('');
   useEffect(() => { if (read.result?.error) choose(undefined); }, [read.result?.error]);
   return <>
+    <DeviceAvailability refresh={refresh} />
     <HubPanel read={overview} label="session counts">{({ sessions, waiting }) =>
       <p className="px-2 py-3 text-xs text-secondary">Your sessions · {sessions.mine} of {sessions.live} live · {waiting.mine.length === 200 && waiting.total > 200 && 'at least '}{waiting.mine.length} of {waiting.total} waiting</p>}
     </HubPanel>

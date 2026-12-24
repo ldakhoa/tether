@@ -35,6 +35,36 @@
       <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
       <button type="submit" class="primary">Sign in</button>
     </form>
+    <div id="terminal" hidden>
+      <h2 id="terminal-heading">Command-line sign-in</h2>
+      <p class="detail" id="terminal-owner"></p>
+      <p>Only enter the code shown in your own terminal. Never use a code someone sent you.</p>
+      <form id="terminal-code" method="post">
+        <label>Code from your terminal<input id="terminal-input" autocomplete="off" spellcheck="false" autocapitalize="characters" required maxlength="64" placeholder="XXXX-XXXX"></label>
+        <button type="submit" id="terminal-look" class="primary" disabled>Check code</button>
+      </form>
+      <p role="status" id="terminal-status" class="detail"></p>
+      <button type="button" id="terminal-retry" hidden>Try again</button>
+      <form id="terminal-review" method="post" hidden>
+        <h2 id="terminal-prompt" tabindex="-1">Review the request</h2>
+        <dl id="terminal-details">
+          <dt>Unverified name</dt><dd id="terminal-client"></dd>
+          <dt>Address</dt><dd id="terminal-address"></dd>
+          <dt>Requested</dt><dd id="terminal-asked"></dd>
+          <dt>Expires</dt><dd id="terminal-expires"></dd>
+        </dl>
+        <label>Token name<input id="terminal-name" required maxlength="60" autocomplete="off"></label>
+        <label>Access<select id="terminal-kind"></select></label>
+        <label>Days<input id="terminal-days" type="number" min="1" max="365" step="1" required></label>
+        <label id="terminal-pool-label" hidden>Requested device pool<select id="terminal-pool"></select>
+          <span class="detail">An administrator must still add the new token ID to the pool.</span></label>
+        <div class="actions">
+          <button type="button" id="terminal-deny">Deny</button>
+          <button type="button" id="terminal-approve" class="primary">Approve sign-in</button>
+        </div>
+      </form>
+      <a href="/account#tokens" id="terminal-finish" hidden>Manage tokens</a>
+    </div>
   </section>
   <div id="profile" hidden>
     <div id="profile-controls"></div>
