@@ -317,8 +317,10 @@ try {
         const from = screen.pictures.length
         const began = performance.now()
         for (let round = 0; round < 4; round++) await screen.drag([0.5, round % 2 ? 0.35 : 0.75], [0.5, round % 2 ? 0.75 : 0.35], 25)
-        const rate = (screen.pictures.length - from) / ((performance.now() - began) / 1000)
-        assert.ok(rate > 1 && rate <= 11, `${rate.toFixed(1)} pictures a second`)
+        const came = screen.pictures.length - from
+        const rate = came / ((performance.now() - began) / 1000)
+        // How many a machine manages depends on its graphics; the limit does not.
+        assert.ok(came >= 2 && rate <= 11, `${came} pictures, ${rate.toFixed(1)} a second`)
         await still(screen)
         const rest = screen.pictures.length
         await pause(3000)

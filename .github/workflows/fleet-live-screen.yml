@@ -34,6 +34,8 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # The worker encodes JPEG itself, so the speed of an unoptimized build says nothing.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
     steps:
       - name: Require a hosted x64 runner with KVM
         env:
@@ -79,9 +81,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: fleet-live-screen-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
           restore-keys: |
-            fleet-live-screen-${{ hashFiles('rust-toolchain.toml') }}-
+            fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Build the hub and the worker
         working-directory: Core
         run: cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
