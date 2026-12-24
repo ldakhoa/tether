@@ -1,0 +1,109 @@
+import { useState } from 'react';
+import { Button } from './components/ui/button.tsx';
+import { Input } from './components/ui/input.tsx';
+import { NativeSelect } from './components/ui/native-select.tsx';
+import { FilterTabs } from './Filters.tsx';
+import { HubPanel, useHubRead } from './HubPanel.tsx';
+import { availabilityPath, availabilityViews, deviceEvidence, filters, requirements, systemAdvice,
+  type Availability, type ModelList, type SavedList, type View } from './deviceAvailability.ts';
+
+function Explanation({ path, refresh }: { path: string; refresh: number }) {
+  const read = useHubRead<Availability>(path, refresh);
+  return <HubPanel read={read} label="availability">{data => {
+    const account = data.slots.account;
+    return <>
+      <p role="status"><strong className="capitalize">{data.status}</strong> · {data.advice}</p>
+      <p className="text-xs text-secondary">{account.held} held · {account.waiting} waiting
+        {account.left != null && ' · ' + account.left + ' more allowed'}</p>
+      {data.downloadable && <p>{systemAdvice(data.downloadable)}</p>}
+      {data.creatable?.map((item, index) => <p key={index}>{item.model} · {item.platform} {item.osVersion} · {item.open
+        ? 'Can be created now' : 'Waiting for a free slot'}</p>)}
+      {!data.items.length && <p>No existing devices match.</p>}
+      <ul className="divide-y divide-separator">{data.items.map(row => <li className="py-2" key={row.sessionId}>
+        <strong>{row.displayName || row.name}</strong> · {row.platform} {row.osVersion} · {row.host} · {row.status}
+        {row.madeForBooking && ' · Made for your booking'}{row.saveBaseline && ' · Can be saved'}
+        {row.blockers?.length ? row.blockers.map((issue, i) =>
+          <p key={i}>{issue.message}{issue.retryable && ' Waiting may help.'}</p>)
+          : row.reason && row.reason !== 'available' && <p>{row.reason.replaceAll('_', ' ')}</p>}
+        {!!row.missing?.length && <p>Missing · {row.missing.join(', ')}</p>}
+        {!!row.unknown?.length && <p>Unknown · {row.unknown.join(', ')}</p>}
+        <details className="text-xs text-secondary"><summary className="cursor-pointer">Measurements and requirements</summary>
+          {deviceEvidence(row).map((value, i) => <p key={i}>{value}</p>)}
+        </details>
+      </li>)}</ul>
+      {!!data.available?.length && <details><summary className="cursor-pointer">Other models</summary>
+        {data.available.map((row, i) => <p key={i}>{[row.model, row.platform, row.osVersion].filter(Boolean).join(' · ')}</p>)}
+      </details>}
+      {!!data.hosts.length && <details><summary className="cursor-pointer">Worker capacity</summary>
+        {data.hosts.map((row, i) => <div key={i}>{[row.host, row.system, row.state, row.capacity].filter(Boolean).join(' · ')}
+          {row.platforms?.filter(item => item.reason).map(item => <p key={item.platform}>{item.platform} · {item.reason?.replaceAll('_', ' ')}</p>)}</div>)}
+      </details>}
+    </>;
+  }}</HubPanel>;
+}
+
+function Models({ path, refresh }: { path: string; refresh: number }) {
+  const read = useHubRead<ModelList>(path, refresh);
+  return <HubPanel read={read} label="models">{data => <>
+    {data.cut && <p role="status">Showing the newest systems. Narrow the filters to see more.</p>}
+    {!data.items.length && <p>No workers can make these models with their installed systems.</p>}
+    <ul className="divide-y divide-separator">{data.items.map((row, index) => <li key={index} className="py-2">
+      <strong>{row.name}</strong> · {row.platform} {row.osVersion} · {row.open} of {row.workers} workers free
+      <p className="text-xs text-secondary">{[row.modelKey, row.kind, row.form, row.abi, row.image, row.imageTag].filter(Boolean).join(' · ')}</p>
+    </li>)}</ul>
+  </>}</HubPanel>;
+}
+
+function Versions({ refresh }: { refresh: number }) {
+  const read = useHubRead<SavedList>('/api/account/baselines', refresh);
+  return <HubPanel read={read} label="saved devices">{data => !data.items.length
+    ? <p>No saved devices or recipes are available to you.</p>
+    : <ul className="divide-y divide-separator">{data.items.map(row => <li key={[row.name, row.version, row.digest].join('/')} className="py-2">
+      <strong>{row.name}@{row.version}</strong> · {row.platform} · {row.kind} · Workers {row.workers}
+      {row.stale && <p className="text-warning">Unavailable · {row.stale.replaceAll('_', ' ')}</p>}
+      <code className="block select-all text-xs text-secondary">{row.digest}</code>
+    </li>)}</ul>}</HubPanel>;
+}
+
+function FindDevices({ view, refresh }: { view: Exclude<View, 'saved'>; refresh: number }) {
+  const [path, apply] = useState(() => availabilityPath(view, new FormData()));
+  const [runs, run] = useState(0);
+  const [edited, edit] = useState(false);
+  return <>
+    <form className="grid gap-3" onChange={() => edit(true)} onSubmit={event => {
+      event.preventDefault();
+      apply(availabilityPath(view, new FormData(event.currentTarget)));
+      run(n => n + 1);
+      edit(false);
+    }}>
+      <div className="flex flex-wrap items-end gap-2">
+        <label>Platform<NativeSelect name="platform">
+          <option value="">All platforms</option><option value="ios">iOS and iPadOS</option><option value="android">Android</option>
+        </NativeSelect></label>
+        <label className="min-w-0 flex-1 basis-40">{filters.model}<Input name="model" autoComplete="off" /></label>
+        <Button hub variant="outline" type="submit">{view === 'devices' ? 'Check availability' : 'Find models'}</Button>
+      </div>
+      <details><summary className="cursor-pointer text-secondary">More filters</summary>
+        <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
+          {Object.entries({ ...filters, ...(view === 'devices' ? requirements : {}) }).filter(([key]) => key !== 'model').map(([key, label]) =>
+            <label key={key} className="min-w-0">{label}<Input name={key} autoComplete="off" maxLength={512} /></label>)}
+        </div>
+      </details>
+    </form>
+    {edited ? <p role="status">Apply your filters to update the results.</p>
+      : view === 'devices' ? <Explanation path={path} refresh={refresh + runs} /> : <Models path={path} refresh={refresh + runs} />}
+  </>;
+}
+
+export function DeviceAvailability({ refresh }: { refresh: number }) {
+  const [open, toggle] = useState(false);
+  const [view, select] = useState<View>('devices');
+  return <details className="my-2 border-y border-border p-2 wrap-anywhere" onToggle={event => toggle(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">Find a device</summary>
+    {open && <div className="mt-2 grid min-w-0 gap-3">
+      <p className="text-xs text-secondary">Check what your account can book. This does not hold or start a device.</p>
+      <FilterTabs ariaLabel="Find a device" value={view} options={[...availabilityViews]} onValueChange={value => select(value as View)} />
+      {view === 'saved' ? <Versions refresh={refresh} /> : <FindDevices key={view} view={view} refresh={refresh} />}
+    </div>}
+  </details>;
+}
