@@ -3,6 +3,7 @@
 const byId = id => document.getElementById(id);
 const roles = { admin: 'Admin', developer: 'Developer', qa: 'QA', viewer: 'Viewer' };
 const route = location.pathname;
+const terminalPage = route === '/cli-login';
 const linkAction = route === '/accept' || route === '/reset';
 const secret = linkAction ? location.hash.slice(1) : '';
 if (linkAction) history.replaceState(null, '', route);
@@ -65,7 +66,7 @@ function connectSettingsDashboard(draw, features) {
 function publishSettings() {
   if (!dashboard) return;
   const title = byId('title').textContent;
-  if (!profile || linkAction || byId('tabs').hidden) {
+  if (!profile || linkAction || terminalPage || byId('tabs').hidden) {
     dashboard({ view: 'access', title });
     return;
   }
@@ -90,11 +91,12 @@ function announce(text, failed = false) {
 
 async function request(action, fields = {}) {
   const upload = action === 'upload_logo';
-  const url = upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account';
+  const administrator = action === 'administrator_token';
+  const url = administrator ? '/api/v1/admin/tokens' : upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account';
   const response = await fetch(url, {
-    cache: 'no-store',
+    cache: 'no-store', redirect: 'error', mode: 'same-origin',
     ...(action ? { method: 'POST', headers: { 'Content-Type': upload ? fields.file.type : 'application/json' },
-      body: upload ? fields.file : JSON.stringify({ action, ...fields }) } : {}),
+      body: upload ? fields.file : JSON.stringify(administrator ? { name: fields.name, days: fields.days } : { action, ...fields }) } : {}),
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
@@ -206,17 +208,27 @@ async function submit(control, action, fields, redirect = false, onError = messa
       throw error;
     }
     if (redirect) {
+      if (terminalPage && action === 'sign_in') {
+        byId('entry').reset();
+        await load();
+        return true;
+      }
       location.replace(action === 'leave' ? '/' : returnPath());
       return true;
     }
     const accepted = result.delivery === 'accepted';
     if (accepted) announce(`Mail server accepted the email. The link expires ${expiry(result.expires)}.`);
     else if (result.token || result.link) showSecret(result, action);
+    else if (result.admin_tokens_ended) announce('Password changed. Administrator tokens ended: ' + result.admin_tokens_ended + '.');
     else if (action === 'revoke') announce('Token revoked.');
     else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
     try { await load(); }
     catch (error) {
+      if (result.token) {
+        onError('Token created. Reload the page to see it in your list.');
+        return true;
+      }
       if (!memberChange && !result.delivery) throw error;
       const saved = accepted ? 'Mail server accepted the email.' : 'Saved.';
       onError(`${saved} Reload the page to see the latest team.`);
@@ -283,6 +295,11 @@ function entry(data) {
   form.querySelector('button').textContent = setup ? 'Create Administrator' : signIn ? 'Sign In' : reset ? 'Reset Password' : 'Join Fleet';
   bind(form, linkAction ? 'accept' : setup ? 'setup' : 'sign_in', values => linkAction ? { ...values, name: values.name || '', secret } : values, true);
   publishSettings();
+  if (terminalPage && signIn) {
+    byId('terminal').hidden = false;
+    byId('terminal-owner').textContent = 'Sign in above to check your code.';
+    byId('terminal-code').onsubmit = event => event.preventDefault();
+  }
   if (linkAction && available) void checkLink(form);
 }
 
@@ -313,6 +330,134 @@ async function checkLink(form) {
   }
   form.hidden = false;
   byId('explanation').textContent = usual;
+}
+
+// The user code only comes from this input. A link must never supply a request to approve.
+async function terminalSignIn() {
+  const code = byId('terminal-input');
+  const look = byId('terminal-look');
+  const review = byId('terminal-review');
+  const status = byId('terminal-status');
+  const retry = byId('terminal-retry');
+  const kind = byId('terminal-kind');
+  const pool = byId('terminal-pool');
+  const days = byId('terminal-days');
+  const name = byId('terminal-name');
+  const deny = byId('terminal-deny');
+  const approve = byId('terminal-approve');
+  const url = '/api/account/cli-logins';
+  const kinds = new Map([['view', 'Read only'], ['build', 'Write builds and reviews'], ['device', 'Control devices']]);
+  byId('tabs').hidden = byId('entry').hidden = byId('explanation').hidden = true;
+  byId('access').hidden = byId('terminal').hidden = false;
+  byId('title').textContent = 'Command-line sign-in';
+  byId('terminal-heading').hidden = true;
+  byId('terminal-owner').textContent = 'Signed in as ' + profile.email;
+  publishSettings();
+  let requestCode = '';
+  let pending = false;
+  const send = async fields => {
+    const response = await fetch(url, { mode: 'same-origin', cache: 'no-store', redirect: 'error',
+      ...(fields ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) } : {}) });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) {
+      const seconds = response.status === 429 && Number(response.headers.get('retry-after'));
+      const fallback = response.status === 404 && !fields ? 'This hub does not offer command-line sign-in.' : 'Could not check this request.';
+      throw Error((result?.error || fallback) + (seconds > 0 ? ' Wait ' + seconds + ' seconds.' : ''));
+    }
+    return result;
+  };
+  function clear() {
+    requestCode = '';
+    review.hidden = true;
+    for (const field of ['client', 'address', 'asked', 'expires']) byId('terminal-' + field).textContent = '';
+    status.textContent = '';
+  }
+  function lock(value) {
+    pending = value;
+    code.disabled = look.disabled = deny.disabled = approve.disabled = value;
+  }
+  code.oninput = clear;
+  review.onsubmit = event => event.preventDefault();
+  look.disabled = retry.hidden = true;
+  status.textContent = 'Checking sign-in options…';
+  let options;
+  try { options = await send(); }
+  catch (error) {
+    status.textContent = error.message;
+    retry.hidden = false;
+    retry.onclick = terminalSignIn;
+    return;
+  }
+  const choices = options.kinds.filter(value => kinds.has(value));
+  if (!options.enabled || !choices.length) {
+    status.textContent = !options.enabled ? 'Command-line sign-in is off on this hub.' : 'Your role cannot approve a command line.';
+    return;
+  }
+  const pools = profile.role === 'admin' ? options.pools ?? [] : [];
+  status.textContent = '';
+  look.disabled = false;
+  kind.replaceChildren(...choices.map(value => new Option(kinds.get(value), value)));
+  pool.replaceChildren(new Option('No preference', ''), ...pools.map(value => new Option(value, value)));
+  kind.onchange = () => {
+    pool.value = '';
+    byId('terminal-pool-label').hidden = kind.value !== 'device' || !pools.length;
+  };
+  byId('terminal-code').onsubmit = async event => {
+    event.preventDefault();
+    if (pending) return;
+    clear();
+    const user_code = code.value.trim();
+    if (!user_code) { code.focus(); return; }
+    lock(true);
+    status.textContent = 'Checking this code…';
+    try {
+      const row = await send({ action: 'look', user_code });
+      requestCode = user_code;
+      status.textContent = 'Check the code and address against your terminal before approving.';
+      byId('terminal-client').textContent = row.client;
+      byId('terminal-address').textContent = row.address || 'Unknown';
+      byId('terminal-asked').textContent = new Date(row.asked * 1000).toLocaleString();
+      byId('terminal-expires').textContent = new Date(row.expires * 1000).toLocaleString();
+      name.value = row.client;
+      kind.value = choices[0];
+      kind.onchange();
+      days.max = String(Math.min(365, options.max_days));
+      days.value = String(Math.min(30, Number(days.max)));
+      review.hidden = false;
+      byId('terminal-prompt').focus();
+    } catch (error) { status.textContent = error.message; }
+    finally { lock(false); }
+  };
+  async function decide(action) {
+    if (pending || !requestCode || requestCode !== code.value.trim()) return;
+    const fields = { action, user_code: requestCode };
+    if (action === 'approve') {
+      if (!review.reportValidity() || !choices.includes(kind.value)) return;
+      fields.kind = kind.value;
+      fields.days = Number(days.value);
+      fields.name = name.value.trim();
+      if (fields.kind === 'device' && pools.includes(pool.value)) fields.pool = pool.value;
+    }
+    clear();
+    lock(true);
+    status.textContent = 'Sending your decision…';
+    try {
+      const result = await send(fields);
+      status.textContent = action === 'deny' ? 'Request denied.' : 'Approved. Return to your terminal.'
+        + (result.ungranted ? ' An administrator must add the token ID to a device pool before it can be used.' : '');
+      code.value = '';
+      byId('terminal-code').hidden = true;
+      byId('terminal-finish').hidden = false;
+      byId('terminal-finish').focus();
+    } catch (error) {
+      lock(false);
+      status.textContent = error.message + ' Check your terminal before checking the code again.';
+      code.focus();
+    }
+  }
+  approve.onclick = () => decide('approve');
+  deny.onclick = () => decide('deny');
+  code.focus();
 }
 
 function roleOptions(select, role) {
@@ -420,7 +565,10 @@ function drawTeam(members) {
 function drawTokens(tokens) {
   tokenSettings = {
     owner: profile.id, role: profile.role, items: tokens.slice().reverse(),
-    create: (control, fields) => submit(control, 'token', fields),
+    create: (control, fields) => {
+      if (fields.administrator && profile.role !== 'admin') return Promise.resolve(false);
+      return submit(control, fields.administrator ? 'administrator_token' : 'token', fields);
+    },
     revoke: (control, id) => submit(control, 'revoke', { id }),
   };
   if (enhancedTokens) return;
@@ -616,7 +764,7 @@ const tabAudience = { '#hub': 'Hub settings are only for administrators.', '#tea
 let roleNote = '';
 
 function showTab() {
-  if (!profile || linkAction) return;
+  if (!profile || linkAction || terminalPage) return;
   const tabs = byId('tabs').querySelectorAll('a');
   const selected = Array.from(tabs).find(tab => !tab.hidden && tab.hash === location.hash) || tabs[0];
   const refused = Array.from(tabs).find(tab => tab.hidden && tab.hash === location.hash && tabAudience[tab.hash]);
@@ -675,6 +823,7 @@ async function load() {
   };
   otherSessions = data.other_sessions ?? 0;
   if (!profile || linkAction) { entry(data); return; }
+  if (terminalPage) { await terminalSignIn(); return; }
   byId('tabs').hidden = false;
   byId('tabs').querySelector('[href="#team"]').hidden = !data.members;
   byId('tabs').querySelector('[href="#defaults"]').hidden = profile.role !== 'admin';
