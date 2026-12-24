@@ -518,6 +518,10 @@ installed again.
 
 ## What the hub is doing
 
+**Settings → Hub → Status** shows how long the hub has been running, its connected
+Macs, bookings, disk use and any certificate problems. Check the expiry of the
+active certificate as well as the renewal date of the configured certificate.
+
 Open **Resources → Booking usage** to compare completed bookings, device time and
 wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
 Each bar includes its value. A blank timing estimate means there are too few samples.
