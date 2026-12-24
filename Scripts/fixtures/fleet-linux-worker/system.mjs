@@ -84,8 +84,9 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
     await run('hub-runs', 'the hub answers from inside its unit', { needs: ['hub-administrator'] }, async () => {
         await enable(HUB, unitText)
         await healthy(fleet)
-        const { text } = await fleet.root(['journalctl', '--no-pager', '-u', HUB, '-n', '20'])
-        assert.match(text, /the hub listens on/)
+        // The journal may be a moment behind the hub.
+        await until('the hub to say where it listens', 15, async () =>
+            /the hub listens on/.test((await fleet.root(['journalctl', '--no-pager', '-u', HUB, '-n', '20'])).text))
     })
     await run('hub-hardened', 'the hub\'s limits hold: one folder to write in, no home folders, no devices', { needs: ['hub-runs'] }, async () => {
         const seen = await show(HUB, 'User', 'NoNewPrivileges', 'ProtectSystem', 'ProtectHome', 'PrivateDevices', 'PrivateTmp',
@@ -179,7 +180,8 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
         let started = false
         let slowest = 0
         let silent = 0
-        const neighbour = slots > 1 && await fleet.record(released.slot === 1 ? 2 : 1)
+        const other = released.slot === 1 ? 2 : 1
+        const neighbour = slots > 1 && { slot: other, ...await fleet.record(other) }
         const asking = (async () => {
             while (neighbour && !started) {
                 const began = Date.now()
@@ -307,8 +309,15 @@ export async function reach(fleet, steps, { slots, port }) {
         }
         const who = await inApp('id')
         assert.match(who, /uid=1\d{4}\(u0_a\d+\)/, who)
-        assert.ok(await arrives('10.0.2.2', 8081), 'port 8081 is meant to be open and is not: this probe shows nothing')
-        return who
+        const began = Date.now()
+        try {
+            await until('port 8081, which is meant to be open', 30, () => arrives('10.0.2.2', 8081))
+        } catch (error) {
+            const said = await inApp('echo hello | nc -w 3 10.0.2.2 8081; echo status $?')
+            const network = await fleet.shell(mine, 'ip -o addr; ip rule; ip route show table all; for t in iptables ip6tables; do su 0 $t -w 5 -t raw -S; done')
+            throw new Error(`${error.message}\nnc: ${said}\n${network}`)
+        }
+        return `${who}\nport 8081 open after ${Math.round((Date.now() - began) / 1000)} s`
     })
     const doors = async () => {
         const found = {}
