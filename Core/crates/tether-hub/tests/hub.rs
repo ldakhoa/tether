@@ -1104,6 +1104,17 @@ async fn a_second_connection_with_one_token_takes_the_place_of_the_first() {
         u16::from(closed.code),
         tether_hub_link::protocol::CLOSE_REPLACED
     );
+    // The Mac shows the hub's reason as it is, and the guides quote it, wrapped anywhere.
+    for guide in ["fleet-macs.md", "fleet-troubleshooting.md"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+        let text = std::fs::read_to_string(path.join(guide)).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains(&format!("\"{}\"", closed.reason)),
+            "docs/{guide} does not quote: {}",
+            closed.reason
+        );
+    }
     // The newer connection stays the Mac's.
     second
         .control
