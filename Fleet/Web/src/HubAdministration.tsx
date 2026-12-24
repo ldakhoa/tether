@@ -1,3 +1,4 @@
+import { HubCondition } from './HubCondition.tsx';
 import { useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { ScrollArea } from '@base-ui/react/scroll-area';
 import { Button } from './components/ui/button.tsx';
@@ -189,7 +190,7 @@ function SettingsList({ data, reload }: { data: HubSettings; reload: () => void 
     finally { pending(false); }
   }
   return <>
-    {data.file_refused && <p className="text-error" role="alert">The settings file was refused. The values below are still in force. Correct the file on the hub computer.</p>}
+    {data.file_refused && <p className="text-error" role="alert">The settings file was refused. The values below are still in force. Correct the file on the hub computer. {data.fault}</p>}
     {!webAdministration(data) && <p role="status">Web administration is off. Make changes on the hub computer.</p>}
     <div className="flex flex-wrap items-center gap-2">
       <SearchField ariaLabel="Find settings" placeholder="Find a setting…" className="basis-52" shortcut={false} value={words} onChange={search} />
@@ -276,11 +277,13 @@ export function HubAdministration({ email }: { email?: string }) {
   const [page, open] = useState('settings');
   return <section aria-label="Hub administration">
     <HubPages ariaLabel="Hub pages" options={[
-      { value: 'settings', label: 'General' }, { value: 'macs', label: 'Macs & links' },
-      { value: 'pools', label: 'Pools' }, { value: 'systems', label: 'Systems' },
-      { value: 'defaults', label: 'App launches' }, { value: 'alerts', label: 'Alerts' },
-      { value: 'company', label: 'Sign-in links' },
+      { value: 'settings', label: 'General' }, { value: 'status', label: 'Status' },
+      { value: 'macs', label: 'Macs & links' }, { value: 'pools', label: 'Pools' },
+      { value: 'systems', label: 'Systems' }, { value: 'defaults', label: 'App launches' },
+      { value: 'alerts', label: 'Alerts' }, { value: 'company', label: 'Sign-in links' },
     ]} value={page} onValueChange={open} />
+    {page === 'status' && <HubCondition />}
+    <div hidden={page === 'status'}>
     <HubPanel label="hub settings" read={read}>{data => <>
       <div hidden={page !== 'settings'}>
         <SettingsList data={data} reload={read.reload} />
@@ -293,5 +296,6 @@ export function HubAdministration({ email }: { email?: string }) {
       {page === 'pools' && <DevicePools allowed={webAdministration(data)} />}
       {page === 'defaults' && <LaunchDefaults allowed={webAdministration(data)} />}
     </>}</HubPanel>
+    </div>
   </section>;
 }
