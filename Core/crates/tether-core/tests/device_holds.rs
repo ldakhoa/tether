@@ -14,7 +14,6 @@ use tether_core::device_holds::{DeviceHolds as _, LeftRunning};
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState};
 use tether_core::network::NetworkHost as _;
 use tether_core::server::AgentServer;
-use tether_core::server::socket::scratch_socket_path;
 use tether_core::settings::{DeviceSetting, DeviceSettingsState, SettingKey};
 use tether_core::testing::{FakeEvent, sample_devices};
 use tether_core::tools::{Tool, ToolFailure};
@@ -1375,7 +1374,7 @@ async fn closing_a_replay_gives_back_only_devices_no_other_agent_is_using() {
         backend,
     );
     host.holds = Some(holds.clone());
-    let path = scratch_socket_path("scoped-holds");
+    let path = tether_scratch::socket_path("scoped-holds");
     let server = AgentServer::new(host, path.clone(), "1.0.0");
     server.start().await.unwrap();
     let scoped = json!({"experimental":{tether_core::device_holds::RELEASE_ON_CLOSE:{}}});
@@ -1413,7 +1412,7 @@ async fn every_agent_connection_keeps_to_the_holds_and_is_told_how() {
     let backend = Arc::new(tether_core::testing::FakeBackend::new());
     let (mut host, _home) = host(approvals, feed, backend);
     host.holds = Some(holds.clone());
-    let path = scratch_socket_path("holds");
+    let path = tether_scratch::socket_path("holds");
     let server = AgentServer::new(host, path.clone(), "1.0.0");
     server.start().await.unwrap();
     let mut wire = Wire::connect(&path).await;
@@ -1447,7 +1446,7 @@ async fn every_agent_connection_keeps_to_the_holds_and_is_told_how() {
         Arc::new(Feed::default()),
         plain.backend.clone(),
     );
-    let path = scratch_socket_path("no-holds");
+    let path = tether_scratch::socket_path("no-holds");
     let server = AgentServer::new(host, path.clone(), "1.0.0");
     server.start().await.unwrap();
     let wire = Wire::connect(&path).await;

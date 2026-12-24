@@ -107,7 +107,7 @@ const WARM: &[&str] = &[
 ];
 
 fn harness_with_history() -> (Harness, std::path::PathBuf) {
-    let folder = scratch_dir("history");
+    let folder = tether_scratch::folder("history");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
