@@ -5,6 +5,15 @@ one is.
 
 ## Adding Macs
 
+In **Settings → Hub → Macs & links**, an administrator can add a Mac by typing its name
+twice. Save the token on that Mac in a file only you can read before closing the dialog.
+The command shown there joins it to the fleet. Removing a Mac ends its sessions and
+revokes its token.
+
+The same page previews updates for selected Macs. Check which workers update together
+before starting. By default each Mac waits until its agents finish. Use **Latest update**
+to check progress after reopening the page.
+
 ```sh
 tether-hub host add "Studio Mac"
 ```
