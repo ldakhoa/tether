@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
+import { canHandOver, handOver, canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
 import { HubRefusal, hubRequest } from '../Web/src/hubRequest.ts';
 
 test('only administrators get all holds and bookings, and viewers have no token actions', () => {
@@ -82,4 +82,26 @@ test('a hub refusal, a missing route and an unreadable proxy reply are distinct 
   await assert.rejects(read(), /does not have this page/);
   fetch.mock.mockImplementation(async () => new Response('<html>Sign in</html>'));
   await assert.rejects(read(), /unreadable/);
+});
+
+test('handovers use the owner token ID and never retry or replace an attached handover', async t => {
+  const row = { token: 'owner', booking: 'build #1', status: 'pending' };
+  assert.equal(canHandOver({ ...row, token: null }), false);
+  assert.equal(canHandOver({ ...row, status: 'attaching' }), false);
+  const calls = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, JSON.parse(init.body)]);
+    return Response.json({ status: 'pending', secret: 'synthetic' });
+  });
+  assert.equal((await handOver(row, 'issue')).secret, 'synthetic');
+  const connected = { ...row, status: 'attached', handover: 'attached' };
+  await assert.rejects(handOver(connected, 'issue'));
+  assert.equal((await handOver(connected, 'revoke')).secret, undefined);
+  assert.deepEqual(calls, [
+    ['/api/operations/bookings/build%20%231/handover', { tokenId: 'owner' }],
+    ['/api/operations/bookings/build%20%231/handover/revoke', { tokenId: 'owner' }],
+  ]);
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'Already attached.' }, { status: 409 }));
+  await assert.rejects(handOver(row, 'issue'), /Already attached/);
+  assert.equal(fetch.mock.callCount(), 3);
 });

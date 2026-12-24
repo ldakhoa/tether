@@ -1,3 +1,4 @@
+import { DevicePreview } from './DevicePreview.tsx';
 import { BookingUsage } from './BookingUsage.tsx';
 import { EventHistory } from './EventHistory.tsx';
 import { DeviceTags, MacOperations } from './MacOperations.tsx';
@@ -51,6 +52,7 @@ export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOp
         </div>
       </div>
       {checkbox ? device.favorite && <Star size={16} aria-label="Favorite" fill="currentColor" className="text-warning" /> : <div className="device-actions flex shrink-0 items-center gap-0.5 sm:gap-1">
+        {device.preview && <DevicePreview source={device.preview} label={device.name + ' on ' + device.host} />}
         {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
           <Button hub variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>

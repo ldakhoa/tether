@@ -1074,6 +1074,8 @@ function publishDashboard() {
         model: device.model, state: device.state, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
         waiting: startText(device, host, me), favorite: !!device.favorite, hidden: !!device.hidden,
+        ...(device.preview === true && device.kind !== 'physical' && !host.browser_disabled
+          && (!device.session || device.session.holder === 'agent') && { preview: { host: host.id, device: device.id } }),
         browserDisabled: !!host.browser_disabled,
         open: () => open(host, device),
         toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,

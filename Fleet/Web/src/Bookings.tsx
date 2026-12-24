@@ -1,3 +1,4 @@
+import { Handover, useHandover } from './BookingHandover.tsx';
 import { DeviceAvailability } from './DeviceAvailability.tsx';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button.tsx';
@@ -121,7 +122,8 @@ export function Holds({ refresh }: { refresh: number }) {
 export function AllBookings({ refresh }: { refresh: number }) {
   const read = useHubRead<Orders>('/api/operations/bookings', refresh, 10000);
   const [view, show] = useState('waiting');
-  return <HubPanel read={read} label="bookings">{({ held, waiting }) => {
+  const handover = useHandover(read.reload, read.result?.error);
+  return <>{handover.feedback}<HubPanel read={read} label="bookings">{({ held, waiting }) => {
     const { items, total } = view === 'waiting' ? waiting : held;
     return <>
       <div className="fleet-filters">
@@ -132,19 +134,20 @@ export function AllBookings({ refresh }: { refresh: number }) {
       </div>
       {total > items.length && <p className="p-2 text-xs text-secondary">Showing the oldest {items.length} of {total}.</p>}
       <Rows count={items.length} empty={view === 'waiting' ? 'No bookings in the queue.' : 'No bookings hold a device.'}>
-        {items.map((row, index) => <Row key={JSON.stringify([row.token, row.booking, index])} title={row.label || row.booking}
+        {items.map(row => <Row key={JSON.stringify([row.token, row.booking, row.created])} title={row.label || row.booking}
           detail={<>{[row.memberName, row.tokenName ?? row.token, row.agentLabel].filter(Boolean).join(' · ')}
             <br />{[row.model ?? row.device ?? 'Any device', row.platform, row.macName ?? row.mac ?? 'Any Mac'].filter(Boolean).join(' · ')}
             <details><summary className="cursor-pointer">Booking details</summary>
               <p>{row.booking}{row.run && ' · Run ' + row.run} · Priority {row.priority}</p>
               {Object.entries(row.meta ?? {}).map(([key, value]) => <p key={key}>{key} = {String(value)}</p>)}
             </details></>}
+          actions={<Handover row={row} submit={handover.submit} />}
           state={[row.position != null ? 'Queue position ' + row.position : '', row.status, row.code].filter(Boolean).join(' · ')}
           extra={['Booked ' + time(row.created), row.waitingSeconds != null && `Waiting ${row.waitingSeconds}s`,
             row.heldSeconds != null && `Held ${row.heldSeconds}s`, row.leftSeconds != null && `${row.leftSeconds}s left`].filter(Boolean).join(' · ')} />)}
       </Rows>
     </>;
-  }}</HubPanel>;
+  }}</HubPanel></>;
 }
 
 function BookingDialog({ row, change, close, done }: {
@@ -191,7 +194,7 @@ export function PersonalBookings({ refresh }: { refresh: number }) {
             title={name} detail={[row.token.name, row.agentLabel, booked && row.requestId, booked && row.runId].filter(Boolean).join(' · ')}
             state={[booked ? row.status : 'Direct connection', row.device?.name, row.device?.host, booked && row.queuePosition != null && 'Queue position ' + row.queuePosition].filter(Boolean).join(' · ')}
             extra={[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + time(row.attachBy),
-              booked && (row.reason || row.code)].filter(Boolean).join(' · ')}
+              booked && row.handover && 'Handover ' + row.handover, booked && (row.reason || row.code)].filter(Boolean).join(' · ')}
             actions={booked && <>
               {canRenew(row) && <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Renew ' + name} onClick={() => choose({ row, change: 'renew' })}>Renew…</Button>}
               <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Cancel ' + name} onClick={() => choose({ row, change: 'cancel' })}>Cancel…</Button>
