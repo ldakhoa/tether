@@ -164,7 +164,7 @@ to ask in), nothing ran: tell the person what to run themselves; never restart T
 ## 9. Hand the device to the person
 
 Sign in with a provided account. Leave other sign-ins, purchases, captchas, biometrics and passcodes to the person.
-Never guess, request or send a passcode. Only the person can use the mirror’s Touch ID copy.
+Never guess, request or send a passcode. Only the person can use the mirror’s saved copy.
 Call `request_user` with the `device`, a one-sentence `message` and `reason` (`authentication`, `device_locked` or `other`).
 For a locked phone use `device_locked` or `tether unlock --device "Test iPhone"`.
 Wait for the person. After "done", read the screen again (section 4). If they decline or nobody answers, stop and ask how to continue.

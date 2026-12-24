@@ -110,6 +110,25 @@ private var terminal: [String: Any] { ["experimental": ["tether/terminal": [Stri
     #expect(await detached.requestUserIfAttended(HandoffRequest(message: "Sign in")) == nil)
 }
 
+@Test func theDaemonsTerminalOffersASavedCodeWithAndWithoutTouchID() async throws {
+    let actions = Mutex<[TerminalUnlock.Action]>([])
+    let handoff = DaemonHandoff(interactive: true, output: DaemonOutput(json: true), unlock: { action, _ in
+        actions.withLock { $0.append(action) }
+        return action == .unlock
+    })
+    let request = HandoffRequest(deviceID: "phone", reason: .deviceLocked, message: "Unlock")
+    let task = Task { await handoff.requestUserIfAttended(request) }
+    defer { task.cancel() }
+    for _ in 0..<100 {
+        if await handoff.answer("remember without touchid") { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await handoff.answer("touchid"))
+    #expect(await handoff.answer("unlock"))
+    #expect(await task.value == .done)
+    #expect(actions.withLock { $0 } == [.rememberWithoutTouchID, .touchid, .unlock])
+}
+
 @Test func theDaemonsTerminalKeepsAnUnverifiedUnlockPendingForAnotherAttempt() async throws {
     let attempts = Mutex<[DeviceID]>([])
     let handoff = DaemonHandoff(interactive: true, output: DaemonOutput(json: true), unlock: { action, id in

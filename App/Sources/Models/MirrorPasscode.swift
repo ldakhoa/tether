@@ -1,3 +1,4 @@
+import Observation
 import TetherCore
 import TetherPhysical
 
@@ -7,6 +8,8 @@ extension MirrorPasscode {
     struct Draft: CustomReflectable {
         var enabled = false { didSet { digits = "" } }
         var length = 6 { didSet { digits = "" } }
+        /// Off keeps the passcode in the Keychain alone: one click then unlocks the device.
+        var requiresTouchID = true
         private var digits = ""
         var count: Int { digits.count }
         var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
@@ -33,13 +36,40 @@ extension MirrorPasscode {
         try await save(value)
         return true
     }
+}
 
-    @MainActor
-    static func enter(_ value: Passcode, send: (Int) async throws -> Void) async throws {
-        guard value.isNumeric else { throw DeviceError.unsupported("a non-numeric lock screen key") }
-        for byte in value.withText({ $0.utf8 }) {
-            try Task.checkCancellation()
-            try await send(Int(byte - 48))
+/// The keys clicked on the Unlock keypad, sent in the order of the clicks. Sending takes a moment,
+/// so what is clicked meanwhile waits and goes out together, and no click is lost.
+@MainActor @Observable
+final class LockScreenKeys {
+    typealias Input = PhysicalDeviceSession.LockScreenInput
+
+    private(set) var failed = false
+    /// Whether the keypad still shows. The Touch ID prompt can close it, and so does another click
+    /// on the Mac; what was asked for goes on, and says elsewhere how it ended.
+    @ObservationIgnored var isOnScreen = true
+    @ObservationIgnored private var waiting: [Input] = []
+    @ObservationIgnored private var sending: Task<Void, Never>?
+
+    func press(_ input: Input, send: @escaping @MainActor ([Input]) async throws -> Void) {
+        guard !failed else { return }
+        waiting.append(input)
+        guard sending == nil else { return }
+        sending = Task {
+            defer { sending = nil }
+            do {
+                while !waiting.isEmpty {
+                    let inputs = waiting
+                    waiting = []
+                    try await send(inputs)
+                }
+            } catch {
+                waiting = []
+                failed = true
+            }
         }
     }
+
+    /// Returns when every key clicked so far is out.
+    func finish() async { await sending?.value }
 }

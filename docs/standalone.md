@@ -388,13 +388,17 @@ MCP `request_user` with reason `device_locked`, or choose **Request Unlock on Ma
 browser. Respond at the terminal running `tether serve`. You can always unlock the device
 yourself and press Return, or type `decline`.
 
-On a team-signed, interactive standalone host with Touch ID and a Secure Enclave, the local
-terminal also offers these commands during a device unlock request.
+On a team-signed, interactive standalone host, the local terminal also offers these commands
+during a device unlock request.
 
-- `remember` opens a hidden prompt. Start with an empty passcode field on the device. Enter
-  four or six digits once. The server saves the code only when the device reports an unlock.
-  If it stays locked, check the device before typing `remember` again.
+- `remember` opens a hidden prompt. Enter four or six digits once. The server first removes
+  digits left in the device's passcode field, and saves the code only when the device reports an
+  unlock.
+  If it stays locked, check the device before typing `remember` again. Using the code then
+  needs Touch ID, so this requires enrolled Touch ID and a Secure Enclave.
+- `remember without touchid` does the same but keeps the code in the Keychain alone.
 - `touchid` requests local biometric authentication to use this device’s saved code once.
+- `unlock` uses a code saved without Touch ID.
 - `forget` removes the saved copy and leaves the handoff open.
 
 Only enter a code at the hidden prompt. Never put it on a command line or in a tool request.

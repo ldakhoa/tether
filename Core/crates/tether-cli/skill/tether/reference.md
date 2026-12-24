@@ -507,7 +507,7 @@ tether buffer stop
 - `request_user`: `message`*, `device`, `reason` (`authentication` | `device_locked` | `other`).
 
   For an unlock, send `{"device":"Test iPhone","reason":"device_locked","message":"Please unlock this device."}`.
-  The person can use Touch ID in the Mac mirror. Never include a passcode. Check the device after the handoff.
+  The person can use the Unlock keypad in the Mac mirror. Never include a passcode. Check the device after the handoff.
 
 ## Visual review
 

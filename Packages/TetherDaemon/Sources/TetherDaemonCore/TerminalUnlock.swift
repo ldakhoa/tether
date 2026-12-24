@@ -6,7 +6,11 @@ import TetherPhysical
 /// Only a local command at the attended server can start entry. No credential
 /// passes through the browser, the handoff message, arguments or command history.
 struct TerminalUnlock: Sendable {
-    enum Action: String, Sendable { case remember, touchid, forget }
+    enum Action: String, Sendable {
+        case remember, touchid, forget
+        case rememberWithoutTouchID = "remember without touchid"
+        case unlock
+    }
     let registry: DeviceRegistry
     let store: MirrorPasscode
     let output: DaemonOutput
@@ -23,9 +27,23 @@ struct TerminalUnlock: Sendable {
             return false
         }
         let state = await store.status(id)
-        guard state == (action == .remember ? .missing : .saved) else {
-            output.emit("handoff", state == .saved ? "Use touchid or forget the existing code first."
-                        : "No usable Touch ID entry. Check Touch ID and the saved code.")
+        let needed: MirrorPasscode.Status = switch action {
+        case .remember, .rememberWithoutTouchID, .forget: .missing
+        case .touchid: .saved
+        case .unlock: .savedWithoutTouchID
+        }
+        guard state == needed else {
+            let help = switch state {
+            case .saved: "A code is saved. Type touchid to use it, or forget to remove it."
+            case .savedWithoutTouchID: "A code is saved. Type unlock to use it, or forget to remove it."
+            case .missing: "No code is saved for this device. Type remember first."
+            case .unavailable: "The Keychain can’t be used now. Unlock the device manually."
+            }
+            output.emit("handoff", help)
+            return false
+        }
+        if action == .remember, !MirrorPasscode.isTouchIDAvailable {
+            output.emit("handoff", "Touch ID isn’t available. Type remember without touchid to save the code in the Keychain alone.")
             return false
         }
         guard let session = try await registry.session(for: id) as? PhysicalDeviceSession,
@@ -36,32 +54,27 @@ struct TerminalUnlock: Sendable {
         guard await session.readScreenState() == .locked, current() else { throw CancellationError() }
         let code: Passcode
         switch action {
-        case .remember:
+        case .remember, .rememberWithoutTouchID:
             try Task.checkCancellation()
             guard let entered = Self.readCode() else {
                 output.emit("handoff", "Enter four or six digits at the hidden prompt. Nothing was saved.")
                 return false
             }
             code = entered
-        case .touchid:
+        case .touchid, .unlock:
             code = try await store.load(id, name: device.name)
         case .forget: return false
         }
         try Task.checkCancellation()
         guard current() else { throw CancellationError() }
-        try await session.sendLockScreenInput(.showKeypad)
-        for byte in code.withText({ $0.utf8 }) {
-            try Task.checkCancellation()
-            guard current() else { throw CancellationError() }
-            try await session.sendLockScreenInput(.digit(Int(byte - 48)))
-        }
+        try await session.enterPasscode(code, showingKeypad: true)
         guard try await session.confirmsUnlock(), current() else {
             output.emit("handoff", "Still locked. Check the device before trying again.")
             return false
         }
         try Task.checkCancellation()
-        if action == .remember {
-            do { try await store.save(code, for: id) }
+        if action == .remember || action == .rememberWithoutTouchID {
+            do { try await store.save(code, for: id, name: device.name, requiringTouchID: action == .remember) }
             catch { output.emit("handoff", "Unlocked, but the passcode could not be saved.") }
         }
         return true
