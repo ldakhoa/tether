@@ -135,6 +135,13 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         assert.equal(says, LINUX ? `${abi === 'x86_64' ? 'linux-x86_64' : 'linux-arm64'}, gpu software` : 'abi_arm64')
         const abis = await fleet.abis()
         assert.ok(abis.startsWith(abi), abis)
+        // The guide says that a request for hardware graphics gets no such device.
+        const explained = async gpu => (await fleet.json(fleet.client(['devices', 'explain', '--platform', 'android',
+            '--require', `gpu=${gpu}`, '--json'], { status: null, env: { TETHER_HUB_URL: fleet.origin } }))).items.map(item => item.status)
+        if (LINUX) {
+            assert.deepEqual(await explained('software'), Array(slots).fill('ready'))
+            assert.deepEqual(await explained('hardware'), Array(slots).fill('incompatible'))
+        }
         return `${says}; runs ${abis}`
     })
 

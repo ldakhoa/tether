@@ -686,7 +686,7 @@ report identifies the source and actual value for each requested trait.
 For example, use `--require 'image=android-35.google_apis.arm64-v8a'`
 to match the exact Android catalog ID. A single-use worker can report
 `workerImage` and the Android ABI directly, and a running one on a Linux machine
-its `gpu` (`host` or `software`). For a required installed image,
+its `gpu` (`hardware` or `software`). For a required installed image,
 check that the source is `connector` and pass the same session ID and
 revision when claiming.
 [Operator declarations](fleet-device-control.md#device-profiles) describe the
