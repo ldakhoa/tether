@@ -558,6 +558,7 @@ impl Choice {
         let Some(program) = shared.admission_program() else {
             return Ok(Some(target));
         };
+        leave_slot_line(shared, key);
         let asking = self.asking.clone();
         let question = admitting::Question {
             request: &key.1,
@@ -623,6 +624,7 @@ impl Choice {
                 }
             };
             if let Some(program) = shared.admission_program() {
+                leave_slot_line(shared, key);
                 let asking = self.asking.clone();
                 let question = admitting::Question {
                     request: &key.1,
@@ -731,6 +733,15 @@ impl Choice {
             }
             tokio::time::sleep(LOOK / 4).await;
             self.look(shared, &key.0, selection);
+            // A Mac that joined since admission may turn out to offer something else.
+            if selection.until_my_turn && selection.creates() {
+                let mut entries = (shared.bookings.live)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = entries.get_mut(key) {
+                    self.note_openings(entry);
+                }
+            }
         }
         if selection.wait() == 0 {
             return self.at_once(shared, names, key, principal, selection).await;
@@ -935,6 +946,18 @@ impl Choice {
         changed
     }
 
+    /// Record matching slots with room for this kind of device. Once an attempt to
+    /// take a slot reports the account limit, let others pass until the next try.
+    pub(super) fn note_openings(&self, entry: &mut Entry) {
+        entry.openings = (self.openings.iter())
+            .filter(|opening| !self.at_limit && !opening.full)
+            .map(|opening| opening.host.clone())
+            .collect();
+        let named =
+            (self.criteria.as_ref()).is_some_and(|wanted| wanted.names.is_some() && !wanted.real);
+        entry.looked = (named || entry.selection.creates()).then_some(self.looked);
+    }
+
     /// Shows in the receipt and to listeners what the booking waits for. Returns how many
     /// bookings look for a device now.
     fn publish(
@@ -960,22 +983,28 @@ impl Choice {
             }
             entry.none = self.none();
             entry.line = line;
-            // One that may hold no more devices stands in nobody's way, nor does one at a Mac that
-            // has as many devices of its kind as it may.
-            entry.openings = (self.openings.iter())
-                .filter(|opening| !self.at_limit && !opening.full)
-                .map(|opening| opening.host.clone())
-                .collect();
-            // Told only now, when it did not take what it saw.
-            let named = (self.criteria.as_ref())
-                .is_some_and(|wanted| wanted.names.is_some() && !wanted.real);
-            entry.looked = (named || entry.selection.creates()).then_some(self.looked);
+            self.note_openings(entry);
             entry.note(shared);
         }
         entries
             .values()
             .filter(|entry| entry.choosing && entry.status == "pending")
             .count()
+    }
+}
+
+/// While the program decides on a device or slot already reserved for this booking,
+/// leave the other slots free. If it has to wait again, publish restores its place.
+fn leave_slot_line(shared: &Shared, key: &Key) {
+    let mut entries = (shared.bookings.live)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = entries.get_mut(key) {
+        entry.openings.clear();
+        entry.looked = None;
+        if entry.line.take().is_some() {
+            entry.note(shared);
+        }
     }
 }
 
