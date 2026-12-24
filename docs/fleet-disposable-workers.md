@@ -586,6 +586,149 @@ What differs from a Mac:
 - An agent that asks to shut the device down while it is still starting is refused, and can release
   the lease instead.
 
+## A Windows PC
+
+A Windows 11 PC lends Android emulators from inside the Windows Subsystem for Linux: the workers of a
+[Linux machine](#workers-on-a-linux-machine) run in a distribution of WSL 2, and nothing of Tether is
+installed in Windows. Every step below starts from an empty PC. It needs an x86-64 processor with
+VT-x or AMD-V turned on in the firmware, 16 GB of memory for one emulator, and about 30 GB free on
+drive C:. The distribution shows the size its disk may grow to, not what is left on that drive, so
+watch the space in Windows. Windows 10 does not give a distribution `/dev/kvm`.
+
+**1. Install the distribution.** In PowerShell as an administrator:
+
+```powershell
+wsl --install --distribution Ubuntu-24.04
+```
+
+Restart when Windows asks, open Ubuntu and choose an account name and password. `wsl --list
+--verbose` has to show version 2.
+
+**2. Give it memory.** WSL gets half of the PC's memory. Write
+`%UserProfile%\.wslconfig` when the devices need more:
+
+```ini
+[wsl2]
+memory=12GB
+```
+
+Leave out `nestedVirtualization`, or set it to `true`, its default. Run `wsl --shutdown` in
+PowerShell after each change of this file and open Ubuntu again.
+
+**3. Prepare Ubuntu.** In its terminal, as your own account and in your home folder, never under
+`/mnt/c`:
+
+```sh
+sudo apt update
+sudo apt install build-essential curl git unzip openjdk-17-jre-headless \
+  libxkbfile1 libdbus-1-3 libfontconfig1 libgl1 libnss3 libpulse0 libx11-6 libxcb1 \
+  libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6
+sudo usermod -aG kvm "$USER"
+sudo loginctl enable-linger "$USER"
+```
+
+Ubuntu 24.04 runs systemd already. In another distribution, `/etc/wsl.conf` may need the lines
+`[boot]` and `systemd=true`. Then run `wsl --shutdown` in PowerShell once, so that the services get
+the new group too.
+
+**4. Install the Android SDK for Linux.** The SDK of Android Studio in Windows does not work here.
+Download the Linux [command-line tools](https://developer.android.com/studio#command-line-tools-only)
+to your home folder in Ubuntu, then:
+
+```sh
+export ANDROID_HOME=$HOME/android-sdk
+mkdir -p "$ANDROID_HOME/cmdline-tools"
+unzip commandlinetools-linux-*_latest.zip -d "$ANDROID_HOME/cmdline-tools"
+mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+  platform-tools emulator 'system-images;android-35;google_apis;x86_64'
+echo 'export ANDROID_HOME=$HOME/android-sdk' >> ~/.profile
+```
+
+**5. Install `tether-fleet`** as on any Linux machine ([Install](fleet-cli.md#install)), with
+`~/.local/bin` on your `PATH`, and let it look at the machine:
+
+```sh
+tether-fleet doctor android --serve
+```
+
+It knows WSL and says what to change when the distribution is WSL 1, has no systemd or no
+`/dev/kvm`, has its SDK on a Windows drive, or lacks a library of the emulator.
+
+**6. Describe the workers.** Make the folder with `mkdir -p ~/fleet/tokens`. On the hub, `tether-hub
+host add "Windows PC"` prints a token. Save it in Ubuntu as `~/fleet/tokens/1`, and this file as `~/fleet/workers.json`, with your account's name in
+place of `someone`:
+
+```json
+{
+  "version": 1,
+  "hub": "https://fleet.example.com",
+  "pool": "/home/someone/fleet/pool",
+  "state": "/home/someone/fleet/state",
+  "tokens": "/home/someone/fleet/tokens",
+  "limits": { "total": 1, "ios": 0, "android": 1, "reserve_gb": 2, "approve": ["install_app"] },
+  "targets": [
+    { "baseline": "pixel@1", "ready": 1, "started": 1 }
+  ]
+}
+```
+
+`reserve_gb` is what the workers keep free. Its default of 6 GB is meant for a Mac somebody works on;
+Windows keeps its own memory outside of the distribution, so 2 GB are enough here. Each device counts
+4 GB. For another device add 1 to `total`, `android` and `ready`, and save a second token as
+`~/fleet/tokens/2`.
+
+```sh
+chmod 700 ~/fleet ~/fleet/tokens
+chmod 600 ~/fleet/workers.json ~/fleet/tokens/1
+tether-fleet worker setup ~/fleet/workers.json
+tether-fleet baseline create ~/fleet/pool pixel@1 \
+  --android phone@system-images/android-35/google_apis/x86_64/
+tether-fleet worker check ~/fleet/workers.json
+tether-fleet service install ~/fleet/workers.json
+```
+
+`check` also says when the distribution has less memory than the devices of the file count.
+
+**7. Keep the distribution running.** Windows ends a distribution about 15 seconds after the last
+program that Windows started in it, with every service inside, and starts none when the PC starts.
+A scheduled task does both. In PowerShell as an administrator, from the account that installed Ubuntu:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" `
+  -Argument '--distribution Ubuntu-24.04 --exec sleep infinity'
+$triggers = @(
+  New-ScheduledTaskTrigger -AtStartup
+  New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+)
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
+Register-ScheduledTask -TaskName 'Tether Fleet' -Action $action -Trigger $triggers `
+  -Settings $settings -Principal $principal
+Start-ScheduledTask -TaskName 'Tether Fleet'
+```
+
+The task needs nobody to be logged in and stores no password. It runs one program that does nothing,
+and looks every minute whether it still runs, so the distribution also comes back after
+`wsl --shutdown`. To stop lending, run `tether-fleet service stop workers` in Ubuntu, which waits for
+the devices in use, and then `Unregister-ScheduledTask -TaskName 'Tether Fleet'`. A PC that sleeps
+lends nothing: turn off sleep in Windows' power settings.
+
+**8. Borrow the first device.** `tether-fleet worker status ~/fleet/workers.json` shows the slot as
+`ready` once the emulator has started. On any computer with a
+[device control token](fleet-agents.md#2-create-a-token) that may use this PC:
+
+```sh
+tether-fleet login https://fleet.example.com
+tether-fleet borrow --platform android
+tether-fleet return
+```
+
+What a borrower can do is what a [Linux machine](#workers-on-a-linux-machine) offers. To see why
+something does not work, start with `tether-fleet doctor workers ~/fleet/workers.json` in Ubuntu, and
+see [A Windows PC lends nothing](fleet-troubleshooting.md#a-windows-pc-lends-nothing).
+
 ## Limit simultaneous disposable workers
 
 On one Mac, run participating workers under the same dedicated account.

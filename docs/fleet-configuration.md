@@ -686,7 +686,10 @@ It checks what a worker needs: the SDK with adb and the emulator, the system ima
 newest for this processor, `google_apis` before the Play Store), hardware acceleration (`/dev/kvm`
 present and openable by this user on Linux, the hypervisor on a Mac), free disk in your home folder
 (it fails below 4 GiB, where no emulator starts, and warns below 8 GiB), 4 GiB of memory, and
-whether the machine is itself virtual. A worker needs no JDK and no command-line tools. With
+whether the machine is itself virtual. On Linux it also names the libraries the emulator lacks: a
+failure when the emulator without a window, which a worker starts, cannot run. In
+[WSL](fleet-disposable-workers.md#a-windows-pc) it checks the distribution: WSL 2, systemd, and an SDK
+that is not on a Windows drive. A worker needs no JDK and no command-line tools. With
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
 

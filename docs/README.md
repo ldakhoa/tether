@@ -63,6 +63,8 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   program, and limit how many devices a token holds.
 - [Lab phones for agents and CI](fleet-lab-phones.md): enroll real iPhones, iPads and Android
   phones on a Mac, lend them to agents by pool and clean them after each hold.
+- [A Windows PC](fleet-disposable-workers.md#a-windows-pc): lend single-use Android emulators to
+  agents and CI from inside WSL 2.
 - [Capacity and single-use workers](fleet-disposable-workers.md): cap concurrent workers and run
   clean disposable simulators or emulators.
 - [The `tether-fleet` command](fleet-cli.md): upload builds, run flows, serve Fleet MCP and check
