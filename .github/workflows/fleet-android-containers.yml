@@ -1,0 +1,62 @@
+# Android system images as containers on a Docker engine, on a real one: a hosted Linux runner whose
+# kernel has binder. Everything here runs on a machine that is thrown away afterwards, because such
+# a container runs privileged.
+name: Fleet Android containers
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Scripts/fixtures/fleet-android-containers/**"
+      - ".github/workflows/fleet-android-containers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-android-containers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Android 15 for 64-bit processors, tag 15.0.0_64only-250627. Only this check uses it: Tether
+  # neither ships nor suggests an image.
+  ANDROID_CONTAINER_IMAGE: redroid/redroid@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
+
+jobs:
+  probe:
+    name: What an Android container does on this machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require a hosted x64 runner
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          test "$RUNNER_ARCH" = X64
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the sample app and the reader of its screen
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          Tools/LakesideDemo/build-android.sh "$RUNNER_TEMP/app"
+          Scripts/build-android-agent.sh
+      - name: Measure
+        env:
+          PROBE_IMAGE: ${{ env.ANDROID_CONTAINER_IMAGE }}
+          PROBE_OUT: ${{ runner.temp }}/fleet-android-containers
+        run: |
+          export PROBE_APK="$RUNNER_TEMP/app/LakesideDemo.apk"
+          export PROBE_DEX="$PWD/Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex"
+          Scripts/fixtures/fleet-android-containers/probe.sh
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-android-containers-probe
+          path: ${{ runner.temp }}/fleet-android-containers
+          if-no-files-found: warn
+          retention-days: 7
