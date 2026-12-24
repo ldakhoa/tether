@@ -206,6 +206,14 @@ the device list. After a restart of the hub the first connection records none.
 
 ### Tags from the hub
 
+In **Devices → Device tags**, administrators can search by device, Mac or tag. **Edit tags**
+replaces the tags from the hub. Clear the field to remove them. Check the device and Mac
+before saving. Waiting requests may no longer qualify.
+
+On **Resources**, administrators can see which problems need attention and how many
+agent slots each Mac is using. **Pause agents** lets existing work finish. People can still
+open devices. Choose **Resume agents** when the Mac is ready to accept new jobs.
+
 An administrator can give one device tags without touching its Mac:
 
 ```sh
