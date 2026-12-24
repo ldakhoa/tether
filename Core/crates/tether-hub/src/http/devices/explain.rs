@@ -28,6 +28,21 @@ fn blocker(code: Code, system: Option<HostSystem>) -> Value {
     json!({"code": code.word(), "message": message, "retryable": code.retryable()})
 }
 
+/// Why the device of `row` has no adb for a hold, for somebody who asked for a device with it.
+fn without_adb(row: &Value) -> &'static str {
+    let can = |name: &str| {
+        (row["capabilities"].as_array())
+            .is_some_and(|names| names.iter().any(|listed| listed == name))
+    };
+    if row["kind"] != "emulator" {
+        "Only an Android emulator has adb for the one who holds it."
+    } else if !can("agents_only") || !can("single_use") {
+        "adb is offered only on an emulator that is deleted when its hold ends, because no cleanup finds everything a shell can leave behind."
+    } else {
+        "The owner of its machine did not turn adb on with --fleet-agent-adb, or your token's pool does not allow it."
+    }
+}
+
 pub(super) fn fields(uri: &http::Uri) -> Option<Map<String, Value>> {
     let mut fields = Map::new();
     for (key, value) in form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
@@ -58,6 +73,16 @@ impl Evaluation {
         let unknown = (!self.unknown.is_empty()).then_some(Code::Unreported);
         refuted.into_iter().chain(unknown)
     }
+}
+
+/// What stands in the way when adb is all that the first device lacks: the sentence its
+/// `requirements` blocker ends with.
+fn lacks_adb_alone(items: &[Value]) -> Option<String> {
+    let row = (items.iter()).find(|row| row["missing"] == json!(["adb"]))?;
+    let blockers = row["blockers"].as_array()?;
+    let blocker = blockers.iter().find(|one| one["code"] == "requirements")?;
+    let message = blocker["message"].as_str()?;
+    (message.ends_with(without_adb(row))).then(|| without_adb(row).to_owned())
 }
 
 /// What the Mac of `row` measured of the trait `key`: one value, or every architecture the device
@@ -272,6 +297,9 @@ pub(super) async fn report(
             }
         }
         found.missing = missing;
+        let without_adb = (checks.iter())
+            .any(|(key, check)| key == "adb" && !check.matches(&row))
+            .then(|| without_adb(&row));
         let mut blockers = Vec::new();
         if revision.as_ref().is_some_and(|rev| row["revision"] != *rev) {
             blockers.push(Code::StaleRevision);
@@ -295,7 +323,16 @@ pub(super) async fn report(
         row["unknown"] = json!(found.unknown);
         let reason = blockers.first().map_or("available", |code| code.word());
         let system = HostSystem::from_word(row["hostSystem"].as_str());
-        row["blockers"] = blockers.iter().map(|code| blocker(*code, system)).collect();
+        row["blockers"] = (blockers.iter())
+            .map(|code| {
+                let mut blocker = blocker(*code, system);
+                if let (Code::Requirements, Some(why)) = (code, without_adb) {
+                    let message = blocker["message"].as_str().unwrap_or_default();
+                    blocker["message"] = format!("{message} {why}").into();
+                }
+                blocker
+            })
+            .collect();
         row["status"] = match reason {
             "available" => "ready",
             "requirements" | "mac_not_for_agents" | "wrong_target" | "wrong_abi" | "os_too_old" => {
@@ -410,6 +447,11 @@ pub(super) async fn report(
             .any(|row| row["reason"] == "mac_not_for_agents")
     {
         "This hub gives agents only devices on Macs that serve agents alone. Choose another device."
+    } else if status == "incompatible"
+        && let Some(why) = lacks_adb_alone(&items)
+    {
+        lacking = why;
+        lacking.as_str()
     } else {
         advice
     };

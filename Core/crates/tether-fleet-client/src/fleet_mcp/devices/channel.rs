@@ -1,10 +1,12 @@
-//! The lease channel of the connection that holds a device, which `device_files`, `device_ports`
-//! and `run_in_guest` share. It is asked for on the first call and kept with the connection; a
-//! channel that ended is replaced on the next call, never by retrying the call that saw it end.
+//! The lease channel of the connection that holds a device, which `device_files`, `device_ports`,
+//! `run_in_guest` and `device_adb` share. It is asked for on the first call and kept with the
+//! connection; a channel that ended is replaced on the next call, never by retrying the call that
+//! saw it end.
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 use tether_hub_link::dial::Dialer;
+use tether_hub_link::lease::Feature;
 use tether_hub_link::refusal::{Code, Refusal};
 use tokio_util::sync::CancellationToken;
 
@@ -89,7 +91,7 @@ pub(super) async fn open<'a>(
             }
             grant = request_grant(&mut connection.stream) => grant,
         };
-        let grant = match grant {
+        let mut grant = match grant {
             Ok(grant) => grant,
             Err(ChannelError::ConnectionLost) => {
                 state.current = None;
@@ -97,6 +99,11 @@ pub(super) async fn open<'a>(
             }
             Err(error) => return Err(refused(error)),
         };
+        // The hub does not know what the options here allow. adb can ask for ports too, and a rule
+        // it opens leads the device to this machine.
+        if !state.ports {
+            grant.allow.retain(|feature| *feature != Feature::Ports);
+        }
         let channel = LeaseChannel::open_within(dialer, token, &grant, cancel, OPEN_LIMIT)
             .await
             .map_err(refused)?

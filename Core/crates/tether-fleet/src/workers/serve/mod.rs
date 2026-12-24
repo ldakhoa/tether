@@ -4,6 +4,7 @@
 //! drain, a release, a crash and a lost hub. It opens no local socket and no page; agents reach
 //! the device through the hub alone.
 mod actions;
+mod adb;
 mod approvals;
 mod events;
 mod hold;

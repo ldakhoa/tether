@@ -70,11 +70,11 @@ impl LeaseChannel {
         if answer.code == Code::Ready {
             let mut writer = DataWriter::new(&mut stream);
             for chunk in input.chunks(MAX_CHUNK) {
-                if within(self.stall, writer.write(chunk)).await.is_err() {
+                if within(self.line.stall, writer.write(chunk)).await.is_err() {
                     return Err(refusal_after_write(&mut stream).await);
                 }
             }
-            if within(self.stall, writer.finish()).await.is_err() {
+            if within(self.line.stall, writer.finish()).await.is_err() {
                 return Err(refusal_after_write(&mut stream).await);
             }
             answer = self.next_answer(&mut stream).await?;
@@ -87,12 +87,12 @@ impl LeaseChannel {
         }
         Ok(Running {
             stream,
-            stall: self.stall,
+            stall: self.line.stall,
         })
     }
 
     async fn next_answer(&self, stream: &mut mux::Stream) -> Result<Answer, ChannelError> {
-        data::receive_head(stream, self.stall)
+        data::receive_head(stream, self.line.stall)
             .await
             .map_err(|_| ChannelError::Unknown)
     }

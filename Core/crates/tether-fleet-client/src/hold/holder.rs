@@ -165,6 +165,9 @@ pub(super) struct Permissions {
     pub guest_commands: bool,
     #[serde(default)]
     pub save_baseline: bool,
+    /// Whether `device adb` may open an adb server on this machine.
+    #[serde(default)]
+    pub adb: bool,
     pub screenshots: bool,
     pub installs: bool,
     #[serde(default)]
@@ -192,6 +195,7 @@ impl Permissions {
             (self.logs, "allow-logs"),
             (self.guest_commands, "allow-guest-commands"),
             (self.save_baseline, "allow-save-baseline"),
+            (self.adb, "allow-adb"),
             (self.share_live, "share-live"),
             (self.live_grid, "live-grid"),
             (self.share_verified_flows, "share-verified-flows"),
@@ -212,6 +216,7 @@ impl Permissions {
             logs: self.logs,
             guest_commands: self.guest_commands,
             save_baseline: self.save_baseline,
+            adb: self.adb,
             physical,
             recordings: self.recordings,
             // The command reads a flow file itself and sends its text.
@@ -1014,6 +1019,13 @@ impl Holder {
             };
             return Answer::failed(outcome, &problem);
         }
+        if tool == "device_adb" {
+            // `device env` leads other shells to it.
+            let opened = (text.as_deref())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|answer| serde_json::from_value(answer["adb"].clone()).ok());
+            self.update(|record| record.adb = opened);
+        }
         Answer {
             outcome: "done".into(),
             code,
@@ -1077,7 +1089,10 @@ fn reason(result: &CallToolResult) -> Option<Refusal> {
 /// too says something else here, so the exit status does not come from the word.
 fn channel_refusal(tool: &str, result: &CallToolResult, message: &str) -> Option<Answer> {
     use tether_hub_link::lease::Code;
-    if !matches!(tool, "device_files" | "device_ports" | RUN_IN_GUEST) {
+    if !matches!(
+        tool,
+        "device_files" | "device_ports" | "device_adb" | RUN_IN_GUEST
+    ) {
         return None;
     }
     #[derive(Deserialize)]
@@ -1144,6 +1159,7 @@ pub(super) fn command(tool: &str) -> String {
         "stop_recording" => "record stop",
         "device_files" => "files",
         "device_ports" => "ports",
+        "device_adb" => "adb",
         RUN_IN_GUEST => "shell",
         SAVE_BASELINE => "save-baseline",
         "disconnect_device" | "disconnect" => "disconnect",
@@ -1219,6 +1235,7 @@ fn missing_permission(tool: &str, arguments: &Map<String, Value>) -> String {
         "uninstall_app" => "--allow-installs",
         "device_files" => "--allow-files FOLDER",
         "device_ports" => "--allow-ports",
+        "device_adb" => "--allow-adb",
         guest::APP | guest::STATE => "--allow-device-changes",
         guest::LOGS => "--allow-logs",
         RUN_IN_GUEST => "--allow-guest-commands",
@@ -2092,6 +2109,7 @@ async fn finish(holder: &Holder, mut answers: JoinSet<()>) {
         record.state = "ended".into();
         record.ended_at = Some(now());
         record.reason = Some(reason.clone());
+        record.adb = None;
         // An action that never answered must not look as if it still ran.
         if let Some(last) = &mut record.last_action
             && last.outcome == "running"
@@ -2129,6 +2147,7 @@ mod tests {
         assert!(missing("restart_with_build").contains("--allow-clear-state"));
         assert!(missing("device_files").contains("--allow-files FOLDER"));
         assert!(missing("device_ports").contains("--allow-ports"));
+        assert!(missing("device_adb").contains("--allow-adb"));
         assert_eq!(command("restart_with_build"), "device restart");
         assert_eq!(command("hide_keyboard"), "device keyboard hide");
         assert!(booking_ended("busy").contains("--wait"));
@@ -2284,6 +2303,10 @@ mod tests {
         assert_eq!(
             refused("device_files", "needs_approval").unwrap().code,
             exit::NOBODY_HERE
+        );
+        assert_eq!(
+            refused("device_adb", "not_allowed").unwrap().code,
+            exit::FAILED
         );
         assert_eq!(
             refused(RUN_IN_GUEST, "needs_approval").unwrap().code,

@@ -25,6 +25,10 @@ struct Daemon {
     taken: AtomicUsize,
 }
 
+/// What the daemon says about its device.
+const BANNER: &[u8] = b"device::ro.product.name=sdk phone;ro.product.model=Test;\
+    ro.product.device=emu64a;features=shell_v2,cmd,delayed_ack,track_app,abb_exec\0";
+
 struct Dial(Arc<Daemon>);
 
 #[async_trait::async_trait]
@@ -39,6 +43,7 @@ impl AdbDial for Dial {
         Some(AdbSocket {
             socket: Box::new(ours),
             max_payload: 4096,
+            banner: BANNER.to_vec(),
         })
     }
 }
@@ -415,6 +420,7 @@ async fn a_daemon_that_floods_and_does_not_read_loses_the_connection() {
     let link = Link::start(AdbSocket {
         socket: Box::new(ours),
         max_payload: 4096,
+        banner: Vec::new(),
     });
     assert_eq!(link.shared.out.max_capacity(), MAX_QUEUED);
     let flood = async {
@@ -486,7 +492,10 @@ async fn signs_in_with_the_macs_key_once() {
         let (ours, theirs) = tokio::io::duplex(4096);
         let daemon = tokio::spawn(greet(theirs, asks));
         let adb = sign_in(Box::new(ours), &login).await;
-        assert_eq!(adb.map(|adb| adb.max_payload), welcome.then_some(4096));
+        assert_eq!(
+            adb.map(|adb| (adb.max_payload, adb.banner)),
+            welcome.then(|| (4096, b"device::".to_vec()))
+        );
         let _ = daemon.await.unwrap();
     }
 }
@@ -508,4 +517,52 @@ async fn a_port_that_went_to_another_emulator_is_not_used() {
     assert!(!dial(vec![port + 1, port]).await, "it moved");
     assert!(!dial(vec![port]).await, "it stopped");
     assert!(!dial(vec![]).await);
+}
+
+// MARK: The services of adb
+
+#[tokio::test(start_paused = true)]
+async fn services_share_a_connection_that_has_no_rules() {
+    let daemon = Arc::new(Daemon::default());
+    let adb = EmulatorAdb::with_dial(Arc::new(Dial(daemon.clone())));
+    let about = adb.about().await.unwrap();
+    assert_eq!(about.product, "sdk_phone");
+    assert_eq!(about.features, ["shell_v2", "cmd", "abb_exec"]);
+    let mut echo = adb.open("tcp:9000").await.ok().unwrap();
+    echo.write_all(b"hello").await.unwrap();
+    let mut read = [0; 5];
+    echo.read_exact(&mut read).await.unwrap();
+    assert_eq!(&read, b"hello");
+    // The daemon refuses one, and the others go on.
+    let refused = adb.open("shell:unknown").await.err();
+    assert_eq!(refused, Some(Code::DeviceFailed));
+    echo.write_all(b"still").await.unwrap();
+    echo.read_exact(&mut read).await.unwrap();
+    assert_eq!(&read, b"still");
+    assert_eq!(daemon.dialled.load(Ordering::SeqCst), 1);
+    // A connection the daemon wants to open here leads nowhere.
+    let rule = ("tether:8081".to_owned(), 0);
+    daemon.rules.lock().unwrap().insert(8081, rule);
+    daemon.arrive(8081, 7);
+    settle().await;
+    assert!(daemon.heard.lock().unwrap().is_empty());
+    let long = "a".repeat(4096);
+    assert_eq!(adb.open(&long).await.err(), Some(Code::DeviceFailed));
+    assert!(!daemon.services.lock().unwrap().contains(&long));
+}
+
+#[tokio::test(start_paused = true)]
+async fn services_open_again_after_the_device_restarted_and_not_after_the_hold() {
+    let daemon = Arc::new(Daemon::default());
+    let adb = EmulatorAdb::with_dial(Arc::new(Dial(daemon.clone())));
+    let mut echo = adb.open("tcp:9000").await.ok().unwrap();
+    daemon.connections.lock().unwrap().clear();
+    assert_eq!(echo.read(&mut [0]).await.unwrap(), 0);
+    let mut echo = adb.open("tcp:9000").await.ok().unwrap();
+    assert_eq!(daemon.dialled.load(Ordering::SeqCst), 2);
+    adb.close().await;
+    assert_eq!(echo.read(&mut [0]).await.unwrap(), 0);
+    assert_eq!(adb.open("tcp:9000").await.err(), Some(Code::Ended));
+    assert_eq!(adb.about().await.err(), Some(Code::Ended));
+    assert_eq!(daemon.dialled.load(Ordering::SeqCst), 2);
 }

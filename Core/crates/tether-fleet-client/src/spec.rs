@@ -55,6 +55,8 @@ pub struct FleetDeviceAccess {
     pub guest_commands: bool,
     /// Offer `save_baseline`, from `--allow-save-baseline`.
     pub save_baseline: bool,
+    /// Offer `device_adb`, from `--allow-adb`.
+    pub adb: bool,
     pub recordings: bool,
     pub flow_files: bool,
     pub save_flows: bool,
@@ -126,6 +128,7 @@ impl FleetDeviceAccess {
                 "allow-logs",
                 "allow-guest-commands",
                 "allow-save-baseline",
+                "allow-adb",
                 "physical",
             ] {
                 if parsed.has(flag) || parsed.value(flag).is_some() {
@@ -153,6 +156,7 @@ impl FleetDeviceAccess {
             logs: parsed.has("allow-logs"),
             guest_commands: parsed.has("allow-guest-commands"),
             save_baseline: parsed.has("allow-save-baseline"),
+            adb: parsed.has("allow-adb"),
             recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
             save_flows: parsed.has("allow-save-flows"),

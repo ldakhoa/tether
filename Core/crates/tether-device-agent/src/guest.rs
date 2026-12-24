@@ -42,6 +42,9 @@ pub(crate) struct Guest {
     pub(crate) restore: Arc<Restore>,
     /// Whether a person allowed commands in this hold's emulator ([`crate::commands`]).
     pub(crate) commands_allowed: AtomicBool,
+    /// Whether the holder used adb on this hold's emulator ([`crate::adb`]), which is as good as a
+    /// command. It says nothing about `run_in_guest`, which still asks.
+    pub(crate) adb_used: AtomicBool,
     /// Whether the emulator's web traffic goes to its holder's machine ([`crate::egress`]), which
     /// works without any network of the emulator.
     pub(crate) led_away: AtomicBool,
@@ -94,6 +97,7 @@ impl Guest {
             lease,
             restore,
             commands_allowed: AtomicBool::new(false),
+            adb_used: AtomicBool::new(false),
             led_away: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             may_be_offline: AtomicBool::new(false),
@@ -160,7 +164,7 @@ impl Guest {
     }
 
     /// The held device, when it is an Android emulator that goes away with the hold. The hub
-    /// offers no other one for commands or egress, and this does not rely on it.
+    /// offers no other one for commands, adb or egress, and this does not rely on it.
     pub(crate) async fn disposable_emulator(&self) -> Result<DeviceDescriptor, Code> {
         let devices = self.tools.registry.devices(false).await;
         let device = devices

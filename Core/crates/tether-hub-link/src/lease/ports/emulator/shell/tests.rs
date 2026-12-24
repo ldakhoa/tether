@@ -39,6 +39,7 @@ impl AdbDial for Dial {
         Some(AdbSocket {
             socket: Box::new(ours),
             max_payload: MAX_PAYLOAD,
+            banner: Vec::new(),
         })
     }
 }

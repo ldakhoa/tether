@@ -33,6 +33,7 @@ use crate::http_client::HttpClient;
 use crate::problem::describe;
 use crate::spec::FleetDeviceAccess;
 
+mod adb;
 mod channel;
 pub(crate) mod commands;
 mod fetched;
@@ -360,6 +361,9 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
             &["name"],
         );
     }
+    if access.adb {
+        add("device_adb", adb::DESCRIPTION, json!({}), &[]);
+    }
     add(
         "disconnect_device",
         "Release this device. The Mac may shut it down if this session started it.",
@@ -537,6 +541,9 @@ pub(crate) struct Connection {
     routing: Option<String>,
     /// The booking this connection attached, where a caller named one.
     booking: Option<String>,
+    /// Whether adb was opened on this hold. It stays so when the lease channel ends: what the
+    /// tools did to the device by then stays too.
+    adb_opened: bool,
 }
 
 pub(crate) struct Devices {
@@ -576,8 +583,10 @@ const IDLE_LIMITS: usize = 4096;
 #[derive(Default)]
 struct State {
     current: Option<Box<Connection>>,
-    /// The lease channel of the current connection, once `device_files`, `device_ports` or
-    /// `run_in_guest` asked for it.
+    /// `--allow-ports`. A lease channel is opened without ports otherwise, whatever its tool.
+    ports: bool,
+    /// The lease channel of the current connection, once `device_files`, `device_ports`,
+    /// `run_in_guest` or `device_adb` asked for it.
     channel: Option<channel::Open>,
     videos: video::Budget,
     capture: Option<Capture>,
@@ -591,6 +600,13 @@ impl State {
             .as_ref()
             .zip(self.capture.as_ref())
             .is_some_and(|(connection, capture)| connection.id == capture.session)
+    }
+
+    /// Whether connection `id` holds a device that adb was opened on.
+    fn adb_opened(&self, id: &str) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|connection| connection.id == id && connection.adb_opened)
     }
 
     fn set_capture(&mut self, id: &str, capture: bool) {
@@ -1026,7 +1042,10 @@ impl Devices {
             share_live: access.share_live,
             live_grid: access.live_grid,
             share_verified_flows: access.share_verified_flows,
-            state: Default::default(),
+            state: Arc::new(Mutex::new(State {
+                ports: access.ports,
+                ..State::default()
+            })),
             idle: Default::default(),
             starts: Default::default(),
             queue_waits: Default::default(),
@@ -1247,6 +1266,18 @@ impl Devices {
             .await;
             return result.map_err(|()| invalid());
         }
+        if name == "device_adb" {
+            let result = adb::call(
+                &mut state,
+                &self.dialer,
+                &crate::token::current(&self.token),
+                &id,
+                arguments,
+                cancel,
+            )
+            .await;
+            return result.map_err(|()| invalid());
+        }
         if name == commands::RUN_IN_GUEST {
             let result = commands::call(
                 &mut state,
@@ -1458,6 +1489,9 @@ impl Devices {
                 return Ok(failure(
                     "Capture is already open. Preserve it or explicitly discard it before requesting another reset.",
                 ));
+            }
+            if state.adb_opened(&id) {
+                return Ok(failure(adb::NO_CAPTURE));
             }
             let result = play(&mut state, Job::Reset(build), cancel).await;
             state.update_expiry(&self.state);
@@ -1692,6 +1726,9 @@ impl Devices {
                             && (revision.is_none() || revision == connection.revision.as_deref())
                     })
                 {
+                    if enabled && state.adb_opened(&id) {
+                        return Err(adb::NO_CAPTURE);
+                    }
                     if let (Some(typing), Some(connection)) = (typing, state.current.as_mut()) {
                         connection.typing = typing;
                     }
@@ -2058,6 +2095,7 @@ impl Connection {
                         keep_nothing: false,
                         routing: routing.filter(|rule| matches!(rule.as_str(), "list" | "warm")),
                         booking: None,
+                        adb_opened: false,
                     },
                     index,
                     cold,
@@ -2133,6 +2171,7 @@ impl Connection {
                 keep_nothing: false,
                 routing: None,
                 booking: None,
+                adb_opened: false,
             }),
             Reply::Failed { message } => Err(OpenError::Refused(message, None)),
             Reply::Waiting { reason } => Err(OpenError::Waiting(reason)),
@@ -2308,6 +2347,7 @@ mod tests {
         FleetDeviceAccess {
             files: None,
             ports: false,
+            adb: false,
             hosts: None,
             egress: false,
             device_changes: false,

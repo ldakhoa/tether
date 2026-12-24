@@ -49,6 +49,7 @@ const WORKER_OPTIONS: &[&str] = &[
     "--fleet-worker-warm",
     "--fleet-worker-idle",
     "--fleet-worker-limit",
+    "--fleet-agent-adb",
 ];
 
 const WORKER_REASON: &str = "it makes a disposable worker that ends by itself after its leases, and a service is not started again after a clean end. Run disposable workers with tether service install workers <workers.json>.";

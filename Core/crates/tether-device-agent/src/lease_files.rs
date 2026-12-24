@@ -1,7 +1,8 @@
-//! What a held virtual device does for its lease: reach its ports ([`crate::ports`]), copy a file
-//! into or out of an app's data folder, add a photo or video, install a build. All but the ports
-//! run through the Mac's own tools with the hold's session, so the Mac's approval questions apply
-//! as they do to any agent: a declined or unanswered question is reported as such, never bypassed.
+//! What a held virtual device does for its lease: reach its ports ([`crate::ports`]) and an
+//! emulator's adb ([`crate::adb`]), copy a file into or out of an app's data folder, add a photo
+//! or video, install a build. The files and the build go through the Mac's own tools with the
+//! hold's session, so the Mac's approval questions apply as they do to any agent: a declined or
+//! unanswered question is reported as such, never bypassed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use tether_core::tools::lease_operation::{
 };
 use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
 use tether_core::tools::{ToolFailure, ToolHost, ToolOutput, ToolSession};
+use tether_hub_link::lease::adb::AdbDevice;
 use tether_hub_link::lease::commands::CommandDevice;
 use tether_hub_link::lease::ports::PortDevice;
 use tether_hub_link::lease::screen::ScreenDevice;
@@ -24,6 +26,7 @@ use tether_hub_link::lease::server::{End, LeaseDevice, Outcome};
 use tether_hub_link::lease::{Code, DeviceOperation};
 use tokio_util::sync::CancellationToken;
 
+use crate::adb::{AdbHost, HeldAdb};
 use crate::egress::Egress;
 use crate::guest::Guest;
 use crate::ports::{DevicePorts, HeldPorts};
@@ -36,6 +39,8 @@ pub(crate) struct LeaseFiles {
     pub(crate) lease: Arc<dyn DeviceHolds>,
     /// What the Mac knows of its devices' ports, when its owner lets agents use them.
     pub(crate) ports: Option<Arc<dyn DevicePorts>>,
+    /// How the machine reaches its emulators' adb, when its owner lets agents use it.
+    pub(crate) adb: Option<Arc<dyn AdbHost>>,
     /// The hold's steps inside the device.
     pub(crate) guest: Option<Arc<Guest>>,
     /// The shell of a held emulator.
@@ -155,6 +160,11 @@ impl LeaseDevice for LeaseFiles {
 
     fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
         self.screen.clone()
+    }
+
+    fn adb(&self) -> Option<Arc<dyn AdbDevice>> {
+        let held = HeldAdb::new(self.guest.clone()?, self.adb.clone()?);
+        Some(Arc::new(held))
     }
 
     async fn run(&self, operation: DeviceOperation, cancel: CancellationToken) -> Outcome {
@@ -337,6 +347,7 @@ mod tests {
             device: ID.into(),
             lease: hold.clone(),
             ports: None,
+            adb: None,
             guest: None,
             commands: None,
             screen: None,

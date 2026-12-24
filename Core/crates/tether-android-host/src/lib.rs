@@ -25,6 +25,7 @@ pub mod ports;
 pub mod process;
 pub mod reader;
 pub mod sdk;
+pub mod services;
 pub mod session;
 pub mod tree;
 pub mod world;

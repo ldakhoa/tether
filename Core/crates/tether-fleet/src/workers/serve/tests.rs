@@ -7,17 +7,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tether_android_host::LeaseRequest;
 use tether_android_host::avd::GpuMode;
 use tether_android_host::host::{Fill, Made};
 use tether_android_host::sdk::SystemImage;
+use tether_android_host::{Isolation, LeaseRequest};
 use tether_core::device::DeviceBackend;
 use tether_core::model::{
     Capabilities, DeviceDescriptor, DeviceKind, DevicePlatform, DeviceState, SimulatorDetails,
 };
 use tether_core::testing::FakeBackend;
-use tether_device_agent::{AgentHost, HoldAnswer, HoldRequest};
+use tether_device_agent::{AdbHost, AgentHost, HoldAnswer, HoldRequest};
 use tether_fleet_client::worker::Baseline;
+use tether_hub_link::connector::HostActions;
+use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::adb::AdbDevice;
 use tokio::sync::{Notify, mpsc};
 
 use super::actions::{Host, Measured};
@@ -38,6 +41,8 @@ struct FakeMachine {
     crashed: AtomicBool,
     starts: AtomicUsize,
     retired: AtomicUsize,
+    /// The device was asked for without a network.
+    offline: AtomicBool,
     /// A start waits here until a test lets it go on.
     gate: Option<Notify>,
     cannot_make: bool,
@@ -70,6 +75,7 @@ impl Default for FakeMachine {
             crashed: AtomicBool::default(),
             starts: AtomicUsize::default(),
             retired: AtomicUsize::default(),
+            offline: AtomicBool::default(),
             gate: None,
             cannot_make: false,
             cannot_retire: false,
@@ -94,7 +100,8 @@ impl Machine for FakeMachine {
         Ok(())
     }
 
-    async fn make(&self, _: &LeaseRequest, _: Option<Fill>) -> Result<Made, String> {
+    async fn make(&self, request: &LeaseRequest, _: Option<Fill>) -> Result<Made, String> {
+        self.offline.store(request.block_network, SeqCst);
         if self.cannot_make {
             return Err("The image is damaged.".into());
         }
@@ -141,8 +148,18 @@ impl Machine for FakeMachine {
         self.backend.clone()
     }
 
+    fn adb(self: Arc<Self>) -> Arc<dyn AdbHost> {
+        self
+    }
+
     fn versions(&self) -> Vec<String> {
         vec!["Android 15 (API 35)".into()]
+    }
+}
+
+impl AdbHost for FakeMachine {
+    fn emulator(&self, _: String) -> Arc<dyn AdbDevice> {
+        unreachable!("no agent asks this machine for adb")
     }
 }
 
@@ -317,6 +334,29 @@ async fn a_device_serves_one_lease_and_then_its_place_is_free() {
     assert_eq!(retired["device"], DEVICE);
     assert_eq!(retired["pool_slot"], "1");
     assert_eq!(retired["worker_generation"], lines[0]["worker_generation"]);
+}
+
+#[tokio::test]
+async fn adb_is_offered_only_when_the_worker_was_told_to() {
+    for (more, offered) in [
+        (&[][..], &[][..]),
+        (&["--fleet-agent-adb"], &[Feature::Adb]),
+    ] {
+        let (mut bench, life) = Bench::start(FakeMachine::default(), &[], more);
+        let host = bench.host().await;
+        assert_eq!(host.lease().unwrap().features, offered);
+        // What the hub asks of a device before it offers adb on it.
+        assert!(host.agents_only() && host.single_use());
+        // A shell can take away rules inside Android, so with adb they are never all there is.
+        let offline = bench.machine.offline.load(SeqCst);
+        if more.is_empty() {
+            assert!(!offline);
+        } else {
+            assert_eq!(Isolation::of(offline), Isolation::Machine);
+        }
+        bench.stopper.stop();
+        ended(life).await.unwrap();
+    }
 }
 
 #[tokio::test]

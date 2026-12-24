@@ -815,6 +815,11 @@ it, uses the device, renews it up to its own limit and cancels it. It sees no ot
 none and cannot be handed on. Files, ports, adb, commands, the live screen (`screen`) and egress stay
 closed to it unless you name them in `--allow`, and an install needs the same approval as yours.
 
+`adb` gives the other side a shell on the device, and nobody is asked about what runs there: it can
+install apps, read what your apps stored and change the device until the hold ends. So can a command
+with `commands`, which the Mac may ask about. Name either only for somebody you would give the device
+itself, and put nothing in the device first that they should not see.
+
 A booking has one connection to its device, whoever makes it. So hand it over before anybody
 attached: whoever attaches first has the device, and if that is you the secret stops working. It
 also ends with the booking, with your token and when you make another. `revoke-handover` ends it, and
@@ -1916,8 +1921,14 @@ and `TETHER_PLATFORM`, which is `ios` or `android` as `tether-fleet run` sets it
 without a booking has no `TETHER_FLEET_BOOKING`.
 `--shell fish` and `--shell powershell` write those shells' form, and `--shell json` or `--json`
 one object. Nothing in it grants access: every command still reads your own token. For a session
-that has ended it prints nothing on standard output and exits with 8. It gives no `adb` or
-`simctl` address: those programs on your computer do not reach the held device.
+that has ended it prints nothing on standard output and exits with 8.
+
+Once `tether-fleet device adb` opened [adb on a held
+emulator](fleet-files-and-ports.md#adb-on-a-held-emulator), `device env` also sets
+`ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_PORT` and `ANDROID_SERIAL`, so that your own `adb`, Gradle,
+Maestro or Appium in that shell uses the held device. It does not open adb itself. When adb ended
+before the hold it leaves them out and says so on standard error. There is no such address for
+`simctl`: use the `device` commands on a simulator.
 
 One action runs at a time; a second is refused. A command stopped with Control-C leaves its
 action running: `device status` shows its outcome, and `device disconnect` stops it, releases the
@@ -2003,7 +2014,8 @@ commands, it ends its command when you stop it with Control-C.
 
 `connect --allow-files FOLDER` and `connect --allow-ports` let the session keep
 [files on the held device's Mac](fleet-files-and-ports.md) and connect its `localhost` ports with
-this machine, where the Mac and the pool offer that. They are for virtual devices, not for
+this machine, where the Mac and the pool offer that. `--allow-adb` leads `adb` and the tools
+built on it to a held single-use Android emulator. They are for virtual devices, not for
 `--physical`.
 
 ```sh
@@ -2030,6 +2042,7 @@ tether-fleet device reverse --close 8081
 | `device reverse --close DEVICE_PORT`, `device forward --close DEVICE_PORT` | Ends that rule and its connections. |
 | `device egress on`, `device egress off` | Leads the web traffic of an Android emulator that is deleted with its hold through this machine, and ends that. Needs `connect --allow-ports --allow-egress` ([what goes through](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine)). |
 | `device ports` | The rules, and why one ended or its last connection failed. |
+| `device adb [NAME]` | Prints the environment that leads [adb, Gradle, Maestro or Appium](fleet-files-and-ports.md#adb-on-a-held-emulator) of this machine to the held emulator, as `export` lines for `eval "$(tether-fleet device adb)"`. `--json` prints them as JSON. The server behind it lasts until the session ends. |
 
 `device connect NAME --allow-installs --install-url URL` downloads an `.apk`, holds an Android
 emulator and installs it, where the Mac and the pool offer files. A download that fails holds
@@ -2041,7 +2054,7 @@ code, such as `(port_in_use)`. These codes are the lease channel's own, and the 
 [lists them](fleet-files-and-ports.md#when-something-is-refused): `declined` exits with status 4,
 `needs_approval` with 7 and every other one with 1. The holder keeps the rules open between commands
 and closes them when the session ends. A forwarded port is open to every program and user of this
-machine while the rule lasts.
+machine while the rule lasts, and the adb server while the session does.
 
 The holder keeps its files in `$XDG_STATE_HOME/tether/fleet-devices` (`~/.local/state/…` without
 it), a folder only you can open: a record per session, a lock that tells a live holder from one
@@ -2128,6 +2141,8 @@ For its [ports](fleet-files-and-ports.md#the-device_ports-tool), add `--allow-po
 [a private host](fleet-files-and-ports.md#reach-a-private-host-from-the-app) this machine reaches,
 and `--allow-egress` lets it lead
 [an emulator's web traffic](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine) there.
+For [adb](fleet-files-and-ports.md#adb-on-a-held-emulator) on a single-use Android emulator, add
+`--allow-adb`; its machine needs `--fleet-agent-adb`.
 
 To [work inside the held device](fleet-device-control.md#work-inside-the-held-device), add
 `--allow-device-changes`, `--allow-logs` or `--allow-guest-commands` to `--allow-devices`.
@@ -2163,13 +2178,15 @@ instead of virtual devices ([Lab phones for agents and CI](fleet-lab-phones.md))
 | Grant a permission, set a location, send a notification or read the log | `tether-fleet device permissions`, `location`, `push` and `logs`; [the table](fleet-device-control.md#what-you-know-from-simctl-and-adb-and-what-to-use-here) has every `simctl` and `adb` command |
 | Show a held device's screen in your own program, and touch it | [The screen socket](fleet-api.md#the-messages-of-a-screen-socket), with [an example](../Fleet/Client/examples/screen.mjs) |
 | Run a command in an Android emulator | `tether-fleet device shell -- <command>`, or the tool `run_in_guest`, in one that is [deleted with its hold](fleet-device-control.md#run-a-command-in-an-emulator) |
+| Use your own `adb`, Gradle or Maestro on a held emulator | `eval "$(tether-fleet device adb)"`, or the tool `device_adb` ([adb on a held emulator](fleet-files-and-ports.md#adb-on-a-held-emulator)) |
 | Copy files to and from a held device, or reach its ports | `tether-fleet device files`, `device forward` and `device reverse`, or the tools `device_files` and `device_ports` ([Files and ports of a held device](fleet-files-and-ports.md)) |
 
 Some things are left out on purpose:
 
-- Agents get no raw `adb` or `simctl`. Their tools act on the device they hold, through the typed
-  calls of [device control](fleet-device-control.md), so an agent cannot reach another device or the
-  Mac behind it. The shell of an Android emulator runs in the emulator, never on the Mac
-  ([why](fleet-security.md#commands-inside-a-held-device)).
+- Agents get no `simctl`, and no `adb` on a device that stays. Their tools act on the device they
+  hold, through the typed calls of [device control](fleet-device-control.md), so an agent cannot
+  reach another device or the Mac behind it. The shell of an Android emulator runs in the
+  emulator, never on the Mac ([why](fleet-security.md#commands-inside-a-held-device)). Only an emulator that is deleted after the hold can
+  have [adb](fleet-files-and-ports.md#why-only-a-disposable-emulator), when its owner turns it on.
 - No command runs a program on a Mac from the hub. A Mac decides what it offers, and what a paired
   browser or agent may do is limited by its approvals.

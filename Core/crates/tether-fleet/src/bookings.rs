@@ -98,7 +98,7 @@ const OPTIONS: &[Opt] = &[
     Opt::value(
         "allow",
         "files,ports,adb",
-        "With handover: what the other may do beside using the device. Nothing unless you say so.",
+        "With handover: what the other may do beside using the device. Nothing unless you say so. adb and commands give a shell on the device.",
     ),
 ];
 

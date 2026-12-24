@@ -271,6 +271,8 @@ public struct DaemonOptions: Sendable {
                                Needs --hub and cannot be combined with --real-devices.
           --fleet-agent-files  With --fleet-agent-access, keep files for each held device behind its lease channel.
           --fleet-agent-ports  With --fleet-agent-access, let an agent connect ports of the virtual device it holds.
+          --fleet-agent-adb    With --fleet-agent-access and an emulator this worker makes, let the agent that holds the
+                               emulator use adb on it. A shell there runs any command without being asked.
           --fleet-agent-port-list <list>
                                With --fleet-agent-ports, allow only these ports of the device, such as 8081,3000-3999.
           --fleet-agent-screen With --fleet-agent-access, let an agent's own program watch the virtual device it holds
@@ -742,6 +744,7 @@ public struct DaemonOptions: Sendable {
             case "--fleet-agent-access": options.fleetAgentAccess = true
             case "--fleet-agent-files": options.fleetHoldExtras.insert(.files)
             case "--fleet-agent-ports": options.fleetHoldExtras.insert(.ports)
+            case "--fleet-agent-adb": options.fleetHoldExtras.insert(.adb)
             case "--fleet-agent-port-list":
                 let list = try value()
                 if let problem = HubLink.portListProblem(list) {
@@ -914,9 +917,14 @@ public struct DaemonOptions: Sendable {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
         }
         if !options.fleetHoldExtras.isEmpty, !options.fleetAgentAccess {
-            let flag = options.fleetHoldExtras.contains(.files) ? "--fleet-agent-files"
-                : options.fleetHoldExtras.contains(.ports) ? "--fleet-agent-ports" : "--fleet-agent-screen"
+            let extras = options.fleetHoldExtras
+            let flag = extras.contains(.files) ? "--fleet-agent-files"
+                : extras.contains(.ports) ? "--fleet-agent-ports"
+                : extras.contains(.screen) ? "--fleet-agent-screen" : "--fleet-agent-adb"
             throw DaemonOptionError(message: "\(flag) needs --fleet-agent-access.")
+        }
+        if options.fleetHoldExtras.contains(.adb), !options.makesEmulator {
+            throw DaemonOptionError(message: "--fleet-agent-adb needs --fleet-emulator, or --fleet-create with Android: only an emulator that is deleted after one hold has adb.")
         }
         if options.fleetAgentPortList != nil, !options.fleetHoldExtras.contains(.ports) {
             throw DaemonOptionError(message: "--fleet-agent-port-list needs --fleet-agent-ports.")

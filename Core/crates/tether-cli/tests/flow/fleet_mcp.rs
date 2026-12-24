@@ -164,6 +164,7 @@ pub(super) fn catalog(socket: &Path) -> Vec<Value> {
             "--allow-logs",
             "--allow-guest-commands",
             "--allow-save-baseline",
+            "--allow-adb",
         ],
     );
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);

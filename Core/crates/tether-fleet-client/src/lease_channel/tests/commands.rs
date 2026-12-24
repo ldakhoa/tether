@@ -79,6 +79,7 @@ fn emulator(folder: &Path, allow: Vec<Feature>) -> (LeaseChannel, Arc<Shell>, Ca
         on_device: Default::default(),
         markers: HoldMarkers::begin(&folder.join("lease"), "device").unwrap(),
         ports: None,
+        adb: None,
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });

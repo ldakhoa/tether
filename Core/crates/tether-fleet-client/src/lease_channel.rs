@@ -1,5 +1,5 @@
 //! A client's side of a lease channel: the files a held device keeps on its Mac, its ports
-//! ([`ports`]), and commands inside an Android emulator ([`commands`]).
+//! ([`ports`]), and on an Android emulator commands ([`commands`]) and adb ([`adb`]).
 //!
 //! Ask for a channel on the attach circuit of a held device ([`request_grant`]), then open it
 //! ([`LeaseChannel::open`]). Every operation is one stream of the channel. Nothing here retries:
@@ -23,7 +23,9 @@ use tether_hub_link::lease::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::compat::TokioAsyncReadCompatExt;
+use tokio_util::sync::CancellationToken;
 
+pub mod adb;
 pub mod commands;
 mod egress;
 pub mod hosts;
@@ -108,18 +110,55 @@ pub async fn request_grant(
 
 /// An open lease channel.
 pub struct LeaseChannel {
-    opener: mux::Opener,
+    line: Line,
     driver: tokio::task::JoinHandle<()>,
-    grant_allow: Vec<tether_hub_link::lease::Feature>,
-    ports: Arc<ports::Rules>,
-    stall: Duration,
+    adb: adb::Slot,
     operation_limit: Duration,
+}
+
+/// What asks the Mac over a channel. The channel's own tasks keep a copy, which leads nowhere
+/// once the channel is dropped.
+#[derive(Clone)]
+struct Line {
+    opener: mux::Opener,
+    allow: Arc<[tether_hub_link::lease::Feature]>,
+    ports: Arc<ports::Rules>,
+    /// Cancelled when the channel ended, whoever ended it.
+    closed: CancellationToken,
+    stall: Duration,
 }
 
 impl Drop for LeaseChannel {
     fn drop(&mut self) {
-        self.ports.end_all();
+        self.line.closed.cancel();
+        self.line.ports.end_all();
         self.driver.abort();
+    }
+}
+
+impl Line {
+    async fn ask(&self, head: &Head) -> Result<(mux::Stream, Answer), ChannelError> {
+        let mut stream = self
+            .opener
+            .open()
+            .await
+            .map_err(|_| ChannelError::Unknown)?;
+        data::send_head(&mut stream, head)
+            .await
+            .map_err(|_| ChannelError::Unknown)?;
+        let answer = data::receive_head(&mut stream, self.stall)
+            .await
+            .map_err(|_| ChannelError::Unknown)?;
+        Ok((stream, answer))
+    }
+
+    async fn simple(&self, head: Head) -> Result<Answer, ChannelError> {
+        let (_, answer) = self.ask(&head).await?;
+        if answer.code == Code::Ok {
+            Ok(answer)
+        } else {
+            Err(ChannelError::answered(answer))
+        }
     }
 }
 
@@ -145,7 +184,7 @@ impl LeaseChannel {
         dialer: &Dialer,
         token: &str,
         grant: &Grant,
-        cancel: &tokio_util::sync::CancellationToken,
+        cancel: &CancellationToken,
         limit: Duration,
     ) -> Result<Option<Self>, ChannelError> {
         tokio::select! {
@@ -168,12 +207,21 @@ impl LeaseChannel {
         let ports = Arc::<ports::Rules>::default();
         let arriving = ports.clone();
         let (opener, drive) = mux::client(socket.compat(), move |stream| arriving.arrived(stream));
+        let closed = CancellationToken::new();
+        let over = closed.clone().drop_guard();
         Self {
-            opener,
-            driver: tokio::spawn(drive),
-            grant_allow: allow,
-            ports,
-            stall: STALL,
+            line: Line {
+                opener,
+                allow: allow.into(),
+                ports,
+                closed,
+                stall: STALL,
+            },
+            driver: tokio::spawn(async move {
+                let _over = over;
+                drive.await;
+            }),
+            adb: adb::Slot::default(),
             operation_limit: OPERATION_LIMIT,
         }
     }
@@ -181,7 +229,7 @@ impl LeaseChannel {
     /// The same channel with other limits, for tests.
     #[doc(hidden)]
     pub fn with_limits(mut self, stall: Duration, operation_limit: Duration) -> Self {
-        self.stall = stall;
+        self.line.stall = stall;
         self.operation_limit = operation_limit;
         self
     }
@@ -193,31 +241,15 @@ impl LeaseChannel {
 
     /// What the hub allowed this channel.
     pub fn allow(&self) -> &[tether_hub_link::lease::Feature] {
-        &self.grant_allow
+        &self.line.allow
     }
 
     async fn ask(&self, head: &Head) -> Result<(mux::Stream, Answer), ChannelError> {
-        let mut stream = self
-            .opener
-            .open()
-            .await
-            .map_err(|_| ChannelError::Unknown)?;
-        data::send_head(&mut stream, head)
-            .await
-            .map_err(|_| ChannelError::Unknown)?;
-        let answer = data::receive_head(&mut stream, self.stall)
-            .await
-            .map_err(|_| ChannelError::Unknown)?;
-        Ok((stream, answer))
+        self.line.ask(head).await
     }
 
     async fn simple(&self, head: Head) -> Result<Answer, ChannelError> {
-        let (_, answer) = self.ask(&head).await?;
-        if answer.code == Code::Ok {
-            Ok(answer)
-        } else {
-            Err(ChannelError::answered(answer))
-        }
+        self.line.simple(head).await
     }
 
     /// An operation on the device: the Mac answers `working` while it runs (a person's approval,
@@ -227,7 +259,7 @@ impl LeaseChannel {
         let operation = async {
             let (mut stream, mut answer) = self.ask(&head).await?;
             while answer.code == Code::Working {
-                answer = data::receive_head(&mut stream, self.stall)
+                answer = data::receive_head(&mut stream, self.line.stall)
                     .await
                     .map_err(|_| ChannelError::Unknown)?;
             }
@@ -369,7 +401,7 @@ impl LeaseChannel {
                     "The local file changed while it was sent.".into(),
                 ));
             }
-            if within(self.stall, writer.write(&buffer[..read]))
+            if within(self.line.stall, writer.write(&buffer[..read]))
                 .await
                 .is_err()
             {
@@ -377,10 +409,10 @@ impl LeaseChannel {
             }
             left -= read as u64;
         }
-        if within(self.stall, writer.finish()).await.is_err() {
+        if within(self.line.stall, writer.finish()).await.is_err() {
             return Err(refusal_after_write(&mut stream).await);
         }
-        let answer = data::receive_head::<Answer>(&mut stream, self.stall)
+        let answer = data::receive_head::<Answer>(&mut stream, self.line.stall)
             .await
             .map_err(|_| ChannelError::Unknown)?;
         if answer.code != Code::Ok {
@@ -427,7 +459,7 @@ impl LeaseChannel {
         let size = answer
             .size
             .map_or(Size::AtMost(MAX_ENTRY_BYTES), Size::Exactly);
-        let mut reader = DataReader::new(&mut stream, size, self.stall);
+        let mut reader = DataReader::new(&mut stream, size, self.line.stall);
         let local = |_| ChannelError::Local("Cannot write the destination.".into());
         match kind {
             EntryKind::File => {

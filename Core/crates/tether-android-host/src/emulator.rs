@@ -653,7 +653,9 @@ pub(crate) mod tests {
     use crate::ports::{CONSOLE_PORTS, reserve};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
+    use tokio::io::AsyncReadExt;
 
     #[test]
     fn only_a_sandboxed_guest_loses_its_bluetooth() {
@@ -987,7 +989,8 @@ exec -a "$0" {program} "$0" "$@"
         // The marker without a process: the worker ended right after the start.
         let marker = Marker::new(MarkerKind::Emulator, name.clone(), &sdk.emulator_folder());
         world.write_marker(&marker).unwrap();
-        let (mut child, identity) = stand_in(&sdk, "starting", &name);
+        let (mut child, identity) = stand_in(&sdk.emulator(), &name).await;
+        assert!(marker.proves(&identity));
         drop(world);
 
         let (world, recovery) = World::open(&root).unwrap();
@@ -996,37 +999,31 @@ exec -a "$0" {program} "$0" "$@"
         // Deleted only once the process was gone.
         assert!(!avd.folder.exists());
         assert!(world.read_markers().is_empty());
-        let _ = child.wait();
+        assert!(child.wait().await.unwrap().signal().is_some());
     }
 
-    /// Starts `sdk/emulator/<file>` as a stand-in that runs with `-avd name` in its arguments
-    /// and waits until it shows that command line.
-    fn stand_in(sdk: &Sdk, file: &str, name: &str) -> (std::process::Child, ProcessIdentity) {
-        let path = sdk.emulator_folder().join(file);
-        fs::write(
-            &path,
-            "#!/bin/bash\nexec -a \"$0\" /bin/sh -c 'while :; do sleep 1; done' \"$0\" \"$@\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = std::process::Command::new(&path)
-            .args(["-avd", name])
+    /// Use one process with a fixed command line. Once it signals readiness it
+    /// waits on our pipe without starting other processes or announcing the AVD.
+    async fn stand_in(program: &Path, name: &str) -> (Child, ProcessIdentity) {
+        let mut command = Command::new("/bin/sh");
+        command.as_std_mut().arg0(program);
+        let mut child = command
+            .args(["-c", "printf x; read -r line", "sh", "-avd", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .unwrap();
-        for _ in 0..100 {
-            if let Some(identity) = ProcessIdentity::of(child.id() as i32)
-                && identity
-                    .command
-                    .first()
-                    .is_some_and(|program| program.ends_with(file))
-            {
-                return (child, identity);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("the stand-in did not start");
+        let mut ready = child.stdout.take().unwrap();
+        let byte = timeout(Duration::from_secs(5), ready.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(byte, b'x');
+        let identity = ProcessIdentity::of(child.id().unwrap() as i32).unwrap();
+        assert_eq!(Path::new(&identity.command[0]), program);
+        assert_eq!(identity.argument("-avd"), Some(name));
+        (child, identity)
     }
 
     #[tokio::test]
@@ -1042,8 +1039,14 @@ exec -a "$0" {program} "$0" "$@"
 
         // Started before the marker was written, with the right program folder and AVD name:
         // its start time gives it away.
-        let (mut older, older_identity) = stand_in(&sdk, "older", &name);
-        std::thread::sleep(Duration::from_millis(20));
+        let (mut older, older_identity) = stand_in(&sdk.emulator(), &name).await;
+        timeout(Duration::from_secs(5), async {
+            while ProcessIdentity::clock_now().unwrap() <= older_identity.started {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         let mut marker = Marker::new(MarkerKind::Emulator, name.clone(), &sdk.emulator_folder());
         fs::write(
             running.join(format!("pid_{}.ini", older_identity.pid)),
@@ -1053,18 +1056,7 @@ exec -a "$0" {program} "$0" "$@"
 
         // Started after the marker, but not from the SDK's emulator folder; the marker records
         // its process id as if the emulator's id had been taken over by it.
-        let mut other = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30; :", "sh", "-avd", &name])
-            .spawn()
-            .unwrap();
-        let other_identity = loop {
-            if let Some(identity) = ProcessIdentity::of(other.id() as i32)
-                && identity.argument("-avd") == Some(name.as_str())
-            {
-                break identity;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let (mut other, other_identity) = stand_in(Path::new("/bin/sh"), &name).await;
         marker.process = Some(other_identity.clone());
         world.write_marker(&marker).unwrap();
         drop(world);
@@ -1083,10 +1075,8 @@ exec -a "$0" {program} "$0" "$@"
         assert_eq!(recovery.kept, vec![name.clone()]);
         assert!(avd.folder.exists());
         assert_eq!(world.read_markers().len(), 1);
-        for child in [&mut older, &mut other] {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        older.kill().await.unwrap();
+        other.kill().await.unwrap();
     }
 
     #[test]

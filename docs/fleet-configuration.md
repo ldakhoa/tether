@@ -403,6 +403,7 @@ the hub's) and `--mac-component-installs` (the Mac's `--component-installs`, for
 | `--fleet-agent-ports` | none | see [Files and ports of a held device](fleet-files-and-ports.md) | Connects `localhost` ports of a held simulator or emulator with the agent's machine. Needs `--fleet-agent-access`. |
 | `--fleet-agent-port-list <list>` | none | any port from 1024 | With `--fleet-agent-ports`: the only ports of the device a rule may use, as numbers and ranges such as `8081,3000-3999`, at most 32 entries. See [Allow only some ports](fleet-files-and-ports.md#allow-only-some-ports). |
 | `--fleet-agent-screen` | none | off | Lets the program that holds a device show its live screen and touch it, over [a WebSocket of the hub](fleet-api.md#the-messages-of-a-screen-socket). Needs `--fleet-agent-access`. Not with `--watching off`. |
+| `--fleet-agent-adb` | none | see [adb on a held emulator](fleet-files-and-ports.md#adb-on-a-held-emulator) | Lets the agent that holds a disposable Android worker's emulator use adb on it: a shell runs any command there without being asked. adb and commands can show and record the screen, also where `screen` is not allowed or with `--watching off`. Needs `--fleet-agent-access` and `--fleet-emulator`, an Android baseline or `--fleet-create` with rules for Android. |
 | `--screen-previews` | none | off | Lets the hub ask this Mac for small stills of devices no person holds, for the fleet page. Not with `--fleet-agents-only` or `--watching off`. See [Previews](fleet-sessions.md#previews). |
 | `--hub-updates` | none | off | Lets the hub's administrators update Tether on this Mac to a version they name. See [Update Tether](fleet-operations.md#update-tether). Not with a single-use worker, nor with `tether hub serve --join`: a hub's own computer is updated there. |
 | `--fleet-agents-only` | none | see [Connect agents and CI](fleet-agents.md) | The Mac takes agents only, not people. |
@@ -703,6 +704,7 @@ reads from `TETHER_HUB_TOKEN` only:
 | `--warm-pressure <off\|warn\|critical>` | critical | With `--fleet-worker-warm`: the memory pressure at which no device starts ahead and one that nobody took is given back. The workers file sets it with `limits.pressure`. |
 | `--warm-free-memory <percent>` | off | With `--fleet-worker-warm`: the share of memory that must be free before a device starts ahead, 1 to 90. The workers file sets it with `limits.free_memory`. |
 | `--allow <tools>` | none | What agents may do without being asked, such as `install_app,launch_app`, or `all`. Everything else is refused, because nobody is at this machine. What erases data, such as `clear_app_data`, is refused even when it is named here. The workers file sets it with `limits.approve`. |
+| `--fleet-agent-adb` | off | Let the agent that holds the device use [adb on it](fleet-files-and-ports.md#adb-on-a-held-emulator): a shell runs any command there without being asked, and can show and record the screen. The device then [has no network](#what-a-leased-app-can-reach). The workers file sets it with `limits.offer`. |
 | `--load-limit <percent>` | 80 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
 | `--memory-limit <percent>` | off | The same for memory alone, whatever the hub says. |
 | `--max-lease <duration>` | none | End a lease after this time even when its agent is busy. |
@@ -714,7 +716,9 @@ covers erasing a device.
 
 **What this host does not offer.** The device is for agents: a browser cannot control it, because
 hands-on control needs a Mac, though pictures of a lease and its
-[watch link](fleet-runs.md) work. [Files and ports](fleet-files-and-ports.md), adb for the holder,
+[watch link](fleet-runs.md) work, and with `--fleet-agent-adb`
+[adb for the holder](fleet-files-and-ports.md#adb-on-a-held-emulator).
+[Files and ports](fleet-files-and-ports.md) (and with ports the `forward` and `reverse` of that adb),
 [commands in the emulator](fleet-device-control.md#run-a-command-in-an-emulator), videos of a flow,
 folding, the on-screen keyboard switch and shutting the device down while it starts are refused or
 missing from its capabilities, so `--capabilities` never picks this host for them. It names its
@@ -771,7 +775,9 @@ and so do [port rules](fleet-files-and-ports.md) where a host offers them.
 - On Linux, setting the rules needs an image that gives root: `google_apis` or `default`. A Play
   Store image is offered there only with the device's network blocked. On a Mac it is offered as it
   is, since its adb daemon asks for a key.
-- A lease with its network blocked reaches nothing at all, on both systems.
+- A lease with its network blocked reaches nothing at all, on both systems. A Linux worker with
+  `--fleet-agent-adb` starts every emulator that way, because the shell adb gives could remove the
+  rules inside Android.
 - Restarting Android ends the emulator, and with it the lease.
 - The machine's network and the internet stay reachable, as from the machine itself. On a Mac that
   is over IPv4 only, because the sandbox cannot tell every IPv6 way to write the Mac's own address
@@ -907,6 +913,7 @@ days, or does not expire. See [Connect agents and CI](fleet-agents.md#2-create-a
 | `--allow-ports` | Connecting `localhost` ports of the held device with this machine ([Files and ports](fleet-files-and-ports.md#the-device_ports-tool)). |
 | `--allow-hosts <host[:port],…>` | With `--allow-ports`, the hosts beyond this machine that such a port may lead to ([Reach a private host](fleet-files-and-ports.md#reach-a-private-host-from-the-app)). |
 | `--allow-egress` | With `--allow-ports`, leading the web traffic of a held Android emulator that is deleted with its hold through this machine, to the hosts of `--allow-hosts`, or without that list to every host this machine reaches ([what goes through](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine)). |
+| `--allow-adb` | An adb server on this machine for a held single-use Android emulator ([adb on a held emulator](fleet-files-and-ports.md#adb-on-a-held-emulator)). `adb forward` and `adb reverse` need `--allow-ports` as well. |
 | `--allow-device-changes` | Reading and changing the held device's apps, permissions and settings, and sending it notifications ([Work inside the held device](fleet-device-control.md#work-inside-the-held-device)). |
 | `--allow-logs` | Reading the held device's logs and crash reports. |
 | `--allow-guest-commands` | [Running commands](fleet-device-control.md#run-a-command-in-an-emulator) in the shell of a held Android emulator that is deleted with its hold. |
@@ -961,6 +968,7 @@ commands act on it. See [Hold a device from the shell](fleet-cli.md#hold-a-devic
 | --- | --- | --- |
 | `TETHER_FLEET_DEVICE` | none | The device session a `device` command acts on when `--name` is not given. Without either, the only session on the machine. |
 | `TETHER_FLEET_BOOKING` | written by `device env` | The booking that holds the device, for your own scripts. No command reads it. |
+| `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_PORT`, `ANDROID_SERIAL` | written by `device adb`, and by `device env` while that is open | Lead your own `adb`, Gradle, Maestro or Appium to [the held emulator](fleet-files-and-ports.md#adb-on-a-held-emulator). |
 | `--shell <sh\|fish\|powershell\|json>` | `sh` | How `device env` writes the variables. |
 | `--name <name>`, `-n` | see above | The device session to act on: 1 to 40 letters, digits, `.`, `_` or `-`. |
 | `--lease-seconds <n>` | the hub's `lease-default` | Connection time from the attachment: 1 to 43200, up to the hub's `lease-max`. Where the hub has no default, 600 or the hub's longest booking if that is shorter. With `--physical`, the longest hold the hub lists for the phone. |
@@ -975,6 +983,7 @@ commands act on it. See [Hold a device from the shell](fleet-cli.md#hold-a-devic
 | `--allow-files <folder>`, `--allow-ports` | off | [Files and ports](fleet-cli.md#files-and-ports-from-the-shell) of the held device. Not with `--physical`. Fixed when connecting. |
 | `--allow-hosts <host[:port],…>` | none | With `--allow-ports`, the hosts `device reverse` may lead to beyond this machine: at most 64, a leading `*.` as the only wildcard ([Reach a private host](fleet-files-and-ports.md#reach-a-private-host-from-the-app)). Not with `--physical`. Fixed when connecting. |
 | `--allow-egress` | off | With `--allow-ports`, allows `device egress on`, which leads [an emulator's web traffic](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine) through this machine. Not with `--physical`. Fixed when connecting. |
+| `--allow-adb` | off | `device adb`, an adb server on this machine for [a held single-use Android emulator](fleet-files-and-ports.md#adb-on-a-held-emulator). `adb forward` and `adb reverse` need `--allow-ports` as well. Not with `--physical`. Fixed when connecting. |
 | `--allow-device-changes`, `--allow-logs`, `--allow-guest-commands` | off | [Work inside the held device](fleet-device-control.md#work-inside-the-held-device). Not with `--physical`. Fixed when connecting. |
 | `--allow-save-baseline` | off | `device save-baseline`, which [saves the held disposable device](fleet-disposable-workers.md#save-the-device-you-hold). The Mac's workers file and the hub's pool must allow it too. Not with `--physical`. Fixed when connecting. |
 | `$XDG_STATE_HOME/tether/fleet-devices` | `~/.local/state/tether/fleet-devices` | The private folder (mode 700) that holds each session's record, lock, log and socket. Sessions that ended more than a day ago are removed when you connect. |
@@ -1029,6 +1038,7 @@ separate. See [One supervisor for a Mac's workers](fleet-disposable-workers.md#o
 | `limits.drain_grace` | `10m` | How long a held device keeps its lease during a drain, up to 24 hours. |
 | `limits.baseline_max_age` | none | Age at which a saved device counts as stale (`too_old`), in days or hours such as `30d` or `12h`, up to `3650d`. A warning only. |
 | `limits.approve` | none | Tools agents may use without approval on the Mac, as for `tether serve --allow`. |
+| `limits.offer` | none | What agents may use of the device they hold: `"files"`, `"ports"`, `"screen"` and `"adb"`, as [their options](#a-mac-that-joins-the-hub) on `tether serve`. `"adb"` goes to Android workers alone. Where the workers are `tether-fleet worker serve`, only `"adb"`. |
 | `save` | none | The names under which somebody who holds a device of this pool may [save it](fleet-disposable-workers.md#save-the-device-you-hold): up to 32, each a baseline's name without a version (`"shop"`) or the beginning of one (`"qa-*"`). Needs a Mac. |
 | `remote_remove` | `false` | Whether an administrator of the hub may have [a version removed](fleet-disposable-workers.md#remove-a-version-from-another-computer) that nothing here uses. |
 | `hub_updates` | `false` | Whether an administrator of the hub may have [this machine's Tether updated](fleet-operations.md#machines-that-only-run-workers) to a version they name, with every service of the installation the supervisor runs from. Needs a Mac and a workers service. |

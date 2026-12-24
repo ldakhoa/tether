@@ -1,8 +1,9 @@
-# Files and ports of a held device
+# Files, ports and adb of a held device
 
-An agent that holds a virtual device through a Fleet hub can use files and ports for the length of
-that hold. What it can do inside the device, such as reading logs or running a command in an emulator,
-is in [Work inside the held device](fleet-device-control.md#work-inside-the-held-device).
+An agent that holds a virtual device through a Fleet hub can use files, ports and, on an emulator
+that is deleted after the hold, adb for the length of that hold. What it can do inside the device,
+such as reading logs or running a command in an emulator, is in
+[Work inside the held device](fleet-device-control.md#work-inside-the-held-device).
 
 - **Files.** Keep files on the Mac that runs the device: put a file or a folder there, copy it into
   an app's data folder, pull an app file back, add a photo or video to the device, or install an app
@@ -10,16 +11,19 @@ is in [Work inside the held device](fleet-device-control.md#work-inside-the-held
 - **Ports.** Connect `localhost` ports of the device with the agent's own machine: apps on the
   device reach a development server there, or a private host that machine reaches, and programs there
   reach a server on the device.
+- **adb.** Use `adb`, Gradle, Maestro or Appium of the agent's own machine on a held Android
+  emulator, as if it ran there. Only an emulator that is made for one hold and deleted after it has
+  adb ([why](#why-only-a-disposable-emulator)).
 
-Both belong to the hold. When it ends for any reason, the Mac stops every transfer and connection,
-closes the ports, deletes the files and only then lets the next person or agent who comes through
-the hub have the device. Both are for simulators and Android emulators; a physical device is
-refused.
+All of it belongs to the hold. When it ends for any reason, the Mac stops every transfer, connection
+and adb command, closes the ports, deletes the files and only then lets the next person or agent who
+comes through the hub have the device. Files and ports are for simulators and Android emulators; a
+physical device is refused.
 
 When someone at the Mac takes the device over, its ports stay open until that cleanup is done:
 normally less than 3 seconds, and up to about 23 when an emulator does not answer.
 
-Files and ports are off until three people turn them on, each on its own:
+All three are off until three people turn them on, each on its own:
 
 1. **The Mac's owner** starts the Mac with `--fleet-agent-files`, `--fleet-agent-ports` or both next
    to `--fleet-agent-access`: `tether serve --hub <origin> --fleet-agent-access --fleet-agent-files
@@ -27,22 +31,39 @@ Files and ports are off until three people turn them on, each on its own:
    Files for Held Devices** and **Allow Ports of Held Devices** are below the Fleet agent switch in
    the remote settings while agents are allowed. Like that switch they are not remembered, and
    changing one joins the hub again, which ends the holds of that Mac.
+
+   adb has an option of its own, `--fleet-agent-adb`, for a
+   [single-use Android worker](fleet-disposable-workers.md#disposable-workers) alone: `tether serve`
+   with `--fleet-agents-only` and `--fleet-emulator`, an Android baseline or `--fleet-create` with
+   rules for Android, or
+   [`tether-fleet worker serve`](fleet-configuration.md#an-android-worker-without-a-mac) on a Linux
+   machine, whose emulators then have no network ([why](#why-only-a-disposable-emulator)). A supervisor passes on what `limits.offer` in
+   [the workers file](fleet-configuration.md#the-workers-file) names. Tether refuses to start with the
+   option on any other device, and the Mac app has no switch for it. It is the owner's approval of
+   everything an agent does inside that emulator: a shell installs apps, clears data and changes
+   settings, and nobody is asked again. adb and commands can show and record the screen, also where
+   `screen` is not allowed or the Mac runs with `--watching off`.
 2. **The hub's operator** decides per pool. Without `device-pools.json`, or for a pool row without
    `allow`, a device offers what its Mac offers. A row with `"allow": []` offers nothing, and
    `"allow": ["files"]` offers files only, so a pool with a list has to name `"ports"` as well,
    `"commands"` for [commands in an emulator](fleet-device-control.md#run-a-command-in-an-emulator),
+   `"adb"` for [adb](#adb-on-a-held-emulator),
    `"screen"` for [the live screen](fleet-device-control.md#show-a-held-device-in-your-own-program) and
    `"egress"` for [an emulator's web traffic](#lead-an-emulators-web-traffic-through-your-machine).
    See
    [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool).
-3. **The agent's operator** runs Fleet MCP with `--allow-files <folder>`, `--allow-ports` or both
-   next to `--allow-devices`: `tether mcp fleet https://hub.example.com --allow-devices
-   --allow-files ./device-files --allow-ports`. The folder must exist, and every local path the
-   agent names stays inside it. `tether-fleet device connect` takes the same two options for a hold
-   from the [shell](fleet-cli.md#files-and-ports-from-the-shell).
+3. **The agent's operator** runs Fleet MCP with `--allow-files <folder>`, `--allow-ports`,
+   `--allow-adb` or several of them next to `--allow-devices`: `tether mcp fleet
+   https://hub.example.com --allow-devices --allow-files ./device-files --allow-ports`. The folder
+   must exist, and every local path the agent names stays inside it. `tether-fleet device connect`
+   takes the same options for a hold
+   from the [shell](fleet-cli.md#files-and-ports-from-the-shell). `--allow-ports` decides about every
+   port of the agent's machine, whoever asks: without it `adb forward` and `adb reverse` are refused
+   too, also where the Mac and the pool allow ports.
 
-The device list shows what each device offers in `capabilities` (`files`, `ports`, `egress`). The hub computes
-it from the Mac's offer and the pool, never from what the Mac's device row claims.
+The device list shows what each device offers in `capabilities` (`files`, `ports`, `adb`, `egress`),
+and `--capabilities adb` waits for one with adb. The hub computes it from the Mac's offer and the
+pool, never from what the Mac's device row claims.
 
 ## The `device_files` tool
 
@@ -115,7 +136,8 @@ tether-fleet device files put --url https://example.com/seed/cabins.json
   A download takes at most 10 minutes, and on a hold that already runs it ends a minute before the
   hold would be released as idle (4 minutes by default).
 - `put` needs `--allow-files`, as for a local file. `installUrl` needs `--allow-installs`, and the
-  Mac and its pool must offer [files of held devices](#files-and-ports-of-a-held-device), which carry the package.
+  Mac and its pool must offer [files of held devices](#files-ports-and-adb-of-a-held-device), which
+  carry the package.
 - The package is downloaded before anything is claimed or booked. If the download fails, no
   device is held. If sending or installing it fails, the hold ends and `installed` in the answer
   says whether anything may be on the device. Installing needs approval at the Mac as ever.
@@ -291,6 +313,80 @@ port at once.
 The Mac checks both lists. A hub whose pool names ports therefore gives no ports to a Mac that runs a
 Tether version without this check. Without a list every port from 1024 is allowed, as before.
 
+## adb on a held emulator
+
+With `--allow-adb`, Tether opens an adb server of its own on the agent's machine that knows one
+device, the held emulator, and prints the environment that leads the tools there:
+
+```sh
+tether-fleet device connect build --platform android --capabilities adb \
+  --allow-adb --allow-ports
+eval "$(tether-fleet device adb)"
+adb install app-debug.apk
+adb shell am start -n com.example.lakeside/.MainActivity
+adb logcat -d
+./gradlew connectedDebugAndroidTest
+tether-fleet device disconnect
+```
+
+| Variable | Value |
+| --- | --- |
+| `ADB_SERVER_SOCKET` | `tcp:127.0.0.1:<port>`, for `adb` itself |
+| `ANDROID_ADB_SERVER_PORT` | The port alone, for Gradle and other tools that speak to the server themselves |
+| `ANDROID_SERIAL` | The device's serial there, `tether-<port>` |
+
+Set them in the shell that runs the tools and not for good: they lead every `adb` command there to
+the held device. `device adb` writes them for `sh`. While it is open,
+[`tether-fleet device env`](fleet-cli.md#hold-a-device-from-the-shell) writes them too, for another
+shell or with `--shell fish`, `powershell` or `json`. Through Fleet MCP the tool `device_adb` returns
+the same variables. It takes no command: it is for a build or a test runner the agent starts on its
+own machine, and the agent's other tools act on the device as before.
+
+The server lasts as long as the hold. When the connection to the hub was lost, the hold can go on
+while the server is gone: ask for adb again, which gives a new port. With `ADB_SERVER_SOCKET` set,
+`adb` then says that it cannot connect, and does not start a server of its own.
+`adb -P <port>` would start one there once the hold ended, so use the variables.
+
+What works, and what does not:
+
+| Command | |
+| --- | --- |
+| `shell`, `exec-out`, `install`, `uninstall`, `push`, `pull`, `sync`, `logcat`, `bugreport`, `jdwp` | Work. A command's own text is at most 16 KiB. |
+| `forward tcp:…`, `reverse tcp:…`, with `--list`, `--remove`, `--no-rebind` | Work where the hold has ports too, with `--allow-ports` here. They are [port rules](#the-device_ports-tool) of the hold, with the same limits, and `device ports` lists them. Only `tcp:` on both sides. A port of the device has one rule: `forward tcp:0` for a port that has one answers with its local port. |
+| The device's local sockets (`localabstract:` and the like) | Work for a tool that opens them through the server. `adb forward` to one does not. |
+| `devices`, `get-state`, `wait-for-device` | Answer for the held device alone. |
+| `reboot`, `root`, `unroot`, `remount`, `tcpip`, `usb`, `sideload` | Refused: they restart or reconfigure the daemon the hold depends on. On an image that allows it, `adb shell su 0 <command>` runs one as root. |
+| `connect`, `disconnect`, `pair`, `kill-server`, `emu`, other serials | Refused, or without effect: the server has one device. |
+
+A running shell, install or copy counts as activity for the hold's idle limit, for at most 30
+minutes; after that, and for a debugger or a port, only starting and ending one counts. The
+`--idle` option of `tether-fleet device connect` counts `tether-fleet` commands and not adb.
+
+Once adb was used, Tether no longer knows which build is installed, since a shell can replace it at
+any time. For the rest of the hold a flow does not rely on the build that `install_app` reported, and
+`restart_with_build` is refused with "This hold has not installed that build. …", also after another
+`install_app`. Use `adb` for both, or restart with the build before the first adb command.
+
+### Why only a disposable emulator
+
+Tether passes on a [list of adb services](#how-it-works) that keeps the agent on the one device. It
+is no fence inside the device. A shell leaves settings, accounts, apps, files and running programs
+behind, as root on some images, and no cleanup could promise to find them all. So Tether offers adb
+only where the whole device is deleted after the hold. The hub and the Mac each check that. For the
+same reason such a device cannot be [saved](fleet-disposable-workers.md#save-the-device-you-hold) once
+adb was used on it.
+
+A shell must not lead out of the device either. On `localhost` of the machine that runs the emulator
+listen its other emulators, and perhaps an adb server that knows real phones. So adb is offered only
+where that way is closed around the emulator, outside of Android, where no shell can open it again:
+
+- **On a Mac** the emulator's process runs in a sandbox that refuses every connection to the Mac,
+  except to ports 8081 and 53 and [two of the emulator's
+  own](fleet-disposable-workers.md#disposable-workers).
+- **On Linux** the only way to close it is rules inside Android, which a shell can remove. A worker
+  that offers adb there starts its emulators without a network. adb itself works; an app that needs a
+  server does not. For that, use a worker on a Mac, or leave adb out.
+
 ## Limits
 
 | Limit | Value |
@@ -298,6 +394,8 @@ Tether version without this check. Without a list every port from 1024 is allowe
 | Port rules per hold, both directions together | 8 |
 | Connections all rules of a hold carry at once | 64, apart from the transfers of files. One more is closed at once |
 | A connection without traffic | has no time limit |
+| adb commands per hold at once | 32. A tool's connection beyond 64 to the server on its own machine is closed |
+| The text of one adb command | 16 KiB |
 | One entry (a file, or a folder with everything in it) | 2 GiB |
 | All entries of one hold | 4 GiB |
 | Entries per hold | 200 |
@@ -355,6 +453,19 @@ A program that opens the channel itself follows [the channel's format](fleet-lea
   Tether refuses port 5555 and every port the daemon's own settings name, when the rule is opened
   and again for each connection, and refuses any port while the emulator does not tell them.
 
+For adb, the agent's machine answers what a tool asks an adb server, and sends what it asks of the
+device to the Mac, one stream per command. The Mac opens these services and no other:
+`shell` and `exec`, `sync`, `abb` and `abb_exec` (installs), `jdwp` and `track-jdwp`, the device's
+local sockets, and `tcp:<port>` with the checks of a `forward` rule and only where the hold has ports.
+A service that names a host, `reverse:`, which would open the Mac's own `localhost` to the device,
+and anything unknown never reaches the emulator. On a Mac the services run on a connection of the
+hold's own to the emulator's daemon, signed with the key Tether made for that one emulator. An
+emulator with a Play Store image keeps the Mac's own adb key, because native suites that
+`tether-fleet run` starts on the same worker sign in with it; such an image gives nobody root, so a
+shell there cannot take the daemon's place and choose what that key signs. On a Linux worker the
+services go through the private adb server Tether starts for that one emulator. The adb server that
+other tools use on that machine is not involved in either case.
+
 On the Mac the files of each hold live in a folder of their own, readable only by the macOS user
 that runs Tether, under `Fleet/Lease Files` in that user's Tether folder. The Mac runs one operation
 on the device at a time for each hold. A build that the hub sends, with `install_app` or
@@ -397,28 +508,41 @@ on the Mac itself, can use such a device meanwhile.
 A channel asked for right after the last one closed waits up to 8 seconds for an operation the
 last one started to end.
 
-Older hubs and Macs keep working without either: an older hub forwards the request to the
-Mac, which answers that the hub needs an update, and a Mac without `--fleet-agent-files` or
-`--fleet-agent-ports` is reported as not offering files or ports.
+Older hubs and Macs keep working without them: an older hub forwards the request to the
+Mac, which answers that the hub needs an update, and a Mac without `--fleet-agent-files`,
+`--fleet-agent-ports` or `--fleet-agent-adb` is reported as not offering it.
 
 ## When something is refused
 
 | What the agent sees | Why | What to do |
 | --- | --- | --- |
-| "The Mac holding this device offers neither files nor ports. …" | The Mac runs without `--fleet-agent-files` and `--fleet-agent-ports`, or an older version. For a command: the device is a simulator or stays on its Mac, or the Mac has an older version. | Ask its owner to add the flag. Run commands on [an emulator that is deleted with its hold](fleet-device-control.md#run-a-command-in-an-emulator). |
-| "The Linux machine holding this device offers no files, ports or commands. …" | A [Linux worker](fleet-configuration.md#an-android-worker-without-a-mac) has the device. | Use an emulator on a Mac. |
-| "The hub's operator does not allow files, ports or commands on these devices. …" | The pool's `allow` list names none of them. | Ask the operator to add `"files"`, `"ports"`, `"commands"` or `"egress"`. |
-| "This hold does not allow files. …", "This hold does not allow ports. …" (`not_allowed`) | The Mac or the pool allows only the other one. | Ask the Mac's owner or the hub's operator. |
+| "The Mac holding this device offers neither files, ports nor adb for it. …" | The Mac runs without `--fleet-agent-files`, `--fleet-agent-ports` and `--fleet-agent-adb`, has only adb and this is no emulator, or runs an older version. For a command: the device is a simulator or stays on its Mac, or the Mac has an older version. | Ask its owner to add the flag. Run commands on [an emulator that is deleted with its hold](fleet-device-control.md#run-a-command-in-an-emulator). |
+| "The Linux machine holding this device offers no files, ports or commands. …" | A [Linux worker](fleet-configuration.md#an-android-worker-without-a-mac) has the device. | Use an emulator on a Mac. For adb, ask the machine's owner to start the worker with `--fleet-agent-adb`. |
+| "The hub's operator does not allow files, ports, commands or adb on these devices. …" | The pool's `allow` list names none the Mac offers. | Ask the operator to add `"files"`, `"ports"`, `"commands"`, `"adb"` or `"egress"`. |
+| "This hold does not allow files. …", "This hold does not allow ports. …" (`not_allowed`) | The Mac or the pool allows only something else. For `adb forward` and `adb reverse` also: the hold was taken without `--allow-ports`. | Add `--allow-ports` and connect again, or ask the Mac's owner or the hub's operator. |
 | "This hold does not allow commands. …" (`not_allowed`) | The device is a simulator or stays on its Mac, the pool's list leaves `"commands"` out, or the Mac has an older version. | Connect with `--platform android --capabilities single_use`, or ask the hub's operator. |
+| "This hold does not allow adb. …" (`not_allowed`) | The device is no single-use Android emulator, or its Mac or pool does not allow adb. | Take a device with `--capabilities adb`, or ask as above. |
+| "--fleet-agent-adb needs a disposable Android worker, …", "--fleet-agent-adb needs --fleet-emulator, or --fleet-create with Android: …" | Tether does not start: the option was given for a device that stays. | Add `--fleet-agents-only` with `--fleet-emulator`, an Android baseline or `--fleet-create` with rules for Android, or leave the option out. |
+| "limits.offer can hold only adb here: …" | The workers file of a Linux machine offers files or ports. | Leave only `"adb"` in the list. |
+| "limits.offer can hold files, ports, screen and adb. …" | The list names `"commands"`, `"egress"` or `"baselines"`. | Leave that word out. Commands need none, `"ports"` covers egress, and `save` lists what may be saved. |
+| "Tether does not pass this adb command on. …" (`adb_service`) | The command restarts or reconfigures the emulator's adb, or Tether does not know it. | See [what works](#adb-on-a-held-emulator). |
+| "This adb endpoint has only the device held through Tether. …" | A tool named another serial. | Use `ANDROID_SERIAL` as printed, or no serial. |
+| "This adb endpoint serves one device held through Tether, …" | `kill-server`, `connect`, `disconnect`, `pair` or another command for the server itself. | Leave it out; the server ends with the hold. |
+| "Tether forwards and reverses TCP ports only, …" | `adb forward` or `adb reverse` with a side that is not `tcp:<port>`. | Use a port. |
+| "This adb command is too long: …" | One command's text is over 16 KiB. | Push a script and run it. |
+| "This hold runs as many adb commands as it can. …" (`busy`) | 32 run at once. | End one, such as a `logcat` nobody reads. |
+| "The channel to the held device ended. Ask for adb again." | The connection to the hub or the Mac was lost. | Run `tether-fleet device adb` or call `device_adb` again. |
+| "End capture before opening adb, …" | A flow capture is open. | End the capture first. |
+| "adb was opened on this hold and could have changed the device unseen, …" | A flow capture was asked for after `device_adb`, also when the connection to adb was lost since. | Capture on a new hold, and open adb after it. |
 | "Interactive terminals are not offered. …" (`no_terminal`) | `device shell` or `run_in_guest` without a command. | Name one command with its arguments. |
 | `command_timed_out` | The command ran longer than its limit and was ended. | Give it more time, up to 600 seconds. |
 | `command_lost` | The emulator ended the connection first, as when a command restarts it. | Check the device before you run the command again. |
 | `command_unsure` | The command was cut off and the emulator did not confirm that it ended. | It may run until the hold ends. Release the device if that matters. |
 | `input_too_large` | A command reads at most 8 MiB. | Send a file through an app, or in parts. |
 | `only_disposable` | The emulator stays on its Mac after the hold, and nothing could undo what a command changes. Nothing was run. | Connect with `--platform android --capabilities single_use`, or use the typed steps. |
-| `insufficient_disk` | The Mac has less free space than its `free-disk`. The command was not run. | Ask the Mac's owner to free space. |
-| "Files and ports are not available on a lab phone.", or `unsupported` | The device is a physical one. | Use a simulator or an emulator. |
-| "This hub cannot open files or ports of a held device. …" | The hub is older than the Mac. | Update the hub. |
+| `insufficient_disk` | The Mac has less free space than its `free-disk`. The command, the copy or the install over adb was not started. | Ask the Mac's owner to free space. |
+| "Files, ports and adb are not available on a lab phone.", or `unsupported` | The device is a physical one. | Use a simulator or an emulator. |
+| "This hub cannot open files, ports or adb of a held device. …" | The hub is older than the Mac. | Update the hub. |
 | "This channel key is not valid for this token, or its hold ended. …" | The key was used, belongs to another token, or the hold ended. | Ask for a channel again while holding the device. |
 | "This hold has a channel open. …" | A channel is still open for this hold. | Use it, or close it first. |
 | `lease_full`, `too_large`, `too_many_entries` | A limit above. | Delete entries, or send less. |
@@ -497,3 +621,17 @@ What it does not protect:
   own and pass the connection on to the daemon. On such an emulator, allowing `ports` is no boundary
   against adb and the shell it gives on that device. A disposable emulator's daemon is closed to the
   apps on it.
+
+adb gives more, and these are for the owner of the machine that runs the emulator to weigh before
+`--fleet-agent-adb`:
+
+- **The network.** On a Mac the emulator reaches what that Mac reaches, except the Mac itself. Keep it
+  out of networks the agents must not see. On Linux an emulator with adb has no network.
+- **Two ports of the Mac.** The emulator reaches ports 8081 (Metro) and 53 (a name server) of the Mac
+  ([why](fleet-configuration.md#what-a-leased-app-can-reach)). Run nothing private there.
+- **The disk.** A file that `push`, `install` or `sync` would write is refused while the Mac has less
+  free space than its `free-disk`. A shell is not stopped: what it writes grows the emulator's own
+  disk image, up to the size that image has, until the emulator is deleted.
+- **The agent's machine.** While the hold lasts, every program and user there can use the adb server
+  on its port, as with any adb server. Do not open one on a machine you share with people who may
+  not use the device.

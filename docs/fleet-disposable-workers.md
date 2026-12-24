@@ -530,7 +530,11 @@ A Linux machine with KVM keeps disposable Android emulators ready in the same wa
 `tether-fleet` alone. The workers file, the pool, baselines, `status`, `recover`, drains and limits
 work as above. The supervisor starts `tether-fleet worker serve` in place of `tether serve`;
 [its options and what it does not offer](fleet-configuration.md#an-android-worker-without-a-mac)
-are in the configuration guide.
+are in the configuration guide. `"offer": ["adb"]` in `limits` lets agents use
+[adb on the emulator they hold](fleet-files-and-ports.md#adb-on-a-held-emulator), on a Mac too. On
+Linux those emulators then
+[have no network](fleet-files-and-ports.md#why-only-a-disposable-emulator), and `worker check` warns of
+it.
 
 The machine needs an Android SDK with `platform-tools`, `emulator` and a system image for its
 processor, `/dev/kvm` open to the account that runs the workers (usually the group `kvm`), and a
@@ -1000,8 +1004,9 @@ passes `"retention": "none"` to `connect_device`. It does three things:
   minutes. `release` is `done` only with that word. For `unconfirmed`, see
   [Verify retirement](#verify-retirement).
 
-What you ask for yourself still reaches you: `device screenshot`, `device logs`, crash reports and
-`device files` go to your computer, and the hub keeps no copy. A secret from `bookings handover` opens
+What you ask for yourself still reaches you: `device screenshot`, `device logs`, crash reports,
+`device files` and what your tools read over `device adb` go to your computer, and the hub keeps no
+copy. A secret from `bookings handover` opens
 the same booking with the same retention.
 
 Three things stay. A build you installed stays in the hub's library, for as long as the library keeps
