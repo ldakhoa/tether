@@ -128,7 +128,7 @@ body[data-dashboard] > main {
   padding: 0 8px 32px;
 }
 
-body.account[data-dashboard="workspace"] main > :is(#profile, #tokens, #team, #hooks, #defaults) {
+body.account[data-dashboard="workspace"] main > :is(#profile, #tokens, #team, #hooks, #defaults, #hub) {
   max-width: 760px;
   margin: 0 auto;
   padding: 12px clamp(4px, 2vw, 24px);
@@ -141,6 +141,7 @@ body.account[data-dashboard="workspace"] main section {
   border-bottom: 1px solid var(--border);
 }
 body.account[data-dashboard="workspace"] main section h2 { font-size: 14px; font-weight: 500; }
+#hub { container: hub / inline-size; }
 body.account[data-dashboard] form label:not(.email-option) { color: var(--secondary); font-size: 12px; }
 body.account[data-dashboard] form label :is(input, select) { color: var(--foreground); }
 progress {
@@ -571,6 +572,9 @@ main #entry button { width: 100%; margin-top: 4px; }
     -webkit-tap-highlight-color: transparent;
   }
   .fleet-tabbar .fleet-link svg { width: 21px; height: 21px; color: inherit; }
+  /* Six Settings tabs leave 48px per label on a 320px phone. Let Webhooks
+     use two pixels on each side without moving the icon or touch target. */
+  .fleet-tabbar .fleet-link[href="#hooks"] span { max-width: calc(100% + 4px); }
   .fleet-tabbar .fleet-link[aria-current] { color: var(--accent); }
   .fleet-tabbar .fleet-link:focus-visible { outline-offset: -2px; }
   @media (prefers-reduced-motion: no-preference) {
