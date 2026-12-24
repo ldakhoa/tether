@@ -6365,6 +6365,10 @@ listens, as `watch` does.
 
 ### `GET /api/account/overview`
 
+In **Mac resources**, expand the free device count to see the devices by state and the recent
+load across reporting Macs. **Sessions ▸ My bookings** shows how many live and waiting sessions
+belong to you.
+
 The fleet in numbers, from what the hub knows now. A device counts once: a person or an agent holds
 it, a booking has it reserved, it is out of use, it is starting, or it is free. `unknown` counts the
 running devices of a Mac too old to say who holds them. The devices of a Mac that went away count as

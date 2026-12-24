@@ -1,3 +1,4 @@
+import { BookingUsage } from './BookingUsage.tsx';
 import { EventHistory } from './EventHistory.tsx';
 import { DeviceTags, MacOperations } from './MacOperations.tsx';
 import { DeviceGlyphShape, type DeviceShape } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
@@ -14,6 +15,8 @@ import { EmptyDevices } from './EmptyDevices.tsx';
 import { emptyDevicesState } from './emptyDevices.ts';
 import { ViewMenu } from './DeviceViews.tsx';
 import { useDeviceSelection } from './DeviceSelection.tsx';
+import { HubPanel, useHubRead } from './HubPanel.tsx';
+import { fleetCounts, type MemberOverview } from './memberOverview.ts';
 
 function deviceShape({ factor, platform, model, name }: DeviceRow): DeviceShape {
   const label = model || name;
@@ -242,6 +245,25 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   );
 }
 
+function FleetAvailability() {
+  const read = useHubRead<MemberOverview>('/api/account/overview', 0, 10000);
+  return <HubPanel read={read} label="fleet availability">{value => {
+    const { summary, states, work, readings } = fleetCounts(value);
+    return <details className="mb-3 border-b border-separator pb-3 text-sm">
+      <summary className="cursor-pointer py-2 font-medium">
+        {summary} <span className="ml-1 text-xs font-normal text-secondary">{work}</span>
+      </summary>
+      {!!value.devices.total && <dl className="grid grid-cols-2 gap-x-5 gap-y-2 py-2 text-xs sm:grid-cols-4">
+        {states.map(({ label, count }) => <div key={label} className="flex justify-between gap-2">
+          <dt className="text-secondary">{label}</dt>
+          <dd className="tabular-nums">{count}</dd>
+        </div>)}
+      </dl>}
+      <p className="text-xs text-secondary">{readings}</p>
+    </details>;
+  }}</HubPanel>;
+}
+
 export function MacResources({ fleet }: { fleet: FleetView }) {
   const connected = fleet.hosts.filter(host => host.connected).length;
   const cards = (control?: (id: string) => ReactNode) => (
@@ -258,9 +280,11 @@ export function MacResources({ fleet }: { fleet: FleetView }) {
         <h2 className="text-lg font-semibold tracking-tight">Mac resources</h2>
         <span className="text-xs text-secondary">{connected} of {fleet.hosts.length} connected</span>
       </div>
+      {fleet.accounts && <FleetAvailability key={fleet.memberId} />}
       {fleet.accounts && fleet.role === 'admin'
         ? <MacOperations key={fleet.memberId}>{cards}</MacOperations> : cards()}
       {fleet.accounts && fleet.role === 'admin' && <EventHistory key={fleet.memberId} />}
+      {fleet.accounts && fleet.role === 'admin' && <BookingUsage key={fleet.memberId} />}
     </div>
   );
 }
