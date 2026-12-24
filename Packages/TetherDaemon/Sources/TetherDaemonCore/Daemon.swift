@@ -198,10 +198,10 @@ public enum Daemon {
             }
         // Providers check the catalog and private state before consuming a
         // slot. From the first mutation onward, only retirement can free it.
-        let place = FleetWorkerPlace(taking: {
+        let place = FleetWorkerPlace(taking: { simulator in
             // A preparation is not a worker of the pool: it takes no numbered slot.
             try reserveWorker(
-                pool: options.fleetPrepare ? nil : options.fleetWorkerPool, state: state, simulator: options.makesSimulator, warm: options.fleetWorkerWarm,
+                pool: options.fleetPrepare ? nil : options.fleetWorkerPool, state: state, simulator: simulator, warm: options.fleetWorkerWarm,
                 checkCapacity: { try FleetWorkerCapacity.check(at: $0, limits: options.protection) }
             )
         }, reserved: { fields in
@@ -263,15 +263,26 @@ public enum Daemon {
                 let simulator = try await BootWatch.run(limit: BootWatch.usualCreation, stalled: { output.creationStalled(.create) }) {
                     try await FleetSimulatorSlot.create(
                         on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated, seed: seed,
-                        limits: options.protection, beforeProvisioning: place.reserve
+                        limits: options.protection, beforeProvisioning: { try place.reserve(simulator: true) }
                     )
                 }
-                try isolated.bindDevice(simulator.created.id.rawValue)
+                try isolated.bindDevice(simulator.created.id.rawValue, fromSavedDevice: seed != nil)
                 slot = simulator
             } else {
                 let empty = FleetOpenSlot(id: source.id)
                 slot = empty
-                open = (empty, { try await source.blueprints() }, { template, runtime, reserve in
+                let either = options.fleetCreate?.platforms == .any
+                open = (empty, {
+                    // Without a usable Android SDK the Mac still makes simulators.
+                    try await source.blueprints() + (either ? (try? AndroidBackend().blueprints()) ?? [] : [])
+                }, { template, runtime, reserve in
+                    if either, FleetCreation.isEmulator(runtime) {
+                        return try await FleetEmulatorSlot.create(
+                            in: state, template: template, runtime: runtime, limits: options.protection,
+                            services: options.workerServicePolicy, beforeProvisioning: reserve,
+                            bootStalled: { output.bootStalled($0) }
+                        )
+                    }
                     let simulator = try await FleetSimulatorSlot.create(
                         on: source, templateID: template, runtimeID: runtime, deviceSet: isolated,
                         limits: options.protection, beforeProvisioning: reserve
@@ -295,7 +306,8 @@ public enum Daemon {
                     try await FleetEmulatorSlot.create(
                         in: state, template: spec.template, runtime: spec.runtime,
                         hardware: options.fleetEmulatorHardware ?? AndroidWorkerHardware(), copying: copying,
-                        limits: options.protection, beforeProvisioning: place.reserve, bootStalled: { output.bootStalled($0) }
+                        limits: options.protection, services: options.workerServicePolicy,
+                        beforeProvisioning: { try place.reserve(simulator: false) }, bootStalled: { output.bootStalled($0) }
                     )
                 }
             } catch let undone as FleetProvisioningUndone {
@@ -309,7 +321,8 @@ public enum Daemon {
             open = (empty, { try AndroidBackend().blueprints() }, { template, runtime, reserve in
                 try await FleetEmulatorSlot.create(
                     in: state, template: template, runtime: runtime, limits: options.protection,
-                    beforeProvisioning: reserve, bootStalled: { output.bootStalled($0) }
+                    services: options.workerServicePolicy, beforeProvisioning: reserve,
+                    bootStalled: { output.bootStalled($0) }
                 )
             })
         } else {
@@ -318,7 +331,8 @@ public enum Daemon {
         }
         if let slot {
             provisioned = open == nil
-            registry = DeviceRegistry(backends: [slot], disk: disk)
+            let policy = options.makesEmulator ? options.workerServicePolicy : .standard
+            registry = DeviceRegistry(backends: [slot], policy: policy, disk: disk)
             // Seal admission synchronously, then allow the hub link to flush
             // its release reply before disconnecting the single-use worker.
             singleUse = {
@@ -400,6 +414,9 @@ public enum Daemon {
                 FleetCreation(slot: open.slot, place: place, steps: .init(
                     blueprints: open.blueprints, make: open.make,
                     draining: { options.fleetWorkerPool.flatMap { try? FleetWorkerPool.draining(at: $0) } ?? true },
+                    hasRoom: { simulator in
+                        options.fleetWorkerPool.flatMap { try? FleetWorkerPool.hasRoom(at: $0, simulator: simulator) } ?? false
+                    },
                     shortage: { FleetWorkerCapacity.shortage(at: state, limits: options.protection) },
                     isListed: { id in
                         let rows = await registry.refresh()
@@ -498,6 +515,14 @@ public enum Daemon {
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?
         var hubLink: HubLink?
+        // Whether the holder may save the device. Only a pool's supervisor allows it, because it
+        // is the one that seals the device.
+        let fleetSave = place.pool.flatMap { pool in
+            options.fleetBaselinePin == nil ? nil : FleetSave.allowed(
+                state: state, generation: pool.generation,
+                sharesPasteboard: { options.makesSimulator && SimulatorPasteboardSync.isOn() }
+            )
+        }
         do {
             if options.fleetWorkerWarm || options.fleetPrepare, let slot {
                 guard !shutdown.requested else { throw CancellationError() }
@@ -524,7 +549,7 @@ public enum Daemon {
                 fields["device"] = slot.created.id.rawValue
                 output.emit("warmed", "Disposable device booted.", fields: fields)
                 if options.fleetPrepare {
-                    try await shutdown.prepare { _ = try await settle(slot, baseline: baseline, output: output) }
+                    try await shutdown.prepare { _ = try await settle(slot, baseline: baseline, cause: .saved, output: output) }
                 }
             }
             if options.makesSimulator, SimulatorPasteboardSync.isOn() {
@@ -545,7 +570,9 @@ public enum Daemon {
                 hubLink = try sharing.link(
                     server: try await browser.remoteServer(), hub: hub, token: token.value,
                     agents: options.fleetAgentAccess
-                        ? .init(server: server, state: state, devicePorts: HostPorts()) : nil,
+                        ? .init(
+                            server: server, state: state, devicePorts: HostPorts(), portList: options.fleetAgentPortList
+                        ) : nil,
                     labPhones: options.labDevices
                         ? .init(stateDirectory: state.path, autoEnroll: options.autoEnroll) : nil,
                     statement: options.statement,
@@ -563,7 +590,8 @@ public enum Daemon {
                         creation.map { .init(rules: create.rules, maker: $0) }
                     },
                     // A disposable worker leaves nothing behind, and its supervisor tells the rest.
-                    memory: options.makesItsDevice ? nil : .init(state: state, settings: options.given)
+                    memory: options.makesItsDevice ? nil : .init(state: state, settings: options.given),
+                    saving: fleetSave
                 )
             }
             // Hub tools call the agent server in process. Do not expose its local socket
@@ -583,6 +611,11 @@ public enum Daemon {
             }
             throw error
         }
+        // Nothing listens on the socket of an automation-only Mac: a command run here is told why.
+        if options.fleetAgentsOnly, let hub = options.hub {
+            _ = HubLink.noteLocalUseOff(socket: options.socket, hub: hub)
+        }
+        defer { if options.fleetAgentsOnly { HubLink.clearLocalUseOff(socket: options.socket) } }
         if let slot, options.fleetPrepare {
             output.emit(
                 "started", "\(slot.created.name) is ready to set up through \(options.socket.path).",
@@ -655,7 +688,7 @@ public enum Daemon {
         }
         // In the background, and over as soon as somebody holds the device: nobody waits for it.
         let settling: Task<Void, Never>? = options.fleetWorkerWarm ? slot.map { slot in
-            Task { await settle(slot, baseline: baseline, output: output) { await sessions?.workerClaimed == true } }
+            Task { await settle(slot, baseline: baseline, cause: .warm, output: output) { await sessions?.workerClaimed == true } }
         } : nil
         // `tether-fleet baseline save` asks for the device to be shut down and kept.
         let saving: Task<Void, Never>? = options.fleetPrepare ? Task {
@@ -760,6 +793,14 @@ public enum Daemon {
         case nil:
             break
         }
+        // Why a device nobody used goes. One that was held goes after its hold, as every one does.
+        let rule: String? = switch retirement?.cause {
+        case .pressure?: "memory_pressure"
+        case .drained?: "drained"
+        case .released?: "released"
+        case .crashed?: "crashed"
+        case nil: nil
+        }
         let syncEnabled = await pasteboardMonitor?.value == true
         if syncEnabled {
             output.emit("simulator_pasteboard_sync", "Pasteboard sync enabled. Stopping the dedicated simulator.")
@@ -792,7 +833,7 @@ public enum Daemon {
             retired = true
             await registry.closeSession(for: slot.created.id)
             try await keepPrepared(slot, saving: retiredNormally && !shutdown.requested, output: output, shutdown: shutdown) {
-                try await settle(slot, baseline: baseline, output: output)
+                try await settle(slot, baseline: baseline, cause: .saved, output: output)
             }
             return false
         }
@@ -808,6 +849,31 @@ public enum Daemon {
             throw DaemonOptionError(message: "Making a device for a booking failed halfway. Inspect the worker's private state.")
         case .made?, nil:
             break
+        }
+        if let slot, let fleetSave, fleetSave.hasBegun {
+            await registry.closeSession(for: slot.created.id)
+            let failure: FleetSaveFailure?
+            if syncEnabled {
+                failure = .pasteboardShared
+            } else if await sessions?.fleetInventory().unavailable.isEmpty == true {
+                let pasteboard = !options.makesSimulator ? nil : shutdown.monitorPasteboard(stop: stop)
+                let stopped = await shutDownForSaving(slot, shutdown: shutdown) {
+                    try await settle(slot, baseline: baseline, cause: .saved, output: output)
+                }
+                pasteboard?.cancel()
+                failure = await pasteboard?.value == true ? .pasteboardShared : stopped
+            } else {
+                failure = .notShutDown
+            }
+            if let failure {
+                fleetSave.fail(failure)
+            } else if fleetSave.ready() {
+                // The supervisor seals the device and then retires this place in the pool.
+                retired = true
+                output.emit("save_ready", "The device is shut down and can be saved.", fields: place.fields(device: slot.created.id.rawValue))
+                await stopHubLink()
+                return false
+            }
         }
         if let slot, !retired {
             await registry.closeSession(for: slot.created.id)
@@ -836,7 +902,9 @@ public enum Daemon {
                 throw error
             }
             retired = true
-            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: place.fields(device: slot.created.id.rawValue))
+            var fields = place.fields(device: slot.created.id.rawValue)
+            fields["rule"] = rule
+            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: fields)
             await stopHubLink()
         } else if slot == nil {
             await temporary.deleteOwn(using: registry)
@@ -855,10 +923,20 @@ public enum Daemon {
         }
     }
 
+    /// Why a worker waits until its device is quiet, as the hub reads it.
+    enum SettleCause: String {
+        /// The device was started ahead and is offered meanwhile.
+        case warm
+        /// Its files are to be kept: a preparation, or a save.
+        case saved
+    }
+
     /// Waits until the started guest is quiet, and reports the wait. A device that never becomes
     /// quiet is still usable, and says so.
-    static func settle(_ slot: any FleetWorkerSlot, baseline: FleetBaseline?, output: DaemonOutput) async throws -> GuestSettle.Outcome {
-        var fields = ["device": slot.created.id.rawValue]
+    static func settle(
+        _ slot: any FleetWorkerSlot, baseline: FleetBaseline?, cause: SettleCause, output: DaemonOutput
+    ) async throws -> GuestSettle.Outcome {
+        var fields = ["device": slot.created.id.rawValue, "trigger": cause.rawValue]
         fields["baseline"] = baseline?.id
         output.emit("settle_started", "Waiting until the device is quiet.", fields: fields)
         let began = ContinuousClock.now
@@ -881,11 +959,11 @@ public enum Daemon {
 
     /// For a device that is offered already: the wait ends with the first lease.
     private static func settle(
-        _ slot: any FleetWorkerSlot, baseline: FleetBaseline?, output: DaemonOutput,
+        _ slot: any FleetWorkerSlot, baseline: FleetBaseline?, cause: SettleCause, output: DaemonOutput,
         until claimed: @escaping @Sendable () async -> Bool
     ) async {
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { _ = try? await settle(slot, baseline: baseline, output: output) }
+            group.addTask { _ = try? await settle(slot, baseline: baseline, cause: cause, output: output) }
             group.addTask {
                 while await !claimed() {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -893,6 +971,32 @@ public enum Daemon {
             }
             _ = await group.next()
             group.cancelAll()
+        }
+    }
+
+    /// Shuts the device of an ended hold down in order once it is quiet, so that its files are
+    /// complete. Returns why it cannot be saved, or nil when it can.
+    static func shutDownForSaving(
+        _ slot: any FleetWorkerSlot, shutdown: DaemonShutdown,
+        settle: @escaping @Sendable () async throws -> GuestSettle.Outcome
+    ) async -> FleetSaveFailure? {
+        let isQuiet = Mutex(false)
+        do {
+            guard try await slot.devices().first?.isBooted == true else { return .notShutDown }
+            try await shutdown.prepare {
+                let outcome = try await settle()
+                isQuiet.withLock { $0 = outcome.quiet }
+            }
+        } catch {
+            return .interrupted
+        }
+        guard isQuiet.withLock({ $0 }) else { return .notQuiet }
+        do {
+            try await slot.flushGuest()
+            try await slot.shutdown(slot.created.id)
+            return try await slot.devices().first?.state == .shutdown ? nil : .notShutDown
+        } catch {
+            return .notShutDown
         }
     }
 
@@ -970,9 +1074,12 @@ public enum Daemon {
         }
         let output = output ?? DaemonOutput(json: options.json)
         let refusedAdb: @Sendable () -> Void = { output.emit(HostRefusal.adbServer.rawValue, HostRefusal.adbServer.sentence) }
+        let acceptedAdb: @Sendable () -> Void = { output.emit("adb_server_accepted", "An adb server answers on adb's port again.") }
         let realAndroid: [any DeviceBackend] = options.realDevices
-            ? [AndroidPhysicalBackend(serverRefused: refusedAdb)]
-            : lab.map { [AndroidPhysicalBackend(onlySerials: $0.listAndroid, serverRefused: refusedAdb)] } ?? []
+            ? [AndroidPhysicalBackend(serverRefused: refusedAdb, serverAccepted: acceptedAdb)]
+            : lab.map {
+                [AndroidPhysicalBackend(onlySerials: $0.listAndroid, serverRefused: refusedAdb, serverAccepted: acceptedAdb)]
+            } ?? []
         let emulators = AndroidBackend(
             grpcPort: options.androidGRPCPort, dnsServers: options.androidDNS,
             idleExit: options.fleetAVDIdleExit, bootStalled: { output.bootStalled($0) })
@@ -981,6 +1088,9 @@ public enum Daemon {
         // Simulators listed as real devices for a test would clash with their simulator rows.
         if !options.physicalSimulators.isEmpty, let physical { return [physical.backend] }
         let sharedProgress = options.json && options.deviceSet != nil && options.hub != nil
+        let window = options.simulatorWindow
+            ? DaemonSimulatorWindow(shared: options.deviceSessions, say: { output.emit("simulator_window", $0) })
+            : nil
         let simulators = SimulatorBackend(
             deviceSetPath: options.deviceSet, networkRouteDirectory: state.appending(path: "NetworkRouting"),
             sharedBootStage: { stage in
@@ -989,6 +1099,7 @@ public enum Daemon {
                 }
             },
             bootStalled: { output.bootStalled($0, stage: $1.rawValue) },
+            started: { window?.show($0) },
             bootsSlim: { settings.slimSimulators },
             serviceRecovery: simulatorServiceRecovery(options, output: output),
             createTimeout: .seconds(options.createTimeout)

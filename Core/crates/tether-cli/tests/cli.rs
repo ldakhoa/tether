@@ -18,7 +18,7 @@ use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver, RecordingS
 use tether_core::model::{HardwareButton, HidKey, KeyPhase, Recording, Rect, UiElement};
 use tether_core::server::AgentServer;
 use tether_core::server::socket::scratch_socket_path;
-use tether_core::statefile::{ServerState, ServerSwitch, write_state};
+use tether_core::statefile::{ServerState, ServerSwitch, write_local_use_off, write_state};
 use tether_core::testing::{FakeBackend, FakeEvent, TINY_PNG};
 use tether_core::tools::{HostPaths, ToolHost};
 
@@ -183,6 +183,7 @@ fn cli(socket: &Path, args: &[&str]) -> Command {
         .env_remove("CLAUDECODE")
         // A CI job that runs these tests must not put its own run on their bookings.
         .env_remove("TETHER_FLEET_AGENT")
+        .env_remove("TETHER_FLEET_BASELINE")
         .env_remove("TETHER_FLEET_RUN")
         .env_remove("GITHUB_ACTIONS");
     command
@@ -883,6 +884,28 @@ fn status_with_no_tether() {
     let report = run(&socket, &["status", "--json"], &[]).json();
     assert_eq!(report["state"], "not_running");
     assert_eq!(report["running"], false);
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_mac_that_lends_its_devices_says_so_and_exits_as_for_a_refusal() {
+    let socket = scratch_socket_path("cli");
+    // This test process plays the Mac's `tether serve --fleet-agents-only`: alive, no socket,
+    // and its server recorded as off, as that host records it.
+    write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
+    write_local_use_off(&socket, "https://hub.example.com/").unwrap();
+    let sentence = "This Mac lends its devices to a fleet and takes no local commands. Ask for a \
+                    device through https://hub.example.com.";
+    let ran = run(&socket, &["devices"], &[]);
+    assert_eq!(ran.code, 10, "{}", ran.stderr);
+    assert!(ran.stderr.contains(sentence), "{}", ran.stderr);
+    let ran = run(&socket, &["status"], &[]);
+    assert_eq!(ran.code, 10);
+    assert!(ran.stdout.contains(sentence), "{}", ran.stdout);
+    let report = run(&socket, &["status", "--json"], &[]).json();
+    assert_eq!(report["state"], "local_use_off");
+    assert_eq!(report["code"], "local_use_off");
+    assert_eq!(report["hub"], "https://hub.example.com");
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
 

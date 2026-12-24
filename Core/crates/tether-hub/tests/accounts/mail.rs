@@ -32,6 +32,10 @@ async fn say(stream: &mut (impl AsyncWrite + Unpin), line: &str) {
 
 impl Relay {
     async fn receive(&self, accept: bool) -> String {
+        self.receive_for("tester@example.com", accept).await
+    }
+
+    async fn receive_for(&self, recipient: &str, accept: bool) -> String {
         let (stream, client) = self.listener.accept().await.unwrap();
         assert!(client.ip().is_loopback());
         let stream = if self.wrapper {
@@ -62,7 +66,7 @@ impl Relay {
                 .starts_with("MAIL FROM:<hub@example.test>")
         );
         say(&mut stream, "250 ok").await;
-        assert!(next(&mut stream).await == "RCPT TO:<tester@example.com>");
+        assert_eq!(next(&mut stream).await, format!("RCPT TO:<{recipient}>"));
         say(&mut stream, "250 ok").await;
         assert!(next(&mut stream).await == "DATA");
         say(&mut stream, "354 ready").await;
@@ -478,4 +482,77 @@ async fn email_delivery_defaults_to_manual_and_requires_an_operator_transport() 
         action(&fleet, "", accept(&reset_link)).await.status,
         StatusCode::OK
     );
+}
+
+/// Asks for `email` as the person of `who`. The mail to the address they have, then the one to
+/// the new address.
+async fn ask_for(service: &Service, who: &str, email: &str) -> (Value, String, String) {
+    let body = json!({"action":"change_email","current":"new password","email":email});
+    tokio::time::timeout(WAIT, async {
+        let mails = async {
+            let old = service.relay.receive(true).await;
+            (old, service.relay.receive_for(email, true).await)
+        };
+        let (reply, (old, new)) = tokio::join!(service.request(who, Some(body)), mails);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        (reply.json(), old, new)
+    })
+    .await
+    .expect("the private relay got both messages")
+}
+
+#[tokio::test]
+async fn a_new_address_counts_once_its_mailbox_answers_for_whoever_asked() {
+    let mut service = Service::start(true).await;
+    let sign_in = json!({"action":"sign_in","email":ADMIN,"password":PASSWORD});
+    let admin = cookie(service.request("", Some(sign_in)).await);
+    let invite = json!({"action":"invite","role":"qa","email":"tester@example.com"});
+    let link = service.request(&admin, Some(invite)).await.json();
+    let tester = cookie(service.request("", Some(accept(&link))).await);
+
+    // An address with an account gets a mail too, without a link; the answers are alike.
+    let (taken, old, new) = ask_for(&service, &tester, ADMIN).await;
+    assert_eq!(taken["confirm"], "email");
+    assert!(old.contains("change your password now"), "{old}");
+    assert!(!old.contains(ADMIN), "{old}");
+    assert!(!new.contains("https://"), "{new}");
+    assert!(new.contains("nothing was changed"), "{new}");
+
+    let (asked, _, new) = ask_for(&service, &tester, "new@example.com").await;
+    assert_eq!(asked["confirm"], taken["confirm"]);
+    let address = new.lines().find(|line| line.starts_with(WEB)).unwrap();
+    let secret = address
+        .strip_prefix(&format!("{WEB}/confirm-email#"))
+        .unwrap();
+    let confirm = json!({"action":"confirm_email","secret":secret});
+    // Whoever else gets hold of the link has no use for it.
+    for (who, status) in [
+        ("", StatusCode::UNAUTHORIZED),
+        (admin.as_str(), StatusCode::BAD_REQUEST),
+    ] {
+        let answer = service.request(who, Some(confirm.clone())).await;
+        assert_eq!(answer.status, status, "{}", answer.text());
+    }
+    // Nor may an administrator answer for the mailbox.
+    let account = service.request(&admin, None).await.json();
+    assert_eq!(account["email_changes"], json!([]));
+
+    let other = json!({"action":"sign_in","email":"tester@example.com","password":"new password"});
+    let other = cookie(service.request("", Some(other)).await);
+    let answer = service.request(&tester, Some(confirm.clone())).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+    assert_eq!(answer.json(), json!({"email":"new@example.com","ended":1}));
+    let mine = service.request(&tester, None).await.json();
+    assert_eq!(mine["profile"]["email"], "new@example.com");
+    let ended = service.request(&other, None).await.json();
+    assert!(ended.get("profile").is_none());
+    let again = service.request(&tester, Some(confirm)).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+
+    service.hub.kill().await.unwrap();
+    let output = service.hub.wait_with_output().await.unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    for private in [secret, "new@example.com", "tester@example.com"] {
+        assert!(!log.contains(private));
+    }
 }

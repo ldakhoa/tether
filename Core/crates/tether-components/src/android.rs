@@ -178,6 +178,7 @@ pub(crate) fn images(tools: &Tools, places: &Places) -> Result<Vec<Image>, Refus
                             RowState::Incomplete
                         },
                         installed_at: None,
+                        for_booking: false,
                         devices: Devices {
                             tether: uses(&tether),
                             others: uses(&others),

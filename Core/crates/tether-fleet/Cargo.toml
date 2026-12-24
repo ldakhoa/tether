@@ -21,6 +21,7 @@ tether-device-agent = { path = "../tether-device-agent" }
 tether-fleet-client = { path = "../tether-fleet-client" }
 tether-hub-link = { path = "../tether-hub-link" }
 tether-service = { path = "../tether-service" }
+tether-update = { path = "../tether-update" }
 # "signal" for `worker serve`, which ends its device before it goes.
 tokio = { workspace = true, features = ["signal"] }
 # Reads a client's TOML configuration before and after `setup agent` changes it.

@@ -826,6 +826,8 @@ administrators; without one, `tether-fleet mcp` uses the MCP client's name and f
 In a CI job, `tether-fleet` bookings get one run ID made from the service's own IDs, unless `--run`,
 `TETHER_FLEET_RUN` or `--no-run` says otherwise. Close it in the job's last step with
 `tether-fleet bookings close-run "$(tether-fleet bookings new-id --from-ci)"`.
+`TETHER_FLEET_BASELINE` names what a disposable device starts from wherever `--baseline`, a named
+device and `match` do not.
 
 When asked to connect an agent to a fleet, `tether-fleet setup agent
 <claude-code|codex|antigravity|cursor|vscode|json> --hub <origin>` shows the change to that agent's
@@ -841,9 +843,10 @@ For independent files use `--parallel <count>` (1–16) instead of a
 device, with either a build or `--platform ios` or `--platform android`. `--admission-timeout`
 limits how long each worker waits for Mac capacity before boot (600 seconds by default, 0 for
 one attempt). It releases the device between attempts. Other workers can take unstarted files.
-Only when authorized to restart the simulator, choose `--service-tier stock|lean|slim` on
-iOS or iPadOS 18.5 and later. `--keep push,photos` keeps features with lean or slim. A change
-restarts the simulator before installation and stays in effect until shutdown. Otherwise omit both.
+Only when authorized to restart the device, choose `--service-tier stock|lean|slim` on iOS or
+iPadOS 18.5 and later, or an Android emulator that lists `serviceTiers` (bundled Google apps stay
+off). `--keep push,photos` keeps features with lean or slim. A change
+restarts the device before installation and stays in effect until shutdown. Otherwise omit both.
 `"service_tier_unavailable"` means the Mac does not accept that tier and nothing started: ask, or omit it.
 Never retry a failed input. No automatic reset. Only approve a clear for disposable app data.
 The hub and Mac see input; do not send sensitive data. A separate `TETHER_HUB_RUN_TOKEN` with build-write access
@@ -876,7 +879,7 @@ an existing build. `--ci-provider`, `--ci-branch`, `--ci-commit` and `--ci-job-u
 receives results, not step arguments or device errors. Secret steps suppress file
 names and device ids across the entire upload. The MCP credentials and endpoint are separate.
 Add `--share-selectors` only with explicit permission to share suggested IDs, labels and roles
-from the screen. `--share-screenshots` separately allows the entire team to see final and product
+from the screen and the texts that failed checks asked for. `--share-screenshots` separately allows the entire team to see final and product
 failure screens. `--share-live` lets signed-in teammates follow a simulator or emulator during
 the run, including the unredacted screen. Use either flag only when specifically requested and
 safe. Watch links appear on stderr outside CI and in the running report. Any secret step, even
@@ -922,8 +925,14 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
 - `explain_devices`: optional `platform`, `kind`, `model`, `minOs`, `maxOs`, comma-separated `capabilities`, `require` (e.g. "abi=arm64-v8a,form=phone,tag=ci"; repeat `tag=` for each tag a device must carry), `sessionId` and its `revision`. `model` also takes a "modelKey" from a row's "traits", such as `apple/iphone-17-pro`. "traits" is what the Mac measured ("abi", "gpu", "form", "modelKey", "retention"); a missing one was not measured. A trait listed in "conflicts" meets no value until the operator corrects the profile. Treat unreported traits as unknown. Read each status, reason and list of missing requirements. Checking never reserves a device.
   For an exact disposable guest image, use `require: "image=android-35.google_apis.arm64-v8a"` or the required iOS runtime ID. Check that the reported image source is “connector”. A catalog ID does not certify patches, guest state or host isolation. Pin the returned session and revision.
   When nothing fits, "creatable" lists what a Mac could make; `list_devices` with `catalog: true` lists all of it.
-- `connect_device`: `sessionId` of one free simulator or emulator, or `match` or `bookingId` instead.
-  Never take over. When any fitting device will do, `match` says what it must be (`platform`, `model`,
+- `connect_device`: `device` with a name, `sessionId` of one free simulator or emulator, or `match` or `bookingId` instead.
+  Never take over. Start with `device` ("iPhone 17 Pro", "Pixel 9", "iPad") and, when the version
+  matters, `os` ("27.1", "27", "26.2+", "26-27", "api35"); without it you get the newest installed.
+  You get a started device of your own: a free one at once, else one a Mac makes, else you wait in
+  line. One call waits `waitSeconds`, 45 at most. An answer with "held": false has the place in line
+  and a booking: call again with only that `bookingId` until you have the device, or stop and tell the
+  person. Five minutes without a call give the place up. A refusal names what there is instead; pick
+  from it only if the person left the choice to you. `match` beside `device` narrows it further. When any fitting device will do, `match` says what it must be (`platform`, `model`,
   `osVersion` or `minOs`/`maxOs`, `form`, `require: "tag=ci"`, `baseline`, `pool`) and the hub
   chooses; add `waitSeconds` to wait for one, and use the `sessionId` it returns. `create: true` in
   `match` lets a Mac make a device when none fits. That takes minutes, and the device is deleted
@@ -949,6 +958,11 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   add its numeric `preloadBuildId` on a booted device. Requires `--allow-installs`,
   no live sharing, no capture and Mac approval. A refusal consumes the attachment.
   Check `preloadedBuildId` on success; on a refusal, `"installed"` says whether anything is on the device. Never retry an uncertain install.
+  Only when the user gives an HTTPS address of an `.apk` to test, pass it as `installUrl`
+  (with `installSha256` if they give one) to an Android emulator's connect. Requires
+  `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
+  and `device_files` `put` takes `url` the same way. An address on a private network is refused
+  unless the user started the server with `--allow-private-downloads`.
   After a hub restart an interrupted booking has no recoverable lease. Check the
   original device and run without repeating an uncertain action.
 - `start_recording`, `stop_recording`: `sessionId`* only, with `--allow-recordings` and
@@ -984,7 +998,13 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   port is refused. Rules end with the hold and are not reopened; a call after that answers
   "hold_ended" with why. A `forward` whose `localPort` is taken answers "local_port_in_use".
   Traffic does not keep a hold from going idle; your calls do. Every program on your machine can
-  use a forwarded port.
+  use a forwarded port. Only when the operator gave `--allow-hosts`, `reverse` also takes `host`
+  (`api.internal:443`) instead of `localPort`, for a private host your machine reaches; the app
+  still asks `localhost:devicePort`. A host that is not listed is refused: ask the operator.
+  Only with `--allow-egress`, `egress_on` (no other arguments) leads the HTTP and HTTPS traffic of
+  an Android emulator with the capability "egress" through your machine until `egress_off`: start
+  the app after it. Raw sockets, UDP and QUIC do not take it, and an app's own localhost then needs a
+  `reverse` rule.
 - `device_app`, `device_state`: `sessionId`*, `action`*, with `--allow-device-changes`. Steps inside
   the held simulator or emulator. `device_app`: `list` (`include_system`, `running_only`),
   `foreground`, and with `bundle_id` `uninstall`, `permissions`, `grant_permission`,
@@ -1007,6 +1027,10 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   device use `device_app`, `device_state` and `device_logs`.
   For a pipe use `["sh","-c","..."]`. A non-zero `exitStatus` is the command's own answer. Never run
   a command again when its outcome is unknown: check the device first.
+- `save_baseline`: `sessionId`*, `name`* (`shop@1`, always a new number), with
+  `--allow-save-baseline`. Keeps this disposable device for later bookings and ends the hold. Only when
+  the user asked for it: every token of the pool can read what is inside. Then call `get_booking` until
+  `baseline.state` is "saved" or "failed"; after a refusal the hold goes on.
 - `disconnect_device`: `sessionId`*. Release it even when a test fails.
 
 Only with separate permission to share the full screen and redacted steps with
@@ -1045,12 +1069,16 @@ characters and string values within 4,096 bytes. Numbers and booleans also work.
 first. Never send secrets. In a reviewed flow use `launch.env` for the same settings.
 The hub's operator can give an app launch defaults: a launch of it gets them unasked, what you
 pass wins, and the answer's last line names what the hub added. Such an app is restarted if it
-runs, so `terminate_running: false` is refused. `restart_with_build` does not apply them.
+runs, so `terminate_running: false` is refused. The launch of `restart_with_build` gets them too,
+and variables among them need a second approval, asked before the restart.
 
 Fleet `run_flow` requires `sessionId` and reviewed inline `yaml` (or a relative `path` instead
 of `yaml` only with `--allow-flow-files`). Use launch by bundle ID with optional named arguments,
 open_url and terminate steps, plain test text, keys, buttons, taps, double taps, long presses,
-pinches, swipes, scrolling, rotate, fold, back, settle and checks. No secrets, device reset, watch
+pinches, swipes, scrolling, rotate, fold, back, settle and checks. `network: offline` and
+`network: online` cut and restore the network of an emulator, or of a simulator whose Mac allows
+offline tests; other devices refuse the flow before its first step, and the network is always
+back at the end. No secrets, device reset, watch
 ID or run record. Optional `buildId` checks build
 compatibility and any declared app ID or clear targets, without installing. A build with
 a clear step or captured launch requires installation on this hold. Only with explicit
@@ -1070,6 +1098,10 @@ returns numbered actions and possible checks. Choose a new result, not one alrea
 Only with permission and `--allow-clear-state`, use `capture_flow` with `sessionId`, optional
 `name`, `from`, `to`, `drop` (step numbers), `expect` (`step` and `candidate`) and `secrets`
 (`step` and `name`, never values). Each replay clears the app's data after Mac approval.
+On a device with capability "single_use", `reset: "device"` runs each replay on another new device
+of the same pool, with one more install approval; `waitSeconds` (up to 120) looks for a free one.
+Use the returned `sessionId` afterwards. `flow run --hub <origin> --reset device` does the same for
+each flow file. If no device is free, say so; do not fall back to the app reset without asking.
 Both clean replays must pass. Review inferred tap effects and warnings before saving the
 verified YAML. `capture: false` ends capture. Disconnect
 even after failure. Never retry a denied clear.
@@ -1115,7 +1147,26 @@ filter can use its own `--url` afterward.
 
 ## A Fleet device from the shell
 
-`tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
+`tether-fleet borrow` gets a device by its name, and `tether-fleet return` gives it back:
+
+```sh
+tether-fleet borrow "iPhone 17 Pro" --os 27.1 --allow-screenshots
+tether-fleet device tap "Sign In"
+tether-fleet return
+tether-fleet borrow "Pixel 9" -- npm run e2e
+```
+
+- A free device comes at once, else a Mac makes one, else you wait in line, without an end unless you
+  pass `--wait 10m` or `--no-wait`. Each change is a line on stderr; `--json` prints the result.
+- It ends 15 minutes after your last command, or sooner where the result says so, and at the latest
+  after `--keep-for`. With `-- COMMAND` it is yours while the command runs.
+- The option `--os` takes "27.1", "27", "26.2+", "26-27" or "api35". Exit 10 with the nearest names or
+  the installed systems means there is no such device here: do not repeat the command.
+- On a Mac whose owner ran `tether lend` no token or address is needed, and `tether lend status` says
+  what is open and why no device can be made now. Setting it up, changing or removing it is the
+  owner's decision: run it only when asked.
+
+For limits, filters and reservations of your own, `tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
 each later command is one action. It reads the hub from `TETHER_HUB_URL` or `--hub`, and the device
 control token only from `TETHER_HUB_API_TOKEN`.
 
@@ -1133,12 +1184,15 @@ tether-fleet device disconnect ci
   device. `--service-tier lean` restarts the device with fewer services. Permissions are fixed at connect: `--allow-screenshots`, `--allow-installs` (the Mac
   still approves), `--allow-clear-state` for flows that clear app data, `--allow-recordings`,
   `--allow-files FOLDER` (`device files ...`) and `--allow-ports` (`device reverse 8081`,
-  `device forward 9000`, `device ports`, `device reverse --close 8081`). `--allow-device-changes`
+  `device forward 9000`, `device ports`, `device reverse --close 8081`; with
+  `--allow-hosts api.internal:443` also `device reverse 8443:api.internal:443`,
+  with `--allow-egress` also `device egress on`). `--allow-device-changes`
   adds `device apps`, `device permissions`, `device defaults`, `device settings`, `device language`,
   `device location`, `device push` and more (`device --help`), `--allow-logs` adds `device logs`,
   `device crashes` and `device crash`, and `--allow-guest-commands` adds `device shell -- COMMAND` on
   an Android emulator that is deleted with its hold (`--platform android
-  --capabilities single_use --boot`). They take the words of the local `tether` commands;
+  --capabilities single_use --boot`). `--allow-save-baseline` adds `device save-baseline shop@1 --yes`,
+  which keeps a disposable device for later bookings and ends the hold. They take the words of the local `tether` commands;
   `device logs --help` lists one command's options. A Linux worker's emulator refuses some steps with
   a sentence that says so: do not retry them there.
   `--typing direct|keys` picks how `device type` enters text.
@@ -1158,8 +1212,9 @@ tether-fleet device disconnect ci
   "unconfirmed" as it is. An installed build stays in the library.
 - When no device fits, `--create` has a Mac make one that is deleted afterwards. `tether-fleet devices
   catalog` lists what could be made. It takes minutes: a booking is "preparing" meanwhile, and
-  `bookings wait` without `--wait-seconds` waits it out. A missing system is installed by a Mac's
-  operator only.
+  `bookings wait` without `--wait-seconds` waits it out. A system no Mac has stays missing, unless the
+  person agrees to a long download on a Mac: then add `--allow-download` with one exact version
+  (`"allowDownload": true` in `match`). "installs_off" says who has to allow it; tell the person.
 - To queue without holding: `bookings create ID --platform ios --wait-seconds 120`, `bookings wait ID`,
   then `device connect NAME --booking ID` within 15 seconds. `bookings handover ID` prints a secret
   that opens that booking alone to somebody else; make one only when the person asked for it.
@@ -1263,9 +1318,11 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
 joined, or only the Mac with `--allow-display-sleep`). Behind an access proxy, `--hub-headers <file>`
 sends the proxy's service headers from a private JSON file; never print the file. Only with explicit consent, `--fleet-agent-access`
-lets device tokens control this Mac's virtual devices; `--fleet-agent-files` and
-`--fleet-agent-ports` add files and ports of a held one. On dedicated hosts add
-`--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
+lets device tokens control this Mac's virtual devices; `--fleet-agent-files`,
+`--fleet-agent-ports` and `--fleet-agent-screen` add files, ports and the live screen of a held
+one (the screen is for programs, over `GET /api/v1/bookings/{id}/screen`; agents use `screenshot`),
+and `--fleet-agent-port-list 8081,3000-3999` keeps its port rules to those device ports. On
+dedicated hosts add `--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
 For reusable AVDs only, `--android-only --fleet-avd-idle-exit` asks the SDK to
 set a 120-second gRPC idle timer on new launches. Exit can take longer.
 The daemon refreshes the timer. After a crash, verify exit and quarantine manually.
@@ -1325,7 +1382,8 @@ which devices a token gets.
 A Mac run by `tether-fleet worker run <file>` drains on SIGTERM; read slots with
 `tether-fleet worker status <file> --json`, and compare the pool's devices with its records, read-only,
 with `tether-fleet doctor workers <file> --json`; a slot with `bookable: false` cannot be leased, and
-the reason is beside it. Run `worker recover` or `worker empty` with `--apply`
+the reason is beside it. "kinds" lists devices kept because bookings asked for a model nobody offered,
+when the file has "learn_kinds". Run `worker recover` or `worker empty` with `--apply`
 only when the operator asks: they delete devices and end leases.
 `tether-fleet doctor android --serve --json` says whether a Linux or macOS machine could serve
 Android emulators without the Mac app. It changes and starts nothing; joining a hub that way is

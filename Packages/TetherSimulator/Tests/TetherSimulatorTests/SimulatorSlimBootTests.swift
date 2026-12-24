@@ -134,7 +134,7 @@ struct SimulatorSlimBootTests {
             #expect(!lean.contains("com.apple.\(label)"))
             #expect(slim.contains("com.apple.\(label)"))
         }
-        for feature in SimulatorServiceTier.Feature.allCases {
+        for feature in SimulatorServiceTier.Feature.simulator {
             let keeping = SimulatorSlimBoot.services(for: .init(.slim, keep: [feature]))
             #expect(Set(keeping).isStrictSubset(of: slim))
             #expect(keeping.contains(SimulatorSlimBoot.canary))
@@ -154,8 +154,8 @@ struct SimulatorSlimBootTests {
         #expect(never.isDisjoint(with: SimulatorSlimBoot.disabledServices))
         var tiers: [SimulatorServiceTier] = SimulatorServiceTier.Name.allCases.map { .init($0) }
         for name in SimulatorServiceTier.Name.allCases {
-            tiers += SimulatorServiceTier.Feature.allCases.map { .init(name, keep: [$0]) }
-            tiers.append(.init(name, keep: Set(SimulatorServiceTier.Feature.allCases)))
+            tiers += SimulatorServiceTier.Feature.simulator.map { .init(name, keep: [$0]) }
+            tiers.append(.init(name, keep: SimulatorServiceTier.Feature.simulator))
         }
         for tier in tiers {
             #expect(never.isDisjoint(with: SimulatorSlimBoot.services(for: tier)), "\(tier)")

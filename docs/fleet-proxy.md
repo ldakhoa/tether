@@ -236,7 +236,8 @@ rule: to go back to an older hub, restore the backup taken before the upgrade. C
 - **People.** A person is the token's issuer and subject. On the first sign-in the hub links
   them to the account with the same email, unless that account is an administrator's or already
   has a sign-in from this issuer. Without an account, `new_people` decides. Someone removed from
-  the team stays out until they are invited again.
+  the team stays out until they are invited again, also with an address their account had before.
+  While they are on the team, an earlier address of theirs makes no second account (`needs_link`).
 - **Administrators** are reached only by a sign-in someone confirmed: signed in through the
   proxy, they confirm with their password, the operator runs
   `tether-hub sign-in-proxy link <email> <subject>`, or the `admin` rule for their email made the

@@ -197,6 +197,38 @@ async fn tags_tiers_and_watching_travel_from_a_mac_to_every_answer() {
     let old = list("?platform=ios&serviceTier=slim").await[0].clone();
     assert!(old.get("serviceTiers").is_none() && old.get("watching").is_none());
     assert!(list("?tag=ci").await.is_empty());
+    // An emulator without tiers is not what a booking with one asks for.
+    let lean = json!({"match":{"kind":"emulator"},"serviceTier":{"name":"lean"},"leaseSeconds":60});
+    let ask = async |path: &str| fleet.send("POST", path, &headers, lean.to_string()).await;
+    let refused = ask(&booking()).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.json()["code"], "requirements");
+    mac.stop().await;
+
+    // A Mac whose owner lets a start choose an emulator's tier says which ones.
+    let mac = fleet
+        .connect_configured(&host, &page, Arc::new(TestMac::default()), |config| {
+            config.sessions = true;
+            config.load_source = Some(super::super::support::SteadyLoad::new(20, 20));
+            config.android_tiers = true;
+        })
+        .await;
+    eventually("the emulator's tiers", async || {
+        list("?platform=android").await.first().is_some_and(|row| {
+            row["serviceTiers"] == json!(["stock", "lean", "slim"]) && row["hostLoad"] == "calm"
+        })
+    })
+    .await;
+    assert!(
+        list("?platform=ios").await[0].get("serviceTiers").is_none(),
+        "a simulator that takes them all needs no list"
+    );
+    let path = booking();
+    ok(ask(&path).await);
+    eventually("the booked emulator", async || {
+        ok(get(&path).await)["status"] == "reserved"
+    })
+    .await;
     mac.stop().await;
     fleet.stop().await;
 }

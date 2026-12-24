@@ -445,6 +445,12 @@ pub const ENTRIES: &[Entry] = &[
         example: r#"{"fold": "closed"}"#,
     },
     Entry {
+        name: "network",
+        form: Form::Mapping,
+        value: || json!({"enum": ["offline", "online"]}),
+        example: r#"{"network": "offline"}"#,
+    },
+    Entry {
         name: "open_url",
         form: Form::Mapping,
         value: || {

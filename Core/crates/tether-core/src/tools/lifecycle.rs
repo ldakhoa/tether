@@ -102,11 +102,11 @@ pub(super) async fn start_with_services(
         host.registry.boot_with_services(&id, &profile).await?;
         if !host.registry.services_match(&id, &profile, true).await? {
             return Err(ToolFailure::Failed(
-                "The simulator did not confirm its service tier.".into(),
+                "The device did not confirm its service tier.".into(),
             ));
         }
         Ok(ToolOutput::text(
-            "Started the simulator with the requested services.",
+            "Started the device with the requested services.",
         ))
     })
     .await

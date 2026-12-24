@@ -185,6 +185,11 @@ private struct FleetSection: View {
                             Text("An agent can reach servers on the simulator or emulator it holds, and let that device reach servers on the agent’s machine. Changing this reconnects the hub.")
                         }
                         .tint(ThemeStyle(.accent))
+                        Toggle(isOn: holdExtra(.screen)) {
+                            Text("Allow Live Screens of Held Devices")
+                            Text("An agent’s own program can watch the simulator or emulator it holds live and touch it. Changing this reconnects the hub.")
+                        }
+                        .tint(ThemeStyle(.accent))
                     }
                     Toggle(isOn: Binding(get: { remote.allowsSimulatorNetwork }, set: { remote.setAllowsSimulatorNetwork($0) })) {
                         Text("Allow Offline Tests on Simulators")

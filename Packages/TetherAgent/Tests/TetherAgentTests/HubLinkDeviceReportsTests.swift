@@ -14,6 +14,7 @@ import TetherRemoteHost
         var name: String
         var reason: String?
         var count: UInt32?
+        var counts: [String: UInt32] = [:]
     }
 
     /// Reports with waits that end when the test says so.
@@ -34,6 +35,10 @@ import TetherRemoteHost
                 isRunning: { [self] _ in state.withLock { $0.running } },
                 wait: { [self] duration in
                     await withCheckedContinuation { waiting in state.withLock { $0.waits.append((duration, waiting)) } }
+                },
+                measured: { [self] event, device, reason, counts in
+                    #expect(device == HubLinkDeviceReportsTests.phone)
+                    state.withLock { $0.events.append(Event(name: event, reason: reason, counts: counts)) }
                 },
                 report: { [self] event, device, reason, count in
                     #expect(device == HubLinkDeviceReportsTests.phone)
@@ -105,6 +110,25 @@ import TetherRemoteHost
         #expect(try await link.reported(3).last == Event(name: "stopped", reason: "start_failed"))
     }
 
+    /// A device a rule stopped may be started again at once, and that is no restart.
+    @Test(arguments: [
+        (DeviceStopReason.idleShutdown, "idle_shutdown"), (.shutdownAll, "shutdown_all"), (.freeDisk, "free_disk"),
+        (.idleDelete, "idle_delete"),
+    ])
+    func aRuleSaysWhichOneItIs(rule: DeviceStopReason, word: String) {
+        let link = Link()
+        link.setRunning(true)
+        let reports = link.reports()
+        reports.take(Self.stop(.asked(rule)))
+        reports.take(.deleted(DeviceID(Self.phone), rule))
+        #expect(link.events == [Event(name: "stopped", reason: word), Event(name: "removed", reason: word)])
+        #expect(link.waiting == 0)
+        // A disposable worker's device goes with events of its own.
+        let worker = Link(singleUse: true)
+        worker.reports().take(.deleted(DeviceID(Self.phone), rule))
+        #expect(worker.events.isEmpty)
+    }
+
     @Test func aRestartIsOneEvent() async throws {
         let link = Link()
         link.setRunning(true)
@@ -153,11 +177,13 @@ import TetherRemoteHost
         let reports = link.reports()
         let id = DeviceID(Self.phone)
         for item: DeviceReport in [
-            .tier(id, .slim), .tierRefused(id, .slim), .cleanupFailed(Self.phone, attempts: 3), .cleanupRecovered(Self.phone),
+            .tier(id, .slim, cost: TierCost(groupsOff: 24, seconds: 41)), .tier(id, .stock), .tierRefused(id, .slim),
+            .cleanupFailed(Self.phone, attempts: 3), .cleanupRecovered(Self.phone),
             .cleanupAbandoned(Self.phone), .cleanupStalled(Self.phone, .shutdown),
         ] { reports.take(item) }
         #expect(link.events == [
-            Event(name: "tier", reason: "slim"), Event(name: "tier", reason: "slim-refused"),
+            Event(name: "tier", reason: "slim", counts: ["off": 24, "seconds": 41]), Event(name: "tier", reason: "stock"),
+            Event(name: "tier", reason: "slim-refused"),
             Event(name: "cleanup_retried", count: 3), Event(name: "cleanup_recovered"), Event(name: "cleanup_abandoned"),
             Event(name: "cleanup_stalled", reason: "shutdown"),
         ])

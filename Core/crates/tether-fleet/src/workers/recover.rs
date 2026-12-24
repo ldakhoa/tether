@@ -22,7 +22,7 @@ use super::run::{
 use super::serve::WORLD;
 use super::slots::{PastEvent, SlotRecord, State};
 use super::store::{self, DirLock};
-use super::{now_ms, paths, tell};
+use super::{now_ms, paths, saving, tell};
 
 pub const SIMULATORS: &str = "FleetDevices";
 pub const EMULATORS: &str = "FleetAVDs";
@@ -278,8 +278,43 @@ impl Place {
 pub struct Storage {
     pub guest: Guest,
     pub pending: bool,
-    /// The copied files of a saved device, and the name of the device among them.
-    seed: Option<Option<String>>,
+    seed: Option<Seed>,
+}
+
+/// A copy that never booted. Older workers put the device set directly in FleetSeed.
+#[derive(Debug)]
+struct Seed {
+    set: Option<String>,
+    device: Option<String>,
+}
+
+fn copied_simulator(state: &Path, owner: &str) -> Result<Option<Seed>, String> {
+    let root = state.join(SEED);
+    let unexpected = || {
+        format!("{owner}'s copied device files hold something unexpected. Inspect them by hand.")
+    };
+    match std::fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(info) if info.is_dir() => {}
+        _ => return Err(unexpected()),
+    }
+    let mut names = entries(&root)?.ok_or_else(unexpected)?;
+    let mut set = None;
+    if let [(name, true)] = names.as_slice()
+        && name.strip_prefix("set-").is_some_and(is_uuid)
+    {
+        set = Some(name.clone());
+        names = entries(&root.join(name))?.ok_or_else(unexpected)?;
+    }
+    let mut device = None;
+    for (name, dir) in names {
+        match name.as_str() {
+            "device_set.plist" if !dir => {}
+            name if dir && is_uuid(name) && device.is_none() => device = Some(name.to_owned()),
+            _ => return Err(unexpected()),
+        }
+    }
+    Ok(Some(Seed { set, device }))
 }
 
 struct Plan {
@@ -450,28 +485,10 @@ pub fn storage(
         }
         guest = Guest::World(device);
     }
-    let seed = match entries(&state.join(SEED))? {
-        None => None,
-        Some(names) => {
-            let mut copy = None;
-            for (name, dir) in names {
-                match name.as_str() {
-                    "device_set.plist" if !dir => {}
-                    name if dir && is_uuid(name) && copy.is_none() => copy = Some(name.to_owned()),
-                    _ => {
-                        return Err(format!(
-                            "{owner}'s copied device files hold something unexpected. Inspect them by hand."
-                        ));
-                    }
-                }
-            }
-            Some(copy)
-        }
-    };
     Ok(Storage {
         guest,
         pending,
-        seed,
+        seed: copied_simulator(state, owner)?,
     })
 }
 
@@ -706,14 +723,18 @@ pub fn remove_guest(
             .or_else(|_| remove_entry(&state.join(SIMULATORS), PENDING, false))?;
     }
     if let Some(copy) = &found.seed {
-        let set = state.join(SEED);
-        if let Some(udid) = copy {
+        let root = state.join(SEED);
+        let set = root.join(copy.set.as_deref().unwrap_or_default());
+        if let Some(udid) = &copy.device {
             // CoreSimulator may know the copy or not: a half made one is no device to it. No
             // process has ever used these files, so they go either way.
             let _ = guests.delete_simulator(&set, udid);
         }
         std::fs::remove_dir_all(&set)
             .map_err(|_| format!("Cannot remove the copied device files. {kept}"))?;
+        if copy.set.is_some() {
+            remove_entry(state, SEED, true)?;
+        }
     }
     Ok(())
 }
@@ -768,6 +789,44 @@ fn completed(file: &WorkersFile, slot: u8, record: &SlotRecord) -> SlotRecord {
     record
 }
 
+/// The locks of a worker's state folder and of its simulators, which say that no process uses
+/// them. A worker that never got as far as its state folder left nothing to lock.
+fn state_locks(file: &WorkersFile, slot: u8) -> Result<Vec<DirLock>, String> {
+    let state = file.daemon_state(slot);
+    let mut locks = Vec::new();
+    if std::fs::symlink_metadata(&state).is_ok() {
+        locks.push(
+            DirLock::try_take(&state)?
+                .ok_or_else(|| format!("A process holds slot {slot}'s worker state."))?,
+        );
+    }
+    let set = state.join(SIMULATORS);
+    if set.exists() {
+        locks.push(
+            DirLock::try_take(&set)?
+                .ok_or_else(|| format!("A process holds slot {slot}'s simulator set."))?,
+        );
+    }
+    Ok(locks)
+}
+
+/// The device a finished worker left on a slot whose lock the caller holds, for the supervisor to
+/// save: the record with what the worker logged, the device, and the locks that keep every other
+/// process away from it. Only the device the worker said it created is accepted.
+pub fn at_rest(
+    file: &WorkersFile,
+    slot: u8,
+    record: &SlotRecord,
+    guests: &dyn Guests,
+) -> Result<(SlotRecord, Storage, Vec<DirLock>), String> {
+    let locks = state_locks(file, slot)?;
+    let record = completed(file, slot, record);
+    let state = file.daemon_state(slot);
+    let device = record.device.as_deref();
+    let found = storage(&state, &Place::slot(slot), device, false, guests)?;
+    Ok((record, found, locks))
+}
+
 /// The checked steps, for a slot whose lock the caller holds: refuse while any process uses the
 /// slot's state, inspect what its generation left, and with `apply_it` remove exactly that.
 /// `worker` is the record when its process may still run, and `None` after a restart: a process
@@ -787,25 +846,7 @@ fn checked(
             "A worker still runs on slot {slot}. Stop it first."
         ));
     }
-    let state = file.daemon_state(slot);
-    // A worker that never got as far as its state folder left nothing to lock.
-    let _state_lock = if std::fs::symlink_metadata(&state).is_ok() {
-        Some(
-            DirLock::try_take(&state)?
-                .ok_or_else(|| format!("A process holds slot {slot}'s worker state."))?,
-        )
-    } else {
-        None
-    };
-    let set = state.join(SIMULATORS);
-    let _set_lock = if set.exists() {
-        Some(
-            DirLock::try_take(&set)?
-                .ok_or_else(|| format!("A process holds slot {slot}'s simulator set."))?,
-        )
-    } else {
-        None
-    };
+    let _locks = state_locks(file, slot)?;
     let record = completed(file, slot, record);
     let plan = inspect(file, slot, &record, unlogged_allowed, guests)?;
     let mut removed = None;
@@ -891,6 +932,7 @@ fn recover_held(
         }
     }
     save_slot(file, slot, &record)?;
+    saving::drop_request(file, slot, &record);
     lines.push(format!("Recovered slot {slot}. It is free."));
     Ok(lines)
 }
@@ -1209,12 +1251,15 @@ fn stop_unsupervised(file: &WorkersFile, busy: &[u8]) -> Result<bool, String> {
         let left = marker::left_for_state(&file.pool, &file.daemon_state(slot));
         record.finish(None, left, true, now);
         save_slot(file, slot, &record)?;
+        if record.state == State::Free {
+            saving::drop_request(file, slot, &record);
+        }
     }
     Ok(finished)
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::os::unix::fs::PermissionsExt;
@@ -1246,13 +1291,13 @@ mod tests {
         }
     }
 
-    const GENERATION: &str = "0F1E2D3C-0000-4000-8000-00000000A001";
-    const UDID: &str = "00000000-0000-0000-0000-00000000A001";
+    pub(in crate::workers) const GENERATION: &str = "0F1E2D3C-0000-4000-8000-00000000A001";
+    pub(in crate::workers) const UDID: &str = "00000000-0000-0000-0000-00000000A001";
     const ANDROID: &str = "Fleet-CI-00000000-0000-4000-8000-00000000A00E";
 
-    struct World {
+    pub(in crate::workers) struct World {
         _root: tempfile::TempDir,
-        file: WorkersFile,
+        pub(in crate::workers) file: WorkersFile,
     }
 
     fn private(path: &Path) {
@@ -1266,7 +1311,7 @@ mod tests {
     }
 
     /// A parked slot 1 whose worker reserved pool slot 2 and created one simulator.
-    fn world() -> World {
+    pub(in crate::workers) fn world() -> World {
         // Short: an adb socket has to fit below it.
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let base = root.path().canonicalize().unwrap();
@@ -1318,7 +1363,7 @@ mod tests {
                 id: "phone@1",
                 recipe: "phone@1",
                 creates: false,
-                platform: Platform::Ios,
+                platform: Some(Platform::Ios),
                 warm: true,
                 boot: None,
             },
@@ -1391,6 +1436,30 @@ mod tests {
         refused(&w, &fake, "unexpected");
         std::fs::remove_dir(seed.join("00000000-0000-0000-0000-00000000A010")).unwrap();
         recover(&w.file, 1, true, &fake).unwrap();
+        assert!(!seed.exists());
+        assert!(left_nothing(&w.file, 1, &fake));
+    }
+
+    #[test]
+    fn recovery_uses_the_private_device_set_of_the_interrupted_copy() {
+        let w = world();
+        let fake = Fake::default();
+        let seed = w.file.daemon_state(1).join(SEED);
+        let set = seed.join(format!("set-{GENERATION}"));
+        let device = "00000000-0000-0000-0000-00000000A009";
+        private(&seed);
+        private(&set);
+        private(&set.join(device));
+        std::fs::write(set.join("device_set.plist"), b"x").unwrap();
+        let extra = seed.join(format!("set-{UDID}"));
+        private(&extra);
+        refused(&w, &fake, "unexpected");
+        std::fs::remove_dir(extra).unwrap();
+        std::fs::write(set.join("note"), b"x").unwrap();
+        refused(&w, &fake, "unexpected");
+        std::fs::remove_file(set.join("note")).unwrap();
+        recover(&w.file, 1, true, &fake).unwrap();
+        assert!(fake.deleted.borrow().iter().any(|id| id == device));
         assert!(!seed.exists());
         assert!(left_nothing(&w.file, 1, &fake));
     }

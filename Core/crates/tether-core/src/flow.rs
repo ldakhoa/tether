@@ -57,6 +57,10 @@ pub struct Problem {
     pub before_touch: bool,
     pub message: String,
     pub suggestions: Vec<Value>,
+    /// The element each of `suggestions` picks: its id, label and role, as far as a report may name
+    /// them. For a report that shares selectors.
+    #[serde(skip)]
+    pub elements: Vec<Value>,
     #[serde(skip)]
     unmet_indices: Vec<usize>,
 }
@@ -68,6 +72,7 @@ impl Problem {
             before_touch: false,
             message: message.into(),
             suggestions: Vec::new(),
+            elements: Vec::new(),
             unmet_indices: Vec::new(),
         }
     }
@@ -91,6 +96,10 @@ impl Problem {
 pub struct Evidence {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expectations: Vec<Value>,
+    /// What the flow file asks for in each of `expectations`, or null. For a report that shares
+    /// selectors; filled by the caller that knows the file.
+    #[serde(skip)]
+    pub expected: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,7 +122,15 @@ pub trait Driver {
     fn before_read(&mut self) {}
     fn touched(&mut self, _snapshot: &Snapshot, _point: &Value) {}
     fn scrolled(&mut self, _args: &Value) {}
+    /// Takes the device off the network, or brings it back, and returns once the device was read
+    /// back in that state.
+    fn network(&mut self, _offline: bool) -> Result<(), Problem> {
+        Err(Problem::environment(NETWORK_UNSUPPORTED))
+    }
 }
+
+/// A `network` step where nothing can take the device offline and prove it.
+pub const NETWORK_UNSUPPORTED: &str = "This device cannot be taken offline by a flow.";
 
 pub struct Runner<'a, Control> {
     pub driver: &'a mut Control,
@@ -215,6 +232,12 @@ impl<Control: Driver> Runner<'_, Control> {
                 }
             }
             Action::Assert(condition) => self.wait(condition)?,
+            Action::Network { offline } => {
+                if self.driver.cancelled() {
+                    return Err(Problem::environment("Replay cancelled."));
+                }
+                self.driver.network(*offline)?;
+            }
             Action::Touch {
                 tool, target, args, ..
             } => {
@@ -364,7 +387,8 @@ impl<Control: Driver> Runner<'_, Control> {
             };
             let mut problem = Problem::product(reason);
             if !self.private {
-                problem.suggestions = selector.repairs(&snapshot);
+                (problem.suggestions, problem.elements) =
+                    selector.repairs(&snapshot).into_iter().unzip();
             }
             return Err(problem);
         }

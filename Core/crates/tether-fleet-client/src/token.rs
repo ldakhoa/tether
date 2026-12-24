@@ -102,6 +102,19 @@ impl Given {
         self.resolve_named(option, FILE_VARIABLE)
     }
 
+    /// The token of a command that talks to the hub at `origin`: as [`Self::resolve`], else the
+    /// one saved for exactly that hub. Without an origin nothing saved is looked at.
+    pub fn resolve_for(
+        &self,
+        option: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        match (self.resolve(option)?, origin) {
+            (None, Some(origin)) => crate::profile::token(origin),
+            (given, _) => Ok(given),
+        }
+    }
+
     /// The same for a token that has variables of its own; `file_variable` is named in errors.
     pub fn resolve_named(
         &self,

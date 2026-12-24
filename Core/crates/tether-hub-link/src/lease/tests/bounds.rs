@@ -96,6 +96,7 @@ async fn ended_streams_do_not_pile_up_on_a_channel() {
         store: Store::new(folder.path().join("lease"), plenty()),
         device: None,
         allow: files(),
+        pool_ports: None,
         cancel: CancellationToken::new(),
         stall: STALL,
         operations: tokio_util::task::TaskTracker::new(),

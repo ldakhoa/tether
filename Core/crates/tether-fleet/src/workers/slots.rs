@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tether_fleet_client::worker::Platform;
+use tether_hub_link::device_events::{REFUSED_DEVICE_SET, REFUSED_FOLDER};
 
 use super::learn::Phase;
 
@@ -153,6 +154,10 @@ pub struct SlotRecord {
     pub past: Vec<Past>,
     /// Whether the started device became quiet: `None` until its worker says.
     pub quiet: Option<bool>,
+    /// What a worker of this slot did not trust and no later one has found in order, as the
+    /// hub's reason for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 impl SlotRecord {
@@ -214,7 +219,8 @@ impl SlotRecord {
 pub struct Start<'a> {
     pub id: &'a str,
     pub recipe: &'a str,
-    pub platform: Platform,
+    /// `None` for a worker that serves either platform.
+    pub platform: Option<Platform>,
     pub warm: bool,
     pub creates: bool,
     pub boot: Option<&'a str>,
@@ -325,19 +331,22 @@ impl SlotRecord {
     /// A fresh record for a new worker on this slot, written before the process starts; its
     /// process id is added once it runs. Storage facts carry over.
     pub fn spawn(&mut self, start: Start<'_>, now: u64) {
-        let ios_storage = self.ios_storage || start.platform == Platform::Ios;
+        // A worker that may make a simulator has storage for one from its start.
+        let ios_storage = self.ios_storage || start.platform != Some(Platform::Android);
         let past = std::mem::take(&mut self.past);
+        let refused = self.refused.take();
         *self = Self {
             version: 1,
             baseline: Some(start.id.to_owned()),
             recipe: Some(start.recipe.to_owned()),
-            platform: Some(start.platform),
+            platform: start.platform,
             warm: start.warm,
             creates: start.creates,
             boot: start.boot.map(str::to_owned),
             spawned_at: Some(now),
             ios_storage,
             past,
+            refused,
             ..Self::default()
         };
         self.set(State::Provisioning, now, None);
@@ -367,12 +376,22 @@ impl SlotRecord {
                     b.is_ascii_hexdigit() || b == b'-'
                 });
                 self.pool_slot = token(fields.get("pool_slot"), 2, |b| b.is_ascii_digit());
+                // A worker for either platform knows now which one it is.
+                if self.platform.is_none() {
+                    self.platform = match fields.get("platform").and_then(Value::as_str) {
+                        Some("ios") => Some(Platform::Ios),
+                        Some("android") => Some(Platform::Android),
+                        _ => None,
+                    };
+                }
                 if self.state == State::Open {
                     self.set(State::Provisioning, now, None);
                 }
             }
             "provisioned" => {
                 self.seen.provisioned = true;
+                // It checks its folders and the place for its device before it makes one.
+                self.refused = None;
                 self.device = token(fields.get("device"), 128, |b| {
                     b.is_ascii_alphanumeric() || b == b'-'
                 });
@@ -387,6 +406,10 @@ impl SlotRecord {
             // is never ready for anyone: it starts until that booking holds it.
             "started" if self.creates => {
                 self.seen.started = true;
+                // Where its device would be is looked at once it makes one.
+                if self.refused.as_deref() == Some(REFUSED_FOLDER) {
+                    self.refused = None;
+                }
                 if self.state == State::Provisioning && !self.seen.reserved {
                     self.set(State::Open, now, None);
                 }
@@ -462,6 +485,8 @@ impl SlotRecord {
                     _ => None,
                 }
             }
+            "root_rejected" => self.refused = Some(REFUSED_FOLDER.into()),
+            "sandbox_rejected" => self.refused = Some(REFUSED_DEVICE_SET.into()),
             // Nothing was made, or what was begun is gone and the pool slot is given back.
             "slot_closed" => self.seen.retired = true,
             "cleanup_unconfirmed" => self.seen.unconfirmed = true,
@@ -564,7 +589,7 @@ mod tests {
             Start {
                 id: "phone@1",
                 recipe: "phone@1",
-                platform: Platform::Ios,
+                platform: Some(Platform::Ios),
                 warm: true,
                 creates: false,
                 boot: None,
@@ -599,7 +624,40 @@ mod tests {
         assert_eq!(later.past[0].event, PastEvent::Unknown);
         assert_eq!(later.past_text(), None);
         let earlier = serde_json::to_string(&SlotRecord::default()).unwrap();
-        assert!(!earlier.contains("past"));
+        assert!(!earlier.contains("past") && !earlier.contains("refused"));
+    }
+
+    #[test]
+    fn what_a_worker_refused_stands_until_a_later_one_finds_it_in_order() {
+        let spawn = |rec: &mut SlotRecord, creates| {
+            let start = Start {
+                id: "phone@1",
+                recipe: "phone@1",
+                platform: Some(Platform::Ios),
+                warm: true,
+                creates,
+                boot: None,
+            };
+            rec.spawn(start, 1_000);
+        };
+        let mut rec = record();
+        rec.apply(br#"{"event":"root_rejected"}"#, 2_000);
+        assert_eq!(rec.refused.as_deref(), Some("folder-open"));
+        spawn(&mut rec, false);
+        assert_eq!(rec.refused.as_deref(), Some("folder-open"));
+        rec.apply(br#"{"event":"provisioned","device":"Test-1"}"#, 3_000);
+        assert_eq!(rec.refused, None);
+
+        // An open slot has looked at its folders, and not yet at the place for a device.
+        for (line, left) in [
+            ("root_rejected", None),
+            ("sandbox_rejected", Some("device-set")),
+        ] {
+            rec.apply(format!(r#"{{"event":"{line}"}}"#).as_bytes(), 4_000);
+            spawn(&mut rec, true);
+            rec.apply(br#"{"event":"started"}"#, 5_000);
+            assert_eq!(rec.refused.as_deref(), left);
+        }
     }
 
     fn record() -> SlotRecord {
@@ -608,7 +666,7 @@ mod tests {
             Start {
                 id: "phone@1",
                 recipe: "phone@1",
-                platform: Platform::Ios,
+                platform: Some(Platform::Ios),
                 warm: true,
                 creates: false,
                 boot: None,
@@ -617,6 +675,36 @@ mod tests {
         );
         rec.pid = Some(42);
         rec
+    }
+
+    #[test]
+    fn a_worker_for_either_platform_is_one_of_them_from_its_place_in_the_pool_on() {
+        let start = || Start {
+            id: "create-any-0a1b2c3d",
+            recipe: "create-any-0a1b2c3d",
+            platform: None,
+            warm: false,
+            creates: true,
+            boot: None,
+        };
+        let reserved = |rec: &mut SlotRecord, platform: &str| {
+            let line = format!(r#"{{"event":"pool_reserved","platform":"{platform}"}}"#);
+            rec.apply(line.as_bytes(), 2_000);
+        };
+        let mut rec = SlotRecord::default();
+        rec.spawn(start(), 1_000);
+        assert!(rec.ios_storage && rec.platform.is_none());
+        reserved(&mut rec, "android");
+        assert_eq!(rec.platform, Some(Platform::Android));
+        // The next one is either again.
+        rec.spawn(start(), 3_000);
+        assert_eq!(rec.platform, None);
+        reserved(&mut rec, "toaster");
+        assert_eq!(rec.platform, None);
+        // One for a single platform stays what it is.
+        let mut rec = record();
+        reserved(&mut rec, "android");
+        assert_eq!(rec.platform, Some(Platform::Ios));
     }
 
     fn feed(rec: &mut SlotRecord, lines: &[&str], now: u64) -> Vec<Note> {
@@ -657,7 +745,7 @@ mod tests {
             Start {
                 id: "create-ios-0a1b2c3d",
                 recipe: "create-ios-0a1b2c3d",
-                platform: Platform::Ios,
+                platform: Some(Platform::Ios),
                 warm: false,
                 creates: true,
                 boot: None,

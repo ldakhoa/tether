@@ -348,6 +348,23 @@ developer device as part of automatic cleanup.
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.
 
+#### Simulator's window
+
+Tether starts simulators without a window. With `tether serve --simulator-window`, or the setting
+`simulator-window`, it also asks macOS to open Simulator.app, behind other windows, for each
+simulator it starts. This is for someone at the Mac who wants to see the device while working on a
+tool or a flow. It is off unless asked for, and `tether hub serve --join` takes it too.
+
+- Tether does not bring the window to the front, and does not wait for it or fail a start over it.
+- A Simulator.app that already runs shows the device as its own settings say.
+- Closing the device's window, or quitting Simulator, can shut the simulator down under whoever
+  holds it.
+- Simulator.app shares the Mac's clipboard with its simulators unless you turn that off (Edit ▸
+  Automatically Sync Pasteboard). On a Mac whose devices others hold, such as one joined to a hub,
+  Tether opens no window while it is on, and says so.
+- It shows the default device set only, so it is refused with `--device-set` or
+  `TETHER_SIM_DEVICE_SET`, and with a single-use worker, whose simulator has a set of its own.
+
 ### Previews
 
 A Mac can let the fleet page show a small still of each device nobody has taken. It is off by
@@ -518,7 +535,7 @@ tether status
 | Reason | The limit |
 | --- | --- |
 | `ios_limit` | `ios-devices` |
-| `android_limit` | `android-devices`, or a fixed [`android-grpc-port`](fleet-configuration.md#android-tools), which leaves room for one |
+| `android_limit` | `android-devices` |
 | `running_limit` | `running-devices` |
 | `memory_budget` | `reserve-memory`, by the estimates in `device-memory` |
 | `agent_limit` | `agent-devices`, by the weights in `device-weight`; an agent is refused at once |
@@ -681,11 +698,44 @@ tether serve config set slim-keep push,photos
   --service-tier slim` marks such a device `incompatible` and names what is missing.
 - A Mac that gets such a request anyway, from an older client for example, refuses before it starts,
   restarts or shuts down anything, with the reason `service_tier_unavailable`.
-- Android, and iOS or iPadOS before 18.5, have `stock` only. A run that asks for `lean` or `slim` uses
-  `stock` there and says so. Add `--strict-tier` to leave those devices out.
+- iOS and iPadOS before 18.5 have `stock` only, and so do Android emulators until the Mac's owner
+  [lets a start choose for them](#service-tiers-of-android-emulators). A run that asks for `lean` or
+  `slim` uses such a device as it is and says so. Add `--strict-tier` to leave those devices out.
 - What a start gets, first match: the tier it asks for, Restart as Slim or Full, the way chosen for this
   simulator before (if the Mac still accepts it), `service-tier`, and last the Slim Simulators setting.
 - `service-tiers` without `stock` needs a `service-tier`, since a plain start would otherwise be refused.
+
+#### Service tiers of Android emulators
+
+An Android emulator can start without the Google apps that came with its system image and that an app
+under test rarely needs. That changes what is on the emulator, so it is off until the Mac's owner
+chooses it, apart from the choice for simulators:
+
+```sh
+tether serve config set android-service-tier lean
+```
+
+- **The value** is the tier of a start that names none, and lets a request name another one of
+  `service-tiers`. `stock` starts emulators with all their apps and only lets a request choose. `off`,
+  the default, refuses a request for a tier.
+- **`lean` and `slim` are the same** on Android. Both turn off, where the image has them, the Google
+  app with the assistant, Maps, Photos, Gmail, Calendar, YouTube, YouTube Music, Drive, Digital
+  Wellbeing and Android Auto. Play services, Play Store, WebView, Chrome, the launcher, the keyboards
+  and the contacts, phone and messages apps stay on, and so does any app that is the emulator's
+  launcher, keyboard, WebView or package installer.
+- **`--keep`** leaves some of them on: `assistant`, `maps`, `photos`, `mail`, `calendar`, `youtube`,
+  `music`, `drive`, `wellbeing`, `car`. A device without a feature you name, such as an emulator asked
+  to keep `push`, does not fit. `--except` is for simulators only.
+- **It is done before the device is offered**, after Android has started, and checked. A start that
+  asked for a tier the emulator did not take fails, with the apps back on. The Mac's own choice does
+  not stop a start; the device's row says how it runs.
+- **The apps stay off over a restart of Android**, and in the state the emulator saves. The next start
+  by Tether that does not ask for the tier turns them on again, also after you set the option to `off`.
+  An app that somebody else turned off is left alone. An emulator that already runs is not changed.
+- **A disposable worker's emulator** is nobody's own, so a request may always choose its tier. It takes
+  `--android-service-tier` too, as an option, a variable or from the file in its state folder: `lean`
+  starts each new device so, and `off` refuses requests.
+  [A worker on a Linux machine](fleet-configuration.md#an-android-worker-without-a-mac) offers no tiers.
 
 ### Ending a session from the hub
 

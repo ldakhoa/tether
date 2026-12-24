@@ -100,7 +100,7 @@ impl Setup {
     }
 
     /// Changes the settings file and waits until the running hub follows it.
-    async fn set(&self, values: &[(&str, &str)]) {
+    pub(super) async fn set(&self, values: &[(&str, &str)]) {
         tether_hub::settings::update(&self.fleet.state, |file| {
             for (key, value) in values {
                 file.insert((*key).to_owned(), (*value).to_owned());

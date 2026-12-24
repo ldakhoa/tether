@@ -25,7 +25,7 @@ enum DaemonAndroidNotice {
         options: DaemonOptions,
         problem: @autoclosure () -> (reason: String, recovery: String)? = AndroidSDK.namedAdbProblem()
     ) -> String? {
-        guard !options.demo, !options.iosOnly, !options.makesSimulator else { return nil }
+        guard !options.demo, !options.iosOnly, !options.makesSimulator || options.fleetCreate?.platforms == .any else { return nil }
         return problem().map { "\($0.reason) \($0.recovery)" }
     }
 }

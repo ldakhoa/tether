@@ -44,6 +44,7 @@ pub mod init;
 mod inspections;
 mod journal;
 mod launch_defaults;
+pub mod lend;
 mod library;
 mod mail;
 mod notices;
@@ -54,6 +55,7 @@ mod prompt;
 mod public_https;
 mod recent_log;
 mod runs;
+mod saves;
 pub mod secrets;
 pub mod service;
 mod sessions;
@@ -480,7 +482,9 @@ impl Hub {
                             shared.refresh();
                             shared.follow_settings();
                             shared.follow_launch_defaults();
+                            shared.follow_pools();
                             shared.sweep();
+                            shared.tell_changes(tokio::time::Instant::now());
                             sign_in_proxy::tick(&shared);
                             ticks += 1;
                             if ticks.is_multiple_of(60) {
@@ -497,6 +501,7 @@ impl Hub {
                                 }
                                 if ticks.is_multiple_of(60) {
                                     writer.save_token_uses()?;
+                                    writer.retire_hosts();
                                 }
                                 writer.history.flush(now)
                             })

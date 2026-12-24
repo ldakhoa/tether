@@ -76,7 +76,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
     func shutdownStarted(deviceId: String, registration: String, useId: String?) async throws {
         let id = DeviceID(deviceId)
         let mayBeBusy = await endsBusy(useId, on: deviceId)
-        try await stopping {
+        try await stopping(for: .shutdownAll) {
             do {
                 guard let token = UUID(uuidString: registration) else { throw DeviceKept.changed }
                 let stop: @Sendable () async throws -> Void = { [registry, isBusy] in
@@ -127,13 +127,25 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 
     func coldBoot(deviceId: String) async throws {
-        try await bridging { try await registry.boot(DeviceID(deviceId), options: BootOptions(coldBoot: true)) }
+        // A restart keeps the service tier the emulator ran with, while this Mac still accepts it.
+        let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
+        try await bridging {
+            let id = DeviceID(deviceId)
+            var options = before ?? BootOptions()
+            if (try? await registry.checkStart(id, options: options)) == nil { options = BootOptions() }
+            options.coldBoot = true
+            try await registry.boot(id, options: options)
+        }
     }
 
     func shutdown(deviceId: String) async throws {
         let id = DeviceID(deviceId)
-        if let device = await registry.devices().first(where: { $0.id == id }), device.kind == .simulator, device.isBooted {
-            let options = BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
+        if let device = await registry.devices().first(where: { $0.id == id }), device.kind != .physical, device.isBooted {
+            let options: BootOptions? = if device.kind == .simulator {
+                BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
+            } else {
+                device.serviceTier.map { BootOptions(serviceTier: $0) }
+            }
             stoppedAs.withLock { $0[deviceId] = options }
         }
         try await stopping { try await registry.shutdown(id) }

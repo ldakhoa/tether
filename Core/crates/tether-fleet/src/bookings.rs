@@ -263,9 +263,12 @@ pub fn run(
             let allow = parsed.value("allow").map_or(vec![], |list| {
                 list.split(',').map(str::trim).collect::<Vec<_>>()
             });
-            if !allow.iter().all(|one| Feature::parse(one).is_some()) {
+            // Whoever a booking is handed to can never save its device.
+            let given = |one: &&str| Feature::parse(one).is_some_and(|f| f != Feature::Baselines);
+            if !allow.iter().all(given) {
                 return Err(
-                    "--allow takes files, ports, adb and commands, separated by commas.".into(),
+                    "--allow takes files, ports, adb, commands, screen and egress, separated by commas."
+                        .into(),
                 );
             }
             json!({"allow":allow})
@@ -307,7 +310,8 @@ fn asked(parsed: &Parsed) -> Result<(Value, Option<&'static str>), Problem> {
         json!({"candidates":choosing::candidates(list)?})
     } else {
         new = Some("a booking without --session and --revision");
-        json!({"match":choosing::criteria(parsed, false)?})
+        let wanted = choosing::criteria(parsed, false)?;
+        json!({"match":choosing::with_default_baseline(wanted)?})
     };
     // Beside a named device; what a device must be holds its own.
     if value.get("match").is_none()

@@ -188,7 +188,7 @@ async fn answer(
                 }
             }
             (&Method::POST, "/v1/updates") => match read_ask(request.into_body()).await {
-                Ok(ask) => begun(crate::updates::begin(shared, &ask)),
+                Ok(ask) => begun(crate::updates::begin(shared, &ask, &By::Local)),
                 Err(refused) => refused,
             },
             (&Method::GET, path) if path.starts_with("/v1/updates/") => {
@@ -368,6 +368,10 @@ pub enum AskError {
     Failed(String),
 }
 
+/// The most the recent events of a running hub may come to: every one of them with the most tags
+/// it can carry (a test in `journal` builds that answer).
+pub(crate) const LOG_SNAPSHOT_LIMIT: usize = 2 * 1024 * 1024;
+
 /// Asks the hub running with state folder `state` for its status.
 pub async fn ask(state: &Path) -> Result<Value, AskError> {
     query(state, "/v1/status").await
@@ -413,7 +417,7 @@ pub(crate) async fn request(
         let response = sender.send_request(request).await.map_err(failed)?;
         let status = response.status();
         let body = if route == "/v1/logs" {
-            http_body_util::Limited::new(response.into_body(), 256 * 1024)
+            http_body_util::Limited::new(response.into_body(), LOG_SNAPSHOT_LIMIT)
                 .collect()
                 .await
                 .map_err(|e| AskError::Failed(e.to_string()))?
@@ -600,8 +604,19 @@ pub fn write_table(
             plain(host["id"].as_str().unwrap_or_default())
         )?;
     }
-    for host in &hosts {
-        write_update(host, out)?;
+    write_kept(&hosts, now, out)?;
+    for (at, host) in hosts.iter().enumerate() {
+        // The workers of a machine have one update, and one line for it.
+        let machine = &host["update_machine"];
+        let same = |other: &&Value| machine.is_string() && other["update_machine"] == *machine;
+        if !hosts[..at].iter().any(|other| same(&other)) {
+            let others = hosts[at + 1..].iter().filter(same);
+            let ids = std::iter::once(host).chain(others).map(|host| &host["id"]);
+            let ids: Vec<_> = ids
+                .map(|id| plain(id.as_str().unwrap_or_default()))
+                .collect();
+            write_update(&ids.join(", "), host, out)?;
+        }
     }
     if from_history {
         writeln!(
@@ -657,9 +672,28 @@ pub fn write_table(
     Ok(())
 }
 
+/// Why Macs that were away for as long as `host-retention` allows are still on the list.
+pub(crate) fn write_kept(hosts: &[Value], now: i64, out: &mut impl Write) -> io::Result<()> {
+    for host in hosts {
+        if let Some(kept) = host["kept_because"].as_str() {
+            let away = match host["last_seen"].as_i64() {
+                None => "never connected".to_owned(),
+                seen => format!("was last seen {}", ago(seen, now)),
+            };
+            writeln!(
+                out,
+                "{} {away} and stays on the list: {}. Remove it yourself if it is gone.",
+                plain(host["id"].as_str().unwrap_or_default()),
+                crate::fleet::retiring::why(kept),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Which version a Mac runs, which it could, and how far its update is or why it failed.
-fn write_update(host: &Value, out: &mut impl Write) -> io::Result<()> {
-    let id = plain(host["id"].as_str().unwrap_or_default());
+/// `id` names the Mac, or the workers of one machine.
+fn write_update(id: &str, host: &Value, out: &mut impl Write) -> io::Result<()> {
     let version = |value: &Value| value.as_str().map_or_else(|| "?".to_owned(), plain);
     let runs = version(&host["tether_version"]);
     let newest = host["newest_version"].as_str().and_then(Version::parse);

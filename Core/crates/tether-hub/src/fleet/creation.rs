@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::creation::{Entry, Progress, Report};
@@ -26,6 +27,28 @@ const PLACE: &str = "";
 pub(crate) struct Catalog {
     pub report: Arc<Report>,
     pub open: bool,
+    /// When the Mac last said how loaded it is.
+    pub reported: Option<std::time::Instant>,
+    /// Since when it offers this much.
+    pub since: std::time::Instant,
+}
+
+/// What a Mac said it could make.
+pub(super) struct Offered {
+    report: Arc<Report>,
+    /// When it last offered something new. A booking that has not looked since does not know.
+    since: std::time::Instant,
+}
+
+/// Whether `now` offers what somebody found missing in `before`.
+fn offers_more(now: &Report, before: &Report) -> bool {
+    now.entries != before.entries
+        || now.capabilities != before.capabilities
+        || now.kinds.iter().any(|(kind, now)| {
+            (before.kinds.get(kind)).is_none_or(|before| {
+                now.capabilities != before.capabilities || before.full && !now.full
+            })
+        })
 }
 
 /// The device a Mac makes for a booking, from the moment the booking has the slot.
@@ -40,6 +63,8 @@ pub(super) struct Making {
     sent: bool,
     /// Whether the Mac said that it began.
     began: bool,
+    /// Set when the Mac refuses before it began, which [`Creation::refused`] reads.
+    refused: Arc<AtomicBool>,
     device: Option<String>,
     /// Nobody wants the device any more.
     over: bool,
@@ -121,6 +146,7 @@ pub(crate) struct Creation<'a> {
     order: String,
     owner: String,
     adopted: bool,
+    refused: Arc<AtomicBool>,
     /// What the Mac said last; None before it said anything.
     pub progress: watch::Receiver<Option<Progress>>,
     /// Cancelled when the Mac's connection goes.
@@ -158,6 +184,12 @@ impl<'a> Creation<'a> {
             making.sent = true;
         }
         Ok(())
+    }
+
+    /// Whether the Mac said that it does not make the device, and had not begun: it has nothing of
+    /// it, and another Mac may be asked.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
     }
 
     /// Takes the finished device for the booking, in one step with giving up its place.
@@ -214,7 +246,10 @@ impl Shared {
             .get_mut(id)
             .filter(|host| host.connection == connection && host.creates)
         {
-            host.catalog = Some(report);
+            let since = (host.catalog.as_ref())
+                .filter(|before| !offers_more(&report, &before.report))
+                .map_or_else(std::time::Instant::now, |before| before.since);
+            host.catalog = Some(Offered { report, since });
         }
     }
 
@@ -222,19 +257,21 @@ impl Shared {
     /// with certain tags is left out: a device has no tags before it exists.
     pub(crate) fn catalogs(&self) -> HashMap<String, Catalog> {
         let fleet = self.fleet();
-        let macs: HashMap<_, _> = fleet.team.mac_token_ids().collect();
+        let macs: HashMap<_, _> = fleet.pool_macs().collect();
+        let rules = self.pools();
         lock(&self.hosts)
             .iter()
             .filter(|(_, host)| !host.cancel.is_cancelled())
-            .filter(|(_, host)| {
-                !self
-                    .pools
-                    .wants_tags(macs.get(host.token_hash.as_str()).copied())
-            })
+            .filter(|(_, host)| !rules.wants_tags(macs.get(host.token_hash.as_str()).copied()))
             .filter_map(|(id, host)| {
-                let report = host.catalog.clone()?;
-                let open = host.open_slot();
-                Some((id.clone(), Catalog { report, open }))
+                let offered = host.catalog.as_ref()?;
+                let catalog = Catalog {
+                    report: offered.report.clone(),
+                    open: host.open_slot(),
+                    reported: host.load.map(|load| load.received),
+                    since: offered.since,
+                };
+                Some((id.clone(), catalog))
             })
             .collect()
     }
@@ -272,12 +309,14 @@ impl Shared {
         }
         let order = secrets::random_secret();
         let (sender, progress) = watch::channel(None);
+        let refused = Arc::new(AtomicBool::new(false));
         host.making = Some(Making {
             order: order.clone(),
             token: token.to_owned(),
             progress: sender,
             sent: false,
             began: false,
+            refused: refused.clone(),
             device: None,
             over: false,
         });
@@ -294,6 +333,7 @@ impl Shared {
             order,
             owner: owner.to_owned(),
             adopted: false,
+            refused,
             progress,
             disconnected: host.cancel.child_token(),
         };
@@ -333,6 +373,8 @@ impl Shared {
             Progress::Failed { .. } | Progress::Unknown => {}
         }
         let (failed, began) = (matches!(progress, Progress::Failed { .. }), making.began);
+        // Before the word itself, so that whoever reads the word can ask.
+        making.refused.store(failed && !began, Ordering::Release);
         making.progress.send_replace(Some(progress));
         if !making.over {
             return;
@@ -486,6 +528,16 @@ mod tests {
             }
             assert!(open(&shared), "{leaves_first}");
         }
+        // The booking hears that nothing was made, also when the Mac has gone since.
+        let creation = shared
+            .reserve_creation("mac", false, "one", "account")
+            .unwrap();
+        creation.ask(&entry(), None).unwrap();
+        let order = ordered(&mut receiver);
+        assert!(!creation.refused());
+        shared.note_creation("mac", connection, &order, refused());
+        assert!(creation.refused());
+        drop(creation);
         // One that had begun is not.
         let creation = shared
             .reserve_creation("mac", false, "one", "account")
@@ -494,6 +546,7 @@ mod tests {
         let order = ordered(&mut receiver);
         shared.note_creation("mac", connection, &order, Progress::Creating);
         shared.note_creation("mac", connection, &order, refused());
+        assert!(!creation.refused());
         drop(creation);
         assert!(!open(&shared));
     }

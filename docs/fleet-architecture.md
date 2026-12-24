@@ -342,7 +342,7 @@ before changing a threshold.
 
 | Decision | Owner and behavior |
 | --- | --- |
-| Which Macs are eligible? | Hub `fleet/pools.rs` binds Mac token IDs, exact host modes and Device control token IDs. An absent optional policy allows eligible hosts. An empty policy allows none. Reload by restarting the hub. |
+| Which Macs are eligible? | Hub `fleet/pools.rs` binds Mac token IDs, exact host modes and Device control token IDs. An absent optional policy allows eligible hosts. An empty policy allows none. A running hub follows the file: a changed one that is valid replaces all rules at once, a refused or removed one leaves them in force (`fleet/pools/live.rs`), and a hold keeps the rules it was granted under. |
 | Who waits next? | Hub `fleet/queue.rs` bounds waiting by Mac and account. Unrelated devices can progress independently. The runner's admission budget also includes work outside an individual queue wait. |
 | Can the Mac take more work? | `HostSessions` shares one load monitor with the hub link. `DeviceSessions+Admission.swift` applies load and agent limits locally. Existing holders keep their devices. Dashboard readings can outlive scheduling freshness. |
 | Can a stopped guest boot now? | `DeviceSessions+Starts.swift` coordinates starts and memory pressure. People have priority. A flow can release a stopped target and retry admission instead of holding it while waiting. |
@@ -454,7 +454,7 @@ Restoring only SQLite can pair the wrong membership data with private artifacts.
 | `sessions.json` | Member browser sign-ins. Restoring these does not restore a live Mac connection or a device hold. |
 | `hub.sqlite3` | `history.rs` maintains schema migrations, minute load aggregates and last-seen data. Library, runs, attachments and webhook tables store metadata and delivery state. |
 | `library/` | Actual builds, recordings, comment images and run media. Coordinate file lifetime with database references. |
-| `device-pools.json`, `review-hooks.json` | Optional operator policy read at startup. Preserve both during restores and validate before admitting traffic. |
+| `device-pools.json`, `review-hooks.json` | Optional operator policy. The hub follows the first while it runs and reads the second at startup. Preserve both during restores and validate before admitting traffic. |
 | `hub.lock`, `hub.sock`, `this-mac.token` | Exclusive service lock, local status endpoint and the one-Mac join credential. The credential is sensitive. |
 | Process memory | Live connections, circuit waiters, current offers, queue positions, Watch feeds and permits. Reconstruct these from new connections after restart. |
 | Mac state | Separate from the hub. Includes local settings, outstanding shutdowns and, where configured, private worker state. The app and daemon have different enrollment and storage paths. |

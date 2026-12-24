@@ -1,5 +1,8 @@
 //! What an administrator does at the hub without the fleet page: see and end holds, read the
-//! settings, pause a Mac, give devices tags, list and revoke tokens.
+//! settings, pause a Mac, give devices tags, remove a version from a pool, list and revoke tokens,
+//! give a person another address. Signed in on the fleet page they also change what is kept on
+//! the hub's own computer: its settings, alerts, launch defaults, pools, sign-in links and
+//! invitations, and they add and update Macs.
 //!
 //! The same requests come from three sides ([`By`]): over the hub's local socket, from its own
 //! user (`tether hub …`); over HTTPS with an administrator token (`tether-fleet admin …`); and
@@ -21,12 +24,25 @@ use crate::accounts::{Role, Team};
 use crate::fleet::{Member, Shared};
 use crate::journal::{Detail, Event};
 
+mod access;
+mod accounts;
+mod alerts;
+pub(crate) mod baselines;
 pub mod command;
 pub(crate) mod devices;
+mod editing;
 pub(crate) mod holds;
 pub(crate) mod hosts;
+pub(crate) mod joining;
+mod launch_defaults;
+mod pools;
+mod settings;
+mod sign_in_links;
 pub(crate) mod status;
 pub(crate) mod tokens;
+mod updating;
+
+pub(crate) use editing::Pace;
 
 /// The answer to a request: its status and its JSON.
 pub(crate) type Answer = (StatusCode, Value);
@@ -35,6 +51,9 @@ pub(crate) type Answer = (StatusCode, Value);
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 
 const REFUSED: &str = "Only administrators can do this.";
+
+/// What an administrator token hears that asks for something its owner has to be there for.
+const NOT_WITH_A_TOKEN: &str = "An administrator token cannot do this: it would widen what the token reaches. Sign in on the fleet page, or use the hub's own computer.";
 
 /// Who asks.
 #[derive(Clone)]
@@ -67,6 +86,37 @@ impl By {
             Self::Token { hash, .. } => {
                 shared.limits().admin_tokens && team.admin_token(hash).is_some()
             }
+        }
+    }
+
+    /// Whether they are an administrator still, signed in or not: what they began goes on when
+    /// they close the page, and not when somebody takes the role from them.
+    pub(crate) fn administers(&self, shared: &Shared) -> bool {
+        match self {
+            Self::Person(member) => {
+                shared.refresh();
+                (shared.fleet().team.actor(&member.key))
+                    .is_some_and(|actor| actor.role == Role::Admin)
+            }
+            _ => self.allowed(shared),
+        }
+    }
+
+    /// Whether they may change now what the hub's own computer keeps ([`Action::widens`]).
+    /// Accounts are the ones the change is about to be made beside.
+    fn may_widen(&self, shared: &Shared, team: &Team) -> Result<(), Answer> {
+        if !self.stands(shared, team) {
+            return Err(refusal(StatusCode::FORBIDDEN, REFUSED));
+        }
+        match self {
+            Self::Local => Ok(()),
+            Self::Token { .. } => Err(refusal(StatusCode::FORBIDDEN, NOT_WITH_A_TOKEN)),
+            Self::Person(_) if shared.limits().web_administration => Ok(()),
+            Self::Person(_) => Err(coded(
+                StatusCode::FORBIDDEN,
+                Code::WebAdministrationOff,
+                "This hub takes such changes on its own computer only: its setting web-administration is off.",
+            )),
         }
     }
 
@@ -110,6 +160,42 @@ pub(crate) enum Action {
     Follow,
     /// The newest lines of the hub's own log.
     Logs,
+    /// Gives a person another address, on the hub's own computer only.
+    ChangeEmail,
+    /// The versions disposable devices start from, with the Macs that have them.
+    Baselines,
+    /// Has the pool of a Mac remove one of them.
+    RemoveBaseline(String),
+    /// Changes settings in the hub's file.
+    Set,
+    /// Adds a Mac to the fleet.
+    AddHost,
+    /// Updates Tether on Macs, one after the other.
+    UpdateHosts,
+    /// How far an update is, by its id.
+    HostUpdate(String),
+    /// The invitations of a hub without accounts.
+    Invites,
+    AddInvite,
+    RemoveInvite(String),
+    /// Where the hub sends alerts.
+    Alerts,
+    SetAlert(String),
+    RemoveAlert(String),
+    TestAlert(String),
+    /// What a launch of an app gets without asking.
+    LaunchDefaults,
+    SetLaunchDefaults(String),
+    RemoveLaunchDefaults(String),
+    /// Which tokens reach which Macs.
+    DevicePools,
+    SetDevicePools,
+    /// Which people sign in through the proxy in front of the hub.
+    SignInLinks,
+    LinkSignIn,
+    UnlinkSignIn,
+    /// The hub's address, certificate and tunnel.
+    Access,
 }
 
 impl Action {
@@ -136,6 +222,31 @@ impl Action {
             (&Method::POST, ["tokens"]) => Self::Create,
             (&Method::GET, ["events", "stream"]) => Self::Follow,
             (&Method::GET, ["logs"]) => Self::Logs,
+            (&Method::POST, ["accounts", "email"]) => Self::ChangeEmail,
+            (&Method::GET, ["baselines"]) => Self::Baselines,
+            (&Method::POST, ["hosts", host, "baselines", "remove"]) => {
+                Self::RemoveBaseline(decoded(host))
+            }
+            (&Method::PATCH, ["settings"]) => Self::Set,
+            (&Method::POST, ["hosts"]) => Self::AddHost,
+            (&Method::POST, ["hosts", "update"]) => Self::UpdateHosts,
+            (&Method::GET, ["hosts", "updates", id]) => Self::HostUpdate(decoded(id)),
+            (&Method::GET, ["invites"]) => Self::Invites,
+            (&Method::POST, ["invites"]) => Self::AddInvite,
+            (&Method::DELETE, ["invites", name]) => Self::RemoveInvite(decoded(name)),
+            (&Method::GET, ["alerts"]) => Self::Alerts,
+            (&Method::PUT, ["alerts", name]) => Self::SetAlert(decoded(name)),
+            (&Method::DELETE, ["alerts", name]) => Self::RemoveAlert(decoded(name)),
+            (&Method::POST, ["alerts", name, "test"]) => Self::TestAlert(decoded(name)),
+            (&Method::GET, ["launch-defaults"]) => Self::LaunchDefaults,
+            (&Method::PUT, ["launch-defaults", app]) => Self::SetLaunchDefaults(decoded(app)),
+            (&Method::DELETE, ["launch-defaults", app]) => Self::RemoveLaunchDefaults(decoded(app)),
+            (&Method::GET, ["device-pools"]) => Self::DevicePools,
+            (&Method::PUT, ["device-pools"]) => Self::SetDevicePools,
+            (&Method::GET, ["sign-in-links"]) => Self::SignInLinks,
+            (&Method::POST, ["sign-in-links"]) => Self::LinkSignIn,
+            (&Method::DELETE, ["sign-in-links"]) => Self::UnlinkSignIn,
+            (&Method::GET, ["access"]) => Self::Access,
             _ => return None,
         })
     }
@@ -158,10 +269,63 @@ impl Action {
             | Self::Tokens
             | Self::Revoke
             | Self::Follow
-            | Self::Logs => true,
+            | Self::Logs
+            | Self::Baselines
+            | Self::RemoveBaseline(_) => true,
             // A token never makes another, which would outlive it.
             Self::Create => false,
+            // Whoever sets an address receives its password resets.
+            Self::ChangeEmail => false,
+            // A token that got into the wrong hands must not widen its own reach, or see where
+            // to try.
+            Self::Set
+            | Self::AddHost
+            | Self::UpdateHosts
+            | Self::HostUpdate(_)
+            | Self::Invites
+            | Self::AddInvite
+            | Self::RemoveInvite(_)
+            | Self::Alerts
+            | Self::SetAlert(_)
+            | Self::RemoveAlert(_)
+            | Self::TestAlert(_)
+            | Self::LaunchDefaults
+            | Self::SetLaunchDefaults(_)
+            | Self::RemoveLaunchDefaults(_)
+            | Self::DevicePools
+            | Self::SetDevicePools
+            | Self::SignInLinks
+            | Self::LinkSignIn
+            | Self::UnlinkSignIn
+            | Self::Access => false,
         }
+    }
+
+    /// Whether it changes what the hub's own computer keeps. The setting `web-administration`
+    /// says whether the fleet page may.
+    pub(crate) fn widens(&self) -> bool {
+        matches!(
+            self,
+            Self::Set
+                | Self::AddHost
+                | Self::UpdateHosts
+                | Self::AddInvite
+                | Self::RemoveInvite(_)
+                | Self::SetAlert(_)
+                | Self::RemoveAlert(_)
+                | Self::TestAlert(_)
+                | Self::SetLaunchDefaults(_)
+                | Self::RemoveLaunchDefaults(_)
+                | Self::SetDevicePools
+                | Self::LinkSignIn
+                | Self::UnlinkSignIn
+        )
+    }
+
+    /// Whether it exists only on the hub's own computer. Over HTTP it is answered like an address
+    /// the hub does not have.
+    pub(crate) fn only_here(&self) -> bool {
+        matches!(self, Self::ChangeEmail)
     }
 
     /// The word for it in the event history.
@@ -184,6 +348,29 @@ impl Action {
             Self::Create => "token-create",
             Self::Follow => "events",
             Self::Logs => "logs",
+            Self::ChangeEmail => "account-email",
+            Self::Baselines => "baselines",
+            Self::RemoveBaseline(_) => "baseline-remove",
+            Self::Set => "settings-set",
+            Self::AddHost => "host-add",
+            Self::UpdateHosts => "hosts-update",
+            Self::HostUpdate(_) => "hosts-update-progress",
+            Self::Invites => "invites",
+            Self::AddInvite => "invite-add",
+            Self::RemoveInvite(_) => "invite-remove",
+            Self::Alerts => "alerts",
+            Self::SetAlert(_) => "alert-set",
+            Self::RemoveAlert(_) => "alert-remove",
+            Self::TestAlert(_) => "alert-test",
+            Self::LaunchDefaults => "launch-defaults",
+            Self::SetLaunchDefaults(_) => "launch-defaults-set",
+            Self::RemoveLaunchDefaults(_) => "launch-defaults-remove",
+            Self::DevicePools => "device-pools",
+            Self::SetDevicePools => "device-pools-set",
+            Self::SignInLinks => "sign-in-links",
+            Self::LinkSignIn => "sign-in-link",
+            Self::UnlinkSignIn => "sign-in-unlink",
+            Self::Access => "access",
         }
     }
 
@@ -191,7 +378,23 @@ impl Action {
     pub(crate) fn takes_body(&self) -> bool {
         matches!(
             self,
-            Self::Release | Self::Tag(_) | Self::Revoke | Self::Create
+            Self::Release
+                | Self::Tag(_)
+                | Self::Revoke
+                | Self::Create
+                | Self::ChangeEmail
+                | Self::RemoveBaseline(_)
+                | Self::Set
+                | Self::AddHost
+                | Self::UpdateHosts
+                | Self::AddInvite
+                | Self::SetAlert(_)
+                | Self::RemoveAlert(_)
+                | Self::SetLaunchDefaults(_)
+                | Self::RemoveLaunchDefaults(_)
+                | Self::SetDevicePools
+                | Self::LinkSignIn
+                | Self::UnlinkSignIn
         )
     }
 }
@@ -227,14 +430,24 @@ pub(crate) fn admit(shared: &Shared, by: &By, action: &Action) -> Result<(), Ans
     }
     if let By::Token { .. } = by {
         if !action.for_token() {
-            return Err(refusal(
-                StatusCode::FORBIDDEN,
-                "An administrator token cannot make tokens. Sign in on the fleet page, or use the hub's own computer.",
-            ));
+            return Err(refusal(StatusCode::FORBIDDEN, no_token(action)));
         }
         used(shared, by, action.word());
     }
+    if action.widens() {
+        by.may_widen(shared, &shared.fleet().team)?;
+    }
     Ok(())
+}
+
+/// Why an administrator token may not ask for `action`.
+fn no_token(action: &Action) -> &'static str {
+    match action {
+        Action::Create => {
+            "An administrator token cannot make tokens. Sign in on the fleet page, or use the hub's own computer."
+        }
+        _ => NOT_WITH_A_TOKEN,
+    }
 }
 
 /// Whether `word` names a use of an administrator token that changes nothing: what [`Action`]
@@ -255,6 +468,14 @@ pub(crate) fn only_reads(word: &str) -> bool {
             | "events"
             | "usage"
             | "logs"
+            | "baselines"
+            | "hosts-update-progress"
+            | "invites"
+            | "alerts"
+            | "launch-defaults"
+            | "device-pools"
+            | "sign-in-links"
+            | "access"
     )
 }
 
@@ -278,6 +499,18 @@ pub(crate) async fn run(
     if !by.allowed(shared) {
         return refusal(StatusCode::FORBIDDEN, REFUSED);
     }
+    // Not even where [`admit`] was left out.
+    if let By::Token { .. } = by
+        && !action.for_token()
+        && !action.only_here()
+    {
+        return refusal(StatusCode::FORBIDDEN, no_token(&action));
+    }
+    if action.widens()
+        && let Err(refused) = by.may_widen(shared, &shared.fleet().team)
+    {
+        return refused;
+    }
     let now = crate::fleet::now();
     if action.takes_body() && !body.as_ref().is_some_and(Value::is_object) {
         return unreadable();
@@ -285,12 +518,9 @@ pub(crate) async fn run(
     let body = body.unwrap_or_default();
     match action {
         Action::Status => status::read(shared, text, now).await,
-        Action::Settings => {
-            let view = shared.settings_view();
-            ok(view, text, |view, out| {
-                crate::settings::write_view(view, out)
-            })
-        }
+        Action::Settings => ok(settings::read(shared), text, |view, out| {
+            crate::settings::write_view(view, out)
+        }),
         Action::Holds => {
             let list = holds::list(shared);
             ok(list, text, |list, out| holds::write_list(list, now, out))
@@ -317,6 +547,31 @@ pub(crate) async fn run(
         }
         Action::Revoke => tokens::revoke(shared, by, &body, text).await,
         Action::Create => tokens::create(shared, by, &body, text).await,
+        Action::ChangeEmail => accounts::change_email(shared, by, &body, text).await,
+        Action::Baselines => ok(baselines::list(shared), text, baselines::write_list),
+        Action::RemoveBaseline(host) => baselines::remove(shared, by, &host, &body, text).await,
+        Action::Set => settings::set(shared, by, body, text).await,
+        Action::AddHost => joining::add_host(shared, by, body, text).await,
+        Action::UpdateHosts => updating::begin(shared, by, body, text).await,
+        Action::HostUpdate(id) => updating::progress(shared, &id, text),
+        Action::Invites => joining::invites(shared, text),
+        Action::AddInvite => joining::add_invite(shared, by, body, text).await,
+        Action::RemoveInvite(name) => joining::remove_invite(shared, by, name, text).await,
+        Action::Alerts => alerts::read(shared, text),
+        Action::SetAlert(name) => alerts::set(shared, by, name, body, text).await,
+        Action::RemoveAlert(name) => alerts::remove(shared, by, name, body, text).await,
+        Action::TestAlert(name) => alerts::test(shared, by, &name, text).await,
+        Action::LaunchDefaults => launch_defaults::read(shared, text),
+        Action::SetLaunchDefaults(app) => launch_defaults::set(shared, by, app, body, text).await,
+        Action::RemoveLaunchDefaults(app) => {
+            launch_defaults::remove(shared, by, app, body, text).await
+        }
+        Action::DevicePools => pools::read(shared, text),
+        Action::SetDevicePools => pools::set(shared, by, body, text).await,
+        Action::SignInLinks => sign_in_links::read(shared, text),
+        Action::LinkSignIn => sign_in_links::link(shared, by, body, text).await,
+        Action::UnlinkSignIn => sign_in_links::unlink(shared, by, body, text).await,
+        Action::Access => access::read(shared, text).await,
         // Answered where they arrive over HTTP (`http::admin`): on the hub's own computer the
         // whole history and the whole log are at hand.
         Action::Follow | Action::Logs => refusal(StatusCode::NOT_FOUND, "Nothing here."),
@@ -340,6 +595,11 @@ fn ok(
 
 pub(crate) fn refusal(status: StatusCode, sentence: &str) -> Answer {
     (status, json!({"error": sentence}))
+}
+
+/// A refusal a program can tell from the others of its status.
+fn coded(status: StatusCode, code: Code, sentence: &str) -> Answer {
+    (status, json!({"error": sentence, "code": code.word()}))
 }
 
 pub(crate) fn unreadable() -> Answer {

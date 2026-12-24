@@ -37,6 +37,7 @@ fn pinned(scenario: Scenario) -> (Result<(), &'static str>, Vec<String>) {
         .unwrap()
         .unwrap();
     let mut selection = Selection {
+        chooses_tier: false,
         host: "local".into(),
         alternatives: vec![],
         revision: None,

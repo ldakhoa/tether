@@ -95,6 +95,7 @@ impl HostActions for Mac {
         Some(LeaseConfig {
             folder: self.folder.clone(),
             features: self.features.clone(),
+            ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
@@ -225,6 +226,27 @@ async fn abandoned_channel_requests_leave_circuits_for_other_agents() {
     let (path, _second) = accept(&hub).await;
     assert_eq!(path, format!("{CIRCUIT_PATH_PREFIX}second"));
     connector.stop().await;
+}
+
+/// The request is ignored where the owner said no, and one with a rate the hub may not ask for.
+#[tokio::test]
+async fn a_screen_is_dialled_only_where_it_was_turned_on() {
+    for (features, offered) in [(vec![Feature::Screen], true), (vec![Feature::Files], false)] {
+        let folder = tempfile::tempdir().unwrap();
+        let (hub, connector, mut control, hello) = join(&folder, DEVICE, features).await;
+        assert_eq!(hello.contains(Feature::Screen.hello()), offered);
+        let agent = json!({"type":"open_agent_circuit","circuit":"first","device":DEVICE});
+        send(&mut control, agent).await;
+        let (_, _hold) = accept(&hub).await;
+        // This device has no screen of its own, so even a Mac that offers one dials nothing.
+        for fps in [json!(null), json!(5), json!(16)] {
+            let screen = json!({"type":"open_lease_screen","circuit":"screen","agent_circuit":"first","jpeg_fps":fps});
+            send(&mut control, screen).await;
+        }
+        let dialled = timeout(Duration::from_millis(500), hub.accept()).await;
+        assert!(dialled.is_err());
+        connector.stop().await;
+    }
 }
 
 #[tokio::test]

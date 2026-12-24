@@ -1043,6 +1043,43 @@ fn a_baseline_event_keeps_the_name_and_version_and_no_other_event_may_carry_one(
 }
 
 #[test]
+fn a_removal_the_hub_passed_on_names_who_asked_and_a_made_up_word_names_nobody() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let at = crate::fleet::now();
+    reports.asked_to_remove("word-1", "token-1", at);
+    let event = |event, asked: Option<&str>| HostEvent {
+        event,
+        at,
+        device: None,
+        reason: Some("shop@1".into()),
+        count: None,
+        more: Some(Box::new(More {
+            asked: asked.map(str::to_owned),
+            ..More::default()
+        })),
+    };
+    let sent = vec![
+        event(HostEventKind::BaselineRemoved, Some("word-1")),
+        event(HostEventKind::BaselineRemoved, Some("token-1")),
+        event(HostEventKind::BaselineRemoved, None),
+        event(HostEventKind::BaselineSaved, Some("word-1")),
+    ];
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), sent, 0, now);
+    let actors: Vec<_> = (journal.kept().into_iter())
+        .map(|(_, _, detail)| detail.actor)
+        .collect();
+    assert_eq!(actors, [Some("token-1".to_owned()), None, None, None]);
+    // A day later nobody is remembered.
+    reports.asked_to_remove("word-2", "token-2", at + 24 * 60 * 60);
+    let late = vec![event(HostEventKind::BaselineRemoved, Some("word-1"))];
+    reports.receive(&journal, &sender("mac-1", 1), late, 0, now);
+    assert_eq!(journal.kept().last().unwrap().2.actor, None);
+}
+
+#[test]
 fn how_a_device_settled_and_which_settings_changed_are_kept_as_codes_and_names() {
     use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
     let journal = Journal::default();
@@ -1057,6 +1094,7 @@ fn how_a_device_settled_and_which_settings_changed_are_kept_as_codes_and_names()
     };
     let settled = More {
         baseline: Some("shop@2".into()),
+        trigger: Some("warm".into()),
         ..More::default()
     };
     let changed = More {
@@ -1075,17 +1113,20 @@ fn how_a_device_settled_and_which_settings_changed_are_kept_as_codes_and_names()
             settled,
         ),
         event(HostEventKind::SettingsChanged, None, Some(2), changed),
+        event(HostEventKind::SettleStarted, None, None, More::default()),
     ];
     let now = tokio::time::Instant::now();
     reports.receive(&journal, &sender("mac-1", 1), sent, 0, now);
     let kept = journal.kept();
-    let [(ended, _, end), (settings, _, change)] = kept.as_slice() else {
+    let [(ended, _, end), (settings, _, change), (_, _, plain)] = kept.as_slice() else {
         panic!("{} events", kept.len());
     };
     assert_eq!(ended.name(), "seed.settle_ended");
     assert_eq!(end.reason.as_deref(), Some("limit"));
     assert_eq!(end.number, Some(120));
     assert_eq!(end.more.baseline.as_deref(), Some("shop@2"));
+    assert_eq!(end.more.trigger.as_deref(), Some("warm"));
+    assert_eq!((&plain.reason, &plain.more.trigger), (&None, &None));
     assert_eq!(settings.name(), "settings.changed");
     assert_eq!(change.number, Some(2));
     assert_eq!(change.more.keys, ["ios-devices", "fleet-agent-files"]);
@@ -1137,6 +1178,14 @@ fn what_a_mac_says_of_a_device_is_a_typed_event_and_a_later_word_is_left_out() {
             Some(1),
             "cleanup.abandoned",
         ),
+        (Kind::PhoneCleaned, "complete", None, "lab-phone.cleaned"),
+        (Kind::HostRefused, "adb-server", None, "host.refused"),
+        (
+            Kind::HostRefusalEnded,
+            "adb-server",
+            None,
+            "host.refusal_ended",
+        ),
     ];
     let events = sent
         .iter()
@@ -1164,6 +1213,62 @@ fn what_a_mac_says_of_a_device_is_a_typed_event_and_a_later_word_is_left_out() {
     assert_eq!(kept, wanted);
 }
 
+#[test]
+fn a_rule_that_stopped_or_deleted_a_device_is_named_and_an_unknown_one_is_other() {
+    use tether_hub_link::protocol::{HostEventKind as Kind, More};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let with = |kind, reason, trigger: &str| {
+        let mut event = device_event(kind, reason, None);
+        event.more = Some(Box::new(More {
+            trigger: Some(trigger.into()),
+            ..More::default()
+        }));
+        event
+    };
+    let mut events: Vec<_> = tether_hub_link::device_events::STOPS
+        .iter()
+        .map(|word| device_event(Kind::Stopped, word, None))
+        .collect();
+    let stops = events.len();
+    events.extend([
+        device_event(Kind::Stopped, "a_later_rule", None),
+        device_event(Kind::Retired, "memory_pressure", None),
+        device_event(Kind::Retired, "a_later_rule", None),
+        with(Kind::Removed, "simulator", "free_disk"),
+        with(Kind::Removed, "simulator", "/Users/someone"),
+        device_event(Kind::HostRefused, "device-set", None),
+        device_event(Kind::HostRefused, "a_later_check", None),
+        // An event without triggers has none.
+        with(Kind::Added, "simulator", "free_disk"),
+    ]);
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), events, 0, now);
+    let kept: Vec<_> = (journal.kept().into_iter())
+        .map(|(_, _, detail)| (detail.reason.unwrap(), detail.more.trigger))
+        .collect();
+    let told: Vec<_> = (kept[..stops].iter())
+        .map(|(word, _)| word.as_str())
+        .collect();
+    assert_eq!(told, tether_hub_link::device_events::STOPS);
+    let rest: Vec<_> = (kept[stops..].iter())
+        .map(|(word, trigger)| (word.as_str(), trigger.as_deref()))
+        .collect();
+    assert_eq!(
+        rest,
+        [
+            ("other", None),
+            ("memory_pressure", None),
+            ("other", None),
+            ("simulator", Some("free_disk")),
+            ("simulator", Some("other")),
+            ("device-set", None),
+            ("other", None),
+            ("simulator", None),
+        ]
+    );
+}
+
 fn waiting_event(id: &str, at: i64) -> tether_hub_link::protocol::HostEvent {
     use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
     HostEvent {
@@ -1175,6 +1280,7 @@ fn waiting_event(id: &str, at: i64) -> tether_hub_link::protocol::HostEvent {
             baseline: Some("shop@1".into()),
             counts: [("kept".to_owned(), 2), ("left".to_owned(), 0)].into(),
             keys: vec!["fleet-slots".into()],
+            ..Default::default()
         })),
         ..HostEvent::new(HostEventKind::Reconciled, at)
     }

@@ -19,7 +19,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
 | Slim Simulators (fewer background services; Settings, or `tether settings`) | iOS and iPadOS 18.5 or later; applies when the simulator next starts | No | Ignored | No |
-| [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | Ignored | No |
+| [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | [Where the Mac offers them](fleet-sessions.md#service-tiers-of-android-emulators): bundled Google apps stay off | No |
 | [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional standalone Jev button selection across all apps (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
@@ -40,6 +40,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
 | Take offline with airplane mode (Mac app, browser page, CLI and agents) | No: a simulator uses the Mac's connection | No | Yes | Yes, when connected with USB |
 | [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
+| [Offline steps in a flow](flows.md#testing-without-a-network) | iPhone and iPad simulators held through a fleet, with the optional Mac filter | No | Yes | No |
 | Edit hardware settings, duplicate | Clone or erase while shut down | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), posture presets, hinge angles when the AVD has a sensor, and 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
@@ -56,7 +57,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, once control is set up | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
-| [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse | No |
+| [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse, and lead the web traffic of an emulator deleted with its hold through the agent's machine | No |
 | [Work inside a held fleet device](fleet-device-control.md#work-inside-the-held-device) (opt-in in the agent) | Apps, permissions, preferences, settings, events, logs and crash reports | No | The same, and commands in its shell (approved at the Mac) | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
 
@@ -279,9 +280,9 @@ the gRPC port starts at the console port plus 3000 (usually 8554 for the first e
 `TETHER_ANDROID_GRPC_PORT` on the Mac to choose a different first port, from 1024 to 65535.
 If a port is busy, Tether tries the next one two numbers higher, up to 51 choices, without
 wrapping past 65535. This only affects new launches; Tether uses the port and authentication
-token a running emulator reports. To open one port only, set
-[`android-grpc-port`](fleet-configuration.md#android-tools): Tether then uses that port or none, and one
-emulator runs at a time. The same section names the adb to use and the emulators' DNS servers.
+token a running emulator reports. To open a few ports only, set
+[`android-grpc-port`](fleet-configuration.md#android-tools): Tether then uses that port and the 15 after
+it in steps of two, or none. The same section names the adb to use and the emulators' DNS servers.
 
 If the emulator closes its screen stream but keeps the gRPC connection open, Tether restarts
 the stream automatically. It switches to inline frames immediately if shared memory is refused.

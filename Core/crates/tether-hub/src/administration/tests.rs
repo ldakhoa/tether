@@ -11,6 +11,8 @@ use crate::origin::OriginPolicy;
 use crate::settings::Limits;
 use crate::store::StateDir;
 
+mod page;
+
 /// A hub with one administrator, whose tokens work.
 fn hub(folder: &Path) -> (Arc<Shared>, String) {
     let state = StateDir::open(folder).unwrap();
@@ -46,7 +48,7 @@ fn with_token(shared: &Shared) -> By {
     let made = shared
         .state
         .update(|fleet| {
-            let owner = fleet.team.administrator_named(None)?;
+            let owner = fleet.team.administrator_named(Some("admin@example.com"))?;
             fleet
                 .team
                 .add_administrator_token(&owner, "Night shift", &json!(30))
@@ -138,6 +140,57 @@ fn a_request_that_is_not_named_is_refused() {
         (Method::POST, "tokens", Action::Create),
         (Method::GET, "events/stream", Action::Follow),
         (Method::GET, "logs", Action::Logs),
+        (Method::POST, "accounts/email", Action::ChangeEmail),
+        (Method::GET, "baselines", Action::Baselines),
+        (
+            Method::POST,
+            "hosts/Studio%20Mac/baselines/remove",
+            Action::RemoveBaseline("Studio Mac".into()),
+        ),
+        (Method::PATCH, "settings", Action::Set),
+        (Method::POST, "hosts", Action::AddHost),
+        (Method::POST, "hosts/update", Action::UpdateHosts),
+        (
+            Method::GET,
+            "hosts/updates/latest",
+            Action::HostUpdate("latest".into()),
+        ),
+        (Method::GET, "invites", Action::Invites),
+        (Method::POST, "invites", Action::AddInvite),
+        (
+            Method::DELETE,
+            "invites/Test%20guests",
+            Action::RemoveInvite("Test guests".into()),
+        ),
+        (Method::GET, "alerts", Action::Alerts),
+        (Method::PUT, "alerts/ops", Action::SetAlert("ops".into())),
+        (
+            Method::DELETE,
+            "alerts/ops",
+            Action::RemoveAlert("ops".into()),
+        ),
+        (
+            Method::POST,
+            "alerts/ops/test",
+            Action::TestAlert("ops".into()),
+        ),
+        (Method::GET, "launch-defaults", Action::LaunchDefaults),
+        (
+            Method::PUT,
+            "launch-defaults/com.example.notes",
+            Action::SetLaunchDefaults("com.example.notes".into()),
+        ),
+        (
+            Method::DELETE,
+            "launch-defaults/com.example.notes",
+            Action::RemoveLaunchDefaults("com.example.notes".into()),
+        ),
+        (Method::GET, "device-pools", Action::DevicePools),
+        (Method::PUT, "device-pools", Action::SetDevicePools),
+        (Method::GET, "sign-in-links", Action::SignInLinks),
+        (Method::POST, "sign-in-links", Action::LinkSignIn),
+        (Method::DELETE, "sign-in-links", Action::UnlinkSignIn),
+        (Method::GET, "access", Action::Access),
     ];
     for (method, path, action) in named {
         // The event history joins the uses that only read, and no other.
@@ -151,6 +204,17 @@ fn a_request_that_is_not_named_is_refused() {
     for (method, path) in [
         (Method::POST, "status"),
         (Method::POST, "settings"),
+        (Method::PUT, "settings"),
+        (Method::GET, "hosts/update"),
+        (Method::GET, "hosts/updates"),
+        (Method::POST, "alerts"),
+        (Method::GET, "alerts/ops"),
+        (Method::GET, "alerts/ops/test"),
+        (Method::PATCH, "launch-defaults"),
+        (Method::DELETE, "device-pools"),
+        (Method::PATCH, "device-pools"),
+        (Method::PUT, "sign-in-links"),
+        (Method::PUT, "access"),
         (Method::GET, "holds/release"),
         (Method::PUT, "holds/release"),
         (Method::DELETE, "tokens"),
@@ -167,6 +231,12 @@ fn a_request_that_is_not_named_is_refused() {
         (Method::GET, "events"),
         (Method::POST, "events/stream"),
         (Method::POST, "logs"),
+        (Method::GET, "accounts/email"),
+        (Method::POST, "accounts"),
+        (Method::POST, "baselines"),
+        (Method::GET, "hosts/studio-mac/baselines"),
+        (Method::GET, "hosts/studio-mac/baselines/remove"),
+        (Method::POST, "baselines/shop@1/remove"),
         (Method::GET, ""),
     ] {
         assert_eq!(Action::parse(&method, path), None, "{method} {path}");
@@ -190,6 +260,46 @@ async fn an_administrator_token_makes_no_token() {
     let (status, made) = run(&shared, &By::Local, Action::Create, false, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     assert_eq!(token_ids(&shared).len(), 2);
+}
+
+#[tokio::test]
+async fn an_address_changes_on_the_hubs_computer_and_from_nowhere_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let (shared, key) = hub(folder.path());
+    let cookie = shared.open_session(key, accounts::LIFETIME, 20);
+    let body = json!({"old": "Admin@example.com", "new": "owner@example.com"});
+    let person = By::Person(shared.member(&cookie).unwrap());
+    let token = with_token(&shared);
+    for by in [&person, &token] {
+        let change = Action::ChangeEmail;
+        let (status, answer) = run(&shared, by, change, false, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    }
+    assert!(admit(&shared, &token, &Action::ChangeEmail).is_err());
+    for wrong in [
+        json!({}),
+        json!({"old": "admin@example.com"}),
+        json!({"old": "nobody@example.com", "new": "owner@example.com"}),
+        json!({"old": "admin@example.com", "new": "not an address"}),
+        json!({"old": "admin@example.com", "new": "ADMIN@example.com"}),
+        json!({"old": "admin@example.com", "new": "owner@example.com", "force": true}),
+    ] {
+        let local = By::Local;
+        let (status, answer) = run(&shared, &local, Action::ChangeEmail, false, Some(wrong)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    assert!(shared.member(&cookie).is_some());
+
+    let local = By::Local;
+    let (status, answer) = run(&shared, &local, Action::ChangeEmail, true, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["ended"], 1);
+    assert!(answer["text"].as_str().unwrap().contains("Admin"));
+    assert!(shared.member(&cookie).is_none(), "the old session is over");
+    assert_eq!(token_ids(&shared).len(), 1, "tokens stay");
+    let named = |email| shared.fleet().team.administrator_named(Some(email));
+    assert!(named("owner@example.com").is_ok());
+    assert!(named("admin@example.com").is_err());
 }
 
 #[tokio::test]
@@ -580,7 +690,7 @@ async fn whoever_loses_the_right_gives_no_tags_any_more() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, now) = tag_list(&shared).await;
     assert_eq!(now["devices"][0]["hub_tags"], json!(["ci"]));
-    // The history has who, which device and how many, and no tag.
+    // The history has who, which device, how many and which tags.
     let kept: Vec<_> = (shared.notices.events.kept().into_iter())
         .filter(|(event, ..)| *event == Event::AdminDeviceTagged)
         .map(|(_, _, detail)| detail)
@@ -589,6 +699,8 @@ async fn whoever_loses_the_right_gives_no_tags_any_more() {
     assert_eq!(kept[0].actor.as_deref(), by.actor());
     assert_eq!(kept[0].device.as_deref(), Some("d1"));
     assert_eq!((kept[0].number, &kept[0].reason), (Some(1), &None));
+    assert_eq!(kept[0].more.added, ["ci"]);
+    assert!(kept[0].more.removed.is_empty());
 }
 
 async fn tag_list(shared: &Arc<Shared>) -> Answer {

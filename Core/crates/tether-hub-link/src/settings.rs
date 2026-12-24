@@ -69,6 +69,52 @@ impl Source {
     }
 }
 
+/// What the value of a setting is, for whoever draws a control for it. The check decides what is
+/// taken; a test holds the two together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Text that only its check knows.
+    Text,
+    /// A whole number, from the first to the second.
+    Count(u64, u64),
+    /// A length of time in seconds, from the first to the second, such as `90s`, `5m` or `2h`.
+    Span(u64, u64),
+    /// Whole days with a `d`, from the first to the second, such as `30d`.
+    Days(u64, u64),
+    /// Bytes, from the first to the second, such as `500MiB`.
+    Size(u64, u64),
+    /// One of [`Setting::words`] and nothing else.
+    Choice,
+    /// `on` or `off`.
+    Flag,
+    /// Entries with commas between them.
+    List,
+    /// Where a file or a folder is.
+    Path,
+    /// Where something is reached, or who may stand in front of it.
+    Address,
+    /// A program the hub runs.
+    Program,
+}
+
+impl Form {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Count(..) => "count",
+            Self::Span(..) => "span",
+            Self::Days(..) => "days",
+            Self::Size(..) => "size",
+            Self::Choice => "choice",
+            Self::Flag => "flag",
+            Self::List => "list",
+            Self::Path => "path",
+            Self::Address => "address",
+            Self::Program => "program",
+        }
+    }
+}
+
 /// One setting.
 pub struct Setting {
     /// The name in the file and `config`; the option is `--` and then the key.
@@ -86,6 +132,16 @@ pub struct Setting {
     pub number: bool,
     /// Whether the file may write it as a list of texts. Its value is then the list as JSON.
     pub list: bool,
+    /// What its value is.
+    pub form: Form,
+    /// The words it takes: all of them for a choice, else those beside what `form` says, such as
+    /// `off` for a count that can be left out.
+    pub words: &'static [&'static str],
+    /// Whether only the computer the program runs on may change it. It names a path, an address
+    /// or a program there.
+    pub local_only: bool,
+    /// Whether another computer may turn it off and not on again.
+    pub off_only: bool,
     /// One line of help.
     pub help: &'static str,
     /// Checks a value and explains what is wrong with it. The second argument is how the message
@@ -112,6 +168,10 @@ impl Setting {
             path: false,
             number: false,
             list: false,
+            form: Form::Text,
+            words: &[],
+            local_only: false,
+            off_only: false,
             help,
             check,
         }
@@ -136,6 +196,28 @@ impl Setting {
     /// The file may also hold a list of texts.
     pub const fn list(mut self) -> Self {
         self.list = true;
+        self
+    }
+
+    pub const fn form(mut self, form: Form) -> Self {
+        self.form = form;
+        self
+    }
+
+    pub const fn words(mut self, words: &'static [&'static str]) -> Self {
+        self.words = words;
+        self
+    }
+
+    /// Only the computer the program runs on may change it.
+    pub const fn local_only(mut self) -> Self {
+        self.local_only = true;
+        self
+    }
+
+    /// Another computer may turn it off, and not on again.
+    pub const fn off_only(mut self) -> Self {
+        self.off_only = true;
         self
     }
 

@@ -186,7 +186,7 @@ public actor IdleDevices {
         do {
             try await closed(device.id) { [registry] in
                 try await checkUse()
-                try await DeviceStopReason.$current.withValue(.hold) {
+                try await DeviceStopReason.$current.withValue(.idleShutdown) {
                     try await registry.shutdownStartedHere(device.id, requiring: start)
                 }
             }
@@ -219,7 +219,7 @@ public actor IdleDevices {
         }
         guard let limit = limits.delete, isWatchedLongEnough(token), !isPaused(token), !isTemporary(entry.id) else { return nil }
         guard date.timeIntervalSince(since) >= limit else { return Candidate(entry: entry, token: token, since: since) }
-        await delete(entry, token, unusedSince: date.addingTimeInterval(-limit))
+        await delete(entry, token, unusedSince: date.addingTimeInterval(-limit), by: .idleDelete)
         return nil
     }
 
@@ -230,10 +230,12 @@ public actor IdleDevices {
         guard !candidates.isEmpty, !Task.isCancelled, case .short = registry.disk?.reading() else { return }
         let cutoff = now().date.addingTimeInterval(-Self.unusedBeforeMakingRoom)
         guard let oldest = candidates.filter({ $0.since <= cutoff }).min(by: { $0.since < $1.since }) else { return }
-        await delete(oldest.entry, oldest.token, unusedSince: cutoff)
+        await delete(oldest.entry, oldest.token, unusedSince: cutoff, by: .freeDisk)
     }
 
-    private func delete(_ entry: CreatedDevice, _ token: UUID, unusedSince cutoff: Date) async {
+    private func delete(
+        _ entry: CreatedDevice, _ token: UUID, unusedSince cutoff: Date, by rule: DeviceStopReason
+    ) async {
         let id = DeviceID(entry.id)
         let checkUse = stillUnused(id, token)
         do {
@@ -242,7 +244,7 @@ public actor IdleDevices {
                     guard let sessions, await sessions.hubConfirmsUnwanted(entry.id) else { throw DeviceKept.hubUnconfirmed }
                 }
                 try await checkUse()
-                try await DeviceStopReason.$current.withValue(.hold) {
+                try await DeviceStopReason.$current.withValue(rule) {
                     try await registry.deleteCreated(entry, unusedSince: cutoff, requiring: token)
                 }
             }

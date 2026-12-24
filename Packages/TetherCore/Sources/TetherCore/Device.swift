@@ -71,7 +71,8 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public var unavailabilityReason: String?
     /// Nil for simulators and emulators, and when the backend does not know.
     public var connection: DeviceConnection?
-    /// True while the device runs without its optional background services (`BootOptions.slim`).
+    /// True while the device runs without its optional background services (`BootOptions.slim`), or
+    /// an Android emulator without its optional apps.
     public var isSlim: Bool
     public var serviceTier: SimulatorServiceTier?
     /// True for an Apple simulator whose runtime supports a slim start
@@ -235,8 +236,8 @@ public enum DeviceError: Error, Sendable, Equatable, LocalizedError {
     case timedOut(String)
     case operationFailed(String)
 
-    /// The message of a start whose simulator runs with another service tier than it asked for.
-    public static let serviceTierNotConfirmed = "The simulator did not confirm the requested service tier."
+    /// The message of a start whose device runs with another service tier than it asked for.
+    public static let serviceTierNotConfirmed = "The device did not confirm the requested service tier."
 
     public var errorDescription: String? {
         switch self {

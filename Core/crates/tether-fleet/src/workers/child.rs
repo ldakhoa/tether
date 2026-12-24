@@ -46,6 +46,14 @@ pub const TOKEN_VARIABLE: &str = "TETHER_HUB_TOKEN";
 /// from before it ignores it.
 pub const PAST_VARIABLE: &str = "TETHER_FLEET_WORKER_PAST";
 
+/// The names under which the holder of the worker's device may save it (`save` in the workers
+/// file), with commas between them. A worker from before it ignores it and offers no saving.
+pub const SAVE_VARIABLE: &str = "TETHER_FLEET_WORKER_SAVE";
+
+/// The folder the worker shares with its supervisor for updates of the machine. A worker from
+/// before it ignores it, and the hub counts it as too old.
+pub use tether_update::supervised::VARIABLE as MACHINE_VARIABLE;
+
 pub fn current_log(file: &WorkersFile, slot: u8) -> PathBuf {
     file.slot_dir(slot).join("current.log")
 }
@@ -156,6 +164,13 @@ pub fn arguments(
             "--fleet-worker-idle".into(),
             format!("{idle_secs}s"),
         ]);
+        // What the file does not say is the worker's own default, as before these limits.
+        if let Some(limit) = file.limits.pressure {
+            args.extend(["--warm-pressure".into(), limit.word().into()]);
+        }
+        if let Some(share) = file.limits.free_memory {
+            args.extend(["--warm-free-memory".into(), share.to_string()]);
+        }
     }
     if !file.limits.approve.is_empty() {
         args.extend(["--allow".into(), file.limits.approve.join(",")]);
@@ -193,6 +208,13 @@ pub fn rotate(file: &WorkersFile, slot: u8) -> Result<(File, File), String> {
     Ok((events, errors))
 }
 
+/// What [`SAVE_VARIABLE`] says for one worker. A device made from rules has no baseline that says
+/// what a version of it would be.
+fn saves(file: &WorkersFile, source: Source<'_>) -> Option<String> {
+    (matches!(source, Source::Baseline(_)) && !file.save.is_empty() && file.saves().is_ok())
+        .then(|| file.save.join(","))
+}
+
 pub fn spawn(
     file: &WorkersFile,
     slot: u8,
@@ -209,6 +231,7 @@ pub fn spawn(
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env(TOKEN_VARIABLE, token)
+        .env(MACHINE_VARIABLE, super::paths::updates(file))
         .current_dir(file.slot_dir(slot))
         .stdin(Stdio::null())
         .stdout(log)
@@ -217,6 +240,9 @@ pub fn spawn(
         .process_group(0);
     if let Some(past) = past {
         command.env(PAST_VARIABLE, past);
+    }
+    if let Some(names) = saves(file, source) {
+        command.env(SAVE_VARIABLE, names);
     }
     for name in PASSED {
         if let Some(value) = std::env::var_os(name) {
@@ -538,6 +564,18 @@ mod tests {
             assert_eq!(args[..2], ["worker", "serve"]);
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
+        let mut ruled = file.clone();
+        ruled.limits.pressure = Some(crate::workers::config::PressureLimit::Warn);
+        ruled.limits.free_memory = Some(20);
+        for warm in [true, false] {
+            let args = arguments(&ruled, 2, Source::Baseline("pixel@1"), warm, 900);
+            let has = |pair: [&str; 2]| args.windows(2).any(|words| words == pair);
+            assert_eq!(has(["--warm-pressure", "warn"]), warm);
+            assert_eq!(has(["--warm-free-memory", "20"]), warm);
+            assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
+        }
+        let plain = arguments(&file, 2, Source::Baseline("pixel@1"), true, 900);
+        assert!(!plain.iter().any(|arg| arg.starts_with("--warm-")));
         let mut refused = file.clone();
         refused.limits.approve = vec!["install.app".into()];
         assert!(

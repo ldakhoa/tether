@@ -25,6 +25,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
 pub mod commands;
+mod egress;
+pub mod hosts;
 pub mod ports;
 
 /// Why a channel operation did not happen, or may not have.

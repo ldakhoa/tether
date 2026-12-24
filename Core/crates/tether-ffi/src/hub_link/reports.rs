@@ -17,7 +17,7 @@ use tether_hub_link::connector::HostActions;
 use tether_hub_link::device_events::{Cleanups, seconds_since_1970};
 use tether_hub_link::memory::Memory;
 use tether_hub_link::outbox::EventOutbox;
-use tether_hub_link::protocol::{HostEvent, HostEventKind};
+use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
 
 /// The most events kept until the link is there.
 const WAITING: usize = 64;
@@ -163,32 +163,61 @@ impl Reports {
     }
 
     /// Takes what the lab says about a phone's cleanup, under the phone's alias.
-    pub(super) fn lab(&self, event: &LabEvent) {
-        let (event, device, count) = match event {
+    pub(super) fn lab(&self, said: &LabEvent) {
+        let (kind, device, count) = match said {
             LabEvent::CleanupFailed {
                 alias,
                 attempts,
                 stopped,
                 ..
             } => {
-                let event = if *stopped {
+                let kind = if *stopped {
                     HostEventKind::CleanupAbandoned
                 } else {
                     HostEventKind::CleanupRetried
                 };
-                (event, alias, Some(*attempts))
+                (kind, alias, Some(*attempts))
             }
             LabEvent::Cleaned { alias, .. } => (HostEventKind::CleanupRecovered, alias, None),
             _ => return,
         };
-        self.push(HostEvent {
-            event,
-            at: seconds_since_1970(),
+        let told = |kind, count| HostEvent {
             device: Some(device.clone()),
-            reason: None,
             count,
-            more: None,
-        });
+            ..HostEvent::new(kind, seconds_since_1970())
+        };
+        self.push(told(kind, count));
+        // The event above is only for a cleanup that had failed. This one is for every cleanup.
+        if let LabEvent::Cleaned {
+            removed, missing, ..
+        } = said
+        {
+            self.push(cleaned(
+                told(HostEventKind::PhoneCleaned, None),
+                *removed,
+                *missing,
+            ));
+        }
+    }
+}
+
+/// `event` with how many apps a cleanup removed and how many of the phone's own are gone.
+fn cleaned(event: HostEvent, removed: usize, missing: usize) -> HostEvent {
+    let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let state = if missing == 0 {
+        "complete"
+    } else {
+        "apps_missing"
+    };
+    HostEvent {
+        reason: Some(state.into()),
+        more: Some(Box::new(More {
+            counts: [("removed", removed), ("missing", missing)]
+                .map(|(name, count)| (name.to_owned(), number(count)))
+                .into(),
+            ..More::default()
+        })),
+        ..event
     }
 }
 
@@ -342,7 +371,32 @@ mod tests {
                 (HostEventKind::CleanupRetried, phone, Some(2)),
                 (HostEventKind::CleanupAbandoned, phone, Some(4)),
                 (HostEventKind::CleanupRecovered, phone, Some(5)),
+                (HostEventKind::PhoneCleaned, phone, None),
             ]
         );
+    }
+
+    #[test]
+    fn every_cleanup_of_a_lab_phone_is_told_with_its_numbers() {
+        let reports = Reports::default();
+        let outbox = Arc::new(EventOutbox::default());
+        reports.connect(outbox.clone());
+        for (removed, missing) in [(2, 0), (0, 1)] {
+            reports.lab(&LabEvent::Cleaned {
+                alias: "lab-ios-0a1b2c3d".into(),
+                removed,
+                missing,
+            });
+        }
+        let told: Vec<_> = taken(&outbox)
+            .into_iter()
+            .map(|event| {
+                assert_eq!(event.event, HostEventKind::PhoneCleaned);
+                let counts = event.more.unwrap().counts;
+                (event.reason.unwrap(), counts["removed"], counts["missing"])
+            })
+            .collect();
+        let wanted = [("complete", 2, 0), ("apps_missing", 0, 1)];
+        assert_eq!(told, wanted.map(|(state, a, b)| (state.to_owned(), a, b)));
     }
 }

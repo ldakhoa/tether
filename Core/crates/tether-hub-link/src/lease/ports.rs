@@ -28,8 +28,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::activity::Activity;
+use super::port_list::PortList;
 use super::scope::Io;
-use super::{Answer, Arrival, Code, Head, MAX_CONNECTIONS, MAX_RULES, MIN_DEVICE_PORT, data, mux};
+use super::{
+    Answer, Arrival, Code, Head, MAX_CONNECTIONS, MAX_RULES, MIN_DEVICE_PORT, NO_EGRESS, data, mux,
+};
 
 pub mod broker;
 pub mod emulator;
@@ -52,6 +55,18 @@ pub trait PortDevice: Send + Sync + 'static {
     /// End [`Self::reverse`] of `port`. Ok once nothing of it is left, also when nothing was.
     async fn end_reverse(&self, port: u16) -> Result<(), Code>;
 
+    /// Set the device's system proxy to `localhost:port`, which is reversed already. A refusal
+    /// leaves the setting as it was, as far as the device answers.
+    async fn set_proxy(&self, _port: u16) -> Result<(), Code> {
+        Err(Code::Unsupported)
+    }
+
+    /// Take back what [`Self::set_proxy`] set. Ok once it is gone, also when nothing was set or
+    /// someone put another proxy in its place.
+    async fn clear_proxy(&self) -> Result<(), Code> {
+        Ok(())
+    }
+
     /// Whether the client may have a rule for `localhost:port` on the device.
     /// [`Self::connect`] checks again: what the port leads to can change while the rule is open.
     async fn check_forward(&self, port: u16) -> Result<(), Code>;
@@ -68,6 +83,10 @@ pub trait PortDevice: Send + Sync + 'static {
 pub const CONNECTIONS_BUSY: &str =
     "This hold's port rules carry as many connections as they can. Close one first.";
 
+/// What a second egress of a hold hears.
+pub const ONE_PROXY: &str =
+    "This hold leads the emulator's traffic through a computer already. End that first.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Direction {
     Reverse,
@@ -80,8 +99,12 @@ type Rules = BTreeMap<(Direction, u16), CancellationToken>;
 pub struct Ports {
     device: Arc<dyn PortDevice>,
     activity: Activity,
+    /// The ports the Mac's owner allows; None for any.
+    own: Option<PortList>,
     rules: Mutex<Rules>,
     connections: Arc<Semaphore>,
+    /// Held by the one rule the device's system proxy leads to.
+    proxy: tokio::sync::Mutex<()>,
 }
 
 /// A rule's place among the hold's, while its stream is served. The token ends the rule's
@@ -100,12 +123,18 @@ impl Drop for Rule<'_> {
 }
 
 impl Ports {
-    pub fn new(device: Arc<dyn PortDevice>, activity: Activity) -> Arc<Self> {
+    pub fn new(
+        device: Arc<dyn PortDevice>,
+        activity: Activity,
+        own: Option<PortList>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device,
             activity,
+            own,
             rules: Mutex::default(),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            proxy: tokio::sync::Mutex::default(),
         })
     }
 
@@ -122,20 +151,59 @@ impl Ports {
     }
 
     /// Serve a stream that began with `head`, one of the port requests. Returns the last answer
-    /// it is still to hear.
+    /// it is still to hear. `pool` are the ports the channel's pool allows; None for any.
     pub(super) async fn serve(
         &self,
         stream: &mut mux::Stream,
         head: Head,
         opener: &mux::Opener,
         stall: Duration,
+        pool: Option<&PortList>,
     ) -> Option<Answer> {
         match head {
-            Head::Reverse { port } => self.reverse(stream, port, opener, stall).await,
-            Head::Forward { port } => self.forward(stream, port).await,
+            Head::Reverse { port } => {
+                if let Some(refused) = self.not_allowed(port, pool) {
+                    return Some(refused);
+                }
+                self.reverse(stream, port, false, opener, stall).await
+            }
+            // All of a device's web traffic is more than the ports somebody named.
+            Head::Egress { .. } if self.own.is_some() || pool.is_some() => Some(Answer {
+                message: NO_EGRESS.into(),
+                ..Code::NotAllowed.into()
+            }),
+            Head::Egress { port } => self.reverse(stream, port, true, opener, stall).await,
+            Head::Forward { port } => match self.not_allowed(port, pool) {
+                Some(refused) => Some(refused),
+                None => self.forward(stream, port).await,
+            },
             Head::Connect { port } => self.connect(stream, port).await,
             _ => Some(Code::InvalidRequest.into()),
         }
+    }
+
+    /// The refusal of a rule for `port` that the Mac's list or the pool's leaves out, naming
+    /// what each list allows. A port below [`MIN_DEVICE_PORT`] is refused as a wrong request.
+    fn not_allowed(&self, port: u16, pool: Option<&PortList>) -> Option<Answer> {
+        let lists = [
+            ("This Mac allows", self.own.as_ref()),
+            ("Its pool allows", pool),
+        ];
+        let allows =
+            |(_, list): &(&str, Option<&PortList>)| list.is_none_or(|list| list.contains(port));
+        if port < MIN_DEVICE_PORT || lists.iter().all(allows) {
+            return None;
+        }
+        let mut message = format!("Port rules may not use port {port} here.");
+        for (who, list) in lists {
+            if let Some(list) = list {
+                message.push_str(&format!(" {who}: {list}."));
+            }
+        }
+        Some(Answer {
+            message,
+            ..Code::PortNotAllowed.into()
+        })
     }
 
     fn add(&self, direction: Direction, port: u16) -> Result<Rule<'_>, Code> {
@@ -159,10 +227,12 @@ impl Ports {
         })
     }
 
+    /// With `proxy`, the device's system proxy leads to the port as long as the rule lasts.
     async fn reverse(
         &self,
         stream: &mut mux::Stream,
         port: u16,
+        proxy: bool,
         opener: &mux::Opener,
         stall: Duration,
     ) -> Option<Answer> {
@@ -170,9 +240,24 @@ impl Ports {
             Ok(rule) => rule,
             Err(code) => return Some(code.into()),
         };
+        let _only = match proxy.then(|| self.proxy.try_lock()) {
+            None => None,
+            Some(Ok(only)) => Some(only),
+            Some(Err(_)) => {
+                return Some(Answer {
+                    message: ONE_PROXY.into(),
+                    ..Code::RuleExists.into()
+                });
+            }
+        };
         self.activity.touch();
         let (arrivals, mut arriving) = mpsc::channel(WAITING);
         if let Err(code) = self.device.reverse(port, arrivals).await {
+            return Some(code.into());
+        }
+        // The setting comes last and goes first, so that it never names a port nobody answers.
+        if proxy && let Err(code) = self.device.set_proxy(port).await {
+            let _ = self.device.end_reverse(port).await;
             return Some(code.into());
         }
         let mut connections = JoinSet::new();
@@ -201,9 +286,13 @@ impl Ports {
                 }
             }
         };
+        let cleared = match proxy {
+            true => self.device.clear_proxy().await,
+            false => Ok(()),
+        };
         connections.shutdown().await;
         drop(arriving);
-        let ended = self.device.end_reverse(port).await;
+        let ended = self.device.end_reverse(port).await.and(cleared);
         self.activity.touch();
         Some(match ended {
             Ok(()) if !asked => Code::RuleEnded.into(),

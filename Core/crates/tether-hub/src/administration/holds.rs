@@ -70,6 +70,10 @@ struct Hold {
     holder: Option<String>,
     run: Option<String>,
     booking: Option<String>,
+    /// What the booking is for, in its owner's words, and the name its agent gave itself. Both
+    /// are shown here and written nowhere.
+    label: Option<String>,
+    agent: Option<String>,
     since: i64,
     /// When it ends unless it is renewed.
     until: Option<i64>,
@@ -84,6 +88,7 @@ impl Hold {
             "device": self.device, "device_name": self.device_name,
             "holder": self.holder, "token": self.token, "person": self.person,
             "run": self.run, "booking": self.booking,
+            "label": self.label, "agent_label": self.agent,
             "since": self.since, "until": self.until,
         })
     }
@@ -150,6 +155,8 @@ fn all(shared: &Shared) -> Vec<Hold> {
             person: facts.member,
             run: facts.run,
             booking: Some(facts.booking),
+            label: facts.purpose,
+            agent: facts.agent,
             since: listed.held.unwrap_or(listed.created),
             until: (listed.left).map(|left| now + i64::try_from(left).unwrap_or(0)),
             handle: Handle::Booking(listed.key),
@@ -176,6 +183,8 @@ fn all(shared: &Shared) -> Vec<Hold> {
             token: Some(direct.token.clone()),
             run: None,
             booking: None,
+            label: None,
+            agent: direct.agent,
             since: direct.since,
             until: place.and_then(|place| place.until).map(|until| {
                 now + i64::try_from(until.saturating_duration_since(clock).as_secs()).unwrap_or(0)
@@ -210,6 +219,8 @@ fn all(shared: &Shared) -> Vec<Hold> {
             person,
             run: None,
             booking: None,
+            label: None,
+            agent: None,
             since,
             until: None,
             handle: Handle::Person { session, since },
@@ -232,7 +243,8 @@ pub(super) fn write_list(list: &Value, now: i64, out: &mut impl Write) -> io::Re
     let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
     let mut rows = vec![
         [
-            "HOLD", "KIND", "STATE", "MAC", "DEVICE", "HOLDER", "SINCE", "ENDS IN", "RUN",
+            "HOLD", "KIND", "STATE", "MAC", "DEVICE", "HOLDER", "SINCE", "ENDS IN", "RUN", "LABEL",
+            "AGENT",
         ]
         .map(str::to_owned),
     ];
@@ -252,6 +264,8 @@ pub(super) fn write_list(list: &Value, now: i64, out: &mut impl Write) -> io::Re
             ago(hold["since"].as_i64(), now),
             until.map_or_else(|| "-".to_owned(), |until| span(until - now)),
             text(&hold["run"]),
+            text(&hold["label"]),
+            text(&hold["agent_label"]),
         ]);
     }
     write_rows(&rows, "", out)
@@ -688,6 +702,8 @@ mod tests {
             holder: Some("Night build".into()),
             run: Some("run-1".into()),
             booking: Some("b1".into()),
+            label: Some("Checkout smoke".into()),
+            agent: None,
             since: 100,
             until: Some(400),
             handle: Handle::Booking(("hash".into(), "b1".into())),
@@ -793,6 +809,7 @@ Test iPhone on Studio Mac: refused. The Mac did not end this session.
     fn lists_holds_without_anything_a_name_could_do_to_the_terminal() {
         let mut odd = hold("h1");
         odd.device_name = Some("Bad\u{1b}[2J".into());
+        odd.agent = Some("Agent\u{7} 1".into());
         let list = json!({"holds": [odd.json()]});
         let mut out = Vec::new();
         write_list(&list, 160, &mut out).unwrap();
@@ -800,8 +817,8 @@ Test iPhone on Studio Mac: refused. The Mac did not end this session.
         assert_eq!(
             text,
             "\
-HOLD  KIND     STATE  MAC         DEVICE   HOLDER       SINCE      ENDS IN  RUN
-h1    booking  held   Studio Mac  Bad?[2J  Night build  1 min ago  4 min    run-1
+HOLD  KIND     STATE  MAC         DEVICE   HOLDER       SINCE      ENDS IN  RUN    LABEL           AGENT
+h1    booking  held   Studio Mac  Bad?[2J  Night build  1 min ago  4 min    run-1  Checkout smoke  Agent? 1
 "
         );
         assert!(

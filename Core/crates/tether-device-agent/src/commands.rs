@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tether_core::device::with_cancellation;
-use tether_core::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use tether_core::model::DeviceDescriptor;
 use tether_core::tools::{ToolOutput, ToolSession};
 use tether_hub_link::lease::Code;
 use tether_hub_link::lease::commands::{Command, CommandDevice, Output};
@@ -42,23 +42,6 @@ impl Commands {
             shell: Shell::new(Arc::new(Device { ports, id })),
             hold,
         })
-    }
-
-    /// The held device, when it is an emulator that goes away with the hold. The hub offers no
-    /// other one for commands, and this does not rely on it.
-    async fn emulator(&self) -> Result<DeviceDescriptor, Code> {
-        let devices = self.hold.tools.registry.devices(false).await;
-        let device = devices
-            .into_iter()
-            .find(|device| device.id == self.hold.device)
-            .ok_or(Code::DeviceFailed)?;
-        if device.kind != DeviceKind::Emulator || device.platform != DevicePlatform::Android {
-            return Err(Code::Unsupported);
-        }
-        if !self.hold.host.single_use() {
-            return Err(Code::OnlyDisposable);
-        }
-        Ok(device)
     }
 
     /// Asks the person at the Mac, once for each hold that gets a yes.
@@ -92,7 +75,7 @@ impl CommandDevice for Commands {
         if !self.hold.is_on_and_held().await {
             return Err(Code::DeviceFailed);
         }
-        let device = self.emulator().await?;
+        let device = self.hold.disposable_emulator().await?;
         // A command can write as much as the emulator's disk image takes.
         if self.hold.tools.registry.disk_shortage().await.is_some() {
             return Err(Code::InsufficientDisk);

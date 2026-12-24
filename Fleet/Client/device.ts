@@ -26,6 +26,12 @@ export class OutcomeUnknownError extends Error {
   }
 }
 
+export interface SavedBaseline {
+  /** The version, as later bookings name it. */
+  baseline: string;
+  digest: string | null;
+}
+
 export interface AttachedDevice {
   /**
    * Send one request and read its reply. One at a time: a second call while one runs is refused.
@@ -33,6 +39,15 @@ export interface AttachedDevice {
    * and the call rejects with OutcomeUnknownError.
    */
   call(tool: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<Reply>;
+  /**
+   * Save this disposable device as a new version such as `shop@1`, which ends the hold, and wait
+   * until it is saved: up to `waitSeconds`, 1200 without it. Every token whose pool has the saved
+   * device can read what is inside it, so save only a device that uses test accounts. A refusal is
+   * a FleetError with the code `baseline_save_refused`, and the hold goes on. After the code
+   * `baseline_save_failed` nothing was saved and the device is deleted. When the wait ends first it
+   * rejects with OutcomeUnknownError: the save goes on, and the booking's receipt says how it ends.
+   */
+  saveBaseline(name: string, options?: { waitSeconds?: number; signal?: AbortSignal }): Promise<SavedBaseline>;
   /** Release the device (disconnect_device) and close. Safe to call more than once. */
   close(): Promise<void>;
   readonly closed: boolean;
@@ -215,6 +230,42 @@ export function attach(origin: string, token: string, id: string, pin: Pin, sign
         running = null;
       }
     },
+    async saveBaseline(name, { waitSeconds = 1200, signal: stop } = {}) {
+      check(/^[a-z](?:[a-z0-9-]{0,46}[a-z0-9])?@[1-9][0-9]{0,9}$/.test(name), 'Name the version as name@number, such as shop@1.');
+      check(Number.isInteger(waitSeconds) && waitSeconds >= 1 && waitSeconds <= 3600, 'Wait 1 to 3600 seconds.');
+      const fleet = fleetClient(origin, token, options);
+      try {
+        const answer = await device.call('save_baseline', { name }, stop);
+        if (answer.status === 'failed') {
+          const mark = 'baseline_save_refused: ';
+          const refused = answer.message.startsWith(mark);
+          const sentence = refused ? answer.message.slice(mark.length) : answer.message;
+          throw new FleetError(undefined, sentence, sentence, refused ? { code: 'baseline_save_refused' } : {});
+        }
+        fail();
+      } catch (error) {
+        // The receipt knows whether a save whose answer was lost began.
+        if (!(error instanceof OutcomeUnknownError)) throw error;
+      }
+      const deadline = Date.now() + waitSeconds * 1000;
+      while (!stop?.aborted) {
+        let receipt: Receipt | null = null;
+        try { receipt = await fleet.status(id, stop); } catch (error) {
+          // Without a status the hub was not reached, which can pass.
+          if (!(error instanceof FleetError) || error.status !== undefined) break;
+        }
+        if (receipt && !receipt.baseline) break;
+        const saved = receipt?.baseline;
+        if (saved?.state === 'saved') return { baseline: saved.asked, digest: saved.digest ?? null };
+        if (saved?.state === 'failed') {
+          const sentence = 'The device was not saved, and it is deleted' + (saved.reason ? ' (' + saved.reason + ').' : '.');
+          throw new FleetError(undefined, sentence, sentence, { code: 'baseline_save_failed' });
+        }
+        if (Date.now() >= deadline) break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      throw new OutcomeUnknownError('save_baseline');
+    },
     async close() {
       if (ended) return;
       if (running === null) {
@@ -320,10 +371,14 @@ export async function withWorkerDevices<T>(
       const sentence = 'This hub does not have devices made yet. Update the hub, or leave out create.';
       throw new FleetError(undefined, sentence, sentence, { code: 'hub_too_old' });
     }
+    if (match.allowDownload && !features.includes('booking-download')) {
+      const sentence = 'This hub has no Mac install a system for a booking yet. Update the hub, or leave out allowDownload.';
+      throw new FleetError(undefined, sentence, sentence, { code: 'hub_too_old' });
+    }
     if (features.includes('booking-match')) {
       return await Promise.all(Array.from({ length: workers }, (_, index) => one({ match }, index)));
     }
-    const { osVersion, form, require, image, baseline, pool, kind, create: _, ...older } = match;
+    const { osVersion, form, require, image, baseline, pool, kind, create: _, allowDownload: __, ...older } = match;
     if (kind === 'device' || [osVersion, form, require, image, baseline, pool, serviceTier, label].some(one => one !== undefined)) {
       const sentence = 'This hub does not book by these options yet. Update the hub, or leave out osVersion, form, require, image, baseline, pool, serviceTier, label and kind device.';
       throw new FleetError(undefined, sentence, sentence, { code: 'hub_too_old' });

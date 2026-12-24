@@ -18,9 +18,14 @@ const FEATURES: &[&str] = &[
     "booking-retention",
     "booking-image-tag",
     "booking-create",
+    // `device` and `os` in `match`, `untilMyTurn` and `follows`, and a booking that goes back in
+    // line when the Mac that should make its device has no room.
+    "booking-borrow",
     // A run ID that says no time, made from a CI service's own IDs, is taken as a run's.
     "ci-run",
     "booking-meta",
+    // `allowDownload` in `match`, `download` in a receipt and `downloadable` in an explanation.
+    "booking-download",
 ];
 
 /// `GET /api/v1/token`: the caller's own token.
@@ -76,22 +81,43 @@ pub(super) fn fleet_status(shared: &Shared, hash: &str) -> Response<Body> {
     )
 }
 
-/// What the token and its account hold and wait for, and what is left of the account's limit.
-pub(super) fn slots_of(shared: &Shared, hash: &str, owner: Option<&str>) -> Value {
+/// What the token and its account hold and wait for, and what is left of the account's limit. For
+/// a person, `token` is all their device tokens together.
+pub(super) fn slots_of<'a>(
+    shared: &Shared,
+    viewer: impl Into<Viewer<'a>>,
+    owner: Option<&str>,
+) -> Value {
     let limits = shared.limits();
-    let (booked, waiting) = shared.bookings.slots(hash);
-    let (direct, queued) = shared.direct_holds.of(hash);
+    let viewer = viewer.into();
+    let hashes: Vec<String> = match viewer {
+        Viewer::Token(hash) => vec![hash.to_owned()],
+        Viewer::Person(key) => (shared.own_tokens(key).into_iter())
+            .map(|token| token.hash)
+            .collect(),
+    };
+    let (mut token_held, mut token_waiting) = (0, 0);
+    for hash in &hashes {
+        let (booked, waiting) = shared.bookings.slots(hash);
+        let (direct, queued) = shared.direct_holds.of(hash);
+        token_held += booked + direct;
+        token_waiting += waiting + queued;
+    }
     let (held, account_waiting) = owner.map_or((0, 0), |owner| shared.account_slots(owner));
     let left = limits
         .devices_per_account
         .map(|limit| limit.saturating_sub(held));
     // What the token waits for counts toward its own limit (`max_held`), not toward the account's.
-    let own = (shared.device_token(hash))
-        .and_then(|token| shared.max_held(&token))
-        .map(|limit| limit.saturating_sub(booked + direct + waiting + queued));
+    // Each token has that limit for itself, so a person's tokens together have none.
+    let own = match viewer {
+        Viewer::Token(hash) => (shared.device_token(hash))
+            .and_then(|token| shared.max_held(&token))
+            .map(|limit| limit.saturating_sub(token_held + token_waiting)),
+        Viewer::Person(_) => None,
+    };
     json!({
         "token": {
-            "held": booked + direct, "waiting": waiting + queued,
+            "held": token_held, "waiting": token_waiting,
             "left": left.into_iter().chain(own).min(),
         },
         "account": {

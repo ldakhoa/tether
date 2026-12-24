@@ -70,14 +70,18 @@ pub(super) async fn handle(
             }
         }
     };
-    if !matches!(*request.method(), Method::GET | Method::POST | Method::PUT) {
+    if !matches!(
+        *request.method(),
+        Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
         return error(
             &shared,
             StatusCode::METHOD_NOT_ALLOWED,
-            "Use GET, POST or PUT.",
+            "Use GET, POST, PUT, PATCH or DELETE.",
         );
     }
-    let Some(action) = Action::parse(request.method(), path) else {
+    let action = Action::parse(request.method(), path).filter(|action| !action.only_here());
+    let Some(action) = action else {
         return error(&shared, StatusCode::NOT_FOUND, "Nothing here.");
     };
     let answered = |(status, value): administration::Answer| json_response(&shared, status, value);

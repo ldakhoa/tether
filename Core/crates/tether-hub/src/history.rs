@@ -16,7 +16,7 @@
 //!
 //! Every function takes the time as seconds since 1970, so that tests can set the clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,6 +122,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      ALTER TABLE ops_events ADD COLUMN origin TEXT;
      CREATE UNIQUE INDEX ops_events_by_origin ON ops_events (origin) WHERE origin IS NOT NULL;",
     include_str!("unkept-devices.sql"),
+    include_str!("booking-turns.sql"),
+    include_str!("baseline-saves.sql"),
+    include_str!("hosts-holding.sql"),
 ];
 
 /// One report, as the hub records it.
@@ -219,15 +222,21 @@ struct Pending {
     /// When each Mac was last seen, written or not: read from the database when it opens and
     /// kept up to date, so the fleet page never waits for the database.
     last_seen: HashMap<String, i64>,
+    /// The Macs somebody held a device of when they were last seen, written or not.
+    holding: HashSet<String>,
+    /// The Macs for which that changed, not written yet.
+    held_changed: HashSet<String>,
 }
 
 impl Pending {
-    fn new(last_seen: HashMap<String, i64>) -> Self {
+    fn new(last_seen: HashMap<String, i64>, holding: HashSet<String>) -> Self {
         Self {
             current: HashMap::new(),
             finished: Vec::new(),
             seen: HashMap::new(),
             last_seen,
+            holding,
+            held_changed: HashSet::new(),
         }
     }
 
@@ -341,10 +350,11 @@ impl History {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut connection)?;
         let last_seen = read_last_seen(&connection)?;
+        let holding = read_holding(&connection)?;
         let history = Self {
             path,
             connection: Mutex::new(connection),
-            pending: Mutex::new(Pending::new(last_seen)),
+            pending: Mutex::new(Pending::new(last_seen, holding)),
             last_prune: Mutex::new(i64::MIN),
             keep_days: AtomicU64::new(keep_days),
             unread_changes: false,
@@ -399,7 +409,8 @@ impl History {
         Ok(Some(Self {
             path,
             connection: Mutex::new(connection),
-            pending: Mutex::new(Pending::new(last_seen)),
+            // Only a running hub decides by this, and an older database does not have it.
+            pending: Mutex::new(Pending::new(last_seen, HashSet::new())),
             last_prune: Mutex::new(i64::MAX),
             keep_days: AtomicU64::new(KEEP_DAYS),
             unread_changes,
@@ -449,6 +460,24 @@ impl History {
         pending.saw(host, now);
     }
 
+    /// Notes whether somebody holds a device of Mac `host`, which was just [seen](Self::seen).
+    pub(crate) fn holds(&self, host: &str, holding: bool) {
+        let mut pending = lock(&self.pending);
+        let changed = if holding {
+            pending.holding.insert(host.to_owned())
+        } else {
+            pending.holding.remove(host)
+        };
+        if changed {
+            pending.held_changed.insert(host.to_owned());
+        }
+    }
+
+    /// The Macs somebody held a device of when they were last seen. Reads no database.
+    pub(crate) fn holding(&self) -> HashSet<String> {
+        lock(&self.pending).holding.clone()
+    }
+
     /// Writes the minutes that are over by `now`, and removes old samples once an hour.
     pub fn flush(&self, now: i64) -> rusqlite::Result<()> {
         self.write(Some(now.div_euclid(60)))?;
@@ -466,7 +495,7 @@ impl History {
 
     /// Writes the minutes before `before` (all of them when None) and the last-seen times.
     fn write(&self, before: Option<i64>) -> rusqlite::Result<()> {
-        let (minutes, seen) = {
+        let (minutes, seen, held) = {
             let mut pending = lock(&self.pending);
             let mut minutes = std::mem::take(&mut pending.finished);
             let over: Vec<String> = pending
@@ -487,9 +516,16 @@ impl History {
                 let entry = seen.entry(host.clone()).or_insert(minute.at);
                 *entry = (*entry).max(minute.at);
             }
-            (minutes, seen)
+            let held: Vec<(String, bool)> = std::mem::take(&mut pending.held_changed)
+                .into_iter()
+                .map(|host| {
+                    let holding = pending.holding.contains(&host);
+                    (host, holding)
+                })
+                .collect();
+            (minutes, seen, held)
         };
-        if minutes.is_empty() && seen.is_empty() {
+        if minutes.is_empty() && seen.is_empty() && held.is_empty() {
             return Ok(());
         }
         let result = (|| {
@@ -538,6 +574,11 @@ impl History {
                 for (host, at) in &seen {
                     seen_at.execute(params![host, at])?;
                 }
+                let mut held_there = transaction
+                    .prepare_cached("UPDATE hosts_seen SET holding = ?2 WHERE host_id = ?1")?;
+                for (host, holding) in &held {
+                    held_there.execute(params![host, holding])?;
+                }
             }
             transaction.commit()
         })();
@@ -550,6 +591,7 @@ impl History {
                 let entry = pending.seen.entry(host).or_insert(at);
                 *entry = (*entry).max(at);
             }
+            (pending.held_changed).extend(held.into_iter().map(|(host, _)| host));
         }
         result
     }
@@ -576,6 +618,7 @@ impl History {
             params![now - BOOKING_ROWS_KEPT],
         )?;
         crate::unkept::prune(&lock(&self.connection), now)?;
+        crate::saves::prune(&lock(&self.connection), now)?;
         crate::library::prune(self, now)?;
         *lock(&self.last_prune) = now;
         Ok(())
@@ -635,7 +678,7 @@ impl History {
     }
 
     /// The Macs with samples from `from` on.
-    pub fn hosts_since(&self, from: i64) -> rusqlite::Result<std::collections::HashSet<String>> {
+    pub fn hosts_since(&self, from: i64) -> rusqlite::Result<HashSet<String>> {
         let connection = lock(&self.connection);
         let mut query = connection
             .prepare_cached("SELECT DISTINCT host_id FROM load_samples WHERE minute >= ?1")?;
@@ -679,6 +722,11 @@ fn read_last_seen(connection: &Connection) -> rusqlite::Result<HashMap<String, i
     query
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
+}
+
+fn read_holding(connection: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut query = connection.prepare("SELECT host_id FROM hosts_seen WHERE holding")?;
+    query.query_map([], |row| row.get(0))?.collect()
 }
 
 /// Whether SQLite failed because it could not write beside the database.

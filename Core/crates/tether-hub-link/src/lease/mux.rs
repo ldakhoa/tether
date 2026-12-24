@@ -17,12 +17,12 @@ use super::{MAX_CONNECTIONS, MAX_RULES, MAX_STREAMS};
 pub type Stream = Compat<yamux::Stream>;
 
 /// What each stream may buffer before its sender waits.
-const STREAM_WINDOW: usize = 256 * 1024;
+pub const STREAM_WINDOW: usize = 256 * 1024;
 
 /// The most streams the multiplexer itself takes, which ends the channel at one more. Files,
 /// connections and rules each have their own lower bound, and refuse one stream; the rest is for
 /// streams that one side has ended and the other has not dropped yet.
-const ALL_STREAMS: usize = MAX_STREAMS + MAX_RULES + 3 * MAX_CONNECTIONS;
+pub const ALL_STREAMS: usize = MAX_STREAMS + MAX_RULES + 3 * MAX_CONNECTIONS;
 
 /// The channel's settings: [`ALL_STREAMS`] streams, and a connection window that gives each of
 /// them its full stream window.

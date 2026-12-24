@@ -7,8 +7,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use tether_components::{Component, Platform};
+
 use crate::agent::services::ServiceTier;
+use crate::creation::{component, component_of};
 use crate::device_filter::{DeviceFilter, Requirements, takes_tier};
+use crate::names::Names;
 
 /// The most devices one request may name.
 pub const MAX_CANDIDATES: usize = 15;
@@ -30,7 +34,6 @@ pub const MAX_META: usize = 8;
 const MAX_META_KEY: usize = 40;
 pub const META_RULE: &str = "meta takes at most 8 pairs: a key of 1 to 40 letters, digits, \
     '.', '_' or '-', and a value of 1 to 80 printable characters.";
-const BASELINE_RULE: &str = "Name a baseline as name or name@version.";
 
 /// Whether `name` can name a group of Macs in `device-pools.json`.
 pub fn valid_pool_name(name: &str) -> bool {
@@ -109,6 +112,12 @@ pub struct Match {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// A model as a person names it, or a family of them: `iPhone 17 Pro`, `iPad` ([`Names`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// A system version as a person writes it: `27.1`, `27`, `26.2+`, `26-27`, `api35`, `newest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     /// Exactly this system version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_version: Option<String>,
@@ -141,6 +150,10 @@ pub struct Match {
     /// it a booking gets only a device that is there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create: bool,
+    /// Whether that Mac may first install the system the request names, when no Mac that could
+    /// make the device has it. The hub and the Mac must allow it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_download: bool,
 }
 
 /// A [`Match`] that was read. What the hub alone can judge is left to it: `requirements` by the
@@ -148,7 +161,8 @@ pub struct Match {
 pub struct Wanted {
     filter: DeviceFilter,
     pub requirements: Requirements,
-    baseline: Option<String>,
+    /// What `device` and `os` say. Until its models were found nothing matches it.
+    pub names: Option<Names>,
     /// Whether a lab's real devices are meant, and then nothing else.
     pub real: bool,
 }
@@ -159,12 +173,26 @@ impl Match {
         if self.create && real {
             return Err("A real device cannot be made. Leave create out, or ask for another kind.");
         }
+        if self.allow_download && !self.create {
+            return Err("allowDownload is for a device a Mac makes. Give create with it.");
+        }
         if self.create && self.baseline.is_some() {
             return Err("A device made for a booking has no baseline. Give create or baseline.");
         }
         if self.os_version.is_some() && (self.min_os.is_some() || self.max_os.is_some()) {
             return Err("Give osVersion, or minOs and maxOs, not both.");
         }
+        if self.device.is_some() && self.model.is_some() {
+            return Err("Give device or model, not both.");
+        }
+        if self.os.is_some()
+            && [&self.os_version, &self.min_os, &self.max_os]
+                .iter()
+                .any(|given| given.is_some())
+        {
+            return Err("Give os, or osVersion, minOs and maxOs, not both.");
+        }
+        let names = Names::read(self.device.as_deref(), self.os.as_deref())?;
         let exact = self.os_version.as_ref();
         let fields: Map<String, Value> = [
             ("platform", self.platform.as_ref()),
@@ -175,6 +203,7 @@ impl Match {
             ("capabilities", self.capabilities.as_ref()),
             ("pool", self.pool.as_ref()),
             ("imageTag", self.image_tag.as_ref()),
+            ("baseline", self.baseline.as_ref()),
         ]
         .into_iter()
         .filter_map(|(name, value)| Some((name.to_owned(), value?.as_str().into())))
@@ -191,41 +220,54 @@ impl Match {
         } else {
             Requirements::parse(&traits.join(","))?
         };
-        if let Some(wanted) = &self.baseline
-            && !valid_baseline(wanted)
-        {
-            return Err(BASELINE_RULE);
-        }
         Ok(Wanted {
             filter,
             requirements,
-            baseline: self.baseline.clone(),
+            names,
             real,
         })
     }
 }
 
-fn valid_baseline(wanted: &str) -> bool {
-    let (name, version) = wanted.split_once('@').unwrap_or((wanted, "1"));
-    crate::baseline::version(&format!("{name}@{version}")).is_ok()
+impl Match {
+    /// The systems a Mac could install for this request: the one version it names, on each
+    /// platform it can mean, iOS first. None for a request that leaves the version open.
+    pub fn components(&self) -> Vec<Component> {
+        if let Some(image) = &self.image {
+            return component_of(image).into_iter().collect();
+        }
+        let Some(version) = self.os.as_deref().or(self.os_version.as_deref()) else {
+            return Vec::new();
+        };
+        let named = match (self.platform.as_deref(), self.kind.as_deref()) {
+            (Some(name), _) if name.eq_ignore_ascii_case("android") => Some(Platform::Android),
+            (Some(_), _) | (None, Some("simulator")) => Some(Platform::Ios),
+            (None, Some("emulator")) => Some(Platform::Android),
+            (None, _) => None,
+        };
+        [Platform::Ios, Platform::Android]
+            .into_iter()
+            .filter(|platform| named.is_none_or(|named| named == *platform))
+            .filter_map(|platform| component(platform, version, self.image_tag.as_deref()))
+            .collect()
+    }
 }
 
 impl Wanted {
     /// Whether `row`, a device of the hub's list, is what the request asks for, apart from
     /// `requirements`. A device whose Mac says nothing about a field does not match it.
     pub fn matches(&self, row: &Value) -> bool {
-        self.filter.matches(row)
-            && self.baseline.as_deref().is_none_or(|wanted| {
-                serde_json::from_value::<crate::baseline::report::Summary>(row["baseline"].clone())
-                    .is_ok_and(|one| one.answers(wanted))
-            })
+        self.filter.matches(row) && self.names.as_ref().is_none_or(|names| names.fits_row(row))
     }
 }
 
-/// Whether the device `row` can run with `tier` for a new holder. Only simulators have tiers. One
-/// made from a baseline keeps the tier it was saved with, so it fits only if that is the one.
+/// Whether the device `row` can run with `tier` for a new holder. A simulator has tiers, and an
+/// Android emulator when its Mac says which. One made from a baseline keeps the tier it was saved
+/// with, so it fits only if that is the one.
 pub fn takes_service_tier(row: &Value, tier: &ServiceTier) -> bool {
-    if row["kind"] != "simulator" || !takes_tier(row, tier.name()) {
+    let kind = row["kind"].as_str().unwrap_or_default();
+    let said = kind == "simulator" || row["serviceTiers"].is_array();
+    if !matches!(kind, "simulator" | "emulator") || !said || !takes_tier(row, tier.name()) {
         return false;
     }
     if row["baseline"].is_object() {
@@ -234,7 +276,8 @@ pub fn takes_service_tier(row: &Value, tier: &ServiceTier) -> bool {
             && row["serviceTier"].as_str().unwrap_or("stock") == tier.name();
     }
     (!tier.has_except() || row["serviceExcept"] == true)
-        && ServiceTier::supported(
+        && tier.fits(
+            kind,
             row["platform"].as_str().unwrap_or_default(),
             row["osVersion"].as_str().unwrap_or_default(),
         )
@@ -249,6 +292,51 @@ mod tests {
         serde_json::from_value::<Match>(value)
             .map_err(|_| "shape")
             .and_then(|asked| asked.read())
+    }
+
+    #[test]
+    fn a_download_is_for_one_named_system_on_a_device_a_mac_makes() {
+        let keys = |value: Value| -> Vec<String> {
+            let asked: Match = serde_json::from_value(value).unwrap();
+            asked.components().iter().map(Component::key).collect()
+        };
+        for (value, expected) in [
+            (json!({"platform": "ios", "os": "27.1"}), vec!["ios-27.1"]),
+            (
+                json!({"platform": "ios", "osVersion": "27"}),
+                vec!["ios-27.0"],
+            ),
+            (json!({"os": "api35"}), vec!["android-35-google_apis"]),
+            (
+                json!({"kind": "emulator", "os": "16", "imageTag": "default"}),
+                vec!["android-36-default"],
+            ),
+            // Without a platform the models decide which is meant.
+            (
+                json!({"os": "16"}),
+                vec!["ios-16.0", "android-36-google_apis"],
+            ),
+            (
+                json!({"image": "android-35.google_apis.arm64-v8a"}),
+                vec!["android-35-google_apis"],
+            ),
+            (
+                json!({"image": "com.apple.CoreSimulator.SimRuntime.iOS-26-4"}),
+                vec!["ios-26.4"],
+            ),
+            (json!({"image": "/Users/someone"}), vec![]),
+            (json!({"platform": "ios", "os": "26.2+"}), vec![]),
+            (json!({"platform": "ios", "os": "newest"}), vec![]),
+            (json!({"platform": "ios", "minOs": "27.1"}), vec![]),
+            (json!({"platform": "ios"}), vec![]),
+        ] {
+            assert_eq!(keys(value.clone()), expected, "{value}");
+        }
+        assert!(wanted(json!({"os": "27.1", "create": true, "allowDownload": true})).is_ok());
+        assert!(wanted(json!({"os": "27.1", "allowDownload": true})).is_err());
+        // A request that does not ask for it reads as before.
+        let asked: Match = serde_json::from_value(json!({"os": "27.1", "create": true})).unwrap();
+        assert_eq!(json!(asked), json!({"os": "27.1", "create": true}));
     }
 
     #[test]
@@ -286,6 +374,22 @@ mod tests {
             );
         }
         assert!(wanted(json!({})).unwrap().matches(&json!({})));
+    }
+
+    #[test]
+    fn a_name_matches_once_its_model_was_found() {
+        let row = json!({"platform": "iOS", "kind": "simulator", "model": "iPhone 17 Pro",
+            "osVersion": "27.1", "traits": {"modelKey": "apple/iphone-17-pro"}});
+        let mut asked = wanted(json!({"device": "iphone 17 pro", "os": "27"})).unwrap();
+        assert!(!asked.matches(&row));
+        let model = crate::names::Model::of(&row).unwrap();
+        asked.names.as_mut().unwrap().find(&[model], None).unwrap();
+        assert!(asked.matches(&row) && !asked.matches(&json!({"model": "iPhone 17 Pro"})));
+        // The other fields hold too.
+        let mut other = wanted(json!({"device": "iPhone 17 Pro", "platform": "android"})).unwrap();
+        let model = crate::names::Model::of(&row).unwrap();
+        other.names.as_mut().unwrap().find(&[model], None).unwrap();
+        assert!(!other.matches(&row));
     }
 
     #[test]
@@ -328,7 +432,12 @@ mod tests {
         for bad in [
             json!({"kind": "physical"}),
             json!({"kind": ["device"]}),
-            json!({"os": "26"}),
+            json!({"system": "26"}),
+            json!({"os": "26-"}),
+            json!({"os": "26", "minOs": "25"}),
+            json!({"os": "26", "osVersion": "26"}),
+            json!({"device": ""}),
+            json!({"device": "iPhone 17", "model": "iPhone 17"}),
             json!({"osVersion": "26", "minOs": "25"}),
             json!({"minOs": "27", "maxOs": "26"}),
             json!({"form": "tablet", "require": "form=phone"}),
@@ -414,6 +523,16 @@ mod tests {
         ));
         assert!(!takes_service_tier(&with("osVersion", Value::Null), &lean));
         assert!(!takes_service_tier(&with("kind", json!("emulator")), &lean));
+        // An emulator takes a tier only where its Mac says so.
+        let mut pixel = json!({"kind": "emulator", "platform": "android", "osVersion": "15", "state": "shutdown"});
+        assert!(!takes_service_tier(&pixel, &lean));
+        pixel["serviceTiers"] = json!(["stock", "lean"]);
+        assert!(takes_service_tier(&pixel, &lean) && !takes_service_tier(&pixel, &less));
+        assert!(!takes_service_tier(&pixel, &tier(json!({"name": "slim"}))));
+        assert!(!takes_service_tier(
+            &pixel,
+            &tier(json!({"name": "lean", "keep": ["push"]}))
+        ));
         // A saved device is not started again in another way.
         let mut saved = with("baseline", json!({"name": "signed-in"}));
         assert!(!takes_service_tier(&saved, &lean));

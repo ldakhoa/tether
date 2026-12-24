@@ -15,6 +15,7 @@ use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
 use tether_fleet_client::worker::Held;
+use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
@@ -30,7 +31,7 @@ use super::events::Output;
 use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
 use super::options::Options;
 use super::signals::Stops;
-use super::slot::{Permit, PoolSlot};
+use super::slot::{Permit, PoolSlot, draining};
 use crate::workers::plan::Readings;
 use crate::workers::store;
 
@@ -166,6 +167,8 @@ pub struct Worker {
     /// The machine's memory pressure and free disk, now.
     pub read: Read,
     pub headers: Arc<HeaderFile>,
+    /// What the hub hears about updates of this machine, and where a request of it goes.
+    pub updates: Option<UpdateOptions>,
     /// Told of the hub's side once it is there. For tests, which have no hub.
     #[cfg(test)]
     pub linked: Option<tokio::sync::mpsc::UnboundedSender<Arc<Host>>>,
@@ -216,6 +219,17 @@ enum Cause {
 }
 
 impl Cause {
+    /// Its word in the `retired` event, one of the hub's
+    /// [`RETIREMENTS`](tether_hub_link::device_events::RETIREMENTS).
+    fn rule(self) -> &'static str {
+        match self {
+            Self::Drained => "drained",
+            Self::Pressure => "memory_pressure",
+            Self::Released => "released",
+            Self::Crashed => "crashed",
+        }
+    }
+
     fn tell(self, story: &Story, system: HostSystem) {
         let (event, message) = match self {
             Self::Drained => (
@@ -224,7 +238,7 @@ impl Cause {
             ),
             Self::Pressure => (
                 "worker_pressure",
-                "Retiring unused warm device under critical memory pressure.",
+                "Retiring unused warm device under memory pressure.",
             ),
             Self::Released => (
                 "worker_released",
@@ -275,7 +289,9 @@ impl Lookout {
             return Some((Cause::Crashed, None));
         }
         let draining = || place.draining().unwrap_or(false);
-        let pressed = || self.warm && (worker.read)().pressure == Some(4);
+        let limit = worker.options.warm_pressure;
+        let pressed =
+            || self.warm && ((worker.read)().pressure).is_some_and(|level| limit.reached(level));
         let cause = if draining() {
             Cause::Drained
         } else if pressed() {
@@ -304,6 +320,31 @@ struct Life {
     releases_before: usize,
     /// What a drain or a shortage of memory took; see [`Lookout::look`].
     turn: Option<Permit>,
+    /// Why the device goes, when nobody took it.
+    cause: Option<Cause>,
+}
+
+/// Waits until a device may start ahead of a booking, before anything is reserved or made for it.
+/// False when the worker is told to end meanwhile.
+async fn may_start_ahead(worker: &Worker, system: HostSystem) -> Result<bool, String> {
+    let mut stops = worker.stops.clone();
+    let releases = stops.releases();
+    let mut told = false;
+    while let Some(reason) = worker.options.warm_blocker(&(worker.read)()) {
+        if !std::mem::replace(&mut told, true) {
+            let reason = system.says(&reason);
+            worker.output.emit("warm_waiting", &reason, &[]);
+        }
+        tokio::select! {
+            () = stops.wait() => return Ok(false),
+            () = tokio::time::sleep(LOOK) => {}
+        }
+        // A release asked for meanwhile has nothing to give back: the worker just ends.
+        if stops.releases() != releases || draining(&worker.options.pool)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Runs the worker's one device from its place in the pool to its end.
@@ -312,6 +353,9 @@ pub async fn live(worker: Worker) -> Result<(), String> {
     let releases_before = worker.stops.releases();
     let request = request(&worker.held);
     worker.machine.check(&request)?;
+    if worker.options.warm && !may_start_ahead(&worker, system).await? {
+        return Ok(());
+    }
     room(&(worker.read)(), system)?;
     let options = &worker.options;
     let place = PoolSlot::reserve(&options.pool, &options.state, options.warm)?;
@@ -334,6 +378,7 @@ pub async fn live(worker: Worker) -> Result<(), String> {
         system,
         releases_before,
         turn: None,
+        cause: None,
     };
     let mut link = None;
     let lived = life.use_device(&request, &mut link).await;
@@ -459,6 +504,7 @@ impl Life {
                             lookout.look(&self.worker, &holds, &self.place, &id)
                         {
                             self.turn = turn;
+                            self.cause = Some(cause);
                             cause.tell(&self.story, self.system);
                             break;
                         }
@@ -618,10 +664,13 @@ impl Life {
             device,
             leases: private(&worker.options.state, LEASES)?,
             runtimes: worker.machine.versions(),
-            baselines: Some(Reporter::new(
+            baselines: Some((
                 worker.options.pool.clone(),
-                Some(worker.held.baseline.clone()),
-                android_sdk(),
+                Reporter::new(
+                    worker.options.pool.clone(),
+                    Some(worker.held.baseline.clone()),
+                    android_sdk(),
+                ),
             )),
             output: worker.output.clone(),
         }))
@@ -651,6 +700,7 @@ impl Life {
         config.reports_events = true;
         config.system = self.system;
         config.service_headers = self.worker.headers.clone();
+        config.updates = self.worker.updates.clone();
         Ok(config)
     }
 
@@ -682,8 +732,9 @@ impl Life {
             (Ok(()), Some(device)) => {
                 // The files a tool kept for its agent are nobody's any more.
                 let _ = std::fs::remove_dir_all(self.worker.options.state.join(FILES));
+                let rule = self.cause.map(|cause| ("rule", cause.rule()));
                 self.story
-                    .say("retired", &format!("Deleted {device}."), &[]);
+                    .say("retired", &format!("Deleted {device}."), rule.as_slice());
             }
             (Ok(()), None) => {}
             (Err(_), _) => self.story.say(

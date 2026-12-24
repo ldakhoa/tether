@@ -150,6 +150,7 @@ impl DeviceAgent for StandInMac {
         &self,
         _: &agent::build::Staged,
         app: &str,
+        _: &serde_json::Map<String, Value>,
         _: CancellationToken,
     ) -> agent::Rebuilt {
         agent::Rebuilt {

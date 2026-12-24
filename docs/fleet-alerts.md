@@ -7,7 +7,9 @@ long. Without an `alerts.json` it sends no alerts.
 ## Destinations
 
 List the destinations in `alerts.json` in the hub's state folder. The file holds Slack's secret
-URLs, so the hub reads it only when nobody but the hub's user can (`chmod 600 alerts.json`).
+URLs, so the hub reads it only when nobody but the hub's user can (`chmod 600 alerts.json`). An
+administrator can also add, change, test and remove destinations on public addresses
+[on the fleet page](fleet-hub.md#from-the-fleet-page), which writes this file.
 
 ```json
 {
@@ -36,7 +38,8 @@ URLs, so the hub reads it only when nobody but the hub's user can (`chmod 600 al
 | `url` | An `https://` URL with a host name and a path. |
 | `events` | The alerts it gets (see below), or `["*"]` for all of them. |
 | `secret_file` | For a webhook: a file in the state folder (or an absolute path) with one line, the signing secret. Also `chmod 600`. |
-| `private` | `true` to allow a destination on a private or loopback address, such as a receiver inside your network. Off by default. |
+| `secret` | For a webhook, in place of `secret_file`: the signing secret itself, one line of up to 512 bytes. The fleet page writes it here. |
+| `private` | `true` to allow a destination on a private or loopback address, such as a receiver inside your network. Off by default, and set only in this file. |
 
 The file may list at most 16 destinations and nothing else; a field the hub does not know is an
 error. The hub reads the file when it starts and again within a few seconds of a change to it or to a
@@ -58,7 +61,7 @@ it cannot use is refused as a whole: the hub keeps the destinations it had, reco
 | `device.foreign` | no | A device in a worker pool that no record names, or one that something other than Tether [started, stopped or deleted](fleet-disposable-workers.md#devices-the-supervisor-did-not-start) (per slot and device). |
 | `booking.waiting` | yes | A booking for a Mac has waited over ten minutes; it ends when no booking for that Mac has. |
 | `certificate.due` | yes | The hub's own HTTPS certificate expires within 14 days, or has expired. |
-| `settings.refused` | yes | The hub refused a changed `hub.json`, `alerts.json`, `settings.json` or `launch-defaults.json` (per file); it ends when a changed file loads or the one in force is put back. |
+| `settings.refused` | yes | The hub refused a changed `hub.json`, `alerts.json`, `settings.json`, `launch-defaults.json` or `device-pools.json` (per file); it ends when a changed file loads or the one in force is put back. |
 | `history.failing` | yes | The hub cannot write its samples or its events. This one is sent straight from memory, not through the queue, since the queue is in the database that fails. |
 
 An alert that lasts is sent when it begins, again every 24 hours while it lasts, and only

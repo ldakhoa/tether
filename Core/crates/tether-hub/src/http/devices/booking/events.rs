@@ -25,6 +25,8 @@ const IN_ALL: usize = 256;
 const SOON_SECONDS: i64 = 60;
 /// A device that ran has to be stopped for so long before it is reported.
 const STOPPED: Duration = Duration::from_secs(15);
+const UNHEALTHY: &str = "device_unhealthy";
+const RECOVERED: &str = "device_recovered";
 /// The most events of all bookings sent at once; the rest follows at once.
 const AT_ONCE: usize = 256;
 
@@ -71,6 +73,15 @@ struct Event {
     order: u64,
     name: &'static str,
     data: String,
+    /// The event whose end this one tells, by its two numbers.
+    ends: Option<Trouble>,
+}
+
+/// A `device_unhealthy`: its number in the booking, and its place among all events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Trouble {
+    id: u64,
+    order: u64,
 }
 
 /// The events of a booking, numbered from 1, and what they told so far.
@@ -87,7 +98,8 @@ pub(super) struct Log {
     warned: Option<i64>,
     ran: bool,
     stopped: Option<Instant>,
-    unhealthy: bool,
+    /// What was told of the device and is not over.
+    unhealthy: Option<Trouble>,
     released: bool,
     ended: Option<Instant>,
 }
@@ -95,11 +107,23 @@ pub(super) struct Log {
 impl Log {
     fn push(&mut self, name: &'static str, data: String, order: u64) {
         self.count += 1;
+        let ends = match name {
+            UNHEALTHY => {
+                self.unhealthy = Some(Trouble {
+                    id: self.count,
+                    order,
+                });
+                None
+            }
+            RECOVERED => self.unhealthy.take(),
+            _ => None,
+        };
         self.kept.push_back(Event {
             id: self.count,
             order,
             name,
             data,
+            ends,
         });
         self.keep(KEPT);
     }
@@ -116,10 +140,21 @@ impl Log {
         }
     }
 
+    /// Whether the listener that `heard` of some events may hear `event`: the end of a trouble is
+    /// nothing to one that never heard of the trouble and no longer can.
+    fn makes_sense(&self, event: &Event, heard: impl Fn(Trouble) -> bool) -> bool {
+        event.ends.is_none_or(|trouble| {
+            heard(trouble) || (self.kept.front()).is_some_and(|oldest| oldest.id <= trouble.id)
+        })
+    }
+
     /// The events after number `last`, as they go over the wire, and the number of the newest.
     fn after(&self, last: u64) -> (String, u64) {
         let mut text = String::new();
-        for event in self.kept.iter().filter(|event| event.id > last) {
+        let news = self.kept.iter().filter(|event| {
+            event.id > last && self.makes_sense(event, |trouble| trouble.id <= last)
+        });
+        for event in news {
             text.push_str(&format!(
                 "id: {}\nevent: {}\ndata: {}\n\n",
                 event.id, event.name, event.data
@@ -164,13 +199,14 @@ impl Entry {
         {
             if device.runs {
                 self.log.ran = true;
-                self.log.unhealthy = false;
+                if self.log.unhealthy.is_some() {
+                    news.push(RECOVERED);
+                }
             }
             if device.stopped && self.log.ran {
                 let since = *self.log.stopped.get_or_insert_with(Instant::now);
-                if since.elapsed() >= STOPPED && !self.log.unhealthy {
-                    self.log.unhealthy = true;
-                    news.push("device_unhealthy");
+                if since.elapsed() >= STOPPED && self.log.unhealthy.is_none() {
+                    news.push(UNHEALTHY);
                 }
             } else {
                 self.log.stopped = None;
@@ -401,7 +437,9 @@ fn all_after(shared: &Shared, hash: &str, last: Option<u64>) -> (String, u64, bo
     let mut news: Vec<_> = own
         .iter()
         .flat_map(|(id, entry)| (entry.log.kept.iter()).map(move |event| (event, *id, *entry)))
-        .filter(|(event, ..)| event.order > after)
+        .filter(|(event, _, entry)| {
+            event.order > after && (entry.log).makes_sense(event, |trouble| trouble.order <= after)
+        })
         .collect();
     news.sort_unstable_by_key(|(event, ..)| event.order);
     let more = news.len() > AT_ONCE;
@@ -495,6 +533,29 @@ mod tests {
         log.thin_out(ended + HEARD);
         assert_eq!(log.kept.len(), KEPT_ENDED);
         assert_eq!(log.kept.front().map(|event| event.id), Some(98));
+    }
+
+    #[test]
+    fn the_end_of_a_trouble_is_told_only_to_whoever_can_know_of_the_trouble() {
+        let mut log = Log::default();
+        log.push("granted", "{}".into(), 10);
+        log.push(UNHEALTHY, "{}".into(), 11);
+        log.push(RECOVERED, "{}".into(), 12);
+        assert_eq!(log.unhealthy, None, "the next one is told again");
+        let hears = |log: &Log, last| log.after(last).0.contains("event: device_recovered");
+        assert!(hears(&log, 0), "with the trouble before it");
+        assert!(hears(&log, 2), "after the trouble");
+        assert!(!hears(&log, 3), "once");
+        // The trouble is no longer kept: only one that heard of it hears the end.
+        for order in 13..=12 + KEPT as u64 - 1 {
+            log.push("expires_soon", "{}".into(), order);
+        }
+        assert_eq!(log.kept.front().map(|event| event.name), Some(RECOVERED));
+        assert!(!hears(&log, 0) && !hears(&log, 1));
+        assert!(hears(&log, 2));
+        let end = log.kept.front().unwrap();
+        assert!(log.makes_sense(end, |trouble| trouble.order <= 11));
+        assert!(!log.makes_sense(end, |trouble| trouble.order <= 10));
     }
 
     #[test]

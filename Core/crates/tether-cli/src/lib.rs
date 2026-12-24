@@ -14,6 +14,7 @@ pub mod help;
 pub mod http_bridge;
 pub mod hub;
 pub mod lab;
+pub mod lend;
 mod mac_capacity;
 pub mod mac_settings;
 mod recording_inspect;
@@ -36,6 +37,7 @@ pub mod watch;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tether_fleet_client as fleet;
 use tether_fleet_client::caller::Caller;
 use tether_fleet_client::token::Given;
 use tether_fleet_client::{fleet_mcp, http_client};
@@ -385,7 +387,7 @@ fn execute(
         devices,
     } = &plan.action
     {
-        let token = match token() {
+        let token = match hub_token.resolve_for(parsed.value("token-file"), Some(origin)) {
             Ok(token) => token,
             Err(message) => return usage_error(Some(command), &message),
         };
@@ -454,6 +456,9 @@ fn execute(
     }
     if let Action::Lab(request) = &plan.action {
         return lab::run(request, globals.json);
+    }
+    if let Action::Lend(request) = &plan.action {
+        return lend::run(request, globals.json);
     }
     if let Action::Mcp(verb) = plan.action {
         return app::mcp(
@@ -529,6 +534,7 @@ fn execute(
         | Action::ServeConfig(..)
         | Action::Hub(_)
         | Action::Lab(_)
+        | Action::Lend(_)
         | Action::RemoteBrowser(_)
         | Action::ShutdownAll(_)
         | Action::SimulatorRun(_)
@@ -605,6 +611,18 @@ pub fn run_with_hub_tokens(args: &[String], hub_token: &Given, run_token: Option
         && first == "update"
     {
         return service::update(words);
+    }
+    // The fleet's own client answers these, as in `tether-fleet`. It starts the process that holds
+    // a device as this program with `device __hold`.
+    match args.first().map(String::as_str) {
+        Some("borrow") => {
+            return fleet::hold::borrow(args, hub_token, &fleet::profile::origin);
+        }
+        Some("return") => return fleet::hold::give_back(args),
+        Some("device") if args.len() == 2 && args[1] == "__hold" => {
+            return fleet::hold::run(args, hub_token, &fleet::profile::origin);
+        }
+        _ => (),
     }
     let mut args = args.to_vec();
     let capture = match service::log_capture(&mut args) {

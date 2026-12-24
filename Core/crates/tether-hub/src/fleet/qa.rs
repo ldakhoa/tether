@@ -244,13 +244,12 @@ impl Shared {
         }
         let row = row.clone();
         let mac = fleet
-            .team
-            .mac_token_ids()
+            .pool_macs()
             .find(|(hash, _)| *hash == host.token_hash)
             .map(|(_, key)| key);
         let same = receipt(&row).is_some_and(|value| value == build.receipt());
         let can_clean = (!same || event(&row).is_some())
-            && self.pools.disposable_qa(mac, id, &row)
+            && self.pools().disposable_qa(mac, id, &row)
             && build.bundle.as_deref().is_some_and(agent::exact_app_id);
         let installed = downloaded && same;
         let boot = row.state == "shutdown";
@@ -329,7 +328,7 @@ impl Shared {
             || pending.confirmation_hash != secrets::hash(&confirmation)
             || pending.build != build
             || (pending.phase != Phase::Confirmed) != reset
-            || (reset && (!pending.clean || !self.pools.disposable_qa(mac, id, &row)))
+            || (reset && (!pending.clean || !self.pools().disposable_qa(mac, id, &row)))
         {
             return None;
         }

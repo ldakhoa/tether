@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 
 use super::config;
 use super::token::{self, Expected};
+use crate::accounts::Team;
 use crate::accounts::sign_in_proxy::{self as accounts, Decision};
 use crate::command::Settings;
 use crate::fleet::now;
@@ -146,7 +147,7 @@ pub(crate) async fn run(
             written(writeln!(
                 out,
                 "{}",
-                if linked {
+                if linked.sign_ins > 0 {
                     "Linked. That person signs in to this account through the proxy now."
                 } else {
                     "Already linked."
@@ -154,7 +155,9 @@ pub(crate) async fn run(
             ))
         }
         Operation::Unlink { email } => {
-            let removed = accounts::unlink(&state, email).map_err(|error| error.to_string())?;
+            let removed = accounts::unlink(&state, email)
+                .map_err(|error| error.to_string())?
+                .sign_ins;
             written(writeln!(
                 out,
                 "Unlinked {removed} sign-in{}.",
@@ -163,28 +166,33 @@ pub(crate) async fn run(
         }
         Operation::List => {
             let team = state.load().map_err(|error| error.to_string())?.team;
-            let links = team.sign_in_links();
-            if links.is_empty() {
-                written(writeln!(out, "No account has a linked sign-in."))?;
-            }
-            for (email, role, issuer, subject, linked) in links {
-                written(writeln!(
-                    out,
-                    "{email}\t{}\t{issuer}\t{subject}\tlinked {linked}",
-                    accounts::role_name(role)
-                ))?;
-            }
-            let (removed, full) = team.removed_people();
-            written(writeln!(
-                out,
-                "{removed} removed {} remembered{}.",
-                if removed == 1 { "person" } else { "people" },
-                if full {
-                    "; the list is full, so from now on only invited people join through the proxy, and the new_people rules let nobody in"
-                } else {
-                    ""
-                }
-            ))
+            written(write_list(&team, out))
         }
     }
+}
+
+/// What `sign-in-proxy list` prints.
+pub(crate) fn write_list(team: &Team, out: &mut impl Write) -> std::io::Result<()> {
+    let links = team.sign_in_links();
+    if links.is_empty() {
+        writeln!(out, "No account has a linked sign-in.")?;
+    }
+    for (email, role, issuer, subject, linked) in links {
+        writeln!(
+            out,
+            "{email}\t{}\t{issuer}\t{subject}\tlinked {linked}",
+            accounts::role_name(role)
+        )?;
+    }
+    let (removed, full) = team.removed_people();
+    writeln!(
+        out,
+        "{removed} removed {} remembered{}.",
+        if removed == 1 { "person" } else { "people" },
+        if full {
+            "; the list is full, so from now on only invited people join through the proxy, and the new_people rules let nobody in"
+        } else {
+            ""
+        }
+    )
 }

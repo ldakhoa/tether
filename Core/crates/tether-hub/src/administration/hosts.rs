@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{Answer, By, not_saved, ok, refusal};
 use crate::admin::{self, AdminError};
 use crate::fleet::Shared;
-use crate::status::{ago, write_rows};
+use crate::status::{ago, write_kept, write_rows};
 use crate::store::HostRecord;
 
 pub(super) const UNKNOWN: &str = "The fleet has no such Mac.";
@@ -37,6 +37,13 @@ const FIELDS: &[&str] = &[
     "level",
     "free",
     "total",
+    "takes_updates",
+    "newest_version",
+    "updating",
+    "update_failed",
+    "update_machine",
+    "retires_at",
+    "kept_because",
 ];
 
 pub(super) fn list(shared: &Shared) -> Value {
@@ -99,7 +106,8 @@ pub(super) fn write_hosts(list: &Value, now: i64, out: &mut impl Write) -> io::R
             },
         ]);
     }
-    write_rows(&rows, "", out)
+    write_rows(&rows, "", out)?;
+    write_kept(hosts, now, out)
 }
 
 pub(super) fn pools(shared: &Shared) -> Value {
@@ -171,6 +179,10 @@ mod tests {
              "level": "calm", "free": 1, "total": 2, "tether_version": "1.2.3", "last_seen": 1000},
             {"id": "attic-mac", "name": "Attic Mac", "connected": false, "agent_draining": false,
              "level": "unknown", "free": 0, "total": 0, "tether_version": null, "last_seen": null},
+            {"id": "shelf-mac", "name": "Shelf Mac", "connected": false, "agent_draining": true,
+             "level": "unknown", "last_seen": 1000 - 40 * 86_400, "kept_because": "paused"},
+            {"id": "new-mac", "name": "New Mac", "connected": false, "agent_draining": false,
+             "level": "unknown", "last_seen": null, "kept_because": "in_use"},
         ]});
         let mut out = Vec::new();
         write_hosts(&list, 1000, &mut out).unwrap();
@@ -183,6 +195,10 @@ mod tests {
             assert!(line("attic-mac").contains(part), "{part}: {text}");
         }
         assert!(!line("attic-mac").contains("0/0"));
+        let kept = text.lines().rev().take(2).collect::<Vec<_>>();
+        assert!(kept[1].starts_with("shelf-mac was last seen "), "{text}");
+        assert!(kept[1].contains("stays on the list: it is paused for agents."));
+        assert!(kept[0].starts_with("new-mac never connected and stays"));
     }
 
     #[test]

@@ -11,7 +11,30 @@ public enum FleetAgentAccess: Sendable, Equatable {
     case limit(StartWaitReason)
 }
 
+/// Whether a disposable worker's device stays on after its hold, so that it can be saved.
+public enum KeptForSaving: Sendable, Equatable {
+    case kept
+    /// The hold does not stand, or the device does not run or is just being started.
+    case notRunning
+    /// The device is as before: the start of the save could not be recorded.
+    case notRecorded
+}
+
 extension DeviceSessions {
+    /// Keeps the device `owner` holds on when the hold ends, also one the hold started: its files
+    /// are saved once it is shut down in order. Only for a worker whose device goes away with its
+    /// one hold, so nobody else ever gets the device. `record` writes down that the save began;
+    /// when it returns false nothing changes.
+    public func keepForSaving(_ deviceID: String, owner: String, record: @Sendable () -> Bool) -> KeptForSaving {
+        guard fleetSingleUse, let hold = holds[deviceID], hold.holder == .agent(name: owner), !hold.isExpired(at: clock.now),
+              hold.accessGrant.isValid, !hold.deviceStopped, hold.bootMarker == nil, activeStarts[deviceID] == nil,
+              let device = devices[deviceID], device.isRunning, !device.isReal else { return .notRunning }
+        guard record() else { return .notRecorded }
+        holds[deviceID]?.startedDevice = false
+        holds[deviceID]?.offWhenTaken = false
+        return .kept
+    }
+
     public func claimAgent(
         _ deviceID: String, owner: String, current: @Sendable () -> Bool = { true }
     ) -> FleetAgentAccess {

@@ -1,7 +1,7 @@
 //! The `tether-fleet device` commands. `connect` starts a holder; every other command reads the
 //! session records or sends one call to the holder's socket and prints its answer.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use tether_hub_link::agent::SAVE_BASELINE;
 use tether_hub_link::choice::Match;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
@@ -23,6 +24,7 @@ use crate::caller;
 use crate::choosing;
 use crate::defaults::LEASE_SECONDS;
 use crate::http_client::HttpClient;
+use crate::lease_channel::hosts::destination;
 use crate::problem::{Problem, printable, wants_json};
 use crate::spec::{self, Opt, Parsed};
 use crate::token::Given;
@@ -30,10 +32,10 @@ use crate::token::Given;
 /// The variable that names the session a command acts on.
 pub const NAME_VARIABLE: &str = "TETHER_FLEET_DEVICE";
 /// The longest booking any hub can be set to (`lease-max`); each hub refuses above its own.
-const LONGEST_LEASE: u64 = 43_200;
+pub(super) const LONGEST_LEASE: u64 = 43_200;
 const MAX_FLOW: u64 = 1024 * 1024;
 /// Ended sessions older than this are removed when connecting.
-const PRUNE_AFTER: i64 = 86_400;
+pub(super) const PRUNE_AFTER: i64 = 86_400;
 
 pub const OPTIONS: &[Opt] = &[
     Opt::value("hub", "origin", "Trusted Fleet origin."),
@@ -68,6 +70,7 @@ pub const OPTIONS: &[Opt] = &[
     crate::choosing::IMAGE_TAG,
     crate::choosing::BASELINE,
     crate::choosing::CREATE,
+    crate::choosing::ALLOW_DOWNLOAD,
     Opt::value(
         "require",
         "key=value,...",
@@ -98,7 +101,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "wait",
         "seconds",
-        "Queue up to 0–3600 seconds for a busy device, if the hub allows it (default: the hub's queue-wait, else 0).",
+        "Queue up to 0–3600 seconds for a busy device, if the hub allows it (default: the hub's queue-wait, else 0). With save-baseline: how long to wait until the device is saved (default 1200).",
     ),
     Opt::flag(
         "boot",
@@ -152,6 +155,10 @@ pub const OPTIONS: &[Opt] = &[
         "allow-clear-state",
         "Allow clear_state in device flow, subject to Mac approval.",
     ),
+    Opt::flag(
+        "allow-private-downloads",
+        "Let --url and --install-url reach this computer and private networks.",
+    ),
     Opt::flag("allow-recordings", "Allow device record."),
     Opt::value(
         "allow-files",
@@ -161,6 +168,15 @@ pub const OPTIONS: &[Opt] = &[
     Opt::flag(
         "allow-ports",
         "Allow device forward and device reverse (simulators and emulators).",
+    ),
+    Opt::value(
+        "allow-hosts",
+        "HOST[:PORT],…",
+        "With --allow-ports: hosts beyond this computer that device reverse may lead to, such as api.internal:443 or *.example.com.",
+    ),
+    Opt::flag(
+        "allow-egress",
+        "With --allow-ports: allow device egress, for an Android emulator that is deleted with its hold (capability egress).",
     ),
     Opt::flag(
         "allow-device-changes",
@@ -173,6 +189,10 @@ pub const OPTIONS: &[Opt] = &[
     Opt::flag(
         "allow-guest-commands",
         "Allow device shell, subject to Mac approval (emulators with --capabilities single_use).",
+    ),
+    Opt::flag(
+        "allow-save-baseline",
+        "Allow device save-baseline, where the Mac's workers file and the hub's pool allow it too.",
     ),
     Opt::flag(
         "share-live",
@@ -221,6 +241,21 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value("file", "path", "Read UTF-8 text from a file."),
     Opt::value("build", "id", "A library build ID, for launch and flow."),
     Opt::value(
+        "install-url",
+        "address",
+        "With connect: an https address of an .apk, downloaded before the emulator is held and installed on it (--allow-installs).",
+    ),
+    Opt::value(
+        "url",
+        "address",
+        "With device files put: an https address to download and send instead of a local file.",
+    ),
+    Opt::value(
+        "sha256",
+        "digest",
+        "The SHA-256 the file of --url or --install-url must have.",
+    ),
+    Opt::value(
         "env",
         "KEY=VALUE",
         "Launch with this APP_ or QA_ variable (iOS simulators).",
@@ -235,6 +270,7 @@ pub const OPTIONS: &[Opt] = &[
         "seconds",
         "How long a launch waits for the app to draw, 1–120.",
     ),
+    Opt::flag("yes", "Save the device without a question."),
     Opt::flag("all", "Disconnect every device session."),
     Opt::value(
         "shell",
@@ -252,11 +288,16 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
                            Restart the device with fewer services once it is held
   device connect NAME --platform ios|android --retention none
                            Only a device that is deleted afterwards; nothing of it is kept
+  device connect NAME --platform ios --os-version 27.1 --create --allow-download --wait 1200
+                           Have a Mac make the device, and install that system first if none has it
   device connect NAME --booking ID
                            Attach a reservation made with bookings create, or one that was
                            handed over, with its secret as the token
   device connect NAME --physical
                            Hold a real lab phone your token's pool names
+  device connect NAME --allow-installs --install-url URL [--sha256 DIGEST]
+                           Download an .apk here, then hold an emulator and install it, with
+                           approval on the Mac (the Mac must allow files of held devices)
   device list              Every device session on this machine
   device status [NAME]     Device, time left, last action and why it ended
   device env [NAME]        Lines that set the held session's variables in a shell
@@ -285,14 +326,20 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
   device record start | stop FILE  (--allow-recordings)
   device files list        What this hold keeps on the Mac (--allow-files FOLDER, for all of these)
   device files put FILE [NAME] | get NAME FILE | delete NAME
+  device files put --url URL [NAME] [--sha256 DIGEST]
+                           Download here, over https, and send that
   device files push-app NAME APP PATH | pull-app APP PATH NAME
                            Copy into or out of an app's data folder
   device files add-media NAME | install NAME
   device reverse DEVICE_PORT[:LOCAL_PORT]
                            Let apps on the device reach a server on this computer (--allow-ports)
+  device reverse DEVICE_PORT:HOST:PORT
+                           Or a host this computer reaches (--allow-hosts HOST[:PORT],…)
   device forward [LOCAL_PORT:]DEVICE_PORT
                            Reach a server on the device from this computer (--allow-ports)
   device reverse | forward --close DEVICE_PORT
+  device egress on | off   Lead an emulator's web traffic through this computer, to the hosts of
+                           --allow-hosts, or to every one it reaches (--allow-ports --allow-egress)
   device ports             The open port rules, and why one ended
 
   Inside a held simulator or emulator (--allow-device-changes); each has its own --help:
@@ -318,6 +365,9 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
   device shell -- COMMAND [ARGUMENT…]
                            One command inside an Android emulator that is deleted with its hold
                            (--capabilities single_use --boot --allow-guest-commands)
+  device save-baseline NAME@VERSION [--yes] [--wait S]
+                           Save the held disposable device, which ends the hold. Later bookings
+                           get copies of it (--allow-save-baseline)
 
 Actions act on --name NAME, else TETHER_FLEET_DEVICE, else the only device session.
 One action runs at a time. A command stopped with Control-C leaves its action running:
@@ -419,7 +469,10 @@ pub fn run(
     };
     let result = match verb {
         "connect" => given
-            .resolve(parsed.value("token-file"))
+            .resolve_for(
+                parsed.value("token-file"),
+                origin(parsed.value("hub")).ok().as_deref(),
+            )
             .map_err(usage)
             .and_then(|token| connect(&parsed, rest, token.as_deref(), origin, &store)),
         "list" => list(&parsed, rest, &store),
@@ -537,13 +590,13 @@ fn connecting(name: &str) -> Problem {
     )
 }
 
-fn time_left(record: &Record) -> Option<i64> {
+pub(super) fn time_left(record: &Record) -> Option<i64> {
     (record.state == "held")
         .then_some(record.expires_at?)
         .map(|end| (end - now()).max(0))
 }
 
-fn duration(seconds: i64) -> String {
+pub(super) fn duration(seconds: i64) -> String {
     if seconds >= 60 {
         format!("{}m {:02}s", seconds / 60, seconds % 60)
     } else {
@@ -559,7 +612,7 @@ pub(super) fn clean(text: &str) -> String {
         .collect()
 }
 
-fn summary(record: &Record) -> Value {
+pub(super) fn summary(record: &Record) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_default();
     value["timeLeftSeconds"] = json!(time_left(record));
     value
@@ -709,7 +762,7 @@ fn environment(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     Ok(exit::OK)
 }
 
-fn variables(record: &Record) -> Vec<(&'static str, String)> {
+pub(super) fn variables(record: &Record) -> Vec<(&'static str, String)> {
     // The record keeps the system's version beside the platform. A script compares this variable
     // with `ios` or `android`, the two words `tether-fleet run` sets it to.
     let platform = record.platform.as_deref().map(|platform| {
@@ -730,7 +783,7 @@ fn variables(record: &Record) -> Vec<(&'static str, String)> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Shell {
+pub(super) enum Shell {
     Sh,
     Fish,
     Powershell,
@@ -738,7 +791,7 @@ enum Shell {
 }
 
 impl Shell {
-    fn from_word(word: &str) -> Option<Self> {
+    pub(super) fn from_word(word: &str) -> Option<Self> {
         Some(match word {
             "sh" => Self::Sh,
             "fish" => Self::Fish,
@@ -749,7 +802,7 @@ impl Shell {
     }
 
     /// One line per variable, with every value quoted so that the shell reads it as text.
-    fn write(self, variables: &[(&str, String)]) -> String {
+    pub(super) fn write(self, variables: &[(&str, String)]) -> String {
         if matches!(self, Self::Json) {
             let object = variables
                 .iter()
@@ -789,13 +842,13 @@ fn host_noun(record: &Record) -> &'static str {
     }
 }
 
-fn clock(seconds: i64) -> String {
+pub(super) fn clock(seconds: i64) -> String {
     chrono::DateTime::from_timestamp(seconds, 0)
         .map(|time| time.format("%H:%M:%S UTC").to_string())
         .unwrap_or_default()
 }
 
-fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
+pub(super) fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     only(parsed, &["name", "all"], "disconnect")?;
     let names = if parsed.has("all") {
         if !rest.is_empty() || parsed.value("name").is_some() {
@@ -860,7 +913,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     report(&Answer::done(format!("{name} had already ended.")), json);
                     continue;
                 }
-                code = code.max(problem.report("tether-fleet", json));
+                code = code.max(problem.report(crate::command_name(), json));
                 continue;
             }
         };
@@ -873,7 +926,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     "The holder of {name} has not exited after 30 seconds. tether-fleet device status {name} shows ended once it has."
                 ),
             );
-            code = code.max(late.report("tether-fleet", json));
+            code = code.max(late.report(crate::command_name(), json));
         }
     }
     Ok(code)
@@ -904,7 +957,7 @@ fn stop_connecting(record: &Record) -> Result<Answer, Problem> {
     Ok(Answer::done(format!("Stopped connecting {}.", record.name)))
 }
 
-fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
+pub(super) fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
     let start = std::time::Instant::now();
     while store.alive(name) {
         if start.elapsed() >= limit {
@@ -1030,7 +1083,7 @@ pub(super) fn report(answer: &Answer, json: bool) -> i32 {
         if answer.code == exit::OK {
             println!("{text}");
         } else {
-            eprintln!("tether-fleet: {text}");
+            eprintln!("{}: {text}", crate::command_name());
         }
     }
     answer.code
@@ -1040,6 +1093,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     let mut arguments = Map::new();
     let mut save: Option<(String, bool)> = None;
     let mut recording: Option<(String, bool)> = None;
+    let mut version: Option<String> = None;
     let mut allowed = vec!["name"];
     let one = |rest: &[&str], what: &str| -> Result<String, Problem> {
         match rest {
@@ -1251,8 +1305,9 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
             }
         }
         "files" => {
-            allowed.push("force");
-            arguments = files_arguments(rest, parsed.has("force"))?;
+            allowed.extend(["force", "url", "sha256"]);
+            let from = (parsed.value("url"), parsed.value("sha256"));
+            arguments = files_arguments(rest, parsed.has("force"), from)?;
             "device_files"
         }
         "ports" => {
@@ -1262,10 +1317,30 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
             arguments.insert("action".into(), json!("list"));
             "device_ports"
         }
+        "egress" => {
+            let action = match rest {
+                ["on"] => "egress_on",
+                ["off"] => "egress_off",
+                _ => return Err(usage("use device egress on, or device egress off")),
+            };
+            arguments.insert("action".into(), json!(action));
+            "device_ports"
+        }
         "forward" | "reverse" => {
             allowed.push("close");
             arguments = rule_arguments(verb, &one(rest, "port")?, parsed.has("close"))?;
             "device_ports"
+        }
+        "save-baseline" => {
+            allowed.extend(["yes", "wait"]);
+            let id = one(rest, "NAME@VERSION")?;
+            tether_hub_link::baseline::version(&id).map_err(usage)?;
+            arguments.insert("name".into(), json!(id));
+            if let Some(wait) = number(parsed, "wait", 1..=LONGEST_WAIT_SECONDS)? {
+                arguments.insert("wait".into(), json!(wait));
+            }
+            version = Some(id);
+            SAVE_BASELINE
         }
         _ => {
             return Err(usage(
@@ -1275,8 +1350,31 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     };
     only(parsed, &allowed, verb)?;
     let name = resolve(store, parsed.value("name"))?;
+    if let Some(id) = &version {
+        let json = parsed.has("json");
+        if !agreed(parsed.has("yes"), json)? {
+            eprintln!("Nothing was saved, and {name} is still held.");
+            return Ok(exit::OK);
+        }
+        if !json {
+            eprintln!(
+                "Saving {name} as {id}. The hold ends now; Control-C stops the waiting, not the save."
+            );
+        }
+    }
     let mut answer = call(store, &name, tool, arguments)?;
+    let not_saved = (answer.problem.as_ref())
+        .is_some_and(|problem| problem["code"] == Code::BaselineSaveFailed.word());
+    if version.is_some() && (not_saved || matches!(answer.code, exit::OK | exit::HOLD_ENDED)) {
+        // The hold is over, so return when a script can connect the name again.
+        wait_until_free(store, &name, Duration::from_secs(30));
+    }
     if answer.code == exit::OK {
+        if let Some(id) = &version
+            && !parsed.has("json")
+        {
+            answer.text = Some(saved_text(id, answer.text.as_deref()));
+        }
         if let Some((file, force)) = &save {
             let Some(image) = answer.image.take() else {
                 return Err(failed("The device sent no image."));
@@ -1297,16 +1395,82 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     Ok(report(&answer, parsed.has("json")))
 }
 
+/// The file name an address ends in, where it ends in one.
+fn file_name_of(address: &str) -> Option<String> {
+    let path = address.split(['?', '#']).next()?;
+    let (_, rest) = path.split_once("://")?;
+    let (_, name) = rest.rsplit_once('/')?;
+    Some(name.to_owned()).filter(|name| !name.is_empty())
+}
+
+/// Said before every save, because whoever gets a copy can read what is in it.
+const SHARED: &str = "Every token whose pool has the saved device can book a copy and read what is inside it: accounts, messages and app data. Save only a device that uses test accounts.";
+
+/// Whether the person, or `--yes`, agrees to save the device. `false` is a no. With `--json`,
+/// standard error holds nothing but a failure, so the sentence is part of that one.
+fn agreed(yes: bool, json: bool) -> Result<bool, Problem> {
+    if json && !yes {
+        return Err(usage(format!(
+            "{SHARED} Add --yes to save this device without a question."
+        )));
+    }
+    if !json {
+        eprintln!("{SHARED}");
+    }
+    if yes {
+        return Ok(true);
+    }
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(usage("add --yes to save this device without a question"));
+    }
+    eprint!("Save it and end the hold? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    (stdin.lock().read_line(&mut answer)).map_err(|_| usage("cannot read the answer"))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+/// What a person reads instead of the JSON of a finished save.
+fn saved_text(id: &str, text: Option<&str>) -> String {
+    let saved = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    match saved.as_ref().and_then(|saved| saved["digest"].as_str()) {
+        Some(digest) => format!("Saved {id} ({digest})."),
+        None => format!("Saved {id}."),
+    }
+}
+
 /// The `device_files` call of `device files ...`. Local paths are made absolute here, because the
 /// holder runs in another folder.
-fn files_arguments(rest: &[&str], replace: bool) -> Result<Map<String, Value>, Problem> {
+fn files_arguments(
+    rest: &[&str],
+    replace: bool,
+    (url, sha256): (Option<&str>, Option<&str>),
+) -> Result<Map<String, Value>, Problem> {
     let local = |path: &str| {
         std::path::absolute(path)
             .ok()
             .and_then(|path| path.to_str().map(str::to_owned))
             .ok_or_else(|| usage("Use a local path that is valid UTF-8."))
     };
+    if sha256.is_some() && url.is_none() {
+        return Err(usage("--sha256 goes with --url"));
+    }
     let mut call = match rest {
+        _ if url.is_some() => {
+            let url = url.unwrap_or_default();
+            let name = match rest {
+                ["put"] => file_name_of(url)
+                    .ok_or_else(|| usage("name the entry: device files put --url URL NAME"))?,
+                ["put", name] => (*name).to_owned(),
+                _ => return Err(usage("--url applies to device files put [NAME] only")),
+            };
+            let mut call = json!({"action":"put","url":url,"name":name});
+            if let Some(digest) = sha256 {
+                call["sha256"] = json!(digest);
+            }
+            call
+        }
         ["list"] => json!({"action":"list"}),
         ["put", file, name @ ..] if name.len() <= 1 => {
             let path = local(file)?;
@@ -1381,6 +1545,14 @@ fn rule_arguments(
         return Ok(call);
     }
     call.insert("action".into(), json!(direction));
+    // `8081:api.internal:443`, or an IPv6 address in brackets.
+    if let Some(target) = local.filter(|local| direction == "reverse" && local.contains(':')) {
+        let (host, port) = destination(target).ok_or_else(|| {
+            usage("name the host as HOST:PORT, as in device reverse 8081:api.internal:443")
+        })?;
+        call.insert("host".into(), json!(format!("{host}:{port}")));
+        return Ok(call);
+    }
     if let Some(local) = local {
         let lowest = u16::from(direction == "reverse");
         let local = local
@@ -1401,6 +1573,15 @@ fn channel_text(text: &str) -> String {
     let port = |rule: &Value, key: &str| rule[key].as_u64().unwrap_or_default();
     let rule = |rule: &Value| {
         let (device, local) = (port(rule, "devicePort"), port(rule, "localPort"));
+        if let Some(target) = rule["target"].as_str() {
+            let target = clean(target);
+            return format!(
+                "localhost:{device} on the device leads to {target} through this computer"
+            );
+        }
+        if rule["direction"] == "egress" {
+            return "the emulator's web traffic goes through this computer".into();
+        }
         if rule["direction"] == "reverse" {
             format!("localhost:{device} on the device leads to localhost:{local} on this computer")
         } else {
@@ -1586,6 +1767,7 @@ fn connect(
             "image-tag",
             "baseline",
             "create",
+            "allow-download",
             "require",
             "service-tier",
             "service-keep",
@@ -1608,13 +1790,19 @@ fn connect(
             "physical",
             "allow-screenshots",
             "allow-installs",
+            "allow-private-downloads",
+            "install-url",
+            "sha256",
             "allow-clear-state",
             "allow-recordings",
             "allow-files",
             "allow-ports",
+            "allow-hosts",
+            "allow-egress",
             "allow-device-changes",
             "allow-logs",
             "allow-guest-commands",
+            "allow-save-baseline",
             "share-live",
             "live-grid",
             "share-verified-flows",
@@ -1647,6 +1835,21 @@ fn connect(
         return Err(usage("Set TETHER_HUB_API_TOKEN to a device control token."));
     };
     let permissions = permissions(parsed)?;
+    let install_url = parsed.value("install-url");
+    let install_sha256 = parsed.value("sha256");
+    match install_url {
+        Some(address) => {
+            if !permissions.installs {
+                return Err(usage("--install-url needs --allow-installs"));
+            }
+            crate::download::check(address, install_sha256)
+                .map_err(|problem| usage(problem.to_string()))?;
+        }
+        None if install_sha256.is_some() => {
+            return Err(usage("--sha256 goes with --install-url"));
+        }
+        None => {}
+    }
     let physical = parsed.has("physical");
     if physical {
         for option in PHYSICAL_REFUSES {
@@ -1843,13 +2046,16 @@ fn connect(
         }),
         host: text("host"),
         host_system: text("hostSystem"),
+        install_url: install_url.map(str::to_owned),
+        install_sha256: install_sha256.map(str::to_owned),
+        borrow: None,
     };
     if !(config.session_id.is_empty() && booking_id.is_some())
         && !crate::fleet_mcp::devices::valid_session(&config.session_id)
     {
         return Err(usage("Check the session ID and revision."));
     }
-    let ready = start_holder(&config, token).map_err(|problem| {
+    let ready = start_holder(&config, token, &mut |_| ()).map_err(|problem| {
         let recover = match &booking_id {
             Some(id) if !existing => {
                 format!(" Booking {id} was cancelled if the hub made it.")
@@ -1934,7 +2140,13 @@ fn book(
             return Ok(None);
         }
     }
-    let wanted = choosing::criteria(parsed, physical).map_err(usage)?;
+    let mut wanted = choosing::criteria(parsed, physical).map_err(usage)?;
+    if named.is_none() {
+        wanted = choosing::with_default_baseline(wanted).map_err(usage)?;
+    }
+    let new = new
+        .copied()
+        .or(wanted.baseline.is_some().then_some(choosing::BASELINE.long));
     let status = match crate::library::token_status(client) {
         Ok(status) if choosing::names(&status, choosing::BY_MATCH) => status,
         Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
@@ -1985,14 +2197,19 @@ const PHYSICAL_REFUSES: &[&str] = &[
     "image-tag",
     "baseline",
     "create",
+    "allow-download",
     "service-tier",
     "retention",
     "boot",
+    "install-url",
     "allow-files",
     "allow-ports",
+    "allow-hosts",
+    "allow-egress",
     "allow-device-changes",
     "allow-logs",
     "allow-guest-commands",
+    "allow-save-baseline",
 ];
 
 /// The length and the total to ask for. `ceiling` is the longest hold the device's listing names.
@@ -2030,15 +2247,19 @@ pub(super) fn lab_phone(row: &Value) -> bool {
     row["kind"] == "physical" && row["lab"].is_object()
 }
 
-fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
+pub(super) fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
     let permissions = Permissions {
         files: spec::FleetDeviceAccess::folder(parsed).map_err(usage)?,
         ports: parsed.has("allow-ports"),
+        hosts: spec::FleetDeviceAccess::hosts(parsed).map_err(usage)?,
+        egress: spec::FleetDeviceAccess::egress(parsed).map_err(usage)?,
         device_changes: parsed.has("allow-device-changes"),
         logs: parsed.has("allow-logs"),
         guest_commands: parsed.has("allow-guest-commands"),
+        save_baseline: parsed.has("allow-save-baseline"),
         screenshots: parsed.has("allow-screenshots"),
         installs: parsed.has("allow-installs"),
+        private_downloads: parsed.has("allow-private-downloads"),
         clear_state: parsed.has("allow-clear-state"),
         recordings: parsed.has("allow-recordings"),
         share_live: parsed.has("share-live"),
@@ -2186,7 +2407,12 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
 
 /// Starts the holder with the token in its environment and the request on standard input, and
 /// waits for its one-line answer.
-fn start_holder(config: &Config, token: &str) -> Result<Value, Problem> {
+/// `told` hears what the holder of a `borrow` says before that.
+pub(super) fn start_holder(
+    config: &Config,
+    token: &str,
+    told: &mut dyn FnMut(&Value),
+) -> Result<Value, Problem> {
     let program = std::env::current_exe()
         .map_err(|_| usage("Cannot find this program to start the holder."))?;
     let mut command = Command::new(program);
@@ -2212,14 +2438,17 @@ fn start_holder(config: &Config, token: &str) -> Result<Value, Problem> {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&request);
     }
-    let mut line = String::new();
-    let read = child
-        .stdout
-        .take()
-        .map(|stdout| BufReader::new(stdout.take(64 * 1024)).read_line(&mut line));
-    let answer = match read {
-        Some(Ok(_)) => serde_json::from_str::<Value>(&line).ok(),
-        _ => None,
+    let mut said = child.stdout.take().map(BufReader::new);
+    let answer = loop {
+        let mut line = String::new();
+        let read = (said.as_mut()).map(|said| said.take(64 * 1024).read_line(&mut line));
+        match read {
+            Some(Ok(length)) if length > 0 => match serde_json::from_str::<Value>(&line) {
+                Ok(step) if step["progress"].is_object() => told(&step["progress"]),
+                answer => break answer.ok(),
+            },
+            _ => break None,
+        }
     };
     let Some(answer) = answer else {
         let _ = child.try_wait();
@@ -2368,8 +2597,20 @@ mod tests {
             read("forward", "8081", true),
             Some(json!({"action":"close","direction":"forward","devicePort":8081}))
         );
+        assert_eq!(
+            read("reverse", "8081:API.internal:443", false),
+            Some(json!({"action":"reverse","devicePort":8081,"host":"api.internal:443"}))
+        );
+        assert_eq!(
+            read("reverse", "8081:[2001:db8::1]:443", false),
+            Some(json!({"action":"reverse","devicePort":8081,"host":"[2001:db8::1]:443"}))
+        );
         for (direction, ports, close) in [
             ("reverse", "8081:0", false),
+            ("reverse", "8081:api.internal", false),
+            ("reverse", "8081:https://api.internal:443", false),
+            ("reverse", "8081:api.internal:443", true),
+            ("forward", "8081:api.internal:443", false),
             ("reverse", "80", false),
             ("forward", "8081:80", false),
             ("forward", "3000:8081", true),
@@ -2382,7 +2623,13 @@ mod tests {
 
     #[test]
     fn a_file_command_names_absolute_local_paths_and_checks_its_words() {
-        let read = |words: &[&str], force| files_arguments(words, force).ok().map(Value::Object);
+        let fetch =
+            |words: &[&str], from| files_arguments(words, false, from).ok().map(Value::Object);
+        let read = |words: &[&str], force| {
+            files_arguments(words, force, (None, None))
+                .ok()
+                .map(Value::Object)
+        };
         let here = std::env::current_dir().unwrap();
         let path = here.join("seed.json");
         assert_eq!(
@@ -2402,6 +2649,25 @@ mod tests {
         assert!(read(&["delete", "a"], true).is_none());
         assert!(read(&["put"], false).is_none());
         assert!(read(&[], false).is_none());
+        // An address names the entry where the person did not, and takes no local path.
+        let address = "https://example.com/builds/app.apk?token=a/b";
+        let digest = "a".repeat(64);
+        assert_eq!(
+            fetch(&["put"], (Some(address), None)),
+            Some(json!({"action":"put","url":address,"name":"app.apk"}))
+        );
+        assert_eq!(
+            fetch(&["put", "seed"], (Some(address), Some(&digest))),
+            Some(json!({"action":"put","url":address,"name":"seed","sha256":digest}))
+        );
+        for (words, from) in [
+            (&["put"][..], (Some("https://example.com/"), None)),
+            (&["put", "a", "b"][..], (Some(address), None)),
+            (&["get", "a"][..], (Some(address), None)),
+            (&["put", "seed.json"][..], (None, Some(digest.as_str()))),
+        ] {
+            assert!(fetch(words, from).is_none(), "{words:?}");
+        }
     }
 
     #[test]
@@ -2410,6 +2676,16 @@ mod tests {
         assert_eq!(
             channel_text(&json!({"rules":[rule]}).to_string()),
             "ended localhost:8081 on the device leads to localhost:3000 on this computer: Why."
+        );
+        let rule = json!({"direction":"reverse","devicePort":8081,"target":"api.internal:443","open":true});
+        assert_eq!(
+            channel_text(&json!({"rule":rule}).to_string()),
+            "localhost:8081 on the device leads to api.internal:443 through this computer."
+        );
+        let rule = json!({"direction":"egress","devicePort":24001,"localPort":0,"open":true});
+        assert_eq!(
+            channel_text(&json!({"rules":[rule]}).to_string()),
+            "open  the emulator's web traffic goes through this computer"
         );
         assert_eq!(channel_text(r#"{"rules":[]}"#), "No port rules.");
         assert_eq!(

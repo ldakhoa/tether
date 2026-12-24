@@ -32,7 +32,10 @@ token IDs. Repeat a control ID across Macs to form a pool. Use `shared` for
 developer hosts, `agents_only` for reusable automation hosts and `single_use`
 for disposable workers. The hub trusts the host's reported mode. Use updated
 connectors on dedicated hosts. Older hosts without mode reporting count as shared.
-Only Mac tokens issued through an account have IDs for this policy.
+A Mac that was added with [`tether hub host add`](fleet-macs.md#adding-macs) or lent with
+[`tether lend`](fleet-lend-and-borrow.md) belongs to no account: its row names it by its ID in the
+fleet, such as `"studio-mac"`, which `tether hub host list` shows. Remove its row together with
+the Mac, because a Mac added later under the same name has that ID again.
 
 A token can also be written as `{"id":"BBBBBBBBBBBBBBBBBBBBBB","max_held":2}` to limit how many
 devices it may hold and wait for at once. See
@@ -40,10 +43,27 @@ devices it may hold and wait for at once. See
 claim with a rule of your own, see [Your own rule for who gets a device](fleet-admission.md).
 
 Optionally set `"allow"` on a Mac entry to the lease features its devices may offer:
-`"files"`, `"ports"`, `"adb"` and `"commands"`. Without it a device offers what its Mac offers;
-`[]` offers none. A pool with a list must name `"ports"` to offer ports and `"commands"` to let jobs
-[run commands in a disposable emulator](#run-a-command-in-an-emulator). See
+`"files"`, `"ports"`, `"adb"`, `"commands"`, `"screen"` and `"egress"`. Without it a device offers
+what its Mac offers; `[]` offers none. A pool with a list must name `"ports"` to offer ports,
+`"commands"` to let jobs [run commands in a disposable emulator](#run-a-command-in-an-emulator),
+`"screen"` to let them [show the live screen](#show-a-held-device-in-your-own-program) and `"egress"`
+to let them
+[lead its web traffic through their machine](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine).
+See
 [Files and ports of a held device](fleet-files-and-ports.md).
+
+Optionally set `"limits": {"ports": [8081, "3000-3999"]}` on a Mac entry to name the only ports of a
+held device that port rules may use there ([Allow only some
+ports](fleet-files-and-ports.md#allow-only-some-ports)).
+
+Optionally set `"downloads": false` on a Mac entry to keep bookings from having that Mac
+[install a system it lacks](fleet-macs.md#for-a-booking), also when the hub and the Mac allow it. The
+tokens of the entry then get what is installed and nothing else.
+
+One more name is never offered without being in a list: `"baselines"` lets the tokens of the pool
+[save the disposable device they hold](fleet-disposable-workers.md#save-the-device-you-hold) for
+everyone in the pool. A list with it has to name the others too, such as
+`"allow": ["files", "ports", "baselines"]`.
 
 Optionally set `max_lease_seconds` to a positive integer (1–4294967295)
 on a Mac entry. Omit it to keep the usual idle and operation timeouts
@@ -80,14 +100,26 @@ group. A Mac can be in several.
 A name has 1 to 32 letters, digits, dots, hyphens or underscores and lists only Macs that have a
 row. It chooses among the Macs a token may use and never lets a token use another one. The tokens of
 those Macs see the names as `pools` of a device, and `--pool mobile` keeps the devices of that group.
-Bookings take it too. Like every change to this file, another name takes effect when the hub starts
-again, and a booking that waited then ends as `interrupted`.
+Bookings take it too.
 
 ### Apply a change
 
-Restart the hub after changing the file. Invalid JSON, duplicate Macs, unknown
-fields, symbolic links or files over 64 KiB prevent startup. Omitted credentials,
-rotated IDs and mode mismatches grant no agent targets. Check discovery with
+An administrator can also change the pools [on the fleet
+page](fleet-hub.md#from-the-fleet-page), which says before it saves who gains
+and who loses a Mac.
+
+A running hub follows the file within a second or two and replaces all rules at
+once. New claims and waiting bookings go by the new rules. Whoever holds a
+device keeps it for the time it was granted; a renewal beyond a new, shorter
+`max_lease_seconds` is refused. It also keeps what the rules allowed at that time:
+taking `ports`, `screen` or anything else out of `allow` closes nothing that is
+open, and counts from the next hold on. To end it at once, [end the hold](fleet-hub.md#end-a-hold).
+Invalid JSON, duplicate Macs, unknown fields,
+symbolic links or files over 64 KiB are refused: the last good rules stay in
+force, the hub records `config.failed` with the reason `device-pools-json` and
+raises the [alert](fleet-alerts.md) `settings.refused`. Such a file prevents
+startup. Omitted credentials, rotated IDs and mode mismatches grant no agent
+targets. Check discovery with
 each token and confirm that a known out-of-pool session returns HTTP 404.
 The same check covers queued requests and screenshot and UI tree inspection.
 Existing role, expiry, Mac approval and ownership checks still apply.
@@ -96,7 +128,8 @@ This policy governs agent device access. Browser access, team Watch links,
 library reads and local processes keep their existing permissions. Use
 automation-only hosts to disable browser pairing and local MCP. Back up the
 policy with the state directory. Removing the file and unsetting the environment
-variable restores unrestricted pool selection after restart.
+variable restores unrestricted pool selection after a restart, and not before:
+a file that disappears while the hub runs leaves its rules in force.
 
 ## Control a virtual device from an agent
 
@@ -119,14 +152,24 @@ the MCP client each opt in separately:
    offered by the CLI, not what the token itself permits. Add `--allow-files <folder>` to keep
    [files on the held device's Mac](fleet-files-and-ports.md), and `--allow-ports` to connect its
    [`localhost` ports](fleet-files-and-ports.md#the-device_ports-tool) with this machine.
-   `--allow-device-changes`, `--allow-logs` and `--allow-guest-commands` let it
+   `--allow-save-baseline` lets it [keep a disposable device](fleet-disposable-workers.md#save-the-device-you-hold),
+   and `--allow-device-changes`, `--allow-logs` and `--allow-guest-commands` let it
    [work inside the device](#work-inside-the-held-device).
 
 **Automation-only Mac.** On a dedicated Mac account, add `--fleet-agents-only`
 alongside `--fleet-agent-access` to either standalone command above. Use a separate
 state directory and restrict device tokens to trusted automation. The daemon uses
 an empty in-memory pairing store, refuses browser pairing and takeover, and leaves
-its local MCP socket closed. When the Mac advertises automation-only mode,
+its local MCP socket closed. A person or an agent who runs `tether` or starts the
+MCP helper on that Mac is told "This Mac lends its devices to a fleet and takes no
+local commands. Ask for a device through `<hub>`.": the command exits 10, an MCP
+request is answered with that sentence and `local_use_off` in the error's `data`,
+`tether status` reports the state `local_use_off`, and `tether-fleet doctor` says the
+same (the check `local_use` in `--json`). Nothing is started beside the host. A Tether that does run on
+the Mac, such as the app, answers for itself as before. The note behind this is a
+private file beside the socket that holds the hub's origin and nothing else; it
+goes with the host, and counts for nothing once its process has ended.
+When the Mac advertises automation-only mode,
 the hub also denies Web Remote and pairing requests, including administrator
 requests. The dashboard shows capacity for automation and excludes this Mac
 from manual build testing. A token can still request live watch and approved
@@ -152,7 +195,21 @@ jobs. The check reserves no space and does not coordinate multiple daemons.
 
 ### Hold a device from an agent: discovery, queueing and release
 
-Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
+Start with `get_testing_guide`, then ask for a device by its name:
+`connect_device` with `{"device": "iPhone 17 Pro", "os": "27.1"}`. It does what
+[`tether borrow`](fleet-lend-and-borrow.md) does: a free device at once, else one that a Mac makes,
+else a place in line. The device is started when you get it. One call waits `waitSeconds`, up to 45
+seconds, which is the default; 0 takes only what is there or can be made now. An answer with
+`"held": false` has the `stage`, the `place` in line and a `bookingId`. The same call, or one with only
+the `bookingId`, goes on waiting, and the device is held for you if it comes between two calls. The
+request leaves the line five minutes after the last call, or when you ask for another device. `match`
+beside `device` narrows the choice, and `"create": false` in it keeps Macs from making one. With
+`"allowDownload": true` in it and one exact `os`, a Mac may first
+[install a system](fleet-macs.md#for-a-booking) that no Mac has: the `stage` is then `installing`, and
+`system` names it. It needs a hub with the feature `booking-borrow`, and the download one with
+`booking-download`.
+
+For one certain device, call `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
 disappear, its reported identity change or the Mac reconnect, a stale revision prevents
@@ -160,7 +217,9 @@ a new claim. List devices again and review the new choice.
 
 To let the hub choose, leave `sessionId` out and pass `match` with what the device must be, such as
 `{"platform":"ios","osVersion":"26.0","require":"tag=ci","pool":"mobile"}`, and `waitSeconds` to
-wait for one. The answer names the device it got; use its `sessionId` from then on. `serviceTier`
+wait for one. A model that nobody offers may be there later: a Mac can
+[learn it from such bookings](fleet-disposable-workers.md#kinds-learned-from-bookings).
+The answer names the device it got; use its `sessionId` from then on. `serviceTier`
 with `keep` or `except` takes only a device that can run so; call `boot_device` next, which starts it
 in that tier and restarts one that runs in another. `label` says what the hold is for in the lists of
 bookings. A booking made elsewhere, or [handed over](fleet-cli.md#hand-a-booking-over) with its secret
@@ -287,7 +346,8 @@ The Mac asks for approval on every clear. There is no device-wide reset or gener
 For a reusable regression test, [capture an agent's actions](flows.md#capture-a-fleet-agents-steps)
 with `connect_device` and `capture: true`. Get permission to install the library build on
 this hold, then launch it by `buildId`. A new hold needs its own installation. `capture_flow` needs
-`--allow-clear-state` and returns YAML only after two independently reset replays agree.
+`--allow-clear-state` and returns YAML only after two independently reset replays agree. On a
+disposable device it can replay [each time on a new one](flows.md#verify-each-replay-on-a-new-device).
 To record from the same clean state, connect without capture first. On a booted
 single-use worker or an operator-designated `disposable_qa` guest, install the selected
 build on this hold. With both `--allow-installs` and `--allow-clear-state` and permission
@@ -517,7 +577,10 @@ running: it applies to the next request.
 | `queue-per-mac` | 1 to 256 | 32 | Requests waiting for one Mac. |
 | `queue-per-account` | 1 to 64 | 4 | Requests one account has waiting for one Mac. |
 | `devices-per-account` | 1 to 256, or `off` | `off` | Devices one account holds at once over all Macs and tokens. Held and attaching bookings count; attended sessions and one-shot inspections do not. A request over the limit stays queued until the account has room, blocks no other account, and ends with the usual queue timeout. Direct refusals say "Your account already holds as many devices as this hub allows at once. Let one go, or wait." |
-| `booking-records` | 1 hour to 24 hours | 1 hour | How long an ended booking and its ID are remembered, so that a repeated request gets the same answer. The hub keeps at most 16384 ended bookings in memory, dropping the oldest ones older than an hour first. The hub's quotas on bookings and closed runs count the last hour whatever this says. |
+| `booking-records` | 1 hour to 24 hours | 1 hour | How long an ended booking and its ID are remembered, so that a repeated request gets the same answer. The hub's quotas on bookings and closed runs count the last hour whatever this says. |
+| `booking-records-max` | 1000 to 100000 | 16384 | The ended bookings the hub remembers at once; the oldest ones older than an hour go first. It also bounds the booking records of one hour beside which a run can still be closed. |
+| `inspection-release-wait` | 1 second to 1 minute | 10 seconds | How long the hub waits for a Mac to say it has let an inspected device go, [after an inspection](#read-a-virtual-device-over-http). |
+| `removed-devices` | 1 minute to 24 hours, or `off` | 1 hour | How long a device that left a Mac's list stays listed as recently removed. |
 
 The hub tells a Mac the idle time only when the Mac says it understands it (feature
 `lease_idle_v1`). A Mac without that feature keeps releasing an idle agent after five minutes: a
@@ -525,6 +588,33 @@ The hub tells a Mac the idle time only when the Mac says it understands it (feat
 ends the hold first. Update the Mac to make the hub's value apply there too.
 When a device's idle time is not five minutes, `GET /api/v1/devices` gives it as
 `idleTimeoutSeconds`.
+
+### Show a held device in your own program
+
+A program that holds a booked simulator or emulator can show its screen live and touch it while it
+does: a remote control of your own, a recorder, a test that drags. It opens a WebSocket beside the
+connection it holds the device with, gets the pictures as H.264 or JPEG, and sends touches, keys,
+text, buttons, scrolls and turns.
+
+1. **The Mac's owner** starts the Mac with `--fleet-agent-screen` next to `--fleet-agent-access`, or
+   turns on **Allow Live Screens of Held Devices** below the Fleet agent switch in the Mac app's
+   remote settings. It is off unless they do, and not remembered. A Mac that lets nobody watch its
+   devices (`--watching off`) does not offer it.
+2. **The hub's operator** adds `"screen"` to the pool's `"allow"` list, if the pool has one.
+3. **Your program** books a device whose `capabilities` list `screen`, attaches it and opens
+   `GET /api/v1/bookings/<id>/screen` with the same token. To let another program do it,
+   [hand the booking over](fleet-cli.md#hand-a-booking-over) with `screen` allowed.
+
+[The messages of a screen socket](fleet-api.md#the-messages-of-a-screen-socket) has every message
+with an example, and [screen.mjs](../Fleet/Client/examples/screen.mjs) counts pictures and taps once.
+
+- **One order of actions.** While a tool runs, input is refused, and while a finger is down, tools
+  are. Send the refused one again.
+- **It ends with the hold.** Release, expiry, a takeover and a revoked token close it, and every
+  finger is lifted before anyone else gets the device. If only the socket is lost, the fingers are
+  lifted and you can open it again.
+- **Looking is not using.** Input keeps the hold from its idle limit; pictures do not.
+- **One socket for each booking.** A device taken without a booking, and a lab phone, have none.
 
 ### Read a virtual device over HTTP
 
@@ -604,14 +694,14 @@ its device from others; nothing but the four turns of each Mac limits how many t
 the hub.
 
 However an inspection ends after the Mac has connected the device, the hub normally keeps the
-device from others until the Mac says it has let it go, for up to 10 seconds, or for 5 seconds if
-the Mac was still working on the request (the hub then closes the connection, which ends the
-request on the Mac). The hub lets the device go at once if the connection to the Mac failed, the
+device from others until the Mac says it has let it go, for up to 10 seconds
+(`inspection-release-wait`), or for 5 seconds if the Mac was still working on the request (the hub
+then closes the connection, which ends the request on the Mac). The hub lets the device go at once if the connection to the Mac failed, the
 Mac's reply could not be read, the Mac answered the request to let the device go with anything
 else, or the device changed on the Mac. The Mac itself refuses anyone else until it has let the
 device go. While the hub keeps the device, it also
 keeps the turn of the Mac that the inspection had, so a client that hangs up keeps one of the
-Mac's four turns for up to 5 to 10 seconds. The hub sends `Cache-Control: no-store` and does
+Mac's four turns for those few seconds. The hub sends `Cache-Control: no-store` and does
 not save the results. The response can still reveal anything on the screen.
 
 ### Watch a fleet agent
@@ -714,7 +804,10 @@ tether mcp fleet https://hub.example.com --allow-devices --allow-installs
    app ID, version or build number. A review marked Done must be reopened first. A build whose
    `target` is `device` runs on [lab phones](fleet-lab-phones.md#install-a-build-on-a-phone) only.
 2. After connecting and booting, call `install_app` with `{"sessionId":"<sessionId>","buildId":42}`.
-   No local file, URL or upload is accepted. The hub sends the library copy directly to the
+   `install_app` takes no local file, URL or upload (an `.apk` at a web address is installed
+   when the device is connected, with
+   [`installUrl`](fleet-files-and-ports.md#a-file-or-a-build-from-a-web-address)). The hub sends
+   the library copy directly to the
    Mac (up to 500 MiB, two minutes for transfer). The Mac checks its SHA-256 transfer digest
    and the device hold, then asks for approval unless already allowed. The person has up to 110
    seconds to answer, and the install then up to two minutes, or what is left of 170 seconds for
@@ -744,8 +837,11 @@ other bytes. One approval at the Mac covers the whole action. Clearing app data 
 time, so `--allow` on the host cannot answer it: someone at the Mac, or at the terminal that
 runs `tether serve`, approves it.
 
-The launch of a restart gets no [launch defaults](fleet-configuration.md#launch-defaults) of the
-hub; for an app that has some, the answer says so, and `launch_app` starts it with them.
+The launch of a restart gets the hub's [launch defaults](fleet-configuration.md#launch-defaults)
+for the app, and the answer names them. Variables are asked about on the Mac as for any launch
+with variables, or allowed with `--allow launch_app`: that second question also comes before the
+restart, so declining it changes nothing. A Mac too old to take the defaults with a restart
+restarts without them, and the answer says so.
 
 It is refused before anything restarts when the hold installed no build or another one, the
 build is gone from the library, the Mac's Tether is too old (it says so), capture is on, or the
@@ -759,7 +855,8 @@ The steps run in order: restart, install, clear, launch. A failed step stops the
 answer names it, for example "The install step failed after the restart. The device is running;
 the app's data was not cleared." Nothing is repeated. After a failed step, install the build
 again before the next restart. The install step is stopped after two minutes, and the whole
-action after 630 seconds on the Mac. The hold stays with the client through the restart; if it
+action after 630 seconds on the Mac (750 when variables come with it, for their question). The hold
+stays with the client through the restart; if it
 ends midway, the answer says which steps did not run.
 
 An app installed through the hold's [files](fleet-files-and-ports.md) may have replaced the build,
@@ -829,7 +926,7 @@ element could be
 ```
 
 Use one entry per session ID. The hub rejects malformed traits and any
-attempt to declare isolation. Restart the hub to apply a policy change.
+attempt to declare isolation. The hub follows a changed policy by itself.
 Matching requires the same pool grant, session ID, model and OS version.
 A declaration never replaces what the [Mac measured](#what-the-mac-measures). When the two differ,
 the device's `conflicts` names the trait, and the device meets neither value until you correct the

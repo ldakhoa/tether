@@ -190,7 +190,7 @@ pub fn exit_status(code: Code) -> i32 {
     use Code::*;
     match code {
         ActionFailed | InputUnavailable | TooManyBuilds | PreloadFailed | InstallFailed
-        | InstallTimeout | RemoveFailed | ComponentStopped => exit::FAILED,
+        | InstallTimeout | RemoveFailed | ComponentStopped | BaselineSaveFailed => exit::FAILED,
         HubUnreachable | ConnectionLost => exit::UNREACHABLE,
         Declined => exit::DECLINED,
         NobodyHere => exit::NOBODY_HERE,
@@ -219,6 +219,9 @@ pub fn exit_status(code: Code) -> i32 {
         | StaleRevision
         | Requirements
         | Unreported
+        | UnknownModel
+        | AmbiguousModel
+        | SystemNotInstalled
         | ServiceTierUnavailable
         | WatchingOff
         | NothingKept
@@ -241,6 +244,10 @@ pub fn exit_status(code: Code) -> i32 {
         | NotBooted
         | SessionBusy
         | PreloadRefused
+        | BaselineSaveRefused
+        | ChangedMeanwhile
+        | LocalOnly
+        | WebAdministrationOff
         | MacTooOld
         | ComponentBusy
         | ComponentInUse
@@ -263,15 +270,15 @@ pub fn exit_status(code: Code) -> i32 {
         | ProxyNeedsLink
         | ProxyRemoved
         | ProxyNotSetUp
-        | ProxyEmailNotVerified => exit::REFUSED,
+        | ProxyEmailNotVerified
+        | LocalUseOff => exit::REFUSED,
         // There was no device to have, now or before the wait ended.
         HostOffline | PlatformUnavailable | AgentDrain | Updating | HostPressure | LoadUnknown
         | DeviceBusy | DeviceCleaning | DeviceLocked | DeviceAbsent | DeviceBlocked | HostFull
-        | Queued | Held | AccountFull | QueueFull | AccountQueueFull | IosLimit | AndroidLimit
-        | RunningLimit | AgentLimit | MemoryBudget | LowMemory | HolderLimit | QueueExpired
-        | CreateFailed | CreateTimedOut | AttachExpired | DeviceReleasing | NotReady => {
-            exit::NO_DEVICE
-        }
+        | Queued | Held | ComponentInstalling | AccountFull | QueueFull | AccountQueueFull
+        | IosLimit | AndroidLimit | RunningLimit | AgentLimit | MemoryBudget | LowMemory
+        | HolderLimit | QueueExpired | ClientGone | CreateFailed | CreateTimedOut
+        | AttachExpired | DeviceReleasing | NotReady => exit::NO_DEVICE,
         Usage | LocalPortInUse | ConfirmationNeeded | MethodNotAllowed | RequestTimeout
         | WrongHost | TooEarly | TooManyRequests | Internal | BadGateway | Unavailable
         | GatewayTimeout | StorageFull | DiskReserve | HubBusy | HubStopping | HubUnavailable

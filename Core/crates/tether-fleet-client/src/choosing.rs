@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::baseline::report;
 use tether_hub_link::choice::{self, Candidate, Match};
+use tether_hub_link::device_filter::BASELINE_RULE;
 use tether_hub_link::refusal::Code;
 
 use crate::flow;
@@ -24,8 +26,13 @@ pub const KEEPS_NOTHING: &str = "booking-retention";
 pub const BY_IMAGE_TAG: &str = "booking-image-tag";
 /// The hub may have a device made for a booking, and reads `create` in what a device must be.
 pub const CREATES: &str = "booking-create";
+/// The hub may have a Mac install the system a booking names, and reads `allowDownload`.
+pub const DOWNLOADS: &str = "booking-download";
 /// The hub hands one booking to somebody else.
 pub const HANDOVER: &str = "booking-handover";
+/// The hub reads a device's plain name and a system as a person writes it, and lets a booking wait
+/// until it is its turn.
+pub const BORROWS: &str = "booking-borrow";
 /// The hub keeps `meta` with a booking.
 pub const META: &str = "booking-meta";
 
@@ -54,12 +61,19 @@ pub const IMAGE: Opt = Opt::value(
 pub const BASELINE: Opt = Opt::value(
     "baseline",
     "name[@version]",
-    "Only a disposable device that starts from this baseline.",
+    "Only a disposable device that starts from this baseline; else TETHER_FLEET_BASELINE. A name means its newest version.",
 );
+/// The baseline of a request that names neither one nor a device.
+pub const BASELINE_VARIABLE: &str = "TETHER_FLEET_BASELINE";
 pub const CREATE: Opt = Opt::flag(
     "create",
     "When no device fits, have a Mac make one that is deleted afterwards. devices catalog lists what could be made.",
 );
+pub const ALLOW_DOWNLOAD: Opt = Opt::flag(
+    "allow-download",
+    "When no Mac has the system for a device to make, let one install it first. It takes long, and the hub and the Mac must allow it. Name one exact version.",
+);
+pub const DOWNLOAD_RULE: &str = "To let a Mac install the system, name one exact version, such as 27.1, or api35 for Android: not the newest, a range or none.";
 pub const RETENTION: Opt = Opt::value(
     "retention",
     "none",
@@ -83,6 +97,7 @@ pub const OPTIONS: &[Opt] = &[
     BASELINE,
     flow::POOL,
     CREATE,
+    ALLOW_DOWNLOAD,
 ];
 
 /// Every option that says what the device must be.
@@ -102,6 +117,7 @@ pub const NAMES: &[&str] = &[
     "pool",
     "require",
     "create",
+    "allow-download",
 ];
 
 /// The options only a hub that books by a match understands; an older one ignores or refuses them.
@@ -112,6 +128,7 @@ pub const NEW_NAMES: &[&str] = &[
     "image-tag",
     "baseline",
     "create",
+    "allow-download",
 ];
 
 /// Whether `option`, a flag or one with a value, was given.
@@ -121,6 +138,26 @@ pub fn given(parsed: &Parsed, option: &str) -> bool {
 
 /// What the options say the device must be. `real` asks for a lab's phones and tablets.
 pub fn criteria(parsed: &Parsed, real: bool) -> Result<Match, &'static str> {
+    if parsed.has(ALLOW_DOWNLOAD.long) && !parsed.has(CREATE.long) {
+        return Err("--allow-download is for a device a Mac makes. Give --create with it.");
+    }
+    let wanted = described(parsed, real);
+    check(&wanted)?;
+    Ok(wanted)
+}
+
+/// Reads `wanted` as the hub does. A download that names no one system would be asked for and
+/// never happen, so that is refused too.
+pub fn check(wanted: &Match) -> Result<(), &'static str> {
+    wanted.read()?;
+    match wanted.allow_download && wanted.components().is_empty() {
+        true => Err(DOWNLOAD_RULE),
+        false => Ok(()),
+    }
+}
+
+/// The options as a request nobody checked yet, for a command that adds to it.
+pub fn described(parsed: &Parsed, real: bool) -> Match {
     let text = |name: &str| parsed.value(name).map(str::to_owned);
     let mut wanted = Match {
         platform: text("platform"),
@@ -130,6 +167,9 @@ pub fn criteria(parsed: &Parsed, real: bool) -> Result<Match, &'static str> {
             text("kind")
         },
         model: text("model"),
+        // `borrow` has these two; here `--device` is the exact name of one listed device.
+        device: None,
+        os: None,
         os_version: text("os-version"),
         min_os: text("min-os"),
         max_os: text("max-os"),
@@ -141,6 +181,7 @@ pub fn criteria(parsed: &Parsed, real: bool) -> Result<Match, &'static str> {
         baseline: text("baseline"),
         pool: text("pool"),
         create: parsed.has(CREATE.long),
+        allow_download: parsed.has(ALLOW_DOWNLOAD.long),
     };
     if let Some(tags) = parsed.value("tag") {
         let tags = tags
@@ -150,7 +191,41 @@ pub fn criteria(parsed: &Parsed, real: bool) -> Result<Match, &'static str> {
             .collect::<Vec<_>>();
         wanted.require = Some(tags.join(","));
     }
-    wanted.read()?;
+    wanted
+}
+
+/// `given`, else the baseline of [`BASELINE_VARIABLE`], checked. Only for a request that lets the
+/// hub or this program choose a virtual device. Says once where one that no option gave came from.
+pub fn baseline_or_default(given: Option<String>) -> Result<Option<String>, String> {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    if given.is_some() {
+        return Ok(given);
+    }
+    let found = checked_default(std::env::var_os(BASELINE_VARIABLE))?;
+    if let Some(baseline) = &found {
+        TOLD.call_once(|| diagnostic!("Baseline {baseline} from {BASELINE_VARIABLE}."));
+    }
+    Ok(found)
+}
+
+fn checked_default(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    value
+        .into_string()
+        .ok()
+        .filter(|value| report::valid_wanted(value))
+        .map(Some)
+        .ok_or_else(|| format!("{BASELINE_VARIABLE}: {BASELINE_RULE}"))
+}
+
+/// Puts the baseline of [`BASELINE_VARIABLE`] into `wanted`, unless it says one, or means a device
+/// that starts from none: a real one, and one that is made for the booking.
+pub fn with_default_baseline(mut wanted: Match) -> Result<Match, String> {
+    if !wanted.create && wanted.kind.as_deref() != Some(choice::REAL_DEVICE) {
+        wanted.baseline = baseline_or_default(wanted.baseline)?;
+    }
     Ok(wanted)
 }
 
@@ -260,6 +335,9 @@ pub fn unknown_to(status: &Value, wanted: &Value) -> Option<(&'static str, &'sta
     [
         (IMAGE_TAG.long, "imageTag", BY_IMAGE_TAG),
         (CREATE.long, "create", CREATES),
+        (ALLOW_DOWNLOAD.long, "allowDownload", DOWNLOADS),
+        ("device", "device", BORROWS),
+        ("os", "os", BORROWS),
     ]
     .into_iter()
     .find(|(_, field, feature)| wanted.get(field).is_some() && !names(status, feature))
@@ -382,10 +460,33 @@ mod tests {
             &["--baseline", "../x"],
             &["--create", "--baseline", "phone"],
             &["--create", "--kind", "device"],
+            &["--allow-download", "--os-version", "27.1"],
+            &["--allow-download", "--create", "--min-os", "27.1"],
+            &["--allow-download", "--create"],
             &["--tag", ""],
         ] {
             assert!(criteria(&parse(bad), false).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_variable_is_read_as_the_option_and_named_when_it_is_wrong() {
+        let read = |value: &str| checked_default(Some(value.into()));
+        assert_eq!(checked_default(None), Ok(None));
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("shop"), Ok(Some("shop".into())));
+        assert_eq!(read("shop@2"), Ok(Some("shop@2".into())));
+        for bad in ["Shop", "shop@", "../x", " shop"] {
+            assert!(
+                read(bad).unwrap_err().starts_with(BASELINE_VARIABLE),
+                "{bad}"
+            );
+        }
+        // What an option says wins, whatever the variable holds.
+        assert_eq!(
+            baseline_or_default(Some("phone@1".into())),
+            Ok(Some("phone@1".into()))
+        );
     }
 
     #[test]
@@ -417,6 +518,20 @@ mod tests {
             Some(("create", "create"))
         );
         assert_eq!(unknown_to(&hub(&[BY_MATCH, CREATES]), &made), None);
+        let words = ["--create", "--allow-download", "--os-version", "27.1"];
+        let loaded = json!(criteria(&parse(&words), false).unwrap());
+        assert_eq!(
+            loaded,
+            json!({"create": true, "allowDownload": true, "osVersion": "27.1"})
+        );
+        assert_eq!(
+            unknown_to(&hub(&[BY_MATCH, CREATES]), &loaded),
+            Some(("allow-download", "allowDownload"))
+        );
+        assert_eq!(
+            unknown_to(&hub(&[BY_MATCH, CREATES, DOWNLOADS]), &loaded),
+            None
+        );
     }
 
     #[test]

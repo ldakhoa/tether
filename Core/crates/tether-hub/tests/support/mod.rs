@@ -1091,3 +1091,32 @@ pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// A way to the hub that can be cut.
+pub struct Wire {
+    pub address: String,
+    lines: Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>>,
+}
+
+impl Wire {
+    pub async fn to(fleet: &Fleet) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let lines: Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>> = Arc::default();
+        let (kept, target) = (Arc::clone(&lines), fleet.address);
+        tokio::spawn(async move {
+            while let Ok((mut near, _)) = listener.accept().await {
+                kept.lock().await.spawn(async move {
+                    if let Ok(mut far) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                    }
+                });
+            }
+        });
+        Self { address, lines }
+    }
+
+    pub async fn cut(&self) {
+        self.lines.lock().await.shutdown().await;
+    }
+}

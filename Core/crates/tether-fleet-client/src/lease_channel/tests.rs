@@ -43,6 +43,7 @@ fn mac(folder: &Path, takes: Duration) -> (LeaseChannel, Arc<Slow>) {
         store: Store::new(folder.join("lease"), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: Some(device.clone()),
         allow: vec![Feature::Files],
+        pool_ports: None,
         cancel: CancellationToken::new(),
         stall: Duration::from_secs(5),
         operations: Default::default(),

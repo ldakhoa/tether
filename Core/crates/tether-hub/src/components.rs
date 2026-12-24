@@ -1,5 +1,6 @@
-//! iOS runtimes and Android images across the fleet: an administrator asks, each chosen Mac
-//! decides and works for itself, and the hub collects the answers.
+//! iOS runtimes and Android images across the fleet: an administrator asks, or a booking that
+//! allows it ([`booked`]), each chosen Mac decides and works for itself, and the hub collects the
+//! answers.
 //!
 //! The hub sends a Mac an action, a platform, a version, a kind of image and a time limit, all
 //! read into checked values first; the Mac reads them again. It never sends a command, a path, an
@@ -8,6 +9,7 @@
 //! so a restarted hub starts nothing again.
 
 mod allow;
+pub(crate) mod booked;
 mod command;
 
 use std::collections::{HashMap, VecDeque};
@@ -18,8 +20,8 @@ use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tether_components::{
-    Action, Component, DEFAULT_LIMIT_SECONDS, LIMIT_SECONDS, ListAnswer, Outcome, Platform, Policy,
-    Reason, Refusal, Report, Request, Run, RunState,
+    ADMINISTRATOR, Action, BOOKING, Component, DEFAULT_LIMIT_SECONDS, LIMIT_SECONDS, ListAnswer,
+    Outcome, Platform, Policy, Reason, Refusal, Report, Request, Run, RunState,
 };
 use tether_hub_link::components::code;
 use tether_hub_link::refusal::Code;
@@ -119,8 +121,25 @@ struct Row {
     state: State,
 }
 
+/// Who a request came from.
+enum Origin {
+    Administrator,
+    /// A booking of this account.
+    Booking(String),
+}
+
+impl Origin {
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Administrator => ADMINISTRATOR,
+            Self::Booking(_) => BOOKING,
+        }
+    }
+}
+
 struct Job {
     id: String,
+    origin: Origin,
     action: Action,
     component: Option<Component>,
     at: i64,
@@ -232,6 +251,7 @@ impl Job {
     fn view(&self, at: Instant) -> Value {
         json!({
             "id": self.id,
+            "origin": self.origin.word(),
             "action": self.action,
             "component": self.component.as_ref().map(Component::key),
             "name": self.component.as_ref().map(ToString::to_string),
@@ -242,19 +262,21 @@ impl Job {
     }
 }
 
-/// What was asked of the Macs since the hub started.
+/// What was asked of the Macs since the hub started, and what they last said of it.
 #[derive(Default)]
-pub(crate) struct Jobs(Mutex<VecDeque<Job>>);
+pub(crate) struct Jobs(Mutex<Kept>);
 
-impl Jobs {
-    fn lock(&self) -> MutexGuard<'_, VecDeque<Job>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+#[derive(Default)]
+struct Kept {
+    jobs: VecDeque<Job>,
+    said: booked::Said,
+}
 
+impl Kept {
     /// Makes room by forgetting the oldest of the same kind that ended. False when all still run.
-    fn add(&self, job: Job) -> bool {
+    fn add(&mut self, job: Job) -> bool {
         let list = job.action == Action::List;
-        let mut jobs = self.lock();
+        let jobs = &mut self.jobs;
         let same = |job: &Job| (job.action == Action::List) == list;
         if jobs.iter().filter(|job| same(job)).count() >= if list { LISTS } else { JOBS } {
             let Some(ended) = jobs
@@ -268,10 +290,17 @@ impl Jobs {
         jobs.push_back(job);
         true
     }
+}
+
+impl Jobs {
+    fn lock(&self) -> MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn update(&self, id: &str, mac: &str, change: impl FnOnce(&mut Row)) {
         if let Some(row) = self
             .lock()
+            .jobs
             .iter_mut()
             .find(|job| job.id == id)
             .and_then(|job| job.rows.iter_mut().find(|row| row.mac == mac))
@@ -301,6 +330,7 @@ impl Jobs {
                 }
             });
         }
+        self.lock().said.hear(mac, connection, &report.runs);
     }
 
     pub(crate) fn listed(&self, mac: &str, answer: ListAnswer) {
@@ -314,7 +344,7 @@ impl Jobs {
 
     /// The connection ended: what was still open on it has an unknown end.
     pub(crate) fn lost(&self, connection: u64) {
-        for job in self.lock().iter_mut() {
+        for job in &mut self.lock().jobs {
             for row in &mut job.rows {
                 if row.connection == Some(connection) && row.open() {
                     row.state = State::None(Why::ConnectionLost);
@@ -324,8 +354,8 @@ impl Jobs {
     }
 
     pub(crate) fn view(&self, id: &str) -> Option<Value> {
-        let jobs = self.lock();
-        jobs.iter()
+        let kept = self.lock();
+        (kept.jobs.iter())
             .find(|job| job.id == id)
             .map(|job| job.view(Instant::now()))
     }
@@ -464,7 +494,7 @@ pub(crate) fn begin(shared: &Shared, ask: &Ask, actor: Option<&str>) -> Result<V
             .as_ref()
             .and_then(Component::tag)
             .map(|tag| tag.as_str().to_owned()),
-        origin: "administrator".to_owned(),
+        origin: ADMINISTRATOR.to_owned(),
         seconds: (ask.action == Action::Install).then_some(seconds),
         dry_run: ask.dry_run,
     };
@@ -489,6 +519,7 @@ pub(crate) fn begin(shared: &Shared, ask: &Ask, actor: Option<&str>) -> Result<V
         .collect();
     let job = Job {
         id: id.clone(),
+        origin: Origin::Administrator,
         action: ask.action,
         component: component.clone(),
         at: now(),
@@ -497,7 +528,7 @@ pub(crate) fn begin(shared: &Shared, ask: &Ask, actor: Option<&str>) -> Result<V
         rows,
     };
     // Kept before anything is sent, so that no answer comes too early.
-    if !shared.components.add(job) {
+    if !shared.components.lock().add(job) {
         return Err(NotTaken {
             status: StatusCode::CONFLICT,
             code: Code::ComponentBusy,
@@ -558,6 +589,7 @@ pub(crate) fn overview(shared: &Shared) -> Value {
     let requests: Vec<Value> = shared
         .components
         .lock()
+        .jobs
         .iter()
         .rev()
         .filter(|job| job.action != Action::List)

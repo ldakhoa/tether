@@ -420,6 +420,79 @@ fn links_stay_inside_the_device_or_are_refused() {
 }
 
 #[test]
+fn a_simulator_copy_leaves_the_original_host_logs_behind() {
+    let w = world();
+    let logs = w.device.join("data/Library/Logs");
+    let host = w.out.join("Library/Logs/CoreSimulator");
+    let original = host.join(UDID);
+    write(&original.join("old.log"), "host log");
+    symlink(&original, &logs).unwrap();
+    let saved = save(&w).unwrap();
+    let copy = w.out.join("copy");
+    hold(&w.pool, &saved.pin())
+        .unwrap()
+        .copy_to(&copy, true)
+        .unwrap();
+    assert_eq!(
+        std::fs::symlink_metadata(copy.join("data/Library/Logs"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(std::fs::read_link(&logs).unwrap(), original);
+    assert_eq!(
+        std::fs::read_to_string(original.join("old.log")).unwrap(),
+        "host log"
+    );
+
+    // Only the link CoreSimulator made for this particular simulator is transient.
+    std::fs::remove_file(&logs).unwrap();
+    symlink(host.join("other"), &logs).unwrap();
+    let again = seal(
+        &w.pool,
+        "shop@2",
+        &recipe(Platform::Ios),
+        &w.device,
+        facts(),
+    );
+    assert_eq!(again.err(), Some(LINK));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_saved_device_keeps_extended_attributes_on_folders_and_files() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+
+    let w = world();
+    let name = "com.example.test";
+    let value = b"data\0with\0zeros";
+    let paths = ["data/Library", "data/Library/settings"];
+    for path in paths {
+        setxattr(w.device.join(path), name, value, XattrFlags::empty()).unwrap();
+    }
+    let saved = seal_with(
+        &w.pool,
+        "shop@1",
+        &recipe(Platform::Ios),
+        &w.device,
+        facts(),
+        false,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let held = hold(&w.pool, &saved.pin()).unwrap();
+    for clone in [true, false] {
+        let copy = w.out.join(format!("copy{clone}"));
+        held.copy_with(&copy, true, clone).unwrap();
+        for path in paths {
+            let mut buffer = [0u8; 64];
+            let size = getxattr(copy.join(path), name, &mut buffer[..]).unwrap();
+            assert_eq!(&buffer[..size], value);
+        }
+    }
+}
+
+#[test]
 fn an_android_device_is_saved_without_what_belongs_to_one_run_or_one_name() {
     let w = world();
     let avd = w.out.join("a.avd");
@@ -486,4 +559,44 @@ fn a_copy_that_would_fill_the_disk_is_refused() {
     assert_eq!(copier.has_room(&to, 1), Err(NO_ROOM));
     // What the whole copy needs is asked once; after that each file asks for itself.
     assert_eq!(copier.needs, 0);
+}
+
+/// What a hub gives for a booking by name is a device whose files are those of that version.
+#[test]
+fn the_device_a_booking_finds_by_name_is_a_copy_of_the_newest_version() {
+    use super::super::{installed::Installed, report};
+
+    let w = world();
+    save(&w).unwrap();
+    write(&w.device.join("data/Documents/note"), "signed in");
+    seal(
+        &w.pool,
+        "shop@2",
+        &recipe(Platform::Ios),
+        &w.device,
+        facts(),
+    )
+    .unwrap();
+    // One worker for each version, and what each tells the hub about its device.
+    let mut devices = Vec::new();
+    for id in ["shop@1", "shop@2"] {
+        let held = hold(&w.pool, id).unwrap();
+        let files = w.out.join(id);
+        held.copy_to(&files, true).unwrap();
+        let mut worker = report::Reporter::new(w.pool.clone(), Some(held.baseline.clone()), None);
+        let said = worker.read_with(&Installed::default(), 0).0.bounded();
+        devices.push((files, serde_json::to_value(said.device).unwrap()));
+    }
+    let found = |wanted: &str| {
+        let mut rows = devices.clone();
+        rows.retain(|(_, baseline)| report::answers(baseline, wanted));
+        report::keep_newest(&mut rows, wanted, |(_, baseline)| baseline);
+        rows.iter()
+            .map(|(files, _)| std::fs::read_to_string(files.join("data/Documents/note")).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("shop"), ["signed in"]);
+    assert_eq!(found("shop@1"), ["hello"]);
+    assert!(found("shop@3").is_empty());
+    assert!(found("phone").is_empty());
 }

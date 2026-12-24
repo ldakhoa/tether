@@ -5,6 +5,7 @@ import { renderMermaidSVG } from 'beautiful-mermaid'
 // that includes it; `team-simulators.md` is the home page.
 const groups = [
   ['Set up', [
+    ['fleet-lend-and-borrow.md', 'Lend and borrow devices'],
     ['fleet-hub.md', 'Run the hub'],
     ['fleet-macs.md', 'Add and watch Macs'],
     ['fleet-people.md', 'Add people'],

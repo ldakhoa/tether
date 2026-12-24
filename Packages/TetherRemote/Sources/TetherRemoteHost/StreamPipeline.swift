@@ -13,7 +13,8 @@ extension DeviceSession {
     var remoteAccessEnded: Bool { (self as? any RevocableRemoteSession)?.remoteAccessAllowed == false }
 }
 
-/// Turns one device display into a video stream for one client.
+/// Turns one device display into a video stream for one client, or for a program that watches a
+/// device over a fleet hub (`ScreenWatch`).
 ///
 /// Pacing: `FramePacer` limits the sustained rate to the stream's (`SourceRate`) and allows for callback jitter.
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
@@ -58,7 +59,7 @@ actor StreamPipeline {
     private var loadingFoldable3D = false
     private var foldable3DUnavailable = false
     private var frameTask: Task<Void, Never>?
-    private let link: HostLink
+    private let link: any StreamOutput
     /// The rate the stream runs at: at most what the viewer asked for, and above 60 only for a device
     /// that draws faster.
     private var sourceRate: SourceRate
@@ -152,7 +153,7 @@ actor StreamPipeline {
     private let ended: (@Sendable () -> Void)?
 
     init(
-        streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
+        streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: any StreamOutput, maxFPS: Int, maxLongSide: Int,
         preferredCodec: VideoCodec, allowsMjpeg: Bool,
         reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
         videoSettings: BrowserVideoSettings? = nil,
@@ -935,7 +936,7 @@ actor StreamPipeline {
         // An encoder that is dropping pictures has no bits to spare, and `encoderLost` sees to the
         // last picture; a link that is behind needs none added. Waiting for either costs no try.
         let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
-        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.channel.queuedBytes <= congestionLimit,
+        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.queuedBytes <= congestionLimit,
               !foldable || session.display === display,
               let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
         sharpeningsLeft -= 1
@@ -1005,7 +1006,7 @@ actor StreamPipeline {
             awaitingFirstPicture = false
             statisticsLog?("fold \(streamID) \(arrivedMicros) picture")
         }
-        let queued = link.channel.queuedBytes
+        let queued = link.queuedBytes
         let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
         _ = sourceRate.drawn(at: frame.sourceTime)
         let fps = self.fps(for: frame.pixelSize)
@@ -1042,7 +1043,7 @@ actor StreamPipeline {
         var congested = false
         if let delay = pacer.delay(at: now) {
             wait = delay
-        } else if link.channel.queuedBytes > congestionLimit {
+        } else if link.queuedBytes > congestionLimit {
             wait = .milliseconds(8)
             congested = true
             adaptBitrate()
@@ -1141,7 +1142,7 @@ actor StreamPipeline {
 
     private func adaptBitrate() {
         let observation = LinkObservation(
-            sendQueueBytes: UInt64(link.channel.queuedBytes),
+            sendQueueBytes: UInt64(link.queuedBytes),
             clientBacklogBytes: clientBacklog,
             clientDroppedFrames: clientDropped,
             clientLatencyMs: clientLatencyMs,

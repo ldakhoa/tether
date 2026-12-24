@@ -58,7 +58,7 @@ const WRITE: &str = "Cannot write the copy of the device's files. Check the free
 const MOVED: &str = "The device's files changed while they were saved.";
 const BACKING: &str = "A disk of the Android device refers to another file by its full path, which \
      every copy would share.";
-const NO_ROOM: &str = "This volume cannot clone files, and it has too little free space for a full \
+pub const NO_ROOM: &str = "This volume cannot clone files, and it has too little free space for a full \
      copy of the saved device.";
 const TAKEN: &str = "The place for the copy is already in use.";
 
@@ -326,6 +326,22 @@ impl Copier<'_> {
                 || name.starts_with('.'))
     }
 
+    // CoreSimulator links to the host logs for this simulator. Leave that link out of
+    // the image so a new simulator can use its own logs. Never follow the link.
+    fn simulator_logs(&self, path: &str, target: &str) -> bool {
+        let target = Path::new(target);
+        self.expected.is_none()
+            && self.platform == Platform::Ios
+            && path == "data/Library/Logs"
+            && target.is_absolute()
+            && !target.components().any(|part| part == Component::ParentDir)
+            && self.roots.iter().any(|root| {
+                Path::new(root).file_name().is_some_and(|id| {
+                    target.ends_with(Path::new("Library/Logs/CoreSimulator").join(id))
+                })
+            })
+    }
+
     fn keep(&mut self, entry: Entry) -> Result<(), &'static str> {
         if self.entries.len() >= MOST_ENTRIES {
             return Err(TOO_MANY);
@@ -388,6 +404,9 @@ impl Copier<'_> {
                 FileType::Symlink => {
                     let target = readlinkat(from, &name, Vec::new()).map_err(|_| READ)?;
                     let target = target.to_str().map_err(|_| LINK)?;
+                    if self.simulator_logs(&path, target) {
+                        continue;
+                    }
                     let sealed = sealed_link(prefix, target, &self.roots)?;
                     entry.k = 'l';
                     entry.m = 0;
@@ -570,7 +589,7 @@ fn copy_file(source: &OwnedFd, to: &OwnedFd, name: &str, info: &Stat) -> Result<
 /// Copies extended attributes, which `clonefile` takes along for files but a new folder lacks.
 #[cfg(target_os = "macos")]
 fn copy_attributes(from: &OwnedFd, to: &OwnedFd) -> Result<(), &'static str> {
-    use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
+    use rustix::fs::{XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr};
     let mut list = vec![0u8; 64 << 10];
     let length = match flistxattr(from, &mut list[..]) {
         Ok(length) => length,
@@ -582,12 +601,14 @@ fn copy_attributes(from: &OwnedFd, to: &OwnedFd) -> Result<(), &'static str> {
         if name == b"com.apple.provenance" {
             continue;
         }
-        let size = fgetxattr(from, name, &mut [0u8; 0][..]).map_err(|_| READ)?;
+        let size = fgetxattr_query(from, name).map_err(|_| READ)?;
         if size > 16 << 20 {
             return Err(READ);
         }
-        let mut value = vec![0u8; size];
-        let size = fgetxattr(from, name, &mut value[..]).map_err(|_| READ)?;
+        let mut value = vec![0u8; size.max(1)];
+        if fgetxattr(from, name, &mut value[..]).map_err(|_| READ)? != size {
+            return Err(READ);
+        }
         fsetxattr(to, name, &value[..size], XattrFlags::empty()).map_err(|_| WRITE)?;
     }
     Ok(())
@@ -797,6 +818,13 @@ fn sweep(images: &OwnedFd) {
         {
             let _ = remove_tree(images, &name, 0);
         }
+    }
+}
+
+/// Removes what killed saves and removals left in the pool, now and not at the next save.
+pub fn sweep_unfinished(root: &Path) {
+    if let Ok(Some(images)) = images(root, false) {
+        sweep(&images);
     }
 }
 

@@ -45,6 +45,7 @@ pub const STEPS: &[&str] = &[
     "wait_for",
     "rotate",
     "fold",
+    "network",
     "open_url",
     "terminate",
     "launch",

@@ -1,13 +1,14 @@
 //! Recent operational events for the owner of this running hub. Keep only
 //! typed events. Never buffer stderr, which may contain peer-supplied values,
 //! paths, member or computer names. Each hub gets its own bounded journal.
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tether_hub_link::mac::MAX_TAGS;
 
 use crate::status::{self, AskError};
 
@@ -44,6 +45,10 @@ pub(crate) enum Event {
     /// A Mac came back with other tags on some devices; `number` says on how many.
     #[serde(rename = "worker.tags-changed")]
     TagsChanged,
+    /// A Mac nobody saw for as long as `host-retention` allows left the list; `number` is for
+    /// how many days it was away.
+    #[serde(rename = "host.retired")]
+    HostRetired,
     #[serde(rename = "worker.drain-started")]
     Draining,
     #[serde(rename = "worker.drain-ended")]
@@ -175,12 +180,27 @@ pub(crate) enum Event {
     CapacityEmpty,
     #[serde(rename = "capacity.back")]
     CapacityBack,
+    /// The limits of a Mac, or how many of its devices are reserved or warm, changed
+    /// (`counts`: the figures as they are now).
+    #[serde(rename = "capacity.changed")]
+    CapacityChanged,
+    /// A Mac can run a platform (`reason`) again, or no longer.
+    #[serde(rename = "platform.available")]
+    PlatformAvailable,
+    #[serde(rename = "platform.unavailable")]
+    PlatformUnavailable,
+    /// How many requests wait for a Mac changed (`counts`: how many, and the longest wait).
+    #[serde(rename = "queue.changed")]
+    QueueChanged,
     #[serde(rename = "baseline.saved")]
     BaselineSaved,
     #[serde(rename = "baseline.removed")]
     BaselineRemoved,
     #[serde(rename = "baseline.stale")]
     BaselineStale,
+    /// How a holder's request to save its device ended; `reason` is `saved` or why not.
+    #[serde(rename = "baseline.save_ended")]
+    BaselineSaveEnded,
     #[serde(rename = "seed.settle_started")]
     SettleStarted,
     #[serde(rename = "seed.settle_ended")]
@@ -200,10 +220,18 @@ pub(crate) enum Event {
     CleanupRecovered,
     #[serde(rename = "cleanup.abandoned")]
     CleanupAbandoned,
+    /// A lab phone was cleaned (`counts`: how many apps were removed and are missing).
+    #[serde(rename = "lab-phone.cleaned")]
+    PhoneCleaned,
     #[serde(rename = "cleanup.stalled")]
     CleanupStalled,
     #[serde(rename = "device.creation_stalled")]
     CreationStalled,
+    /// A Mac does not use something of its own that it cannot trust (`reason`), and that is over.
+    #[serde(rename = "host.refused")]
+    HostRefused,
+    #[serde(rename = "host.refusal_ended")]
+    HostRefusalEnded,
     /// Names the settings (`keys`) whose values a Mac's owner changed.
     #[serde(rename = "settings.changed")]
     SettingsChanged,
@@ -236,6 +264,16 @@ pub(crate) enum Event {
     /// Gave a device tags or took them off; `number` is how many it has from the hub now.
     #[serde(rename = "admin.device-tagged")]
     AdminDeviceTagged,
+    /// Changed on the fleet page what only the hub's own computer could change before. `reason`
+    /// says what it was about and `keys` which entries, never their values.
+    #[serde(rename = "admin.changed")]
+    AdminChanged,
+    /// A person's account has another address. `label` is the person, and no address is kept.
+    #[serde(rename = "account.email-changed")]
+    AccountEmailChanged,
+    /// A member signed in a command line. `label` is its token.
+    #[serde(rename = "account.cli-login")]
+    AccountCliLogin,
     #[serde(rename = "worker.events-dropped")]
     WorkerDropped,
     #[serde(rename = "worker.events-limited")]
@@ -268,7 +306,7 @@ impl Event {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Detail {
     /// The Mac's id, and the label it had then (for `alert.failed`, the label is the name of
-    /// the destination in alerts.json).
+    /// the destination in alerts.json, and for launch defaults the id of the app).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,9 +340,18 @@ pub(crate) struct More {
     /// Numbers by a short code.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub counts: BTreeMap<String, u32>,
-    /// Names of settings, never their values.
+    /// Names of settings and of what an administrator changed, never their values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// Tags that were given, and tags that were taken off, at most [`MAX_TAGS`] of each. Tags
+    /// are the operator's own labels, which every member sees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    /// What set the event off, where `reason` says something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 impl More {
@@ -312,8 +359,29 @@ impl More {
         *self == Self::default()
     }
 
+    /// The tags `added` and `removed`, each set in order and cut to what an event carries.
+    pub(crate) fn tags(added: BTreeSet<String>, removed: BTreeSet<String>) -> Self {
+        Self {
+            added: added.into_iter().take(MAX_TAGS).collect(),
+            removed: removed.into_iter().take(MAX_TAGS).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The names of settings that changed, each once, in order and cut to what an event carries.
+    pub(crate) fn keys(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let names: BTreeSet<String> = names.into_iter().map(Into::into).collect();
+        Self {
+            keys: names
+                .into_iter()
+                .take(tether_hub_link::protocol::KEYS_LIMIT)
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// Each part that is there, as one word and one text without spaces.
-    fn parts(&self) -> [(&'static str, String); 5] {
+    fn parts(&self) -> [(&'static str, String); 8] {
         let counts: Vec<_> = (self.counts.iter())
             .map(|(code, count)| format!("{code}:{count}"))
             .collect();
@@ -323,6 +391,9 @@ impl More {
             ("baseline", self.baseline.clone().unwrap_or_default()),
             ("counts", counts.join(";")),
             ("keys", self.keys.join(";")),
+            ("added", self.added.join(";")),
+            ("removed", self.removed.join(";")),
+            ("trigger", self.trigger.clone().unwrap_or_default()),
         ]
     }
 }
@@ -461,8 +532,12 @@ impl Durable {
     }
 
     fn add(&mut self, record: Record) {
-        // Each of these is one thing that happened, however alike two of them are.
-        if record.origin.is_some() {
+        // Each of these is one thing that happened, however alike two of them are. Figures that
+        // go back and forth are already said at most once in ten seconds, and joining them would
+        // put the history out of order.
+        if record.origin.is_some()
+            || matches!(record.event, Event::CapacityChanged | Event::QueueChanged)
+        {
             self.push(record);
             return;
         }
@@ -1102,6 +1177,9 @@ pub(crate) const CSV_HEADER: &[&str] = &[
     "baseline",
     "counts",
     "keys",
+    "added",
+    "removed",
+    "trigger",
 ];
 
 /// A value as it may appear on a terminal: controls written as `?`.
@@ -1254,6 +1332,8 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use tether_hub_link::mac::MAX_TAG_LENGTH;
+
     use super::*;
 
     #[test]
@@ -1271,6 +1351,27 @@ mod tests {
 
     fn read(journal: &Journal) -> Snapshot {
         serde_json::from_value(journal.snapshot()).unwrap()
+    }
+
+    #[test]
+    fn a_full_journal_of_the_largest_entries_is_within_what_the_command_reads() {
+        let journal = Journal::default();
+        let long = |first: char| -> BTreeSet<String> {
+            (0..MAX_TAGS)
+                .map(|n| format!("{first}{n:0>width$}", width = MAX_TAG_LENGTH - 1))
+                .collect()
+        };
+        let id = "0".repeat(64);
+        for _ in 0..LIMIT {
+            let mut detail = Detail::mac(&id, Some(&"m".repeat(128))).device(&id);
+            detail.actor = Some(id.clone());
+            detail.number = Some(i64::MAX);
+            detail.more = More::tags(long('a'), long('r'));
+            journal.record_detail(Event::AdminDeviceTagged, Some(u64::MAX), detail);
+        }
+        assert_eq!(read(&journal).entries.len(), LIMIT);
+        let bytes = serde_json::to_vec(&journal.snapshot()).unwrap().len();
+        assert!(bytes < crate::status::LOG_SNAPSHOT_LIMIT, "{bytes}");
     }
 
     #[test]

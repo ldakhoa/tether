@@ -42,6 +42,9 @@ const KEY_REFUSED: &str =
     "This channel key is not valid for this token, or its hold ended. Ask for a channel again.";
 /// What a client hears when the pool forbids a lease channel.
 const POOL_FORBIDS: &str = "The hub's operator does not allow files, ports or commands on these devices. Ask them to add \"files\", \"ports\" or \"commands\" to the pool's allow list.";
+/// What a client hears when only the pool's port list keeps a Mac too old to check it from
+/// offering anything.
+const PORTS_UNCHECKED: &str = "The pool of this Mac names the ports agents may use, and the Mac runs a Tether that cannot check them. Ask its owner to update Tether, or the hub's operator to remove the list.";
 /// What a client hears on a held lab phone: the phone keeps nothing from a hold.
 const LAB_PHONE: &str = "Files and ports are not available on a lab phone.";
 /// What a guest hears when the booking's owner did not hand over anything its lease channel offers.
@@ -121,6 +124,28 @@ impl Scope {
     pub(super) fn activity(&self) -> &Activity {
         &self.activity
     }
+
+    /// Where the hold's screen is reached. It ends with this scope and counts as its activity.
+    pub(super) fn screen(
+        &self,
+        summary: &Value,
+        lease: &crate::fleet::AgentLease<'_>,
+    ) -> Option<super::screen::Doorway> {
+        Some(super::screen::Doorway {
+            target: lease.channel_target()?,
+            cancel: self.cancel.clone(),
+            activity: self.activity.clone(),
+            lab: summary["lab"].is_object(),
+            android: is_android(summary),
+            open: Default::default(),
+        })
+    }
+}
+
+fn is_android(summary: &Value) -> bool {
+    summary["platform"]
+        .as_str()
+        .is_some_and(|platform| platform.eq_ignore_ascii_case("android"))
 }
 
 impl Drop for Scope {
@@ -154,10 +179,9 @@ pub(super) fn grant(
     };
     // What the Mac offers, narrowed by its pool: never the device row's capabilities, which the
     // Mac wrote.
-    let android = summary["platform"]
-        .as_str()
-        .is_some_and(|platform| platform.eq_ignore_ascii_case("android"));
+    let android = is_android(summary);
     let mut allow = scope.shared.lease_allowed(&target, android);
+    allow.retain(|feature| feature.is_in_channel());
     if let Some(guest) = guest
         && !allow.is_empty()
     {
@@ -167,7 +191,11 @@ pub(super) fn grant(
         }
     }
     if allow.is_empty() {
-        return failed(if scope.shared.lease_offered(&target.host, android) {
+        let in_channel =
+            |feature: Feature| feature.is_in_channel() && (android || !feature.is_android_only());
+        return failed(if scope.shared.lease_ports_unchecked(&target) {
+            PORTS_UNCHECKED
+        } else if scope.shared.lease_offered(&target.host, in_channel) {
             POOL_FORBIDS
         } else if scope.shared.is_without_a_mac(&target.host) {
             lease::NOT_ON_LINUX

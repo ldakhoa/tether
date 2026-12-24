@@ -260,6 +260,16 @@ pub enum Channel {
     Webhook,
 }
 
+impl Channel {
+    /// The word `alerts.json` has for it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Channel::Slack => "slack",
+            Channel::Webhook => "webhook",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -276,6 +286,9 @@ struct Entry {
     events: Vec<String>,
     #[serde(default)]
     secret_file: Option<PathBuf>,
+    /// The secret itself, as the fleet page saves it.
+    #[serde(default)]
+    secret: Option<String>,
     #[serde(default)]
     private: bool,
 }
@@ -307,6 +320,16 @@ impl std::fmt::Debug for Destination {
 }
 
 impl Destination {
+    /// Whether what it is sent is signed.
+    pub(crate) fn signed(&self) -> bool {
+        self.secret.is_some()
+    }
+
+    /// Whether its secret is in a file of its own, which only the operator writes.
+    pub(crate) fn has_secret_file(&self) -> bool {
+        self.secret_path.is_some()
+    }
+
     /// The host it is sent to, which is all `alerts list` shows of the URL.
     pub fn host(&self) -> &str {
         crate::webhooks::destination(&self.url).map_or("", |(host, _)| host)
@@ -324,7 +347,7 @@ pub struct Config {
 }
 
 impl Config {
-    fn named(&self, name: &str) -> Option<&Destination> {
+    pub(crate) fn named(&self, name: &str) -> Option<&Destination> {
         self.destinations
             .iter()
             .find(|destination| destination.name == name)
@@ -360,10 +383,24 @@ pub fn load(folder: &Path) -> Result<Config, String> {
     }
     private_file(&path, CONFIG)?;
     let bytes = std::fs::read(&path).map_err(|_| format!("Could not read {CONFIG}."))?;
-    let file: File = serde_json::from_slice(&bytes).map_err(|_| {
+    parse(folder, &bytes)
+}
+
+/// Whether `name` can be the name of a destination.
+pub(crate) fn is_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Reads `bytes` as the `alerts.json` of `folder`.
+pub(crate) fn parse(folder: &Path, bytes: &[u8]) -> Result<Config, String> {
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(format!("{CONFIG} must be a file of at most 64 KiB."));
+    }
+    let file: File = serde_json::from_slice(bytes).map_err(|_| {
         format!(
             "{CONFIG} must be {{\"destinations\": [...]}} with name, type, url, events and, for a \
-             webhook, secret_file and private. See docs/fleet-alerts.md."
+             webhook, secret_file or secret, and private. See docs/fleet-alerts.md."
         )
     })?;
     if file.destinations.len() > MAX_DESTINATIONS {
@@ -375,13 +412,7 @@ pub fn load(folder: &Path) -> Result<Config, String> {
     let mut destinations = Vec::new();
     for (index, entry) in file.destinations.into_iter().enumerate() {
         let at = format!("Destination {} in {CONFIG}", index + 1);
-        if entry.name.is_empty()
-            || entry.name.len() > 64
-            || !entry
-                .name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        {
+        if !is_name(&entry.name) {
             return Err(format!(
                 "{at}: use a name of letters, digits and -, at most 64."
             ));
@@ -412,19 +443,28 @@ pub fn load(folder: &Path) -> Result<Config, String> {
             return Err(format!("{at}: list the alerts it gets in events."));
         }
         let secret_path = entry.secret_file.as_ref().map(|file| folder.join(file));
-        let secret = match (&entry.secret_file, entry.channel) {
-            (None, _) => None,
-            (Some(_), Channel::Slack) => {
-                return Err(format!("{at}: only a webhook takes a secret_file."));
+        let secret = match (&entry.secret_file, &entry.secret) {
+            (None, None) => None,
+            _ if entry.channel == Channel::Slack => {
+                return Err(format!("{at}: only a webhook takes a secret."));
             }
-            (Some(file), Channel::Webhook) => {
+            (Some(_), Some(_)) => {
+                return Err(format!("{at}: give secret_file or secret, not both."));
+            }
+            (None, Some(secret)) => {
+                if !is_secret(secret) {
+                    return Err(format!("{at}: use a secret of one line, up to 512 bytes."));
+                }
+                Some(secret.as_bytes().to_vec())
+            }
+            (Some(file), None) => {
                 let file = folder.join(file);
                 let what = format!("the secret file of {}", entry.name);
                 private_file(&file, &what)?;
                 let text = std::fs::read_to_string(&file)
                     .map_err(|_| format!("Could not read {what}."))?;
                 let secret = text.trim();
-                if secret.is_empty() || secret.len() > 512 || secret.chars().any(char::is_control) {
+                if !is_secret(secret) {
                     return Err(format!("{what} must hold one line of up to 512 bytes."));
                 }
                 Some(secret.as_bytes().to_vec())
@@ -441,6 +481,31 @@ pub fn load(folder: &Path) -> Result<Config, String> {
         });
     }
     Ok(Config { destinations })
+}
+
+/// One line of up to 512 bytes, without spaces around it.
+fn is_secret(text: &str) -> bool {
+    (1..=512).contains(&text.len()) && text.trim() == text && !text.chars().any(char::is_control)
+}
+
+/// What the running alerts share with the fleet page.
+#[derive(Default)]
+pub(crate) struct Desk {
+    /// The destinations in force.
+    pub config: Arc<std::sync::RwLock<Config>>,
+    /// How the hub reaches them, once it sends alerts at all.
+    network: std::sync::OnceLock<Arc<dyn Network>>,
+}
+
+impl Desk {
+    pub(crate) fn network(&self) -> Option<Arc<dyn Network>> {
+        self.network.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reach(&self, network: Arc<dyn Network>) {
+        let _ = self.network.set(network);
+    }
 }
 
 /// How long after its last report a Mac's low disk is taken to have ended. A Mac reports low disk
@@ -488,6 +553,7 @@ pub(crate) fn uses(event: Event, detail: &Detail) -> bool {
         Event::Connected
         | Event::Disconnected
         | Event::Removed
+        | Event::HostRetired
         | Event::DeviceQuarantined
         | Event::DeviceAbsent
         | Event::DiskPressure
@@ -505,6 +571,8 @@ pub(crate) fn uses(event: Event, detail: &Detail) -> bool {
         | Event::DeviceForeign
         | Event::DeviceForeignState
         | Event::DeviceForeignEnded
+        | Event::HostRefused
+        | Event::HostRefusalEnded
         | Event::MemoryPressure => detail.mac.is_some(),
         Event::Refused => detail.mac.is_some() && detail.reason.as_deref() == Some("token-expired"),
         Event::ReloadFailed
@@ -530,6 +598,7 @@ fn settings_file(reason: Option<&str>) -> String {
         Some("alerts-json") => CONFIG.to_owned(),
         Some("settings-json") => crate::settings::FILE.to_owned(),
         Some("launch-defaults-json") => crate::launch_defaults::FILE.to_owned(),
+        Some("device-pools-json") => crate::fleet::pools::FILE.to_owned(),
         Some("hub-json") | None => "hub.json".to_owned(),
         Some(other) => other.to_owned(),
     }
@@ -592,7 +661,14 @@ impl Watch {
 
     /// Alerts reach destination `name` again.
     pub(crate) fn delivered(&mut self, name: &str) {
-        self.standing.delivered(name);
+        self.standing.delivered(name, crate::fleet::now());
+    }
+
+    /// When destination `name` took an alert last, and when and why one was given up since.
+    pub(crate) fn destination(&self, name: &str) -> (Option<i64>, Option<(i64, Option<String>)>) {
+        let (delivered, failed) = self.standing.destination(name);
+        let failed = failed.map(|(at, reason)| (at, reason.map(str::to_owned)));
+        (delivered, failed)
     }
 
     /// Reads the events recorded since the last call.
@@ -663,7 +739,7 @@ impl Watch {
                 self.pressure.remove(mac);
                 self.memory_known.remove(mac);
             }
-            (Event::Removed, Some(mac)) => {
+            (Event::Removed | Event::HostRetired, Some(mac)) => {
                 self.quiet(mac, false);
                 self.pressure.remove(mac);
                 self.memory_known.remove(mac);
@@ -1487,7 +1563,8 @@ pub(crate) async fn run(
 ) {
     let folder = shared.history.path().parent().map(Path::to_path_buf);
     let Some(folder) = folder else { return };
-    let config = Arc::new(std::sync::RwLock::new(Config::default()));
+    let config = shared.alerts.config.clone();
+    let _ = shared.alerts.network.set(network.clone());
     let (wake, woken) = tokio::sync::watch::channel(0u64);
     let sender = tokio::spawn(delivery::run(
         shared.clone(),
@@ -1570,10 +1647,7 @@ pub(crate) async fn command(
                     format!(
                         "{}\t{}\t{}\t{}{}",
                         destination.name,
-                        match destination.channel {
-                            Channel::Slack => "slack",
-                            Channel::Webhook => "webhook",
-                        },
+                        destination.channel.name(),
                         destination.host(),
                         events.join(","),
                         if destination.private { "\tprivate" } else { "" }
@@ -1589,20 +1663,23 @@ pub(crate) async fn command(
             let network = delivery::Internet::new()
                 .map_err(|_| "Could not set up TLS for alerts.".to_owned())?;
             let sent = test(&network, destination, None).await;
-            match sent {
-                Sent::Delivered => write(out, format!("Sent a test alert to {name}.")),
-                Sent::Retry => Err(format!(
-                    "{name} did not answer in time, or answered with a server error."
-                )),
-                Sent::Rejected => Err(format!(
-                    "{name} turned the test alert away or answered with a redirect, which is not followed."
-                )),
-                Sent::Private => Err(format!(
-                    "{name} is on a private address; add \"private\": true to it in {CONFIG} if that is intended."
-                )),
-            }
+            write(out, told(name, sent)?)
         }
     }
+}
+
+/// What became of a test alert to `name`, in a sentence.
+pub(crate) fn told(name: &str, sent: Sent) -> Result<String, String> {
+    Err(match sent {
+        Sent::Delivered => return Ok(format!("Sent a test alert to {name}.")),
+        Sent::Retry => format!("{name} did not answer in time, or answered with a server error."),
+        Sent::Rejected => format!(
+            "{name} turned the test alert away or answered with a redirect, which is not followed."
+        ),
+        Sent::Private => format!(
+            "{name} is on a private address; add \"private\": true to it in {CONFIG} if that is intended."
+        ),
+    })
 }
 
 /// Sends a test alert to `destination` now, outside the queue.

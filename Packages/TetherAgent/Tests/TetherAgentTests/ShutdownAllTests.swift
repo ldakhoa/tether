@@ -46,6 +46,8 @@ struct ShutdownAllTests {
         #expect(await registry.devices().filter(\.isBooted).count == 2)
         try await host.shutdownStarted(deviceId: "FAKE-IPAD", registration: start, useId: nil)
         #expect(await registry.devices().filter(\.isBooted).map(\.id) == ["FAKE-IPHONE"])
+        let stop = DeviceStop(id: "FAKE-IPAD", cause: .asked(.shutdownAll))
+        #expect(await registry.registeredDevices(newsAfter: 0).news == [.stopped(stop)])
         // Off already is what was asked for.
         try await host.shutdownStarted(deviceId: "FAKE-IPAD", registration: start, useId: nil)
 

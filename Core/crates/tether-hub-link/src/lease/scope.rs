@@ -24,6 +24,10 @@
 //! hold like the channel's own: one at a time with them, marked, waited for and quarantined the
 //! same way.
 //!
+//! The hold's screen ([`super::screen`]) has a socket of its own beside the channel, and takes
+//! turns with the hold's tool calls ([`super::turn`]). The hold waits for it, and so for the last
+//! finger to be lifted, as it waits for an operation.
+//!
 //! Port rules ([`super::ports`]) end with the hold too, before the device is released, and a
 //! device that does not confirm it is quarantined while Tether tries again. They need no marker
 //! on the disk: each belongs to a socket of this process, and ends with it in a crash.
@@ -55,6 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
@@ -64,15 +69,20 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::activity::Activity;
 use super::markers::{self, HoldMarkers, Leftover, LeftoverKind, Until, Wait};
+use super::port_list::PortList;
 use super::ports::Ports;
+use super::screen::{INPUT_GOES_ON, Options, Screen};
 use super::server::{self, LeaseDevice};
 use super::store::{self, FreeSpace, Reserved, Store};
+use super::turn::{Guard, Turn};
 use super::{
     CLEANUP_LIMIT, DeviceOperation, Feature, MAX_STREAMS, OLD_HUB, QUARANTINED, QUARANTINED_PORTS,
     QUARANTINED_RESTART, QUARANTINED_RESTART_TIMED_OUT, QUARANTINED_RUNNING, QUARANTINED_TIMED_OUT,
     QUARANTINED_UNSURE, STALL, TOOL,
 };
-use crate::agent::{ClaimError, DeviceAgent, Rebuilt, Reply, Request, build};
+use crate::agent::{
+    ClaimError, DeviceAgent, Rebuilt, Reply, Request, SAVE_BASELINE, SAVE_REFUSED, build, restart,
+};
 use crate::lab::{LAB_CLEANING, LAB_READY, LAB_UNFINISHED, valid_alias};
 use crate::protocol::DeviceSummary;
 
@@ -85,6 +95,8 @@ pub struct LeaseConfig {
     pub folder: PathBuf,
     /// What a hold may do through a channel; empty offers none.
     pub features: Vec<Feature>,
+    /// The ports of a held device that port rules may use; None for any.
+    pub ports: Option<PortList>,
     /// The free disk space, in bytes, that files kept for a hold and copies to its device leave.
     pub keep_free: u64,
 }
@@ -103,7 +115,7 @@ pub const SLOT_WAIT: Duration = Duration::from_secs(8);
 const NO_MARKER: &str =
     "Tether could not prepare this hold on the Mac. Check the Mac's free space and try again.";
 /// What a build hears when the Mac cannot write the marker for it.
-const NO_BUILD_MARKER: &str =
+pub(crate) const NO_BUILD_MARKER: &str =
     "Tether could not prepare this on the Mac. Check the Mac's free space and try again.";
 /// The pauses between tries to delete a quarantined hold's files.
 const REMOVE_RETRIES: [Duration; 5] = [
@@ -123,6 +135,8 @@ pub struct Delivery {
     pub socket: Box<dyn Io>,
     /// What the hub allows on it, already narrowed to what the Mac offers.
     pub allow: Vec<Feature>,
+    /// The ports the Mac's pool allows port rules to use; None for any.
+    pub pool_ports: Option<PortList>,
     /// Counts the channel against the connector's circuits while it lives.
     pub permit: Option<OwnedSemaphorePermit>,
 }
@@ -131,6 +145,7 @@ pub struct Registry {
     session: PathBuf,
     _lock: std::fs::File,
     features: Vec<Feature>,
+    ports: Option<PortList>,
     keep_free: u64,
     free: FreeSpace,
     stall: Duration,
@@ -153,6 +168,8 @@ struct Slot {
     /// None while the hold has a channel.
     deliver: Option<oneshot::Sender<Delivery>>,
     activity: Activity,
+    /// None on a device or a Mac that offers no screen.
+    screen: Option<Arc<Screen>>,
 }
 
 /// The devices of one lease folder kept from new holds, for every registry of this process.
@@ -386,6 +403,7 @@ impl Registry {
             session,
             _lock: lock_file,
             features,
+            ports: config.ports.clone(),
             keep_free: config.keep_free,
             free,
             stall,
@@ -612,6 +630,31 @@ impl Registry {
         Some(lock(&self.slots).get(circuit)?.activity.clone())
     }
 
+    /// The screen of the hold on agent circuit `circuit`. None for a hold that is not claimed here
+    /// or has none.
+    pub(crate) fn screen(&self, circuit: &str) -> Option<Arc<Screen>> {
+        lock(&self.slots).get(circuit)?.screen.clone()
+    }
+
+    /// Serve `socket` as the screen of the hold on `circuit`, which waits for it before it
+    /// releases the device. A socket that comes after the hold's end is dropped. `kept` lives as
+    /// long as the socket is served.
+    pub(crate) fn serve_screen(
+        &self,
+        circuit: &str,
+        socket: Box<dyn Io>,
+        options: Options,
+        kept: impl Send + 'static,
+    ) {
+        // Under the lock: a hold that ends takes its slot away first and then waits.
+        if let Some(screen) = lock(&self.slots)
+            .get(circuit)
+            .and_then(|slot| slot.screen.as_ref())
+        {
+            screen.spawn(socket, options, kept);
+        }
+    }
+
     /// As [`Self::take_slot`], but waits up to [`SLOT_WAIT`] for a hold whose last channel, or
     /// an operation it started, is still ending. Gives none at once for a hold that is not
     /// claimed here, and as soon as the hold ends.
@@ -733,7 +776,7 @@ enum Cleanup {
     Done,
     /// An operation on the device did not end in time; the files wait for it.
     Running {
-        operations: [TaskTracker; 2],
+        operations: [TaskTracker; 3],
         store: Option<Arc<Store>>,
     },
     /// The files could not be deleted.
@@ -767,10 +810,16 @@ struct ScopeState {
     /// The builds of the hub the device works with. Apart from `operations`, which a channel that
     /// ended waits for before the hold takes the next one.
     builds: TaskTracker,
+    /// The hold's screen socket, until its fingers are lifted.
+    screens: TaskTracker,
+    /// Whose turn it is on the device: the hold's tool calls or its screen's input.
+    turn: Turn,
     /// The hold's installs ([`server::Channel::installs`]).
     installs: Arc<std::sync::atomic::AtomicU64>,
     /// The hold's one operation on the device ([`server::Channel::on_device`]).
     on_device: Arc<tokio::sync::Mutex<()>>,
+    /// Kept from the moment the held device is being saved until the hold is over.
+    saved: Option<(tokio::sync::OwnedMutexGuard<()>, Guard)>,
     task: Option<JoinHandle<()>>,
     store: Option<Arc<Store>>,
     /// The hold's markers on the disk, from its start.
@@ -809,6 +858,22 @@ impl ScopedAgent {
             self.registry.keep_free,
         );
         let (deliver, mut delivery) = oneshot::channel();
+        let device = self.inner.lease_device();
+        let screen = device
+            .as_ref()
+            .filter(|_| self.registry.features.contains(&Feature::Screen))
+            .and_then(|device| device.screen())
+            .map(|device| {
+                Arc::new(Screen {
+                    device,
+                    agent: self.inner.clone(),
+                    turn: state.turn.clone(),
+                    activity: state.activity.clone(),
+                    cancel: state.cancel.clone(),
+                    tasks: state.screens.clone(),
+                    one: Arc::new(Semaphore::new(1)),
+                })
+            });
         {
             let mut slots = lock(&self.registry.slots);
             if slots.len() >= MAX_SLOTS {
@@ -817,6 +882,7 @@ impl ScopedAgent {
             let slot = Slot {
                 deliver: Some(deliver),
                 activity: state.activity.clone(),
+                screen,
             };
             slots.insert(self.circuit.clone(), slot);
         }
@@ -825,12 +891,11 @@ impl ScopedAgent {
         let operations = state.operations.clone();
         let installs = state.installs.clone();
         let on_device = state.on_device.clone();
-        let device = self.inner.lease_device();
         let ports = device
             .as_ref()
             .filter(|_| self.registry.features.contains(&Feature::Ports))
             .and_then(|device| device.ports())
-            .map(|device| Ports::new(device, activity.clone()));
+            .map(|device| Ports::new(device, activity.clone(), self.registry.ports.clone()));
         state.ports = ports.clone();
         let registry = self.registry.clone();
         let circuit = self.circuit.clone();
@@ -853,6 +918,7 @@ impl ScopedAgent {
                         store: channel_store.clone(),
                         device: device.clone(),
                         allow: delivery.allow,
+                        pool_ports: delivery.pool_ports,
                         cancel: cancel.clone(),
                         stall: registry.stall,
                         operations: operations.clone(),
@@ -880,6 +946,14 @@ impl ScopedAgent {
             }
         }));
         Ok(())
+    }
+
+    /// The turn for a tool call, or what it hears while the hold's screen has it.
+    fn turn(&self) -> Result<Guard, Reply> {
+        let turn = lock(&self.state).turn.call();
+        turn.ok_or_else(|| Reply::Failed {
+            message: INPUT_GOES_ON.into(),
+        })
     }
 
     /// Have the device work with `build` as an operation of the channel would ([`server::run`]):
@@ -948,7 +1022,11 @@ impl ScopedAgent {
                 state.task.take(),
                 state.store.take(),
                 state.ports.take(),
-                [state.operations.clone(), state.builds.clone()],
+                [
+                    state.operations.clone(),
+                    state.builds.clone(),
+                    state.screens.clone(),
+                ],
             )
         };
         let deadline = tokio::time::Instant::now() + CLEANUP_LIMIT;
@@ -1058,15 +1136,44 @@ impl DeviceAgent for ScopedAgent {
                 message: OLD_HUB.into(),
             };
         }
+        if request.tool == SAVE_BASELINE {
+            // Nothing else may change the device from here on: no command, copy or install runs
+            // now and no finger is down, and after a save that began none of them starts until
+            // the hold is over.
+            let (one, turn) = {
+                let state = lock(&self.state);
+                (state.on_device.clone().try_lock_owned(), state.turn.call())
+            };
+            let kept = match (one, turn) {
+                (Ok(one), Some(turn)) => (one, turn),
+                (one, _) => {
+                    let busy = one.map_or(server::DEVICE_BUSY, |_| INPUT_GOES_ON);
+                    return Reply::Failed {
+                        message: format!(
+                            "{SAVE_REFUSED}{busy} Nothing was saved, and the hold goes on."
+                        ),
+                    };
+                }
+            };
+            let reply = self.inner.call(request, cancel).await;
+            if matches!(reply, Reply::Done { .. }) {
+                lock(&self.state).saved = Some(kept);
+            }
+            return reply;
+        }
+        let turn = match self.turn() {
+            Ok(turn) => turn,
+            Err(refused) => return refused,
+        };
         let Some(build) = self.inner.kept_build(&request) else {
             return self.inner.call(request, cancel).await;
         };
         let inner = self.inner.clone();
-        self.run_build(
-            &build,
-            false,
-            async move { inner.call(request, cancel).await },
-        )
+        self.run_build(&build, false, async move {
+            // With the work, which goes on when the request is cut off.
+            let _turn = turn;
+            inner.call(request, cancel).await
+        })
         .await
         .unwrap_or_else(|failed| failed.reply)
     }
@@ -1076,12 +1183,15 @@ impl DeviceAgent for ScopedAgent {
     }
 
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply {
+        let turn = match self.turn() {
+            Ok(turn) => turn,
+            Err(refused) => return refused,
+        };
         let (inner, staged) = (self.inner.clone(), build.clone());
-        self.run_build(
-            build,
-            false,
-            async move { inner.install(&staged, cancel).await },
-        )
+        self.run_build(build, false, async move {
+            let _turn = turn;
+            inner.install(&staged, cancel).await
+        })
         .await
         .unwrap_or_else(|failed| failed.reply)
     }
@@ -1090,16 +1200,30 @@ impl DeviceAgent for ScopedAgent {
         &self,
         build: &build::Staged,
         app: &str,
+        settings: &Map<String, Value>,
         cancel: CancellationToken,
     ) -> Rebuilt {
+        let turn = match self.turn() {
+            Ok(turn) => turn,
+            Err(reply) => {
+                return Rebuilt {
+                    reply,
+                    changed: false,
+                };
+            }
+        };
         let (inner, staged, app) = (self.inner.clone(), build.clone(), app.to_owned());
+        let settings = settings.clone();
         self.run_build(build, true, async move {
-            inner.restart_with_build(&staged, &app, cancel).await
+            let _turn = turn;
+            inner
+                .restart_with_build(&staged, &app, &settings, cancel)
+                .await
         })
         .await
         .unwrap_or_else(|mut failed| {
             if let (false, Reply::Failed { message }) = (failed.changed, &mut failed.reply) {
-                message.push_str(" Nothing was restarted.");
+                message.push_str(restart::NOTHING_RESTARTED);
             }
             failed
         })

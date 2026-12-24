@@ -341,6 +341,62 @@ pub(crate) fn has_certificate(folder: &Path) -> bool {
         .is_ok_and(|dir| matches!(load(&dir), Ok(Some(_))))
 }
 
+/// What an administrator may see of the certificate from afar: its names and dates and how it is
+/// renewed. Null without one. Keys, files and the DNS provider stay out of it.
+pub(crate) fn overview(folder: &Path) -> serde_json::Value {
+    let record = match folder
+        .canonicalize()
+        .map_err(|_| CONFIG)
+        .and_then(|dir| load(&dir))
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return serde_json::Value::Null,
+        Err(problem) => return json!({"problem": problem}),
+    };
+    let current = &record.current;
+    let names = operator_file(&current.chain, false, MAX_CHAIN)
+        .and_then(|pem| names(&pem))
+        .unwrap_or_default();
+    json!({
+        "origin": record.origin,
+        "names": names,
+        // The certificate in use was made at the last renewal that worked.
+        "issued": current.issued,
+        "expires": current.expires,
+        "renewal": match (record.paused, &current.managed) {
+            (true, _) => "paused",
+            (false, Some(_)) => "automatic",
+            (false, None) => "by_hand",
+        },
+        "renew_soon": current.due(crate::fleet::now()),
+        "problem": null,
+    })
+}
+
+/// The names and addresses the first certificate of `pem` is for.
+fn names(pem: &[u8]) -> Option<Vec<String>> {
+    use x509_parser::extensions::GeneralName;
+    let certificates = certs(pem).ok()?;
+    let (_, leaf) = x509_parser::parse_x509_certificate(certificates.first()?.as_ref()).ok()?;
+    let listed = leaf.subject_alternative_name().ok()??;
+    Some(
+        (listed.value.general_names.iter())
+            .filter_map(|name| match name {
+                GeneralName::DNSName(name) => Some((*name).to_owned()),
+                GeneralName::IPAddress(bytes) => match bytes.len() {
+                    4 => <[u8; 4]>::try_from(*bytes)
+                        .ok()
+                        .map(|bytes| std::net::IpAddr::from(bytes).to_string()),
+                    _ => <[u8; 16]>::try_from(*bytes)
+                        .ok()
+                        .map(|bytes| std::net::IpAddr::from(bytes).to_string()),
+                },
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 fn load(dir: &Path) -> Result<Option<Manifest>, &'static str> {
     let path = dir.join(MANIFEST);
     match path.symlink_metadata() {
@@ -735,4 +791,59 @@ async fn run_with(
         }
     }
     valid.map_err(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_an_administrator_sees_of_the_certificate_says_nothing_of_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(overview(folder.path()).is_null(), "there is none yet");
+
+        let (chain, _) = fake::certificate("fleet.example.com", "Test issuer");
+        assert_eq!(names(chain.as_bytes()).unwrap(), ["fleet.example.com"]);
+        let (address, _) = fake::certificate("192.0.2.4", "Test issuer");
+        assert_eq!(names(address.as_bytes()).unwrap(), ["192.0.2.4"]);
+        let chain = fake::write(&folder.path().join("chain.pem"), &chain, 0o600);
+        let now = crate::fleet::now();
+        let mut record = Manifest {
+            version: 1,
+            origin: "https://fleet.example.com".into(),
+            current: Version {
+                chain,
+                key: folder.path().join("key.pem"),
+                ca: None,
+                fingerprint: "a fingerprint".into(),
+                chain_hash: "a checksum".into(),
+                ca_hash: None,
+                issued: now - 80 * DAY,
+                expires: now + 10 * DAY,
+                managed: None,
+            },
+            previous: None,
+            paused: false,
+        };
+        save(folder.path(), &record).unwrap();
+        let seen = overview(folder.path());
+        assert_eq!(
+            seen,
+            json!({
+                "origin": "https://fleet.example.com", "names": ["fleet.example.com"],
+                "issued": now - 80 * DAY, "expires": now + 10 * DAY,
+                "renewal": "by_hand", "renew_soon": true, "problem": null,
+            })
+        );
+        record.paused = true;
+        record.current.expires = now + 60 * DAY;
+        save(folder.path(), &record).unwrap();
+        let seen = overview(folder.path());
+        assert_eq!(seen["renewal"], "paused");
+        assert_eq!(seen["renew_soon"], false);
+
+        // A file that is not in order is said to be so, without its place.
+        fake::write(&folder.path().join(MANIFEST), "{", 0o600);
+        assert_eq!(overview(folder.path()), json!({"problem": CONFIG}));
+    }
 }

@@ -225,13 +225,7 @@ fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
     }
     for (key, field) in fields {
         let valid = match key.as_str() {
-            "id" | "label" | "role" => field.as_str().is_some_and(|text| {
-                !text.trim().is_empty()
-                    && text.len() <= 128
-                    && !text.chars().any(char::is_control)
-                    && !text.contains("${")
-                    && !text.contains(['\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}'])
-            }),
+            "id" | "label" | "role" => field.as_str().is_some_and(plain),
             "exact" => field == true,
             "within" => field
                 .as_f64()
@@ -243,6 +237,27 @@ fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
         }
     }
     Some(json!([{"op":"replace","path":path,"value":value}]))
+}
+
+/// A name as a flow can hold it: short, visible and without a variable.
+fn plain(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= 128
+        && !text.chars().any(char::is_control)
+        && !text.contains("${")
+        && !text.contains(['\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}'])
+}
+
+/// The plain names among `names` that `value` has, or None without any. The rest is dropped.
+fn named(value: &Value, names: &[&str]) -> Option<Value> {
+    let kept: serde_json::Map<String, Value> = names
+        .iter()
+        .filter_map(|name| {
+            let text = value[*name].as_str().filter(|text| plain(text))?;
+            Some(((*name).to_owned(), json!(text)))
+        })
+        .collect();
+    (!kept.is_empty()).then_some(Value::Object(kept))
 }
 
 fn failed_checks(step: &Value, index: usize) -> Option<Value> {
@@ -279,6 +294,10 @@ fn failed_checks(step: &Value, index: usize) -> Option<Value> {
             .filter(|line| (1..=1_000_000).contains(line))
         {
             check["line"] = json!(line);
+        }
+        // What the check asks for, from a runner that may share it.
+        if let Some(expected) = named(&item["expected"], &["id", "text", "role"]) {
+            check["expected"] = expected;
         }
         result.push(check);
     }
@@ -318,6 +337,9 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
             .filter_map(|item| {
                 let yaml = text(item, "yaml", 2048)?;
                 let mut suggestion = json!({"yaml":yaml});
+                if let Some(element) = named(&item["element"], &["id", "label", "role"]) {
+                    suggestion["element"] = element;
+                }
                 if fields["status"] == "failed"
                     && fields["failureKind"] == "product"
                     && index + 1 == rows.len()
@@ -871,6 +893,42 @@ mod reporting_tests {
         let row = report(&old);
         assert_eq!(row["expectations"], json!([check]));
         assert!(row.get("removeLines").is_none());
+    }
+
+    #[test]
+    fn a_report_keeps_plain_names_of_the_element_and_the_check_and_nothing_else() {
+        let step = json!({
+            "index":0,"name":"tap","status":"failed","effect":"failed","durationMs":1,
+            "suggestions":[
+                {"yaml":"{\"id\":\"save\"}","element":{"id":"save","label":"Save","role":"Button","value":"typed"}},
+                {"yaml":"{\"id\":\"other\"}","element":{"label":"a".repeat(129),"role":"two\nlines"}},
+                {"yaml":"{\"id\":\"old\"}"},
+            ],
+            "expectations":[
+                {"group":"appear","entry":1,"before":false,"numeric":false,"expected":{"text":"Saved","role":"text","found":"typed"}},
+                {"group":"appear","entry":2,"before":false,"numeric":false,"expected":{"text":"${NAME}"}},
+                {"group":"gone","entry":1,"before":false,"numeric":false,"expected":"Saved"},
+            ],
+        });
+        let row = steps(&json!({"status":"failed","failureKind":"product","steps":[step]}))
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            row["suggestions"][0]["element"],
+            json!({"id":"save","label":"Save","role":"Button"})
+        );
+        assert_eq!(
+            row["expectations"][0]["expected"],
+            json!({"text":"Saved","role":"text"})
+        );
+        for bare in [
+            &row["suggestions"][1],
+            &row["suggestions"][2],
+            &row["expectations"][1],
+            &row["expectations"][2],
+        ] {
+            assert!(bare.get("element").is_none() && bare.get("expected").is_none());
+        }
     }
 
     #[test]

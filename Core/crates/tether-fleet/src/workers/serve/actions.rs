@@ -198,8 +198,9 @@ pub struct Host {
     pub leases: PathBuf,
     /// The Android versions this machine has images for.
     pub runtimes: Vec<String>,
-    /// The pool's saved devices and recipes, for a worker of a pool that has them.
-    pub baselines: Option<Arc<Mutex<Reporter>>>,
+    /// The pool and who reports its saved devices and recipes, for a worker of a pool that has
+    /// them.
+    pub baselines: Option<(PathBuf, Arc<Mutex<Reporter>>)>,
     pub output: Arc<Output>,
     told: Mutex<Told>,
 }
@@ -213,7 +214,7 @@ pub struct Parts {
     pub device: DeviceSummary,
     pub leases: PathBuf,
     pub runtimes: Vec<String>,
-    pub baselines: Option<Reporter>,
+    pub baselines: Option<(PathBuf, Reporter)>,
     pub output: Arc<Output>,
 }
 
@@ -229,7 +230,7 @@ impl Host {
             runtimes: parts.runtimes,
             baselines: parts
                 .baselines
-                .map(|reporter| Arc::new(Mutex::new(reporter))),
+                .map(|(pool, reporter)| (pool, Arc::new(Mutex::new(reporter)))),
             output: parts.output,
             told: Mutex::default(),
         })
@@ -296,15 +297,18 @@ impl HostActions for Host {
             folder: self.leases.clone(),
             // Commands sign in to the emulator with an adb key, and the worker's own stays here.
             shell: None,
+            // The live stream is the Mac's.
+            screens: None,
         })
     }
 
-    /// Holds are written down. Files, ports, adb and commands of the device are not offered here,
-    /// so the hub refuses a client that asks for them before it gets this device.
+    /// Holds are written down. Files, ports, adb, commands and egress of the device are not
+    /// offered here, so the hub refuses a client that asks for them before it gets this device.
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.leases.clone(),
             features: Default::default(),
+            ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
@@ -378,8 +382,12 @@ impl HostActions for Host {
         self.baselines.is_some()
     }
 
+    fn baseline_pool(&self) -> Option<PathBuf> {
+        self.baselines.as_ref().map(|(pool, _)| pool.clone())
+    }
+
     async fn baselines(&self) -> Option<(Report, Vec<HostEvent>)> {
-        let reporter = self.baselines.clone()?;
+        let (_, reporter) = self.baselines.clone()?;
         tokio::task::spawn_blocking(move || {
             reporter
                 .lock()

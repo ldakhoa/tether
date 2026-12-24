@@ -342,9 +342,6 @@ fn disconnect() -> Request {
     }
 }
 
-/// How long the hub waits for a Mac to say it has let a device go: on the release exchange the
-/// Mac gives itself five seconds to let it go and five more to say so.
-const RELEASE_LIMIT: Duration = Duration::from_secs(10);
 /// How long the hub keeps a device after closing a circuit with a request still on it. The Mac
 /// cannot say when it has let the device go then (anything the hub sends ends the request and
 /// the session at once), and nothing bounds how long it takes, so this is a guess: the five
@@ -362,6 +359,16 @@ async fn end(
     lease: KeptLease,
     turn: Option<OwnedSemaphorePermit>,
 ) {
+    // How long the hub waits for the Mac to say it has let the device go, which the
+    // `inspection-release-wait` setting decides: the Mac gives itself five seconds to let it go
+    // and five more to say so. A circuit with a request still on it is closed instead, and then
+    // the guess below stands as it is.
+    let limit = match phase {
+        Phase::Idle | Phase::Closing => {
+            Duration::from_secs(lease.shared.limits().inspection_release_wait)
+        }
+        Phase::Asking | Phase::Done => CLOSED_HOLD,
+    };
     let ending = async {
         match phase {
             Phase::Idle => {
@@ -382,7 +389,7 @@ async fn end(
         biased;
         _ = lease.shared.shutdown.cancelled() => {}
         _ = lease.disconnected.cancelled() => {}
-        _ = timeout(RELEASE_LIMIT, ending) => {}
+        _ = timeout(limit, ending) => {}
     }
     drop((permit, lease, turn));
 }

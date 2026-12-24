@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,6 +15,7 @@ use tether_hub_link::launch_defaults::{self as shared, MAX_FILE, MAX_VARIABLES, 
 use tether_hub_link::operator_file::{self, Refused};
 
 use crate::command::LaunchDefaultsOperation;
+use crate::store::{Stamp, stamp};
 
 /// The file's name in the state folder.
 pub const FILE: &str = "launch-defaults.json";
@@ -82,9 +82,16 @@ pub(crate) fn load(
     folder: &Path,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<(Defaults, Vec<Missing>), String> {
-    let mut missing = Vec::new();
+    match listed(folder)? {
+        Some(listed) => parse(listed, lookup),
+        None => Ok((Defaults::default(), Vec::new())),
+    }
+}
+
+/// What the file in `folder` lists, as it is written there. Its values are secrets.
+pub(crate) fn listed(folder: &Path) -> Result<Option<Value>, String> {
     let Some(bytes) = contents(folder)? else {
-        return Ok((Defaults::default(), missing));
+        return Ok(None);
     };
     // The parser's place in the file, never what it found there.
     let listed = serde_json::from_slice::<Value>(&bytes).map_err(|error| {
@@ -94,6 +101,15 @@ pub(crate) fn load(
             error.column()
         )
     })?;
+    Ok(Some(listed))
+}
+
+/// Checks what a file lists.
+fn parse(
+    listed: Value,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(Defaults, Vec<Missing>), String> {
+    let mut missing = Vec::new();
     let listed = shared::parse(listed, EXAMPLE, |source| {
         // Every TETHER_ variable is the hub's or the Mac's own, and the secrets the
         // configuration guide names are among them.
@@ -152,7 +168,21 @@ pub(crate) fn read(
     folder: &Path,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Defaults, String> {
-    let (defaults, missing) = load(folder, lookup)?;
+    whole(load(folder, lookup)?)
+}
+
+/// Whether the running hub would take a file that lists `listed`.
+pub(crate) fn check(
+    listed: Value,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Defaults, String> {
+    if serde_json::to_vec_pretty(&listed).map_or(0, |bytes| bytes.len() as u64) > MAX_FILE {
+        return Err(format!("{FILE} must be a plain file of at most 64 KiB."));
+    }
+    whole(parse(listed, lookup)?)
+}
+
+fn whole((defaults, missing): (Defaults, Vec<Missing>)) -> Result<Defaults, String> {
     match missing.first() {
         None => Ok(defaults),
         Some(Missing { app, name, source }) => Err(format!(
@@ -321,6 +351,22 @@ impl Defaults {
         json!({ "items": items })
     }
 
+    /// What the fleet page shows an administrator: the names, and apart from the others those
+    /// whose values the hub reads from its own environment. Never a value, nor where one is.
+    pub(crate) fn page(&self) -> Vec<Value> {
+        (self.apps.iter())
+            .map(|(id, app)| {
+                let written = (app.environment.keys())
+                    .filter(|name| !app.sources.contains_key(*name))
+                    .collect::<Vec<_>>();
+                json!({
+                    "app": id, "arguments": app.arguments.keys().collect::<Vec<_>>(),
+                    "variables": written, "from_hub": app.sources.keys().collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    }
+
     /// What `launch-defaults list` prints: a line for each app, without values.
     pub(crate) fn lines(&self) -> Vec<String> {
         self.apps
@@ -362,7 +408,7 @@ pub(crate) fn command(
 ) -> Result<(), String> {
     let (defaults, missing) = load(folder, |name| std::env::var(name).ok())?;
     let written = |error: io::Error| error.to_string();
-    let present = stamp(folder).is_some();
+    let present = stamp(&folder.join(FILE)).is_some();
     match operation {
         LaunchDefaultsOperation::List if !defaults.apps.is_empty() => {
             for line in defaults.lines() {
@@ -393,15 +439,6 @@ pub(crate) fn command(
     Ok(())
 }
 
-/// What tells one version of the file from another, or that there is none.
-type Stamp = Option<(u64, i64, i64, u64)>;
-
-fn stamp(folder: &Path) -> Stamp {
-    std::fs::symlink_metadata(folder.join(FILE))
-        .ok()
-        .map(|meta| (meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len()))
-}
-
 /// The defaults in force, following the file.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -428,7 +465,7 @@ impl Live {
         folder: &Path,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
-        let seen = stamp(folder);
+        let seen = stamp(&folder.join(FILE));
         Ok(Self {
             current: Arc::new(read(folder, lookup)?),
             seen: Some(seen),
@@ -446,7 +483,7 @@ impl Live {
         folder: &Path,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Followed {
-        let now = stamp(folder);
+        let now = stamp(&folder.join(FILE));
         if self.seen == Some(now) {
             return Followed::Same;
         }

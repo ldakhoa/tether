@@ -335,6 +335,8 @@ pub(super) async fn connect(
                 flow: headers
                     .get(metadata::FLOW_HEADER)
                     .is_some_and(|value| value == "1"),
+                agent: (headers.get(agent_label::HEADER))
+                    .and_then(|value| agent_label::from_header(value.as_bytes())),
             },
             limit,
         )

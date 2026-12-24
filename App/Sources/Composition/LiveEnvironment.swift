@@ -33,7 +33,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // Real iPhones and iPads get the test runner only after the person sets up control.
     let consent = DriverConsentStore()
     let physical = PhysicalDeviceBackend(options: LiveServices.physicalOptions(consent: consent, projectCopy: .live()))
-    let backends = liveBackends(physical: physical)
+    let adbServer = Broadcaster<Bool>(delivery: .latestOnly, replaysLatest: true)
+    let backends = liveBackends(physical: physical, adbServer: adbServer)
     let registry = DeviceRegistry(backends: backends)
     let fleet = FleetHost()
     // A Tether that crashed, or was killed, left its temporary simulators on the record: delete them
@@ -153,7 +154,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         remoteControl: remote,
         fleet: .live(
             host: fleet, backends: backends.filter { $0 is SimulatorBackend || $0 is AndroidBackend },
-            registry: registry, server: server
+            registry: registry, server: server, adbServer: adbServer
         ),
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
@@ -172,7 +173,12 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     )
 }
 
-func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
+/// - Parameter adbServer: gets true when the program on adb's port is no adb server, and false
+///   once one answers there again.
+func liveBackends(
+    physical: PhysicalDeviceBackend,
+    adbServer: Broadcaster<Bool> = Broadcaster(delivery: .latestOnly, replaysLatest: true)
+) -> [any DeviceBackend] {
     // A slim boot that a crashed Tether left half done would make the next boot slim too.
     SimulatorSlimBoot.recoverInterruptedBoots()
     // Android emulators and real Android devices (USB / Wireless Debugging), when this Mac has the
@@ -180,7 +186,14 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
     // ask anyone to install them (`BackendStatus.isQuietWhenUnavailable`), and the reason goes to
     // the log once.
     let android = AndroidBackend()
-    let androidPhysical = AndroidPhysicalBackend()
+    let androidPhysical = AndroidPhysicalBackend(
+        serverRefused: {
+            Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")
+                .warning("The program on adb's port does not answer like an adb server. Real Android devices are not listed.")
+            adbServer.send(true)
+        },
+        serverAccepted: { adbServer.send(false) }
+    )
     Task.detached(priority: .utility) {
         if case .unavailable(let reason, let recovery) = await android.availability() {
             Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")

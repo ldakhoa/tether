@@ -100,6 +100,19 @@ impl From<SocketError> for FfiServerError {
     }
 }
 
+/// Writes beside `socket_path` that this Mac takes no local commands and lends its devices to the
+/// hub at `hub`, for `tether` and the MCP helper to say. `false` when it could not be written.
+#[uniffi::export]
+pub fn note_local_use_off(socket_path: String, hub: String) -> bool {
+    tether_core::statefile::write_local_use_off(std::path::Path::new(&socket_path), &hub).is_ok()
+}
+
+/// Removes that note, if this process wrote it.
+#[uniffi::export]
+pub fn clear_local_use_off(socket_path: String) {
+    tether_core::statefile::clear_local_use_off(std::path::Path::new(&socket_path));
+}
+
 /// Serves Tether's tools to agents over a Unix socket. Creating it records "server off" in the
 /// state file; dropping it stops the server.
 #[derive(uniffi::Object)]

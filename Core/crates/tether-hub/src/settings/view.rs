@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Apply, Live, Source, TABLE};
+use super::{Apply, Form, Live, Setting, Source, TABLE};
 
 const SET: &str = "set";
 const NOT_SET: &str = "not set";
@@ -49,7 +49,7 @@ const OTHERS: &[(&str, Kind)] = &[
     ("TETHER_BUILD_TTL_DAYS", Kind::Number(7)),
     ("access.json", Kind::File(Apply::Restart)),
     ("alerts.json", Kind::File(Apply::Live)),
-    ("device-pools.json", Kind::File(Apply::Restart)),
+    ("device-pools.json", Kind::File(Apply::Live)),
     ("launch-defaults.json", Kind::File(Apply::Live)),
     ("review-hooks.json", Kind::File(Apply::Restart)),
     ("sign-in-proxy.json", Kind::File(Apply::Live)),
@@ -57,7 +57,50 @@ const OTHERS: &[(&str, Kind)] = &[
 
 const MIB: u64 = 1024 * 1024;
 
+/// Why a setting cannot be changed on the fleet page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Closed {
+    /// Only the hub's own computer may change it.
+    LocalOnly,
+    /// The hub reads it when it starts.
+    Restart,
+    /// An option or a variable gives it, and what the file says does not count.
+    Pinned(Source),
+}
+
+impl Closed {
+    fn word(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "local_only",
+            Self::Restart => "restart",
+            Self::Pinned(_) => "pinned",
+        }
+    }
+}
+
 impl Live {
+    /// Why `setting` cannot be changed on the fleet page now. None when it can.
+    pub(crate) fn closed(&self, setting: &Setting) -> Option<Closed> {
+        if setting.local_only {
+            Some(Closed::LocalOnly)
+        } else if self.variables.contains(setting.key) {
+            Some(Closed::Pinned(Source::Variable))
+        } else if self.pinned.contains_key(setting.key) {
+            Some(Closed::Pinned(Source::Option))
+        } else if setting.apply == Apply::Restart {
+            Some(Closed::Restart)
+        } else if setting.off_only
+            && (self.limits.shown().get(setting.key))
+                .map_or(setting.default, String::as_str)
+                .eq_ignore_ascii_case("off")
+        {
+            // It can be turned off there and not on again.
+            Some(Closed::LocalOnly)
+        } else {
+            None
+        }
+    }
+
     /// Every setting as it is in force. `variable` reads the hub's environment, and `folder` is
     /// its state folder.
     pub(crate) fn view(
@@ -83,11 +126,25 @@ impl Live {
                     // The limits as they are applied, else the text that was given.
                     (limits.get(setting.key).or(given)).map_or(setting.default, String::as_str)
                 };
-                json!({
+                let mut row = json!({
                     "key": setting.key, "value": value, "source": source.word(),
                     "applies": setting.apply.word(),
                     "restart_needed": self.waiting.iter().any(|key| key == setting.key),
-                })
+                    "kind": setting.form.word(),
+                    "choices": choices(setting),
+                    "default": setting.default,
+                    "about": setting.help,
+                    "editable": self.closed(setting).map_or(json!(true), |why| json!(why.word())),
+                });
+                if let Form::Count(least, most)
+                | Form::Span(least, most)
+                | Form::Days(least, most)
+                | Form::Size(least, most) = setting.form
+                {
+                    row["least"] = least.into();
+                    row["most"] = most.into();
+                }
+                row
             })
             .collect();
         settings.extend(OTHERS.iter().map(|(key, kind)| {
@@ -113,12 +170,25 @@ impl Live {
             };
             json!({
                 "key": key, "value": value, "source": source.word(), "applies": apply.word(),
-                "restart_needed": false,
+                "restart_needed": false, "editable": Closed::LocalOnly.word(),
             })
         }));
-        // A file that is refused leaves the values above in force. Its fault names a path, so it
-        // stays in the hub's log.
-        json!({"settings": settings, "file_refused": self.failing()})
+        // A file that is refused leaves the values above in force.
+        let mut view = json!({"settings": settings, "file_refused": self.failing()});
+        if let Some(fault) = &self.failing {
+            view["fault"] = super::without_folder(folder, fault).into();
+        }
+        view
+    }
+}
+
+/// The words that can be chosen: for a switch both, or only `off` where that is all that can be
+/// done from another computer.
+fn choices(setting: &Setting) -> Vec<&'static str> {
+    match setting.form {
+        Form::Flag if setting.off_only => vec!["off"],
+        Form::Flag => vec!["on", "off"],
+        _ => setting.words.to_vec(),
     }
 }
 
@@ -143,7 +213,8 @@ pub(crate) fn write_view(view: &Value, out: &mut impl Write) -> io::Result<()> {
     if view["file_refused"] == true {
         writeln!(
             out,
-            "\nThe hub refuses settings.json as it is now and keeps the values above. Its log says why."
+            "\nThe hub refuses settings.json as it is now and keeps the values above. {}",
+            view["fault"].as_str().unwrap_or("Its log says why.")
         )?;
     }
     Ok(())
@@ -268,7 +339,10 @@ mod tests {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    walk(&path, found);
+                    // Tests give apps variables of these names on purpose.
+                    if !path.ends_with("tests") {
+                        walk(&path, found);
+                    }
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
                     for start in ["\"TETHER_HUB_", "\"TETHER_MAX_", "\"TETHER_BUILD_"] {
@@ -328,8 +402,32 @@ mod tests {
         assert_eq!(
             *entry(&view, "lease-max"),
             json!({"key": "lease-max", "value": "2h", "source": "option", "applies": "live",
-                   "restart_needed": false})
+                   "restart_needed": false, "kind": "span", "choices": [], "default": "1h",
+                   "least": 60, "most": 43200, "editable": "pinned",
+                   "about": "The longest a booking may last, renewals included, 1m to 12h; a Mac's max_lease_seconds still lowers it."})
         );
+        for (key, editable, choices) in [
+            ("queue-per-mac", json!(true), json!([])),
+            ("devices-per-account", json!(true), json!(["off"])),
+            ("routing", json!(true), json!(["list", "warm"])),
+            ("agents-only-macs", json!(true), json!(["on", "off"])),
+            ("cli-logins", json!(true), json!(["off"])),
+            // It is off, and is turned on at the hub only.
+            ("admin-tokens", json!("local_only"), json!(["off"])),
+            ("load-limit", json!("restart"), json!(["off"])),
+            ("event-days", json!("pinned"), json!([])),
+            ("listen", json!("local_only"), json!([])),
+            ("admission-command", json!("local_only"), json!(["off"])),
+        ] {
+            let shown = entry(&view, key);
+            assert_eq!(
+                (&shown["editable"], &shown["choices"]),
+                (&editable, &choices),
+                "{key}"
+            );
+        }
+        assert_eq!(entry(&view, "alerts.json")["editable"], "local_only");
+        assert_eq!(view["fault"], Value::Null);
         assert_eq!(entry(&view, "event-days")["source"], "variable");
         assert_eq!(entry(&view, "load-limit")["value"], "70");
         assert_eq!(entry(&view, "queue-per-mac")["value"], "32");
@@ -368,7 +466,14 @@ mod tests {
         write_view(&view, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("one waits for a restart"), "{text}");
-        assert!(text.ends_with("Its log says why.\n"), "{text}");
+        assert!(text.contains("settings.json is not valid"), "{text}");
+        assert!(
+            view["fault"]
+                .as_str()
+                .unwrap()
+                .starts_with("settings.json ")
+        );
+        assert!(!view.to_string().contains(folder.path().to_str().unwrap()));
         assert!(!text.contains(folder.path().to_str().unwrap()), "{text}");
     }
 }

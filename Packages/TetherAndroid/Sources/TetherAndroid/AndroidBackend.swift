@@ -24,7 +24,9 @@ enum EmulatorTransport: String {
 /// ## Changes Tether leaves on an emulator
 ///
 /// Rotation sets `system/accelerometer_rotation` to 0 and `system/user_rotation`, and the text
-/// size sets `system/font_scale`, as Settings would. Nothing else changes unless a caller asks.
+/// size sets `system/font_scale`, as Settings would. A start with a lean or slim service tier turns
+/// off bundled apps and notes them in `global/tether_service_tier` until a start with all of them
+/// (`AndroidServiceTiers`). Nothing else changes unless a caller asks.
 public final class AndroidBackend: DeviceBackend {
     public static let backendID = "android"
 
@@ -43,6 +45,8 @@ public final class AndroidBackend: DeviceBackend {
         var guests: [Int32: AndroidGuestFacts] = [:]
         /// How often each guest was asked. One that never answers is not asked for ever.
         var guestReads: [Int32: Int] = [:]
+        /// The service tier each guest was started with here, which its own note says too.
+        var tiers: [Int32: SimulatorServiceTier] = [:]
         var booting: [String: LaunchPorts] = [:]
         /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
         var copying: Set<String> = []
@@ -62,8 +66,8 @@ public final class AndroidBackend: DeviceBackend {
     ///   - sdk: The SDK to use; found from the environment by default.
     ///   - consolePorts: Console ports `boot` may start an emulator on (the adb port is one
     ///     higher). By default the range adb scans, 5554–5584, so other adb tools see it too.
-    ///   - grpcPort: The one gRPC port `boot` starts an emulator on, so that only one runs at a time;
-    ///     by default a free one.
+    ///   - grpcPort: The first of the gRPC ports `boot` starts emulators on (`LaunchPorts.range`); by
+    ///     default a free one beside the console port.
     ///   - dnsServers: Addresses of the DNS servers the emulators use; by default the emulator chooses.
     ///   - idleExit: Ask the SDK to expire newly launched automation guests if this backend disappears.
     ///   - bootStalled: Called once for a boot that is not over after `BootWatch.usual`. The boot
@@ -205,13 +209,16 @@ public final class AndroidBackend: DeviceBackend {
             for await pid in group { if let pid { finished.insert(pid) } }
             return finished
         }
-        let (booted, guests) = state.withLock { state -> (Set<Int32>, [Int32: AndroidGuestFacts]) in
+        let (booted, guests, tiers) = state.withLock { state -> (Set<Int32>, [Int32: AndroidGuestFacts], [Int32: SimulatorServiceTier]) in
             state.booted.formUnion(finished)
             state.booted.formIntersection(running.map(\.processID))
             let booted = state.booted
             state.guests = state.guests.filter { booted.contains($0.key) }
             state.guestReads = state.guestReads.filter { booted.contains($0.key) }
-            return (booted, state.guests)
+            // One that is being started has its tier before it counts as booted.
+            let alive = Set(running.map(\.processID))
+            state.tiers = state.tiers.filter { alive.contains($0.key) }
+            return (booted, state.guests, state.tiers)
         }
 
         var descriptors: [DeviceDescriptor] = []
@@ -221,7 +228,8 @@ public final class AndroidBackend: DeviceBackend {
             descriptors.append(
                 Self.descriptor(
                     for: avd, emulator: emulator, isBooted: emulator.map { booted.contains($0.processID) } ?? false,
-                    isStarting: bootingNames.contains(avd.name), guest: emulator.flatMap { guests[$0.processID] }))
+                    isStarting: bootingNames.contains(avd.name), guest: emulator.flatMap { guests[$0.processID] },
+                    tier: emulator.flatMap { tiers[$0.processID] }))
             seen.insert(avd.name)
         }
         // Emulators whose AVD lives elsewhere (another ANDROID_AVD_HOME).
@@ -232,6 +240,7 @@ public final class AndroidBackend: DeviceBackend {
                 state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
                 inventoryCapabilities: Self.inventoryCapabilities(foldable: false))
             descriptor.facts = guests[emulator.processID].map(DeviceFacts.init(guest:))
+            descriptor.runs(with: tiers[emulator.processID] ?? guests[emulator.processID]?.serviceTier)
             descriptors.append(descriptor)
         }
         return (descriptors, running, avds)
@@ -268,7 +277,8 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     static func descriptor(
-        for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool, guest: AndroidGuestFacts? = nil
+        for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool, guest: AndroidGuestFacts? = nil,
+        tier: SimulatorServiceTier? = nil
     ) -> DeviceDescriptor {
         var state: DeviceState = emulator == nil ? (isStarting ? .booting : .shutdown) : (isBooted ? .booted : .booting)
         var reason: String?
@@ -288,6 +298,7 @@ public final class AndroidBackend: DeviceBackend {
             backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor,
             inventoryCapabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
         let answer = state == .booted ? guest : nil
+        if state == .booted { descriptor.runs(with: tier ?? guest?.serviceTier) }
         let installed = AVD.generation(of: avd.folderURL)
         // The same name may be running from another AVD home or a console-only listing.
         if emulator == nil || emulator?.avdGeneration == installed {
@@ -344,10 +355,13 @@ public final class AndroidBackend: DeviceBackend {
         try await boot(id, options: BootOptions())
     }
 
-    /// `options.coldBoot` starts the emulator without its saved state; `slim` does not apply.
+    /// `options.coldBoot` starts the emulator without its saved state. A service tier leaves some of
+    /// its bundled apps off, when the Mac's owner chose that emulators may; `slim` does not apply.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
         try await BootWatch.run(stalled: { [bootStalled] in bootStalled(id) }) {
-            try await boot(id, consolePort: nil, coldBoot: options.coldBoot, timeout: .seconds(options.timeouts?.android ?? 300))
+            try await boot(
+                id, consolePort: nil, coldBoot: options.coldBoot, services: options.policy?.emulatorStart(options),
+                timeout: .seconds(options.timeouts?.android ?? 300))
         }
     }
 
@@ -357,7 +371,12 @@ public final class AndroidBackend: DeviceBackend {
     ///   - coldBoot: Boot Android from the start instead of resuming the state the emulator saved
     ///     when it last stopped (`-no-snapshot-load`). It still saves its state when it stops.
     ///     Refused for an emulator that is already running.
-    public func boot(_ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, timeout: Duration = .seconds(300)) async throws {
+    ///   - services: The service tier to start with. Nil starts Android with all its apps, and puts
+    ///     back those an earlier start turned off.
+    public func boot(
+        _ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, services: SimulatorServicePolicy.Start? = nil,
+        timeout: Duration = .seconds(300)
+    ) async throws {
         let sdk = try sdkOrThrow()
         guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if state.withLock({ $0.copying.contains(avd.name) }) {
@@ -368,7 +387,9 @@ public final class AndroidBackend: DeviceBackend {
             if coldBoot {
                 throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
             }
-            try await waitUntilBooted(running, name: avd.displayName, timeout: timeout)
+            try await waitUntilBooted(running, name: avd.displayName, timeout: timeout) {
+                try await AndroidServiceTiers.check(services, over: $0)
+            }
             return
         }
         let descriptor = Self.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false)
@@ -418,7 +439,11 @@ public final class AndroidBackend: DeviceBackend {
             running = AndroidSDK.runningEmulators().first { $0.processID == process.processIdentifier }
             if running == nil { try await Task.sleep(for: .milliseconds(500)) }
         }
-        try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now)
+        let processID = running!.processID
+        try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now) { adb in
+            let tier = try await AndroidServiceTiers.prepare(services, over: adb)
+            self.state.withLock { $0.tiers[processID] = tier }
+        }
         if idleExit { try owner.verify(running!) }
         ready = true
     }
@@ -429,7 +454,15 @@ public final class AndroidBackend: DeviceBackend {
 
         var all: [Int] { [console, console + 1, grpc] }
 
-        /// With `grpcPort` that port or none: another one is no help to whoever opened just this one.
+        /// The gRPC ports from `first` on, every second one: as many as there are console ports for
+        /// adb to find, so one for each emulator that can run.
+        static func range(from first: Int) -> StrideThrough<Int> {
+            let most = AndroidToolPorts.consoles.upperBound - AndroidToolPorts.consoles.lowerBound
+            return stride(from: first, through: min(first + most, 65535), by: 2)
+        }
+
+        /// With `grpcPort` a port of the range it begins or none: another one is no help to whoever
+        /// opened just these.
         static func select(
             consoles: [Int], grpcBase: String?, grpcPort: Int? = nil, occupied: Set<Int>, available: (Int) -> Bool,
             usable: (_ console: Int) -> Bool = { _ in true }
@@ -439,12 +472,14 @@ public final class AndroidBackend: DeviceBackend {
             guard let console = candidates.first(where: { free($0) && free($0 + 1) && usable($0) }) else {
                 throw DeviceError.operationFailed("No emulator console and adb port pair is available.")
             }
+            let reserved = Set(candidates.flatMap { [$0, $0 + 1] })
             if let grpcPort {
-                guard free(grpcPort) else {
+                let range = Self.range(from: grpcPort)
+                guard let grpc = range.first(where: { !reserved.contains($0) && free($0) }) else {
                     throw DeviceError.operationFailed(
-                        "This Mac starts Android emulators on gRPC port \(grpcPort) only, and it is in use, so only one runs at a time. Shut down the other emulator first.")
+                        "This Mac starts Android emulators on gRPC ports \(grpcPort) to \(range.max() ?? grpcPort) only, and all of them are in use. Shut down an emulator first.")
                 }
-                return Self(console: console, grpc: grpcPort)
+                return Self(console: console, grpc: grpc)
             }
             let base: Int
             if let grpcBase {
@@ -455,7 +490,6 @@ public final class AndroidBackend: DeviceBackend {
             } else {
                 base = console + 3000
             }
-            let reserved = Set(candidates.flatMap { [$0, $0 + 1] })
             let choices = stride(from: base, through: min(base + 100, 65535), by: 2)
             guard let grpc = choices.first(where: { !reserved.contains($0) && free($0) }) else {
                 throw DeviceError.operationFailed("No emulator gRPC port is available starting at \(base). Set TETHER_ANDROID_GRPC_PORT to another port.")
@@ -528,7 +562,10 @@ public final class AndroidBackend: DeviceBackend {
         return lines.isEmpty ? "it printed nothing." : lines
     }
 
-    private func waitUntilBooted(_ emulator: RunningEmulator, name: String, timeout: Duration) async throws {
+    /// `ready` runs once Android has booted and before the device counts as booted.
+    private func waitUntilBooted(
+        _ emulator: RunningEmulator, name: String, timeout: Duration, ready: (any AdbTransport) async throws -> Void
+    ) async throws {
         let deadline = ContinuousClock.now + timeout
         var connection: (any AdbTransport)?
         defer { connection?.close() }
@@ -537,6 +574,7 @@ public final class AndroidBackend: DeviceBackend {
             if ContinuousClock.now > deadline { throw DeviceError.timedOut("\(name) to finish booting") }
             try await Task.sleep(for: .seconds(1))
         }
+        if let connection { try await ready(connection) }
         _ = state.withLock { $0.booted.insert(emulator.processID) }
     }
 
@@ -751,9 +789,22 @@ public final class AndroidBackend: DeviceBackend {
         return DeviceCatalog(templates: Self.profiles.map(\.template), runtimes: runtimes)
     }
 
-    /// Every emulator the installed system images can run, read from the configuration it would get.
+    /// Every emulator the installed system images can run, read from the configuration it would
+    /// get, and after them every profile, which runs any image for this Mac's processor.
     public func blueprints() throws -> [DeviceBlueprint] {
-        Self.blueprints(images: try sdkOrThrow().systemImages())
+        Self.blueprints(images: try sdkOrThrow().systemImages()) + Self.models()
+    }
+
+    static func models() -> [DeviceBlueprint] {
+        // The image only stands for the processor: nothing else of it is reported.
+        let image = SystemImage(
+            path: "", apiLevel: 35, tag: "google_apis", tagDisplay: "", abi: DeviceCatalog.androidSystemImageABI)
+        return blueprints(images: [image]).map { blueprint in
+            var model = blueprint
+            model.osVersion = ""
+            model.systems = DeviceBlueprint.Systems()
+            return model
+        }
     }
 
     static func blueprints(images: [SystemImage]) -> [DeviceBlueprint] {

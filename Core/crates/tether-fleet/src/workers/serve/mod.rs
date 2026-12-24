@@ -21,9 +21,11 @@ use tether_android_host::host::HostState;
 use tether_android_host::{AndroidHost, HostError, HostOptions};
 use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::{Held, Platform, hold as hold_baseline};
+use tether_hub_link::UpdateOptions;
 use tether_hub_link::service_headers::{HUB_VARIABLE, HeaderFile};
+use tether_update::supervised::Post;
 
-use super::child::{PAST_VARIABLE, TOKEN_VARIABLE};
+use super::child::{MACHINE_VARIABLE, PAST_VARIABLE, TOKEN_VARIABLE};
 use super::recover::{EMULATORS, SEED, SIMULATORS};
 use super::{host, store};
 use events::Output;
@@ -51,6 +53,8 @@ struct Given {
     token: Option<String>,
     past: Option<String>,
     supervisor: Option<i32>,
+    /// The folder it shares with its supervisor for updates of the machine.
+    updates: Option<Post>,
 }
 
 impl Given {
@@ -64,8 +68,14 @@ impl Given {
             supervisor: read(SUPERVISOR_VARIABLE)
                 .and_then(|pid| pid.parse().ok())
                 .filter(|pid| *pid > 1),
+            updates: Post::of_this_worker(),
         };
-        let ours = [TOKEN_VARIABLE, PAST_VARIABLE, SUPERVISOR_VARIABLE];
+        let ours = [
+            TOKEN_VARIABLE,
+            PAST_VARIABLE,
+            SUPERVISOR_VARIABLE,
+            MACHINE_VARIABLE,
+        ];
         for name in ours.into_iter().chain(OTHER_TOKENS) {
             // SAFETY: the program has not started a thread yet, so nobody reads the environment.
             unsafe { std::env::remove_var(name) };
@@ -179,6 +189,7 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
                 move || host::read(&state)
             }),
             headers,
+            updates: given.updates.and_then(UpdateOptions::of_a_worker),
             #[cfg(test)]
             linked: None,
         })

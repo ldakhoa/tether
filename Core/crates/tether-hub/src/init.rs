@@ -1,7 +1,7 @@
-//! `init`: the first setup of a hub in one command. It asks where people will open the hub,
-//! whether this Mac lends its devices, whether both run as services, and for the first
-//! administrator; shows what it will do and the same setup as one command; and then does it:
-//! the administrator, the settings file and, when asked, the service.
+//! `init`: the first setup of a hub in one command. It asks where people will open the hub and
+//! how it is reached there, whether this Mac lends its devices, whether both run as services, and
+//! for the first administrator; shows what it will do and the same setup as one command; and then
+//! does it: the administrator, the settings file and, when asked, the service.
 //!
 //! Everything is asked and checked before anything is written, so stopping at a question leaves
 //! no trace. Once it writes, the order is what keeps a stopped setup safe:
@@ -22,7 +22,7 @@ use tether_hub_link::settings::Source;
 use tether_service::command::{Problem, check_private_file};
 use tether_service::ops::quoted;
 
-use crate::accounts;
+use crate::accounts::{self, open_owner};
 use crate::command::{Settings, for_the_operator};
 use crate::origin::{Origin, is_loopback_name};
 use crate::prompt::{Ask, Terminal};
@@ -121,7 +121,10 @@ pub fn run(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Found {
     settings: bool,
+    /// Someone who can sign in as administrator.
     admin: bool,
+    /// The hub of `tether lend`: it has an owner, who has no address and no password yet.
+    lent: bool,
     /// Macs or shared join links.
     used: bool,
     /// A setup began here and did not finish.
@@ -145,7 +148,8 @@ impl Found {
         let fleet: Fleet = state.load().map_err(|error| error.to_string())?;
         Ok(Self {
             settings: settings::path(folder).symlink_metadata().is_ok(),
-            admin: fleet.has_accounts(),
+            admin: !open_owner::awaits_administrator(&fleet),
+            lent: fleet.team.has_open_owner(),
             used: !fleet.hosts.is_empty() || !fleet.invites.is_empty(),
             unfinished: folder.join(MARKER).symlink_metadata().is_ok(),
         })
@@ -153,7 +157,8 @@ impl Found {
 
     /// Whether `init` may work on this folder, or why not.
     fn permit(self, force: bool, folder: &Path, front: &Front, named: &str) -> Result<(), String> {
-        let set_up = self.admin || self.used || self.settings;
+        // What `tether lend` left to do is what `init` asks for, so it needs no --force.
+        let set_up = !self.lent && (self.admin || self.used || self.settings);
         if set_up && !self.unfinished && !force {
             return Err(format!(
                 "{} is set up already. {NOTHING} To replace its settings alone, run {} init again with --force: the old file stays beside the new one, and accounts, Macs and data are left as they are. For another hub, give another --state-dir.",
@@ -161,7 +166,7 @@ impl Found {
                 front.program
             ));
         }
-        if self.used && !self.admin {
+        if self.used && !self.admin && !self.lent {
             // An administrator ends the shared links, which is a choice of its own.
             return Err(format!(
                 "The hub in {} has Macs or join links but no administrator. {NOTHING} Create the administrator first with {} admin init{named}, which ends the join links, then run this command again.",
@@ -190,8 +195,9 @@ struct Plan {
     administrator: Option<Administrator>,
     join: bool,
     service: bool,
-    /// `--https` was chosen, and its certificate is still to be imported.
+    /// `--https` was chosen, and its certificate is still to be imported or issued.
     needs_certificate: bool,
+    reach: Reach,
 }
 
 /// [`run`] with the answers of `ask`; None when nobody is there to answer.
@@ -292,6 +298,12 @@ fn decide(
     let mut values = given(settings)?;
     let found = Found::look(&folder)?;
     found.permit(init.force, &folder, front, named)?;
+    if found.lent {
+        // Its settings go on, apart from the ones given and answered now.
+        for (key, value) in settings::read(&folder).map_err(Problem::Failed)? {
+            values.entry(key).or_insert(value);
+        }
+    }
     if !there {
         let missing: Vec<&str> = [
             ("--admin-email", !found.admin && init.admin_email.is_none()),
@@ -324,9 +336,11 @@ fn decide(
     };
 
     let asks = there && !init.yes;
-    if asks {
-        ask_address(ask, &mut values)?;
-    }
+    let reach = if asks {
+        ask_address(ask, &mut values)?
+    } else {
+        Reach::Settings
+    };
     let mut effective = settings.clone().with_file_values(values.clone());
     for (key, value) in &values {
         effective.set_option(key, value.clone());
@@ -342,7 +356,7 @@ fn decide(
     let join = init.join
         || asks && front.joins && yes(ask, "Should this Mac lend its devices to the hub? [y/N] ")?;
     if asks && needs_certificate {
-        ask.say("The hub can become a service once its certificate is imported.");
+        ask.say("The hub can become a service once it has its certificate.");
     }
     let service = init.service
         || asks
@@ -381,6 +395,7 @@ fn decide(
         join,
         service,
         needs_certificate,
+        reach,
     };
     if plan.service {
         plan.check_service(front, variable)?;
@@ -420,8 +435,28 @@ enum Place {
     Public,
 }
 
+/// How the hub is reached at an address of its own, as far as the settings do not say it. It
+/// decides which commands the next steps name, and is written nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// The settings say it all.
+    Settings,
+    /// `--https` with a certificate the hub's own command issues and renews.
+    Renewed,
+    /// An SSH tunnel whose settings file does not exist yet.
+    TunnelToCome,
+}
+
+/// What answers at the hub's public address.
+enum Way {
+    Proxy,
+    Imported,
+    Renewed,
+    Tunnel,
+}
+
 /// Where people will open the hub and how it is reached there.
-fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<(), Problem> {
+fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<Reach, Problem> {
     if !values.contains_key("public-origin") {
         ask.say("Where will people open the hub?\n  1  only this computer\n  2  this network\n  3  a public address");
         let place = ask_until(ask, "Choose 1, 2 or 3 [1]: ", |answer| match answer {
@@ -431,7 +466,7 @@ fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Resu
             _ => Err("Answer 1, 2 or 3.".to_owned()),
         })?;
         match place {
-            Place::Here => return Ok(()),
+            Place::Here => return Ok(Reach::Settings),
             Place::Network => return ask_network(ask, values),
             Place::Public => ask_needed(
                 ask,
@@ -450,42 +485,102 @@ fn ask_address(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Resu
         .iter()
         .any(|key| values.contains_key(*key));
     if !shared || reached {
-        return Ok(());
+        return Ok(Reach::Settings);
     }
-    ask_setting(
+    ask.say("How is the hub reached there?\n  1  through a reverse proxy you run\n  2  directly, with a certificate of your own\n  3  directly, with a certificate that is renewed by itself (Let's Encrypt, over DNS)\n  4  through an SSH tunnel to a server of yours");
+    let named = named_origin(values);
+    let front = ask_until(ask, "Choose 1, 2, 3 or 4 [1]: ", |answer| match answer {
+        "" | "1" => Ok(Way::Proxy),
+        "2" => Ok(Way::Imported),
+        "3" if named => Ok(Way::Renewed),
+        "3" => Err(
+            "Such a certificate is for a name, and the address is an IP. Choose 1, 2 or 4."
+                .to_owned(),
+        ),
+        "4" => Ok(Way::Tunnel),
+        _ => Err("Answer 1, 2, 3 or 4.".to_owned()),
+    })?;
+    match front {
+        Way::Proxy => {
+            ask_setting(
+                ask,
+                values,
+                "listen",
+                "The address the proxy reaches the hub at [127.0.0.1:48640, for a proxy on this computer]: ",
+            )?;
+            Ok(Reach::Settings)
+        }
+        Way::Imported => {
+            ask_https(ask, values)?;
+            Ok(Reach::Settings)
+        }
+        Way::Renewed => {
+            ask_https(ask, values)?;
+            Ok(Reach::Renewed)
+        }
+        Way::Tunnel => ask_tunnel(ask, values),
+    }
+}
+
+/// Whether the public address is a name, which a certificate from DNS-01 needs.
+fn named_origin(values: &BTreeMap<String, String>) -> bool {
+    values
+        .get("public-origin")
+        .and_then(|text| Origin::parse(text))
+        .is_some_and(|origin| {
+            let host = origin.host.trim_matches(['[', ']']);
+            host.contains('.') && host.parse::<std::net::IpAddr>().is_err()
+        })
+}
+
+/// The private address the hub serves HTTPS on itself.
+fn ask_https(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<(), Problem> {
+    let found = network_address().map(|address| address.to_string());
+    let default = found
+        .as_ref()
+        .map(|address| format!(" [{address}]"))
+        .unwrap_or_default();
+    ask_needed(
         ask,
         values,
         "https",
-        "This computer's private IP address, to serve HTTPS there with a certificate you import [none: a reverse proxy or a tunnel does]: ",
+        &format!("This computer's private IP address on that network{default}: "),
+        found.as_deref(),
+    )
+}
+
+/// The settings file of the SSH tunnel, checked as `serve` reads it, or none yet: the hub refuses
+/// a file that is not there, so the setting is then left for the next steps.
+fn ask_tunnel(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<Reach, Problem> {
+    let origin = values.get("public-origin").cloned().unwrap_or_default();
+    let file = ask_until(
+        ask,
+        "The tunnel's settings file [none yet: the next steps say how to add it]: ",
+        |text| {
+            if text.is_empty() {
+                return Ok(None);
+            }
+            let file = absolute(Path::new(text)).to_string_lossy().into_owned();
+            let settings = Settings::default()
+                .with_option("public-origin", origin.as_str())
+                .with_option("tunnel", file.as_str());
+            crate::access::tunnel::check_files(&settings)?;
+            Ok(Some(file))
+        },
     )?;
-    if !values.contains_key("https") {
-        ask_setting(
-            ask,
-            values,
-            "listen",
-            "The address the proxy reaches the hub at [127.0.0.1:48640, for a proxy on this computer]: ",
-        )?;
-    }
-    Ok(())
+    let Some(file) = file else {
+        return Ok(Reach::TunnelToCome);
+    };
+    values.insert("tunnel".to_owned(), file);
+    Ok(Reach::Settings)
 }
 
 /// The hub serves this network itself, over HTTPS: there is no other way for other computers to
 /// reach it without a proxy.
-fn ask_network(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<(), Problem> {
-    ask.say("The hub serves HTTPS there itself, with a certificate you import. For a reverse proxy instead, choose a public address.");
+fn ask_network(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Result<Reach, Problem> {
+    ask.say("The hub serves HTTPS there itself, with a certificate. For a reverse proxy or a tunnel instead, choose a public address.");
     if !values.contains_key("https") {
-        let found = network_address().map(|address| address.to_string());
-        let default = found
-            .as_ref()
-            .map(|address| format!(" [{address}]"))
-            .unwrap_or_default();
-        ask_needed(
-            ask,
-            values,
-            "https",
-            &format!("This computer's private IP address on that network{default}: "),
-            found.as_deref(),
-        )?;
+        ask_https(ask, values)?;
     }
     let address = values.get("https").cloned().unwrap_or_default();
     let host = if address.contains(':') {
@@ -507,11 +602,21 @@ fn ask_network(ask: &mut dyn Ask, values: &mut BTreeMap<String, String>) -> Resu
             .and_then(|text| Origin::parse(text))
             .is_some_and(|origin| origin.secure);
         if secure {
-            return Ok(());
+            break;
         }
         values.remove("public-origin");
         ask.say("Use an https:// address: the hub serves this network over HTTPS.");
     }
+    if !named_origin(values) {
+        // Only a name gets a certificate that is renewed by itself.
+        return Ok(Reach::Settings);
+    }
+    ask.say("Which certificate does the hub use?\n  1  one of your own\n  2  one that is renewed by itself (Let's Encrypt, over DNS)");
+    ask_until(ask, "Choose 1 or 2 [1]: ", |answer| match answer {
+        "" | "1" => Ok(Reach::Settings),
+        "2" => Ok(Reach::Renewed),
+        _ => Err("Answer 1 or 2.".to_owned()),
+    })
 }
 
 /// This computer's private address on its network, to offer as the default. Choosing the route
@@ -677,6 +782,19 @@ fn import_command(front: &Front, settings: &Settings, named: &str) -> String {
     )
 }
 
+/// The commands that get a certificate over DNS, from the check that contacts nobody to the
+/// real request.
+fn issue_commands(front: &Front, origin: &str, named: &str) -> String {
+    ["dns-check", "issue --staging", "issue"]
+        .map(|word| {
+            format!(
+                "\n     {} access {word} <dns.json> --public-origin {origin}{named}",
+                front.program
+            )
+        })
+        .concat()
+}
+
 fn command_line(words: &[String]) -> String {
     words
         .iter()
@@ -709,6 +827,7 @@ impl Plan {
         // The hub that runs on a folder with an administrator may be the service itself, which
         // its own command replaces in order.
         if !self.found.admin
+            && !self.found.lent
             && let Some(taken) = crate::service::occupied(&self.settings)
         {
             return Err(nothing(format!("The hub cannot start: {taken}")));
@@ -847,13 +966,8 @@ impl Plan {
             .map_err(|error| error.to_string())?;
         }
         if let Some(administrator) = &self.administrator {
-            accounts::initialize(
-                &state,
-                "Administrator",
-                &administrator.email,
-                &administrator.password,
-            )
-            .map_err(for_the_operator)?;
+            open_owner::set_up(&state, &administrator.email, &administrator.password)
+                .map_err(for_the_operator)?;
             writeln!(out, "Created the administrator {}.", administrator.email)
                 .map_err(|error| error.to_string())?;
         }
@@ -895,14 +1009,34 @@ impl Plan {
         let program = front.program;
         let origin = self.origin();
         let mut steps = Vec::new();
-        if self.needs_certificate {
+        if self.needs_certificate && self.reach == Reach::Renewed {
+            steps.push(format!(
+                "Get the certificate for {origin}. Write the DNS settings file (docs/fleet-access.md), check it, try it with the test authority, then ask for the real one:{}",
+                issue_commands(front, &origin, named)
+            ));
+        } else if self.needs_certificate {
             steps.push(format!(
                 "Import the certificate for {origin}:\n     {}",
                 import_command(front, &self.settings, named)
             ));
         }
+        if let Some(file) = self.settings.get("tunnel") {
+            steps.push(format!(
+                "Check the tunnel. This connects to nothing:\n     {program} access tunnel-check {} --public-origin {origin}{named}",
+                quoted(file)
+            ));
+        } else if self.reach == Reach::TunnelToCome {
+            let restart = if self.service {
+                format!("\n     {program} service restart{named}")
+            } else {
+                String::new()
+            };
+            steps.push(format!(
+                "Prepare the server and write the tunnel's settings file (docs/fleet-access.md), then check it and give it to the hub:\n     {program} access tunnel-check <tunnel.json> --public-origin {origin}{named}\n     {program} config set tunnel <tunnel.json>{named}{restart}"
+            ));
+        }
         if !self.service {
-            if self.found.admin && !self.found.unfinished {
+            if (self.found.admin || self.found.lent) && !self.found.unfinished {
                 steps.push(format!(
                     "Restart the hub if it runs, for the new settings:\n     {program} service restart{named}"
                 ));
@@ -913,6 +1047,11 @@ impl Plan {
                     command_line(&self.install_words())
                 ));
             }
+        }
+        if self.reach == Reach::Renewed {
+            steps.push(format!(
+                "Have the certificate renewed: let cron or another scheduler run this once a day:\n     {program} access renew <dns.json> --public-origin {origin}{named}"
+            ));
         }
         steps.push(format!(
             "Add a Mac. This prints its token once, and what to run on that Mac:\n     {program} host add <name>{named}"

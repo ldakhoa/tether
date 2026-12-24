@@ -35,8 +35,10 @@ The hub writes to its standard error, one line per event, each starting with a U
 | "Set both TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD, or neither." | Only one of the two is set. | Set both or neither. |
 | "… started without the browser page, so members cannot open a Mac: build it with `make standalone-web` …" in the log | The hub found no `index.html` in its web root. | Point `--web-root` at a folder with the page. See [In a container](fleet-hub.md#in-a-container). |
 | "The page folder … has no built index.html. Build the page with `make standalone-web` and give its folder, build/standalone/web." | The hub does not start: the folder given with `--web-root` or `TETHER_HUB_WEB_ROOT` holds no built page. | Build the page and give its folder. See [In a container](fleet-hub.md#in-a-container). |
-| "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags. Names have 1 to 32 letters, digits, dots, hyphens or underscores, and list Macs that have a row." | The pool file is not valid, so device control is refused. | Fix the file. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
-| A device's `files` or `ports` is missing from its `capabilities` | Its Mac runs without `--fleet-agent-files` or `--fleet-agent-ports`, or the pool's `allow` list leaves it out. | See [Files and ports of a held device](fleet-files-and-ports.md#when-something-is-refused). |
+| "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags. Names have 1 to 32 letters, digits, dots, hyphens or underscores, and list Macs that have a row." | The pool file is not valid. The hub does not start with it; one that runs keeps the rules it had. | Fix the file on the hub's computer. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
+| "This hub takes such changes on its own computer only: its setting web-administration is off." | An administrator changed something on the fleet page, and the operator does not allow that. | Use the command on the hub's computer, or run `tether hub config set web-administration on` there. See [From the fleet page](fleet-hub.md#from-the-fleet-page). |
+| "Somebody changed this since you opened it. Nothing was saved. …" | Another administrator, or somebody at the hub's computer, was faster, or the hub has started again since. | Look at what is there now and make the change again. |
+| A device's `files`, `ports` or `screen` is missing from its `capabilities` | Its Mac runs without `--fleet-agent-files`, `--fleet-agent-ports` or `--fleet-agent-screen`, or the pool's `allow` list leaves it out. | See [Files and ports of a held device](fleet-files-and-ports.md#when-something-is-refused) and [Show a held device in your own program](fleet-device-control.md#show-a-held-device-in-your-own-program). |
 | "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub used this folder. | Run that version or a later one, or use another folder. |
 
 `tether hub init` changes nothing until you agree to its plan, and says "Nothing was changed." when
@@ -87,6 +89,7 @@ Start with `tether-fleet doctor` on the Mac; see [Collect diagnostics](#collect-
 | "This Mac is not connected to the hub right now." (HTTP 503) | A person or agent asked for a Mac whose link is down. | Wait for it to reconnect, or find why it cannot (above). |
 | "This Mac has too many requests waiting; try again." (HTTP 503) | The Mac's link is saturated. | Try again. |
 | "Tether on this Mac is newer than the fleet hub’s copy of this page. Ask whoever runs the hub to update the page it serves." / "Tether on this Mac is too old for the fleet hub’s copy of this page. Update Tether on this Mac." | The Mac and the hub's page are from different versions. | Update the hub's page or the Mac. See [Keeping the page and the Macs in step](fleet-macs.md#keeping-the-page-and-the-macs-in-step). |
+| "This Mac lends its devices to a fleet and takes no local commands. Ask for a device through …." (`local_use_off`) | `tether` or an agent's MCP helper ran on a Mac that serves only the hub (`--fleet-agents-only`). | Ask the hub for a device. To use the Mac locally, stop its host, or start it without `--fleet-agents-only`. See [Automation-only Mac](fleet-device-control.md#control-a-virtual-device-from-an-agent). |
 
 ### The Android SDK on this Mac
 
@@ -108,7 +111,7 @@ installation or removal does not go through. The word is `code` in `--json`.
 
 | Code | Why | What to do |
 | --- | --- | --- |
-| `installs_off` | The hub or the Mac does not allow it, or the hub's list leaves this version out. The answer says which side. | On the hub, set `component-installs` and check `component-ios` and `component-android`. On the Mac, run `tether serve config set component-installs administrators` and start `tether serve` again. See [From the hub](fleet-macs.md#from-the-hub). |
+| `installs_off` | The hub or the Mac does not allow it, or the hub's list leaves this version out. The answer says which side. | On the hub, set `component-installs` and check `component-ios` and `component-android`. On the Mac, run `tether serve config set component-installs administrators` and start `tether serve` again. For a booking both have to be `bookings`, and the Mac's row of the device pools must not say `"downloads": false`. See [From the hub](fleet-macs.md#from-the-hub) and [For a booking](fleet-macs.md#for-a-booking). |
 | `component_busy` | Another installation or removal for this platform still runs, or the hub has too many requests open. | Wait for it, then ask again. |
 | `component_in_use` | A simulator or emulator uses it. | Delete the device, or keep the component. |
 | `component_not_owned` | Tether did not install it, or it was changed or replaced since. | Remove it in Xcode's Settings or the Android SDK Manager. |
@@ -177,7 +180,7 @@ one token.
 | "The connection to Tether was lost." (repeating) | A browser that has paired with this Mac before could not keep its connection, and keeps trying. Behind a new proxy the cause is the same: it does not pass WebSocket upgrades. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)). |
 | "The fleet’s hub cannot be reached. This page reconnects by itself when it is back." | A device page that was open lost the hub: it stopped or restarted, or the network or proxy between the browser and it dropped. The page tries again with growing waits and opens the device again once the hub answers. | Wait, or choose Try Now. If it stays, check `tether-hub health` on the hub's computer and the proxy. |
 | "This Mac is too busy to take another device now: …. Try again later, or pick another Mac." | The Mac's processor or memory use is above the load limit (80 percent unless changed); the reason names which, as "its processor is over 80% in use" or "over 80% of its memory is in use". | Try later, choose another Mac, or change `--load-limit`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
-| "service_tier_unavailable: …" | The Mac's owner [does not accept](fleet-sessions.md#service-tiers-of-a-mac) the service tier the start asks for, or no matching Mac does. Nothing was started. | Leave `--service-tier` out, choose another tier, or change `service-tiers` on the Mac. |
+| "service_tier_unavailable: …" | The Mac's owner [does not accept](fleet-sessions.md#service-tiers-of-a-mac) the service tier the start asks for, or no matching Mac does. Nothing was started. | Leave `--service-tier` out, choose another tier, or change `service-tiers` on the Mac, and `android-service-tier` for [its emulators](fleet-sessions.md#service-tiers-of-android-emulators). |
 | "Live views are turned off on this Mac." | The Mac runs with `watching` off. | Use tools and screenshots, choose another Mac, or run `tether serve config set watching on` on the Mac and restart it. |
 | "This device was booked with retention none, so nothing of it is recorded, shared or stored. Nothing was kept." | The booking asked for [retention `none`](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind). | Fetch what you need to your own computer, or book without `--retention none`. |
 | "The account holds or held a device booked with retention none, and this request does not say which device it is about. …" | A report or a live view named no device, and the account holds such a device or held one since the run was made. | Send `deviceId` with the device of the run, or report from another account. |
@@ -189,7 +192,7 @@ one token.
 | "low_memory: …" | macOS was short of memory for the whole wait. Nothing was started. | Close what uses the memory, wait, or choose another Mac. The owner chooses the level with `pressure` ([When memory is short](fleet-sessions.md#when-memory-is-short)). |
 | "… was stopped after …, the longest this Mac allows one command. …", "The Mac stopped this command at its time limit. …" | The Mac's owner limits how long one command may take (`command-timeout`). It may have taken effect. | Look at the device before you repeat it. Split the work into shorter commands, or raise the limit. See [A command that takes too long](fleet-sessions.md#a-command-that-takes-too-long). |
 | "The adb named in this Mac's settings cannot run: …" | The Mac's owner named the adb to use, and no other is tried. Real Android devices are missing. | Correct it with `tether serve config set adb <path>` or take it back with `tether serve config unset adb`, then restart the host. See [Android tools](fleet-configuration.md#android-tools). |
-| "This Mac starts Android emulators on gRPC port … only, and it is in use, …" | `android-grpc-port` is set, and another emulator or program has that port. | Shut down that emulator, or choose another port. |
+| "This Mac starts Android emulators on gRPC ports … to … only, and all of them are in use. …" | `android-grpc-port` is set, and other emulators or programs have every port of its [range](fleet-configuration.md#android-tools). | Shut down an emulator, or choose another first port. |
 | "This Mac has … simulators, and Tether creates none when there are …" | The Mac's owner limits how many devices exist there (`existing-simulators`, `existing-emulators`). | Delete one, or raise the limit. |
 | "… is in use by …. Try again later, or use another device" | One person holds a device at a time. | Choose another. See [One person per device](fleet-sessions.md#one-person-per-device). |
 | "… is shutting down after the previous session. Try again shortly." / "… is being cleaned up after the previous session. Try again shortly." | The Mac is shutting the device down, or stopping what the last session started on it. | Wait a moment. |
@@ -264,7 +267,16 @@ names no folder. A worker ends with an `error` after the first two; a host goes 
 | --- | --- | --- |
 | `root_rejected` | A disposable worker's state folder or its pool belongs to another account, can be opened by others, is a link, or was replaced while the worker ran. | Look at who owns the folder and why it changed. Then give it back to the account that runs the worker, with `chmod 700`, or use a new folder. [`tether-fleet doctor worker`](fleet-cli.md#check-a-host-locally) checks both. |
 | `sandbox_rejected` | The private storage that keeps the worker's device apart from every other one failed its check: it is open to others, was changed or replaced, or holds something else. | Do not start the worker again in this folder. Inspect it, then see [Verify retirement](fleet-disposable-workers.md#verify-retirement). |
-| `adb_server_rejected` | A program that is not an adb server answers on adb's port, 5037 or `ANDROID_ADB_SERVER_PORT`, so the Mac lists no real Android devices. | Find it with `lsof -nP -iTCP:5037 -sTCP:LISTEN` and stop it. The Mac finds adb again by itself. An adb server is used whoever on this Mac started it. |
+| `adb_server_rejected` | A program that is not an adb server answers on adb's port, 5037 or `ANDROID_ADB_SERVER_PORT`, so the Mac lists no real Android devices. | Find it with `lsof -nP -iTCP:5037 -sTCP:LISTEN` and stop it. The Mac finds adb again by itself and writes `adb_server_accepted`. An adb server is used whoever on this Mac started it. |
+
+A Mac joined to a hub also tells the hub, once until it is over: `host.refused` and
+`host.refusal_ended` in the [recent events](fleet-hub.md#recent-hub-events), with the reason
+`folder-open`, `device-set` or `adb-server`, and `host.refused` in the
+[attention list](fleet-api.md#get-apioperationsattention). The Tether app tells the third too, and
+writes it to its log. A worker that refuses its folders ends before it has a connection, so the
+pool's supervisor tells the first two for it, and they are over when a later worker of the slot
+finds its folders in order. Two cases stay on the Mac: a worker started without `tether-fleet worker
+run`, and a pool folder that the supervisor itself refuses.
 
 ## Simulators on a Mac
 
@@ -387,7 +399,9 @@ stages. Unless the answer says otherwise, the version from before still runs.
 | `not_owned`, `manager_missing` | The installation or the package manager belongs to another user, is open to a group or to everyone, or is gone. | Have whoever installed it update it; Tether never uses `sudo`. When it is yours, `chmod go-w` the package's folder, the package manager and the folder that one is in. See [what an update may not do](fleet-security.md#updating-tether-on-a-mac). |
 | `no_service` | No service runs from this installation. | Update it with its package manager. |
 | `updates_off` | The Mac does not take updates from the hub. | At the Mac, install the service again with `--hub-updates`, or run `tether update`. |
-| `too_old`, `host_offline` | Nothing was sent to the Mac. | Update it there once, or connect it. A [disposable worker](fleet-operations.md#machines-that-only-run-workers) that runs an older version always answers `too_old`. |
+| `updated_by_its_machine` | The host is a [disposable worker](fleet-operations.md#machines-that-only-run-workers), and its machine does not take updates from the hub. | On that machine, set `"hub_updates": true` in the workers file, or run `tether update`. |
+| `no_supervisor` | The supervisor that keeps the worker did not take the request. | On that machine, look at `tether-fleet service status` and `tether-fleet worker status`. |
+| `too_old`, `host_offline` | Nothing was sent to the Mac. | Update it there once, or connect it. A disposable worker from before `hub_updates` answers `too_old` too. |
 | `hub_here` | The Mac runs from the same installation as the hub. | On that computer, run `tether update --backup <folder>`. |
 | `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
 | `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |

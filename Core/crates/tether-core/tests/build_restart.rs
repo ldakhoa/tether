@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
+use serde_json::{Map, json};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::device_holds::fake::FakeDeviceHolds;
 use tether_core::host::ApprovalDecision;
@@ -65,7 +66,10 @@ async fn one_approval_covers_the_restart_the_install_the_clear_and_the_launch() 
     let holds = Arc::new(FakeDeviceHolds::default());
     let session = pinned(&host, &holds);
     let path = staged(&host);
-    let output = session.restart_with_build(&path, APP).await.unwrap();
+    let output = session
+        .restart_with_build(&path, APP, &Map::new())
+        .await
+        .unwrap();
     assert!(!output.is_error);
     assert!(output.joined_text().starts_with("Restarted "));
     assert_eq!(host.approvals.asked_titles().len(), 1);
@@ -109,13 +113,62 @@ async fn one_approval_covers_the_restart_the_install_the_clear_and_the_launch() 
     assert_eq!(clears(&host), 1);
 }
 
+/// Launch settings as a hub with launch defaults sends them.
+fn settings() -> Map<String, serde_json::Value> {
+    Map::from_iter([
+        ("arguments".into(), json!({"mode": "demo"})),
+        ("environment".into(), json!({"APP_SERVER": "made-up-value"})),
+    ])
+}
+
+#[tokio::test]
+async fn launch_variables_of_a_restart_are_asked_about_before_anything_changes() {
+    let host = Harness::new(vec![
+        Some(ApprovalDecision::AllowOnce),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let session = pinned(&host, &holds);
+    let path = staged(&host);
+    let output = session
+        .restart_with_build(&path, APP, &settings())
+        .await
+        .unwrap();
+    assert!(!output.is_error && !output.joined_text().contains("made-up-value"));
+    assert_eq!(host.approvals.asked_titles().len(), 2);
+    let launches = host.phone().launches();
+    let (app, options) = launches.last().unwrap();
+    assert_eq!(app, APP);
+    assert!(format!("{options:?}").contains("made-up-value"));
+
+    // Refusing the variables refuses the whole restart.
+    let host = Harness::new(vec![
+        Some(ApprovalDecision::AllowOnce),
+        Some(ApprovalDecision::Deny),
+    ]);
+    let path = staged(&host);
+    assert_eq!(
+        step(
+            pinned(&host, &holds)
+                .restart_with_build(&path, APP, &settings())
+                .await
+        ),
+        BuildRestartStep::Approval
+    );
+    assert!(host.backend.power().is_empty());
+    assert_eq!(clears(&host), 0);
+    assert!(host.phone().launches().is_empty());
+}
+
 #[tokio::test]
 async fn a_refusal_comes_before_the_restart() {
     // Declined at the Mac.
     let host = Harness::new(vec![Some(ApprovalDecision::Deny)]);
     let holds = Arc::new(FakeDeviceHolds::default());
     let path = staged(&host);
-    let result = pinned(&host, &holds).restart_with_build(&path, APP).await;
+    let result = pinned(&host, &holds)
+        .restart_with_build(&path, APP, &Map::new())
+        .await;
     assert!(matches!(
         &result,
         Err(BuildRestartFailure {
@@ -128,13 +181,17 @@ async fn a_refusal_comes_before_the_restart() {
     let taken = Arc::new(FakeDeviceHolds::default());
     taken.hold_for_person(PHONE);
     assert_eq!(
-        step(pinned(&host, &taken).restart_with_build(&path, APP).await),
+        step(
+            pinned(&host, &taken)
+                .restart_with_build(&path, APP, &Map::new())
+                .await
+        ),
         BuildRestartStep::Approval
     );
     assert_eq!(
         step(
             pinned(&host, &holds)
-                .restart_with_build(&path, "lakeside")
+                .restart_with_build(&path, "lakeside", &Map::new())
                 .await
         ),
         BuildRestartStep::Approval
@@ -144,14 +201,18 @@ async fn a_refusal_comes_before_the_restart() {
     assert_eq!(
         step(
             pinned(&host, &holds)
-                .restart_with_build(&apk.to_string_lossy(), APP)
+                .restart_with_build(&apk.to_string_lossy(), APP, &Map::new())
                 .await
         ),
         BuildRestartStep::Approval
     );
     // A session without a held device cannot do it at all.
     assert_eq!(
-        step(host.session.restart_with_build(&path, APP).await),
+        step(
+            host.session
+                .restart_with_build(&path, APP, &Map::new())
+                .await
+        ),
         BuildRestartStep::Approval
     );
     assert_eq!(host.approvals.asked_titles().len(), 1);
@@ -166,7 +227,11 @@ async fn a_failed_restart_is_named_and_nothing_after_it_runs() {
     host.backend.fail_power("boot", "unavailable");
     let path = staged(&host);
     assert_eq!(
-        step(pinned(&host, &holds).restart_with_build(&path, APP).await),
+        step(
+            pinned(&host, &holds)
+                .restart_with_build(&path, APP, &Map::new())
+                .await
+        ),
         BuildRestartStep::Restart
     );
     // Asked to start once, not again.
@@ -203,7 +268,10 @@ async fn a_hold_that_ends_during_the_question_restarts_nothing_and_says_so() {
         tether_core::host::AgentClient::new("Fleet agent"),
     )
     .pin_virtual_device(PHONE.to_owned(), Arc::new(EndsWhileAsked(false.into())));
-    let failure = session.restart_with_build(&path, APP).await.unwrap_err();
+    let failure = session
+        .restart_with_build(&path, APP, &Map::new())
+        .await
+        .unwrap_err();
     assert_eq!(host.approvals.asked_titles().len(), 1);
     assert_eq!(failure.step, BuildRestartStep::Restart);
     assert!(matches!(failure.failure, ToolFailure::Denied(_)));
@@ -219,7 +287,11 @@ async fn a_failed_install_is_named_after_one_restart() {
         .set_install_failure(Some(DeviceError::OperationFailed("no space left".into())));
     let path = staged(&host);
     assert_eq!(
-        step(pinned(&host, &holds).restart_with_build(&path, APP).await),
+        step(
+            pinned(&host, &holds)
+                .restart_with_build(&path, APP, &Map::new())
+                .await
+        ),
         BuildRestartStep::Install
     );
     assert_eq!(host.backend.power().len(), 2);
@@ -234,7 +306,11 @@ async fn a_failed_clear_is_named_and_the_app_is_not_launched() {
     // The build installs another app than the one the hub named.
     let other = "com.example.other";
     assert_eq!(
-        step(pinned(&host, &holds).restart_with_build(&path, other).await),
+        step(
+            pinned(&host, &holds)
+                .restart_with_build(&path, other, &Map::new())
+                .await
+        ),
         BuildRestartStep::Clear
     );
     assert_eq!(installs(&host), 1);
@@ -254,7 +330,8 @@ async fn a_hold_taken_over_during_the_restart_stops_before_the_install() {
     let gate = host.backend.hold_boots();
     let path = staged(&host);
     let session = pinned(&host, &holds);
-    let run = session.restart_with_build(&path, APP);
+    let settings = Map::new();
+    let run = session.restart_with_build(&path, APP, &settings);
     let take_over = async {
         while host.backend.power().len() < 2 {
             tokio::task::yield_now().await;
@@ -281,7 +358,7 @@ async fn a_start_the_mac_would_refuse_is_refused_before_anyone_is_asked() {
     *holds.refused_checks.lock().unwrap() = Some("Not now.".into());
     let path = staged(&host);
     let failure = pinned(&host, &holds)
-        .restart_with_build(&path, APP)
+        .restart_with_build(&path, APP, &Map::new())
         .await
         .unwrap_err();
     assert_eq!(failure.step, BuildRestartStep::Turn);
@@ -299,7 +376,7 @@ async fn a_turn_refused_after_the_question_restarts_nothing_and_says_so() {
     *holds.refuse_starts.lock().unwrap() = Some("Another device is starting.".into());
     let path = staged(&host);
     let failure = pinned(&host, &holds)
-        .restart_with_build(&path, APP)
+        .restart_with_build(&path, APP, &Map::new())
         .await
         .unwrap_err();
     assert_eq!(failure.step, BuildRestartStep::Turn);
@@ -315,7 +392,7 @@ async fn a_decline_changes_nothing_and_a_failed_step_does() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let path = staged(&host);
     let failure = pinned(&host, &holds)
-        .restart_with_build(&path, APP)
+        .restart_with_build(&path, APP, &Map::new())
         .await
         .unwrap_err();
     assert_eq!(failure.step, BuildRestartStep::Approval);
@@ -325,7 +402,7 @@ async fn a_decline_changes_nothing_and_a_failed_step_does() {
     host.backend.fail_power("boot", "unavailable");
     let path = staged(&host);
     let failure = pinned(&host, &holds)
-        .restart_with_build(&path, APP)
+        .restart_with_build(&path, APP, &Map::new())
         .await
         .unwrap_err();
     assert_eq!(failure.step, BuildRestartStep::Restart);
@@ -348,7 +425,7 @@ async fn a_failed_install_says_whether_the_device_may_still_work_on_it() {
         host.phone().set_install_failure(failure);
         let path = staged(&host);
         let failed = pinned(&host, &holds)
-            .restart_with_build(&path, APP)
+            .restart_with_build(&path, APP, &Map::new())
             .await
             .unwrap_err();
         assert_eq!(failed.step, BuildRestartStep::Install);
@@ -365,9 +442,10 @@ async fn a_cancel_during_the_restart_never_reaches_the_install() {
     let path = staged(&host);
     let session = pinned(&host, &holds);
     let cancel = tokio_util::sync::CancellationToken::new();
+    let settings = Map::new();
     let run = tether_core::device::with_cancellation(
         cancel.clone(),
-        session.restart_with_build(&path, APP),
+        session.restart_with_build(&path, APP, &settings),
     );
     let cancelling = async {
         while host.backend.power().len() < 2 {

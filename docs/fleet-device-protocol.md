@@ -46,8 +46,8 @@ its virtual devices, so accept only rows whose `kind` is "physical" and that hav
 The hub does not count a lease for such a hold unless the pool sets a limit: end it yourself with
 `disconnect_device`.
 
-A phone refuses `boot_device`, `shutdown_device`, `restart_with_build`, `fold`, `toggle_keyboard`
-and the `environment` of `launch_app`. Of the steps inside a device it takes only `uninstall_app`. It
+A phone refuses `boot_device`, `shutdown_device`, `restart_with_build`, `save_baseline`, `fold`,
+`toggle_keyboard` and the `environment` of `launch_app`. Of the steps inside a device it takes only `uninstall_app`. It
 installs only builds whose `target` in the library is "device", and any APK that has code for it.
 [Lab phones](fleet-lab-phones.md#install-a-build-on-a-phone) says the rest.
 
@@ -64,7 +64,7 @@ one frame and the start of the next. A text message ends the connection.
 | Largest reply (hub to client) | 12 MiB |
 | Length 0 | refused |
 | Idle time before the hold ends | 300 seconds without a request, or `idleTimeoutSeconds` in the device's row when the hub's operator changed it |
-| Longest operation | 180 seconds, 360 for `boot_device` or `startSeconds` in the device's row when its Mac allows more, 630 for `restart_with_build` after up to 120 in which the hub sends the build |
+| Longest operation | 180 seconds, 360 for `boot_device` or `startSeconds` in the device's row when its Mac allows more, 630 for `restart_with_build` (750 when the hub adds launch variables) after up to 120 in which the hub sends the build |
 | Requests in flight | one: send the next only after the reply |
 
 ## Messages
@@ -130,7 +130,7 @@ Requests and replies refuse unknown fields. The tools a client can send, and the
 | `press_button` | `button`, as the device offers it ("home", "lock" and the like) |
 | `clear_app_data` | `bundle_id`: one exact app; the Mac asks for approval. On a lab iPhone it uninstalls the app and installs the build of this hold again, and the reply says so |
 | `install_app` | only `buildId`: a build uploaded to the hub; the Mac asks for approval |
-| `restart_with_build` | only `buildId`: the build this hold installed. Restarts the device, installs the build again, clears its app's data and launches it, after one approval. Only when the device's row has restartWithBuild true |
+| `restart_with_build` | only `buildId`: the build this hold installed. Restarts the device, installs the build again, clears its app's data and launches it, after one approval, and one more when the hub's launch defaults add variables. Only when the device's row has restartWithBuild true |
 | `terminate_app` | `bundle_id`: one running app that a person installed |
 | `open_url` | `url`: an address with a scheme, never file:; the Mac asks for approval |
 | `launch_app` | `bundle_id`, or `buildId` of an installed build; optional `arguments` (an object), `terminate_running` (true or false), `wait_seconds` (1 to 120, 30 without it) for the app to draw, and `environment`: up to 32 variables named APP_… or QA_…, iOS simulators only, which needs `terminate_running` true |
@@ -160,22 +160,32 @@ Requests and replies refuse unknown fields. The tools a client can send, and the
 | `read_logs` | none, or `process`, `subsystem`, `text`, `level` ("debug", "info", "notice", "error" or "fault"), `last_seconds` (1 to 86400) and `limit` (1 to 1000) |
 | `list_crash_reports` | none, or `kind` ("crash", "hang", "diagnostic" or "all"), `app`, `limit` (1 to 200) and `wait_seconds` (0 to 120) |
 | `read_crash_report` | `id` from the list, or `latest` (true) with optional `app` and `wait_seconds`; optional `raw` (true or false) |
+| `save_baseline` | `name`: a new version such as "shop@1" that keeps this disposable device ([Save the device you hold](fleet-disposable-workers.md#save-the-device-you-hold)), as told below |
 | `disconnect_device` | none: release the device and end the booking |
 
 The hub can add tools and arguments; an older hub answers an unknown one with `failed`. A Mac that is
-older than `open_url`, `terminate_app` or `restart_with_build`, or than builds for lab phones, is
+older than `open_url`, `terminate_app`, `restart_with_build` or `save_baseline`, or than builds for lab phones, is
 never asked: the hub answers `failed` and says so. The same goes for the tools from `list_apps` to
 `read_crash_report`, which act [inside the device](fleet-device-control.md#work-inside-the-held-device).
 They are for simulators and emulators, except that a lab phone takes `uninstall_app`. Their readings answer with a JSON document, which has
 `"cut":true` when there was more, and their changes with a sentence.
 
+`save_baseline` is only for whoever made the booking, and only for a device whose row has
+`saveBaseline` true. `done` says that the save began, and ends the hold; how the save ends is in the
+booking's `baseline`. A refusal is `failed` with a sentence that begins with
+`baseline_save_refused: `, and the hold goes on.
+
 On a device booked with [retention
 `none`](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind), `share_live`,
-`watch_activity` and `start_flow_video` fail with a sentence that says so, and the hold goes on.
+`watch_activity`, `start_flow_video` and `save_baseline` fail with a sentence that says so, and the hold goes on.
 
 One more request, `lease_channel` without arguments, asks the hub for a second connection that
 carries the files and ports of the held device, and the commands of an emulator. What it answers and
 how the channel works is in [Files and ports of a held device](fleet-files-and-ports.md#how-it-works).
+[The lease channel](fleet-lease-channel.md) has its format.
+
+The live screen is not part of this connection. It is
+[a WebSocket of its own](fleet-api.md#the-messages-of-a-screen-socket), opened beside this one.
 
 ## A worked example
 

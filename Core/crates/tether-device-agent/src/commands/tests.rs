@@ -2,8 +2,10 @@
 
 use std::sync::atomic::AtomicUsize;
 
+use serde_json::json;
 use tether_core::host::ApprovalDecision;
 use tether_core::tools::guest::RUN_IN_GUEST;
+use tether_hub_link::agent::{Reply, Request, SAVE_BASELINE, SAVE_COMMANDS};
 use tether_hub_link::lease::ports::broker::Socket;
 
 use super::*;
@@ -72,6 +74,23 @@ async fn a_yes_covers_the_hold_and_nothing_is_noted_down() {
     assert!(!asked[0].detail.as_deref().unwrap().contains("'id'"));
     // The emulator goes away with the hold.
     assert!(mac.sessions.restores.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_device_that_ran_commands_cannot_be_saved() {
+    let mac = disposable(ApprovalDecision::AllowOnce);
+    let agent = mac.open(Some(Arc::new(NoDaemon::default())));
+    agent.claim().await.unwrap();
+    let shell = agent.lease_device().unwrap().commands().unwrap();
+    assert_eq!(run(&shell).await, Err(Code::DeviceFailed));
+    let arguments = json!({"name": "shop@1", "save": "5f2a"});
+    let request = Request {
+        tool: SAVE_BASELINE.into(),
+        arguments: arguments.as_object().unwrap().clone(),
+    };
+    let reply = agent.call(request, CancellationToken::new()).await;
+    assert!(matches!(reply, Reply::Failed { message } if message == SAVE_COMMANDS));
+    assert!(mac.sessions.saves.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

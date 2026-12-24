@@ -90,6 +90,8 @@ pub struct Caller {
     /// Without one the server names itself after its client.
     pub label: Option<String>,
     pub run: Option<Run>,
+    /// What its virtual devices start from when a tool names neither a baseline nor a device.
+    pub baseline: Option<String>,
 }
 
 impl Caller {
@@ -97,6 +99,11 @@ impl Caller {
         Ok(Self {
             label: label(parsed)?,
             run: run(parsed)?,
+            baseline: if parsed.has("physical") {
+                None
+            } else {
+                choosing::baseline_or_default(None)?
+            },
         })
     }
 }

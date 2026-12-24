@@ -16,8 +16,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::model::CallToolResult;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tether_hub_link::agent::DEVICE_STOPPED;
+use tether_hub_link::agent::{DEVICE_STOPPED, SAVE_BASELINE};
 use tether_hub_link::agent_label::AgentLabel;
+use tether_hub_link::baseline::save::reason as save_reason;
 use tether_hub_link::creation;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::{Code, Refusal};
@@ -26,12 +27,14 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
+use super::line::{self, Borrow, Said};
 use super::store::{LastAction, Record, Store, now};
 use super::wire::{Answer, Call, Image, MAX_ANSWER, MAX_CALL};
 use super::{VERSION, exit};
 use crate::fleet_mcp::devices::commands::{Command, RUN_IN_GUEST};
-use crate::fleet_mcp::devices::{Devices, guest};
+use crate::fleet_mcp::devices::{Devices, STAY_LIMIT, guest};
 use crate::http_client::HttpClient;
+use crate::lease_channel::hosts::AllowHosts;
 use crate::problem::Problem;
 use crate::spec::FleetDeviceAccess;
 
@@ -115,12 +118,21 @@ pub(super) struct Config {
     /// The typing choice made at connect; `auto` is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typing: Option<String>,
+    /// `--install-url` and its `--sha256`. The address may hold a secret, so it is handed over
+    /// here and kept nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_sha256: Option<String>,
     pub device: Option<String>,
     pub platform: Option<String>,
     pub host: Option<String>,
     /// What the machine runs, when it is not a Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_system: Option<String>,
+    /// Set by `borrow`, which waits in line and tells what goes on meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borrow: Option<Borrow>,
 }
 
 impl Config {
@@ -139,14 +151,24 @@ pub(super) struct Permissions {
     /// The folder `device files` reads and writes, resolved.
     pub files: Option<std::path::PathBuf>,
     pub ports: bool,
+    /// The hosts beyond this machine `device reverse` may lead to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<AllowHosts>,
+    /// Whether `device egress` may lead an emulator's web traffic through this machine.
+    #[serde(default)]
+    pub egress: bool,
     #[serde(default)]
     pub device_changes: bool,
     #[serde(default)]
     pub logs: bool,
     #[serde(default)]
     pub guest_commands: bool,
+    #[serde(default)]
+    pub save_baseline: bool,
     pub screenshots: bool,
     pub installs: bool,
+    #[serde(default)]
+    pub private_downloads: bool,
     pub clear_state: bool,
     pub recordings: bool,
     pub share_live: bool,
@@ -159,13 +181,17 @@ impl Permissions {
         [
             (self.screenshots, "allow-screenshots"),
             (self.installs, "allow-installs"),
+            (self.private_downloads, "allow-private-downloads"),
             (self.clear_state, "allow-clear-state"),
             (self.recordings, "allow-recordings"),
             (self.files.is_some(), "allow-files"),
             (self.ports, "allow-ports"),
+            (self.hosts.is_some(), "allow-hosts"),
+            (self.egress, "allow-egress"),
             (self.device_changes, "allow-device-changes"),
             (self.logs, "allow-logs"),
             (self.guest_commands, "allow-guest-commands"),
+            (self.save_baseline, "allow-save-baseline"),
             (self.share_live, "share-live"),
             (self.live_grid, "live-grid"),
             (self.share_verified_flows, "share-verified-flows"),
@@ -180,9 +206,12 @@ impl Permissions {
         FleetDeviceAccess {
             files: self.files.clone(),
             ports: self.ports,
+            hosts: self.hosts.clone(),
+            egress: self.egress,
             device_changes: self.device_changes,
             logs: self.logs,
             guest_commands: self.guest_commands,
+            save_baseline: self.save_baseline,
             physical,
             recordings: self.recordings,
             // The command reads a flow file itself and sends its text.
@@ -190,6 +219,7 @@ impl Permissions {
             save_flows: false,
             clear_state: self.clear_state,
             installs: self.installs,
+            private_downloads: self.private_downloads,
             share_live: self.share_live,
             live_grid: self.live_grid,
             share_verified_flows: self.share_verified_flows,
@@ -238,7 +268,7 @@ pub(super) fn process_alive(pid: u32, started: u64) -> bool {
 // The log holds typed event names only: no IDs, paths, screen text, typed text or tokens.
 static LOGGED: AtomicU64 = AtomicU64::new(0);
 
-fn log(event: &str) {
+pub(super) fn log(event: &str) {
     let line = format!("{} {event}\n", now());
     let total = LOGGED.fetch_add(line.len() as u64, Ordering::Relaxed) + line.len() as u64;
     if total <= MAX_LOG {
@@ -249,12 +279,20 @@ fn log(event: &str) {
 }
 
 /// The one line `connect` waits for, then standard output goes to /dev/null so that a closed
-/// terminal cannot stop the holder.
-struct Ready {
+/// terminal cannot stop the holder. `borrow` also reads what comes before it.
+pub(super) struct Ready {
     sent: bool,
 }
 
 impl Ready {
+    /// A line about the wait. Nobody has to read it.
+    pub(super) fn tell(&mut self, value: &Value) {
+        if !self.sent {
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{value}").and_then(|()| out.flush());
+        }
+    }
+
     fn send(&mut self, value: &Value) -> bool {
         if self.sent {
             return true;
@@ -362,7 +400,7 @@ pub(super) fn main(token: Option<String>) -> i32 {
 type Job = Box<dyn FnOnce(&HttpClient) + Send>;
 
 /// Booking requests run on their own thread: the HTTP client has a runtime of its own.
-struct Hub {
+pub(super) struct Hub {
     jobs: std::sync::mpsc::Sender<Job>,
 }
 
@@ -381,7 +419,7 @@ impl Hub {
         Ok(Self { jobs })
     }
 
-    async fn booking(
+    pub(super) async fn booking(
         &self,
         action: &'static str,
         id: &str,
@@ -437,6 +475,9 @@ fn operator_ended(receipt: &Value) -> Option<String> {
 /// version knows are repeated.
 pub(crate) fn not_made(receipt: &Value) -> Option<String> {
     let code = ended_code(receipt);
+    if let Some(sentence) = not_installed(receipt, code) {
+        return Some(sentence.into());
+    }
     if code == Code::CreateTimedOut {
         return Some(code.meaning().into());
     }
@@ -456,6 +497,35 @@ pub(crate) fn not_made(receipt: &Value) -> Option<String> {
         _ => "It gave no reason.",
     };
     Some(format!("The Mac could not make the device. {why}"))
+}
+
+/// What a caller reads whose wait ended before the system was there.
+pub(super) const NOT_INSTALLED_YET: &str =
+    "The system was not installed in time. The Mac goes on with it, so ask again later.";
+
+/// Why a booking that let a Mac install its system got no device, and who can do something.
+fn not_installed(receipt: &Value, code: Code) -> Option<&'static str> {
+    Some(match code {
+        Code::QueueExpired if receipt["download"]["state"] == "installing" => NOT_INSTALLED_YET,
+        Code::InstallFailed => {
+            "The Mac could not install the system. Its owner finds the reason in the log there. The same Mac is not asked again for ten minutes."
+        }
+        Code::LicenceNotAccepted => {
+            "The Android system asks for a license that nobody accepted on the Mac. Its owner has to read and accept it there."
+        }
+        Code::InstallTimeout => {
+            "The system was not installed within the hub's time limit, and the Mac stopped. An administrator can install it with a longer one."
+        }
+        // Of a booking that waits for no system these two mean something else.
+        _ if !receipt["download"].is_object() => return None,
+        Code::InsufficientDisk => {
+            "The Mac has too little free disk space to install the system. Its owner has to make room."
+        }
+        Code::ToolsMissing => {
+            "The Mac lacks the tools that install the system. Its owner has to set up Xcode, or the Android SDK tools and a JDK."
+        }
+        _ => return None,
+    })
 }
 
 /// Why a booking that is not attached any more ended, in a sentence.
@@ -563,6 +633,11 @@ struct Holder {
     action: tokio::sync::Mutex<()>,
     /// Set by `device disconnect` when it stops a running action.
     disconnecting: AtomicBool,
+    /// Whether what holds `action` is only [`Holder::stay`], over in a moment.
+    staying: AtomicBool,
+    /// Set while the device is being saved. The hold ends with that, and the command that asked
+    /// waits for the outcome, so the end of the booking does not end this session.
+    saving: AtomicBool,
     /// Set by the first `device disconnect`; a second one has nothing to stop.
     releasing: AtomicBool,
     /// The lease on this machine's monotonic clock: when the device was attached, and the total
@@ -725,6 +800,59 @@ impl Holder {
         result
     }
 
+    /// How the save of the device as `name` ends: the booking's receipt says it, long after the
+    /// hold. A save that began goes on whatever happens here.
+    async fn saved(&self, name: &str, wait: Duration) -> Answer {
+        let open = |why: &str| {
+            let look = (self.config.booking_id.as_deref())
+                .map(|id| format!(" tether-fleet bookings status {id} shows it as baseline."))
+                .unwrap_or_default();
+            unknown(format!(
+                "{why} The save of {name} may still be going on, and the hold has ended.{look}"
+            ))
+        };
+        let Some(id) = &self.config.booking_id else {
+            return open("There is no booking to ask.");
+        };
+        let until = Instant::now() + wait;
+        loop {
+            match self.hub.booking("status", id, Value::Null).await {
+                Ok(receipt) => {
+                    let save = &receipt["baseline"];
+                    match save["state"].as_str() {
+                        Some("saved") => {
+                            let digest = save["digest"].as_str().map(super::client::clean);
+                            let saved = json!({"baseline":name,"digest":digest});
+                            return Answer::done(saved.to_string());
+                        }
+                        Some("failed") => {
+                            let why = save_reason::sentence(save["reason"].as_str());
+                            let said =
+                                format!("{name} was not saved, and the device is deleted. {why}");
+                            let problem = Problem::new(Code::BaselineSaveFailed, said);
+                            return Answer::failed("failed", &problem);
+                        }
+                        Some(_) => {}
+                        None => return open("The hub knows of no save."),
+                    }
+                }
+                Err(error) => {
+                    if let Some(reason) = hub_refusal(&error) {
+                        return open(reason);
+                    }
+                    log("booking check failed");
+                }
+            }
+            if Instant::now() >= until {
+                return open("The wait is over (--wait).");
+            }
+            tokio::select! {
+                () = self.cancel.cancelled() => return open("The wait was stopped."),
+                () = sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+
     /// One device action, with the same rules and wording as the MCP tool.
     async fn act(
         &self,
@@ -736,7 +864,7 @@ impl Holder {
             return self.disconnect().await;
         }
         let phone = self.config.physical;
-        let (tool, arguments) = if phone {
+        let (tool, mut arguments) = if phone {
             on_a_phone(tool, arguments)
         } else {
             (tool, arguments)
@@ -753,7 +881,13 @@ impl Holder {
             return refused(Code::Usage, sentence);
         }
         let label = label(tool, &arguments);
-        let Ok(_running) = self.action.try_lock() else {
+        let running = match self.action.try_lock() {
+            Err(_) if self.staying.load(Ordering::SeqCst) => {
+                timeout(STAY_LIMIT, self.action.lock()).await.ok()
+            }
+            tried => tried.ok(),
+        };
+        let Some(_running) = running else {
             return refused(
                 Code::SessionBusy,
                 "Another command is still running. Try again when it finishes, or run device disconnect to stop it.",
@@ -761,6 +895,17 @@ impl Holder {
         };
         if self.cancel.is_cancelled() {
             return refused(Code::HoldEnded, self.ending_sentence());
+        }
+        // The version a save makes, and how long to wait for its end, which is for the holder
+        // alone.
+        let mut version = None;
+        if tool == SAVE_BASELINE {
+            let wait = arguments.remove("wait").and_then(|wait| wait.as_u64());
+            let wait = Duration::from_secs(wait.unwrap_or(crate::defaults::SAVE_SECONDS));
+            version =
+                (arguments.get("name").and_then(Value::as_str)).map(|name| (name.to_owned(), wait));
+            // Before the call: the booking ends while the answer is on its way.
+            self.saving.store(true, Ordering::SeqCst);
         }
         // `device status` shows the action while it runs, also after its command was stopped.
         let mut previous = None;
@@ -792,6 +937,10 @@ impl Holder {
                 .call(tool, self.arguments(arguments), &self.cancel)
                 .await
         };
+        // Refused, and the hold goes on.
+        if self.saving.load(Ordering::SeqCst) && self.connected().await {
+            self.saving.store(false, Ordering::SeqCst);
+        }
         if self.disconnecting.load(Ordering::SeqCst) {
             return unknown(format!(
                 "device disconnect stopped {label} while it ran, so its outcome is unknown. Connect again and check the device before repeating it."
@@ -800,6 +949,7 @@ impl Holder {
         let result = match result {
             Err(error) => {
                 // Nothing was sent, so the action before this one is still the last.
+                self.saving.store(false, Ordering::SeqCst);
                 self.update(|record| record.last_action = previous);
                 return refused(Code::Usage, translate(&error.message));
             }
@@ -837,6 +987,12 @@ impl Holder {
             self.end(DEVICE_STOPPED);
             return Answer::failed("failed", &Problem::new(Code::DeviceStopped, DEVICE_STOPPED));
         }
+        if let Some((name, wait)) = version.filter(|_| self.saving.load(Ordering::SeqCst)) {
+            // It began, or its answer was lost and the receipt knows.
+            let answer = self.saved(&name, wait).await;
+            self.end(format!("The device was given away to be saved as {name}."));
+            return answer;
+        }
         if !self.connected().await {
             self.end(format!(
                 "The connection to the device ended during {label}. Its outcome is unknown."
@@ -864,6 +1020,21 @@ impl Holder {
             text,
             image: image(&result),
             problem: None,
+        }
+    }
+
+    /// Tells the Mac that the command this hold is for still runs, so that the Mac does not take
+    /// the hold for an idle one. Not while an action runs, which says so itself.
+    async fn stay(&self) {
+        let Ok(_running) = self.action.try_lock() else {
+            return;
+        };
+        self.staying.store(true, Ordering::SeqCst);
+        let stayed = self.devices.stay(&self.config.session_id).await;
+        self.staying.store(false, Ordering::SeqCst);
+        if let Err(why) = stayed {
+            let why = self.why_ended().await.unwrap_or_else(|| why.into());
+            self.end(why);
         }
     }
 
@@ -974,6 +1145,7 @@ pub(super) fn command(tool: &str) -> String {
         "device_files" => "files",
         "device_ports" => "ports",
         RUN_IN_GUEST => "shell",
+        SAVE_BASELINE => "save-baseline",
         "disconnect_device" | "disconnect" => "disconnect",
         other => other,
     };
@@ -1050,6 +1222,7 @@ fn missing_permission(tool: &str, arguments: &Map<String, Value>) -> String {
         guest::APP | guest::STATE => "--allow-device-changes",
         guest::LOGS => "--allow-logs",
         RUN_IN_GUEST => "--allow-guest-commands",
+        SAVE_BASELINE => "--allow-save-baseline",
         _ => return "Check the command's arguments.".into(),
     };
     format!(
@@ -1127,11 +1300,12 @@ async fn hold(
             }
         }
     };
+    let mut said = Said::new(&mut ready, &store, &mut record);
     let connected = tokio::select! {
         biased;
         _ = stop.cancelled() => Err(Problem::new(Code::HoldEnded, "Stopped by a signal before the device was held.")),
         _ = parent_gone => Err(Problem::new(Code::HoldEnded, "The connect command was interrupted.")),
-        result = connect(&mut config, &hub, &devices, &cancel) => result,
+        result = connect(&mut config, &hub, &devices, &cancel, &mut said) => result,
     };
     let receipt = match connected {
         Ok(receipt) => receipt,
@@ -1192,6 +1366,8 @@ async fn hold(
         last_command: Mutex::new(Instant::now()),
         action: tokio::sync::Mutex::new(()),
         disconnecting: AtomicBool::new(false),
+        staying: AtomicBool::new(false),
+        saving: AtomicBool::new(false),
         releasing: AtomicBool::new(false),
         lease: Mutex::new((receipt.attached, total)),
         step: total.max(1),
@@ -1227,6 +1403,7 @@ fn note_device(record: &mut Record, config: &Config) {
     record.device = config.device.clone();
     record.platform = config.platform.clone();
     record.host = config.host.clone();
+    record.idle_seconds = config.idle_seconds;
     record.idle_limit_seconds = config.idle_limit_seconds;
     record.physical = config.physical;
 }
@@ -1307,43 +1484,67 @@ struct Connected {
     watch_url: Option<String>,
 }
 
+/// What a new booking asks for, without how long it waits.
+pub(super) fn selection(config: &Config) -> Value {
+    let mut selection = match &config.criteria {
+        Some(criteria) => json!({"match":criteria}),
+        None => json!({"sessionId":config.session_id,"revision":config.revision}),
+    };
+    if let Some(tier) = &config.service_tier {
+        selection["serviceTier"] = tier.clone();
+    }
+    if let Some(label) = &config.label {
+        selection["label"] = json!(label);
+    }
+    if config.keeps_nothing {
+        selection["retention"] = json!(tether_hub_link::choice::KEEP_NOTHING);
+    }
+    if !config.meta.is_empty() {
+        selection["meta"] = json!(config.meta);
+    }
+    // Left out, the hub's own default applies.
+    if let Some(lease) = config.lease_seconds {
+        selection["leaseSeconds"] = json!(lease);
+    }
+    if let Some(run) = &config.run_id {
+        selection["runId"] = json!(run);
+    }
+    if let Some(max) = config.max_lease_seconds {
+        selection["maxLeaseSeconds"] = json!(max);
+    }
+    if !config.metadata.is_empty() {
+        selection["metadata"] = json!(config.metadata);
+    }
+    selection
+}
+
+/// Why a booking that is over never had its device.
+pub(super) fn not_got(config: &Config, receipt: &Value) -> Problem {
+    let Some(status) = receipt["status"].as_str() else {
+        return Problem::new(Code::ConnectionLost, "Invalid booking receipt.");
+    };
+    if matches!(status, "attached" | "attaching") {
+        return Problem::new(
+            Code::AlreadyAttached,
+            "This booking is already attached, and a booking attaches only once. Make a new booking.",
+        );
+    }
+    let code = ended_code(receipt);
+    let message = operator_ended(receipt)
+        .or_else(|| not_made(receipt))
+        .unwrap_or_else(|| config.says(not_reserved(status, code)));
+    Problem::new(code, message)
+}
+
 /// Books the device, or reads the booking made before, and waits until it is reserved. The flag
 /// says that the hub had no use for the metadata.
 async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), Problem> {
     let mut receipt = if config.existing_booking {
         hub.booking("status", id, Value::Null).await?
     } else {
-        let mut selection = match &config.criteria {
-            Some(criteria) => json!({"match":criteria}),
-            None => json!({"sessionId":config.session_id,"revision":config.revision}),
-        };
+        let mut selection = selection(config);
         if let Some(wait) = config.wait_seconds {
             selection["waitSeconds"] = json!(wait);
-        }
-        if let Some(tier) = &config.service_tier {
-            selection["serviceTier"] = tier.clone();
-        }
-        if let Some(label) = &config.label {
-            selection["label"] = json!(label);
-        }
-        if config.keeps_nothing {
-            selection["retention"] = json!(tether_hub_link::choice::KEEP_NOTHING);
-        }
-        if !config.meta.is_empty() {
-            selection["meta"] = json!(config.meta);
-        }
-        // Left out, the hub's own default applies.
-        if let Some(lease) = config.lease_seconds {
-            selection["leaseSeconds"] = json!(lease);
-        }
-        if let Some(run) = &config.run_id {
-            selection["runId"] = json!(run);
-        }
-        if let Some(max) = config.max_lease_seconds {
-            selection["maxLeaseSeconds"] = json!(max);
-        }
-        if !config.metadata.is_empty() {
-            selection["metadata"] = json!(config.metadata);
         }
         log("booking");
         let mut created = hub.booking("create", id, selection.clone()).await;
@@ -1405,25 +1606,7 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
                     "The device was not free in time.",
                 ));
             }
-            Some("attached" | "attaching") => {
-                return Err(Problem::new(
-                    Code::AlreadyAttached,
-                    "This booking is already attached, and a booking attaches only once. Make a new booking.",
-                ));
-            }
-            Some(status) => {
-                let code = ended_code(&receipt);
-                let message = operator_ended(&receipt)
-                    .or_else(|| not_made(&receipt))
-                    .unwrap_or_else(|| config.says(not_reserved(status, code)));
-                return Err(Problem::new(code, message));
-            }
-            None => {
-                return Err(Problem::new(
-                    Code::ConnectionLost,
-                    "Invalid booking receipt.",
-                ));
-            }
+            _ => return Err(not_got(config, &receipt)),
         }
     }
 }
@@ -1433,14 +1616,44 @@ async fn connect(
     hub: &Hub,
     devices: &Devices,
     cancel: &CancellationToken,
+    said: &mut Said<'_>,
 ) -> Result<Connected, Problem> {
     let chosen_here = !config.session_id.is_empty();
+    // Downloaded before the device is booked: a download that fails holds nothing.
+    let mut wanted = Map::new();
+    if let Some(address) = &config.install_url {
+        log("downloading");
+        wanted.insert("installUrl".into(), json!(address));
+        if let Some(digest) = &config.install_sha256 {
+            wanted.insert("installSha256".into(), json!(digest));
+        }
+    }
+    let install = match devices.fetch_install(&mut wanted, cancel).await {
+        Ok(install) => install,
+        Err(answer) => {
+            return Err(match *answer {
+                Ok(result) => Problem::of_call(
+                    reason(&result),
+                    content(&result)
+                        .0
+                        .unwrap_or_else(|| "Nothing was downloaded.".into()),
+                ),
+                Err(error) => Problem::new(Code::Usage, translate(&error.message)),
+            });
+        }
+    };
     let mut attach = json!({});
     let (receipt, ignored) = match config.booking_id.clone() {
         Some(id) => {
-            let (receipt, ignored) = reserve(config, &id, hub).await?;
+            let (receipt, ignored) = match config.borrow.clone() {
+                Some(borrow) => line::wait(config, &borrow, hub, said).await?,
+                None => reserve(config, &id, hub).await?,
+            };
             take_device(config, &receipt)?;
-            attach["bookingId"] = json!(id);
+            if config.borrow.is_some() {
+                said.now(json!({"stage": "connecting", "device": receipt["device"]}));
+            }
+            attach["bookingId"] = json!(config.booking_id);
             if config.existing_booking && receipt["serviceTier"]["asked"].is_object() {
                 config.service_tier = Some(receipt["serviceTier"]["asked"].clone());
             }
@@ -1466,9 +1679,10 @@ async fn connect(
         attach["typing"] = json!(typing);
     }
     let result = devices
-        .call(
+        .call_installing(
             "connect_device",
             attach.as_object().unwrap().clone(),
+            install,
             cancel,
         )
         .await
@@ -1487,6 +1701,11 @@ async fn connect(
         .unwrap_or_default();
     if !chosen_here {
         read_limits(config, hub, devices).await;
+    }
+    // What `borrow` says about the end of the hold is then the time that counts.
+    if config.borrow.is_some() {
+        config.idle_seconds =
+            (config.idle_seconds).map(|idle| idle.min(idle_limit(config).as_secs()));
     }
     // A device in another tier restarts, and only now that nobody else holds it.
     if config.boot || config.service_tier.is_some() {
@@ -1560,6 +1779,9 @@ async fn serve(
     if holder.config.keep {
         tokio::spawn(keep(holder.clone()));
     }
+    if holder.config.borrow.as_ref().is_some_and(|it| it.command) {
+        tokio::spawn(stay(holder.clone()));
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -1586,25 +1808,35 @@ async fn serve(
             }
             _ = tick.tick() => {
                 // The hub ends the hold at its limit; this is the fallback if that word is lost.
-                if holder.lease_left().0 <= -LIMIT_GRACE {
+                if holder.lease_left().0 <= -LIMIT_GRACE
+                    && !holder.saving.load(Ordering::SeqCst)
+                {
                     holder.end(match holder.config.booking_id {
                         Some(_) => "The booking reached its time limit.",
                         None => "The hold reached its time limit (--lease-seconds).",
                     });
                 }
-                // Idle time does not run while an action does.
-                if holder.action.try_lock().is_err() {
+                // Idle time does not run while an action does, nor while the command does that the
+                // hold is for.
+                let command = (holder.config.borrow.as_ref()).is_some_and(|it| it.command);
+                if command || holder.action.try_lock().is_err() {
                     *holder.last_command.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                 } else if let Some(idle) = holder.config.idle_seconds {
                     let last = *holder.last_command.lock().unwrap_or_else(|e| e.into_inner());
                     if last.elapsed() >= Duration::from_secs(idle) {
-                        holder.end(format!("No command came for {idle} seconds (--idle)."));
+                        holder.end(match holder.config.borrow {
+                            Some(_) => format!("Nobody used it for {idle} seconds, so it was given back."),
+                            None => format!("No command came for {idle} seconds (--idle)."),
+                        });
                     }
                 }
                 if let Some((pid, started)) = holder.config.bind_pid
                     && !process_alive(pid, started)
                 {
-                    holder.end(format!("Process {pid} exited (--bind-pid)."));
+                    holder.end(match command {
+                        true => "The command that borrowed it is gone.".into(),
+                        false => format!("Process {pid} exited (--bind-pid)."),
+                    });
                 }
             }
         }
@@ -1643,6 +1875,10 @@ async fn watch(holder: Arc<Holder>) {
                     }
                 }),
         };
+        if holder.saving.load(Ordering::SeqCst) {
+            // The command that asked reads the booking itself and ends the session.
+            continue;
+        }
         match checked {
             Ok(receipt) => match receipt["status"].as_str() {
                 Some("attached") => {
@@ -1696,7 +1932,7 @@ async fn keep(holder: Arc<Holder>) {
         if total >= max {
             return;
         }
-        if left > (step / 2) as i64 {
+        if left > (step / 2) as i64 || holder.saving.load(Ordering::SeqCst) {
             continue;
         }
         let next = (total + step).min(max);
@@ -1712,6 +1948,9 @@ async fn keep(holder: Arc<Holder>) {
             }
             Err(error) => {
                 log("renewal failed");
+                if holder.saving.load(Ordering::SeqCst) {
+                    continue;
+                }
                 if let Some(reason) = hub_refusal(&error) {
                     holder.end(reason);
                     return;
@@ -1727,6 +1966,17 @@ async fn keep(holder: Arc<Holder>) {
                 });
                 sleep(booking_poll(step)).await;
             }
+        }
+    }
+}
+
+/// A hold for one command says to the Mac that it is used as often as the Mac needs to hear it.
+async fn stay(holder: Arc<Holder>) {
+    let every = (idle_limit(&holder.config) / 3).min(Duration::from_secs(60));
+    loop {
+        tokio::select! {
+            _ = holder.ended.cancelled() => return,
+            () = sleep(every) => holder.stay().await,
         }
     }
 }
@@ -1866,6 +2116,9 @@ mod tests {
         assert!(missing("screenshot").contains("--allow-screenshots"));
         assert!(missing(RUN_IN_GUEST).contains("--allow-guest-commands to use device shell"));
         assert!(missing(guest::LOGS).contains("--allow-logs"));
+        assert!(
+            missing(SAVE_BASELINE).contains("--allow-save-baseline to use device save-baseline")
+        );
         let grant = Map::from_iter([("action".into(), json!("grant_permission"))]);
         assert!(
             missing_permission(guest::APP, &grant)
@@ -1968,6 +2221,32 @@ mod tests {
             Code::CreateTimedOut.meaning()
         );
         assert_eq!(said("host_offline", Value::Null), None);
+    }
+
+    #[test]
+    fn a_system_that_was_not_installed_says_who_has_to_act() {
+        let said = |status: &str, code: &str, state: Option<&str>| {
+            let mut receipt = json!({"status": status, "code": code});
+            if let Some(state) = state {
+                receipt["download"] = json!({"platform": "ios", "version": "27.1", "state": state});
+            }
+            not_made(&receipt)
+        };
+        let failed = |code: &str| said("unavailable", code, Some("failed")).unwrap();
+        assert!(failed("install_failed").contains("ten minutes"));
+        assert!(failed("install_timeout").contains("An administrator"));
+        for code in ["insufficient_disk", "licence_not_accepted", "tools_missing"] {
+            assert!(failed(code).contains("Its owner has to"), "{code}");
+        }
+        // One that failed for another booking before was never this one's to show.
+        assert!(said("unavailable", "install_failed", None).is_some());
+        assert_eq!(said("unavailable", "insufficient_disk", None), None);
+        assert_eq!(
+            said("expired", "queue_expired", Some("installing")).unwrap(),
+            NOT_INSTALLED_YET
+        );
+        assert_eq!(said("expired", "queue_expired", Some("installed")), None);
+        assert_eq!(said("expired", "queue_expired", None), None);
     }
 
     #[test]

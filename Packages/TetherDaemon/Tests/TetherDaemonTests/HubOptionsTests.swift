@@ -14,7 +14,7 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
-    @Test func filesAndPortsOfAHeldDeviceNeedAgentAccess() throws {
+    @Test func whatAHeldDeviceOffersNeedsAgentAccess() throws {
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
         let hub = ["--hub", "https://fleet.example.com"]
         func extras(_ flags: String...) throws -> HubLink.HoldExtras {
@@ -23,9 +23,24 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         #expect(try extras() == [])
         #expect(try extras("--fleet-agent-files") == .files)
         #expect(try extras("--fleet-agent-ports") == .ports)
+        #expect(try extras("--fleet-agent-screen") == .screen)
         #expect(try extras("--fleet-agent-ports", "--fleet-agent-files") == [.files, .ports])
-        for flag in ["--fleet-agent-files", "--fleet-agent-ports"] {
-            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + [flag], environment: env) }
+        for flag in ["--fleet-agent-files", "--fleet-agent-ports", "--fleet-agent-screen"] {
+            let refusal = #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + [flag], environment: env) }
+            #expect(refusal?.message == "\(flag) needs --fleet-agent-access.")
+        }
+        let unwatched = #expect(throws: DaemonOptionError.self) { try extras("--fleet-agent-screen", "--watching", "off") }
+        #expect(unwatched?.message == "--fleet-agent-screen cannot be combined with --watching off.")
+    }
+
+    @Test func aPortListNarrowsTheAgentsPortsAndNeedsThem() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let joined = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
+        let ports = joined + ["--fleet-agent-ports", "--fleet-agent-port-list"]
+        #expect(try DaemonOptions.parse(joined, environment: env).fleetAgentPortList == nil)
+        #expect(try DaemonOptions.parse(ports + ["8081,3000-3999"], environment: env).fleetAgentPortList == "8081,3000-3999")
+        for wrong in [ports + ["80"], ports + ["web"], ports, joined + ["--fleet-agent-port-list", "8081"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(wrong, environment: env) }
         }
     }
 
@@ -156,7 +171,13 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         #expect(options.makesItsDevice && options.makesSimulator && !options.androidOnly && !options.realDevices)
         let android = try DaemonOptions.parse(dedicated + pool + pixels, environment: env)
         #expect(android.makesItsDevice && !android.makesSimulator && android.androidOnly)
-        for invalid in [hub + pool + phones, dedicated + phones, dedicated + pool + phones + pixels,
+        // One for either platform starts like one for simulators, and is not for Android alone.
+        let anything = ["--fleet-create", #"{"platform":"any","models":["*"],"os":["*"]}"#]
+        let either = try DaemonOptions.parse(dedicated + pool + anything, environment: env)
+        #expect(either.fleetCreate?.platforms == .any)
+        #expect(either.makesItsDevice && either.makesSimulator && !either.androidOnly && !either.iosOnly)
+        for invalid in [dedicated + pool + anything + ["--android-only"], dedicated + pool + anything + ["--platforms", "ios"],
+                        hub + pool + phones, dedicated + phones, dedicated + pool + phones + pixels,
                         dedicated + pool + phones + ["--fleet-simulator", "phone@runtime"],
                         dedicated + pool + phones + ["--fleet-worker-idle", "60s"],
                         dedicated + pool + phones + ["--fleet-worker-warm", "--fleet-worker-idle", "60s"],

@@ -14,11 +14,13 @@ use super::activity::{Activity, Counted};
 use super::commands::{self, CommandDevice};
 use super::data::{self, DataReader, DataWriter, Size};
 use super::markers::HoldMarkers;
+use super::port_list::PortList;
 use super::ports::{PortDevice, Ports};
+use super::screen::ScreenDevice;
 use super::store::Store;
 use super::{
     Answer, Code, DeviceOperation, EntryKind, Feature, Head, MAX_APK_BYTES, MAX_CHUNK,
-    MAX_ENTRY_BYTES, NO_FILES, NO_PORTS, archive, mux,
+    MAX_ENTRY_BYTES, NO_EGRESS, NO_FILES, NO_PORTS, archive, mux,
 };
 
 /// A stream for files or an operation on the device, whose bytes keep the hold from going idle.
@@ -39,6 +41,12 @@ pub trait LeaseDevice: Send + Sync + 'static {
 
     /// The way to this device's shell. None for a device that is no emulator.
     fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
+        None
+    }
+
+    /// The live picture and touches of this device, made anew for each hold. None for a device or
+    /// a machine without them.
+    fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
         None
     }
 }
@@ -78,6 +86,8 @@ pub struct Channel {
     /// None for a device that cannot do anything for a lease (a physical one).
     pub device: Option<Arc<dyn LeaseDevice>>,
     pub allow: Vec<Feature>,
+    /// The ports the Mac's pool allows port rules to use; None for any.
+    pub pool_ports: Option<PortList>,
     pub cancel: CancellationToken,
     pub stall: Duration,
     /// Every operation on the device, which outlives its stream: when the hold ends it gets the
@@ -171,6 +181,7 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
             message: match feature {
                 Feature::Ports => NO_PORTS,
                 Feature::Commands => commands::NO_COMMANDS,
+                Feature::Egress => NO_EGRESS,
                 _ => NO_FILES,
             }
             .into(),
@@ -179,9 +190,14 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
         let _ = data::send_head(&mut stream, &refused).await;
         return;
     }
-    if feature == Feature::Ports {
+    if matches!(feature, Feature::Ports | Feature::Egress) {
         let reply = match &channel.ports {
-            Some(ports) => ports.serve(&mut stream, head, opener, channel.stall).await,
+            Some(ports) => {
+                let pool = channel.pool_ports.as_ref();
+                ports
+                    .serve(&mut stream, head, opener, channel.stall, pool)
+                    .await
+            }
             None => Some(Code::Unsupported.into()),
         };
         if let Some(reply) = reply {
@@ -258,9 +274,11 @@ async fn handle(mut stream: mux::Stream, channel: &Channel, opener: &mux::Opener
                 None => Code::InvalidRequest.into(),
             })
         }
-        Head::Reverse { .. } | Head::Forward { .. } | Head::Connect { .. } | Head::Run { .. } => {
-            None
-        }
+        Head::Reverse { .. }
+        | Head::Egress { .. }
+        | Head::Forward { .. }
+        | Head::Connect { .. }
+        | Head::Run { .. } => None,
     };
     if let Some(reply) = reply {
         let _ = answer(&mut stream, reply).await;

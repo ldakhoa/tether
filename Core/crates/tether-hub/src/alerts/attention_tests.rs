@@ -394,6 +394,16 @@ fn what_a_pool_reports_stays_until_the_pool_says_it_is_over() {
     watch.event(Event::DevicePurged, START + 99, &cleared);
     let items = list(&mut watch, START + 101, &live(), &facts());
     assert_eq!(kinds(&items), ["cleanup.unconfirmed"], "that was earlier");
+    let mut stranger = cleared.clone();
+    stranger.mac = Some("stranger".into());
+    stranger.more.pool = Some("pool-2".into());
+    watch.event(Event::DevicePurged, START + 105, &stranger);
+    let items = list(&mut watch, START + 106, &live(), &facts());
+    assert_eq!(
+        kinds(&items),
+        ["cleanup.unconfirmed"],
+        "another pool's word"
+    );
     watch.event(Event::DevicePurged, START + 110, &cleared);
     assert!(list(&mut watch, START + 111, &live(), &facts()).is_empty());
 
@@ -401,4 +411,43 @@ fn what_a_pool_reports_stays_until_the_pool_says_it_is_over() {
     watch.event(Event::TargetMissed, START, &target);
     let nobody = Facts::default();
     assert!(list(&mut watch, START + 1, &Live::default(), &nobody).is_empty());
+}
+
+#[test]
+fn what_a_mac_refuses_to_use_is_listed_until_it_is_over() {
+    let mut watch = Watch::default();
+    let mut tell = |event, at, reason: &str, slot: Option<u8>| {
+        let mut detail = Detail::mac("studio", Some("Studio Mac")).reason(reason);
+        detail.more.pool = slot.map(|_| "pool-1".into());
+        detail.more.slot = slot;
+        assert!(uses(event, &detail), "the journal keeps it for the list");
+        watch.event(event, at, &detail);
+    };
+    tell(Event::HostRefused, START, "adb-server", None);
+    tell(Event::HostRefused, START + 1, "folder-open", Some(2));
+    tell(Event::HostRefused, START + 2, "folder-open", Some(3));
+    // The end of one slot's is not that of another, nor of another reason.
+    tell(Event::HostRefusalEnded, START + 3, "folder-open", Some(3));
+    tell(Event::HostRefusalEnded, START + 3, "device-set", Some(2));
+    let items = list(&mut watch, START + 4, &live(), &facts());
+    assert_eq!(kinds(&items), ["host.refused", "host.refused"]);
+    assert_eq!(items[0]["severity"], "problem");
+    assert_eq!(items[0]["reason"], "adb-server");
+    assert_eq!(items[0]["label"], "Studio Mac");
+    assert_eq!(items[0]["since"], START);
+    let anchor = "fleet-troubleshooting.md#what-a-host-refuses-to-trust";
+    assert_eq!(
+        items[0]["action"],
+        json!({"kind": "guide", "anchor": anchor})
+    );
+    assert_eq!(items[1]["reason"], "folder-open");
+    assert_eq!(
+        (&items[1]["pool"], &items[1]["slot"]),
+        (&json!("pool-1"), &json!(2))
+    );
+
+    // A Mac that ended before it was put right never says so: the item goes after a day.
+    let items = list(&mut watch, START + 24 * 60 * 60, &live(), &facts());
+    assert_eq!(items.len(), 1);
+    assert!(list(&mut watch, START + 24 * 60 * 60 + 1, &live(), &facts()).is_empty());
 }

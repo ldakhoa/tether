@@ -66,17 +66,104 @@ pub fn state_path(socket: &Path) -> PathBuf {
     socket.with_file_name(name)
 }
 
-/// Replaces the file atomically, readable only by this user.
-pub fn write_state(socket: &Path, state: &ServerState) -> std::io::Result<()> {
-    let path = state_path(socket);
+/// `<socket>.agents-only`: written by a host that takes no local commands, so that whoever asks
+/// there hears why instead of finding nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalUseOff {
+    pub pid: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_started: Option<u64>,
+    /// The hub's origin, never a token or a path.
+    pub hub: String,
+}
+
+/// The longest hub origin that is shown.
+const MAX_HUB: usize = 256;
+
+pub fn local_use_off_path(socket: &Path) -> PathBuf {
+    let mut name = socket
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".agents-only");
+    socket.with_file_name(name)
+}
+
+/// The sentence a command gets on a Mac that lends its devices to the hub at `hub`.
+pub fn local_use_off_sentence(hub: &str) -> String {
+    format!("{LOCAL_USE_OFF} Ask for a device through {hub}.")
+}
+
+/// How [`local_use_off_sentence`] begins.
+pub const LOCAL_USE_OFF: &str =
+    "This Mac lends its devices to a fleet and takes no local commands.";
+
+/// The scheme, host and port of `address`: what may be told about a hub.
+fn origin_only(address: &str) -> String {
+    let (scheme, rest) = address.split_once("://").unwrap_or(("https", address));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let mut origin = format!("{scheme}://{host}");
+    origin.retain(|c| !c.is_control() && !c.is_whitespace());
+    while origin.len() > MAX_HUB {
+        origin.pop();
+    }
+    origin
+}
+
+/// Writes the note for this process. `hub` is reduced to its origin.
+pub fn write_local_use_off(socket: &Path, hub: &str) -> std::io::Result<()> {
+    let pid = std::process::id() as i32;
+    let note = LocalUseOff {
+        pid,
+        process_started: process_start_time(pid),
+        hub: origin_only(hub),
+    };
+    let path = local_use_off_path(socket);
+    let json = serde_json::to_vec(&note).map_err(std::io::Error::other)?;
+    replace(&path, &json)
+}
+
+/// Removes the note, if this process wrote it.
+pub fn clear_local_use_off(socket: &Path) {
+    let path = local_use_off_path(socket);
+    if read_local_use_off(socket).is_some_and(|note| note.pid == std::process::id() as i32) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn read_local_use_off(socket: &Path) -> Option<LocalUseOff> {
+    let data = std::fs::read(local_use_off_path(socket)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+/// The hub of the running host that keeps this socket closed. `None` without a note, for the
+/// note of a process that is gone, and while the state file beside it is another running
+/// process's: a Tether started here since, such as the app, answers for itself. The host that
+/// wrote the note records "off" in that file too.
+pub fn local_use_off(socket: &Path) -> Option<String> {
+    let note = read_local_use_off(socket)?;
+    let writer = ServerState {
+        pid: note.pid,
+        process_started: note.process_started,
+        server: ServerSwitch::Off,
+    };
+    let another =
+        read_state(socket).is_some_and(|state| state.pid != note.pid && state.process_is_alive());
+    (writer.process_is_alive() && !another).then(|| origin_only(&note.hub))
+}
+
+/// Replaces `path` atomically with a file readable only by this user.
+fn replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(parent)?;
     }
-    let temporary = path.with_extension(format!("state.{}.tmp", std::process::id()));
-    let json = serde_json::to_vec(state).map_err(std::io::Error::other)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = path.with_file_name(name);
     {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -84,9 +171,15 @@ pub fn write_state(socket: &Path, state: &ServerState) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(&temporary)?;
-        file.write_all(&json)?;
+        file.write_all(contents)?;
     }
-    std::fs::rename(&temporary, &path)
+    std::fs::rename(&temporary, path)
+}
+
+/// Replaces the file atomically, readable only by this user.
+pub fn write_state(socket: &Path, state: &ServerState) -> std::io::Result<()> {
+    let json = serde_json::to_vec(state).map_err(std::io::Error::other)?;
+    replace(&state_path(socket), &json)
 }
 
 pub fn read_state(socket: &Path) -> Option<ServerState> {
@@ -210,6 +303,58 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_host_that_takes_no_local_commands_is_named_while_it_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let socket = scratch();
+        assert_eq!(local_use_off(&socket), None);
+        write_local_use_off(
+            &socket,
+            "https://someone:secret@hub.example.com:8443/?token=x#y",
+        )
+        .unwrap();
+        assert_eq!(
+            local_use_off(&socket).as_deref(),
+            Some("https://hub.example.com:8443")
+        );
+        let path = local_use_off_path(&socket);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !written.contains("secret") && !written.contains("token"),
+            "{written}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // The host that wrote the note records "off" in the state file too.
+        write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
+        assert!(local_use_off(&socket).is_some());
+        // Another running process's state file is a Tether that answers for itself.
+        let other = ServerState {
+            pid: std::os::unix::process::parent_id() as i32,
+            process_started: None,
+            server: ServerSwitch::Off,
+        };
+        write_state(&socket, &other).unwrap();
+        assert_eq!(local_use_off(&socket), None);
+        std::fs::remove_file(state_path(&socket)).unwrap();
+        clear_local_use_off(&socket);
+        assert!(!path.exists());
+
+        // The note of a process that is gone says nothing, and another process does not remove it.
+        let gone = LocalUseOff {
+            pid: i32::MAX - 7,
+            process_started: None,
+            hub: "https://hub.example.com".into(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&gone).unwrap()).unwrap();
+        assert_eq!(local_use_off(&socket), None);
+        clear_local_use_off(&socket);
+        assert!(path.exists());
         std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
     }
 

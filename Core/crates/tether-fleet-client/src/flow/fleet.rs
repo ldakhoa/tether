@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tether_core::tools::{Tool, call::exact_app_id};
 use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::baseline::report;
 use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::dial::{Dialer, LONGEST_WAIT_SECONDS};
 use tether_hub_link::{HubAddress, agent::build, refusal::Code};
@@ -15,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Bindings, Flow, format::Action, replay};
 use crate::{
-    devices::Row, fleet_mcp::devices::valid_session, http_client::HttpClient, problem::Problem,
-    spec::Parsed,
+    devices::Row, fleet_mcp::devices::valid_session, fresh, http_client::HttpClient,
+    problem::Problem, spec::Parsed,
 };
 
 pub(super) struct Build {
@@ -76,6 +77,8 @@ pub(super) struct Selection {
     pub revision: Option<String>,
     /// The longest one start may take on the device's Mac, in seconds.
     pub start_seconds: u64,
+    /// Whether a boot of this device can ask for the run's service tier.
+    pub chooses_tier: bool,
 }
 
 impl Selection {
@@ -95,6 +98,7 @@ impl Selection {
             },
             revision: None,
             start_seconds: 0,
+            chooses_tier: false,
         }
     }
 }
@@ -126,6 +130,10 @@ pub(super) struct Fleet {
     pub requires_ios: bool,
     /// The steps of the flows that need a Mac with `app_control_v1`, named for the person.
     pub app_control: Vec<&'static str>,
+    /// Whether a flow takes its device off the network.
+    pub network: bool,
+    /// `--reset device`: what is asked of the new device each flow after the first runs on.
+    pub reset_device: Option<fresh::Asked>,
     client: HttpClient,
     platform: Option<String>,
     constraints: DeviceFilter,
@@ -225,7 +233,7 @@ impl Signals {
                     std::process::exit(received);
                 }
                 stop.cancel();
-                diagnostic!("cancelling fleet run; signal again to exit immediately");
+                diagnostic!("cancelling the run; signal again to exit immediately");
             }
         });
         Ok(Self {
@@ -246,6 +254,9 @@ pub(super) const NO_MATCH: &str =
 pub(super) const ALL_BUSY: &str = "no matching fleet device available: every match is busy";
 /// Said when devices matched and none of them can start with the tier the run asks for.
 pub(super) const NO_TIER: &str = "service_tier_unavailable: no matching fleet device starts with the requested --service-tier; leave the option out or choose another tier (devices explain --service-tier says which devices take it)";
+
+/// Said when every device that matches stays after its hold.
+pub(super) const NOT_DISPOSABLE: &str = "no matching fleet device can be reset: --reset device needs disposable simulators or emulators (capability single_use), and every match is one that stays";
 
 fn safe_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
@@ -291,6 +302,7 @@ impl Fleet {
                 "baseline",
                 "retention",
                 "strict-tier",
+                "reset",
                 "platform",
                 "no-record",
                 "share-video",
@@ -322,6 +334,7 @@ impl Fleet {
             "except",
             "baseline",
             "retention",
+            "reset",
         ] {
             if parsed.values(option).len() > 1 {
                 return Err(format!("pass --{option} only once with --hub").into());
@@ -412,8 +425,29 @@ impl Fleet {
             .filter(|seconds| *seconds == 0.0 || (0.001..=86_400.0).contains(seconds))
             .map(Duration::from_secs_f64)
             .ok_or("--admission-timeout needs 0 or 0.001 to 86400 seconds")?;
+        let metadata = super::meta(parsed)?;
+        let reset_device = match parsed.value("reset") {
+            None | Some("app") => None,
+            Some("device") if local => {
+                return Err("--reset device is only available for flow files".into());
+            }
+            Some("device") if parsed.value("retries").is_some_and(|count| count != "0") => {
+                return Err("--reset device cannot be combined with --retries: a retry runs on the device the flow failed on".into());
+            }
+            Some("device") => Some(fresh::Asked {
+                capabilities: parsed.value(super::CAPABILITIES.long).map(str::to_owned),
+                tags: parsed.value(super::TAG.long).map(str::to_owned),
+                metadata: metadata.clone(),
+                wait: admission_timeout.min(Duration::from_secs(LONGEST_WAIT_SECONDS)),
+                ..fresh::Asked::default()
+            }),
+            Some(_) => return Err("--reset needs app or device".into()),
+        };
         let service_tier = crate::choosing::tier(parsed, "keep", "except")?;
-        let baseline = parsed.value("baseline").map(str::to_owned);
+        let mut baseline = parsed.value("baseline").map(str::to_owned);
+        if name.is_none() && session.is_none() {
+            baseline = crate::choosing::baseline_or_default(baseline)?;
+        }
         tether_hub_link::choice::Match {
             baseline: baseline.clone(),
             ..Default::default()
@@ -442,7 +476,7 @@ impl Fleet {
         let unkept = Unkept::read(parsed, &client)?;
         let dialer = Dialer::for_fleet(HubAddress::parse(raw).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?
-            .with_metadata(&super::meta(parsed)?)
+            .with_metadata(&metadata)
             .with_agent_label(agent)
             .for_flow();
         let build = build_id
@@ -478,6 +512,8 @@ impl Fleet {
             live: parsed.has("share-live"),
             requires_ios: false,
             app_control: Vec::new(),
+            network: false,
+            reset_device,
         }))
     }
 
@@ -604,6 +640,7 @@ impl Fleet {
                 self.app_control.push(step);
             }
         }
+        self.network |= flow.has_network_steps();
         if flow.clear_targets().next().is_some() {
             if !self.allow_clear {
                 return Err("fleet clear_state requires --session or --allow-clear-state".into());
@@ -671,18 +708,26 @@ impl Fleet {
         self.select_devices(&bytes, count, excluded, idle_only)
     }
 
+    /// Whether `entry` can start with the run's `--service-tier` at all. An Android emulator can
+    /// when its Mac says which tiers it takes; every other one runs as it is.
+    fn chooses_tier(&self, entry: &Device) -> bool {
+        self.service_tier.as_ref().is_some_and(|tier| {
+            (entry.kind == "simulator" || entry.service_tiers.is_some())
+                && tier.fits(
+                    &entry.kind,
+                    &entry.platform,
+                    entry.os_version.as_deref().unwrap_or_default(),
+                )
+        })
+    }
+
     /// Whether `entry` can be used for a run with `--service-tier`: its Mac starts that tier, or
     /// it has one tier only and the run accepts that (no `--strict-tier`).
     fn takes_tier(&self, entry: &Device) -> bool {
         let Some(tier) = &self.service_tier else {
             return true;
         };
-        let chooses = entry.kind == "simulator"
-            && ServiceTier::supported(
-                &entry.platform,
-                entry.os_version.as_deref().unwrap_or_default(),
-            );
-        if !chooses {
+        if !self.chooses_tier(entry) {
             return !self.strict_tier;
         }
         entry
@@ -690,6 +735,48 @@ impl Fleet {
             .as_ref()
             .is_none_or(|accepted| accepted.iter().any(|name| name == tier.name()))
             && (!tier.has_except() || entry.service_except)
+    }
+
+    /// Whether the device is of the kind the run asks for, whoever has it now.
+    fn suits(&self, entry: &Device, platform: Option<&str>) -> bool {
+        let family = match (entry.kind.as_str(), entry.platform.as_str()) {
+            ("simulator", "iOS" | "iPadOS") => "ios",
+            ("emulator", "android" | "Android") => "android",
+            _ => return false,
+        };
+        platform.is_none_or(|expected| expected == family)
+            && matches!(entry.state.as_str(), "booted" | "shutdown")
+            && self
+                .constraints
+                .matches_statement(&json!({"tags": entry.tags, "pools": entry.pools}))
+            && self
+                .baseline
+                .as_deref()
+                .is_none_or(|wanted| report::answers(&entry.baseline, wanted))
+            && (self.unkept.is_none() || entry.leaves_nothing())
+            && self.constraints.matches_metadata(
+                Some(&entry.platform),
+                Some(&entry.kind),
+                entry.model.as_deref(),
+                entry.traits["modelKey"].as_str(),
+                entry.os_version.as_deref(),
+                &entry.capabilities,
+            )
+    }
+
+    /// The version that a baseline's name alone means: the newest of the devices that suit the
+    /// run, also of busy ones, so that a run never falls back to an older one. None for an exact
+    /// version, and for a device that is named.
+    fn newest_baseline(&self, items: &[Device], platform: Option<&str>) -> Option<u64> {
+        let wanted = self.baseline.as_deref()?;
+        if self.name.is_some() || self.session.is_some() || wanted.contains('@') {
+            return None;
+        }
+        let mut rows: Vec<_> = (items.iter())
+            .filter(|entry| !entry.hidden && self.suits(entry, platform))
+            .collect();
+        report::keep_newest(&mut rows, wanted, |entry| &entry.baseline);
+        rows.first()?.baseline["version"].as_u64()
     }
 
     fn select_devices(
@@ -706,6 +793,7 @@ impl Fleet {
             .as_ref()
             .map(|build| build.platform.as_str())
             .or(self.platform.as_deref());
+        let newest = self.newest_baseline(&listing.items, platform);
         let mut ids = HashSet::new();
         let mut candidates = Vec::new();
         let mut named = false;
@@ -713,6 +801,8 @@ impl Fleet {
         let mut taken = false;
         // Devices left out only because their Mac or system does not take the service tier.
         let mut other_tier = false;
+        // Devices left out only because they stay after a hold, when each flow needs a new one.
+        let mut kept = false;
         for entry in listing.items {
             if !valid_session(&entry.session_id)
                 || entry
@@ -757,40 +847,18 @@ impl Fleet {
             {
                 continue;
             }
-            if !self
-                .constraints
-                .matches_statement(&json!({"tags": entry.tags, "pools": entry.pools}))
+            if !self.suits(&entry, platform)
+                || newest.is_some() && entry.baseline["version"].as_u64() != newest
             {
                 continue;
             }
-            if self
-                .baseline
-                .as_deref()
-                .is_some_and(|wanted| !entry.starts_from(wanted))
+            if self.reset_device.is_some()
+                && !entry
+                    .capabilities
+                    .iter()
+                    .any(|name| name == fresh::DISPOSABLE)
             {
-                continue;
-            }
-            if self.unkept.is_some() && !entry.leaves_nothing() {
-                continue;
-            }
-            if !self.constraints.matches_metadata(
-                Some(&entry.platform),
-                Some(&entry.kind),
-                entry.model.as_deref(),
-                entry.traits["modelKey"].as_str(),
-                entry.os_version.as_deref(),
-                &entry.capabilities,
-            ) {
-                continue;
-            }
-            let family = match (entry.kind.as_str(), entry.platform.as_str()) {
-                ("simulator", "iOS" | "iPadOS") => "ios",
-                ("emulator", "android" | "Android") => "android",
-                _ => continue,
-            };
-            if platform.is_some_and(|expected| expected != family)
-                || !matches!(entry.state.as_str(), "booted" | "shutdown")
-            {
+                kept = true;
                 continue;
             }
             if (idle_only && (entry.busy || entry.host_over_limit))
@@ -819,6 +887,8 @@ impl Fleet {
                 Problem::new(Code::DeviceBusy, ALL_BUSY)
             } else if other_tier {
                 Problem::new(Code::ServiceTierUnavailable, NO_TIER)
+            } else if kept {
+                Problem::new(Code::Requirements, NOT_DISPOSABLE)
             } else {
                 Problem::new(Code::NoSuchDevice, NO_MATCH)
             });
@@ -848,28 +918,60 @@ impl Fleet {
         }
         Ok(candidates
             .into_iter()
-            .map(|entry| Selection {
-                host: entry.host,
-                alternatives: Vec::new(),
-                revision: entry.revision,
-                start_seconds: entry
-                    .start_seconds
-                    .unwrap_or(tether_hub_link::capacity::START_SECONDS),
-                row: Row {
-                    id: entry.session_id,
-                    name: entry.display_name,
-                    kind: entry.kind,
-                    platform: if entry.platform == "Android" {
-                        "android".into()
-                    } else {
-                        entry.platform
-                    },
-                    os: entry.os_version.unwrap_or_default(),
-                    state: entry.state,
-                    reason: None,
-                },
-            })
+            .map(|entry| self.selection(entry))
             .collect())
+    }
+
+    fn selection(&self, entry: Device) -> Selection {
+        Selection {
+            chooses_tier: self.chooses_tier(&entry),
+            host: entry.host,
+            alternatives: Vec::new(),
+            revision: entry.revision,
+            start_seconds: entry
+                .start_seconds
+                .unwrap_or(tether_hub_link::capacity::START_SECONDS),
+            row: Row {
+                id: entry.session_id,
+                name: entry.display_name,
+                kind: entry.kind,
+                platform: if entry.platform == "Android" {
+                    "android".into()
+                } else {
+                    entry.platform
+                },
+                os: entry.os_version.unwrap_or_default(),
+                state: entry.state,
+                reason: None,
+            },
+        }
+    }
+
+    /// Books another disposable device like `held` for the next flow: the booking to attach, and
+    /// the device. `held` stays as it is.
+    pub fn fresh(&self, held: &Selection) -> Result<(String, Selection), Problem> {
+        let asked = fresh::Asked {
+            tier: (self.service_tier.clone()).filter(|_| held.chooses_tier),
+            keep_nothing: self.unkept.is_some(),
+            ..self.reset_device.clone().unwrap_or_default()
+        };
+        let fresh = fresh::reserve(&self.client, &held.row.id, &asked, &self.stop)?;
+        match serde_json::from_value::<Device>(fresh.row) {
+            Ok(entry) if safe_name(&entry.name) && safe_name(&entry.display_name) => {
+                let mut selection = self.selection(entry);
+                selection.revision = Some(fresh.revision);
+                Ok((fresh.booking, selection))
+            }
+            _ => {
+                self.drop_fresh(&fresh.booking);
+                Err("invalid fleet device identity".into())
+            }
+        }
+    }
+
+    /// Lets go of a booking of [`Self::fresh`] that was not attached.
+    pub fn drop_fresh(&self, booking: &str) {
+        fresh::cancel_booking(&self.client, booking);
     }
 }
 
@@ -930,11 +1032,6 @@ impl Device {
     /// Whether a booking with retention `none` can have it.
     fn leaves_nothing(&self) -> bool {
         self.keeps_nothing && self.traits["retention"] == "discarded"
-    }
-
-    fn starts_from(&self, wanted: &str) -> bool {
-        serde_json::from_value::<tether_hub_link::baseline::report::Summary>(self.baseline.clone())
-            .is_ok_and(|one| one.answers(wanted))
     }
 }
 
@@ -1105,6 +1202,13 @@ mod scheduling_tests {
             ),
             ("old", "iOS", "simulator", "18.4", json!({})),
             ("pixel", "Android", "emulator", "35.0", json!({})),
+            (
+                "worker",
+                "Android",
+                "emulator",
+                "15",
+                json!({"tags":["droid"],"serviceTiers":["stock","slim"]}),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1146,8 +1250,19 @@ mod scheduling_tests {
             ["open"]
         );
         let android = ["--platform", "android", "--service-tier", "slim"];
-        assert_eq!(chosen(&android).unwrap(), ["pixel"]);
-        let refused = chosen(&[&android[..], &["--strict-tier"]].concat()).unwrap_err();
+        assert_eq!(chosen(&android).unwrap(), ["pixel", "worker"]);
+        // An emulator has a tier only where its Mac says so.
+        let strict = |tier| {
+            chosen(&[
+                "--platform",
+                "android",
+                "--strict-tier",
+                "--service-tier",
+                tier,
+            ])
+        };
+        assert_eq!(strict("slim").unwrap(), ["worker"]);
+        let refused = strict("lean").unwrap_err();
         assert!(
             refused.starts_with("service_tier_unavailable:"),
             "{refused}"
@@ -1169,6 +1284,51 @@ mod scheduling_tests {
         assert_eq!(with("--baseline", "signed-in@3").unwrap(), ["open"]);
         assert!(with("--baseline", "signed-in@2").is_err());
         assert!(with("--baseline", "../x").is_err());
+    }
+
+    #[test]
+    fn a_baselines_name_means_its_newest_version_also_when_that_one_is_taken() {
+        let list = |newest_busy: bool| {
+            let rows: Vec<_> = [
+                ("old", 2, false),
+                ("new", 10, newest_busy),
+                ("newer", 11, false),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, version, busy))| {
+                // The third runs another system, so the run cannot mean its version.
+                let platform = if name == "newer" { "Android" } else { "iOS" };
+                let kind = if name == "newer" {
+                    "emulator"
+                } else {
+                    "simulator"
+                };
+                json!({
+                    "sessionId":format!("{i:043}"), "revision":format!("{i:043}"),
+                    "host":name, "busy":busy, "hidden":false, "name":name,
+                    "displayName":name, "platform":platform, "kind":kind, "state":"booted",
+                    "baseline":{"name":"shop","version":version,"kind":"image",
+                        "platform":"ios","digest":"0".repeat(64)}
+                })
+            })
+            .collect();
+            serde_json::to_vec(&json!({"items":rows})).unwrap()
+        };
+        let choose = |wanted: &str, busy: bool| {
+            let fleet = prepared(&["--platform", "ios", "--baseline", wanted]).unwrap();
+            fleet
+                .select_devices(&list(busy), 4, &HashSet::new(), false)
+                .map(|chosen| {
+                    let names = chosen.into_iter().map(|one| one.row.name);
+                    names.collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(choose("shop", false).unwrap(), ["new"]);
+        assert_eq!(choose("shop@2", false).unwrap(), ["old"]);
+        // The older one is free, but it is not what the name means.
+        let refused = choose("shop", true).unwrap_err();
+        assert!(refused.is(Code::DeviceBusy), "{refused}");
     }
 
     #[test]

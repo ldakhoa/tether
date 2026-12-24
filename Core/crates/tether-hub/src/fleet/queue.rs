@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tether_hub_link::refusal::Code;
 use tokio::sync::Notify;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Duration, Instant, timeout_at};
 
 /// Per connected Mac. Waiters for unrelated devices never block one another.
 #[derive(Default)]
@@ -30,6 +30,9 @@ pub(crate) struct Rank {
     pub priority: i32,
     /// Since when the request waits.
     pub since: Instant,
+    /// When its booking was made, in milliseconds since 1970: one that comes back to a line stands
+    /// before those that were made later. None for a request without a booking.
+    turn: Option<i64>,
     /// Tells this request from every other of the hub. One request may stand in line for several
     /// devices of a Mac, and takes one place of the Mac's and its account's limit there.
     request: u64,
@@ -45,7 +48,18 @@ impl Rank {
         Self {
             priority,
             since: Instant::now(),
+            turn: None,
             request: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// The rank of a booking that was made at `turn`, `waited` ago.
+    pub(crate) fn of_booking(priority: i32, turn: i64, waited: Duration) -> Self {
+        let rank = Self::new(priority);
+        Self {
+            since: rank.since.checked_sub(waited).unwrap_or(rank.since),
+            turn: Some(turn),
+            ..rank
         }
     }
 
@@ -82,6 +96,15 @@ fn first(entries: &[&Entry], now: Instant) -> Option<usize> {
 }
 
 impl Queue {
+    /// Puts a request at the end, or before the first booking that was made after its own.
+    fn join(&mut self, entry: Entry) {
+        let later = |other: &Entry| {
+            (entry.rank.turn.zip(other.rank.turn)).is_some_and(|(own, its)| its > own)
+        };
+        let place = self.0.iter().position(later).unwrap_or(self.0.len());
+        self.0.insert(place, entry);
+    }
+
     /// The unexpired requests for `device` in today's order. One held back by its account's own
     /// limit lets the others past and is left out, unless it is `own`.
     fn eligible(&self, device: &str, own: Option<&Arc<Notify>>, now: Instant) -> Vec<&Entry> {
@@ -674,7 +697,7 @@ impl Shared {
                 Some(_) => return Err(CircuitError::QueueFull),
                 None => {}
             }
-            host.queue.0.push(Entry {
+            host.queue.join(Entry {
                 device: device.into(),
                 revision: revision.into(),
                 deadline,

@@ -1,6 +1,6 @@
 //! Scripted Macs for the routes that need a device. One connects like a real one, lists a
-//! simulator and an emulator, lets an agent hold the simulator, offers files to a hold and
-//! answers reads. The other is a lab Mac that only lends enrolled phones.
+//! simulator and an emulator, lets an agent hold the simulator, offers files and its screen to a
+//! hold and answers reads. The other is a lab Mac that only lends enrolled phones.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,8 +16,13 @@ use tether_hub_link::capacity::{
 };
 use tether_hub_link::device_traits::DeviceTraits;
 use tether_hub_link::lab::LabSummary;
-use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::scope::LeaseConfig;
+use tether_hub_link::lease::screen::{
+    Code as ScreenCode, Codec, Feed, Format, Inputs, Options, Pictures, ScreenDevice, Touch,
+    Touched,
+};
+use tether_hub_link::lease::server::{LeaseDevice, Outcome};
+use tether_hub_link::lease::{Code, DeviceOperation, Feature};
 use tether_hub_link::protocol::{HostEvent, RuntimeInventory, SessionSummary, StartSummary};
 use tether_hub_link::{DeviceSummary, HostActions, MemberRef};
 use tokio_util::sync::CancellationToken;
@@ -218,6 +223,8 @@ impl HostActions for ScriptedMac {
         let report = Report {
             device: None,
             pool: Some(pool),
+            removes: false,
+            learns: None,
         };
         Some((report, Vec::new()))
     }
@@ -255,7 +262,8 @@ impl HostActions for ScriptedMac {
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.files.clone()?,
-            features: vec![Feature::Files],
+            features: vec![Feature::Files, Feature::Screen],
+            ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
@@ -346,5 +354,69 @@ impl DeviceAgent for ScriptedMac {
         Reply::Failed {
             message: "Unsupported".into(),
         }
+    }
+
+    fn lease_device(&self) -> Option<Arc<dyn LeaseDevice>> {
+        Some(Arc::new(StillScreen))
+    }
+}
+
+/// A device whose screen shows no picture and takes no input.
+struct StillScreen;
+
+impl Feed for StillScreen {
+    fn keyframe(&self) {}
+}
+
+#[async_trait]
+impl LeaseDevice for StillScreen {
+    async fn run(&self, _: DeviceOperation, _: CancellationToken) -> Outcome {
+        Code::Unsupported.into()
+    }
+
+    fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
+        Some(Arc::new(StillScreen))
+    }
+}
+
+#[async_trait]
+impl ScreenDevice for StillScreen {
+    async fn inputs(&self) -> Inputs {
+        Inputs {
+            features: Vec::new(),
+            fingers: 0,
+        }
+    }
+
+    async fn open(
+        &self,
+        options: Options,
+        pictures: Arc<Pictures>,
+    ) -> Result<Box<dyn Feed>, ScreenCode> {
+        let codec = match options.jpeg_fps {
+            Some(_) => Codec::Jpeg,
+            None => Codec::H264,
+        };
+        pictures.format(Format {
+            codec,
+            width: 320,
+            height: 640,
+            point_width: 320.0,
+            point_height: 640.0,
+            scale: 1.0,
+            orientation: "portrait".into(),
+        });
+        Ok(Box::new(StillScreen))
+    }
+
+    async fn touch(&self, _: &[Touch]) -> Touched {
+        Touched {
+            result: Err(ScreenCode::Unsupported),
+            down: false,
+        }
+    }
+
+    async fn lift(&self) -> bool {
+        true
     }
 }

@@ -169,6 +169,7 @@ impl Lab {
             start_seconds: 360,
             folder: self.lease_folder(),
             shell: None,
+            screens: None,
         })
         .unwrap()
     }
@@ -284,8 +285,10 @@ fn requests() -> Vec<(&'static str, Value)> {
         (UNINSTALL_APP, app()),
         ("boot_device", json!({})),
         ("shutdown_device", json!({})),
+        (SAVE_BASELINE, json!({"name": "shop@1"})),
         ("check_flow", json!({})),
         (PREPARE_NETWORK, json!({})),
+        (FLOW_NETWORK, json!({})),
         (PREPARE_CAPTURE, json!({})),
         (VIDEO_START, json!({})),
         (VIDEO_STOP, json!({})),
@@ -346,7 +349,7 @@ async fn a_real_phone_nobody_enrolled_is_refused_for_every_request() {
     let build = Staged::for_tests("build-1.ipa", &signed(APP), Target::Virtual);
     assert!(install(&agent, &build).await.is_err());
     let restarted = agent
-        .restart_with_build(&build, APP, CancellationToken::new())
+        .restart_with_build(&build, APP, &Default::default(), CancellationToken::new())
         .await;
     assert!(!restarted.changed && matches!(restarted.reply, Reply::Failed { .. }));
     // Nobody was asked, and the phone saw nothing.
@@ -465,6 +468,7 @@ async fn an_app_that_may_still_be_installed_again_is_waited_for_after_the_hold()
     let registry = Registry::open(&LeaseConfig {
         folder: folder.clone(),
         features: Vec::new(),
+        ports: None,
         keep_free: 0,
     })
     .unwrap();
@@ -591,6 +595,13 @@ async fn a_flow_and_its_video_run_on_a_held_phone_and_leave_its_settings_alone()
         call(&agent, VIDEO_READ, json!({"seq": 0})).await,
         Reply::VideoChunk { .. }
     ));
+    // Its radio is its owner's: a flow with network steps hears so before its first step.
+    for arguments in [json!({}), json!({"offline":true}), json!({"offline":false})] {
+        assert_eq!(
+            text(call(&agent, FLOW_NETWORK, arguments).await),
+            Err(NETWORK_UNAVAILABLE.to_owned())
+        );
+    }
     // What only a virtual device has is still refused, and the phone stays on.
     for tool in [
         local::CHECK,

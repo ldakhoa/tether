@@ -955,6 +955,12 @@ async fn slow_starts_cleanup_drivers_and_idle_use_are_typed_events() {
         ),
         (HostEventKind::Recovered, "device.recovered", None, None),
         (
+            HostEventKind::BaselineSaveEnded,
+            "baseline.save_ended",
+            Some("not_quiet"),
+            None,
+        ),
+        (
             HostEventKind::RecoveryFailed,
             "device.recovery_failed",
             None,

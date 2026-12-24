@@ -23,6 +23,27 @@ pub fn random_secret() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// A code a person reads from one screen and types on another ([`tether_hub_link::cli_login`]).
+pub(crate) fn user_code() -> String {
+    use tether_hub_link::cli_login::{LENGTH, LETTERS};
+    // Bytes over the last whole round of the alphabet are thrown away: every letter is as likely.
+    let fair = u8::MAX - u8::MAX % LETTERS.len() as u8;
+    let mut code = String::with_capacity(LENGTH);
+    while code.len() < LENGTH {
+        let mut bytes = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .expect("the system's random number generator works");
+        let letters = bytes.iter().filter(|byte| **byte < fair);
+        code.extend(
+            letters
+                .map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()]))
+                .take(LENGTH - code.len()),
+        );
+    }
+    code
+}
+
 /// A new host token.
 pub fn host_token() -> String {
     format!("{HOST_TOKEN_PREFIX}{}", random_secret())
@@ -74,5 +95,10 @@ mod tests {
         assert!(!well_formed("short"));
         assert!(matches(&hash(&a), &a));
         assert!(!matches(&hash(&a), &b));
+        let codes: std::collections::BTreeSet<String> = (0..64).map(|_| user_code()).collect();
+        assert_eq!(codes.len(), 64);
+        for code in codes {
+            assert_eq!(tether_hub_link::cli_login::normal(&code), Some(code));
+        }
     }
 }

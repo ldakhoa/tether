@@ -77,6 +77,7 @@ async fn fixture_serving(
         store: store.clone(),
         device,
         allow,
+        pool_ports: None,
         cancel: cancel.clone(),
         stall,
         operations: tokio_util::task::TaskTracker::new(),
@@ -84,7 +85,7 @@ async fn fixture_serving(
         installs: installs.clone(),
         on_device: Default::default(),
         markers: markers::HoldMarkers::begin(&markers.path().join("hold"), "device").unwrap(),
-        ports: ports.map(|device| ports::Ports::new(device, activity.clone())),
+        ports: ports.map(|device| ports::Ports::new(device, activity.clone(), None)),
         activity: activity.clone(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });
@@ -1088,6 +1089,7 @@ async fn a_lost_channel_is_replaced_only_once_everything_on_it_ended() {
             .send(Delivery {
                 socket: Box::new(mac),
                 allow: vec![Feature::Files],
+                pool_ports: None,
                 permit: None,
             })
             .ok()
@@ -1134,6 +1136,7 @@ async fn a_lost_channel_is_replaced_only_once_everything_on_it_ended() {
         .send(Delivery {
             socket: Box::new(mac),
             allow: vec![Feature::Files],
+            pool_ports: None,
             permit: None,
         })
         .ok()
@@ -1198,6 +1201,7 @@ fn registry(folder: &Path) -> Arc<Registry> {
     let config = LeaseConfig {
         folder: folder.to_owned(),
         features: vec![Feature::Files],
+        ports: None,
         keep_free: MIN_FREE_BYTES,
     };
     Registry::open_with(&config, plenty(), STALL).unwrap()
@@ -1211,6 +1215,7 @@ async fn deliver(registry: &Registry, circuit: &str) -> (mux::Opener, tokio::tas
     slot.send(Delivery {
         socket: Box::new(mac),
         allow: registry.narrow(&[Feature::Files, Feature::Adb]),
+        pool_ports: None,
         permit: None,
     })
     .ok()
@@ -1643,6 +1648,7 @@ async fn a_channel_request_waits_for_the_slot_and_not_past_the_hold() {
             .send(Delivery {
                 socket: Box::new(mac),
                 allow: vec![Feature::Files],
+                pool_ports: None,
                 permit: None,
             })
             .ok()

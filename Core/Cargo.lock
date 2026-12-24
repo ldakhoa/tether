@@ -2958,6 +2958,7 @@ dependencies = [
  "tether-hub",
  "tether-hub-link",
  "tether-service",
+ "tether-update",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",

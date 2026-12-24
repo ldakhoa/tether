@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use tokio::io::{AsyncReadExt, DuplexStream};
 use tokio::sync::mpsc;
 
+use super::super::port_list::PortList;
 use super::super::ports::{Arrivals, PortDevice};
 use super::super::scope::Io;
 use super::*;
@@ -19,6 +20,8 @@ struct Ported {
     stuck: AtomicBool,
     /// Ports it keeps to itself.
     kept: Mutex<Vec<u16>>,
+    /// The port its system proxy names. None in a device that has no such setting to change.
+    proxy: Mutex<Option<Option<u16>>>,
 }
 
 #[async_trait::async_trait]
@@ -33,6 +36,19 @@ impl PortDevice for Ported {
             return Err(Code::DeviceFailed);
         }
         self.reversed.lock().unwrap().remove(&port);
+        Ok(())
+    }
+
+    async fn set_proxy(&self, port: u16) -> Result<(), Code> {
+        let mut proxy = self.proxy.lock().unwrap();
+        *proxy.as_mut().ok_or(Code::ProxyInUse)? = Some(port);
+        Ok(())
+    }
+
+    async fn clear_proxy(&self) -> Result<(), Code> {
+        // While the port still answers, so that nothing the device sends is lost on the way.
+        assert!(!self.reversed.lock().unwrap().is_empty());
+        *self.proxy.lock().unwrap() = Some(None);
         Ok(())
     }
 
@@ -228,6 +244,40 @@ async fn each_request_needs_its_own_feature() {
 }
 
 #[tokio::test]
+async fn egress_is_a_reversed_port_that_the_devices_proxy_names() {
+    let mut rig = rig(vec![Feature::Egress]).await;
+    *rig.device.proxy.lock().unwrap() = Some(None);
+    let rule = rig.open(Head::Egress { port: 20_001 }).await;
+    assert_eq!(*rig.device.proxy.lock().unwrap(), Some(Some(20_001)));
+    let _app = rig.device.arrive(20_001).await;
+    assert_eq!(rig.arrival().await.1, 20_001);
+    let (_, second) = rig.ask(Head::Egress { port: 20_002 }).await;
+    assert_eq!(second.code, Code::RuleExists);
+    assert_eq!(second.message, crate::lease::ports::ONE_PROXY);
+    assert_eq!(end(rule).await, Code::Ok);
+    assert_eq!(*rig.device.proxy.lock().unwrap(), Some(None));
+    assert_eq!(rig.device.open_ports(), 0);
+    // The place is free again.
+    rig.open(Head::Egress { port: 20_002 }).await;
+}
+
+#[tokio::test]
+async fn egress_that_is_refused_leaves_no_port_behind() {
+    // The device has a proxy of someone else.
+    let taken = rig(vec![Feature::Ports, Feature::Egress]).await;
+    let (_, answer) = taken.ask(Head::Egress { port: 20_001 }).await;
+    assert_eq!(answer.code, Code::ProxyInUse);
+    assert_eq!(taken.device.open_ports(), 0);
+    // A yes to ports alone is none to all of the device's traffic.
+    let only_ports = rig(ports()).await;
+    *only_ports.device.proxy.lock().unwrap() = Some(None);
+    let (_, answer) = only_ports.ask(Head::Egress { port: 20_001 }).await;
+    assert_eq!(answer.code, Code::NotAllowed);
+    assert_eq!(answer.message, crate::lease::NO_EGRESS);
+    assert_eq!(*only_ports.device.proxy.lock().unwrap(), Some(None));
+}
+
+#[tokio::test]
 async fn a_device_without_ports_says_so() {
     let fixture = fixture(None, ports(), STALL).await;
     let (_, answer) = ask(&fixture.opener, Head::Reverse { port: 8081 }).await;
@@ -363,6 +413,7 @@ fn registry_with_ports(folder: &Path) -> Arc<Registry> {
     let config = LeaseConfig {
         folder: folder.to_owned(),
         features: vec![Feature::Files, Feature::Ports],
+        ports: None,
         keep_free: crate::lease::MIN_FREE_BYTES,
     };
     Registry::open_with(&config, plenty(), STALL).unwrap()
@@ -426,6 +477,7 @@ async fn hold(
         .send(Delivery {
             socket: Box::new(mac),
             allow: registry.narrow(&[Feature::Files, Feature::Ports]),
+            pool_ports: None,
             permit: None,
         })
         .ok()
@@ -506,4 +558,69 @@ async fn a_mac_that_does_not_offer_ports_has_none() {
     assert_eq!(answer.message, NO_PORTS);
     agent.release().await;
     assert_eq!(*holder.open_at_release.lock().unwrap(), Some(0));
+}
+
+#[tokio::test]
+async fn a_rule_has_to_be_allowed_by_the_macs_list_and_the_pools() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = LeaseConfig {
+        folder: folder.path().to_owned(),
+        features: vec![Feature::Ports, Feature::Egress],
+        ports: Some(PortList::parse("8081,3000-3999").unwrap()),
+        keep_free: crate::lease::MIN_FREE_BYTES,
+    };
+    let registry = Registry::open_with(&config, plenty(), STALL).unwrap();
+    let holder = Arc::new(Holder {
+        device: Arc::default(),
+        open_at_release: Mutex::default(),
+    });
+    let agent = registry
+        .wrap("circuit".into(), "device".into(), holder.clone())
+        .unwrap();
+    agent.claim().await.unwrap();
+    let (mac, client) = tokio::io::duplex(1 << 20);
+    next_slot(&registry, "circuit")
+        .await
+        .send(Delivery {
+            socket: Box::new(mac),
+            allow: vec![Feature::Ports, Feature::Egress],
+            pool_ports: Some(PortList::parse("8081,9000").unwrap()),
+            permit: None,
+        })
+        .ok()
+        .unwrap();
+    let (opener, drive) = mux::client(client.compat(), drop);
+    let _drive = tokio::spawn(drive);
+
+    // In the Mac's list only, in the pool's only, and in neither.
+    for port in [3000, 9000, 5000] {
+        for head in [Head::Reverse { port }, Head::Forward { port }] {
+            let (_, answer) = ask(&opener, head).await;
+            assert_eq!(answer.code, Code::PortNotAllowed, "{port}");
+            assert_eq!(
+                answer.message,
+                format!(
+                    "Port rules may not use port {port} here. This Mac allows: 8081, 3000-3999. Its pool allows: 8081, 9000."
+                )
+            );
+        }
+        let (_, answer) = ask(&opener, Head::Connect { port }).await;
+        assert_eq!(answer.code, Code::NoRule, "a refusal leaves no rule");
+    }
+    // All of the device's traffic is no port of a list, also when the list has this one.
+    *holder.device.proxy.lock().unwrap() = Some(None);
+    let (_, answer) = ask(&opener, Head::Egress { port: 8081 }).await;
+    assert_eq!(answer.code, Code::NotAllowed);
+    assert_eq!(answer.message, crate::lease::NO_EGRESS);
+    assert_eq!(*holder.device.proxy.lock().unwrap(), Some(None));
+    assert_eq!(holder.device.open_ports(), 0);
+    let (_reverse, answer) = ask(&opener, Head::Reverse { port: 8081 }).await;
+    assert_eq!(answer.code, Code::Ok, "{}", answer.message);
+    let (_forward, answer) = ask(&opener, Head::Forward { port: 8081 }).await;
+    assert_eq!(answer.code, Code::Ok, "{}", answer.message);
+    assert_eq!(holder.device.open_ports(), 1);
+    // A port below the ones rules take is wrong whatever the lists say.
+    let (_, answer) = ask(&opener, Head::Reverse { port: 80 }).await;
+    assert_eq!(answer.code, Code::InvalidRequest);
+    agent.release().await;
 }

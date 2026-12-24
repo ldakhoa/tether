@@ -105,6 +105,19 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(HubLinkSystemReports.lowDiskGiB(free: 5 << 30) == nil)
     }
 
+    @Test func aRefusedAdbServerIsToldOnChangesOnly() async {
+        let told = Mutex<[String]>([])
+        let updates = AsyncStream<Bool> { continuation in
+            for isRefused in [false, true, true, false, false, true] { continuation.yield(isRefused) }
+            continuation.finish()
+        }
+        await HubLink.tellAdbServer(updates) { event in
+            told.withLock { $0.append(event) }
+            return true
+        }
+        #expect(told.withLock { $0 } == ["host_refused", "host_refusal_ended", "host_refused"])
+    }
+
     @Test func runtimeInventoryUsesCompatibleImagesWithoutReportingPaths() async throws {
         #expect(hubRuntimes([]) == nil)
         var catalog = FakeBackend.sampleCatalogWithAndroid
@@ -319,6 +332,73 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(await bridge.adbPort(device: "other") == nil)
         #expect(await bridge.adbSign(device: "emulator", token: Data([1, 2])) == Data([2, 1]))
         #expect(await bridge.adbSign(device: "other", token: Data([1, 2])) == nil)
+    }
+
+    @Test func theScreenOfADeviceIsShownAndTouchedAsAsked() async throws {
+        let fixture = Fixture()
+        await fixture.registry.refresh()
+        // The remote server lists devices of its own. The bridge acts on those the tools use.
+        let server = try await makeServer()
+        defer { server.stop() }
+        let bridge = DeviceScreensBridge(server: server, registry: fixture.registry)
+        let sink = KnownSink()
+        let feed = bridge.openScreen(device: "FAKE-IPHONE", jpegFps: nil, sink: sink)
+        #expect(await eventually(.seconds(30)) { !sink.keyframes.isEmpty })
+        let format = try #require(sink.formats.first)
+        #expect(format.pointWidth == 402 && format.pointHeight == 874 && format.scale == 3)
+        #expect(format.orientation == "portrait")
+        #expect(sink.keyframes.first == true && sink.ends.isEmpty)
+
+        let phone = try await fixture.phone()
+        func touch(_ finger: UInt8, _ phase: FfiTouchPhase, x: Double, y: Double) async -> Bool {
+            let point = FfiTouch(finger: finger, phase: phase, location: FfiPoint(x: x, y: y))
+            return await bridge.sendTouches(device: "FAKE-IPHONE", touches: [point])
+        }
+        #expect(await touch(0, .began, x: 100, y: 200))
+        #expect(await touch(0, .moved, x: 110, y: 200))
+        #expect(await touch(0, .cancelled, x: 110, y: 200))
+        let touches = phone.events.filter { event in
+            if case .touch = event { true } else { false }
+        }
+        #expect(touches == [
+            .touch(.began, CGPoint(x: 100, y: 200)), .touch(.moved, CGPoint(x: 110, y: 200)), .touch(.cancelled, CGPoint(x: 110, y: 200)),
+        ])
+        // A device that refuses, and one that is not there, say so.
+        phone.refuseInput(.timedOut("Test"))
+        #expect(await !touch(0, .began, x: 100, y: 200))
+        #expect(await !bridge.sendTouches(device: "NOBODY", touches: []))
+
+        feed.stop()
+        let gone = KnownSink()
+        let other = bridge.openScreen(device: "NOBODY", jpegFps: 5, sink: gone)
+        #expect(await eventually { gone.ends == [.notBooted] })
+        other.stop()
+        await fixture.registry.closeSession(for: "FAKE-IPHONE")
+    }
+
+    @Test func aSaveBeginsOnceItIsRecordedAndNotWhileTheClipboardIsShared() async throws {
+        let sessions = DeviceSessions(afterSingleUse: {}) { _ in }
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("phone", owner: "worker") == .granted)
+        let shares = Mutex(true)
+        let saving = FleetSave(
+            names: ["shop"], state: URL(filePath: "/Users/someone/state"), generation: "generation",
+            sharesPasteboard: { shares.withLock { $0 } }
+        )
+        let bridge = DeviceSaverBridge(saving, sessions: sessions)
+        let save = KnownSave()
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .pasteboardShared)
+        shares.withLock { $0 = false }
+        #expect(await bridge.beginSave(device: "phone", owner: "other", save: save) == .notRunning)
+        save.accepts = false
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .notRecorded)
+        #expect(!saving.hasBegun && !saving.ready())
+        save.accepts = true
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .began)
+        #expect(saving.hasBegun && saving.ready())
+        saving.fail(.notQuiet)
+        #expect(save.steps == ["accept", "accept", "ready", "fail"])
+        await sessions.endAll()
     }
 
     @Test func aHeldDeviceGoesBackThroughTheSessionsWhenItsHoldEnds() async throws {
@@ -1070,7 +1150,23 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(found.offers.map(\.runtime).first == runtime)
         #expect(found.offers.map(\.platform) == ["iOS", "android"])
         #expect(DeviceCapabilities(rawValue: found.capabilities) == .apps)
+        // A Mac with both says what each kind can do, so nobody is told less than the device has.
+        #expect(DeviceCapabilities(rawValue: found.simulators ?? 0) == [.apps, .uiTree])
+        #expect(DeviceCapabilities(rawValue: found.emulators ?? 0) == [.apps, .logs])
+        let phones = DeviceMakerBridge.installed([blueprint(runtime, .iOS, [.apps])])
+        #expect(phones.simulators != nil && phones.emulators == nil)
         #expect(DeviceMakerBridge.installed([]).capabilities == 0)
+
+        // A model that waits for a system is no offer, and does not change what the offers can do.
+        var model = blueprint("", .iOS, [.logs])
+        model.osVersion = ""
+        model.systems = .init(oldest: "26.0.0")
+        let both = DeviceMakerBridge.installed([blueprint(runtime, .iOS, [.apps, .uiTree]), model])
+        #expect(both.offers.count == 1)
+        #expect(both.models.map(\.minOs) == ["26.0.0"])
+        #expect(both.models.map(\.name) == ["Test phone"])
+        #expect(DeviceCapabilities(rawValue: both.capabilities) == [.apps, .uiTree])
+        #expect(DeviceCapabilities(rawValue: DeviceMakerBridge.installed([model]).capabilities) == .logs)
     }
 
     @Test func reportsOnlyPublicCatalogImagesOnDisposableGuests() {
@@ -1243,6 +1339,30 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
     }
 }
 
+private final class KnownSave: FfiDeviceSave, @unchecked Sendable {
+    private let state = Mutex((accepts: true, steps: [String]()))
+    var steps: [String] { state.withLock { $0.steps } }
+    var accepts: Bool {
+        get { state.withLock { $0.accepts } }
+        set { state.withLock { $0.accepts = newValue } }
+    }
+
+    init() { super.init(noHandle: NoHandle()) }
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func accept() -> Bool {
+        state.withLock { $0.steps.append("accept"); return $0.accepts }
+    }
+    override func ready() -> Bool {
+        state.withLock { $0.steps.append("ready") }
+        return true
+    }
+    override func fail(why: FfiSaveFailure) -> Bool {
+        state.withLock { $0.steps.append("fail") }
+        return true
+    }
+}
+
 /// Fails once and then says the device is back.
 private final class KnownRestore: FfiHoldRestore, @unchecked Sendable {
     private let count = Mutex(0)
@@ -1254,6 +1374,26 @@ private final class KnownRestore: FfiHoldRestore, @unchecked Sendable {
     override func run() async -> Bool {
         count.withLock { $0 += 1; return $0 > 1 }
     }
+
+    override func kind() -> String { "holdChanges" }
+}
+
+/// Keeps how the screen it was opened for ended and what it looks like.
+private final class KnownSink: FfiScreenSink, @unchecked Sendable {
+    private struct Seen { var formats: [FfiScreenFormat] = []; var keyframes: [Bool] = []; var ends: [FfiScreenEnd] = [] }
+    private let seen = Mutex(Seen())
+    var formats: [FfiScreenFormat] { seen.withLock { $0.formats } }
+    var keyframes: [Bool] { seen.withLock { $0.keyframes } }
+    var ends: [FfiScreenEnd] { seen.withLock { $0.ends } }
+
+    init() { super.init(noHandle: NoHandle()) }
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func format(format: FfiScreenFormat) { seen.withLock { $0.formats.append(format) } }
+    override func orientation(orientation: String) {}
+    override func picture(keyframe: Bool, micros: UInt64, data: Data) { seen.withLock { $0.keyframes.append(keyframe) } }
+    override func end(reason: FfiScreenEnd) { seen.withLock { $0.ends.append(reason) } }
+    override func queuedBytes() -> UInt64 { 0 }
 }
 
 private struct KnownPorts: DevicePorts {

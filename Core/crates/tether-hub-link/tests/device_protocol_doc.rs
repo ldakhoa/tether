@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
-use tether_hub_link::agent::{RESTART_WITH_BUILD, Request, guest};
+use tether_hub_link::agent::{RESTART_WITH_BUILD, Request, SAVE_BASELINE, guest};
 
 const PAGE: &str = include_str!("../../../../docs/fleet-device-protocol.md");
 const AGENT: &str = include_str!("../src/agent.rs");
@@ -69,9 +69,12 @@ fn accepted() -> (BTreeSet<String>, BTreeSet<String>) {
             if line.starts_with("args.insert(") || line.starts_with("return Some((\"") {
                 continue;
             }
-            // The tool the code matches by its constant.
+            // The tools the code matches by their constants.
             if line.starts_with("RESTART_WITH_BUILD") {
                 tools.insert(RESTART_WITH_BUILD.to_owned());
+            }
+            if line.starts_with("SAVE_BASELINE") {
+                tools.insert(SAVE_BASELINE.to_owned());
             }
             // A tool alone on its line is followed by its condition; an argument is not.
             let condition = line.ends_with('"')
@@ -109,6 +112,7 @@ fn accepted() -> (BTreeSet<String>, BTreeSet<String>) {
         "posture",
         "json",
         "refs",
+        "save",
         "immediate",
         "auto",
         "direct",
@@ -210,6 +214,7 @@ fn sample(argument: &str) -> Value {
         "button" => json!("home"),
         "bundle_id" => json!("com.example.lakeside"),
         "buildId" => json!(7),
+        "name" => json!("shop@1"),
         "at" => json!([0.9, 0.5]),
         "wait_seconds" => json!(60),
         "url" => json!("https://example.com/cabins"),

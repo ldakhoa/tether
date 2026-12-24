@@ -16,11 +16,13 @@ use tether_core::testing::{
 };
 use tether_core::tools::{HostPaths, Tool};
 use tether_core::user_defaults::DomainKind;
-use tether_hub_link::agent::{DeviceAgent, Request};
+use tether_hub_link::agent::{
+    DeviceAgent, Request, SAVE_BASELINE, SAVE_BEGAN, SAVE_NAME_TAKEN, SAVE_NOT_OFFERED,
+};
 use tether_hub_link::watch::FrameSize;
 
 use super::*;
-use crate::host::{StartAnswer, VideoAnswer, VideoRequest};
+use crate::host::{NetworkRequest, NetworkState, StartAnswer, VideoAnswer, VideoRequest};
 use crate::ports::DevicePorts;
 use crate::restore::HoldRestore;
 
@@ -53,6 +55,12 @@ pub(crate) struct Sessions {
     held: AtomicBool,
     /// What runs when the hold ends.
     pub(crate) restores: Mutex<Vec<HoldRestore>>,
+    /// Whether the simulator is offline, on a machine that can cut its network.
+    pub(crate) offline: Mutex<Option<bool>>,
+    /// The sentence that refuses to save the device, or None to begin.
+    pub(crate) refuses_save: Mutex<Option<String>>,
+    /// The device, the version and the hub's id of each save that was asked for.
+    pub(crate) saves: Mutex<Vec<[String; 3]>>,
 }
 
 #[async_trait]
@@ -94,6 +102,36 @@ impl AgentHost for Sessions {
     }
     async fn flow_video(&self, _: String, _: String, _: VideoRequest) -> VideoAnswer {
         VideoAnswer::Unavailable
+    }
+    async fn simulator_network(
+        &self,
+        device: String,
+        _: String,
+        request: NetworkRequest,
+    ) -> Option<NetworkState> {
+        assert_eq!(device, self.device);
+        let mut state = self.offline.lock().unwrap();
+        let was_offline = (*state)?;
+        let offline = match request {
+            NetworkRequest::Check => was_offline,
+            NetworkRequest::Offline => true,
+            NetworkRequest::Online => false,
+        };
+        *state = Some(offline);
+        Some(NetworkState {
+            was_offline,
+            offline,
+        })
+    }
+    async fn save_baseline(
+        &self,
+        device: String,
+        _: String,
+        name: String,
+        save: String,
+    ) -> Option<String> {
+        self.saves.lock().unwrap().push([device, name, save]);
+        self.refuses_save.lock().unwrap().clone()
     }
 }
 
@@ -145,6 +183,9 @@ impl Mac {
                 single_use,
                 held: AtomicBool::new(false),
                 restores: Mutex::default(),
+                offline: Mutex::default(),
+                refuses_save: Mutex::default(),
+                saves: Mutex::default(),
             }),
             tools: Arc::new(tools),
             asked,
@@ -157,19 +198,35 @@ impl Mac {
 
     /// The circuit's agent, before it holds the device.
     pub(crate) fn open(&self, shell: Option<Arc<dyn DevicePorts>>) -> Arc<dyn DeviceAgent> {
-        crate::open(crate::Opening {
+        crate::open(self.opening(None, shell)).expect("the device opens an agent")
+    }
+
+    /// The same on a machine whose owner turned ports on.
+    pub(crate) fn open_with_ports(
+        &self,
+        ports: Option<Arc<dyn DevicePorts>>,
+    ) -> Arc<dyn DeviceAgent> {
+        crate::open(self.opening(ports, None)).expect("the device opens an agent")
+    }
+
+    pub(crate) fn opening(
+        &self,
+        ports: Option<Arc<dyn DevicePorts>>,
+        shell: Option<Arc<dyn DevicePorts>>,
+    ) -> crate::Opening {
+        crate::Opening {
             host: self.sessions.clone(),
             tools: self.tools.clone(),
             device: self.device.into(),
             watch_size: FrameSize::negotiated(None),
             lab: None,
             watching: true,
-            ports: None,
+            ports,
             start_seconds: 360,
             folder: self.lease(),
             shell,
-        })
-        .expect("the device opens an agent")
+            screens: None,
+        }
     }
 
     async fn held(&self) -> Arc<dyn DeviceAgent> {
@@ -584,6 +641,38 @@ async fn a_device_that_is_deleted_after_its_hold_is_not_put_back() {
     text(step(&agent, "set_device_setting", dark).await).unwrap();
     assert!(mac.sessions.restores.lock().unwrap().is_empty());
     assert_eq!(mac.lists(), 0);
+}
+
+#[tokio::test]
+async fn only_a_device_that_is_deleted_after_its_hold_can_be_saved() {
+    let whole = json!({"name": "shop@1", "save": "5f2a"});
+    let kept = Mac::new(SIMULATOR, Some(ApprovalDecision::AllowOnce));
+    let agent = kept.held().await;
+    assert_eq!(
+        text(step(&agent, SAVE_BASELINE, whole.clone()).await),
+        Err(SAVE_NOT_OFFERED.into())
+    );
+    assert!(kept.sessions.saves.lock().unwrap().is_empty());
+
+    let mac = Mac::with(SIMULATOR, Some(ApprovalDecision::NobodyToAsk), true);
+    let agent = mac.held().await;
+    // The hub names each save, so that somebody can be told how it ended.
+    let nameless = json!({"name": "shop@1"});
+    assert!(text(step(&agent, SAVE_BASELINE, nameless).await).is_err());
+    assert!(mac.sessions.saves.lock().unwrap().is_empty());
+    *mac.sessions.refuses_save.lock().unwrap() = Some(SAVE_NAME_TAKEN.into());
+    assert_eq!(
+        text(step(&agent, SAVE_BASELINE, whole.clone()).await),
+        Err(SAVE_NAME_TAKEN.into())
+    );
+    *mac.sessions.refuses_save.lock().unwrap() = None;
+    assert_eq!(
+        text(step(&agent, SAVE_BASELINE, whole).await),
+        Ok(SAVE_BEGAN.into())
+    );
+    let saves = mac.sessions.saves.lock().unwrap();
+    assert_eq!(saves.len(), 2);
+    assert_eq!(saves[1], [SIMULATOR, "shop@1", "5f2a"].map(String::from));
 }
 
 #[tokio::test]

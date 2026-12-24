@@ -6,7 +6,9 @@ public enum DeviceReport: Sendable, Equatable {
     /// A device stopped. `during` is the session that held it when it stopped by itself; it is
     /// nil for a device nobody held, and for a stop Tether was asked for.
     case stopped(DeviceStop, during: UUID?)
-    case tier(DeviceID, SimulatorServiceTier.Name)
+    /// Tether deleted a device, for the reason given.
+    case deleted(DeviceID, DeviceStopReason)
+    case tier(DeviceID, SimulatorServiceTier.Name, cost: TierCost = TierCost())
     case tierRefused(DeviceID, SimulatorServiceTier.Name)
     /// Attempt number `attempts` to clean a device after a session failed. Another one follows.
     case cleanupFailed(String, attempts: Int)
@@ -70,8 +72,9 @@ extension DeviceSessions {
     /// Takes what the registry says happened. `listed`: whether the registry still has the device.
     func take(_ news: DeviceNews, listed: (String) -> Bool) {
         switch news {
-        case .tier(let id, let tier): send(.tier(id, tier))
+        case .tier(let id, let tier, let cost): send(.tier(id, tier, cost: cost))
         case .tierRefused(let id, let tier): send(.tierRefused(id, tier))
+        case .deleted(let id, let reason): send(.deleted(id, reason))
         case .stopped(let stop):
             let id = stop.id.rawValue
             if case .asked = stop.cause {

@@ -4,6 +4,8 @@
 //! when no device that exists is free ([`super::preparing`]). What the caller asked for, the
 //! token's rules and the operator's program are all checked again on the device it got, before
 //! anybody hears of it.
+use super::downloads::{Offer, Switch};
+use super::installing::{Installing, Site};
 use super::preparing::{Opening, Slot};
 use super::*;
 use crate::fleet::{AgentLease, Rank, WaitGroup};
@@ -11,6 +13,7 @@ use std::collections::HashSet;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::Poll;
+use tether_hub_link::names::{Model, Unfound};
 
 /// The most devices one booking stands in line for, the warmest first.
 const MAX_PLACES: usize = 256;
@@ -58,14 +61,16 @@ struct Look {
     targets: Vec<Target>,
     /// Why nothing fits, while `targets` is empty.
     none: Option<Code>,
+    /// Whether some Mac offers what the caller asks for, though perhaps not to this booking.
+    offered: bool,
 }
 
 /// The devices a booking may get, as the fleet is now.
 pub(super) struct Choice {
     /// None for a booking that names its candidates.
     criteria: Option<choice::Wanted>,
-    /// The name of a baseline asked for without a version, which means its newest one.
-    newest: bool,
+    /// The baseline asked for. A name alone means its newest version.
+    baseline: Option<String>,
     named: Vec<Named>,
     /// The devices the operator's program did not give this booking.
     refused: HashSet<String>,
@@ -74,8 +79,23 @@ pub(super) struct Choice {
     /// What Macs could make for this booking, one device for each Mac: only for a booking that
     /// allows it.
     openings: Vec<Opening>,
+    /// The Macs that could make it with a system more, while nothing else would do: only for a
+    /// booking that allows the download.
+    sites: Vec<Site>,
+    /// Who does not allow that download, when nobody's Mac may do it.
+    switched_off: Option<Switch>,
+    installing: Installing,
     /// Whether its account held as many devices as it may when it last asked for a slot.
     at_limit: bool,
+    /// Why no model or system is what the request names, while none is.
+    unfound: Option<Unfound>,
+    /// Until when that is no reason to refuse it: the booking follows one from before the hub
+    /// started, and the Macs are still coming back.
+    settles: Option<Instant>,
+    /// When it last looked at the fleet.
+    looked: Instant,
+    /// Its place among those that wait, once it does. It keeps it when it comes back in line.
+    rank: Option<Rank>,
     asking: Arc<Asking>,
     seen: Look,
 }
@@ -103,14 +123,19 @@ impl Choice {
         });
         let mut choice = Self {
             criteria: criteria.and_then(|criteria| criteria.read().ok()),
-            newest: criteria
-                .and_then(|criteria| criteria.baseline.as_deref())
-                .is_some_and(|baseline| !baseline.contains('@')),
+            baseline: criteria.and_then(|criteria| criteria.baseline.clone()),
             named: named.collect(),
             refused: HashSet::new(),
             refused_slots: HashSet::new(),
             openings: Vec::new(),
+            sites: Vec::new(),
+            switched_off: None,
+            installing: Installing::default(),
             at_limit: false,
+            unfound: None,
+            settles: None,
+            looked: Instant::now(),
+            rank: None,
             asking,
             seen: Look::default(),
         };
@@ -126,14 +151,20 @@ impl Choice {
     /// those that could be made.
     pub(super) fn candidates(&self) -> Vec<admitting::Candidate<'_>> {
         let there = self.targets().iter().map(admitting::Candidate::from);
+        let loadable = self.sites.iter().map(|site| &site.opening);
         there
-            .chain(self.openings.iter().map(admitting::Candidate::from))
+            .chain((self.openings.iter().chain(loadable)).map(admitting::Candidate::from))
             .collect()
     }
 
     /// Why nothing fits now, if nothing does.
     pub(super) fn none(&self) -> Option<Code> {
         self.seen.none
+    }
+
+    /// Whether some Mac offers a device of the kind the caller asks for, or could make one.
+    pub(super) fn offered(&self) -> bool {
+        self.seen.offered
     }
 
     /// Whether every device the caller named is gone for good.
@@ -153,10 +184,183 @@ impl Choice {
             .filter(|code| matches!(code, Code::Requirements | Code::Unreported))
     }
 
+    /// Why nothing can be what the request names, with a word on the Macs that nobody can ask now.
+    pub(super) fn unfound(&self, shared: &Shared, hash: &str) -> Option<(Code, String)> {
+        let unfound = self.unfound.as_ref().filter(|_| !self.loads())?;
+        let mut sentence = unfound.sentence();
+        if (shared.agent_hosts(hash).iter()).any(|host| host["state"] == "offline") {
+            sentence.push_str(" A Mac that is not connected now may have it.");
+        }
+        Some((unfound.code(), sentence))
+    }
+
+    /// Whether a Mac may install what the booking lacks, or does.
+    pub(super) fn loads(&self) -> bool {
+        !self.sites.is_empty() || self.installing.waits()
+    }
+
+    /// Who would have to allow the download that is the only way to the device.
+    pub(super) fn switched_off(&self) -> Option<Switch> {
+        self.switched_off
+            .filter(|_| self.unfound.is_some() || self.none() == Some(Code::InstallsOff))
+    }
+
+    /// The booking takes the turn of one from before the hub started: nothing is refused for what
+    /// is missing before the Macs had time to come back.
+    pub(super) fn settles(&mut self, at: Instant) {
+        self.settles = Some(at);
+    }
+
+    pub(super) fn wanted(&self) -> Option<&choice::Wanted> {
+        self.criteria.as_ref()
+    }
+
+    /// Finds the models the request names among all there are for the token, once. What there
+    /// would be with a system of `offers` counts for a download alone.
+    fn find(
+        &mut self,
+        selection: &Selection,
+        rows: &[Target],
+        makers: &[catalog::Maker],
+        offers: &[Offer],
+    ) {
+        let names = (self.criteria.as_mut()).and_then(|wanted| wanted.names.as_mut());
+        let Some(names) = names.filter(|names| !names.found()) else {
+            return;
+        };
+        let listed = rows.iter().filter_map(|row| Model::of(&row.summary));
+        let made = (makers.iter())
+            .flat_map(|maker| &maker.catalog.report.entries)
+            .map(Model::from);
+        let mut all: Vec<_> = listed.chain(made).collect();
+        let platform = (selection.criteria.as_ref()).and_then(|asked| asked.platform.as_deref());
+        // With nothing to compare with, the plainer reasons say more.
+        let unfound = names.find(&all, platform).err();
+        let nothing = all.is_empty();
+        // A worker can recognize a model even if only other models have systems
+        // installed. Without consent use this only to explain the refusal, never
+        // to add an installation site or a booking target.
+        if (nothing || matches!(unfound, Some(Unfound::Model(_))))
+            && selection.creates()
+            && let Some(asked) = &selection.criteria
+            && !asked.allow_download
+            && asked.os.is_some()
+        {
+            let components = asked.components();
+            let possible: Vec<_> = makers
+                .iter()
+                .flat_map(|maker| {
+                    components
+                        .iter()
+                        .flat_map(|system| maker.catalog.report.with(system))
+                })
+                .collect();
+            let models: Vec<_> = possible.iter().map(Model::from).collect();
+            if !models.is_empty() && names.clone().find(&models, platform).is_ok() {
+                self.unfound = Some(Unfound::System(Vec::new()));
+                return;
+            }
+        }
+        if unfound.is_some() && !offers.is_empty() {
+            let more = offers
+                .iter()
+                .flat_map(|one| &one.maker.catalog.report.entries);
+            all.extend(more.map(Model::from));
+            // What is not found among those either is refused as without them.
+            let _ = names.find(&all, platform);
+        }
+        self.unfound = unfound.filter(|_| !nothing);
+    }
+
+    /// With the newest system asked for: leaves of what fits only what runs the newest there is.
+    fn keep_newest(
+        &mut self,
+        shared: &Shared,
+        selection: &Selection,
+        targets: &mut Vec<Target>,
+        makers: &[catalog::Maker],
+    ) {
+        let names = (self.criteria.as_mut()).and_then(|wanted| wanted.names.as_mut());
+        let Some(names) = names.filter(|names| names.wants_newest()) else {
+            return;
+        };
+        for model in targets.iter().filter_map(|one| Model::of(&one.summary)) {
+            names.saw(&model);
+        }
+        for opening in &self.openings {
+            names.saw(&(&opening.entry).into());
+        }
+        targets.retain(|target| names.fits_row(&target.summary));
+        if !(self.openings.iter()).all(|opening| names.fits(&(&opening.entry).into())) {
+            // A Mac whose first device that fits is too old may have a newer one of another kind.
+            self.openings = self.makes(shared, selection, makers);
+        }
+    }
+
+    /// What Macs could make for the booking.
+    fn makes(
+        &self,
+        shared: &Shared,
+        selection: &Selection,
+        makers: &[catalog::Maker],
+    ) -> Vec<Opening> {
+        match &self.criteria {
+            Some(wanted) if selection.creates() => {
+                preparing::openings(shared, makers, wanted, selection, &self.refused_slots)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The Macs that would make the device with a system of `offers`, and if none may install it,
+    /// who is the first in the way.
+    fn loadable(
+        &self,
+        shared: &Shared,
+        selection: &Selection,
+        offers: &[Offer],
+    ) -> (Vec<Site>, Option<Switch>) {
+        let mut sites = Vec::new();
+        let mut off = None;
+        for offer in offers {
+            let maker = std::slice::from_ref(&offer.maker);
+            let Some(opening) = self.makes(shared, selection, maker).pop() else {
+                continue;
+            };
+            match &offer.installer {
+                Ok(mac) => sites.push(Site {
+                    opening,
+                    component: offer.component.clone(),
+                    mac: mac.clone(),
+                }),
+                // The one that is asked last: of its Mac everybody before said yes.
+                Err(switch) => off = off.max(Some(*switch)),
+            }
+        }
+        // As for a device that is made now: an open slot first, and one Mac of a request that can
+        // mean two systems is asked for iOS.
+        sites.sort_by_key(|site| !site.opening.open);
+        let off = off.filter(|_| sites.is_empty());
+        (sites, off)
+    }
+
     /// Reads the fleet again.
     fn look(&mut self, shared: &Shared, hash: &str, selection: &Selection) {
+        self.looked = Instant::now();
         let real = self.criteria.as_ref().is_some_and(|wanted| wanted.real);
         let rows = visible(shared, hash, real).unwrap_or_default();
+        let named = (self.criteria.as_ref()).is_some_and(|wanted| wanted.names.is_some());
+        let makers = if (named && !real) || selection.creates() {
+            catalog::makers(shared, hash).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let components = (selection.criteria.as_ref())
+            .filter(|criteria| criteria.allow_download)
+            .map(choice::Match::components)
+            .unwrap_or_default();
+        let offers = downloads::offers(shared, &makers, &components);
+        self.find(selection, &rows, &makers, &offers);
         let mut reasons = Vec::new();
         let mut targets = match &self.criteria {
             Some(wanted) => {
@@ -179,27 +383,40 @@ impl Choice {
             }
             None => self.look_for_named(shared, hash, selection, rows, &mut reasons),
         };
-        if self.newest {
-            let version = |target: &Target| target.summary["baseline"]["version"].as_u64();
-            let newest = targets.iter().filter_map(version).max();
-            targets.retain(|target| version(target) == newest);
+        if let Some(wanted) = &self.baseline {
+            keep_newest(&mut targets, wanted, |target| &target.summary["baseline"]);
         }
+        let mut offered = !targets.is_empty();
         let excluded = targets.extract_if(.., |target| target.excluded).count() > 0;
         let refused = targets
             .extract_if(.., |target| self.refused.contains(target.session()))
             .count()
             > 0;
+        self.openings = self.makes(shared, selection, &makers);
+        self.keep_newest(shared, selection, &mut targets, &makers);
         prefer_warm(shared, hash, &mut targets);
         targets.truncate(MAX_PLACES);
-        self.openings = match &self.criteria {
-            Some(wanted) if selection.creates() => {
-                preparing::openings(shared, hash, wanted, selection, &self.refused_slots)
-            }
-            _ => Vec::new(),
-        };
+        (self.sites, self.switched_off) = (Vec::new(), None);
+        if !targets.is_empty() || !self.openings.is_empty() {
+            self.unfound = None;
+        } else if !refused && self.refused_slots.is_empty() {
+            (self.sites, self.switched_off) = self.loadable(shared, selection, &offers);
+        }
+        offered |= !self.openings.is_empty() || !self.refused_slots.is_empty();
         let none = targets.is_empty().then(|| {
-            // Something can be made. Until it is, a slot is what the booking waits for.
+            // Something can be made. Until it is, a slot is what the booking waits for, or room on
+            // the Macs that have one.
             if !self.openings.is_empty() {
+                let mut short = (self.openings.iter())
+                    .map(|opening| shared.bookings.shorts.of(opening))
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default();
+                return short.pop().unwrap_or(Code::Held);
+            }
+            if self.installing.waits() {
+                return Code::ComponentInstalling;
+            }
+            if !self.sites.is_empty() {
                 return Code::Held;
             }
             if refused || !self.refused_slots.is_empty() {
@@ -211,13 +428,20 @@ impl Choice {
             if let Some(code) = self.missing_mac(shared, hash, selection) {
                 return code;
             }
+            if self.switched_off.is_some() {
+                return Code::InstallsOff;
+            }
             if reasons.contains(&Code::Unreported) {
                 Code::Unreported
             } else {
                 Code::Requirements
             }
         });
-        self.seen = Look { targets, none };
+        self.seen = Look {
+            targets,
+            none,
+            offered,
+        };
     }
 
     /// The devices the caller named that are listed now, in the caller's order.
@@ -368,11 +592,15 @@ impl Choice {
         why: &mut Option<End>,
     ) -> Result<Option<Slot<'a>>, End> {
         self.at_limit = false;
-        if self.openings.is_empty() {
+        if self.openings.is_empty() || unattended(shared, key) {
             return Ok(None);
         }
-        let ahead = preparing::ahead(shared, key);
+        let ahead = preparing::ahead(shared, key, &self.openings);
         for opening in self.openings.clone() {
+            if let Some(code) = shared.bookings.shorts.of(&opening) {
+                why.get_or_insert(("busy", code));
+                continue;
+            }
             let taken = !opening.open || ahead.contains(&opening.host);
             let (host, _) = names.keep(&opening.host, "");
             let emulator = opening.entry.kind() == "emulator";
@@ -432,9 +660,52 @@ impl Choice {
         Ok(None)
     }
 
-    /// Waits for the first device that fits and is free, for the rest of the booking's wait.
+    /// Has a Mac install the system the booking lacks when nothing else would do, or sees how far
+    /// that is.
+    fn load(&mut self, shared: &Shared, key: &Key, principal: &str) -> Result<(), End> {
+        let waited = self.installing.waits();
+        if waited || !self.sites.is_empty() {
+            if let Err(end) = self.installing.step(shared, key, principal, &self.sites) {
+                let mut entries = (shared.bookings.live)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(download) =
+                    (entries.get_mut(key)).and_then(|entry| entry.download.as_mut())
+                {
+                    download["state"] = "failed".into();
+                }
+                return Err(end);
+            }
+            self.seen.none = Some(if self.installing.waits() {
+                Code::ComponentInstalling
+            } else {
+                Code::Held
+            });
+        }
+        if self.installing.waits()
+            && !waited
+            && let Some(facts) = booking_facts(shared, key)
+        {
+            crate::operations::bookings::waits_for_install(shared, &facts);
+        }
+        let shown = self.installing.shown(shared);
+        let mut entries = (shared.bookings.live)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = entries.get_mut(key) {
+            if entry.places.is_empty() {
+                entry.none = self.none();
+            }
+            entry.download = shown;
+            entry.note(shared);
+        }
+        Ok(())
+    }
+
+    /// Waits for the first device that fits and is free, for the rest of the booking's wait. A
+    /// booking whose slot was on a Mac without room waits again, from where it stood.
     pub(super) async fn wait<'a>(
-        mut self,
+        &mut self,
         shared: &'a Arc<Shared>,
         names: &'a Names,
         key: &Key,
@@ -442,19 +713,49 @@ impl Choice {
         selection: &Selection,
         deadline: Instant,
     ) -> Result<Got<'a>, End> {
+        let mut waits = self.rank.is_some();
+        if waits {
+            self.look(shared, &key.0, selection);
+        }
+        let (priority, turn) = (shared.bookings.live.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .map_or((0, 0), |entry| (entry.priority, entry.turn));
+        // The hub just started, and somebody who was in line before is about to be back.
+        while shared.bookings.turns.earlier(turn) {
+            if selection.wait() == 0 {
+                return Err(("busy", Code::Queued));
+            }
+            if Instant::now() >= deadline {
+                return Err(("expired", Code::QueueExpired));
+            }
+            tokio::time::sleep(LOOK / 4).await;
+            self.look(shared, &key.0, selection);
+        }
         if selection.wait() == 0 {
             return self.at_once(shared, names, key, principal, selection).await;
         }
-        let priority = (shared.bookings.live.lock())
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
-            .map_or(0, |entry| entry.priority);
-        let mut group = shared.wait_group(principal, deadline, Rank::new(priority));
+        let rank = *(self.rank).get_or_insert_with(|| turns::rank(priority, turn));
+        let mut group = shared.wait_group(principal, deadline, rank);
         let mut places: Vec<(usize, Place)> = Vec::new();
-        let mut waits = false;
         // Tags an administrator gives or takes in the hub count at once, not at the next look.
         let mut tags = shared.tags_changed();
         loop {
+            // A device or slot can be granted on this very look, without another
+            // call to load. Settle the download before publishing or taking either.
+            if self.installing.waits() && (!self.targets().is_empty() || !self.openings.is_empty())
+            {
+                self.installing.over(shared, &self.openings);
+                let download = self.installing.shown(shared);
+                let mut entries = shared
+                    .bookings
+                    .live
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = entries.get_mut(key) {
+                    entry.download = download;
+                }
+            }
             let mut changed = self.take_places(names, &mut group, &mut places);
             let mut result = if group.is_empty() {
                 None
@@ -510,6 +811,9 @@ impl Choice {
                         crate::operations::bookings::queued(shared, &facts, position, priority);
                     }
                 }
+                if selection.downloads() {
+                    self.load(shared, key, principal)?;
+                }
                 let later = (looks / LOOKS_PER_SECOND) as u32 + 1;
                 let next = Instant::now() + LOOK * later.min(SLOWEST_LOOK);
                 tokio::select! {
@@ -536,6 +840,15 @@ impl Choice {
             }
             if self.over() {
                 return Err(("unavailable", Code::StaleRevision));
+            }
+            // The Macs had their time to come back, and none has what the request names.
+            if self.settles.is_some_and(|at| Instant::now() >= at) {
+                self.settles = None;
+                let missing = (self.unfound.as_ref()).map(Unfound::code);
+                let missing = missing.filter(|_| !self.loads());
+                if let Some(code) = missing.or_else(|| self.unmet()) {
+                    return Err(("unavailable", code));
+                }
             }
         }
     }
@@ -634,16 +947,29 @@ impl Choice {
         let mut entries = (shared.bookings.live)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let line = entries.get(key).and_then(|own| {
+            let shares =
+                |entry: &Entry| (self.openings.iter()).any(|opening| entry.wants_slot(opening));
+            let ahead = (entries.values())
+                .filter(|entry| entry.status == "pending" && entry.before(own) && shares(entry));
+            (!self.openings.is_empty() && !self.at_limit).then(|| ahead.count() + 1)
+        });
         if let Some(entry) = entries.get_mut(key) {
             if changed {
                 entry.places = places.iter().map(|(_, place)| place.clone()).collect();
             }
             entry.none = self.none();
-            // One that may hold no more devices stands in nobody's way.
+            entry.line = line;
+            // One that may hold no more devices stands in nobody's way, nor does one at a Mac that
+            // has as many devices of its kind as it may.
             entry.openings = (self.openings.iter())
-                .filter(|_| !self.at_limit)
+                .filter(|opening| !self.at_limit && !opening.full)
                 .map(|opening| opening.host.clone())
                 .collect();
+            // Told only now, when it did not take what it saw.
+            let named = (self.criteria.as_ref())
+                .is_some_and(|wanted| wanted.names.is_some() && !wanted.real);
+            entry.looked = (named || entry.selection.creates()).then_some(self.looked);
             entry.note(shared);
         }
         entries
@@ -651,6 +977,14 @@ impl Choice {
             .filter(|entry| entry.choosing && entry.status == "pending")
             .count()
     }
+}
+
+/// Whether nobody asked lately about the booking `key` ([`Entry::unattended`]).
+pub(super) fn unattended(shared: &Shared, key: &Key) -> bool {
+    (shared.bookings.live.lock())
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .is_some_and(Entry::unattended)
 }
 
 /// How a booking ends when the operator's program could not decide on it.

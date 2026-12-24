@@ -19,7 +19,11 @@ use crate::secrets;
 use crate::store::{Fleet, HostRecord, StateDir, slug};
 
 pub(crate) mod administrator;
+pub(crate) mod cli_logins;
+pub(crate) mod email_change;
+pub(crate) mod few;
 mod logo;
+pub(crate) mod open_owner;
 mod picture;
 pub(crate) mod sign_in_proxy;
 mod uses;
@@ -100,6 +104,9 @@ pub struct Team {
     devices: BTreeMap<String, Display>,
     #[serde(default, skip_serializing_if = "sign_in_proxy::Removed::is_empty")]
     removed_sign_ins: sign_in_proxy::Removed,
+    /// New addresses nobody has confirmed yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    email_changes: Vec<email_change::EmailChange>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +151,9 @@ struct Person {
     /// The identities a sign-in proxy vouches for that reach this account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sign_in_proxy: Vec<sign_in_proxy::ProxyIdentity>,
+    /// The addresses the account had before, as [`sign_in_proxy::email_hash`] keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    former_emails: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<Picture>,
 }
@@ -319,6 +329,10 @@ impl Password {
     /// takes as long as for an account that does not exist. A sign-in that works stores it again
     /// with [`WORK`] (see [`Password::upgrade`]).
     fn matches(&self, text: &str) -> bool {
+        if self.is_none() {
+            Self::check_nothing(text);
+            return false;
+        }
         if let Some(rest) = WORK
             .get()
             .checked_sub(self.iterations.get())
@@ -425,6 +439,26 @@ pub(crate) struct Scope {
     pub devices: bool,
     /// Reads the operational history.
     pub operations: bool,
+}
+
+impl Scope {
+    /// What a token of the kind called `kind` in the API may do; none for one a person cannot
+    /// name there.
+    pub(crate) fn of_kind(kind: &str) -> Option<Self> {
+        let none = Self::default();
+        Some(match kind {
+            "view" => none,
+            "build" => Self {
+                write: true,
+                ..none
+            },
+            "device" => Self {
+                devices: true,
+                ..none
+            },
+            _ => return None,
+        })
+    }
 }
 
 /// Makes a token of `person`, with the checks of their role and the limits every token has.
@@ -582,6 +616,10 @@ pub struct SignIns {
     member_queues: Mutex<HashMap<String, MemberQueue>>,
     addresses: Mutex<HashMap<Client, Arc<Semaphore>>>,
     attempts: Mutex<Table>,
+    /// Command lines that wait for a member's yes.
+    pub(crate) cli_logins: cli_logins::CliLogins,
+    /// Requests for another address, by the member who asks.
+    email_changes: few::Few,
     warned: AtomicBool,
 }
 
@@ -705,6 +743,8 @@ impl Default for SignIns {
                 },
                 serial: 0,
             }),
+            cli_logins: cli_logins::CliLogins::default(),
+            email_changes: few::Few::new(email_change::ASKS, email_change::ASKS_WINDOW, REMEMBERED),
             warned: AtomicBool::new(false),
         }
     }
@@ -1147,6 +1187,7 @@ impl Team {
             device_views: Vec::new(),
             manual_capture: None,
             sign_in_proxy: Vec::new(),
+            former_emails: Vec::new(),
             picture: None,
         });
         Ok(key)
@@ -1180,6 +1221,10 @@ impl Team {
             }
             result["invitations"] = Value::Array(invitations);
             result["password_resets"] = Value::Array(resets);
+            result["email_changes"] = Value::Array(self.email_changes_to_decide());
+        }
+        if let Some(change) = self.own_email_change(key) {
+            result["email_change"] = change;
         }
         result["tokens"] = person.tokens.iter().map(|token| json!({
             "id":token.id, "name":token.name, "created":token.created, "host":token.host, "write":token.write,
@@ -1193,8 +1238,56 @@ impl Team {
         self.logo.as_ref()
     }
 
+    /// The role of the invitation `secret` opens, while it can still be accepted. A link that
+    /// resets a password is no invitation.
+    pub(crate) fn invited_role(&self, secret: &str) -> Option<Role> {
+        let time = now();
+        self.links
+            .iter()
+            .find(|link| {
+                secrets::matches(&link.hash, secret)
+                    && link.reset.is_none()
+                    && link.valid(self, time)
+            })
+            .map(|link| link.role)
+    }
+
     pub fn workspace(&self) -> &str {
         &self.workspace
+    }
+
+    /// The names of the parts that are not the same in `other`, as they stand in `hub.json`,
+    /// never what is in them.
+    pub(crate) fn changed_keys(&self, other: &Self) -> Vec<&'static str> {
+        let Self {
+            people,
+            links,
+            workspace,
+            logo,
+            disconnect_grace,
+            devices,
+            removed_sign_ins,
+            email_changes,
+        } = self;
+        [
+            ("team.people", *people != other.people),
+            ("team.links", *links != other.links),
+            ("team.workspace", *workspace != other.workspace),
+            ("team.logo", *logo != other.logo),
+            (
+                "team.disconnect_grace",
+                *disconnect_grace != other.disconnect_grace,
+            ),
+            ("team.devices", *devices != other.devices),
+            (
+                "team.removed_sign_ins",
+                *removed_sign_ins != other.removed_sign_ins,
+            ),
+            ("team.email_changes", *email_changes != other.email_changes),
+        ]
+        .into_iter()
+        .filter_map(|(key, differs)| differs.then_some(key))
+        .collect()
     }
 
     pub fn disconnect_grace(&self) -> Option<u64> {
@@ -1346,12 +1439,50 @@ impl Team {
     }
 
     pub(crate) fn mac_token_ids(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.mac_tokens()
+            .filter(|token| token.expires.is_none_or(|until| until > now()))
+            .map(|token| (token.hash.as_str(), token.id.as_str()))
+    }
+
+    /// As [`Self::mac_token_ids`], with the tokens that expired: their Macs are still listed.
+    pub(crate) fn every_mac_token_id(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.mac_tokens()
+            .map(|token| (token.hash.as_str(), token.id.as_str()))
+    }
+
+    /// Whether the token with `hash` is a Mac's token of an account, whatever that person is now.
+    pub(crate) fn owns_mac(&self, hash: &str) -> bool {
+        (self.people.iter())
+            .flat_map(|owner| &owner.tokens)
+            .any(|token| token.host.is_some() && token.hash == hash)
+    }
+
+    fn mac_tokens(&self) -> impl Iterator<Item = &Token> {
         self.people
             .iter()
             .filter(|owner| owner.role == Role::Admin)
             .flat_map(|owner| owner.tokens.iter())
-            .filter(|token| token.host.is_some() && token.expires.is_none_or(|until| until > now()))
-            .map(|token| (token.hash.as_str(), token.id.as_str()))
+            .filter(|token| token.host.is_some())
+    }
+
+    /// The device tokens of the person with account `key` that work now. None for a viewer, who
+    /// can have none, and when there is no such person.
+    pub(crate) fn own_device_tokens(&self, key: &str) -> Option<Vec<OwnToken<'_>>> {
+        let person = (self.person(key).ok()).filter(|person| person.role != Role::Viewer)?;
+        let tokens = (person.tokens.iter())
+            .filter(|token| self.device_token_id(&token.hash) == Some(token.id.as_str()))
+            .map(|token| OwnToken {
+                id: &token.id,
+                hash: &token.hash,
+                name: &token.name,
+            });
+        Some(tokens.collect())
+    }
+
+    /// `key` as the fleet has it, for a person who is still in it and may have device tokens.
+    pub(crate) fn own_key(&self, key: &str) -> Option<&str> {
+        let person = (self.person(key).ok()).filter(|person| person.role != Role::Viewer)?;
+        Some(person.key.as_str())
     }
 
     pub fn device_key(&self, hash: &str) -> Option<&str> {
@@ -1399,6 +1530,13 @@ impl Team {
                 .map(|token| (owner.key.as_str(), token.id.as_str()))
         })
     }
+}
+
+/// A device token of the person who asks.
+pub(crate) struct OwnToken<'a> {
+    pub id: &'a str,
+    pub hash: &'a str,
+    pub name: &'a str,
 }
 
 pub fn initialize(
@@ -1449,6 +1587,20 @@ pub enum Action {
     },
     SignOutOthers {
         current: String,
+    },
+    ChangeEmail {
+        current: String,
+        email: String,
+    },
+    CancelEmailChange,
+    ConfirmEmail {
+        secret: String,
+    },
+    ApproveEmailChange {
+        id: String,
+    },
+    RefuseEmailChange {
+        id: String,
     },
     Profile {
         name: String,
@@ -1565,6 +1717,11 @@ impl Action {
             | Self::Accept { .. }
             | Self::Password { .. }
             | Self::SignOutOthers { .. }
+            | Self::ChangeEmail { .. }
+            | Self::CancelEmailChange
+            | Self::ConfirmEmail { .. }
+            | Self::ApproveEmailChange { .. }
+            | Self::RefuseEmailChange { .. }
             | Self::Profile { .. }
             | Self::ManualCapture { .. }
             | Self::SetVisibility { .. }
@@ -1612,6 +1769,8 @@ pub enum Reply {
     SignedIn(String, Value),
     Changed(Value),
     Deliver(Box<crate::mail::Delivery>),
+    /// The answer, and mails that are sent after it.
+    Letters(Value, Vec<crate::mail::Letter>),
 }
 
 /// A concurrent replacement or a role change must not expose the new link
@@ -1773,6 +1932,65 @@ pub(crate) fn apply_with_sign_in(
             let actor = authenticate(&current)?;
             let ended = shared.leave_others(actor, cookie.ok_or(Error::SignedOut)?)?;
             return Ok(Reply::Changed(json!({"ended": ended})));
+        }
+        Action::ChangeEmail { current, email } => {
+            let owner = team.person(actor.ok_or(Error::SignedOut)?)?;
+            if !owner.sign_in_proxy.is_empty() {
+                return Err(Error::Refused(email_change::PROXY));
+            }
+            let email = address(&email)?;
+            if email_change::same(&owner.email, &email) {
+                return Err(Error::Invalid("This is your address already."));
+            }
+            let actor = authenticate(&current)?;
+            let session = secrets::hash(cookie.ok_or(Error::SignedOut)?);
+            let secret = secrets::random_secret();
+            // Both mails have their place before anything is changed, whatever they say, so that
+            // no answer depends on whether the address has an account.
+            let letters = match &shared.mailer {
+                None => Vec::new(),
+                Some(mailer) => mailer.address_change(
+                    &owner.email,
+                    &email,
+                    &secret,
+                    team.has_address(&email),
+                )?,
+            };
+            let hash = shared.mailer.as_ref().map(|_| secrets::hash(&secret));
+            let who = secrets::member_id(actor);
+            (shared.sign_ins.email_changes)
+                .take(&who, now())
+                .map_err(Error::Busy)?;
+            let pending = state
+                .update(|fleet| fleet.team.ask_email_change(actor, &email, hash, session))
+                .inspect_err(|_| shared.sign_ins.email_changes.give_back(&who))?;
+            shared.refresh();
+            return Ok(Reply::Letters(pending, letters));
+        }
+        Action::CancelEmailChange => {
+            let actor = actor.ok_or(Error::SignedOut)?;
+            state.update(|fleet| fleet.team.cancel_email_change(actor))?;
+            shared.refresh();
+            return Ok(Reply::Changed(json!({})));
+        }
+        Action::ConfirmEmail { secret } => {
+            let actor = actor.ok_or(Error::SignedOut)?;
+            let session = secrets::hash(cookie.ok_or(Error::SignedOut)?);
+            let moved = state.update(|fleet| fleet.team.confirm_email(actor, &secret, session))?;
+            let ended = email_change::finish(shared, &moved, Some(&secrets::member_id(actor)));
+            return Ok(Reply::Changed(
+                json!({"email": moved.email, "ended": ended}),
+            ));
+        }
+        Action::ApproveEmailChange { ref id } | Action::RefuseEmailChange { ref id } => {
+            let actor = actor.ok_or(Error::SignedOut)?;
+            let agreed = matches!(action, Action::ApproveEmailChange { .. });
+            let moved = state.update(|fleet| fleet.team.settle_email_change(actor, id, agreed))?;
+            shared.refresh();
+            if let Some(moved) = moved {
+                email_change::finish(shared, &moved, Some(&secrets::member_id(actor)));
+            }
+            return Ok(Reply::Changed(json!({})));
         }
         Action::Password { current, password } => {
             let actor = authenticate(&current)?;

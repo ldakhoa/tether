@@ -15,6 +15,8 @@ use tether_hub_link::lease::ports::{Arrivals, PortDevice};
 use tether_hub_link::lease::scope::Io;
 use tokio::sync::OnceCell;
 
+use crate::egress::Egress;
+
 /// What this machine knows about the ports of its virtual devices.
 #[async_trait]
 pub trait DevicePorts: Send + Sync {
@@ -65,11 +67,19 @@ pub(crate) struct HeldPorts {
     device: Arc<Device>,
     /// None once the hold ended before a rule was asked for.
     way: OnceCell<Option<Arc<dyn PortDevice>>>,
+    /// The proxy setting of the hold's emulator.
+    egress: Option<Egress>,
 }
 
 impl HeldPorts {
-    pub(crate) fn new(tools: Arc<ToolHost>, ports: Arc<dyn DevicePorts>, id: String) -> Self {
+    pub(crate) fn new(
+        tools: Arc<ToolHost>,
+        ports: Arc<dyn DevicePorts>,
+        id: String,
+        egress: Option<Egress>,
+    ) -> Self {
         Self {
+            egress,
             tools,
             device: Arc::new(Device { ports, id }),
             way: OnceCell::new(),
@@ -105,6 +115,20 @@ impl PortDevice for HeldPorts {
         }
     }
 
+    async fn set_proxy(&self, port: u16) -> Result<(), Code> {
+        match &self.egress {
+            Some(egress) => egress.set(port).await,
+            None => Err(Code::Unsupported),
+        }
+    }
+
+    async fn clear_proxy(&self) -> Result<(), Code> {
+        match &self.egress {
+            Some(egress) => egress.clear().await,
+            None => Ok(()),
+        }
+    }
+
     async fn check_forward(&self, port: u16) -> Result<(), Code> {
         self.way().await?.check_forward(port).await
     }
@@ -114,7 +138,8 @@ impl PortDevice for HeldPorts {
     }
 
     async fn close(&self) -> bool {
-        // A request that still runs finds no way to the device after this.
+        // A request that still runs finds no way to the device after this. A proxy setting that
+        // is left goes with its emulator, which no other hold gets.
         match self.way.get_or_init(|| async { None }).await {
             Some(way) => way.close().await,
             None => true,
@@ -174,7 +199,7 @@ mod tests {
             Arc::new(NoObserver),
         );
         let mac = Arc::new(Mac::default());
-        let held = HeldPorts::new(Arc::new(tools), mac.clone(), "FAKE-IPHONE".into());
+        let held = HeldPorts::new(Arc::new(tools), mac.clone(), "FAKE-IPHONE".into(), None);
         (held, mac)
     }
 

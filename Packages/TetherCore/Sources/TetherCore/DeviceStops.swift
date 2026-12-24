@@ -1,8 +1,8 @@
 import Foundation
 import Synchronization
 
-/// Who asked Tether to stop a device. Set `current` around a call that stops one for another
-/// reason than a person's choice.
+/// Who asked Tether to stop or delete a device, or which of the Mac's own rules did it. Set
+/// `current` around a call that does either for another reason than a person's choice.
 public enum DeviceStopReason: String, Sendable {
     /// A person, in the app or in the browser page.
     case person
@@ -12,6 +12,14 @@ public enum DeviceStopReason: String, Sendable {
     case hold
     /// Tether, because the device did not start in the time set for it.
     case startFailed = "start_failed"
+    /// Nobody used it for as long as `--idle-shutdown` says.
+    case idleShutdown = "idle_shutdown"
+    /// Nobody used it for as long as `--idle-delete` says.
+    case idleDelete = "idle_delete"
+    /// The disk had less room than `--free-disk` keeps.
+    case freeDisk = "free_disk"
+    /// `tether shutdown --all`.
+    case shutdownAll = "shutdown_all"
 
     @TaskLocal public static var current: DeviceStopReason = .person
 }
@@ -43,10 +51,25 @@ public struct DeviceStop: Sendable, Equatable {
 /// What happened to a device that its state alone does not say.
 public enum DeviceNews: Sendable, Equatable {
     case stopped(DeviceStop)
+    /// Tether deleted it.
+    case deleted(DeviceID, DeviceStopReason)
     /// A simulator runs with another service tier than before.
-    case tier(DeviceID, SimulatorServiceTier.Name)
+    case tier(DeviceID, SimulatorServiceTier.Name, cost: TierCost = TierCost())
     /// A simulator did not take the service tier its start asked for.
     case tierRefused(DeviceID, SimulatorServiceTier.Name)
+}
+
+/// What a change of service tier came to. A part that is not known is nil.
+public struct TierCost: Sendable, Equatable {
+    /// How many groups of services are off now.
+    public var groupsOff: Int?
+    /// The seconds from the start Tether made until the simulator was seen with the tier.
+    public var seconds: Int?
+
+    public init(groupsOff: Int? = nil, seconds: Int? = nil) {
+        self.groupsOff = groupsOff
+        self.seconds = seconds
+    }
 }
 
 /// The starts and stops Tether makes itself, so that a device that stops by itself can be told
@@ -64,13 +87,41 @@ public final class DeviceStops: Sendable {
         var ended: ContinuousClock.Instant?
     }
 
+    /// How many deletions are kept for a registry that lists its devices later.
+    static let deletionLimit = 64
+
+    private struct Deletions {
+        /// Only grows.
+        var number: UInt64 = 0
+        var latest: [(number: UInt64, id: DeviceID, reason: DeviceStopReason)] = []
+    }
+
+    private let deletionLog = Mutex(Deletions())
     private let asks = Mutex<[String: [UUID: Ask]]>([:])
+    /// The last start of each device that is over.
+    private let lastStarts = Mutex<[String: (begun: ContinuousClock.Instant, ended: ContinuousClock.Instant)]>([:])
 
     public init() {}
 
     enum Asked: Equatable {
         case start
         case stop(DeviceStopReason)
+    }
+
+    /// Tether deleted `id`. Every registry over the same devices tells it with its next list.
+    func deleted(_ id: DeviceID, _ reason: DeviceStopReason) {
+        deletionLog.withLock { deletions in
+            deletions.number += 1
+            deletions.latest.append((deletions.number, id, reason))
+            if deletions.latest.count > Self.deletionLimit { deletions.latest.removeFirst() }
+        }
+    }
+
+    /// The deletions after number `number`, oldest first, and the number of the last one.
+    func deletions(after number: UInt64) -> (news: [DeviceNews], number: UInt64) {
+        deletionLog.withLock { deletions in
+            (deletions.latest.filter { $0.number > number }.map { .deleted($0.id, $0.reason) }, deletions.number)
+        }
     }
 
     func begin(_ key: String, _ reason: DeviceStopReason?) -> UUID {
@@ -83,6 +134,7 @@ public final class DeviceStops: Sendable {
     func end(_ key: String, _ id: UUID, settles: Bool) {
         asks.withLock { asks in
             let now = ContinuousClock.now
+            if let ask = asks[key]?[id], ask.reason == nil { lastStarts.withLock { $0[key] = (ask.begun, now) } }
             if settles { asks[key]?[id]?.ended = now } else { asks[key]?[id] = nil }
             for (key, entries) in asks {
                 let kept = entries.filter { $0.value.ended.map { now - $0 < Self.settle } ?? true }
@@ -104,6 +156,18 @@ public final class DeviceStops: Sendable {
                 return .stop(reason)
             }
             return entries.isEmpty ? nil : .start
+        }
+    }
+
+    /// When Tether's start of the device began: the one under way, or one that ended so lately
+    /// that its outcome may still arrive.
+    func startBegan(_ key: String) -> ContinuousClock.Instant? {
+        let underWay = asks.withLock { asks in
+            (asks[key] ?? [:]).values.filter { $0.reason == nil && $0.ended == nil }.map(\.begun).max()
+        }
+        if let underWay { return underWay }
+        return lastStarts.withLock { starts in
+            starts[key].flatMap { ContinuousClock.now - $0.ended < Self.settle ? $0.begun : nil }
         }
     }
 
@@ -191,6 +255,10 @@ struct DeviceRuns {
         // A simulator is listed as running before its tier is confirmed, and as `stock` until then.
         if tier == .stock, !first, stops.isStarting(key) { return nil }
         let previous = tiers.updateValue(tier, forKey: key) ?? .stock
-        return first || previous == tier ? nil : DeviceNews.tier(device.id, tier)
+        guard !first, previous != tier else { return nil }
+        // A simulator started with `--slim` alone does not say which groups it kept.
+        var cost = TierCost(groupsOff: tier == .stock ? 0 : device.serviceTier?.switchedOff.count)
+        if let began = stops.startBegan(key) { cost.seconds = Int((ContinuousClock.now - began).components.seconds) }
+        return .tier(device.id, tier, cost: cost)
     }
 }

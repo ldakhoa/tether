@@ -16,6 +16,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use tether_hub_link::device_events::{
+    DELETIONS, REFUSALS, RETIREMENTS, SETTLES, STOPS, known_word,
+};
 use tether_hub_link::protocol::{
     self, COUNTS_LIMIT, HostEvent, HostEventKind, KEYS_LIMIT, agent_device_id, event_word,
 };
@@ -59,6 +62,7 @@ pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
         HostEventKind::BaselineSaved => Event::BaselineSaved,
         HostEventKind::BaselineRemoved => Event::BaselineRemoved,
         HostEventKind::BaselineStale => Event::BaselineStale,
+        HostEventKind::BaselineSaveEnded => Event::BaselineSaveEnded,
         HostEventKind::SettleStarted => Event::SettleStarted,
         HostEventKind::SettleEnded => Event::SettleEnded,
         // The hub has said so itself since before a Mac could: one name for one fact.
@@ -70,6 +74,7 @@ pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
         HostEventKind::CleanupRetried => Event::CleanupRetried,
         HostEventKind::CleanupRecovered => Event::CleanupRecovered,
         HostEventKind::CleanupAbandoned => Event::CleanupAbandoned,
+        HostEventKind::PhoneCleaned => Event::PhoneCleaned,
         HostEventKind::Reconciled => Event::Reconciled,
         HostEventKind::CleanupFinished => Event::CleanupFinished,
         HostEventKind::TargetMissed => Event::TargetMissed,
@@ -79,6 +84,8 @@ pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
         HostEventKind::DeviceForeignEnded => Event::DeviceForeignEnded,
         HostEventKind::CleanupStalled => Event::CleanupStalled,
         HostEventKind::CreationStalled => Event::CreationStalled,
+        HostEventKind::HostRefused => Event::HostRefused,
+        HostEventKind::HostRefusalEnded => Event::HostRefusalEnded,
         HostEventKind::SettingsChanged => Event::SettingsChanged,
         HostEventKind::Unknown => return None,
     })
@@ -109,9 +116,30 @@ fn code(reason: Option<&str>) -> Option<&str> {
     })
 }
 
+/// The words the reason of `kind` is one of, where the list is closed. Any other word is from a
+/// newer Mac, and nothing in it is shown.
+fn reasons(kind: HostEventKind) -> Option<&'static [&'static str]> {
+    match kind {
+        HostEventKind::Stopped => Some(STOPS),
+        HostEventKind::Retired => Some(RETIREMENTS),
+        HostEventKind::HostRefused | HostEventKind::HostRefusalEnded => Some(REFUSALS),
+        _ => None,
+    }
+}
+
+/// The same for what set an event off. A kind without a list has no trigger.
+fn triggers(kind: HostEventKind) -> Option<&'static [&'static str]> {
+    match kind {
+        HostEventKind::Removed => Some(DELETIONS),
+        HostEventKind::SettleStarted | HostEventKind::SettleEnded => Some(SETTLES),
+        _ => None,
+    }
+}
+
 /// What the hub keeps of `told`: ids, numbers and short codes, each within its bound.
-fn more(told: &protocol::More) -> More {
+fn more(kind: HostEventKind, told: &protocol::More) -> More {
     let word = |text: &Option<String>| text.clone().filter(|text| event_word(text));
+    let trigger = triggers(kind).zip(told.trigger.as_deref());
     More {
         pool: word(&told.pool),
         slot: told.slot.filter(|slot| (1..=SLOT_LIMIT).contains(slot)),
@@ -127,6 +155,9 @@ fn more(told: &protocol::More) -> More {
             .take(KEYS_LIMIT)
             .cloned()
             .collect(),
+        trigger: trigger.map(|(known, word)| known_word(word, known).to_owned()),
+        // Only the hub says which tags changed.
+        ..More::default()
     }
 }
 
@@ -147,9 +178,14 @@ pub(crate) struct Reports {
     devices: Devices,
     /// Who waits for a Mac's word that a device was deleted, by Mac and device. A leaf lock.
     deletions: Mutex<Deletions>,
+    /// Who asked for the removal of a baseline and when, by the word the Mac got for it: the Mac
+    /// repeats the word in its event and never learns who it was. A leaf lock.
+    removals: Mutex<HashMap<String, (String, i64)>>,
 }
 
 type Deletions = HashMap<(String, String), watch::Sender<Option<bool>>>;
+/// The most removals whose asker is remembered, each for as long as a Mac's event may be late.
+const REMOVALS: usize = 256;
 
 struct Minute {
     started: Instant,
@@ -247,6 +283,31 @@ impl Reports {
         }
     }
 
+    /// Remembers that `actor` asked for the removal that a Mac knows as `word`.
+    pub(crate) fn asked_to_remove(&self, word: &str, actor: &str, at: i64) {
+        let mut removals = self.removals.lock().unwrap_or_else(|e| e.into_inner());
+        removals.retain(|_, (_, asked)| at - *asked < OLDEST);
+        if removals.len() >= REMOVALS
+            && let Some(oldest) = (removals.iter())
+                .min_by_key(|(_, (_, asked))| *asked)
+                .map(|(word, _)| word.clone())
+        {
+            removals.remove(&oldest);
+        }
+        removals.insert(word.to_owned(), (actor.to_owned(), at));
+    }
+
+    /// Who asked for the removal a Mac reports, when the hub passed it on.
+    fn asker(&self, kind: HostEventKind, told: Option<&protocol::More>) -> Option<String> {
+        if kind != HostEventKind::BaselineRemoved {
+            return None;
+        }
+        let removals = self.removals.lock().unwrap_or_else(|e| e.into_inner());
+        removals
+            .get(told?.asked.as_deref()?)
+            .map(|(actor, _)| actor.clone())
+    }
+
     /// Records the events of one report that came over `from` at `now`.
     pub(crate) fn receive(
         &self,
@@ -301,12 +362,18 @@ impl Reports {
             }
             let reason = reported.reason.as_deref();
             if let Some(code) = code(reason).or_else(|| baseline(reported.event, reason)) {
-                detail = detail.reason(code);
+                detail = detail.reason(match reasons(reported.event) {
+                    Some(known) => known_word(code, known),
+                    None => code,
+                });
             }
             if let Some(count) = reported.count {
                 detail = detail.number(i64::from(count));
             }
-            detail.more = told.map(more).unwrap_or_default();
+            detail.more = (told.map(|told| more(reported.event, told))).unwrap_or_default();
+            if let Some(actor) = self.asker(reported.event, told) {
+                detail = detail.actor(Some(&actor));
+            }
             match origin {
                 Some(id) => journal.record_once(event, Some(from.connection), detail, at, id),
                 None => journal.record_detail_at(event, Some(from.connection), detail, at),

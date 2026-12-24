@@ -157,9 +157,13 @@ pub(super) fn catalog(socket: &Path) -> Vec<Value> {
             "--allow-files",
             files.to_str().unwrap(),
             "--allow-ports",
+            "--allow-hosts",
+            "api.internal:443",
+            "--allow-egress",
             "--allow-device-changes",
             "--allow-logs",
             "--allow-guest-commands",
+            "--allow-save-baseline",
         ],
     );
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);

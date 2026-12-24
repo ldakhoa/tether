@@ -30,6 +30,15 @@ async fn ask<'a>(
     principal: &'a str,
     priority: i32,
 ) -> Asked<'a> {
+    ask_as(shared, revision, principal, Rank::new(priority)).await
+}
+
+async fn ask_as<'a>(
+    shared: &'a Shared,
+    revision: &'a str,
+    principal: &'a str,
+    rank: Rank,
+) -> Asked<'a> {
     let ticket = Arc::new(Notify::new());
     let mut waiting: Waiting<'a> = Box::pin(shared.wait_with_ticket(
         "one",
@@ -38,7 +47,7 @@ async fn ask<'a>(
         principal,
         Instant::now() + Duration::from_secs(3600),
         ticket.clone(),
-        Rank::new(priority),
+        rank,
     ));
     parked(&mut waiting).await;
     Asked { waiting, ticket }
@@ -106,6 +115,25 @@ async fn a_higher_priority_goes_first_and_equal_ones_keep_todays_order() {
     let waiting = lock(&shared.hosts)["one"].queue.waiting("a");
     assert_eq!(waiting, Some((6, 50)));
     assert_eq!(served(&shared, held, asked).await, [3, 5, 0, 2, 1, 4]);
+}
+
+#[tokio::test]
+async fn a_booking_that_comes_back_stands_before_those_made_later() {
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    let held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let booking = |turn| Rank::of_booking(0, turn, Duration::ZERO);
+    let mut asked = Vec::new();
+    // The last was made before the others, and a claim without a booking keeps its place.
+    for (principal, rank) in [
+        ("alice", Rank::new(0)),
+        ("bob", booking(20)),
+        ("carol", booking(30)),
+        ("dave", booking(10)),
+    ] {
+        asked.push(ask_as(&shared, &one["a"], principal, rank).await);
+    }
+    assert_eq!(served(&shared, held, asked).await, [0, 3, 1, 2]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -276,4 +304,53 @@ async fn agents_only_macs_leaves_out_a_mac_that_serves_people() {
     assert!(matches!(ended, Err(CircuitError::NotConnected)));
     lock(&shared.hosts).get_mut("one").unwrap().agents_only = true;
     assert!(shared.reserve_agent("one", "b", &one["b"]).is_ok());
+}
+
+/// The counts of each event of this kind, oldest first.
+fn counted(shared: &Shared, wanted: crate::journal::Event) -> Vec<Vec<(String, u32)>> {
+    (shared.notices.events.kept().into_iter())
+        .filter(|(event, ..)| *event == wanted)
+        .map(|(_, _, detail)| detail.more.counts.into_iter().collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn what_waits_for_a_mac_and_what_it_has_left_are_said_at_most_once_in_ten_seconds() {
+    use crate::journal::Event;
+
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+    let capacity = || counted(&shared, Event::CapacityChanged);
+    let queue = || counted(&shared, Event::QueueChanged);
+    let waiting = |said: &[(String, u32)]| {
+        let found = said.iter().find(|(name, _)| name == "waiting");
+        found.map(|(_, value)| *value)
+    };
+    // What a Mac first says is no change, and nothing waits.
+    shared.tell_changes(start);
+    shared.tell_changes(after(20));
+    assert!(capacity().is_empty() && queue().is_empty());
+
+    let _held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    shared.tell_changes(after(30));
+    let now = [("reserved".to_owned(), 1), ("warm".to_owned(), 2)];
+    assert_eq!(capacity(), [now.to_vec()]);
+    assert!(queue().is_empty());
+
+    let _alice = ask(&shared, &one["a"], "alice", 0).await;
+    shared.tell_changes(after(31));
+    assert_eq!(queue().len(), 1);
+    assert_eq!(waiting(&queue()[0]), Some(1));
+    assert!(queue()[0].iter().any(|(name, _)| name == "oldest_seconds"));
+    // A second request within ten seconds waits for its turn to be said.
+    let _bob = ask(&shared, &one["a"], "bob", 0).await;
+    shared.tell_changes(after(40));
+    assert_eq!(queue().len(), 1);
+    shared.tell_changes(after(41));
+    assert_eq!(queue().len(), 2);
+    assert_eq!(waiting(&queue()[1]), Some(2));
+    // Nothing more happened to the devices.
+    assert_eq!(capacity().len(), 1);
 }

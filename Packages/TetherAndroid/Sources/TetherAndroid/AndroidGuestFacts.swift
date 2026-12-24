@@ -10,10 +10,13 @@ struct AndroidGuestFacts: Equatable, Sendable {
     var characteristics: [String] = []
     /// The text after `GLES:` in SurfaceFlinger's report.
     var renderer: String?
+    /// The service tier Tether started the guest with; nil for one with all its apps.
+    var serviceTier: SimulatorServiceTier?
 
     static let script = [
         "echo abi=$(getprop ro.product.cpu.abilist)",
         "echo char=$(getprop ro.build.characteristics)",
+        "echo tier=$(settings get global \(AndroidServiceTiers.setting))",
         "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 'GLES:'",
     ].joined(separator: "; ")
 
@@ -29,6 +32,8 @@ struct AndroidGuestFacts: Equatable, Sendable {
                 architectures = list(String(line.dropFirst("abi=".count)))
             } else if line.hasPrefix("char=") {
                 characteristics = list(String(line.dropFirst("char=".count)).lowercased())
+            } else if line.hasPrefix("tier=") {
+                serviceTier = AndroidServiceTiers.tier(String(line.dropFirst("tier=".count)))
             } else if line.hasPrefix("GLES:") {
                 let text = line.dropFirst("GLES:".count).trimmingCharacters(in: .whitespaces)
                 renderer = text.isEmpty ? nil : text
@@ -46,6 +51,14 @@ struct AndroidGuestFacts: Equatable, Sendable {
         // The last command is a search, which fails when there is no such line.
         guard let result = try? await adb.shell(script, timeout: .seconds(10)) else { return nil }
         return AndroidGuestFacts(output: result.output)
+    }
+}
+
+extension DeviceDescriptor {
+    /// Shows the service tier a booted guest runs with.
+    mutating func runs(with tier: SimulatorServiceTier?) {
+        isSlim = tier != nil
+        serviceTier = tier
     }
 }
 

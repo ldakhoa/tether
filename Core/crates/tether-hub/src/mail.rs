@@ -98,9 +98,14 @@ pub(crate) struct Mailer {
     slots: Arc<Semaphore>,
 }
 
-pub(crate) struct Delivery {
+/// One mail, with its place among those that are sent at once.
+pub(crate) struct Letter {
     message: Message,
     _slot: OwnedSemaphorePermit,
+}
+
+pub(crate) struct Delivery {
+    letter: Letter,
     pub(crate) hash: String,
     pub(crate) link: String,
     pub(crate) expires: i64,
@@ -185,13 +190,6 @@ impl Mailer {
         secret: &str,
         expires: i64,
     ) -> Result<Box<Delivery>, Error> {
-        let to = mailbox(recipient)
-            .ok_or(Error::Invalid("Use one plain email address for delivery."))?;
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Busy(1))?;
         let (route, subject, instruction) = if reset {
             (
                 "reset",
@@ -206,26 +204,82 @@ impl Mailer {
             )
         };
         let link = format!("{}/{route}#{secret}", self.origin);
-        let message = Message::builder()
-            .from(self.from.clone())
-            .to(to)
-            .subject(subject)
-            .header(lettre::message::header::ContentType::TEXT_PLAIN)
-            .header(ContentTransferEncoding::Base64)
-            .body(format!("{instruction}\r\n\r\n{link}\r\n"))
-            .map_err(|_| Error::Invalid("Could not prepare the account email."))?;
+        let letter = self.letter(recipient, subject, &format!("{instruction}\r\n\r\n{link}"))?;
         Ok(Box::new(Delivery {
-            message,
-            _slot: slot,
+            letter,
             hash: crate::secrets::hash(secret),
             link,
             expires,
         }))
     }
 
+    /// The mails about a person's wish for another address: one to the address they have, which
+    /// may be all its owner hears of it, and one to the new address. That one has the link, or,
+    /// when the address has an account already, says so to the only one who may know: whoever
+    /// reads its mail. There are two either way, and both have their place before one is sent.
+    pub(crate) fn address_change(
+        &self,
+        old: &str,
+        new: &str,
+        secret: &str,
+        taken: bool,
+    ) -> Result<Vec<Letter>, Error> {
+        let confirm = if taken {
+            self.letter(
+                new,
+                "Your address was entered for another Tether Fleet account",
+                "Someone asked to use this address for their Tether Fleet account. It already has an account of its own, so nothing was changed. You do not need to do anything.",
+            )?
+        } else {
+            let text = format!(
+                "Open this link within one hour, in a browser where you are signed in to the fleet, to use this address for your account. If you did not ask for this, ignore this email.\r\n\r\n{}/confirm-email#{secret}",
+                self.origin
+            );
+            self.letter(new, "Confirm your new Tether Fleet address", &text)?
+        };
+        let mut letters = Vec::new();
+        // An address no mail can reach has nobody to tell, and is a reason to change it.
+        if mailbox(old).is_some() {
+            letters.push(self.letter(
+                old,
+                "Your Tether Fleet address may change",
+                "Someone signed in to your Tether Fleet account asked to use another email address for it, and gave your password. Nothing changes until the new address is confirmed. If this was not you, change your password now: that ends the request.",
+            )?);
+        }
+        letters.push(confirm);
+        Ok(letters)
+    }
+
+    fn letter(&self, recipient: &str, subject: &str, text: &str) -> Result<Letter, Error> {
+        let to = mailbox(recipient)
+            .ok_or(Error::Invalid("Use one plain email address for delivery."))?;
+        let slot = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy(1))?;
+        let message = Message::builder()
+            .from(self.from.clone())
+            .to(to)
+            .subject(subject)
+            .header(lettre::message::header::ContentType::TEXT_PLAIN)
+            .header(ContentTransferEncoding::Base64)
+            .body(format!("{text}\r\n"))
+            .map_err(|_| Error::Invalid("Could not prepare the account email."))?;
+        Ok(Letter {
+            message,
+            _slot: slot,
+        })
+    }
+
     pub(crate) async fn send(&self, delivery: &Delivery) -> bool {
+        self.post(&delivery.letter).await
+    }
+
+    /// Sends one mail, once. Whether the relay took it.
+    pub(crate) async fn post(&self, letter: &Letter) -> bool {
         matches!(
-            tokio::time::timeout(TIMEOUT, self.client.send(delivery.message.clone())).await,
+            tokio::time::timeout(TIMEOUT, self.client.send(letter.message.clone())).await,
             Ok(Ok(_))
         )
     }
@@ -325,6 +379,35 @@ mod tests {
         assert!(read(&file, true).is_some());
         std::fs::write(&file, [b'x'; 4097]).unwrap();
         assert!(read(&file, true).is_none());
+    }
+
+    #[test]
+    fn an_address_change_takes_two_places_whether_or_not_the_address_is_taken() {
+        let relay = Mailer::new(relay(), Origin::parse("https://team.example.test").as_ref());
+        let relay = relay.unwrap();
+        let mut kept = Vec::new();
+        for taken in [false, true] {
+            let letters = relay
+                .address_change("old@example.test", "new@example.test", "secret", taken)
+                .unwrap();
+            assert_eq!(letters.len(), 2);
+            kept.push(letters);
+        }
+        for taken in [false, true] {
+            assert!(matches!(
+                relay.address_change("old@example.test", "new@example.test", "secret", taken),
+                Err(Error::Busy(_))
+            ));
+        }
+        kept.pop();
+        for bad in ["a,b@example.test", "x <y@example.test>"] {
+            assert!(matches!(
+                relay.address_change("old@example.test", bad, "secret", false),
+                Err(Error::Invalid(_))
+            ));
+        }
+        let one = relay.address_change("no mailbox", "new@example.test", "secret", false);
+        assert_eq!(one.unwrap().len(), 1);
     }
 
     #[test]

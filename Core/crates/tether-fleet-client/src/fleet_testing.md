@@ -11,8 +11,9 @@ the test. A delivered tap does not prove its effect. Compare expected and observ
 and reproduce the failure before calling it a bug. A virtual device cannot establish real camera,
 radio, battery or physical performance behavior.
 
-If separately authorized to test, use a
-free test device, respect holds and approvals, prefer stable accessibility identifiers and check
+If separately authorized to test, get a device by its name with connect_device, as in device
+"iPhone 17 Pro" and os "27.1". If the answer says held false, call again with only its bookingId.
+Use only that test device, respect holds and approvals, prefer stable accessibility identifiers and check
 the next state. Do not reset data or install software without permission. If authorized and
 install_app is available, use only the selected platform's buildId from list_builds, not a
 path or URL. Wait for Mac approval. Launching by buildId does not verify the installed version.
@@ -20,7 +21,8 @@ Read the UI tree after launch. Release the device
 when done. Review proposed selector changes against the intended element. Keep credentials in
 secret inputs. Validate draft YAML with tether flow check and replay with tether flow run on a
 known starting state before describing a saved flow as verified. Fleet starts and replays turn
-off airplane mode on Android emulators. If a test must remain offline, don't start or replay it.
+off airplane mode on Android emulators. A test that needs no network says so itself, with a
+`network: offline` step.
 
 For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` checks the focused field after formatting. Use `contains` for a substring. Never include secrets.
 
@@ -48,7 +50,8 @@ only synthetic inputs. Pick a new result from list_captured_steps, not a before 
 Pass its step and candidate numbers in capture_flow's expect array. Never send YAML or secret
 values to capture_flow. Each verification first turns off Android emulator airplane mode or
 resets the last iOS simulator keyboard selection. It then needs Mac approval to clear app data,
-not the whole device. Only a verified result contains YAML. Review omissions and coordinate warnings.
+not the whole device. If offered, reset: device replays on a new disposable device each time and
+returns its sessionId; use that one afterwards. Only a verified result contains YAML. Review omissions and coordinate warnings.
 Stop capture with capture: false; always disconnect_device. Never retry a declined approval.
 
 To author a flow without reset permission, inspect query_ui_tree before and after each action,
