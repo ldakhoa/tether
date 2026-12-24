@@ -5,6 +5,7 @@ export interface SelectOption {
 }
 
 export interface DeviceRow {
+  preview?: { host: string; device: string };
   browserDisabled?: boolean;
   key: string;
   name: string;
