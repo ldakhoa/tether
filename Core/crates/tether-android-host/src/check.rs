@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::capacity::{DISK_COMFORT, DISK_FLOOR, free_disk, sysctl_u64, total_memory};
+use crate::reader;
 use crate::sdk::{Sdk, host_abi};
 
 /// Memory below which one emulator (2 GiB of guest memory) and the worker do not fit.
@@ -47,6 +48,8 @@ pub struct CheckInputs {
     pub kvm: PathBuf,
     /// The image a lease asks for, or `None` for the newest installed.
     pub image: Option<String>,
+    /// Tether's on-device program, when this machine has it.
+    pub helper: Option<PathBuf>,
 }
 
 impl CheckInputs {
@@ -56,6 +59,7 @@ impl CheckInputs {
             folder: folder.into(),
             kvm: PathBuf::from("/dev/kvm"),
             image: None,
+            helper: reader::locate_dex(),
         }
     }
 }
@@ -68,6 +72,7 @@ pub fn run(inputs: &CheckInputs) -> Vec<CheckLine> {
         disk_line(&inputs.folder),
         memory_line(),
         virtual_line(),
+        helper_line(inputs.helper.as_deref()),
     ]
 }
 
@@ -193,6 +198,21 @@ fn virtual_line() -> CheckLine {
     }
 }
 
+/// Without the program everything works, only slower and with one kind of live picture less.
+fn helper_line(helper: Option<&Path>) -> CheckLine {
+    let line = |status, message| CheckLine::new("serve_helper", status, message);
+    match helper {
+        Some(_) => line(
+            Status::Ok,
+            "Found Tether's on-device program for H.264 live screens and fast reads of the screen.",
+        ),
+        None => line(
+            Status::Warning,
+            "Tether's on-device program (TetherAndroidAgent.dex) is missing, so live screens are JPEG only and reading the screen takes about 2 s. Put the file beside tether-fleet, or name it in TETHER_ANDROID_AGENT_DEX.",
+        ),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn is_virtual() -> Option<bool> {
     sysctl_u64("kern.hv_vmm_present").map(|present| present == 1)
@@ -255,7 +275,8 @@ mod tests {
                 "serve_acceleration",
                 "serve_disk",
                 "serve_memory",
-                "serve_virtual"
+                "serve_virtual",
+                "serve_helper"
             ]
         );
         if host_abi() == Some("arm64-v8a") {
@@ -299,6 +320,16 @@ mod tests {
             let message = &line(&lines, "serve_image").message;
             assert_eq!(message.matches("sdkmanager").count(), 1, "{message}");
         }
+    }
+
+    #[test]
+    fn a_missing_on_device_program_is_only_a_warning() {
+        let missing = helper_line(None);
+        assert_eq!(missing.status, Status::Warning);
+        assert!(missing.message.contains("TETHER_ANDROID_AGENT_DEX"));
+        let found = helper_line(Some(Path::new("/opt/tether/TetherAndroidAgent.dex")));
+        assert_eq!(found.status, Status::Ok);
+        assert!(!found.message.contains("/opt"));
     }
 
     #[test]

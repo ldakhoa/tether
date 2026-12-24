@@ -244,6 +244,7 @@ one token.
 | `image` | `android` | No phone image for this processor | Install a system image that matches the processor |
 | `avd` | `android` | No virtual device is configured | Create one in Device Manager or with `avdmanager` |
 | `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
+| `serve_helper` | `android --serve` | Tether's on-device program is missing: live screens are JPEG only and reading the screen is slow | Put `TetherAndroidAgent.dex` beside `tether-fleet`, or name it in `TETHER_ANDROID_AGENT_DEX` |
 | `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
 | `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine) | Check for a running worker and confirm the guest exited before recovery |
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
