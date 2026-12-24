@@ -107,6 +107,69 @@ async fn a_booted_device_goes_first_then_one_that_is_off_then_a_new_one_and_then
 }
 
 #[tokio::test]
+async fn deciding_on_a_free_device_leaves_another_macs_slot_free() {
+    let (setup, page, token) = hub("borrow-deciding").await;
+    let shelf = Worker::keeps(vec![device(
+        &pro()[0],
+        "00000000-0000-0000-0000-00000000A0D1",
+        "booted",
+    )]);
+    let shelf = connect(
+        &setup.fleet,
+        &host_token(&setup, "Shelf").await,
+        &page,
+        shelf,
+        None,
+    )
+    .await;
+    let worker = Arc::new(Worker::new(pro()));
+    let mac = open(&setup, &page, &token, &worker).await;
+    let devices = setup.devices(1).await;
+    // Pause only the decision on a specific device. Admission and creation have device null.
+    std::fs::write(
+        setup.file("rule"),
+        r#"
+read -r line
+case "$line" in
+*'"device":"'*)
+    : > "$1/deciding"
+    while [ ! -e "$1/go" ]; do sleep 0.1; done ;;
+esac
+echo '{}'
+"#,
+    )
+    .unwrap();
+    setup.with_program().await;
+    let (first, next) = (booking(), booking());
+    let mut ask = json!({"match": {"platform": "ios", "create": true}, "untilMyTurn": true});
+    ok(setup.ask(&first, ask.clone()).await);
+    eventually("deciding on the listed device", async || {
+        setup.file("deciding").exists()
+    })
+    .await;
+    ask["untilMyTurn"] = false.into();
+    ask["waitSeconds"] = 0.into();
+    ok(setup.ask(&next, ask).await);
+    let made = setup
+        .seen(&next, "reserved or refused", |r| {
+            !matches!(r["status"].as_str(), Some("pending" | "preparing"))
+        })
+        .await;
+    std::fs::write(setup.file("go"), "").unwrap();
+    assert_eq!(made["status"], "reserved", "{made}");
+    assert_eq!(made["creation"]["stage"], "ready");
+    assert_eq!(
+        setup.reserved(&first).await["sessionId"],
+        devices[0]["sessionId"]
+    );
+    setup.cancel(&first).await;
+    setup.cancel(&next).await;
+    mac.stop().await;
+    shelf.stop().await;
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn a_name_that_nothing_has_or_that_several_have_is_refused_at_once_with_what_there_is() {
     let (setup, page, token) = hub("borrow-names").await;
     let worker = Arc::new(Worker::new(vec![

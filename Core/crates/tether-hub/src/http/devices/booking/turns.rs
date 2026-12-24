@@ -335,6 +335,96 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_returning_borrower_is_in_line_before_its_task_first_runs() {
+        check_returning_borrowers(None);
+        check_returning_borrowers(Some(false));
+        check_returning_borrowers(Some(true));
+    }
+
+    /// With no Mac yet, or one already offering a slot that may be full for simulators.
+    fn check_returning_borrowers(full: Option<bool>) {
+        use super::super::{Asking, Decided, Step, create, preparing};
+        use crate::fleet::{lab_tests, now};
+        use serde_json::json;
+        use std::sync::Arc;
+        use tether_hub_link::creation::Report;
+
+        let hub = lab_tests::lab_hub(None);
+        let shared = &hub.shared;
+        let mut slot = Opening::on("one", "iOS", None);
+        slot.host = hub.mac.clone();
+        let _mac = full.map(|full| {
+            let mut features = lab_tests::lab_features();
+            features.single_use = true;
+            features.creates = true;
+            let (mac, connection) = lab_tests::connect_with_id(&hub, features, vec![]);
+            slot.entry.image = "com.apple.CoreSimulator.SimRuntime.iOS-26-4".into();
+            let mut report = Report::default();
+            report.entries.push(slot.entry.clone());
+            report.kinds.entry("simulator".into()).or_default().full = full;
+            shared.set_catalog(&hub.mac, connection, report);
+            mac
+        });
+        let old = |n| format!("1800000000-00000000-0000-4000-8000-00000000a00{n}");
+        let turns = &shared.bookings.turns;
+        for n in [1, 2] {
+            let previous = (hub.hash.clone(), old(n));
+            turns
+                .open
+                .lock()
+                .unwrap()
+                .insert(request_hash(&previous), n);
+        }
+        // Admit both on the same runtime tick, the second borrower first. Neither booking
+        // task gets to run before the later one checks who is ahead for a new slot.
+        let claim = |n| {
+            let id = format!("{}-{}", now(), uuid::Uuid::new_v4());
+            let key = (hub.hash.clone(), id);
+            let selection = serde_json::from_value(json!({
+                "match": {"platform": "ios", "create": true}, "leaseSeconds": 60,
+                "untilMyTurn": true, "follows": old(n),
+            }))
+            .unwrap();
+            let decided = Decided {
+                priority: None,
+                metadata: None,
+            };
+            let asking = Arc::new(Asking {
+                requirements: json!({}),
+                metadata: None,
+            });
+            let Step::Answer(answer) = create(
+                shared.clone(),
+                key.clone(),
+                now(),
+                selection,
+                decided,
+                false,
+                asking,
+            ) else {
+                panic!("unexpected admission program")
+            };
+            assert_eq!(answer.status(), 200);
+            key
+        };
+        let second = claim(2);
+        assert!(turns.earlier(2));
+        let first = claim(1);
+        assert!(!turns.earlier(2));
+        let ahead =
+            |key: &Key, slot: &Opening| preparing::ahead(shared, key, std::slice::from_ref(slot));
+        // At the same instant, only a known slot with room is taken.
+        assert_eq!(
+            ahead(&second, &slot).contains(&slot.host),
+            full == Some(false)
+        );
+        // Both borrowers have yet to see a new slot.
+        slot.since += Duration::from_millis(1);
+        assert!(ahead(&first, &slot).is_empty());
+        assert!(ahead(&second, &slot).contains(&slot.host));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn who_waited_longest_is_first_among_those_with_one_priority() {
         let (first, mut later, mut urgent) = (waiting(), waiting(), waiting());
         later.turn = 101;
