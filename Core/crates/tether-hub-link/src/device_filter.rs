@@ -30,6 +30,11 @@ pub const ARM64_ONLY: &str = "abi_arm64";
 /// an x86_64 machine whose system image translates no ARM code.
 pub const X86_ONLY: &str = "abi_x86_64";
 
+/// The screen socket of this device gives H.264 and not only JPEG. A machine that is not a Mac
+/// says it of its device; every device of a Mac has it, so the hub adds it there. Either way only
+/// where the socket itself (`screen` in [`LEASE_CAPABILITIES`]) is offered.
+pub const SCREEN_H264: &str = "screen_h264";
+
 /// Report only features the provider knows before claiming this exact device.
 /// This describes support, never permission or the success of a future call.
 pub const DEVICE_CAPABILITIES: &[&str] = &[
@@ -54,6 +59,7 @@ pub const DEVICE_CAPABILITIES: &[&str] = &[
     "emulator_events",
     ARM64_ONLY,
     X86_ONLY,
+    SCREEN_H264,
 ];
 
 /// A stable, bounded set even when a newer adapter announces unknown values.

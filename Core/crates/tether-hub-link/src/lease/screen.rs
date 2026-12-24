@@ -112,6 +112,8 @@ pub enum Code {
     ActionFailed,
     HoldEnded,
     WatchingOff,
+    /// This device gives JPEG pictures only.
+    H264NotOffered,
     NotBooted,
     /// The display is gone, as when the device restarts.
     ScreenLost,
@@ -138,6 +140,9 @@ impl Code {
             Self::ActionFailed => "The device could not do this.",
             Self::HoldEnded => "The hold ended.",
             Self::WatchingOff => "The Mac's owner does not let anyone watch its devices.",
+            Self::H264NotOffered => {
+                "This device cannot encode H.264. Connect again with codec=jpeg."
+            }
             Self::NotBooted => "The device is not running. Start it, then connect again.",
             Self::ScreenLost => {
                 "The device's screen went away, as when it restarts. Connect again."

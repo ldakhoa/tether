@@ -13,7 +13,7 @@ use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send}
 use tether_hub_link::agent_label;
 use tether_hub_link::baseline::report::keep_newest;
 use tether_hub_link::capacity::{REASONS_ARGUMENT, REASONS_HEADER, START_SECONDS};
-use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES};
+use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES, SCREEN_H264};
 use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
     QUEUE_REMAINING_HEADER, QueueMode,
@@ -213,6 +213,14 @@ fn describe(
                         .is_some_and(|p| p.eq_ignore_ascii_case("android"))
             }),
     );
+    // Every device of a Mac gives H.264; another machine says it of its own.
+    let shown = capabilities.contains(&Feature::Screen.name());
+    let encodes = capabilities.contains(&SCREEN_H264);
+    if !shown {
+        capabilities.retain(|name| *name != SCREEN_H264);
+    } else if !encodes && host.get("system").is_none() {
+        capabilities.push(SCREEN_H264);
+    }
     let mut summary = json!({
         "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
         "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),

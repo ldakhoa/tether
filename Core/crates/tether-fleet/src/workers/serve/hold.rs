@@ -436,8 +436,11 @@ impl AgentHost for Holds {
         true
     }
 
-    async fn restore_after_hold(&self, _: String, _: String, _: HoldRestore) -> bool {
-        false
+    /// The promise holds without running `restore`: the device is deleted when its hold ends, so
+    /// nobody else ever gets it with a finger down. Only its holder is promised anything.
+    async fn restore_after_hold(&self, device: String, owner: String, _: HoldRestore) -> bool {
+        let state = self.lock(Instant::now());
+        device == self.device && matches!(&state.stage, Stage::Held(hold) if hold.owner == owner)
     }
 
     async fn flow_video(&self, _: String, _: String, _: VideoRequest) -> VideoAnswer {
