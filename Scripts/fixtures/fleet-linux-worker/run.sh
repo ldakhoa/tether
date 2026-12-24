@@ -10,6 +10,9 @@
 #       with and without the firewall table, a stop and a start. Uses sudo and changes the machine
 #       while it runs: two accounts, two units, programs in /usr/local/bin, one nftables table. It
 #       starts only when none of them exists, and takes away what it made.
+#   Scripts/fixtures/fleet-linux-worker/run.sh build <folder>
+#       Only builds what the account part needs into a folder, for a machine that gets it as
+#       CHECK_BUILT and then needs neither Rust nor a JDK.
 #
 # It needs, on Linux: KVM open to your account, an Android SDK (ANDROID_HOME) outside your home
 # folder for the system part, with platform-tools, emulator, build-tools and the image
@@ -26,6 +29,7 @@
 #   CHECK_SLOTS        emulators at once, 1 or 2 (default 2; 1 on a Mac)
 #   CHECK_MINUTES      no step starts after this time (default 25)
 #   CHECK_FOLDER       where the private folder of the run goes (default: your home folder)
+#   CHECK_BUILT        a folder made with "build", in place of the next ones
 #   CHECK_HUB, CHECK_FLEET, CHECK_LIVE_TEST, CHECK_APK, CHECK_FOREIGN_APK, CHECK_DEX
 #                      a program, app or test built before, instead of building it here
 #
@@ -37,20 +41,30 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 part=${1:-}
 fail() { echo "error: $1" >&2; exit 2; }
-case "$part" in account|system) ;; *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64 ;; esac
+case "$part" in account|system|build) ;; *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 64 ;; esac
+
+[[ $part != build || -n ${2:-} ]] || fail 'Name the folder to build into.'
 
 system=$(uname -s)
 [[ $(id -u) != 0 ]] || fail 'Run this as yourself, not as root.'
-[[ -n ${ANDROID_HOME:-} && -x $ANDROID_HOME/emulator/emulator && -x $ANDROID_HOME/platform-tools/adb ]] ||
+[[ -n ${ANDROID_HOME:-} ]] &&
+  [[ $part == build || -x $ANDROID_HOME/emulator/emulator && -x $ANDROID_HOME/platform-tools/adb ]] ||
   fail 'ANDROID_HOME does not name an Android SDK with an emulator and platform-tools.'
 case "$(uname -m)" in x86_64) abi=x86_64 ;; arm64|aarch64) abi=arm64-v8a ;; *) fail 'This processor runs no emulator.' ;; esac
-[[ -d $ANDROID_HOME/system-images/android-35/google_apis/$abi ]] ||
+[[ $part == build || -d $ANDROID_HOME/system-images/android-35/google_apis/$abi ]] ||
   fail "Install the image system-images;android-35;google_apis;$abi first."
 for tool in node python3 jq zip; do command -v "$tool" >/dev/null || fail "$tool is missing."; done
 
+if [[ -n ${CHECK_BUILT:-} ]]; then
+  CHECK_HUB=$CHECK_BUILT/tether-hub CHECK_FLEET=$CHECK_BUILT/tether-fleet
+  CHECK_APK=$CHECK_BUILT/app.apk CHECK_FOREIGN_APK=$CHECK_BUILT/foreign.apk CHECK_DEX=$CHECK_BUILT/agent.dex
+fi
+
 export CHECK_OUT=${CHECK_OUT:-$root/build/fleet-linux-worker}
 mkdir -p "$CHECK_OUT"
-if [[ $system == Linux ]]; then
+if [[ $part == build ]]; then
+  : # Needs nothing of the machine it will run on.
+elif [[ $system == Linux ]]; then
   [[ -r /dev/kvm && -w /dev/kvm ]] || fail 'Your account may not open /dev/kvm. Add it to the group kvm.'
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   if [[ $part == account ]]; then
@@ -138,6 +152,15 @@ if [[ -z ${CHECK_FOREIGN_APK:-} ]]; then
     -keyalg RSA -keysize 2048 -validity 1000 -dname 'CN=Android Debug,O=Android,C=US' >/dev/null 2>&1
   "$tools/apksigner" sign --ks "$work/foreign/keystore" --ks-pass pass:android --out "$work/foreign.apk" "$work/foreign/aligned.apk"
   CHECK_FOREIGN_APK=$work/foreign.apk
+fi
+if [[ $part == build ]]; then
+  mkdir -p "$2"
+  install -m 0755 "$CHECK_HUB" "$2/tether-hub"
+  install -m 0755 "$CHECK_FLEET" "$2/tether-fleet"
+  install -m 0644 "$CHECK_APK" "$2/app.apk"
+  install -m 0644 "$CHECK_FOREIGN_APK" "$2/foreign.apk"
+  install -m 0644 "$CHECK_DEX" "$2/agent.dex"
+  exit
 fi
 export CHECK_HUB CHECK_FLEET CHECK_LIVE_TEST=${CHECK_LIVE_TEST:-} CHECK_APK CHECK_FOREIGN_APK CHECK_DEX
 
