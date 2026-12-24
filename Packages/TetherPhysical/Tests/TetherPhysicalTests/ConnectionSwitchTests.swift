@@ -796,7 +796,7 @@ struct ConnectionSwitchTests {
 
         // CoreDevice still lists the phone on Wi-Fi for a while after the cable goes in.
         backend.requestRefresh()
-        #expect(try await Self.reaches { deviceCtl.listCount >= 3 })
+        try #require(try await Self.reaches { deviceCtl.listCount >= 3 })
         deviceCtl.setTransport("wired")
 
         let next = try #require(await iterator.next())
@@ -841,12 +841,13 @@ struct ConnectionSwitchTests {
     /// The cable went in as Tether opened, and the first list there is still has the phone on Wi-Fi.
     @Test func aCableIsWaitedForFromTheFirstList() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         backend.requestRefresh()
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         #expect(try #require(await iterator.next()).first?.connection == .wifi)
-        try await Task.sleep(for: .milliseconds(150))
+        // Without a listing after these, nothing would ever tell of the cable.
+        try #require(try await Self.reaches { deviceCtl.listCount >= 3 })
 
         deviceCtl.setTransport("wired")
         #expect(try #require(await iterator.next()).first?.connection == .usb)
@@ -1832,7 +1833,7 @@ struct ConnectionSwitchTests {
 
     @Test func theWatchLoopMovesAnOpenSessionAfterAUSBNotification() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
@@ -1840,8 +1841,9 @@ struct ConnectionSwitchTests {
         var updates = session.activeDisplayUpdates().makeAsyncIterator()
         _ = await updates.next()
 
+        let listed = deviceCtl.listCount
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(60))
+        try #require(try await Self.reaches { deviceCtl.listCount > listed + 1 })
         deviceCtl.setTransport("wired")
 
         let moved = try #require(await updates.next())
