@@ -483,6 +483,7 @@ export function elapsed(milliseconds: number | null | undefined): string {
 export type MemberAction = 'role' | 'remove' | 'reset';
 
 export interface TeamMember {
+  picture?: string | null;
   id: string;
   name: string;
   email: string;
@@ -514,7 +515,14 @@ export interface SettingsView {
   profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
   hub?: string | null;
+  hubEmail?: string;
+  picture?: string | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
+  addressReview?: {
+    owner: string;
+    items: { id: string; name: string; person: string; from: string; email: string; expires: number }[];
+    save: import('./profileSettings.ts').ProfileSettings['save'];
+  } | null;
   members?: TeamMember[];
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];

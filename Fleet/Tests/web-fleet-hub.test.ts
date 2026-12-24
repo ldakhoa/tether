@@ -168,6 +168,7 @@ function fleetPage(
     TextEncoder,
     setInterval: () => 0,
     Intl,
+    URL,
     URLSearchParams,
     history,
     // The first refresh: not a member yet, unless the test answers otherwise.
@@ -3933,4 +3934,19 @@ test('the sign-in link on a signed-out dashboard returns to the page that was as
   const front = fleetPage();
   for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal((front.element('account-link') as unknown as { href: string }).href, '/account');
+});
+
+test('leaving the dashboard visits the company sign-out page only after the hub signs out', async () => {
+  for (const status of [200, 403]) {
+    const fleet = mixedFleet({ accounts: true });
+    const page = fleetPage(address => address === '/api/account'
+      ? { status: 200, body: { signOutUrl: 'https://login.example.com/logout' } }
+      : address === '/api/leave' ? { status, body: {} } : { status: 200, body: fleet });
+    await settle();
+    const visits: string[] = [];
+    page.location.replace = address => { visits.push(address); };
+    await page.element('leave').listeners.get('click')!({});
+    assert.deepEqual(page.posted, [{ address: '/api/leave', body: {} }]);
+    assert.deepEqual(visits, status === 200 ? ['https://login.example.com/logout'] : []);
+  }
 });

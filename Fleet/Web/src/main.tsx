@@ -1,4 +1,6 @@
 import './style.css';
+import { MemberPicture, MenuPicture } from './MemberPicture.tsx';
+import { EmailChanges } from './EmailChanges.tsx';
 import { DeviceGlyphLight } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
 import { initializeTheme } from './theme.ts';
 import { Tooltip as Rail } from '@base-ui/react/tooltip';
@@ -299,9 +301,9 @@ function AccountMenu({ model, enabled, showShortcuts, rail, compact, onOpenChang
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start">
       <div className="fleet-account-info mb-1 flex items-center gap-2.5 border-b border-border px-2 py-2.5">
-        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ring/10 text-xs font-semibold text-accent-text" aria-hidden>
-          {Array.from(member)[0].toUpperCase()}
-        </span>
+        {model.view !== 'settings' && accounts && model.memberId
+          ? <MenuPicture key={model.memberId} name={member} member={model.memberId} />
+          : <MemberPicture name={member} picture={model.view === 'settings' ? model.picture : null} />}
         <div className="min-w-0 wrap-anywhere">
           <bdi className="block text-[13px] font-medium">{member}</bdi>
           <div className="text-xs text-muted-foreground">{workspace && <><bdi>{workspace}</bdi> · </>}{roleName(model.role)}</div>
@@ -560,9 +562,10 @@ function DashboardApp() {
     {model.view === 'settings' && model.profile && <Profile key={model.profile.id} settings={model.profile} />}
     {model.view === 'settings' && model.grace && <DisconnectGrace key={`${model.grace.seconds}:${model.grace.custom}`} policy={model.grace} />}
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
+    {model.view === 'settings' && model.addressReview && <EmailChanges key={model.addressReview.owner} review={model.addressReview} />}
     {model.view === 'settings' && !!model.members?.length && <Members members={model.members} />}
     {model.view === 'settings' && model.tokens && <Tokens key={`${model.tokens.owner}:${model.tokens.role}`} settings={model.tokens} />}
-    {model.view === 'settings' && model.hub && createPortal(<HubAdministration key={model.hub} />, document.getElementById('hub')!)}
+    {model.view === 'settings' && model.hub && createPortal(<HubAdministration key={model.hub} email={model.hubEmail} />, document.getElementById('hub')!)}
     {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} request={model.hooks.request} />}
     {model.view !== 'settings' && <FilterShortcuts value={enabled}><Workspace key={model.memberId} fleet={model} /></FilterShortcuts>}
   </TooltipProvider>;

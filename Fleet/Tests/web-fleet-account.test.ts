@@ -63,7 +63,7 @@ function accountPage(options: {
     FormData: class { entries() { return [][Symbol.iterator](); } [Symbol.iterator]() { return [][Symbol.iterator](); } },
     fetch: async (_address: string, init?: { method?: string; body?: string }) => {
       const method = init?.method ?? 'GET';
-      const body = init?.body ? JSON.parse(init.body) : undefined;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
       if (method === 'POST') { posted.push(body); paths.push(_address); }
       const { status, body: answer, retryAfter } = options.answer(method, body, _address);
       return { ok: status >= 200 && status < 300, status, headers: { get: () => retryAfter }, json: async () => answer };
@@ -302,7 +302,7 @@ const event = { preventDefault() {} };
 
 test('a terminal request must be typed and checked, and a changed code invalidates the review', async () => {
   const page = accountPage({ path: '/cli-login', hash: '#BCDF-GHJK', search: '?user_code=BCDF-GHJK',
-    answer: (method, body, url) => ({ status: 200, body: url === '/api/account' ? member('admin')
+    answer: (method, body, url) => ({ status: 200, body: url?.split('?')[0] === '/api/account' ? member('admin')
       : !body ? loginOptions : { ...command, ungranted: true } }) });
   await page.settle();
   const { byId } = page;
@@ -340,7 +340,7 @@ test('a member can deny without entering token details and an uncertain answer i
   let signed = false;
   const page = accountPage({ path: '/cli-login', answer: (method, body, url) => {
     if (body?.action === 'sign_in') { signed = true; return { status: 200, body: {} }; }
-    if (url === '/api/account') return { status: 200, body: signed ? member('viewer') : { initialized: true } };
+    if (url?.split('?')[0] === '/api/account') return { status: 200, body: signed ? member('viewer') : { initialized: true } };
     if (body?.action === 'deny') throw Error('Connection lost.');
     return { status: 200, body: body ? command : { ...loginOptions, kinds: ['view'] } };
   } });
@@ -365,7 +365,7 @@ test('terminal sign-in explains off, wrong code, refusal and retry time', async 
   for (const status of [200, 403, 404, 429]) {
     const page = accountPage({ path: '/cli-login', answer: (method, body, url) => body
       ? { status, body: { error: 'Request refused.' }, retryAfter: 15 }
-      : { status: 200, body: url === '/api/account' ? member('qa') : { ...loginOptions, enabled: status !== 200 } } });
+      : { status: 200, body: url?.split('?')[0] === '/api/account' ? member('qa') : { ...loginOptions, enabled: status !== 200 } } });
     await page.settle();
     if (status !== 200) {
       page.byId('terminal-input').value = 'BCDF-GHJK';
@@ -374,4 +374,104 @@ test('terminal sign-in explains off, wrong code, refusal and retry time', async 
     assert.match(page.byId('terminal-status').textContent, status === 200 ? /is off/ : status === 429 ? /15 seconds/ : /Request refused/);
     assert.equal(page.posted.length, status === 200 ? 0 : 1);
   }
+});
+
+const pending = { email: 'new@example.com', expires: 1800000000, confirm: 'email' };
+
+test('confirming an email link takes a deliberate click while signed in and never uses the query string', async () => {
+  for (const hash of ['', '#single-use']) {
+    const page = accountPage({ path: '/confirm-email', hash, search: '?secret=ignored',
+      answer: method => method === 'GET' ? { status: 200, body: { ...member('qa'), email_change: pending } }
+        : { status: 200, body: { email: pending.email } } });
+    await page.settle();
+    const apply = page.byId('address-apply');
+    assert.equal(apply.hidden, !hash);
+    assert.deepEqual(page.posted, []);
+    apply.disabled = false;
+    await apply.onclick();
+    await apply.onclick();
+    assert.deepEqual(page.posted, hash ? [{ action: 'confirm_email', secret: 'single-use' }] : []);
+    assert.equal(apply.hidden, true);
+  }
+});
+
+test('email changes show the pending address and can be withdrawn without storing a password', async () => {
+  let change;
+  const page = accountPage({ hash: '#profile', answer: (method, body) => {
+    if (method === 'GET') return { status: 200, body: { ...member('qa'), email_change: change } };
+    change = body.action === 'change_email' ? pending : undefined;
+    return { status: 200, body: change ?? {} };
+  } });
+  page.settings({ profile: true });
+  await page.settle();
+  const profile = () => page.settings({ profile: true }).profile;
+  assert.match(await profile().save({ action: 'change_email', email: pending.email, current: 'example' }), /new mailbox/);
+  assert.equal(profile().pendingAddress.email, pending.email);
+  assert.equal(profile().current, undefined);
+  assert.match(await profile().save({ action: 'cancel_email_change' }), /cancelled/);
+  assert.equal(profile().pendingAddress, undefined);
+});
+
+test('only team administrators see email requests and a refused decision is never resubmitted', async () => {
+  for (const role of ['viewer', 'admin']) {
+    const page = accountPage({ hash: '#team', answer: method => method === 'GET'
+      ? { status: 200, body: { ...member(role), email_changes: [{ id: 'request', person: 'b' }] } }
+      : { status: 400, body: { error: 'This request has expired.' } } });
+    page.settings({ members: true });
+    await page.settle();
+    const review = page.settings({ members: true }).addressReview;
+    if (role === 'viewer') { assert.equal(review, null); continue; }
+    assert.equal(review.items[0].id, 'request');
+    await assert.rejects(review.save({ action: 'approve_email_change', id: 'request' }), /expired/);
+    assert.deepEqual(page.posted, [{ action: 'approve_email_change', id: 'request' }]);
+  }
+});
+
+test('company sign-in clears the sign-out mark before following a configured sign-in page', async () => {
+  for (const signInUrl of ['https://login.example.com/start', 'data:text/plain,x', 'http://example.com/', 'https://user@example.com/']) {
+    const page = accountPage({ answer: method => method === 'GET'
+      ? { status: 200, body: { initialized: true, signInUrl } }
+      : { status: 200, body: { signedIn: false } } });
+    await page.settle();
+    assert.equal(page.posted.length, 0);
+    await page.byId('company-sign-in').onclick();
+    assert.deepEqual(page.paths, ['/api/account/sign-in-proxy']);
+    assert.deepEqual(page.posted, [{ action: 'sign_in' }]);
+    assert.deepEqual(page.replaced, signInUrl === 'https://login.example.com/start' ? [signInUrl] : []);
+  }
+});
+
+test('a company refusal explains how to link the account, and a successful sign-in returns locally', async () => {
+  for (const signedIn of [false, true]) {
+    const page = accountPage({ search: '?next=%2F%23sessions', answer: method => method === 'GET'
+      ? { status: 200, body: { initialized: true, signInUrl: 'https://login.example.com/start' } }
+      : { status: 200, body: { signedIn, reason: signedIn ? undefined : 'needs_link' } } });
+    await page.settle();
+    await page.byId('company-sign-in').onclick();
+    assert.deepEqual(page.replaced, signedIn ? ['/#sessions'] : []);
+    if (!signedIn) assert.match(page.byId('message').textContent, /link your company account/);
+  }
+});
+
+test('a picture uses a separate upload and can be removed, and a refusal keeps the previous one', async () => {
+  const picture = '/api/v1/people/a/picture/first';
+  const calls = [];
+  let path = null;
+  const page = accountPage({ hash: '#profile', answer: (method, body, url) => {
+    if (method === 'GET') return { status: 200, body: { ...member('qa'), profile: { ...member('qa').profile, picture: path } } };
+    calls.push([url, method]);
+    if (body?.size === 0) return { status: 400, body: { error: 'Invalid picture.' } };
+    path = body ? picture : null;
+    return { status: 200, body: { picture: path } };
+  } });
+  page.settings({ profile: true });
+  await page.settle();
+  const profile = () => page.settings({ profile: true }).profile;
+  await profile().save({ action: 'picture', file: { type: 'image/png', size: 12 } });
+  assert.equal(profile().picture, picture);
+  await assert.rejects(profile().save({ action: 'picture', file: { type: 'image/png', size: 0 } }), /Invalid picture/);
+  assert.equal(profile().picture, picture);
+  await profile().save({ action: 'picture', file: null });
+  assert.equal(profile().picture, null);
+  assert.deepEqual(calls, ['PUT', 'PUT', 'DELETE'].map(method => ['/api/v1/profile/picture', method]));
 });
