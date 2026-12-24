@@ -1,10 +1,14 @@
-import { Eye } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
-import { readPreview } from './devicePreview.ts';
+import { readPreview, previewAvailable, type Preview } from './devicePreview.ts';
+import type { FleetView } from './dashboard.ts';
 
-function Still({ host, device, label, close }: { host: string; device: string; label: string; close: () => void }) {
+export function DevicePreview({ selection, groups, close }: {
+  selection: Preview; groups: FleetView['groups']; close: () => void;
+}) {
+  const { host, device, label, trigger } = selection;
+  const available = previewAvailable(groups, selection);
   const dialog = useRef<HTMLDialogElement>(null);
   const frame = useRef<HTMLCanvasElement>(null);
   const heading = useId();
@@ -14,8 +18,11 @@ function Still({ host, device, label, close }: { host: string; device: string; l
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
-    return () => sheet.close();
-  }, []);
+    return () => {
+      sheet.close();
+      if (!trigger.isConnected) document.querySelector<HTMLElement>('.fleet-devices h1')?.focus();
+    };
+  }, [trigger]);
   useEffect(() => {
     const request = new AbortController();
     const canvas = frame.current!;
@@ -47,35 +54,26 @@ function Still({ host, device, label, close }: { host: string; device: string; l
         if (!request.signal.aborted) fail({ text: message(error), status: error instanceof HubRefusal ? error.status : undefined });
       }
     }
-    void paint();
+    if (available) void paint();
+    else show(false);
     return () => {
       clear();
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', hide);
     };
-  }, [host, device, attempt, close]);
+  }, [host, device, attempt, close, available]);
   const refused = failure?.status === 401 || failure?.status === 403;
   return <dialog ref={dialog} aria-labelledby={heading} onCancel={close}
     className="max-h-[90dvh] w-[min(370px,92vw)] overflow-y-auto border border-border p-4 text-foreground wrap-anywhere">
     <h2 id={heading} className="font-medium">{label}</h2>
-    <p className="my-2 text-xs text-secondary">This still can be up to a minute old.</p>
-    {!ready && !failure && <p role="status">Loading preview…</p>}
-    {failure && <p role={failure.status === 409 ? 'status' : 'alert'}>{failure.text}</p>}
-    <canvas className="mx-auto max-h-[55dvh] max-w-full object-contain" hidden={!ready} ref={frame} role="img" aria-label={label} />
+    {available ? <p className="my-2 text-xs text-secondary">This still can be up to a minute old.</p>
+      : <p className="mt-2" role="status">This device is no longer available for preview.</p>}
+    {available && !ready && !failure && <p role="status">Loading preview…</p>}
+    {available && failure && <p role={failure.status === 409 ? 'status' : 'alert'}>{failure.text}</p>}
+    <canvas className="mx-auto max-h-[55dvh] max-w-full object-contain" hidden={!available || !ready} ref={frame} role="img" aria-label={label} />
     <div className="mt-4 flex flex-wrap justify-end gap-2">
-      {!refused && <Button hub variant="outline" disabled={!failure && !ready} onClick={() => refresh(n => n + 1)}>{failure ? 'Retry' : 'Refresh'}</Button>}
+      {available && !refused && <Button hub variant="outline" disabled={!failure && !ready} onClick={() => refresh(n => n + 1)}>{failure ? 'Retry' : 'Refresh'}</Button>}
       <Button onClick={close}>Close</Button>
     </div>
   </dialog>;
-}
-
-export function DevicePreview({ source, label }: { source: { host: string; device: string }; label: string }) {
-  const [open, toggle] = useState(false);
-  const close = useCallback(() => toggle(false), []);
-  return <>
-    <Button hub variant="ghost" size="icon-sm" aria-haspopup="dialog" aria-label={'Preview ' + label} onClick={() => toggle(true)}>
-      <Eye size={15} aria-hidden />
-    </Button>
-    {open && <Still {...source} label={label} close={close} />}
-  </>;
 }

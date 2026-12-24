@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readPreview } from '../Web/src/devicePreview.ts';
+import { readPreview, previewAvailable } from '../Web/src/devicePreview.ts';
 
 test('a still asks only for the named device, without opening a session or following redirects', async t => {
   const signal = new AbortController().signal;
@@ -22,4 +22,13 @@ test('a refused, absent or oversized picture stays off the screen', async t => {
   await assert.rejects(readPreview('mac', 'one', signal), /No preview/);
   fetch.mock.mockImplementation(async () => new Response(new Blob([new Uint8Array(65537)], { type: 'image/jpeg' })));
   await assert.rejects(readPreview('mac', 'one', signal), /invalid picture/);
+});
+
+test('a preview disappears when the selected device leaves or loses preview access', () => {
+  const source = { host: 'studio', device: 'One' };
+  const entries = [{ preview: source }, { preview: { host: 'desk', device: 'One' } }];
+  assert.equal(previewAvailable([{ entries }], source), true);
+  entries[0] = {};
+  assert.equal(previewAvailable([{ entries }], source), false);
+  assert.equal(previewAvailable([], source), false);
 });

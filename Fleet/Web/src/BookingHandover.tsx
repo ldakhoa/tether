@@ -3,7 +3,7 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { ConfirmChange } from './HubPanel.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
-import { canHandOver, handOver, type Booking } from './bookingActions.ts';
+import { canHandOver, handOver, reviewedBooking, type Booking, type Orders } from './bookingActions.ts';
 
 type Receipt = { secret: string; trigger: HTMLElement };
 
@@ -32,10 +32,12 @@ function HandoverResult({ secret, trigger, close }: Receipt & { close: () => voi
 }
 
 type Action = 'issue' | 'revoke';
+type Review = { row: Booking; choice: Action; trigger: HTMLElement };
 
 // The page is keyed by member. A transient read failure or a disappearing
 // row must not discard the only copy of a successful handover.
-export function useHandover(reload: () => void, error?: Error) {
+export function useHandover(reload: () => void, orders?: Orders, error?: Error) {
+  const [review, choose] = useState<Review>();
   const [receipt, show] = useState<Receipt>();
   const [notice, report] = useState<{ text: string; failed?: boolean }>();
   const generation = useRef(0);
@@ -43,6 +45,7 @@ export function useHandover(reload: () => void, error?: Error) {
   useEffect(() => {
     function forget() {
       generation.current++;
+      choose(undefined);
       show(undefined);
       report(undefined);
     }
@@ -64,34 +67,51 @@ export function useHandover(reload: () => void, error?: Error) {
     }
     reload();
   }
+  function closeReview() {
+    choose(undefined);
+    if (!review?.trigger.isConnected) queueMicrotask(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.fleet-page-header h1[tabindex]')?.focus();
+    });
+  }
   const feedback = !refused && <>
+    {review && <HandoverReview review={review} current={reviewedBooking(review.row, orders)}
+      close={closeReview} confirm={submit} />}
     {receipt && <HandoverResult {...receipt} close={() => show(undefined)} />}
     {notice && <p className="p-2 wrap-anywhere" role={notice.failed ? 'alert' : 'status'}>{notice.text}</p>}
   </>;
-  return { submit, feedback };
+  return { choose, feedback };
 }
 
-export function Handover({ row, submit }: {
-  row: Booking; submit: ReturnType<typeof useHandover>['submit'];
-}) {
-  const [review, choose] = useState<{ choice: Action; trigger: HTMLElement }>();
-  const choice = review?.choice;
+export function Handover({ row, choose }: { row: Booking; choose: (review: Review) => void }) {
   const name = row.label || row.booking;
   const issue = row.handover ? 'Replace handover…' : 'Hand over…';
-  const details = [row.memberName, row.tokenName ?? row.token, row.booking, row.model ?? row.device ?? 'Any device', row.macName ?? 'Any Mac'];
   return <>
     {row.handover && <span className="text-xs">Handover · {row.handover}</span>}
     {canHandOver(row) && <Button variant="outline" hub aria-haspopup="dialog" aria-label={issue + ' ' + name}
-      onClick={event => choose({ choice: 'issue', trigger: event.currentTarget })}>{issue}</Button>}
+      onClick={event => choose({ row, choice: 'issue', trigger: event.currentTarget })}>{issue}</Button>}
     {row.token && row.handover && <Button variant="outline" hub aria-haspopup="dialog"
-      aria-label={'Revoke handover… ' + name} onClick={event => choose({ choice: 'revoke', trigger: event.currentTarget })}>Revoke handover…</Button>}
-    {review && <ConfirmChange title={choice === 'issue' ? 'Hand over this booking?' : 'Revoke this handover?'}
-      action={choice === 'issue' ? 'Create one-time secret' : 'Revoke handover'} close={() => choose(undefined)}
-      disabled={choice === 'issue' ? !canHandOver(row) : !row.handover} confirm={() => submit(row, review.choice, review.trigger)}>
-      <p>{details.filter(Boolean).join(' · ')}</p>
-      <p>{choice === 'issue'
-        ? 'This replaces any earlier secret. The first holder to connect gets this booking. The recipient has no file or port access.'
-        : 'The secret stops working. If the recipient has connected, their work and the booking end immediately. A disposable device is deleted.'}</p>
-    </ConfirmChange>}
+      aria-label={'Revoke handover… ' + name} onClick={event => choose({ row, choice: 'revoke', trigger: event.currentTarget })}>Revoke handover…</Button>}
   </>;
+}
+
+function HandoverReview({ review, current, close, confirm }: {
+  review: Review; current?: Booking; close: () => void;
+  confirm: (row: Booking, action: Action, trigger: HTMLElement) => Promise<void>;
+}) {
+  const { row, choice, trigger } = review;
+  const details = [row.memberName, row.tokenName ?? row.token, row.booking, row.model ?? row.device ?? 'Any device', row.macName ?? 'Any Mac'];
+  const issuing = choice === 'issue';
+  const changed = !current || current.handover !== row.handover || current.status !== row.status;
+  return <ConfirmChange title={issuing ? 'Hand over this booking?' : 'Revoke this handover?'}
+    action={issuing ? 'Create one-time secret' : 'Revoke handover'} close={close}
+    disabled={changed} confirm={async () => {
+      if (changed) return;
+      await confirm(current, choice, trigger);
+    }}>
+    <p>{details.filter(Boolean).join(' · ')}</p>
+    {changed ? <p role="alert">This booking has changed. Go back and review its current status before continuing.</p>
+      : <p>{issuing
+        ? 'This replaces any earlier secret. The first holder to connect gets this booking. The recipient has no file or port access.'
+        : 'The secret stops working. If the recipient has connected, their work and the booking end immediately. A disposable device is deleted.'}</p>}
+  </ConfirmChange>;
 }

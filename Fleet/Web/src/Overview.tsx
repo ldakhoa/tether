@@ -1,3 +1,4 @@
+import type { Preview } from './devicePreview.ts';
 import { DevicePreview } from './DevicePreview.tsx';
 import { BookingUsage } from './BookingUsage.tsx';
 import { EventHistory } from './EventHistory.tsx';
@@ -8,8 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Choice, FilterPopover, FilterTabs, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { ChevronRight, Ellipsis, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
+import { useCallback, useId, useState, type ReactNode } from 'react';
 import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { EmptyDevices } from './EmptyDevices.tsx';
@@ -30,7 +31,11 @@ function deviceShape({ factor, platform, model, name }: DeviceRow): DeviceShape 
   return /\biPhone (?:SE|[4-8]s?)\b/i.test(label) ? 'home' : 'phone';
 }
 
-export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOpen: boolean; checkbox?: ReactNode }) {
+export function Device({ device, canOpen, checkbox, preview }: {
+  device: DeviceRow; canOpen: boolean; checkbox?: ReactNode; preview?: (source: Preview) => void;
+}) {
+  const source = device.preview;
+  const label = device.name + ' on ' + device.host;
   const statusId = useId();
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
@@ -52,7 +57,10 @@ export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOp
         </div>
       </div>
       {checkbox ? device.favorite && <Star size={16} aria-label="Favorite" fill="currentColor" className="text-warning" /> : <div className="device-actions flex shrink-0 items-center gap-0.5 sm:gap-1">
-        {device.preview && <DevicePreview source={device.preview} label={device.name + ' on ' + device.host} />}
+        {source && preview && <Button hub variant="ghost" size="icon-sm" aria-haspopup="dialog"
+          aria-label={'Preview ' + label} onClick={event => preview({ ...source, label, trigger: event.currentTarget })}>
+          <Eye size={15} aria-hidden />
+        </Button>}
         {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
           <Button hub variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
@@ -141,6 +149,8 @@ export function MacCard({ mac, children, noteId, availability, management }: {
 
 export function Overview({ fleet }: { fleet: FleetView }) {
   const selection = useDeviceSelection(fleet);
+  const [preview, showPreview] = useState<Preview>();
+  const closePreview = useCallback(() => showPreview(undefined), []);
   const [tags, toggleTags] = useState(false);
   const admin = fleet.accounts && fleet.role === 'admin';
   const { finding, hidden, find } = fleet;
@@ -158,7 +168,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
     <div className="fleet-devices">
       <div className="fleet-page-header">
         <div className="flex min-w-14 flex-1 flex-wrap items-center gap-x-3">
-          <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
+          <h1 tabIndex={-1} className="text-lg font-semibold tracking-tight">Devices</h1>
           <p className="text-xs text-secondary" role="status">{fleet.total === 0 && !fleet.allHidden ? 'No devices' : fleet.found}</p>
         </div>
         {available.length === 1 && <Button hub size="sm" onClick={available[0].create!}>New device…</Button>}
@@ -229,11 +239,12 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span>
           </summary>
           <div className="fleet-rows fleet-card" role="list" aria-label={group.label}>
-            {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen}
+            {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen} preview={showPreview}
               checkbox={selection.checkbox([device], `Select ${device.name} on ${device.host}`, true)} />)}
           </div>
         </details>
       ))}
+      {preview && <DevicePreview selection={preview} groups={fleet.groups} close={closePreview} />}
       {selection.bar}
       {!fleet.groups.length && (fleet.allHidden || filtered || fleet.total > 0
         ? <div className="fleet-empty">

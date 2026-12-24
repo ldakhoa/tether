@@ -122,7 +122,7 @@ export function Holds({ refresh }: { refresh: number }) {
 export function AllBookings({ refresh }: { refresh: number }) {
   const read = useHubRead<Orders>('/api/operations/bookings', refresh, 10000);
   const [view, show] = useState('waiting');
-  const handover = useHandover(read.reload, read.result?.error);
+  const handover = useHandover(read.reload, read.result?.value, read.result?.error);
   return <>{handover.feedback}<HubPanel read={read} label="bookings">{({ held, waiting }) => {
     const { items, total } = view === 'waiting' ? waiting : held;
     return <>
@@ -141,7 +141,7 @@ export function AllBookings({ refresh }: { refresh: number }) {
               <p>{row.booking}{row.run && ' · Run ' + row.run} · Priority {row.priority}</p>
               {Object.entries(row.meta ?? {}).map(([key, value]) => <p key={key}>{key} = {String(value)}</p>)}
             </details></>}
-          actions={<Handover row={row} submit={handover.submit} />}
+          actions={<Handover row={row} choose={handover.choose} />}
           state={[row.position != null ? 'Queue position ' + row.position : '', row.status, row.code].filter(Boolean).join(' · ')}
           extra={['Booked ' + time(row.created), row.waitingSeconds != null && `Waiting ${row.waitingSeconds}s`,
             row.heldSeconds != null && `Held ${row.heldSeconds}s`, row.leftSeconds != null && `${row.leftSeconds}s left`].filter(Boolean).join(' · ')} />)}

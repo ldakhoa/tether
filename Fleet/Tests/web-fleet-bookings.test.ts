@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canHandOver, handOver, canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
+import { canHandOver, handOver, reviewedBooking, canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
 import { HubRefusal, hubRequest } from '../Web/src/hubRequest.ts';
 
 test('only administrators get all holds and bookings, and viewers have no token actions', () => {
@@ -104,4 +104,14 @@ test('handovers use the owner token ID and never retry or replace an attached ha
   fetch.mock.mockImplementation(async () => Response.json({ error: 'Already attached.' }, { status: 409 }));
   await assert.rejects(handOver(row, 'issue'), /Already attached/);
   assert.equal(fetch.mock.callCount(), 3);
+});
+
+test('a handover follows the original booking across queue changes and ignores a reused name', () => {
+  const row = { token: 'owner', booking: 'first', created: 71, status: 'pending' };
+  const held = { ...row, status: 'attached' };
+  const orders = { waiting: { items: [{ ...row, token: 'someone' }, { ...row, created: 74 }] }, held: { items: [held] } };
+  assert.equal(reviewedBooking(row, orders), held);
+  orders.held.items = [];
+  assert.equal(reviewedBooking(row, orders), undefined);
+  assert.equal(reviewedBooking(row), undefined);
 });

@@ -134,6 +134,14 @@ export function changeBooking(row: MyBooking, change: 'cancel' | 'renew', total?
     { body: { tokenId: row.token.id, ...(change === 'renew' && { leaseSeconds: total }) } });
 }
 
+// A booking can move between lists during review. Only the same request by
+// the same owner can be confirmed, even if its name has been reused.
+export function reviewedBooking(row: Booking, orders?: Orders) {
+  if (!orders) return;
+  const same = (item: Booking) => item.booking === row.booking && item.token === row.token && item.created === row.created;
+  return orders.waiting.items.find(same) ?? orders.held.items.find(same);
+}
+
 type HandoverRequest = Pick<Booking, 'token' | 'booking' | 'status' | 'handover'>;
 
 export function canHandOver(row: HandoverRequest) {
