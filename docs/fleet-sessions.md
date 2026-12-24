@@ -18,6 +18,12 @@ tokens made. A waiting booking shows its position when known. **Renew** sets the
 time from attachment, including time used. **Cancel** asks before it takes you out of
 the queue or ends the hold. A direct connection has no booking to change.
 
+Open **Find a device** to see which devices you can book and why a request
+would wait. **Models** lists what workers can create using installed systems.
+**Saved devices** shows recipes and images by version. Check the digest when
+two workers have different copies under the same name. These checks reserve
+nothing. Run a booking from your client when you are ready.
+
 Administrators can see the whole queue under **Sessions → Bookings**, download a CSV,
 and open **Holds** for people, agents and flows. Choose **Release** to review a hold or
 a group and optionally give the booking holders a reason. Only the listed holds are

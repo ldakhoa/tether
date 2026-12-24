@@ -1,0 +1,79 @@
+export type View = 'devices' | 'catalog' | 'saved';
+
+export const availabilityViews = [
+  { value: 'devices', label: 'Availability' },
+  { value: 'catalog', label: 'Models' },
+  { value: 'saved', label: 'Saved devices' },
+] as const;
+
+export const filters = {
+  model: 'Exact model or key', minOs: 'Minimum OS', maxOs: 'Maximum OS', pool: 'Pool',
+  kind: 'Kind (simulator or emulator)', form: 'Form', capabilities: 'Capabilities, comma-separated',
+  serviceTier: 'Service tier', imageTag: 'Android image tag', tag: 'Tags, comma-separated', baseline: 'Saved name or name@version',
+};
+export const requirements = {
+  require: 'Traits (e.g. abi=arm64,form=phone)', buildId: 'Build ID', sessionId: 'Session ID', revision: 'Revision',
+};
+
+export function availabilityPath(view: View, form: FormData) {
+  if (view === 'saved') return '/api/account/baselines';
+  const query = new URLSearchParams();
+  for (const key of ['platform', ...Object.keys(filters), ...(view === 'devices' ? Object.keys(requirements) : [])]) {
+    const field = form.get(key);
+    if (typeof field === 'string' && field.trim()) query.set(key, field.trim());
+  }
+  const path = view === 'devices' ? '/api/account/devices/explain' : '/api/account/catalog';
+  return query.size ? path + '?' + query : path;
+}
+
+interface Model {
+  platform: string; kind: string; model: string; osVersion: string;
+}
+export interface ModelList {
+  items: (Omit<Model, 'model'> & {
+    name: string; modelKey: string; form?: string; abi?: string; image: string; imageTag?: string; workers: number; open: number;
+  })[];
+  cut?: boolean;
+}
+export interface SavedList {
+  items: { name: string; version: number; kind: 'recipe' | 'image'; platform: string; digest: string; stale?: string; workers: number }[];
+}
+export interface DeviceMatch {
+  sessionId: string; displayName: string; name: string; host: string; platform: string; osVersion: string | null;
+  status: string; reason: string; blockers?: { message: string; retryable: boolean }[];
+  missing?: string[]; unknown?: string[]; tags?: string[]; tagSources?: Record<string, string[]>;
+  traits?: { abi?: string[]; gpu?: string; form?: string; modelKey?: string; retention?: string };
+  conflicts?: string[]; requirements?: Record<string, { actual: string | string[] | null; source: string; declared?: string }>;
+  saveBaseline?: boolean; madeForBooking?: boolean;
+}
+export interface Availability {
+  status: string; advice: string; items: DeviceMatch[];
+  slots: { account: { held: number; waiting: number; left: number | null } };
+  hosts: { host: string; state: string; capacity: string; system?: string; platforms: { platform: string; reason: string | null }[] }[];
+  creatable?: (Model & { open: boolean })[];
+  downloadable?: { platform: string; version: string; tag?: string; macs: number; missing: string | null };
+  available?: { platform: string | null; model: string | null; osVersion: string | null }[];
+}
+
+export function deviceEvidence(row: Pick<DeviceMatch, 'traits' | 'conflicts' | 'requirements' | 'tags' | 'tagSources'>) {
+  const traits = row.traits;
+  return [
+    'Form · ' + (traits?.form ?? 'Not measured'), 'Processor · ' + (traits?.abi?.join(', ') || 'Not measured'),
+    'Graphics · ' + (traits?.gpu ?? 'Not measured'),
+    ...[traits?.modelKey, traits?.retention].filter(Boolean),
+    ...(row.tags ?? []).map(tag => tag + ' · ' + (row.tagSources?.[tag] ?? ['mac']).join(' + ')),
+    ...Object.entries(row.requirements ?? {}).map(([key, value]) =>
+      key + ' · ' + (value.actual ?? 'Unknown') + ' (' + value.source + ')' + (value.declared ? ' · Declared ' + value.declared : '')),
+    ...(row.conflicts ?? []).map(key => 'Conflicting values for ' + key),
+  ];
+}
+
+export function systemAdvice(system: NonNullable<Availability['downloadable']>) {
+  const component = [system.platform, system.version, system.tag].filter(Boolean).join(' ');
+  return system.missing == null
+    ? component + ' can be installed for a booking that allows downloads (' + system.macs + ' eligible).'
+    : component + ' cannot be installed for this booking. Check the ' + ({
+      hub: 'hub’s install setting', pool: 'pool’s download permission', mac: 'Mac’s install setting',
+      allowlist: 'list of allowed versions',
+    }[system.missing] ?? system.missing) + '.';
+}
