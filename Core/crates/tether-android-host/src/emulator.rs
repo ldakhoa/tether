@@ -332,26 +332,19 @@ impl Emulator {
 
     /// Closes the booted guest to what [`Isolation`] promises, before anyone gets the device, and
     /// looks every `every` whether it still is: Android's network daemon writes its own rules when
-    /// it restarts. A guest that will not stay closed is ended.
+    /// it restarts. A guest that will not stay closed is ended, and so is one that stops answering.
     pub async fn isolate(&mut self, adb: &Adb, every: Duration) -> Result<(), HostError> {
         let serial = self.serial();
         isolation::require(adb, &serial, self.isolation).await?;
         let (adb, marker) = (adb.clone(), self.marker.clone());
         let (pid, isolation) = (self.pid, self.isolation);
         self.guard = Some(tokio::spawn(async move {
-            loop {
-                sleep(every).await;
-                // No answer says nothing about the rules.
-                if !matches!(isolation::close(&adb, &serial, isolation).await, Ok(false)) {
-                    continue;
-                }
-                if let Some(process) =
-                    ProcessIdentity::of(pid).filter(|process| marker.proves(process))
-                {
-                    eprintln!("warning: {serial} lost its network rules; stopping it.");
-                    process.signal(libc::SIGKILL);
-                }
-                return;
+            let look = || isolation::close(&adb, &serial, isolation);
+            let lost = isolation::watch(every, look).await;
+            if let Some(process) = ProcessIdentity::of(pid).filter(|process| marker.proves(process))
+            {
+                eprintln!("warning: {serial} {lost}; stopping it.");
+                process.signal(libc::SIGKILL);
             }
         }));
         Ok(())
@@ -561,9 +554,13 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
     .map(|argument| (*argument).to_owned())
     .chain(
         // The user-mode network's `restrict` drops every packet the guest sends out; the
-        // Wi-Fi and the radio network each have their own.
+        // Wi-Fi and the radio network each have their own. The emulator would hand its Wi-Fi to
+        // a program beside it that has a network of its own and never hears of `restrict`, so
+        // that is turned off and the emulator carries the Wi-Fi itself.
         spec.block_network
             .then_some([
+                "-feature",
+                "-WiFiPacketStream",
                 "-wifi-user-mode-options",
                 "restrict=on",
                 "-network-user-mode-options",
@@ -1135,12 +1132,12 @@ exec -a "$0" {program} "$0" "$@"
         ] {
             assert!(line.contains(part), "{part} in {line}");
         }
-        assert!(!line.contains("restrict"));
+        assert!(!line.contains("restrict") && !line.contains("-feature"));
         spec.block_network = true;
         let line = arguments("TetherTest-x", 5600, 8600, &spec).join(" ");
         assert!(line.ends_with(
-            "-wifi-user-mode-options restrict=on -network-user-mode-options restrict=on \
-             -qemu -no-reboot"
+            "-feature -WiFiPacketStream -wifi-user-mode-options restrict=on \
+             -network-user-mode-options restrict=on -qemu -no-reboot"
         ));
     }
 }
