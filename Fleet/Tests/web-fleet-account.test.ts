@@ -27,13 +27,13 @@ function node(own: Node = {}): Node {
   }) as Node;
 }
 
-interface Answer { status: number; body?: unknown }
+interface Answer { status: number; body?: unknown; retryAfter?: number }
 
 function accountPage(options: {
   path?: string;
   hash?: string;
   search?: string;
-  answer: (method: string, body?: any) => Answer;
+  answer: (method: string, body?: any, url?: string) => Answer;
 }) {
   const nodes = new Map<string, Node>();
   const tabs = Object.fromEntries(
@@ -46,6 +46,7 @@ function accountPage(options: {
   }));
   const byId = (id: string) => nodes.get(id) ?? nodes.set(id, node()).get(id)!;
   const posted: any[] = [];
+  const paths: string[] = [];
   const replaced: string[] = [];
   const location = {
     pathname: options.path ?? '/account', hash: options.hash ?? '', search: options.search ?? '', origin: 'https://fleet.example.com',
@@ -63,9 +64,9 @@ function accountPage(options: {
     fetch: async (_address: string, init?: { method?: string; body?: string }) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(init.body) : undefined;
-      if (method === 'POST') posted.push(body);
-      const { status, body: answer } = options.answer(method, body);
-      return { ok: status >= 200 && status < 300, status, json: async () => answer };
+      if (method === 'POST') { posted.push(body); paths.push(_address); }
+      const { status, body: answer, retryAfter } = options.answer(method, body, _address);
+      return { ok: status >= 200 && status < 300, status, headers: { get: () => retryAfter }, json: async () => answer };
     },
   });
   vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/account.js', import.meta.url), 'utf8'), context);
@@ -75,7 +76,7 @@ function accountPage(options: {
     context.connectSettingsDashboard((next: Node) => { model = next; }, features);
     return model;
   };
-  return { tabs, posted, replaced, settle, byId, settings };
+  return { tabs, posted, paths, replaced, settle, byId, settings };
 }
 
 const member = (role: string) => ({
@@ -276,5 +277,101 @@ test('signing in never leaves the hub, whatever address it was asked to return t
   // The sign-in pages themselves are no place to come back to.
   for (const next of ['/account', '/accept#secret', '/reset', '/setup', '/join']) {
     assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/#builds', next);
+  }
+});
+
+test('administrator token creation uses the dedicated route, keeps the secret in the dialog and never retries', async () => {
+  for (const status of [200, 409]) {
+    const page = accountPage({ hash: '#tokens', answer: method => method === 'GET'
+      ? { status: 200, body: member('admin') }
+      : { status, body: status === 200 ? { token: 'one-time-value' } : { error: 'Administrator tokens are off.' } } });
+    page.settings({ tokens: true });
+    await page.settle();
+    const { tokens } = page.settings({ tokens: true });
+    assert.equal(await tokens.create(node(), { administrator: true, name: 'Test', days: 7 }), status === 200);
+    assert.deepEqual(page.paths, ['/api/v1/admin/tokens']);
+    assert.deepEqual(page.posted, [{ name: 'Test', days: 7 }]);
+    assert.equal(page.byId('secret-value').value, status === 200 ? 'one-time-value' : '');
+    if (status === 409) assert.match(page.byId('message').textContent, /Administrator tokens are off/);
+  }
+});
+
+const loginOptions = { enabled: true, kinds: ['view', 'device'], pools: ['Studio'], max_days: 365 };
+const command = { client: 'Terminal', address: '192.0.2.10', asked: 1800000000, expires: 1800000600 };
+const event = { preventDefault() {} };
+
+test('a terminal request must be typed and checked, and a changed code invalidates the review', async () => {
+  const page = accountPage({ path: '/cli-login', hash: '#BCDF-GHJK', search: '?user_code=BCDF-GHJK',
+    answer: (method, body, url) => ({ status: 200, body: url === '/api/account' ? member('admin')
+      : !body ? loginOptions : { ...command, ungranted: true } }) });
+  await page.settle();
+  const { byId } = page;
+  assert.equal(byId('title').textContent, 'Command-line sign-in');
+  assert.equal(byId('terminal-heading').hidden, true);
+  assert.equal(byId('terminal-input').value, '');
+  assert.deepEqual(page.posted, []);
+  byId('terminal-input').value = 'BCDF-GHJK';
+  await byId('terminal-code').onsubmit(event);
+  assert.equal(byId('terminal-review').hidden, false);
+  assert.equal(byId('terminal-client').textContent, command.client);
+  assert.equal(byId('terminal-address').textContent, command.address);
+  assert.equal(byId('terminal-asked').textContent, new Date(command.asked * 1000).toLocaleString());
+  assert.equal(byId('terminal-expires').textContent, new Date(command.expires * 1000).toLocaleString());
+  byId('terminal-input').value = 'GHJK-BCDF';
+  await byId('terminal-approve').onclick();
+  assert.deepEqual(page.posted, [{ action: 'look', user_code: 'BCDF-GHJK' }]);
+  byId('terminal-input').oninput();
+  assert.equal(byId('terminal-review').hidden, true);
+  for (const field of ['client', 'address', 'asked', 'expires']) assert.equal(byId('terminal-' + field).textContent, '');
+  await byId('terminal-code').onsubmit(event);
+  byId('terminal-kind').value = 'device';
+  byId('terminal-kind').onchange();
+  byId('terminal-pool').value = 'Studio';
+  await byId('terminal-approve').onclick();
+  await byId('terminal-approve').onclick();
+  assert.equal(page.posted.length, 3);
+  assert.deepEqual(page.posted.at(-1), { action: 'approve', user_code: 'GHJK-BCDF', kind: 'device',
+    name: 'Terminal', days: 30, pool: 'Studio' });
+  assert.match(byId('terminal-status').textContent, /must add the token/);
+  assert.equal(byId('terminal-input').value, '');
+});
+
+test('a member can deny without entering token details and an uncertain answer is never replayed', async () => {
+  let signed = false;
+  const page = accountPage({ path: '/cli-login', answer: (method, body, url) => {
+    if (body?.action === 'sign_in') { signed = true; return { status: 200, body: {} }; }
+    if (url === '/api/account') return { status: 200, body: signed ? member('viewer') : { initialized: true } };
+    if (body?.action === 'deny') throw Error('Connection lost.');
+    return { status: 200, body: body ? command : { ...loginOptions, kinds: ['view'] } };
+  } });
+  await page.settle();
+  const { byId } = page;
+  assert.equal(byId('terminal-heading').hidden, false);
+  byId('terminal-input').value = 'BCDF-GHJK';
+  await byId('entry').onsubmit(event);
+  assert.equal(byId('terminal-heading').hidden, true);
+  assert.equal(byId('terminal-input').value, 'BCDF-GHJK');
+  assert.deepEqual(page.replaced, []);
+  await byId('terminal-code').onsubmit(event);
+  assert.equal(byId('terminal-pool-label').hidden, true);
+  await byId('terminal-deny').onclick();
+  await byId('terminal-deny').onclick();
+  assert.deepEqual(page.posted, [{ action: 'sign_in' }, { action: 'look', user_code: 'BCDF-GHJK' },
+    { action: 'deny', user_code: 'BCDF-GHJK' }]);
+  assert.match(byId('terminal-status').textContent, /Check your terminal/);
+});
+
+test('terminal sign-in explains off, wrong code, refusal and retry time', async () => {
+  for (const status of [200, 403, 404, 429]) {
+    const page = accountPage({ path: '/cli-login', answer: (method, body, url) => body
+      ? { status, body: { error: 'Request refused.' }, retryAfter: 15 }
+      : { status: 200, body: url === '/api/account' ? member('qa') : { ...loginOptions, enabled: status !== 200 } } });
+    await page.settle();
+    if (status !== 200) {
+      page.byId('terminal-input').value = 'BCDF-GHJK';
+      await page.byId('terminal-code').onsubmit(event);
+    }
+    assert.match(page.byId('terminal-status').textContent, status === 200 ? /is off/ : status === 429 ? /15 seconds/ : /Request refused/);
+    assert.equal(page.posted.length, status === 200 ? 0 : 1);
   }
 });

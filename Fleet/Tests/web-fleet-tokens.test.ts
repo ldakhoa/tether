@@ -6,7 +6,7 @@ test('token access matches the owner role and grants just the chosen scope', () 
   for (const role of ['admin', 'developer', 'qa', 'viewer', 'unknown']) {
     const expected = ['view'];
     if (['admin', 'developer', 'qa'].includes(role)) expected.push('write', 'devices');
-    if (role === 'admin') expected.push('host');
+    if (role === 'admin') expected.push('host', 'operations', 'administrator');
     assert.deepEqual(allowedAccess(role).map(option => option.value), expected);
     for (const access of ['view', 'write', 'devices', 'host', 'other']) {
       assert.deepEqual(tokenRequest(role, '  Test  ', access, '30', '8'), expected.includes(access)
@@ -40,4 +40,17 @@ test('expiration filters respect the hub decision, inclusive cutoffs and duplica
   assert.deepEqual(filterTokens(tokens, 'build', 'permanent', now), [permanent]);
   assert.deepEqual(filterTokens(tokens, 'internal', '', now), []);
   assert.equal(tokenStatus(soon, soon.expires), 'expired');
+});
+
+test('operations and short-lived administrator access are independent, administrator-only choices', () => {
+  for (const role of ['viewer', 'developer', 'qa', 'unknown']) {
+    for (const kind of ['administrator', 'operations']) assert.equal(tokenRequest(role, 'Test', kind, '7', ''), null);
+  }
+  assert.deepEqual(tokenRequest('admin', ' Test ', 'operations', '7', ''),
+    { name: 'Test', days: 7, operations: true, host: false, write: false, devices: false });
+  assert.deepEqual(tokenRequest('admin', ' Test ', 'administrator', 'custom', '90'),
+    { name: 'Test', days: 90, administrator: true });
+  for (const days of ['0', '91', '365', 'never', '1.5']) {
+    assert.equal(tokenRequest('admin', 'Test', 'administrator', days, ''), null);
+  }
 });
