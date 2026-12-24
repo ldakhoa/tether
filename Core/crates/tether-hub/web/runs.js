@@ -201,12 +201,18 @@ runHistory = (() => {
       const selector = ['id', 'text', 'role'].flatMap(key => typeof check.expected?.[key] === 'string'
         ? [key + ' ' + JSON.stringify(check.expected[key])] : []);
       const line = Number.isSafeInteger(check.line) && check.line > 0 ? 'Line ' + check.line + ' · ' : '';
-      if (!line && !selector.length) return [];
+      if (!line && !selector.length && !check.before) return [];
+      const target = selector.join(' · ') || 'check #' + check.entry;
+      if (check.before) {
+        const state = check.group === 'gone' ? 'Already absent' : 'Already visible';
+        return [line + state + ' before the touch · ' + target + '. No touch was sent.'];
+      }
       const change = check.group === 'gone' ? 'to disappear' : 'to appear';
-      return [line + 'Expected ' + (selector.join(' · ') || 'check #' + check.entry) + ' ' + change];
+      return [line + 'Expected ' + target + ' ' + change];
     });
     const ranges = step.removeLines;
-    if (Array.isArray(ranges) && ranges.length && ranges.length <= 16 && ranges.every(pair =>
+    if (!step.expectations.some(check => check.before) &&
+      Array.isArray(ranges) && ranges.length && ranges.length <= 16 && ranges.every(pair =>
       Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger) &&
       pair[0] >= 1 && pair[0] <= pair[1] && pair[1] <= 1000000)) {
       const lines = ranges.map(([first, last]) => first === last ? first : first + '–' + last);
