@@ -1,0 +1,229 @@
+// The fleet as services of the account that installs them: systemd user units on Linux. Anywhere
+// else, and when a unit does not work, the same programs run in the foreground, so that the steps
+// after it still show something.
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
+import { join } from 'node:path'
+import * as customer from './customer.mjs'
+import { LINUX } from './fleet.mjs'
+import { measure } from './machine.mjs'
+import { until } from './steps.mjs'
+
+const HUB = 'tether-hub.service'
+const WORKERS = 'tether-workers.service'
+export const EMAIL = 'admin@example.com'
+
+export async function healthy(fleet, seconds = 30) {
+    await until('the hub to answer', seconds, async () =>
+        (await fetch(`${fleet.origin}/healthz`, { signal: AbortSignal.timeout(5000) })).ok)
+}
+
+const show = async (fleet, unit, ...properties) => {
+    const { stdout } = await fleet.run(['systemctl', '--user', 'show', unit, ...properties.flatMap(name => ['-p', name])], { env: fleet.workerEnv })
+    return Object.fromEntries(stdout.trim().split('\n').map(line => line.split(/=(.*)/s, 2)))
+}
+
+export async function account(fleet, steps, { slots, abi, port, apk, foreignApk, foreignAbi }) {
+    const run = steps.run.bind(steps)
+    const password = fleet.scrubber.add(randomBytes(18).toString('hex'))
+    const passwordFile = join(fleet.folder, 'password')
+    writeFileSync(passwordFile, password + '\n', { mode: 0o600 })
+    fleet.origin = `http://127.0.0.1:${port}`
+    let foregroundHub, foregroundWorkers
+    fleet.cleanUp = async () => {
+        await fleet.client(['device', 'disconnect', '--all'], { status: null, seconds: 60 })
+        if (foregroundWorkers?.exitCode === null) {
+            foregroundWorkers.kill('SIGTERM')
+            await Promise.race([foregroundWorkers.gone, new Promise(resolve => setTimeout(resolve, 300_000).unref())])
+        }
+        if (LINUX) {
+            await fleet.worker(['service', 'remove', '--force'], { status: null, seconds: 300 })
+            await fleet.hub(['service', 'remove', '--force'], { status: null, seconds: 60 })
+        }
+        foregroundHub?.kill('SIGTERM')
+    }
+
+    await run('doctor', 'doctor finds the SDK, an image and the processor\'s virtualization', {}, async () => {
+        const { text } = await fleet.worker(['doctor', 'android', '--serve'])
+        return text
+    })
+
+    // --- The hub as a service ---
+
+    const init = ['init', '--yes', '--admin-email', EMAIL, '--admin-password-file', passwordFile,
+        '--listen', `127.0.0.1:${port}`, '--load-limit', 'off']
+    if (LINUX) {
+        await run('hub-unit', 'tether-hub init --service leaves a hub that answers', {}, async () => {
+            await fleet.hub([...init, '--service'])
+            await healthy(fleet)
+            const linger = await fleet.run(['loginctl', 'show-user', userInfo().username, '-p', 'Linger'])
+            assert.match(linger.text, /Linger=yes/)
+            return 'a user unit, with linger'
+        })
+        await run('hub-unit-state', 'systemd finds the unit valid; status, doctor and logs know it', { needs: ['hub-unit'] }, async () => {
+            const { FragmentPath, ActiveState, MainPID } = await show(fleet, HUB, 'FragmentPath', 'ActiveState', 'MainPID')
+            assert.equal(ActiveState, 'active')
+            const verify = await fleet.run(['systemd-analyze', '--user', 'verify', FragmentPath], { env: fleet.workerEnv })
+            const status = await fleet.hub(['service', 'status', '--json'])
+            assert.match(status.text, /running/)
+            await fleet.hub(['health'])
+            const doctor = await fleet.worker(['doctor', 'service', '--json'], { status: null })
+            const { text } = await fleet.hub(['service', 'logs', '--lines', '20'])
+            assert.match(text, /the hub listens on/)
+            return `pid ${MainPID}; verify: ${verify.text.trim() || 'nothing to say'}; doctor service: exit ${doctor.status}`
+        })
+    }
+    if (!steps.passed('hub-unit')) {
+        await run('hub-foreground', 'the hub runs in the foreground', {}, async () => {
+            if (LINUX) await fleet.hub(['service', 'remove', '--force'], { status: null })
+            await fleet.hub([...init, ...LINUX ? ['--force'] : []], { status: LINUX ? null : 0 })
+            foregroundHub = fleet.start('hub', [fleet.programs.hub, 'serve'], fleet.hubEnv)
+            await healthy(fleet)
+        })
+    }
+
+    await run('tokens', 'the hub gives out a token for each slot, for bookings and for builds', {}, async () => {
+        await fleet.hub(['config', 'set', 'queue-wait-max', '30m'])
+        await fleet.signIn(EMAIL, password)
+        fleet.hostTokens = []
+        for (let slot = 1; slot <= slots; slot++) fleet.hostTokens.push(await fleet.addHost(`slot-${slot}`))
+    })
+    await run('setup', 'worker setup, a baseline and worker check find nothing wrong', { needs: ['tokens'] }, async () => {
+        await fleet.run(['install', '-d', '-m', '0700', fleet.tokens])
+        for (const [index, token] of fleet.hostTokens.entries()) await fleet.write(join(fleet.tokens, String(index + 1)), token)
+        await fleet.setUp({ hub: fleet.origin, slots, abi })
+    })
+
+    // --- The workers as a service ---
+
+    if (LINUX) {
+        await run('workers-unit', 'tether-fleet service install starts the supervisor', { needs: ['setup'] }, async () => {
+            const { text } = await fleet.worker(['service', 'install', fleet.file])
+            const { FragmentPath, KillMode } = await show(fleet, WORKERS, 'FragmentPath', 'KillMode')
+            const verify = await fleet.run(['systemd-analyze', '--user', 'verify', FragmentPath], { env: fleet.workerEnv })
+            await fleet.worker(['service', 'status', '--json'])
+            return `${text.trim()}\nKillMode=${KillMode}; verify: ${verify.text.trim() || 'nothing to say'}`
+        })
+    }
+    const foreground = () => {
+        foregroundWorkers = fleet.start('supervisor', [fleet.programs.fleet, 'worker', 'run', fleet.file, '--json'], fleet.workerEnv)
+    }
+    if (!steps.passed('workers-unit')) {
+        await run('workers-foreground', 'the supervisor runs in the foreground', { needs: ['setup'] }, async () => {
+            if (LINUX) await fleet.worker(['service', 'remove', '--force'], { status: null })
+            foreground()
+        })
+    }
+
+    await run('ready', `${slots} emulators start one after the other and can be booked`, { needs: ['setup'] }, async () => {
+        await fleet.ready(slots, 900)
+        assert.ok(fleet.mostStarts <= 1, `${fleet.mostStarts} started at once`)
+        return measure(fleet)
+    })
+    await run('listed', 'the list says what the machine is, and nothing that belongs to it', { needs: ['ready'] }, async () => {
+        const { stdout } = await fleet.client(['devices', 'list', '--platform', 'android', '--capabilities', 'single_use', '--json'],
+            { env: { TETHER_HUB_URL: fleet.origin } })
+        writeFileSync(join(fleet.logs, 'devices.json'), fleet.scrubber.clean(stdout))
+        const { hostname } = await import('node:os')
+        for (const word of [fleet.folder, process.env.HOME, hostname(), userInfo().username]) {
+            assert.ok(!stdout.includes(word), 'the list names a path, an account or this machine')
+        }
+        const [{ hostSystem, capabilities, traits }] = JSON.parse(stdout).items
+        const says = LINUX ? `${hostSystem}, gpu ${traits.gpu}` : capabilities.find(name => name === 'abi_arm64')
+        assert.equal(says, LINUX ? `${abi === 'x86_64' ? 'linux-x86_64' : 'linux-arm64'}, gpu software` : 'abi_arm64')
+        const abis = await fleet.abis()
+        assert.ok(abis.startsWith(abi), abis)
+        return `${says}; runs ${abis}`
+    })
+
+    // --- What a customer does ---
+
+    await customer.flows(fleet, steps, { apk })
+    await customer.lease(fleet, steps, { foreignApk, foreignAbi })
+    await customer.queue(fleet, steps, { more: slots > 1 ? ['two'] : [] })
+
+    await run('supervisor-killed', 'the supervisor is killed: its leases go on and the next one follows them', { needs: ['queue-served'] }, async () => {
+        const victim = fleet.held
+        await fleet.device(victim, ['elements'])
+        const { pid } = await fleet.status()
+        const before = await fleet.slotOf(victim)
+        process.kill(pid, 'SIGKILL')
+        if (foregroundWorkers) {
+            await foregroundWorkers.gone
+            foreground()
+        }
+        const next = await until('another supervisor', 60, async () => {
+            const status = await fleet.status()
+            return status.running && status.pid !== pid && status.pid
+        })
+        await fleet.device(victim, ['elements'])
+        const after = await fleet.slotOf(victim)
+        assert.equal(after.generation, before.generation, 'the worker was replaced')
+        return `supervisor ${pid}, then ${next}; the lease still answers`
+    })
+    let lost
+    await run('worker-killed', 'a worker is killed in a lease: the client is told and the slot is parked', { needs: ['queue-served'] }, async () => {
+        const victim = fleet.held
+        // The hold has to be alive here, or its end says nothing about the worker.
+        await fleet.device(victim, ['elements'])
+        lost = await fleet.slotOf(victim)
+        assert.ok(lost.device, 'the slot of the hold has no device')
+        const { stdout } = await fleet.run(['ps', '-o', 'args=', '-ww', '-p', String(lost.pid)])
+        assert.match(stdout, /worker serve/)
+        process.kill(lost.pid, 'SIGKILL')
+        await until('the slot to be parked', 120, async () => (await fleet.slot(lost.slot)).state === 'parked')
+        const ended = await until('the hold to end', 120, async () => {
+            const tried = await fleet.device(victim, ['elements'], { status: null })
+            return tried.status !== 0 && tried
+        })
+        assert.equal(ended.status, 8, ended.text)
+        assert.doesNotMatch(ended.text, /No action came/, 'the hold ended because nobody used it')
+        return `client: exit 8, ${ended.text.trim()}\nslot: ${(await fleet.slot(lost.slot)).reason}`
+    })
+    await run('recovered', 'worker recover only shows what is left; with --apply it frees the slot', { needs: ['worker-killed'] }, async () => {
+        const recover = ['worker', 'recover', fleet.file, String(lost.slot)]
+        const seen = await fleet.worker(recover)
+        assert.ok(seen.text.includes(lost.device), `recover does not name ${lost.device}: ${seen.text}`)
+        assert.equal((await fleet.slot(lost.slot)).state, 'parked', 'it changed something')
+        await fleet.worker([...recover, '--apply'])
+        // The supervisor looks at its slots every few seconds.
+        await until('the slot to be used again', 60, async () => (await fleet.slot(lost.slot)).state !== 'parked')
+        assert.equal(await fleet.emulator(lost.device), null, 'its emulator still runs')
+        return seen.text
+    })
+    await customer.revoked(fleet, steps)
+    await customer.abandoned(fleet, steps)
+
+    // --- The end ---
+
+    await run('removed', 'the workers stop: no emulator, no folder of a device and no unit is left, the state stays', { needs: ['setup'] }, async () => {
+        await fleet.client(['device', 'disconnect', '--all'], { status: null })
+        if (foregroundWorkers) {
+            foregroundWorkers.kill('SIGTERM')
+            const left = new Promise(resolve => setTimeout(resolve, 600_000, 'still running').unref())
+            assert.equal(await Promise.race([foregroundWorkers.gone, left]), 0)
+        } else {
+            await fleet.worker(['service', 'remove'], { seconds: 900 })
+            const { LoadState } = await show(fleet, WORKERS, 'LoadState')
+            assert.equal(LoadState, 'not-found')
+        }
+        const { stdout } = await fleet.run(['ps', '-axww', '-o', 'pid=,args='])
+        const left = stdout.split('\n').filter(line => line.includes(fleet.state) && !line.includes('check.mjs'))
+        assert.deepEqual(left.map(line => line.trim().slice(0, 200)), [], 'a process of the workers is left')
+        for (let slot = 1; slot <= slots; slot++) {
+            assert.ok(!await fleet.exists(join(fleet.state, `slots/${slot}/daemon/FleetWorld`)), `slot ${slot} left its FleetWorld`)
+        }
+        assert.ok(await fleet.exists(fleet.pool) && await fleet.exists(fleet.file), 'the pool and the workers file stay')
+    })
+    if (steps.passed('hub-unit')) {
+        await run('hub-removed', 'the hub\'s unit goes and its state stays', {}, async () => {
+            await fleet.hub(['service', 'remove'])
+            const { LoadState } = await show(fleet, HUB, 'LoadState')
+            assert.equal(LoadState, 'not-found')
+            await assert.rejects(fetch(`${fleet.origin}/healthz`))
+            assert.ok(await fleet.exists(join(fleet.hubEnv.XDG_STATE_HOME, 'tether-hub/hub.json')), 'the hub lost its state')
+        })
+    }
+}
