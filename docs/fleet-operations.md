@@ -517,6 +517,11 @@ installed again.
 
 ## What the hub is doing
 
+Open **Resources → Booking usage** to compare completed bookings, device time and
+wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
+Each bar includes its value. A blank timing estimate means there are too few samples.
+The CSV uses the same grouping and period.
+
 Administrators can open **Settings → Hub → Alerts** to see deliveries and failures.
 When editing a destination, leave the hidden address and signing secret blank to keep them.
 **Test** sends a real message after confirmation. Private addresses and file-based secrets
