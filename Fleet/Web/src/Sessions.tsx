@@ -1,3 +1,4 @@
+import { SessionHistory } from './SessionHistory.tsx';
 import { AllBookings, Holds, PersonalBookings } from './Bookings.tsx';
 import { sessionViews } from './bookingActions.ts';
 import { LiveGrid } from './LiveGrid.tsx';
@@ -244,6 +245,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     </div>
     {current === 'holds' ? <Holds key={fleet.memberId} refresh={refresh} />
       : current === 'bookings' ? <AllBookings key={fleet.memberId} refresh={refresh} />
+      : current === 'history' ? <SessionHistory key={fleet.memberId} refresh={refresh} admin={fleet.role === 'admin'} />
       : current === 'mine' ? <PersonalBookings key={fleet.memberId} refresh={refresh} />
       : current === 'grid' ? <div className="pt-3"><LiveGrid key={fleet.memberId} refresh={refresh} /></div> : <>
     {!selected && <div role="search" aria-label="Sessions" className="fleet-filters">
