@@ -158,17 +158,22 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         #expect(centre == 0xFFFF_9E0A || centre == FakeDisplay.animationBarPixel)
     }
 
-    @Test func theSourceHoldsItsRate() async {
+    @Test func theSourceHoldsItsRate() async throws {
         let display = FakeDisplay(pixelSize: CGSize(width: 1206, height: 2622), scale: 3)
         display.startAnimating(framesPerSecond: 120)
         let started = ContinuousClock.now
         try? await Task.sleep(for: .seconds(3))
         let elapsed = ContinuousClock.now - started
-        let statistics = display.animationStatistics
+        let animator = display.animator.withLock { $0 }
+        let accounting = try #require(animator?.timerAccounting)
         display.stopAnimating()
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        let rate = Double(statistics?.frames ?? 0) / seconds
-        #expect(abs(rate - 120) / 120 < 0.03, "\(rate) frames a second, statistics \(String(describing: statistics))")
+        // The source's clock keeps the rate. A Mac that is too busy to draw a tick's picture in time draws
+        // one for several ticks, and the source has to say how many it left out.
+        let rate = Double(accounting.ticks) / seconds
+        #expect(abs(rate - 120) / 120 < 0.03, "\(rate) ticks a second, \(accounting)")
+        #expect(accounting.statistics.frames == accounting.deliveries + 1)
+        #expect(accounting.statistics.missedTicks == accounting.ticks - accounting.deliveries)
     }
 
     @Test func jitterDeliversFramesUnevenlyButKeepsTheRateAndTheSteps() async throws {
