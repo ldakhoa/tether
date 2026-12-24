@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlowCapture, STEP_LIMIT, flowFile, flowSteps } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
-import { labelAt, labelChecks, labelKey, pickLabels, picturePoint, timeOrDate } from '../../Web/src/lib/flowLabels.ts';
+import { labelAt, labelChecks, labelKey, labelOutlines, pickLabels, picturePoint, timeOrDate } from '../../Web/src/lib/flowLabels.ts';
 import { effectSample, observeChanges } from '../../Web/src/lib/flowEffects.ts';
 import { replayFlow } from '../../Web/src/lib/flowReplay.ts';
 import { PICTURE_WINDOW } from '../../Web/src/lib/flowPictures.ts';
@@ -240,4 +240,26 @@ test('Match compares the original tap once, Verify never compares, and a failed 
     assert.deepEqual(actions, steps.slice(0, 3));
     assert.equal(selection.positions[events.at(-1)!.index - 1], 0);
   }
+});
+
+test('a disappeared label yields an absent check and retains a distinct outline when selected', () => {
+  const capture = recorded();
+  const result = capture.afterTap(0)!;
+  assert.deepEqual(result.missing?.map(row => row.label), ['Continue']);
+  const frame = result.missing![0].frame;
+  const [check, border, selection] = labelOutlines([frame], frame);
+  assert.deepEqual(check.frame, frame);
+  assert.deepEqual(border.frame, selection.frame);
+  assert.notEqual(check.color, selection.color);
+  assert.ok(selection.frame.x < check.frame.x && selection.frame.width > check.frame.width);
+  assert.ok(!capture.setLabelChecks(0, ['Café']));
+  assert.ok(capture.setLabelChecks(0, ['Continue', '완료']));
+  assert.deepEqual(capture.selection().steps.slice(1, 3), [
+    { absent: { label: 'Continue', exact: true } }, { visible: { label: '완료', exact: true } },
+  ]);
+  assert.match(flowFile('Gone', '', capture.selection().steps, '').yaml, /"absent":\{"label":"Continue"/);
+  capture.refused();
+  assert.ok(capture.setLabelChecks(0, ['Continue']));
+  assert.deepEqual(capture.selection().steps[1], { absent: { label: 'Continue', exact: true } });
+  assert.ok(!capture.setLabelChecks(0, ['완료']));
 });

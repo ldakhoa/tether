@@ -955,7 +955,10 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    the screen before each action, opt into [step pictures](#step-pictures) on a test device.
 2. Choose **Start Capture**. When the Mac offers `describe_ui`, choose **Match Next** before
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
-   that location, preferring the smallest control. Matching alone keeps no labels or screenshots.
+   that location, preferring the smallest control. By default, matching keeps no labels or screenshots.
+   If you turn on **Match by label when an ID is missing**, Match Next can use a unique exact
+   label when a control has no unique ID. A saved label is visible to anyone with the file.
+   Label matching stops after private or refused input. Review the draft before sharing it.
    Each match is for one gesture. To start by typing in an already focused field on an iPhone or
    iPad simulator or Android emulator, choose **Match Next** and type within three seconds of the
    notice. If the device confirms a nonsecure field with a unique ID, the draft adds a tap before
@@ -1113,7 +1116,10 @@ The same [privacy restrictions](#step-pictures) apply as for other pictures.
 3. Add more labels or choose **Done**. **Cancel** discards these edits. In Review, select an
    expected label to reopen the picture or use **×** to remove the check.
 
-Each chosen label becomes a separate `visible` step immediately after the tap. It matches the
+On **Before Tap**, select a label that disappeared and choose **Must Be Gone** to add an
+`absent` check. A green outline marks each check. A blue outline marks the selected label.
+
+Each label chosen on **After Tap** becomes a separate `visible` step immediately after the tap. It matches the
 whole accessibility label, ignoring case and accents. Unlike [expected changes](#expected-changes),
 it does not require the label to be new. Removing the tap removes those checks too. The picture
 and list of candidates stay in the tab; **the labels you add are saved as plain text**. The

@@ -554,3 +554,31 @@ test('saved YAML quotes user text, deduplicates tags, and maps platform controls
   ]);
   assert.equal(flowFile('../', '', ['settle'], '').name, 'captured-flow.yaml');
 });
+
+test('opted-in Match Next prefers a unique ID, then an exact label, then an allowed position', () => {
+  const book = { ...button, label: 'Book', identifier: undefined };
+  const other = { ...book, path: '0.2', frame: { ...frame, y: 100 } };
+  function press(nodes: TreeElement[], labels = true, positions = true) {
+    const capture = new FlowCapture(positions);
+    capture.matchNext(matchTargets(tree(...nodes), screen, labels));
+    tap(capture);
+    return capture.selection().steps;
+  }
+  const named = [{ tap: { label: 'Book', exact: true } }];
+  assert.deepEqual(press([{ ...book, identifier: 'book' }]), [{ tap: { id: 'book' } }]);
+  assert.deepEqual(press([book]), named);
+  assert.deepEqual(press([{ ...book, identifier: 'row' }, { ...other, identifier: 'row', label: 'Share' }]), named);
+  const point = [{ tap: [0.2, 0.1], viewport: [402, 874] }];
+  assert.deepEqual(press([book, other]), point);
+  assert.deepEqual(press([book, { ...other, label: 'Bóok' }]), point);
+  assert.deepEqual(press([book], false), point);
+  assert.deepEqual(press([book], false, false), []);
+  assert.deepEqual(press([{ ...book, role: 'TextField' }], true, false), []);
+  assert.deepEqual(press([{ ...book, label: 'Password' }], true, false), []);
+  assert.deepEqual(press([{ ...book, secure: true }]), []);
+  const capture = new FlowCapture(false);
+  capture.refused();
+  capture.matchNext(matchTargets(tree(book), screen, true));
+  tap(capture);
+  assert.deepEqual(capture.selection().steps, []);
+});
