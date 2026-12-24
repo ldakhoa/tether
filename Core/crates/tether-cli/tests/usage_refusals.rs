@@ -119,6 +119,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> std::process::Output {
         .env_clear()
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
         .env("TETHER_MCP_SOCKET", home.join("no-app.sock"))
         .env("TETHER_MCP_NO_LAUNCH", "1")
         .output()
@@ -161,5 +162,70 @@ fn joining_with_options_that_cannot_go_together_is_refused_before_anything_start
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert!(written.is_empty(), "{written:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn lend_refuses_words_and_options_that_do_not_go_together() {
+    let home = std::env::temp_dir().join(format!("fleet-lend-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    for (args, code, says) in [
+        (&["lend", "everything"][..], 2, "status, stop or remove"),
+        (&["lend", "--devices", "0"], 2, "from 1 through 16"),
+        (&["lend", "--devices", "17"], 2, "from 1 through 16"),
+        (&["lend", "--port", "0"], 2, "from 1 through 65535"),
+        (&["lend", "status", "--yes"], 2, "takes --json only"),
+        (&["lend", "stop", "--devices", "2"], 2, "takes --json only"),
+        (&["lend", "remove", "--foreground"], 2, "--yes and --json"),
+        (
+            &["lend", "--hub", "https://fleet.example.com"],
+            2,
+            "go together",
+        ),
+        (&["lend", "--hub-token-file", "tokens"], 2, "go together"),
+        (
+            &[
+                "lend",
+                "--hub",
+                "https://fleet.example.com",
+                "--hub-token-file",
+                "tokens",
+                "--port",
+                "4000",
+            ],
+            2,
+            "leave them out with --hub",
+        ),
+        (&["lend", "--help"], 0, "tether lend remove"),
+    ] {
+        let answer = run(&home, args);
+        let said = String::from_utf8_lossy(&[answer.stdout, answer.stderr].concat()).into_owned();
+        assert_eq!(answer.status.code(), Some(code), "{args:?}: {said}");
+        assert!(said.contains(says), "{args:?}: {said}");
+    }
+    let written = std::fs::read_dir(&home).unwrap().count();
+    assert_eq!(written, 0, "a refused command writes nothing");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn borrow_and_return_are_answered_by_the_fleets_client() {
+    let home = std::env::temp_dir().join(format!("fleet-borrow-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    for (args, code, says) in [
+        (&["borrow"][..], 2, "tether"),
+        (&["borrow", "iPhone", "--os", "new"], 2, "tether"),
+        // No hub was named or saved, and none is guessed.
+        (&["borrow", "iPhone"], 2, "tether"),
+        (&["return", "phone"], 9, "No device is held here"),
+        (&["borrow", "--help"], 0, "tether borrow \"Pixel 9\" --"),
+        (&["return", "--help"], 0, "tether return iphone-17-pro"),
+    ] {
+        let answer = run(&home, args);
+        let said = String::from_utf8_lossy(&[answer.stdout, answer.stderr].concat()).into_owned();
+        assert_eq!(answer.status.code(), Some(code), "{args:?}: {said}");
+        assert!(said.contains(says), "{args:?}: {said}");
+        assert!(!said.contains("the command table"), "{args:?}: {said}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }

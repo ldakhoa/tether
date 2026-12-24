@@ -9,6 +9,7 @@ use tether_hub::command::{
     Settings, UPDATE_OPTIONS, UpdateCommand,
 };
 use tether_hub::init::Front;
+use tether_hub_link::reader_gone;
 
 const PROGRAM: &str = "tether-hub";
 
@@ -216,11 +217,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let code = run(arguments);
+    let code = reader_gone::run(|| run(arguments));
     if let Some(capture) = capture {
         capture.finish();
     }
-    code
+    code.unwrap_or(ExitCode::from(reader_gone::STATUS))
 }
 
 fn run(arguments: Vec<String>) -> ExitCode {

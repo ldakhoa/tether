@@ -63,6 +63,12 @@ reasons! {
     UpdatesOff, "updates_off",
         "Updates from the hub are off on this Mac. Its owner allows them with tether serve \
          --hub-updates, or runs tether update there.";
+    UpdatedByItsMachine, "updated_by_its_machine",
+        "This worker is updated with its machine. The machine takes updates from the hub once \
+         \"hub_updates\": true is in its workers file; otherwise run tether update there.";
+    NoSupervisor, "no_supervisor",
+        "The supervisor of its workers did not answer. See tether-fleet service status on that \
+         machine.";
     TooOld, "too_old",
         "Tether on this Mac is too old to be updated from the hub, or it is the Mac app, which \
          updates itself. Update it there once.";

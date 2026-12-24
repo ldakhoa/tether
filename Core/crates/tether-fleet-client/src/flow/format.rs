@@ -119,6 +119,11 @@ impl Flow {
         found
     }
 
+    /// Whether a step takes the device off the network or brings it back.
+    pub fn has_network_steps(&self) -> bool {
+        (self.steps.iter()).any(|step| matches!(step.action, Action::Network { .. }))
+    }
+
     /// The apps the launch steps name.
     pub fn launched_apps(&self) -> impl Iterator<Item = &str> {
         self.steps.iter().filter_map(|step| match &step.action {
@@ -298,6 +303,27 @@ fn scoped_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_step_is_offline_or_online_and_nothing_else() {
+        let parse = |step: &str| Flow::parse("test", &format!("steps: [{step}]"), &Bindings::new());
+        for (step, wanted) in [("{network: offline}", true), ("{network: online}", false)] {
+            let flow = parse(step).unwrap();
+            assert!(flow.has_network_steps());
+            assert!(
+                matches!(flow.steps[0].action, Action::Network { offline } if offline == wanted)
+            );
+        }
+        for step in [
+            "network",
+            "{network: 'off'}",
+            "{network: true}",
+            "{network: {offline: true}}",
+        ] {
+            assert!(parse(step).is_err(), "{step}");
+        }
+        assert!(!parse("back").unwrap().has_network_steps());
+    }
 
     #[test]
     fn scoped_actions_resolve_variables_and_bare_keywords_before_replay() {

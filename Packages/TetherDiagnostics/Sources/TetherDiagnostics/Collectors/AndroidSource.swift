@@ -30,8 +30,12 @@ public struct AndroidSource: DiagnosticSource {
         }
 
         lines.heading("adb")
+        // The one the Mac's owner names (`tether serve --adb`), and then no other.
+        let named = context.environment["TETHER_SERVE_ADB"].flatMap { $0.isEmpty ? nil : $0 }
         var adb = executable("platform-tools/adb")
-        if adb == nil {
+        if let named {
+            adb = fileManager.isExecutableFile(atPath: named) ? named : nil
+        } else if adb == nil {
             adb = (context.environment["PATH"] ?? "").split(separator: ":")
                 .map { String($0) + "/adb" }.first { fileManager.isExecutableFile(atPath: $0) }
         }
@@ -41,7 +45,7 @@ public struct AndroidSource: DiagnosticSource {
                 for line in version.split(whereSeparator: \.isNewline).prefix(2) { lines.add(String(line)) }
             }
         } else {
-            lines.field("Found", "no")
+            lines.field("Found", named == nil ? "no" : "no (the one named in the settings cannot run)")
         }
 
         lines.heading("Emulator")

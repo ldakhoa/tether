@@ -3,7 +3,9 @@
 //!
 //! Kept in memory for a day: a hub that restarts starts over, and knows of a Mac that is away
 //! only when it was last seen.
+use super::viewer::Viewer;
 use super::{LiveHost, Shared, lock, now, pools};
+use crate::journal::{Detail, Event};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tether_hub_link::DeviceSummary;
@@ -40,6 +42,8 @@ struct Platform {
     /// None when the Mac does not say.
     available: Option<bool>,
     since: i64,
+    /// Whether it was available the last time the Mac did say.
+    last: Option<bool>,
 }
 
 /// A device a client listed earlier whose Mac, or whose platform on that Mac, is away.
@@ -77,6 +81,13 @@ pub(crate) enum Return {
     Back,
     /// Another device has its id now.
     Changed,
+}
+
+/// A device as its Mac reports it at this moment. One that starts neither runs nor is stopped.
+pub(crate) struct DeviceNow {
+    pub runs: bool,
+    pub stopped: bool,
+    pub service_tier: Option<String>,
 }
 
 /// The platform of a simulator or emulator, as the filters name it.
@@ -124,6 +135,14 @@ impl Away {
             .filter(|memory| memory.token_hash == token_hash)
             .into_iter()
             .flat_map(|memory| memory.lost.values().map(|lost| &lost.row))
+    }
+
+    /// How Mac `id` ran when it was last connected, while it has the token with this hash.
+    pub(super) fn mode(&mut self, id: &str, token_hash: &str) -> Option<pools::Mode> {
+        self.prune(now());
+        (self.0.get(id))
+            .filter(|memory| memory.token_hash == token_hash)
+            .map(|memory| memory.mode)
     }
 
     fn of(&mut self, id: &str, host: &LiveHost) -> Option<&mut Memory> {
@@ -178,11 +197,14 @@ impl Away {
         }
     }
 
-    /// Works out again which platforms the Mac can run, after a report of its devices or runtimes.
-    pub(super) fn platforms(&mut self, id: &str, host: &LiveHost) {
+    /// Works out again which platforms the Mac can run, after a report of its devices or
+    /// runtimes, and returns those it can run again or no longer. The first word about a
+    /// platform changes nothing, and a report that cannot say takes nothing back.
+    fn platforms(&mut self, id: &str, host: &LiveHost) -> Vec<(&'static str, bool)> {
         let at = now();
+        let mut changed = Vec::new();
         let Some(memory) = self.of(id, host) else {
-            return;
+            return changed;
         };
         for platform in ["ios", "android"] {
             let (available, named) = host.runs(platform);
@@ -193,13 +215,37 @@ impl Away {
             let entry = memory.platforms.entry(platform).or_insert(Platform {
                 available,
                 since: at,
+                last: available,
             });
             if entry.available != available {
-                *entry = Platform {
-                    available,
-                    since: at,
-                };
+                entry.available = available;
+                entry.since = at;
             }
+            if let Some(now) = available
+                && entry.last.replace(now).is_some_and(|before| before != now)
+            {
+                changed.push((platform, now));
+            }
+        }
+        changed
+    }
+}
+
+impl Shared {
+    /// Keeps which platforms the Mac of this connection can run, and records what changed.
+    pub(super) fn note_platforms(&self, id: &str, connection: u64, host: &LiveHost) {
+        let changed = lock(&self.away).platforms(id, host);
+        for (platform, available) in changed {
+            let event = if available {
+                Event::PlatformAvailable
+            } else {
+                Event::PlatformUnavailable
+            };
+            self.notices.events.record_detail(
+                event,
+                Some(connection),
+                Detail::mac(id, Some(&host.label)).reason(platform),
+            );
         }
     }
 }
@@ -297,6 +343,7 @@ impl LiveHost {
         }
         let free = rows.any(|row| {
             self.agent_cold(&row.id).is_some()
+                && !self.creates
                 && !self.agent_leases.contains_key(&row.id)
                 && !self.queue.pending(&row.id)
         });
@@ -317,26 +364,26 @@ impl Shared {
     /// The device `session` at `revision` that token `hash` listed earlier, when its Mac left or
     /// no longer runs its platform. None for a device the token could not have listed, and for
     /// one that is gone for another reason.
-    pub(crate) fn away_device(
+    pub(crate) fn away_device<'a>(
         &self,
-        hash: &str,
+        viewer: impl Into<Viewer<'a>>,
         session: &str,
         revision: Option<&str>,
     ) -> Option<AwayDevice> {
         let fleet = self.fleet();
-        let token = fleet.team.device_token_id(hash)?;
-        let macs: HashMap<_, _> = fleet.team.mac_token_ids().collect();
+        let seeing = viewer.into().seeing(&fleet.team)?;
+        let macs: HashMap<_, _> = fleet.pool_macs().collect();
+        let rules = self.pools();
         let hosts = lock(&self.hosts);
         let mut away = lock(&self.away);
         away.prune(now());
         for record in &fleet.hosts {
             let Some(memory) = (away.0.get(&record.id)).filter(|memory| {
                 memory.token_hash == record.token_hash
-                    && self.pools.allows(
-                        macs.get(record.token_hash.as_str()).copied(),
-                        token,
-                        memory.mode,
-                    )
+                    && seeing.any(|token| {
+                        let mac = macs.get(record.token_hash.as_str()).copied();
+                        rules.allows(mac, token, memory.mode)
+                    })
             }) else {
                 continue;
             };
@@ -399,12 +446,13 @@ impl Shared {
     }
 
     /// The Macs whose devices token `hash` may use, also those that left within a day.
-    pub(crate) fn agent_hosts(&self, hash: &str) -> Vec<Value> {
+    pub(crate) fn agent_hosts<'a>(&self, viewer: impl Into<Viewer<'a>>) -> Vec<Value> {
         let fleet = self.fleet();
-        let Some(token) = fleet.team.device_token_id(hash) else {
+        let Some(seeing) = viewer.into().seeing(&fleet.team) else {
             return Vec::new();
         };
-        let macs: HashMap<_, _> = fleet.team.mac_token_ids().collect();
+        let macs: HashMap<_, _> = fleet.pool_macs().collect();
+        let rules = self.pools();
         let last_seen = self.history.last_seen();
         let at = now();
         let hosts = lock(&self.hosts);
@@ -418,19 +466,20 @@ impl Shared {
             let live = hosts.get(&record.id);
             let allowed = match (live, memory) {
                 (Some(host), _) => {
-                    host.device_agent && self.pools.allows(mac, token, host.pool_mode())
+                    host.device_agent
+                        && seeing.any(|token| rules.allows(mac, token, host.pool_mode()))
                 }
-                (None, Some(memory)) => self.pools.allows(mac, token, memory.mode),
+                (None, Some(memory)) => seeing.any(|token| rules.allows(mac, token, memory.mode)),
                 // Left before this hub started. Only a pool still says that it served agents.
                 (None, None) => {
-                    self.pools.mode_for(mac, token).is_some()
+                    seeing.any(|token| rules.mode_for(mac, token).is_some())
                         && (last_seen.get(&record.id)).is_some_and(|seen| *seen > at - KEPT_SECONDS)
                 }
             };
             let mode = match (live, memory) {
                 (Some(host), _) => Some(host.pool_mode()),
                 (None, Some(memory)) => Some(memory.mode),
-                (None, None) => self.pools.mode_for(mac, token),
+                (None, None) => seeing.find(|token| rules.mode_for(mac, token)),
             };
             if !allowed || !mode.is_some_and(|mode| self.routes_agents_to(mode)) {
                 continue;
@@ -484,23 +533,24 @@ impl Shared {
         listed
     }
 
-    /// Whether no Mac token `hash` may use has a runtime that `fits`: None when one of them does
+    /// Whether no Mac `viewer` may use has a runtime that `fits`: None when one of them does
     /// not say which it has, or when there is none to ask.
-    pub(crate) fn missing_runtime(
+    pub(crate) fn missing_runtime<'a>(
         &self,
-        hash: &str,
+        viewer: impl Into<Viewer<'a>>,
         fits: impl Fn(&str, &str) -> bool,
     ) -> Option<bool> {
         let fleet = self.fleet();
-        let token = fleet.team.device_token_id(hash)?;
-        let macs: HashMap<_, _> = fleet.team.mac_token_ids().collect();
+        let seeing = viewer.into().seeing(&fleet.team)?;
+        let macs: HashMap<_, _> = fleet.pool_macs().collect();
+        let rules = self.pools();
         let hosts = lock(&self.hosts);
         let mut asked = 0;
         let mut silent = false;
         for record in &fleet.hosts {
             let mac = macs.get(record.token_hash.as_str()).copied();
             let Some(host) = hosts.get(&record.id).filter(|host| {
-                host.device_agent && self.pools.allows(mac, token, host.pool_mode())
+                host.device_agent && seeing.any(|token| rules.allows(mac, token, host.pool_mode()))
             }) else {
                 continue;
             };
@@ -529,9 +579,22 @@ impl Shared {
             .count();
         let waiting = hosts
             .values()
-            .map(|host| host.queue.waiting_by(owner))
-            .sum();
+            .flat_map(|host| host.queue.waiting_by(owner))
+            .collect::<HashSet<_>>()
+            .len();
         (held, waiting)
+    }
+
+    /// What Mac `id` says of `device` now. None when the Mac is away or does not list it.
+    pub(crate) fn device_now(&self, id: &str, device: &str) -> Option<DeviceNow> {
+        let hosts = lock(&self.hosts);
+        let row = (hosts.get(id)?.devices.iter()).find(|row| row.id == device)?;
+        let usable = row.unavailable_reason.is_none();
+        Some(DeviceNow {
+            runs: usable && row.state == "booted",
+            stopped: !usable || (row.start.is_none() && row.state == "shutdown"),
+            service_tier: row.service_tier.clone(),
+        })
     }
 
     /// What Mac `id` lists of an agent's hold on `device` now. An error when the hub cannot tell

@@ -1,6 +1,7 @@
 //! Local worker recipes. This command never opens a hub connection.
-mod manage;
+pub(crate) mod manage;
 mod prepare;
+pub(crate) mod seal;
 
 use std::path::Path;
 

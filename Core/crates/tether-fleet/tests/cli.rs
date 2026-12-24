@@ -8,7 +8,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 const TOKEN: &str = "test-only-device-credential";
@@ -34,6 +34,26 @@ fn standalone_help_and_version_need_no_host_or_profile_and_bad_paths_do_not_pani
     let path = std::ffi::OsStr::from_bytes(b"invalid-\xff.yml");
     assert!(invoke(cli(home.path()).args(["flow", "check"]).arg(path), 2).contains("UTF-8"));
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_reader_that_ended_stops_a_command_without_a_message() {
+    let home = tempdir().unwrap();
+    for words in [&["--help"][..], &["--version"], &["flow", "schema"]] {
+        // A program that another test starts just now holds the read end for a moment.
+        let stopped = (0..50).any(|_| {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let ended = cli(home.path())
+                .args(words)
+                .stdout(writer)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&ended.stderr), "", "{words:?}");
+            ended.status.code() == Some(141)
+        });
+        assert!(stopped, "{words:?}");
+    }
 }
 
 #[test]
@@ -359,6 +379,105 @@ fn network_setup_never_runs_unattended_or_targets_the_hub() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
+/// The command runs in a folder of its own, given as `--home`, and writes no token.
+#[test]
+fn setup_agent_shows_the_change_writes_it_once_and_takes_it_out_again() {
+    let root = tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let home_text = home.to_str().unwrap();
+    let setup = |more: &[&str]| {
+        let mut command = cli(root.path());
+        command
+            .args(["setup", "agent", "claude-code", "--home", home_text])
+            .args(more);
+        command
+    };
+    let add = ["--hub", "https://hub.example.com", "--allow-devices"];
+    let file = home.join(".claude.json");
+
+    let shown = invoke(&mut setup(&add), 0);
+    assert!(shown.contains("Nothing was changed"), "{shown}");
+    assert!(shown.contains("--allow-devices"), "{shown}");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+
+    let written = invoke(setup(&add).arg("--write"), 0);
+    assert!(written.contains("Written."), "{written}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(TOKEN) && !text.contains(WRITER), "{text}");
+    let json: Value = serde_json::from_str(&text).unwrap();
+    let entry = &json["mcpServers"]["tether-fleet"];
+    assert_eq!(
+        entry["args"],
+        json!(["mcp", "--hub", "https://hub.example.com", "--allow-devices"])
+    );
+    assert_eq!(
+        entry["env"]["TETHER_HUB_API_TOKEN"],
+        "${TETHER_HUB_API_TOKEN}"
+    );
+    assert!(home.join(".claude/skills/tether/SKILL.md").is_file());
+
+    let report = invoke(setup(&add).args(["--write", "--json"]), 0);
+    let report: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["changed"], false);
+    assert_eq!(report["written"], false);
+    assert_eq!(
+        report["tokenFrom"],
+        "the variable TETHER_HUB_API_TOKEN where Claude Code starts"
+    );
+
+    // Removing needs no hub.
+    invoke(
+        setup(&["--remove", "--write"]).env_remove("TETHER_HUB_API_TOKEN"),
+        0,
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("hub.example.com"), "{text}");
+    assert!(!home.join(".claude/skills/tether").exists());
+
+    for (more, why) in [
+        (&["--allow-logs"][..], "requires --allow-devices"),
+        (&["--scope", "machine"], "--scope is user or project"),
+        (&["--hub", "http://hub.example.com"], "requires HTTPS"),
+        (
+            &["--hub", "https://hub.example.com", "--allow-token", "x"],
+            "unknown option",
+        ),
+    ] {
+        let refused = invoke(&mut setup(more), 2);
+        assert!(refused.contains(why), "{more:?}: {refused}");
+    }
+}
+
+#[test]
+fn instructions_prints_each_guide_without_a_hub_or_a_token() {
+    let home = tempdir().unwrap();
+    let print = |words: &[&str], expected| {
+        let mut command = cli(home.path());
+        command
+            .env_remove("TETHER_HUB_API_TOKEN")
+            .arg("instructions")
+            .args(words);
+        invoke(&mut command, expected)
+    };
+    assert_eq!(print(&[], 0), print(&["testing"], 0));
+    for (topic, phrase) in [
+        ("testing", "list_builds"),
+        ("flows", "flow check"),
+        ("migration", "flow import"),
+        ("ci", "close-run"),
+    ] {
+        let text = print(&[topic], 0);
+        assert!(text.contains(phrase), "{topic}: {text}");
+    }
+    let json: Value = serde_json::from_str(&print(&["ci", "--json"], 0)).unwrap();
+    assert_eq!(json["topic"], "ci");
+    for words in [&["deploy"][..], &["ci", "flows"]] {
+        assert!(print(words, 2).contains("name one topic"), "{words:?}");
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
 fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tether-fleet"));
     command
@@ -601,6 +720,7 @@ fn latest_build_is_scoped_to_one_app_and_platform_and_matches_labels_exactly() {
         assert!(
             headers.contains("app_id=7")
                 && headers.contains("platform=ios")
+                && headers.contains("target=simulator")
                 && headers.contains("limit=100")
         );
         if expected == 0 {
@@ -623,6 +743,57 @@ fn latest_build_is_scoped_to_one_app_and_platform_and_matches_labels_exactly() {
             invoke(cli(home.path()).args(args).args(["--hub", &origin]), 2).contains("outside")
         );
         server.join().unwrap();
+    }
+}
+
+#[test]
+fn builds_for_real_devices_are_asked_for_by_name_and_never_guessed_from_an_older_hub() {
+    let home = tempdir().unwrap();
+    let args = ["builds", "latest", "--app-id", "7", "--platform", "ios"];
+    let page = |target: &str| {
+        format!(r#"{{"items":[{{"id":23,"app_id":7,"platform":"ios"{target}}}],"total":1}}"#)
+    };
+    // The hub that knows targets, one that answers with the wrong one, and one from before them.
+    for (target, wanted, expected) in [
+        (r#","target":"device""#, "device", 0),
+        (r#","target":"simulator""#, "simulator", 0),
+        (r#","target":"device""#, "simulator", 2),
+        ("", "simulator", 0),
+        ("", "device", 10),
+    ] {
+        let (origin, server) = hub("200 OK", &page(target));
+        invoke(
+            cli(home.path())
+                .args(args)
+                .args(["--hub", &origin, "--target", wanted]),
+            expected,
+        );
+        let headers = server.join().unwrap().headers;
+        assert!(headers.contains(&format!("target={wanted}")), "{headers}");
+    }
+    let (origin, server) = hub("200 OK", &page(""));
+    let list = ["builds", "list", "--target", "device", "--hub", &origin];
+    assert!(invoke(cli(home.path()).args(list), 10).contains("real devices"));
+    server.join().unwrap();
+    for wrong in [
+        &[
+            "builds",
+            "latest",
+            "--app-id",
+            "7",
+            "--platform",
+            "ios",
+            "--target",
+            "phone",
+        ][..],
+        &["builds", "upload", "file.apk", "--target", "device"],
+    ] {
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", "http://127.0.0.1:9")
+                .args(wrong),
+            2,
+        );
     }
 }
 
@@ -672,6 +843,174 @@ fn login_persists_only_the_verified_origin_and_failed_replacement_is_atomic() {
         invoke(cli(home.path()).arg("logout"), 0);
     }
     assert!(!profile.exists());
+}
+
+/// A hub that gives these answers in turn, each a status line and a body.
+fn hub_answering(
+    replies: &[(&'static str, &'static str)],
+) -> (String, thread::JoinHandle<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let replies = replies.to_vec();
+    let handle = thread::spawn(move || {
+        let answer = |(status, body): (&str, &str)| {
+            let length = body.len();
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+            exchange(&listener, &reply)
+        };
+        replies.into_iter().map(answer).collect()
+    });
+    (origin, handle)
+}
+
+const PAIRING: (&str, &str) = (
+    "200 OK",
+    r#"{"device_code":"device-secret","user_code":"BCDF-GHJK","page":"/cli-login","expires_in":600,"interval":1}"#,
+);
+const PENDING: (&str, &str) = ("202 Accepted", r#"{"status":"pending","interval":1}"#);
+const GIVEN: (&str, &str) = (
+    "200 OK",
+    r#"{"id":"token-id","token":"thub_api_example","kind":"device","name":"Laptop","person":"Someone\u001b[2J","expires":1767225600,"ungranted":true}"#,
+);
+
+#[test]
+fn login_in_the_browser_writes_a_private_token_file_and_saves_only_the_origin() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub_answering(&[PAIRING, PENDING, ("502 Bad Gateway", "{}"), GIVEN]);
+    let file = home.path().join("token");
+    let (out, told) = invoke_streams(
+        cli(home.path())
+            .args(["login", &origin, "--browser", "--name", "Laptop"])
+            .arg("--token-file")
+            .arg(&file),
+        0,
+    );
+    let page = format!("{origin}/cli-login");
+    assert!(told.contains(&page) && told.contains("BCDF-GHJK"), "{told}");
+    assert!(told.contains("Signed in as Someone[2J"), "{told}");
+    assert!(told.contains("token-id"), "the operator needs it: {told}");
+    for secret in ["thub_api_example", "device-secret"] {
+        assert!(!out.contains(secret) && !told.contains(secret));
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "thub_api_example\n");
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let profile = home.path().join(".config/tether/fleet-origin");
+    assert_eq!(fs::read_to_string(profile).unwrap(), origin);
+    let asked = server.join().unwrap();
+    for request in &asked {
+        let headers = request.headers.to_ascii_lowercase();
+        assert!(!headers.contains("authorization"), "{headers}");
+        assert!(!headers.contains("\r\norigin:"), "{headers}");
+    }
+    assert!(asked[0].headers.starts_with("POST /api/v1/cli/logins "));
+    let body = |request: &Request| serde_json::from_slice::<Value>(&request.body).unwrap();
+    assert_eq!(body(&asked[0]), json!({"client":"Laptop"}));
+    for request in &asked[1..] {
+        assert!(
+            request
+                .headers
+                .starts_with("POST /api/v1/cli/logins/token ")
+        );
+        assert_eq!(body(request), json!({"device_code":"device-secret"}));
+    }
+
+    // The next one replaces it, and --print gives the token to nobody but standard output.
+    let (origin, server) = hub_answering(&[PAIRING, GIVEN]);
+    let (out, told) = invoke_streams(
+        cli(home.path()).args(["login", &origin, "--browser", "--print"]),
+        0,
+    );
+    server.join().unwrap();
+    assert_eq!(out, "thub_api_example\n");
+    assert!(!told.contains("thub_api_example"));
+    let (origin, server) = hub_answering(&[PAIRING, GIVEN]);
+    let (out, told) = invoke_streams(
+        cli(home.path())
+            .args(["--json", "login", &origin, "--browser", "--token-file"])
+            .arg(&file),
+        0,
+    );
+    server.join().unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert!(out.get("token").is_none());
+    assert_eq!(out["id"], "token-id");
+    assert_eq!(out["origin"], origin);
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["userCode"], "BCDF-GHJK");
+}
+
+#[test]
+fn login_in_the_browser_asks_nothing_before_the_token_has_a_safe_place() {
+    let home = tempdir().unwrap();
+    let place = |name: &str, text: &str, mode: u32| {
+        let path = home.path().join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let open = place("open", "old-token", 0o644);
+    let notes = place("notes", "two words\n", 0o600);
+    symlink(&notes, home.path().join("link")).unwrap();
+    let login = |words: &[&str]| {
+        invoke(
+            cli(home.path())
+                .args(["login", "http://127.0.0.1:1"])
+                .args(words),
+            2,
+        )
+    };
+    assert!(login(&["--browser"]).contains("--token-file"));
+    login(&["--browser", "--print", "--token-file", "token"]);
+    login(&["--print"]);
+    login(&["--name", "Laptop"]);
+    for bad in [
+        open.as_str(),
+        notes.as_str(),
+        "link",
+        "none/token",
+        ".",
+        "/",
+    ] {
+        login(&["--browser", "--token-file", bad]);
+    }
+    assert_eq!(fs::read_to_string(open).unwrap(), "old-token");
+    assert_eq!(fs::read_to_string(notes).unwrap(), "two words\n");
+    assert!(!home.path().join(".config").exists());
+}
+
+#[test]
+fn login_in_the_browser_ends_with_a_reason_when_no_token_comes() {
+    const STRANGE: (&str, &str) = (
+        "200 OK",
+        r#"{"device_code":"d","user_code":"BCDF-GHJK","page":"//elsewhere.example.com","expires_in":600,"interval":1}"#,
+    );
+    const ORIGIN: (&str, &str) = ("403 Forbidden", r#"{"error":"private-response"}"#);
+    const OFF: (&str, &str) = ("409 Conflict", r#"{"error":"private-response"}"#);
+    const NO: (&str, &str) = ("403 Forbidden", r#"{"error":"private-response"}"#);
+    const OVER: (&str, &str) = ("410 Gone", r#"{"error":"private-response"}"#);
+    let home = tempdir().unwrap();
+    for (replies, code, reason) in [
+        (&[ORIGIN][..], 10, "update it"),
+        (&[OFF][..], 10, "Settings"),
+        (&[STRANGE][..], 3, "not valid"),
+        (&[PAIRING, PENDING, NO][..], 10, "refused"),
+        (&[PAIRING, OVER][..], 10, "ended"),
+    ] {
+        let (origin, server) = hub_answering(replies);
+        let told = invoke(
+            cli(home.path())
+                .args(["login", &origin, "--browser", "--token-file"])
+                .arg(home.path().join("token")),
+            code,
+        );
+        assert!(told.contains(reason), "{told}");
+        server.join().unwrap();
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -1785,6 +2124,56 @@ fn readiness_uses_a_read_only_route_and_rejects_unpinned_revisions() {
 }
 
 #[test]
+fn explain_asks_about_a_build_and_about_lab_phones() {
+    let home = tempdir().unwrap();
+    let explain = |origin: &str, args: &[&str], status| {
+        let arguments = ["devices", "explain"].iter().chain(args);
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", origin)
+                .args(arguments),
+            status,
+        )
+    };
+    let phone = r#"{"items":[{"kind":"physical","unknown":[],"missing":[],"requirements":{},"reason":"wrong_target"}],"status":"incompatible","advice":"The build does not run there."}"#;
+    let (origin, server) = hub("200 OK", phone);
+    let answer = explain(&origin, &["--build", "7", "--physical"], 0);
+    assert!(answer.contains("wrong_target"), "{answer}");
+    let headers = server.join().unwrap().headers.to_ascii_lowercase();
+    assert!(headers.starts_with("get /api/v1/devices/explain?buildid=7 "));
+    assert!(headers.contains("x-tether-real-devices: 1"), "{headers}");
+
+    // Without --physical nothing is said about real devices.
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[],"status":"unknown","advice":"None."}"#,
+    );
+    explain(&origin, &[], 0);
+    let headers = server.join().unwrap().headers.to_ascii_lowercase();
+    assert!(!headers.contains("x-tether-real-devices"), "{headers}");
+
+    // Hubs from before either question.
+    let (origin, server) = hub("400 Bad Request", r#"{"error":"Invalid device filter."}"#);
+    let answer = explain(&origin, &["--build", "7"], 10);
+    assert!(answer.contains("Update it"), "{answer}");
+    server.join().unwrap();
+    let (origin, server) = hub("200 OK", r#"{"items":[{"kind":"simulator"}]}"#);
+    let answer = explain(&origin, &["--physical"], 10);
+    assert!(answer.contains("does not lend lab phones"), "{answer}");
+    server.join().unwrap();
+
+    for args in [&["--build", "0"][..], &["--build", "x"]] {
+        explain("http://127.0.0.1:9", args, 2);
+    }
+    invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", "http://127.0.0.1:9")
+            .args(["devices", "list", "--build", "7"]),
+        2,
+    );
+}
+
+#[test]
 fn booking_id_is_known_before_sending_the_creation_request() {
     let home = tempdir().unwrap();
     let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
@@ -2400,6 +2789,64 @@ fn baselines_of_the_workers_are_listed_and_an_older_hub_is_explained() {
 }
 
 #[test]
+fn what_macs_could_make_is_listed_and_an_older_hub_is_explained() {
+    let home = tempdir().unwrap();
+    let at = |origin: String, args: &[&str], exit| {
+        let mut command = cli(home.path());
+        command.env("TETHER_HUB_URL", origin).args(args);
+        invoke(&mut command, exit)
+    };
+    let row = r#"{"items":[{"platform":"android","kind":"emulator","modelKey":"google/pixel-9","name":"Pixel 9\u001b[2J","form":"phone","osVersion":"16","image":"android-36.google_apis.arm64-v8a","imageTag":"google_apis","workers":3,"open":1}],"cut":true}"#;
+    let (origin, server) = hub("200 OK", row);
+    let args = [
+        "devices",
+        "catalog",
+        "--platform",
+        "android",
+        "--form",
+        "phone",
+        "--image-tag",
+        "google_apis",
+    ];
+    let output = at(origin, &args, 0);
+    let shown = "google/pixel-9\tPixel 9[2J\tandroid\t16\tphone\tgoogle_apis\t3\t1";
+    assert!(output.contains(shown), "{output}");
+    assert!(output.contains("More than one answer holds"), "{output}");
+    let headers = server.join().unwrap().headers;
+    let (line, _) = headers.split_once(" HTTP").unwrap();
+    assert!(line.starts_with("GET /api/v1/catalog?"), "{line}");
+    for part in ["platform=android", "form=phone", "imageTag=google_apis"] {
+        assert!(line.contains(part), "{line}");
+    }
+
+    let (origin, server) = hub("404 Not Found", "private-response");
+    let output = at(origin, &["devices", "catalog"], 10);
+    assert!(output.contains("no catalog of devices to make yet") && !output.contains("private"));
+    server.join().unwrap();
+    // A hub from before refuses the filters it does not know.
+    for action in ["list", "explain"] {
+        let (origin, server) = hub("400 Bad Request", "private-response");
+        let output = at(origin, &["devices", action, "--form", "phone"], 10);
+        assert!(
+            output.contains("by form, image tag or baseline yet") && !output.contains("private")
+        );
+        server.join().unwrap();
+    }
+    for wrong in [
+        &["--physical"][..],
+        &["--session", "abc"],
+        &["--require", "tag=ci"],
+        &["--baseline", "shop"],
+        &["--allow-download"],
+    ] {
+        let mut args = vec!["devices", "catalog"];
+        args.extend(wrong);
+        let output = at("http://127.0.0.1:1".into(), &args, 2);
+        assert!(output.contains(wrong[0]), "{output}");
+    }
+}
+
+#[test]
 fn apps_are_listed_and_added_and_a_bad_request_never_reaches_the_hub() {
     let home = tempdir().unwrap();
     let (origin, server) = hub("201 Created", r#"{"id":3,"ok":true}"#);
@@ -2566,8 +3013,9 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
             "device",
             "wait",
             format!(
-                "(default: the hub's queue-wait, else {})",
-                used::BUSY_WAIT_SECONDS
+                "(default: the hub's queue-wait, else {}). With save-baseline: how long to wait until the device is saved (default {}).",
+                used::BUSY_WAIT_SECONDS,
+                used::SAVE_SECONDS
             ),
         ),
         (
@@ -2576,7 +3024,9 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
             format!("(default: the hub's own, or {})", used::LEASE_SECONDS),
         ),
         ("device", "typing", "Default auto.".into()),
+        ("device", "shell", "Default sh.".into()),
         ("mcp", "allow-files", "Off by default.".into()),
+        ("mcp", "allow-hosts", "Off by default.".into()),
         (
             "bookings",
             "lease-seconds",
@@ -2622,6 +3072,318 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
         }
     }
     assert_eq!(seen, stated.len(), "a row names an option no help shows");
+}
+
+/// A hub that answers one request after the other, each on a connection of its own.
+fn hub_with(replies: &[&'static str]) -> (String, thread::JoinHandle<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let replies = replies.to_vec();
+    let handle = thread::spawn(move || {
+        replies
+            .into_iter()
+            .map(|body| {
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                exchange(&listener, &reply)
+            })
+            .collect()
+    });
+    (origin, handle)
+}
+
+const BOOKS: &str = r#"{"kind":"device","scope":"devices","pools":null,"limits":{"leaseMax":3600},"hub":{"features":["booking-match","booking-events","booking-handover"]}}"#;
+const CREATES: &str = r#"{"kind":"device","scope":"devices","pools":null,"limits":{"leaseMax":3600},"hub":{"features":["booking-match","booking-create"]}}"#;
+const DOWNLOADS: &str = r#"{"kind":"device","scope":"devices","pools":null,"limits":{"leaseMax":3600},"hub":{"features":["booking-match","booking-create","booking-download"]}}"#;
+const BEFORE: &str = r#"{"kind":"device","scope":"devices","pools":null,"limits":{"leaseMax":3600},"hub":{"features":[]}}"#;
+const BOOKING_ID: &str = "1767225600-00000000-0000-4000-8000-00000000a001";
+
+fn bookings(home: &Path, origin: &str, words: &[&str], expected: i32) -> String {
+    invoke(
+        cli(home)
+            .env("TETHER_HUB_URL", origin)
+            .arg("bookings")
+            .args(words),
+        expected,
+    )
+}
+
+#[test]
+fn a_booking_says_what_the_device_must_be_or_names_a_few() {
+    let home = tempdir().unwrap();
+    let body = |words: &[&str]| -> Value {
+        let (origin, server) = hub_with(&[BOOKS, r#"{"status":"pending"}"#]);
+        let words = [&["create", BOOKING_ID][..], words].concat();
+        bookings(home.path(), &origin, &words, 0);
+        serde_json::from_slice(&server.join().unwrap()[1].body).unwrap()
+    };
+    assert_eq!(
+        body(&[
+            "--platform",
+            "ios",
+            "--tag",
+            "ci",
+            "--require",
+            "gpu=metal",
+            "--service-tier",
+            "lean",
+            "--except",
+            "push",
+            "--label",
+            "Checkout",
+            "--wait-seconds",
+            "60",
+        ]),
+        json!({"match":{"platform":"ios","require":"tag=ci,gpu=metal"},
+            "serviceTier":{"name":"lean","except":["push"]},"label":"Checkout","waitSeconds":60})
+    );
+    assert_eq!(
+        body(&["--kind", "device"]),
+        json!({"match":{"kind":"device"}}),
+        "a wait nobody named is the hub's to choose"
+    );
+    let (a, b, r) = ("a".repeat(43), "b".repeat(43), "r".repeat(43));
+    assert_eq!(
+        body(&["--candidates", &format!("{a}:{r},{b}:{r}")])["candidates"],
+        json!([{"sessionId":a,"revision":r},{"sessionId":b,"revision":r}])
+    );
+
+    // What is wrong is said before anything is asked of the hub.
+    for wrong in [
+        &["--session", &a, "--revision", &r, "--platform", "ios"][..],
+        &["--candidates", &a],
+        &["--session", &a],
+        &["--os-version", "26", "--min-os", "25"],
+        &["--keep", "push"],
+        &["--label", " two "],
+        &["--create", "--kind", "device"],
+        &["--create", "--baseline", "shop"],
+        &["--session", &a, "--revision", &r, "--create"],
+        &["--allow-download", "--os-version", "27.1"],
+        &["--create", "--allow-download", "--min-os", "27.1"],
+        &["--any-change"],
+        &["--allow", "files"],
+    ] {
+        let words = [&["create", BOOKING_ID][..], wrong].concat();
+        bookings(home.path(), "http://127.0.0.1:9", &words, 2);
+    }
+    // A hub from before would answer a request it does not understand with a riddle.
+    let (origin, server) = hub_with(&[BEFORE]);
+    let words = ["create", BOOKING_ID, "--platform", "ios"];
+    let error = bookings(home.path(), &origin, &words, 10);
+    assert!(error.contains("Update the hub"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+    // `--booking-meta` needs a hub that says it keeps it; `BOOKS` does not.
+    let (origin, server) = hub_with(&[BOOKS]);
+    let words = [
+        "create",
+        BOOKING_ID,
+        "--session",
+        &"a".repeat(43),
+        "--revision",
+        &"r".repeat(43),
+        "--booking-meta",
+        "ticket=QA-1",
+    ];
+    let error = bookings(home.path(), &origin, &words, 10);
+    assert!(error.contains("--booking-meta"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn a_variable_names_the_baseline_that_no_option_does() {
+    let home = tempdir().unwrap();
+    let (a, r) = ("a".repeat(43), "r".repeat(43));
+    let booked = |variable: &str, words: &[&str]| -> Value {
+        // Only what the hub is to choose needs a look at what it can do.
+        let asks = [BOOKS, r#"{"status":"pending"}"#];
+        let first = usize::from(words.contains(&"--session"));
+        let (origin, server) = hub_with(&asks[first..]);
+        let mut command = cli(home.path());
+        command
+            .env("TETHER_HUB_URL", &origin)
+            .env("TETHER_FLEET_BASELINE", variable)
+            .args(["bookings", "create", BOOKING_ID])
+            .args(words);
+        invoke(&mut command, 0);
+        let requests = server.join().unwrap();
+        serde_json::from_slice(&requests.last().unwrap().body).unwrap()
+    };
+    let ios = ["--platform", "ios"];
+    let from = |variable, words: &[&str]| booked(variable, words)["match"]["baseline"].clone();
+    assert_eq!(from("shop", &ios), "shop");
+    assert_eq!(from("shop@2", &ios), "shop@2");
+    assert_eq!(from("shop", &["--baseline", "phone@1"]), "phone@1");
+    // Nothing is asked for by an empty value, of a real phone, of a device that is made for the
+    // booking, or of one that is named.
+    assert_eq!(from("", &ios), Value::Null);
+    assert_eq!(from("shop", &["--kind", "device"]), Value::Null);
+    let named = booked("shop", &["--session", &a, "--revision", &r]);
+    assert_eq!(named["sessionId"], a);
+    assert!(named.get("match").is_none(), "{named}");
+
+    let listed = |variable: &str, words: &[&str]| {
+        let (origin, server) = hub("200 OK", r#"{"items":[],"status":"unknown","advice":""}"#);
+        let mut command = cli(home.path());
+        command
+            .env("TETHER_HUB_URL", origin)
+            .env("TETHER_FLEET_BASELINE", variable)
+            .arg("devices")
+            .args(words)
+            .arg("--json");
+        invoke(&mut command, 0);
+        let headers = server.join().unwrap().headers;
+        headers.split_once(" HTTP").unwrap().0.to_owned()
+    };
+    for action in ["list", "explain"] {
+        assert!(listed("shop", &[action]).contains("baseline=shop"));
+        let option = listed("shop", &[action, "--baseline", "phone"]);
+        assert!(option.contains("baseline=phone"), "{option}");
+        assert!(!listed("", &[action]).contains("baseline"));
+        assert!(!listed("shop", &[action, "--physical"]).contains("baseline"));
+    }
+    assert!(!listed("shop", &["explain", "--session", &a]).contains("baseline"));
+
+    // A wrong value is the caller's mistake, said with the variable's name before the hub is asked.
+    for words in [
+        &["bookings", "create", BOOKING_ID, "--platform", "ios"][..],
+        &["devices", "list"],
+        &["device", "connect", "one", "--platform", "ios"],
+        &["mcp"],
+    ] {
+        let mut command = cli(home.path());
+        command
+            .env("TETHER_HUB_URL", "http://127.0.0.1:9")
+            .env("TETHER_FLEET_BASELINE", "../shop")
+            .args(words);
+        let said = invoke(&mut command, 2);
+        assert!(said.contains("TETHER_FLEET_BASELINE"), "{words:?}: {said}");
+    }
+}
+
+#[test]
+fn a_device_is_made_only_when_asked_and_only_by_a_hub_that_can() {
+    let home = tempdir().unwrap();
+    let words = ["create", BOOKING_ID, "--platform", "ios", "--create"];
+    let (origin, server) = hub_with(&[CREATES, r#"{"status":"pending"}"#]);
+    bookings(home.path(), &origin, &words, 0);
+    let sent: Value = serde_json::from_slice(&server.join().unwrap()[1].body).unwrap();
+    assert_eq!(sent, json!({"match":{"platform":"ios","create":true}}));
+    let (origin, server) = hub_with(&[BOOKS]);
+    let error = bookings(home.path(), &origin, &words, 10);
+    assert!(error.contains("Update the hub"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+
+    // A system is installed for it only with a word of its own, and only by a hub that knows it.
+    let words = [&words[..], &["--os-version", "27.1", "--allow-download"]].concat();
+    let (origin, server) = hub_with(&[DOWNLOADS, r#"{"status":"pending"}"#]);
+    bookings(home.path(), &origin, &words, 0);
+    let sent: Value = serde_json::from_slice(&server.join().unwrap()[1].body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"match":{"platform":"ios","osVersion":"27.1","create":true,"allowDownload":true}})
+    );
+    let (origin, server) = hub_with(&[CREATES]);
+    let error = bookings(home.path(), &origin, &words, 10);
+    assert!(error.contains("--allow-download"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn waiting_for_a_booking_ends_with_its_device_its_end_or_its_first_change() {
+    let home = tempdir().unwrap();
+    let wait = |replies: &[&'static str], more: &[&str], code: i32| {
+        let (origin, server) = hub_with(replies);
+        let words = [&["wait", BOOKING_ID][..], more].concat();
+        let said = bookings(home.path(), &origin, &words, code);
+        (said, server.join().unwrap())
+    };
+    let queued = r#"{"status":"pending","queuePosition":2}"#;
+    let (said, requests) = wait(&[queued, queued, r#"{"status":"reserved"}"#], &[], 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&said).unwrap()["status"],
+        "reserved"
+    );
+    let asks = format!("GET /api/v1/bookings/{BOOKING_ID}?wait=5 ");
+    assert!(requests[1].headers.starts_with(&asks));
+
+    let next = r#"{"status":"pending","queuePosition":1}"#;
+    let (said, _) = wait(&[queued, queued, next], &["--any-change"], 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&said).unwrap()["queuePosition"],
+        1
+    );
+    // A device that is being made is one to wait for, and each stage is a change.
+    let creating = r#"{"status":"preparing","creation":{"stage":"creating"}}"#;
+    let booting = r#"{"status":"preparing","creation":{"stage":"booting"}}"#;
+    wait(
+        &[queued, creating, booting, r#"{"status":"reserved"}"#],
+        &[],
+        0,
+    );
+    let (said, _) = wait(&[creating, creating, booting], &["--any-change"], 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&said).unwrap()["creation"]["stage"],
+        "booting"
+    );
+    let failed = r#"{"status":"unavailable","code":"create_failed","creation":{"stage":"failed","reason":"boot"}}"#;
+    wait(&[creating, failed], &[], 11);
+    // Over without a device: the exit status says why, with the code of the hub.
+    wait(&[r#"{"status":"expired","code":"queue_expired"}"#], &[], 11);
+    // Nothing changed in time: the booking is shown as it is.
+    let once = ["--any-change", "--wait-seconds", "1"];
+    let (said, _) = wait(&[queued, queued], &once, 0);
+    assert!(said.contains("pending"), "{said}");
+    for wrong in ["0", "3601", "soon"] {
+        let words = ["wait", BOOKING_ID, "--wait-seconds", wrong];
+        bookings(home.path(), "http://127.0.0.1:9", &words, 2);
+    }
+}
+
+#[test]
+fn a_booking_is_handed_over_and_taken_back_by_its_id() {
+    let home = tempdir().unwrap();
+    let secret = r#"{"secret":"thub_hold_example","allow":["files"],"status":"reserved"}"#;
+    let (origin, server) = hub_with(&[BOOKS, secret]);
+    let words = ["handover", BOOKING_ID, "--allow", "files"];
+    let said = bookings(home.path(), &origin, &words, 0);
+    let reply: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(reply["secret"], "thub_hold_example");
+    assert_eq!(reply["requestId"], BOOKING_ID);
+    let request = &server.join().unwrap()[1];
+    let post = format!("POST /api/v1/bookings/{BOOKING_ID}/handover ");
+    assert!(request.headers.starts_with(&post), "{}", request.headers);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!({"allow":["files"]})
+    );
+
+    let (origin, server) = hub_with(&[BOOKS, r#"{"status":"reserved"}"#]);
+    bookings(home.path(), &origin, &["revoke-handover", BOOKING_ID], 0);
+    let post = format!("POST /api/v1/bookings/{BOOKING_ID}/handover/revoke ");
+    assert!(server.join().unwrap()[1].headers.starts_with(&post));
+
+    let (origin, _server) = hub_with(&[BEFORE]);
+    let error = bookings(home.path(), &origin, &["handover", BOOKING_ID], 10);
+    assert!(error.contains("Update the hub"), "{error}");
+    for allow in ["everything", "baselines"] {
+        let words = ["handover", BOOKING_ID, "--allow", allow];
+        bookings(home.path(), "http://127.0.0.1:9", &words, 2);
+    }
+}
+
+#[test]
+fn direct_holds_are_listed_behind_the_bookings() {
+    let home = tempdir().unwrap();
+    let (origin, _server) = hub_with(&[
+        r#"{"items":[{"requestId":"one"}],"direct":[{"kind":"direct","status":"attached"}]}"#,
+    ]);
+    let said: Value = serde_json::from_str(&bookings(home.path(), &origin, &["list"], 0)).unwrap();
+    assert_eq!(said["items"].as_array().unwrap().len(), 2);
+    assert_eq!(said["items"][1]["kind"], "direct");
 }
 
 /// `tether-fleet admin` with the administrator token, which must never be the API token.
@@ -2726,4 +3488,65 @@ fn admin_needs_its_own_token_and_never_sends_it_in_the_clear() {
     invoke(&mut plain, 2);
     let mut unknown = admin(home.path(), "http://127.0.0.1:9");
     assert!(invoke(unknown.arg("people"), 2).contains("admin takes"));
+}
+
+#[test]
+fn admin_follows_the_events_and_goes_on_after_the_last_one() {
+    let home = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let hub = thread::spawn(move || {
+        let stream = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                      id: s:7\ndata: {\"event\":\"hub.started\",\"text\":\"one\"}\n\n\
+                      id: s:8\ndata: {\"event\":\"hub.reloaded\",\"text\":\"two\"}\n\n\
+                      :\nid: s:12\n\n\
+                      id: s:13\ndata: {\"event\":\"cut";
+        let busy =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let body = r#"{"error":"This needs an administrator token that works now."}"#;
+        let ended = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        [stream, busy, &ended].map(|reply| exchange(&listener, reply).headers)
+    });
+    let mut command = admin(home.path(), &origin);
+    let words = ["events", "--follow", "--since", "1h"];
+    let (printed, said) = invoke_streams(command.args(words), 10);
+    assert_eq!(printed, "one\ntwo\n");
+    assert_eq!(said.matches("Trying again").count(), 1, "{said}");
+    assert!(said.contains("administrator token that works"), "{said}");
+    let asked = hub.join().unwrap();
+    for (headers, last) in asked.iter().zip([None, Some("s:12"), Some("s:12")]) {
+        assert!(
+            headers
+                .starts_with("GET /api/v1/admin/events/stream?since=1h&format=text HTTP/1.1\r\n"),
+            "{headers}"
+        );
+        let sent = (headers.lines()).find_map(|line| line.strip_prefix("last-event-id: "));
+        assert_eq!(sent, last, "{headers}");
+    }
+}
+
+#[test]
+fn admin_does_not_wait_for_a_stream_that_was_never_there() {
+    let home = tempdir().unwrap();
+    for (status, body, code, part) in [
+        ("404 Not Found", r#"{"error":"Nothing here."}"#, 10, "older"),
+        (
+            "429 Too Many Requests",
+            r#"{"error":"Too many listeners."}"#,
+            2,
+            "Too many listeners",
+        ),
+        ("200 OK", r#"{"events":[]}"#, 2, "no stream of events"),
+    ] {
+        let (origin, server) = hub(status, body);
+        let mut command = admin(home.path(), &origin);
+        let (printed, said) = invoke_streams(command.args(["events", "--follow"]), code);
+        assert!(printed.is_empty(), "{printed}");
+        assert!(said.contains(part), "{status}: {said}");
+        server.join().unwrap();
+    }
 }

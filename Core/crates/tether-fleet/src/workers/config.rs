@@ -10,7 +10,8 @@ use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tether_fleet_client::worker::installed::Installed;
-use tether_fleet_client::worker::{Platform, auto};
+use tether_fleet_client::worker::{Platform, auto, save};
+use tether_hub_link::creation::Rules;
 
 pub const MAX_FILE: u64 = 64 * 1024;
 pub const MAX_SLOTS: u8 = 16;
@@ -29,7 +30,22 @@ pub struct WorkersFile {
     pub daemon: Option<PathBuf>,
     #[serde(default)]
     pub limits: Limits,
+    /// The names under which somebody who holds a device through the hub may save it as a new
+    /// version: whole names, or beginnings that end with `*`. None unless the operator lists some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub save: Vec<String>,
+    /// Whether an administrator of the hub may have a version removed that nothing here uses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_remove: bool,
+    /// Whether an administrator of the hub may have Tether on this machine updated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_updates: bool,
+    /// What to keep. A supervisor adds the kinds it learned behind the file's own, in memory.
     pub targets: Vec<Target>,
+    /// The platforms of which a kind is learned from the bookings nothing here answered: the
+    /// file's `learn_kinds` target, which [`WorkersFile::load`] takes out of `targets`.
+    #[serde(skip)]
+    pub learn_kinds: Vec<Platform>,
 }
 
 /// Defaults fit a Mac with 16 GB: 6 GB kept for macOS and the supervisor leaves 10 GB, room for
@@ -45,6 +61,13 @@ pub struct Limits {
     pub ios_gb: f64,
     pub android_gb: f64,
     pub free_disk_gb: f64,
+    /// The memory pressure at which nothing starts ahead of a booking and an unused started device
+    /// is given back. Without it the supervisor stops at `warn` and each worker keeps its own rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<PressureLimit>,
+    /// The share of memory in percent that has to be free before anything starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_memory: Option<u8>,
     pub on_demand: u8,
     /// Slots kept for unstarted devices of one platform, beside `on_demand`.
     pub on_demand_ios: u8,
@@ -74,6 +97,8 @@ impl Default for Limits {
             ios_gb: 3.0,
             android_gb: 4.0,
             free_disk_gb: 30.0,
+            pressure: None,
+            free_memory: None,
             on_demand: 0,
             on_demand_ios: 0,
             on_demand_android: 0,
@@ -90,7 +115,49 @@ impl Default for Limits {
     }
 }
 
+/// The memory pressure at which something waits, in the words `tether serve` has for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PressureLimit {
+    Off,
+    Warn,
+    Critical,
+}
+
+impl PressureLimit {
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Off, Self::Warn, Self::Critical]
+            .into_iter()
+            .find(|limit| limit.word() == text.trim())
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warn => "warn",
+            Self::Critical => "critical",
+        }
+    }
+
+    /// Whether macOS's pressure level `level` (1 normal, 2 warning, 4 critical) reaches it.
+    pub fn reached(self, level: i32) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Warn => level >= 2,
+            Self::Critical => level >= 4,
+        }
+    }
+}
+
+/// The most memory in percent that may be asked to be free.
+pub const MOST_FREE_MEMORY: u8 = 90;
+
 impl Limits {
+    /// The pressure at which the supervisor starts nothing.
+    pub fn pressure_limit(&self) -> PressureLimit {
+        self.pressure.unwrap_or(PressureLimit::Warn)
+    }
+
     /// All slots kept for unstarted devices.
     pub fn on_demand_total(&self) -> u32 {
         u32::from(self.on_demand)
@@ -112,11 +179,80 @@ pub struct Target {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
+    /// What this target's workers may make once a booking asks for it, in place of a baseline.
+    /// They wait without a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<Create>,
+    /// How many workers a `create` target has, waiting and in use together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u8>,
+    #[serde(default)]
     pub ready: u8,
     #[serde(default)]
     pub started: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most: Option<u8>,
+    /// Alone in its target: learn which kinds of device to keep, of these platforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learn_kinds: Vec<Platform>,
+    /// Not of the file: one started device of a kind the supervisor learned.
+    #[serde(skip)]
+    pub learned: bool,
+}
+
+/// An operator's rules for devices that are made on demand, with their one spelling.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "Rules", into = "Rules")]
+pub struct Create {
+    pub rules: Rules,
+    /// The rules as a worker's `--fleet-create` gets them.
+    pub text: String,
+    /// What the slots, the status and the counts call this target. Other rules make another
+    /// name, so a worker that waits with the old ones is no longer wanted.
+    name: String,
+}
+
+impl TryFrom<Rules> for Create {
+    type Error = String;
+
+    fn try_from(rules: Rules) -> Result<Self, String> {
+        rules.check()?;
+        let text = serde_json::to_string(&rules).map_err(|_| "create cannot be read.")?;
+        // The daemon reads no longer text.
+        Rules::parse(&text)?;
+        let digest = tether_service::digest(text.as_bytes());
+        let name = format!("create-{}-{}", rules.platform, &digest[..8]);
+        Ok(Self { rules, text, name })
+    }
+}
+
+impl From<Create> for Rules {
+    fn from(create: Create) -> Self {
+        create.rules
+    }
+}
+
+impl Create {
+    /// The platform of every device these workers make, or `None` when each serves either.
+    pub fn platform(&self) -> Option<Platform> {
+        match (self.rules.ios(), self.rules.android()) {
+            (true, true) => None,
+            (_, android) => Some(if android {
+                Platform::Android
+            } else {
+                Platform::Ios
+            }),
+        }
+    }
+}
+
+/// What one worker starts with.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A baseline as the workers file names it.
+    Baseline(&'a str),
+    /// The rules for a device that is made for a booking.
+    Create(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +262,23 @@ pub enum Started {
 }
 
 impl Target {
+    /// One started device of a learned kind, from its automatic recipe with its digest.
+    pub fn learned(baseline: String) -> Self {
+        Self {
+            baseline,
+            platform: None,
+            model: None,
+            os: None,
+            create: None,
+            slots: None,
+            ready: 1,
+            started: 1.into(),
+            most: None,
+            learn_kinds: Vec::new(),
+            learned: true,
+        }
+    }
+
     pub fn started(&self) -> Started {
         match (&self.started, self.most) {
             (Value::String(word), Some(most)) if word == "learn" => Started::Learn { most },
@@ -147,8 +300,31 @@ impl Target {
         }
     }
 
+    /// How many workers this target wants: free ones for a baseline, all of them for `create`.
+    pub fn wanted(&self) -> u8 {
+        self.slots.unwrap_or(self.ready)
+    }
+
+    pub fn source(&self) -> Source<'_> {
+        match &self.create {
+            Some(create) => Source::Create(&create.text),
+            None => Source::Baseline(&self.baseline),
+        }
+    }
+
+    /// The baseline exactly as named, digest included, or the name of the `create` rules.
+    pub fn recipe(&self) -> &str {
+        match &self.create {
+            Some(create) => &create.name,
+            None => &self.baseline,
+        }
+    }
+
     /// The baseline's name and version, without the digest. Learned counts are kept by this.
     pub fn id(&self) -> &str {
+        if let Some(create) = &self.create {
+            return &create.name;
+        }
         self.baseline
             .split_once('#')
             .map_or(self.baseline.as_str(), |(id, _)| id)
@@ -275,14 +451,22 @@ impl WorkersFile {
             return Err("The workers file is larger than 64 KiB.".into());
         }
         // serde_json reports the line and column only, never the file's text.
-        let file: Self = serde_json::from_slice(&bytes).map_err(|error| {
+        let mut file: Self = serde_json::from_slice(&bytes).map_err(|error| {
             format!(
                 "The workers file is not valid: {}.",
                 error.to_string().replace('`', "")
             )
         })?;
         file.validate()?;
+        file.take_learning();
         Ok(file)
+    }
+
+    /// Takes the `learn_kinds` target out of the others, which each keep something named.
+    fn take_learning(&mut self) {
+        if let Some(index) = (self.targets.iter()).position(|one| !one.learn_kinds.is_empty()) {
+            self.learn_kinds = self.targets.remove(index).learn_kinds;
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -351,6 +535,11 @@ impl WorkersFile {
         gb(l.ios_gb, 0.5, 256.0, "ios_gb")?;
         gb(l.android_gb, 0.5, 256.0, "android_gb")?;
         gb(l.free_disk_gb, 4.0, 100_000.0, "free_disk_gb")?;
+        if (l.free_memory).is_some_and(|share| !(1..=MOST_FREE_MEMORY).contains(&share)) {
+            return Err(format!(
+                "limits.free_memory must be from 1 to {MOST_FREE_MEMORY} percent."
+            ));
+        }
         self.timing()?;
         self.baseline_max_age()?;
         if l.approve.len() > 64
@@ -366,16 +555,89 @@ impl WorkersFile {
                 "limits.approve lists up to 64 tool or action names, such as tap or all.".into(),
             );
         }
-        if self.targets.is_empty() || self.targets.len() > MAX_SLOTS as usize {
-            return Err("List from 1 to 16 targets.".into());
+        if !save::valid_names(&self.save) {
+            return Err(
+                "save lists up to 32 names of baselines without a version, such as shop or qa-*. \
+                 Names that begin with auto- belong to the automatic recipes."
+                    .into(),
+            );
+        }
+        let learning = (self.targets.iter())
+            .filter(|target| !target.learn_kinds.is_empty())
+            .count();
+        if learning > 1 {
+            return Err("List learn_kinds once, with every platform to learn.".into());
+        }
+        if !(1..=usize::from(MAX_SLOTS)).contains(&(self.targets.len() - learning)) {
+            return Err("List from 1 to 16 targets, beside one with learn_kinds.".into());
         }
         for (index, target) in self.targets.iter().enumerate() {
             let at = format!("targets[{index}]");
+            if !target.learn_kinds.is_empty() {
+                let alone = target.baseline.is_empty()
+                    && target.platform.is_none()
+                    && target.model.is_none()
+                    && target.os.is_none()
+                    && target.create.is_none()
+                    && target.slots.is_none()
+                    && target.ready == 0
+                    && target.started.is_null()
+                    && target.most.is_none();
+                if !alone {
+                    return Err(format!(
+                        "{at} has learn_kinds, so it takes nothing else: a learned kind keeps one \
+                         started device."
+                    ));
+                }
+                if (1..target.learn_kinds.len())
+                    .any(|n| target.learn_kinds[..n].contains(&target.learn_kinds[n]))
+                {
+                    return Err(format!("{at}.learn_kinds repeats a platform."));
+                }
+                continue;
+            }
             let kind = [
                 target.platform.is_some(),
                 target.model.is_some(),
                 target.os.is_some(),
             ];
+            if target.create.is_some() {
+                if !target.baseline.is_empty() || kind != [false; 3] {
+                    return Err(format!(
+                        "{at} has create, so it takes no baseline, platform, model or os. The rules \
+                         in create name them."
+                    ));
+                }
+                if target.ready != 0 || !target.started.is_null() || target.most.is_some() {
+                    return Err(format!(
+                        "{at} has create, so it takes slots and no ready, started or most: its \
+                         workers wait without a device."
+                    ));
+                }
+                if !target
+                    .slots
+                    .is_some_and(|slots| (1..=MAX_SLOTS).contains(&slots))
+                {
+                    return Err(format!("{at}.slots must be from 1 to 16."));
+                }
+                if self.targets[..index].iter().any(|t| t.id() == target.id()) {
+                    return Err(format!("{at} repeats a create. List the same rules once."));
+                }
+                if self.serves_either()
+                    && (l.ios == 0 || l.android == 0 || l.ios + l.android < l.total)
+                {
+                    return Err(format!(
+                        "{at} makes devices of any platform, so limits.ios and limits.android must \
+                         be at least 1 and together no less than limits.total."
+                    ));
+                }
+                continue;
+            }
+            if target.slots.is_some() {
+                return Err(format!(
+                    "{at}.slots goes with create. A baseline takes ready."
+                ));
+            }
             if kind == [false; 3] {
                 if target.baseline.is_empty() || target.baseline.len() > 160 {
                     return Err(format!("{at}.baseline needs a baseline such as phone@1."));
@@ -522,6 +784,49 @@ impl WorkersFile {
             Ok(())
         }
     }
+
+    /// Whether a target makes devices of either platform, on the same slots.
+    pub fn serves_either(&self) -> bool {
+        (self.targets.iter())
+            .filter_map(|target| target.create.as_ref())
+            .any(|create| create.platform().is_none())
+    }
+
+    /// The same for a target with `create`: only the daemon of a Mac makes devices on demand.
+    pub fn creates(&self) -> Result<(), &'static str> {
+        if self.own_worker() {
+            Err("has create, which needs the tether command of a Mac to make devices.")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether these workers can run every platform the file learns kinds of.
+    pub fn learns(&self) -> Result<(), &'static str> {
+        if self.own_worker() && self.learn_kinds.contains(&Platform::Ios) {
+            Err("learn_kinds names ios, but iOS simulators need the tether command of a Mac.")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The most devices of a platform.
+    pub fn limit(&self, platform: Platform) -> u8 {
+        match platform {
+            Platform::Ios => self.limits.ios,
+            Platform::Android => self.limits.android,
+        }
+    }
+
+    /// Whether these workers can keep a held device for the supervisor to save, when the file
+    /// allows it.
+    pub fn saves(&self) -> Result<(), &'static str> {
+        if self.own_worker() && !self.save.is_empty() {
+            Err("save needs the tether command of a Mac: these workers cannot save a held device.")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 const OWN_PROGRAM: &str = "tether-fleet";
@@ -576,6 +881,24 @@ mod tests {
     }
 
     #[test]
+    fn slots_for_either_platform_need_a_place_for_each() {
+        let targets = json!([{"create":{"platform":"any","models":["*"],"os":["*"]},"slots":3}]);
+        let ok = file(targets.clone(), json!({"total":3,"ios":3,"android":2})).unwrap();
+        assert!(ok.serves_either());
+        assert_eq!(ok.targets[0].create.as_ref().unwrap().platform(), None);
+        assert!(ok.targets[0].id().starts_with("create-any-"));
+        for bad in [
+            json!({"total":3,"ios":3,"android":0}),
+            json!({"total":3,"ios":1,"android":1}),
+        ] {
+            let said = file(targets.clone(), bad).unwrap_err();
+            assert!(said.contains("devices of any platform"), "{said}");
+        }
+        let one = json!([{"create":{"platform":"ios","models":["*"],"os":["*"]},"slots":3}]);
+        assert!(!file(one, json!({"android":0})).unwrap().serves_either());
+    }
+
+    #[test]
     fn simulators_are_for_the_workers_of_a_mac() {
         let mut file = file(json!([{"baseline":"phone@1","ready":1}]), json!({})).unwrap();
         file.daemon = Some("/usr/local/bin/tether-fleet".into());
@@ -624,6 +947,134 @@ mod tests {
     }
 
     #[test]
+    fn a_target_can_name_what_its_workers_may_make() {
+        let phones = json!({"platform":"ios","models":["apple/iphone-17*"],"os":["26.*"]});
+        let ok = file(
+            json!([{"create": phones, "slots": 2}, {"baseline":"phone@1","ready":1}]),
+            json!({}),
+        )
+        .unwrap();
+        let target = &ok.targets[0];
+        assert_eq!((target.wanted(), ok.targets[1].wanted()), (2, 1));
+        assert_eq!(target.started(), Started::Count(0));
+        let Source::Create(text) = target.source() else {
+            panic!("{:?}", target.source());
+        };
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), phones);
+        assert!(target.id().starts_with("create-ios-") && target.id() == target.recipe());
+        assert!(!target.uses("phone@1"));
+        // Other rules are another target, so a worker with the old ones is not kept.
+        let other = json!({"platform":"ios","models":["apple/iphone-17*"],"os":["27.*"]});
+        let changed = file(json!([{"create": other, "slots": 2}]), json!({})).unwrap();
+        assert_ne!(changed.targets[0].id(), target.id());
+        // The file reads back as it was.
+        let again = serde_json::to_value(&ok).unwrap();
+        assert_eq!(again["targets"][0]["create"], phones);
+        for bad in [
+            json!([{"create": phones}]),
+            json!([{"create": phones, "slots": 0}]),
+            json!([{"create": phones, "slots": 17}]),
+            json!([{"create": phones, "slots": 1, "ready": 1}]),
+            json!([{"create": phones, "slots": 1, "started": 1}]),
+            json!([{"create": phones, "slots": 1, "baseline": "phone@1"}]),
+            json!([{"create": phones, "slots": 1, "platform": "ios"}]),
+            json!([{"create": phones, "slots": 1}, {"create": phones, "slots": 1}]),
+            json!([{"create": {"platform":"ios","models":["*"]}, "slots": 1}]),
+            json!([{"create": {"platform":"ios","models":["iPhone 17"],"os":["*"]}, "slots": 1}]),
+            json!([{"baseline":"phone@1", "slots": 1}]),
+            json!([{"baseline":"phone@1", "ready": 1, "slots": 1}]),
+        ] {
+            assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn one_target_can_say_which_platforms_learn_their_kinds() {
+        let phone = json!({"baseline":"phone@1","ready":1});
+        let both = json!({"learn_kinds":["ios","android"]});
+        let mut ok = file(json!([both, phone]), json!({})).unwrap();
+        // The file reads back as it was.
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap()["targets"][0]["learn_kinds"],
+            both["learn_kinds"]
+        );
+        ok.take_learning();
+        assert_eq!(ok.learn_kinds, [Platform::Ios, Platform::Android]);
+        assert_eq!(ok.targets.len(), 1);
+        assert_eq!(ok.targets[0].id(), "phone@1");
+        ok.daemon = Some("/usr/local/bin/tether-fleet".into());
+        assert!(ok.learns().is_err());
+        ok.learn_kinds = vec![Platform::Android];
+        assert!(ok.learns().is_ok());
+        // It takes no place of the 16.
+        let mut many = (1..=16)
+            .map(|n| json!({"baseline":format!("phone@{n}"),"ready":1}))
+            .collect::<Vec<_>>();
+        many.push(both.clone());
+        assert!(file(json!(many), json!({})).is_ok());
+        for bad in [
+            json!([both]),
+            json!([phone, both, {"learn_kinds":["ios"]}]),
+            json!([phone, {"learn_kinds":["ios","ios"]}]),
+            json!([phone, {"learn_kinds":[]}]),
+            json!([phone, {"learn_kinds":["watchos"]}]),
+            json!([phone, {"learn_kinds":true}]),
+            json!([phone, {"learn_kinds":["ios"],"ready":1}]),
+            json!([phone, {"learn_kinds":["ios"],"started":1}]),
+            json!([{"baseline":"phone@1","ready":1,"learn_kinds":["ios"]}]),
+            json!([phone, {"baseline":"pad@1","ready":1,"learned":true}]),
+        ] {
+            assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_allows_saving_held_devices_under_listed_names_alone() {
+        let with = |save: Value| {
+            let value = json!({"version":1,"hub":"https://hub.example.com",
+                "pool":"/Users/someone/pool","state":"/Users/someone/state",
+                "tokens":"/Users/someone/tokens","save":save,
+                "targets":[{"baseline":"phone@1","ready":1}]});
+            let file: WorkersFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            file.validate().map(|()| file)
+        };
+        let mut file = with(json!(["shop", "qa-*"])).unwrap();
+        assert_eq!(file.save, ["shop", "qa-*"]);
+        for bad in [
+            json!(["shop@1"]),
+            json!(["Shop"]),
+            json!(["auto-iphone-17-27-0"]),
+            json!("shop"),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        file.daemon = Some("/usr/local/bin/tether-fleet".into());
+        assert!(file.saves().is_err());
+        file.save.clear();
+        assert!(file.saves().is_ok());
+        assert!(!serde_json::to_string(&file).unwrap().contains("save"));
+    }
+
+    #[test]
+    fn the_hub_removes_and_updates_nothing_unless_the_file_says_so() {
+        let read = |more: Value| {
+            let mut value = json!({"version":1,"hub":"https://hub.example.com",
+                "pool":"/Users/someone/pool","state":"/Users/someone/state",
+                "tokens":"/Users/someone/tokens","targets":[{"baseline":"phone@1","ready":1}]});
+            (value.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<WorkersFile>(value)
+        };
+        let silent = read(json!({})).unwrap();
+        assert!(!silent.remote_remove && !silent.hub_updates);
+        let written = serde_json::to_string(&silent).unwrap();
+        assert!(!written.contains("remote_remove") && !written.contains("hub_updates"));
+        assert!(read(json!({"remote_remove": true})).unwrap().remote_remove);
+        assert!(read(json!({"remote_remove": "yes"})).is_err());
+        assert!(read(json!({"hub_updates": true})).unwrap().hub_updates);
+        assert!(read(json!({"hub_updates": "0.8.0"})).is_err());
+    }
+
+    #[test]
     fn an_age_is_a_whole_number_of_days_or_hours() {
         assert_eq!(age("12h", "x").unwrap(), Duration::from_secs(12 * 3600));
         assert_eq!(age("3650d", "x").unwrap().as_secs(), 3650 * 24 * 3600);
@@ -653,6 +1104,9 @@ mod tests {
             json!({"on_demand":3}),
             json!({"boots":0}),
             json!({"free_disk_gb":1}),
+            json!({"free_memory":0}),
+            json!({"free_memory":91}),
+            json!({"pressure":"warning"}),
             json!({"idle":"5s"}),
             json!({"fill_delay":"10"}),
             json!({"approve":["tap tap"]}),
@@ -704,9 +1158,28 @@ mod tests {
         let l = &file.limits;
         assert_eq!((l.on_demand_ios, l.on_demand_android), (0, 0));
         assert_eq!((l.learn_after, l.stalled_factor), (3, 3));
+        assert_eq!((l.pressure, l.free_memory), (None, None));
+        assert_eq!(l.pressure_limit(), PressureLimit::Warn);
+        let written = serde_json::to_string(l).unwrap();
+        assert!(!written.contains("pressure") && !written.contains("free_memory"));
         let timing = file.timing().unwrap();
         assert_eq!(timing.resume_after, Duration::from_secs(60));
         assert_eq!(timing.stalled_after, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_pressure_limit_is_reached_from_its_level_on() {
+        for (word, reached) in [
+            ("off", [false, false, false]),
+            ("warn", [false, true, true]),
+            ("critical", [false, false, true]),
+        ] {
+            let limit = PressureLimit::parse(word).unwrap();
+            assert_eq!([1, 2, 4].map(|level| limit.reached(level)), reached);
+            let read: PressureLimit = serde_json::from_value(json!(word)).unwrap();
+            assert_eq!((read, limit.word()), (limit, word));
+        }
+        assert_eq!(PressureLimit::parse("warning"), None);
     }
 
     #[test]

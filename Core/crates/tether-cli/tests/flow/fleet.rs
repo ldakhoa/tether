@@ -55,6 +55,9 @@ struct Hub {
     interrupt: Option<(&'static str, i32, bool)>,
     gate: Option<Barrier>,
     waits: Mutex<VecDeque<(&'static str, Admission)>>,
+    /// The hub's answer to a booking when no device is left; the token names no feature when null.
+    /// A device is held once and is busy from then on.
+    booking_refusal: Value,
     log: Mutex<Vec<(String, Value)>>,
 }
 
@@ -81,6 +84,7 @@ impl Default for Hub {
             interrupt: None,
             gate: None,
             waits: Mutex::default(),
+            booking_refusal: Value::Null,
             log: Mutex::default(),
         }
     }
@@ -120,6 +124,11 @@ impl Hub {
 
     fn holds(&self) -> usize {
         self.count(":hold")
+    }
+
+    fn used(&self, row: &Value) -> bool {
+        let letter = &row["sessionId"].as_str().unwrap()[..1];
+        self.count(&format!("{letter}:hold")) > 0
     }
 
     async fn seen(&self, action: &str) {
@@ -247,6 +256,14 @@ impl Hub {
                             text: agent::NETWORK_READY.into(),
                         }
                     }
+                    agent::FLOW_NETWORK => Reply::Done {
+                        text: match request.flow_network().unwrap() {
+                            None => agent::NETWORK_CONTROL_READY,
+                            Some(true) => agent::NETWORK_OFFLINE,
+                            Some(false) => agent::NETWORK_ONLINE,
+                        }
+                        .into(),
+                    },
                     agent::PREPARE_CAPTURE => {
                         assert!(request.arguments.is_empty());
                         Reply::Done {
@@ -359,6 +376,11 @@ impl Hub {
             self.device(socket, id).await;
             return;
         }
+        if let Some((_, device)) = path.split_once("/attach?sessionId=") {
+            self.device(socket, &device.replacen("&revision=", "?revision=", 1))
+                .await;
+            return;
+        }
         // A run that launches an app asks what the hub adds to it. The traces leave this out.
         if path == "/api/v1/launch-defaults" {
             let items = if self.launch_defaults.is_null() {
@@ -405,9 +427,28 @@ impl Hub {
             assert!(socket.read_u8().await.is_err());
             return;
         }
-        let (status, response) = if self.refuse == "storage-full"
-            && path.ends_with("/video/chunks/0")
-        {
+        let (status, response) = if path == "/api/v1/token" {
+            let features = if self.booking_refusal.is_null() {
+                json!([])
+            } else {
+                json!(["booking-match"])
+            };
+            (
+                200,
+                json!({"kind":"device","scope":"control","hub":{"features":features}}),
+            )
+        } else if let Some(booking) = path.strip_prefix("/api/v1/bookings/") {
+            if booking.ends_with("/cancel") {
+                (200, json!({"status":"cancelled"}))
+            } else if let Some(device) = self.devices.iter().find(|row| !self.used(row)) {
+                (
+                    200,
+                    json!({"status":"reserved","sessionId":device["sessionId"],"revision":device["revision"]}),
+                )
+            } else {
+                (409, self.booking_refusal.clone())
+            }
+        } else if self.refuse == "storage-full" && path.ends_with("/video/chunks/0") {
             (507, json!({"error":PRIVATE}))
         } else if path == self.refuse
             || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
@@ -434,7 +475,13 @@ impl Hub {
                         );
                         return;
                     }
-                    (200, json!({"items":initial.unwrap_or(&self.devices)}))
+                    let mut items = initial.unwrap_or(&self.devices).clone();
+                    if !self.booking_refusal.is_null() {
+                        for row in &mut items {
+                            row["busy"] = json!(self.used(row));
+                        }
+                    }
+                    (200, json!({ "items": items }))
                 }
                 "/api/v1/builds/7" => (200, self.build.clone()),
                 "/api/v1/runs" => (201, json!({"id":RUN})),
@@ -613,7 +660,7 @@ fn cancellation_during_setup_or_input_closes_all_holds_and_aborts_the_record() {
         );
         if !second {
             assert_eq!(ran.json()["exit_code"], ran.code);
-            assert!(ran.stderr.contains("cancelling fleet run"));
+            assert!(ran.stderr.contains("cancelling the run"));
             let xml = std::fs::read_to_string(world.folder().join("cancelled.xml")).unwrap();
             assert_eq!(ran.json()["release_unconfirmed"], true);
             assert!(xml.contains("Fleet device release"));
@@ -1042,11 +1089,16 @@ fn service_tiers_go_to_supported_simulators_before_any_install_and_to_run_metada
         ("iOS", "17.0", "shutdown", false),
         ("Android", "35.0", "booted", false),
         ("android", "36.0", "shutdown", false),
+        // Its Mac offers tiers, and an emulator has no contacts or push to keep.
+        ("Android", "15", "shutdown", false),
     ] {
         let mut hub = Hub::default();
         if platform.eq_ignore_ascii_case("android") {
             hub.devices[0]["kind"] = json!("emulator");
             hub.build["platform"] = json!("android");
+        }
+        if version == "15" {
+            hub.devices[0]["serviceTiers"] = json!(["stock", "lean", "slim"]);
         }
         hub.devices[0]["platform"] = json!(platform);
         hub.devices[0]["osVersion"] = json!(version);
@@ -1081,6 +1133,53 @@ fn service_tiers_go_to_supported_simulators_before_any_install_and_to_run_metada
         }
         assert!(trace.actions().contains(&"A:install_app"));
         assert!(!trace.actions().contains(&"A:restart_device"));
+    }
+}
+
+#[test]
+fn a_service_tier_goes_to_an_emulator_whose_mac_offers_it() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = |offered: bool| {
+        let mut hub = Hub::default();
+        hub.devices[0]["kind"] = json!("emulator");
+        hub.build["platform"] = json!("android");
+        hub.devices[0]["platform"] = json!("Android");
+        hub.devices[0]["osVersion"] = json!("15");
+        hub.devices[0]["state"] = json!("shutdown");
+        if offered {
+            hub.devices[0]["serviceTiers"] = json!(["stock", "lean", "slim"]);
+        }
+        hub
+    };
+    for offered in [true, false] {
+        let args = [
+            "run.yml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--service-tier",
+            "lean",
+            "--keep",
+            "youtube",
+        ];
+        let (ran, trace) = hub(offered).run(&world, &args, &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        let expected = if offered {
+            json!({"admission":"immediate","serviceTier":{"name":"lean","keep":["youtube"]}})
+        } else {
+            json!({"admission":"immediate"})
+        };
+        assert_eq!(trace.payload(":boot_device"), &expected);
+        assert_eq!(ran.stderr.contains("has no service tiers"), !offered);
+        if !offered {
+            // Asked to insist, the run takes no device that cannot.
+            let strict = [&args[..], &["--strict-tier"]].concat();
+            let (ran, trace) = hub(offered).run(&world, &strict, &[]);
+            assert_ne!(ran.code, 0);
+            assert!(!trace.actions().contains(&"A:boot_device"));
+        }
     }
 }
 
@@ -1185,6 +1284,9 @@ fn preflight_rejects_conflicts_unsafe_targets_and_unsupported_late_steps() {
         vec!["--record-hub", "https://hub.example.com"],
         vec!["--hub", "https://hub.example.com"],
         vec!["--timeout", "1", "--within", "2"],
+        vec!["--reset", "phone"],
+        vec!["--reset", "device", "--reset", "app"],
+        vec!["--reset", "device", "--retries", "1"],
     ] {
         let mut args = vec!["run.yml"];
         args.extend_from_slice(&flags);
@@ -1210,6 +1312,7 @@ fn preflight_rejects_conflicts_unsafe_targets_and_unsupported_late_steps() {
         vec!["--keep", "news"],
         vec!["--session", &id],
         vec!["--parallel", "1"],
+        vec!["--reset", "device"],
         vec!["--hub", "http://example.com"],
         vec!["--hub", "http://127.0.0.1/private"],
     ] {
@@ -3259,6 +3362,228 @@ fn an_older_hub_or_mac_is_named_before_any_step_and_a_file_address_before_any_ho
         assert_eq!(ran.code, 2);
         assert!(format!("{}{}", ran.stdout, ran.stderr).contains("file:"));
         assert!(trace.actions().is_empty(), "no device was held");
+    }
+}
+
+#[test]
+fn a_flow_takes_its_held_device_offline_and_brings_it_back_after_a_failure_too() {
+    let world = allow();
+    file(
+        &world,
+        "offline.yaml",
+        "steps:\n  - network: offline\n  - back\n",
+    );
+    for fails in [false, true] {
+        let hub = Hub {
+            refuse: if fails { "go_back" } else { "" },
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &["offline.yaml", "--device", "Test A"], &[]);
+        assert_eq!(ran.code == 0, !fails, "{} {}", ran.stdout, ran.stderr);
+        assert_eq!(
+            trace.actions(),
+            [
+                "A:hold",
+                "A:check_flow",
+                "A:flow_network",
+                "A:flow_network",
+                "A:go_back",
+                "A:flow_network",
+                "A:disconnect_device"
+            ]
+        );
+        assert_eq!(trace.payload(":check_flow"), &json!({"network":true}));
+        let asked: Vec<_> = (trace.0.iter())
+            .filter(|(path, _)| path == "A:flow_network")
+            .map(|(_, arguments)| arguments.clone())
+            .collect();
+        assert_eq!(
+            asked,
+            [json!({}), json!({"offline":true}), json!({"offline":false})]
+        );
+    }
+}
+
+/// A device that its Mac makes for a hold and deletes after it.
+fn disposable(letter: &str) -> Value {
+    let mut row = row(letter);
+    row["revision"] = json!(letter.to_lowercase().repeat(43));
+    row["capabilities"] = json!(["single_use"]);
+    row
+}
+
+/// A hub with disposable devices, which has no other one when each was held.
+fn disposables(letters: &[&str]) -> Hub {
+    Hub {
+        devices: letters.iter().map(|letter| disposable(letter)).collect(),
+        booking_refusal: json!({"error":"The device is busy.","code":"device_busy","retryable":true}),
+        ..Hub::default()
+    }
+}
+
+#[test]
+fn a_device_reset_gives_each_flow_a_new_device_before_the_last_one_goes() {
+    let world = allow();
+    for name in ["one.yml", "two.yml", "three.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let (ran, trace) = disposables(&["A", "B", "C"]).run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "three.yml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--reset",
+            "device",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let mut expected = Vec::new();
+    for (letter, last) in [("A", None), ("B", Some("A")), ("C", Some("B"))] {
+        for action in ["hold", "check_flow", "install_app", "check_flow"] {
+            expected.push(format!("{letter}:{action}"));
+        }
+        // The build was proven on the new device, so the last one may go.
+        expected.extend(last.map(|last| format!("{last}:disconnect_device")));
+        expected.push(format!("{letter}:go_back"));
+    }
+    expected.push("C:disconnect_device".into());
+    assert_eq!(trace.actions(), expected);
+    assert_eq!(
+        ran.stderr.matches("a new device for the next flow").count(),
+        2
+    );
+    let bookings: Vec<_> = (trace.0.iter())
+        .filter(|(path, _)| path.starts_with("/api/v1/bookings/"))
+        .collect();
+    assert_eq!(bookings.len(), 2, "{bookings:?}");
+    for (_, asked) in bookings {
+        assert_eq!(
+            asked["match"],
+            json!({"platform":"ios","kind":"simulator","osVersion":"18.5","capabilities":"single_use"})
+        );
+        assert_eq!(asked["waitSeconds"], 0);
+    }
+}
+
+#[test]
+fn a_flow_without_a_new_device_runs_no_step_on_the_used_one() {
+    let world = allow();
+    for name in ["one.yml", "two.yml", "three.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let too_old = Hub {
+        booking_refusal: Value::Null,
+        ..disposables(&["A", "B"])
+    };
+    for (hub, said) in [
+        (
+            disposables(&["A"]),
+            "No other disposable device like the held one is free",
+        ),
+        (too_old, "This hub does not know"),
+    ] {
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "one.yml",
+                "two.yml",
+                "three.yml",
+                "--device",
+                "Test A",
+                "--reset",
+                "device",
+                "--admission-timeout",
+                "0",
+                "--no-record",
+            ],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+        );
+        assert!(ran.stderr.contains(said), "{}", ran.stderr);
+        let report = ran.json();
+        let status: Vec<_> = (report["flows"].as_array().unwrap().iter())
+            .map(|flow| flow["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(status, ["passed", "failed", "failed"]);
+    }
+
+    // A device that stays after its hold cannot be reset this way: nothing is held.
+    let mut stays = Hub::default();
+    stays.devices[0]["revision"] = json!("a".repeat(43));
+    let (ran, trace) = stays.run(
+        &world,
+        &["one.yml", "--device", "Test A", "--reset", "device"],
+        &[],
+    );
+    assert_ne!(ran.code, 0);
+    assert!(
+        ran.stdout.contains("needs disposable simulators"),
+        "{}",
+        ran.stdout
+    );
+    assert!(trace.actions().is_empty(), "{trace:?}");
+
+    // The app reset is what a run does without the option.
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &["one.yml", "two.yml", "--reset", "app", "--no-record"],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:check_flow",
+            "A:go_back",
+            "A:go_back",
+            "A:disconnect_device"
+        ]
+    );
+}
+
+#[test]
+fn a_device_that_cannot_go_offline_is_said_before_any_step() {
+    let world = allow();
+    file(
+        &world,
+        "offline.yaml",
+        "steps:\n  - back\n  - network: offline\n",
+    );
+    let unavailable = agent::NETWORK_UNAVAILABLE;
+    let too_old = agent::NETWORK_TOO_OLD;
+    for (tool, refusal, wants) in [
+        (agent::FLOW_NETWORK, unavailable, unavailable),
+        (agent::FLOW_NETWORK, PRIVATE, unavailable),
+        ("check_flow", too_old, too_old),
+        ("check_flow", PRIVATE, "This flow uses network."),
+    ] {
+        let hub = Hub {
+            refuse: tool,
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &["offline.yaml", "--device", "Test A"], &[]);
+        assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+        let text = format!("{}{}", ran.stdout, ran.stderr);
+        assert!(text.contains(wants), "{text}");
+        assert!(!text.contains(PRIVATE), "the Mac's own text is never shown");
+        let refused = format!("A:{tool}");
+        let mut expected = vec!["A:hold", "A:check_flow"];
+        expected.extend((tool != "check_flow").then_some(&*refused));
+        expected.push("A:disconnect_device");
+        assert_eq!(trace.actions(), expected);
     }
 }
 

@@ -51,6 +51,16 @@ impl Team {
         STANDARD.decode(picture.png.as_bytes()).ok()
     }
 
+    /// The picture of each person who has one, by the id comments name.
+    pub(crate) fn author_pictures(&self) -> crate::library::Pictures {
+        (self.people.iter())
+            .filter_map(|person| {
+                let picture = person.picture.as_ref()?;
+                Some((person.id.clone(), picture.path(&person.id)))
+            })
+            .collect()
+    }
+
     /// Where the pictures are, for the people who have one: by the id builds and comments name
     /// and by the id device sessions name.
     pub fn person_pictures(&self) -> Value {

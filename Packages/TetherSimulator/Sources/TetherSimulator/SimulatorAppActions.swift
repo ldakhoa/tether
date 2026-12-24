@@ -133,6 +133,11 @@ enum SimulatorAppActions {
 
     private static let errorMarker = "An error was encountered processing the command"
 
+    /// Whether iOS refused a notification because nobody has allowed the app to show any.
+    static func needsNotificationPermission(_ output: ProcessOutput) -> Bool {
+        output.standardError.contains("Source is not authorized")
+    }
+
     /// The few lines of `simctl`'s message that say something, without the "(domain=…, code=…)"
     /// header and the "Underlying error" lines, each said once.
     static func summary(of message: String) -> String {
@@ -404,9 +409,14 @@ extension SimulatorSession: AppActionsSession {
             throw DeviceError.operationFailed("Could not save the notification to send it: \(error.localizedDescription)")
         }
         defer { try? FileManager.default.removeItem(at: file) }
-        try await perform(
-            SimulatorAppActions.pushArguments(udid: udid, bundleID: bundleID, payloadFile: file),
-            failure: "Could not send the notification to \(bundleID) on \(device.name)")
+        let sent = try await simctl.run(
+            SimulatorAppActions.pushArguments(udid: udid, bundleID: bundleID, payloadFile: file), timeout: .seconds(60))
+        guard let problem = SimulatorAppActions.problem(in: sent) else { return }
+        // A held device recognizes the first half of this sentence.
+        throw DeviceError.operationFailed(
+            SimulatorAppActions.needsNotificationPermission(sent)
+                ? "\(bundleID) is not allowed to show notifications on \(device.name). Grant its notifications permission, then send it again."
+                : "Could not send the notification to \(bundleID) on \(device.name): \(problem)")
     }
 
     /// Changes simulator permissions through TCC or `simctl privacy`.
@@ -491,8 +501,15 @@ extension SimulatorSession: AppActionsSession {
 
     private var permissionStore: SimulatorPermissionsStore? {
         guard let path = bridgeDevice.info().dataPath, !path.isEmpty else { return nil }
-        return SimulatorPermissionsStore(
-            dataPath: URL(filePath: path, directoryHint: .isDirectory), simctl: simctl, udid: device.id.rawValue)
+        let guest = SimulatorGuest(simctl: simctl, udid: device.id.rawValue)
+        var store = SimulatorPermissionsStore(
+            dataPath: URL(filePath: path, directoryHint: .isDirectory), simctl: simctl, udid: guest.udid)
+        if device.platform == .iOS || device.platform == .iPadOS {
+            store.changeInGuest = { change, apps in
+                try await SimulatorUtilityHelper.changeNotificationSettings(change, of: apps, in: guest)
+            }
+        }
+        return store
     }
 
     private func requirePermissionStore() throws -> SimulatorPermissionsStore {

@@ -14,7 +14,9 @@ use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde_json::{Map, Value, json};
 use tether_core::tools::Tool as LocalTool;
 use tether_hub_link::agent::{
-    CAPTURE_READY, MAX_REQUEST, NETWORK_READY, PREPARE_CAPTURE, PREPARE_NETWORK, Request,
+    CAPTURE_READY, FLOW_NETWORK, MAX_REQUEST, NETWORK_CONTROL_READY, NETWORK_INTERRUPTED,
+    NETWORK_LED_HERE, NETWORK_NOT_OFFLINE, NETWORK_NOT_ONLINE, NETWORK_OFFLINE, NETWORK_ONLINE,
+    NETWORK_READY, NETWORK_TOO_OLD, NETWORK_UNAVAILABLE, PREPARE_CAPTURE, PREPARE_NETWORK, Request,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -244,7 +246,8 @@ pub(super) fn fleet_request(tool: LocalTool, args: Value) -> Option<Request> {
 pub(crate) fn known_refusal(tool: &str, message: &str) -> Option<&'static str> {
     use tether_hub_link::agent::{
         APP_CONTROL_DECLINED, APP_CONTROL_FILE_URL, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
-        APP_CONTROL_NOT_INSTALLED, DEVICE_STOPPED, LAUNCH_NOT_INSTALLED, TYPING_CHOICE_TOO_OLD,
+        APP_CONTROL_NOT_INSTALLED, APP_REMOVAL_NOBODY, DEVICE_STOPPED, LAUNCH_NOT_INSTALLED,
+        REINSTALL_FAILED, REINSTALL_NOT_POSSIBLE, TYPING_CHOICE_TOO_OLD,
     };
     use tether_hub_link::protocol::{APP_CONTROL_FLOW_REFUSED, APP_CONTROL_STEP_REFUSED};
     tether_core::tools::reach::refusal(message)
@@ -258,28 +261,72 @@ pub(crate) fn known_refusal(tool: &str, message: &str) -> Option<&'static str> {
                 APP_CONTROL_HOLD_ENDED,
                 APP_CONTROL_FILE_URL,
                 APP_CONTROL_NOT_INSTALLED,
+                APP_REMOVAL_NOBODY,
+                REINSTALL_NOT_POSSIBLE,
+                REINSTALL_FAILED,
                 LAUNCH_NOT_INSTALLED,
                 TYPING_CHOICE_TOO_OLD,
                 DEVICE_STOPPED,
+                NETWORK_TOO_OLD,
+                NETWORK_UNAVAILABLE,
+                NETWORK_LED_HERE,
+                NETWORK_NOT_OFFLINE,
+                NETWORK_NOT_ONLINE,
+                NETWORK_INTERRUPTED,
             ]
             .into_iter()
             .find(|sentence| message == *sentence)
         })
 }
 
+/// What a held device is asked for a flow's `network` steps: a check without a state.
+pub(super) fn network_request(offline: Option<bool>) -> Request {
+    let mut arguments = Map::new();
+    if let Some(offline) = offline {
+        arguments.insert("offline".into(), json!(offline));
+    }
+    Request {
+        tool: FLOW_NETWORK.into(),
+        arguments,
+    }
+}
+
+/// Whether the Mac confirmed what [`network_request`] asked, else the sentence for the person.
+/// Only a sentence this client knows is passed on.
+pub(super) fn network_confirmed(
+    offline: Option<bool>,
+    answer: Result<&str, &str>,
+) -> Result<(), &'static str> {
+    let (expected, failure) = match offline {
+        None => (NETWORK_CONTROL_READY, NETWORK_UNAVAILABLE),
+        Some(true) => (NETWORK_OFFLINE, NETWORK_NOT_OFFLINE),
+        Some(false) => (NETWORK_ONLINE, NETWORK_NOT_ONLINE),
+    };
+    match answer {
+        Ok(text) if text == expected => Ok(()),
+        Ok(_) => Err(failure),
+        Err(CONNECTION_LOST) => Err(CONNECTION_LOST),
+        Err(message) => Err(known_refusal(FLOW_NETWORK, message).unwrap_or(failure)),
+    }
+}
+
 /// What to tell the person when the check before a flow's first step did not pass. The hub's own
 /// sentence about a Mac that is too old is kept. A hub that does not know the steps refuses
 /// them as an unknown build, so a flow that needs them says which side may be too old.
-pub(crate) fn check_refusal(reason: Option<&str>, app_control: &[&str]) -> String {
-    if reason == Some(tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED) {
-        return tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED.into();
+pub(crate) fn check_refusal(reason: Option<&str>, named_steps: &[&str]) -> String {
+    let too_old = [
+        tether_hub_link::protocol::APP_CONTROL_FLOW_REFUSED,
+        NETWORK_TOO_OLD,
+    ];
+    if let Some(sentence) = too_old.into_iter().find(|known| reason == Some(*known)) {
+        return sentence.into();
     }
-    if app_control.is_empty() {
+    if named_steps.is_empty() {
         return "Cannot verify the build, app or host support. No steps ran.".into();
     }
     format!(
         "Cannot verify the build, app or host support. This flow uses {}, which the hub and the Mac must both be new enough for. Update them, or remove those steps. No steps ran.",
-        app_control.join(", ")
+        named_steps.join(", ")
     )
 }
 
@@ -309,7 +356,7 @@ pub(super) fn validate_fleet(flow: &super::Flow, secrets: &super::Bindings) -> R
             ));
         }
         let supported = match &step.action {
-            Action::Assert(_) | Action::Swipe(_) => true,
+            Action::Assert(_) | Action::Swipe(_) | Action::Network { .. } => true,
             Action::Call {
                 tool,
                 args,
@@ -449,10 +496,12 @@ fn run_connected(
         return Err("Clearing app data requires --allow-clear-state. No steps ran.".into());
     }
     let app_control = flow.app_control_steps();
+    let network = flow.has_network_steps();
     if target.is_some()
         || policy.build_id.is_some()
         || flow.has_launch_variables()
         || !app_control.is_empty()
+        || network
     {
         if cancel.is_cancelled() {
             return Err("Replay cancelled.".into());
@@ -460,6 +509,9 @@ fn run_connected(
         let mut arguments = Map::new();
         if !app_control.is_empty() {
             arguments.insert("appControl".into(), json!(true));
+        }
+        if network {
+            arguments.insert("network".into(), json!(true));
         }
         if flow.has_launch_variables() {
             arguments.insert("requiresIos".into(), json!(true));
@@ -484,18 +536,33 @@ fn run_connected(
         if matches!(check, Err(CONNECTION_LOST)) {
             return Err(CONNECTION_LOST.into());
         }
+        if check == Err(NETWORK_TOO_OLD) {
+            return Err(NETWORK_TOO_OLD.into());
+        }
         if verify && check.as_deref() != Ok("build-ready") {
             return Err("Cannot confirm this installation. Install the chosen build on this hold and check the host version before verifying. No reset attempted.".into());
         }
         if !verify && !matches!(check.as_deref(), Ok("flow-ready")) {
-            return Err(check_refusal(check.err(), &app_control));
+            let mut named = app_control;
+            named.extend(network.then_some("network"));
+            return Err(check_refusal(check.err(), &named));
         }
     }
     prepare_device(cancel, call, target.is_some())?;
+    if network {
+        let answer = call(network_request(None));
+        network_confirmed(None, answer.as_deref().map_err(|reason| *reason))?;
+    }
     let case = runner::connected(flow, cancel, secrets, |dispatch| {
         let request = match dispatch {
             runner::Dispatch::Operation(tool, args) => fleet_request(tool, args)
                 .ok_or_else(|| super::Problem::environment("Unsupported fleet operation."))?,
+            runner::Dispatch::Network(offline) => {
+                let answer = call(network_request(Some(offline)));
+                network_confirmed(Some(offline), answer.as_deref().map_err(|reason| *reason))
+                    .map_err(super::Problem::environment)?;
+                return Ok(String::new());
+            }
             runner::Dispatch::Activity(number, step, outcome) => {
                 if let Err(reason) = observe(number, outcome, call) {
                     if let Some(group) = watch
@@ -1032,6 +1099,147 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("example://open"), "{message}");
+    }
+
+    /// Runs a flow that goes offline and then fails or not. The Mac answers each network request
+    /// with `answer`.
+    fn offline(
+        steps: &str,
+        answer: impl Fn(&Value) -> Result<&'static str, &'static str>,
+    ) -> (Result<Value, String>, Vec<String>) {
+        let mut calls = Vec::new();
+        let result = connected(
+            Source::Inline(format!("steps: [{steps}]")),
+            &CancellationToken::new(),
+            None,
+            FleetPolicy::default(),
+            |request| {
+                let arguments = json!(request.arguments);
+                calls.push(match request.tool.as_str() {
+                    FLOW_NETWORK => format!("{FLOW_NETWORK} {arguments}"),
+                    tool => tool.to_owned(),
+                });
+                match request.tool.as_str() {
+                    "check_flow" => {
+                        assert_eq!(arguments, json!({"network":true}));
+                        Ok("flow-ready".into())
+                    }
+                    PREPARE_NETWORK => Ok(NETWORK_READY.into()),
+                    FLOW_NETWORK => answer(&arguments).map(str::to_owned),
+                    "go_back" => Ok("Done.".into()),
+                    "press_button" => Err("The device operation failed."),
+                    tool => panic!("unexpected {tool}"),
+                }
+            },
+        );
+        (result.map(|result| json!(result)), calls)
+    }
+
+    fn mac(arguments: &Value) -> Result<&'static str, &'static str> {
+        Ok(match arguments.get("offline") {
+            None => NETWORK_CONTROL_READY,
+            Some(Value::Bool(true)) => NETWORK_OFFLINE,
+            _ => NETWORK_ONLINE,
+        })
+    }
+
+    #[test]
+    fn a_flow_goes_offline_after_a_check_and_never_leaves_the_device_there() {
+        let check = format!("{FLOW_NETWORK} {{}}");
+        let cut = format!("{FLOW_NETWORK} {{\"offline\":true}}");
+        let back = format!("{FLOW_NETWORK} {{\"offline\":false}}");
+        for (steps, ran, passed) in [
+            (
+                "{network: offline}, back, {network: online}, back",
+                vec![&*cut, "go_back", &*back, "go_back"],
+                true,
+            ),
+            (
+                "{network: offline}, back",
+                vec![&*cut, "go_back", &*back],
+                true,
+            ),
+            (
+                "{network: offline}, {button: home}, back",
+                vec![&*cut, "press_button", &*back],
+                false,
+            ),
+        ] {
+            let (result, calls) = offline(steps, mac);
+            let result = result.unwrap();
+            assert_eq!(result["isError"] != true, passed, "{result}");
+            assert_eq!(calls[..3], ["check_flow", PREPARE_NETWORK, &*check]);
+            assert_eq!(calls[3..], ran, "{steps}");
+        }
+    }
+
+    #[test]
+    fn a_device_that_cannot_go_offline_runs_no_step() {
+        for (answer, said) in [
+            (Err(NETWORK_UNAVAILABLE), NETWORK_UNAVAILABLE),
+            (Err(NETWORK_LED_HERE), NETWORK_LED_HERE),
+            (Err("sensitive"), NETWORK_UNAVAILABLE),
+            (Ok("Done."), NETWORK_UNAVAILABLE),
+            (Err(CONNECTION_LOST), CONNECTION_LOST),
+        ] {
+            let (result, calls) = offline("back, {network: offline}", |_| answer);
+            assert_eq!(result.unwrap_err(), said);
+            assert_eq!(calls.len(), 3, "{calls:?}");
+        }
+        // A Mac or a hub that is too old is named before the device is touched at all.
+        for (answer, wants) in [
+            (NETWORK_TOO_OLD, NETWORK_TOO_OLD),
+            ("sensitive", "This flow uses network"),
+        ] {
+            let mut calls = 0;
+            let result = connected(
+                Source::Inline("steps: [back, {network: offline}]".into()),
+                &CancellationToken::new(),
+                None,
+                FleetPolicy::default(),
+                |request| {
+                    calls += 1;
+                    assert_eq!(request.tool, "check_flow");
+                    Err(answer)
+                },
+            );
+            let message = result.unwrap_err();
+            assert!(message.contains(wants), "{message}");
+            assert!(!message.contains("sensitive"));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn a_network_the_mac_did_not_confirm_fails_the_flow() {
+        // Not offline: the next step does not run, and the device is brought back all the same.
+        let (result, calls) = offline("{network: offline}, back", |arguments| {
+            if arguments["offline"] == true {
+                Err(NETWORK_NOT_OFFLINE)
+            } else {
+                mac(arguments)
+            }
+        });
+        let result = result.unwrap().to_string();
+        assert!(result.contains(NETWORK_NOT_OFFLINE), "{result}");
+        assert!(!calls.contains(&"go_back".to_owned()));
+        assert!(calls.last().unwrap().ends_with("{\"offline\":false}"));
+
+        // Every step passed, but the network had come back by itself.
+        let asked = std::cell::Cell::new(0);
+        let (result, calls) = offline("{network: offline}, back", |arguments| {
+            if arguments["offline"] == false {
+                asked.set(asked.get() + 1);
+                if asked.get() == 1 {
+                    return Err(NETWORK_INTERRUPTED);
+                }
+            }
+            mac(arguments)
+        });
+        let result = result.unwrap();
+        assert_eq!(result["isError"], true);
+        assert!(result.to_string().contains(NETWORK_INTERRUPTED), "{result}");
+        assert_eq!((asked.get(), calls.len()), (2, 7));
     }
 
     #[test]

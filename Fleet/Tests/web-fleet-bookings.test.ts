@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
+import { HubRefusal, hubRequest } from '../Web/src/hubRequest.ts';
+
+test('only administrators get all holds and bookings, and viewers have no token actions', () => {
+  assert.deepEqual(sessionViews(false, true).map(x => x.value), ['list', 'grid']);
+  assert.deepEqual(sessionViews(false, false).map(x => x.value), ['list', 'grid', 'mine']);
+  assert.deepEqual(sessionViews(true, false).map(x => x.value), ['list', 'grid', 'mine', 'holds', 'bookings']);
+});
+
+const hold = { id: 'first', holder: 'Alex', state: 'held', host: 'desk', host_name: 'Desk',
+  device_name: 'Phone', token: 'one', run: 'nightly' };
+const waiting = { ...hold, id: 'second', state: 'waiting', host: null, host_name: null, device_name: null };
+const other = { ...hold, id: 'third', token: 'two', run: 'morning' };
+
+test('a waiting hold can match its run or token without matching any Mac', () => {
+  assert.equal(describeHold(waiting), 'Alex · Any device · Any Mac');
+  const groups = releaseGroups([hold, waiting, other, { ...hold, state: 'ending', id: 'old' }], hold);
+  assert.deepEqual(groups.map(group => [group.value, group.rows.map(row => row.id)]), [
+    ['one', ['first']], ['token', ['first', 'second']], ['run', ['first', 'second']],
+    ['host', ['first', 'third']], ['all', ['first', 'second', 'third']],
+  ]);
+});
+
+test('releasing a group sends only the reviewed IDs, even if another hold starts on the Mac', async t => {
+  const rows = [hold, other];
+  const group = releaseGroups(rows, hold).find(group => group.value === 'host')!;
+  rows.push({ ...hold, id: 'replacement' });
+  const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/api/v1/admin/holds/release');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.deepEqual(JSON.parse(options.body), { holds: ['first', 'third'], yes: true, reason: 'Maintenance' });
+    return Response.json({ id: 'job', items: [], settled: false }, { status: 202 });
+  });
+  assert.equal((await releaseReviewed(group.rows, ' Maintenance ')).id, 'job');
+  assert.throws(() => releaseReviewed([], ''));
+  assert.throws(() => releaseReviewed([{ ...hold, state: 'ending' }], ''));
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('a lost release reply or a stale selection never triggers another release', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error(); });
+  await assert.rejects(releaseReviewed([hold], ''), /Check before trying again/);
+  assert.equal(fetch.mock.callCount(), 1);
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'Nothing was released.' }, { status: 404 }));
+  await assert.rejects(releaseReviewed([hold], ''), /Nothing was released/);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+const mine = { kind: 'booking', requestId: 'night #2', token: { id: 'first' }, status: 'attached',
+  leaseSeconds: 300, maxLeaseSeconds: 1200 };
+
+test('renew sends the new total, and cancel names the token even for two identical request IDs', async t => {
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    sent.push([path, JSON.parse(options.body)]);
+    return Response.json({ status: 'attached' });
+  });
+  assert.equal(canRenew(mine), true);
+  assert.equal(canRenew({ ...mine, status: 'pending' }), false);
+  assert.equal(canRenew({ ...mine, leaseSeconds: 1200 }), false);
+  for (const total of [0, 300, 300.5, 1201, NaN]) assert.throws(() => changeBooking(mine, 'renew', total));
+  assert.throws(() => changeBooking({ ...mine, kind: 'direct' }, 'cancel'));
+  await changeBooking(mine, 'renew', 900);
+  await changeBooking({ ...mine, token: { id: 'other' } }, 'cancel');
+  assert.deepEqual(sent, [
+    ['/api/account/bookings/night%20%232/renew', { tokenId: 'first', leaseSeconds: 900 }],
+    ['/api/account/bookings/night%20%232/cancel', { tokenId: 'other' }],
+  ]);
+});
+
+test('a hub refusal, a missing route and an unreadable proxy reply are distinct from an empty list', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ holds: [] }));
+  const read = () => hubRequest('/api/v1/admin/holds');
+  assert.deepEqual(await read(), { holds: [] });
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'Only administrators can do this.' }, { status: 403 }));
+  await assert.rejects(read(), error => error instanceof HubRefusal && error.status === 403 && error.message === 'Only administrators can do this.');
+  fetch.mock.mockImplementation(async () => new Response('', { status: 404 }));
+  await assert.rejects(read(), /does not have this page/);
+  fetch.mock.mockImplementation(async () => new Response('<html>Sign in</html>'));
+  await assert.rejects(read(), /unreadable/);
+});

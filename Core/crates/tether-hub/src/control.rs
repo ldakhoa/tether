@@ -20,7 +20,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::CancellationToken;
 
 use crate::fleet::{HostFeatures, Shared};
-use crate::log;
 use crate::store::HostRecord;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -108,22 +107,36 @@ pub async fn run(
                     baselines: lists(tether_hub_link::protocol::FEATURE_BASELINES),
                     sessions: lists(FEATURE_SESSIONS),
                     confirm_sessions: lists(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS),
+                    unwanted_devices: lists(tether_hub_link::protocol::FEATURE_UNWANTED_DEVICES),
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
                     transfer_session: lists(FEATURE_TRANSFER_SESSION),
                     manage_devices: lists(tether_hub_link::protocol::FEATURE_MANAGE_DEVICES),
                     device_agent: lists(FEATURE_DEVICE_AGENT),
                     app_control: lists(tether_hub_link::protocol::FEATURE_APP_CONTROL),
+                    service_except: lists(tether_hub_link::protocol::FEATURE_SERVICE_EXCEPT),
+                    android_tiers: lists(tether_hub_link::protocol::FEATURE_ANDROID_TIERS),
+                    guest_tools: lists(tether_hub_link::protocol::FEATURE_GUEST_TOOLS),
+                    flow_network: lists(tether_hub_link::protocol::FEATURE_FLOW_NETWORK),
                     restart_with_build: lists(
                         tether_hub_link::protocol::FEATURE_RESTART_WITH_BUILD,
                     ),
+                    restart_settings: lists(tether_hub_link::protocol::FEATURE_RESTART_SETTINGS),
+                    saves_baselines: lists(tether_hub_link::protocol::FEATURE_SAVE_BASELINE),
                     agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
                     single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
                     lease_idle: lists(tether_hub_link::protocol::FEATURE_LEASE_IDLE),
+                    keeps_nothing: lists(tether_hub_link::protocol::FEATURE_KEEP_NOTHING),
+                    creates: lists(tether_hub_link::protocol::FEATURE_CREATE_DEVICE),
                     lease_files: lists(tether_hub_link::protocol::FEATURE_LEASE_FILES),
                     lease_ports: lists(tether_hub_link::protocol::FEATURE_LEASE_PORTS),
+                    lease_port_list: lists(tether_hub_link::protocol::FEATURE_LEASE_PORT_LIST),
                     lease_adb: lists(tether_hub_link::protocol::FEATURE_LEASE_ADB),
+                    lease_commands: lists(tether_hub_link::protocol::FEATURE_LEASE_COMMANDS),
+                    lease_screen: lists(tether_hub_link::protocol::FEATURE_LEASE_SCREEN),
+                    lease_egress: lists(tether_hub_link::protocol::FEATURE_LEASE_EGRESS),
                     lab_devices: lists(tether_hub_link::lab::FEATURE_LAB_DEVICES),
+                    lab_builds: lists(tether_hub_link::lab::FEATURE_LAB_BUILDS),
                     components: lists(tether_hub_link::protocol::FEATURE_COMPONENTS),
                     updates: lists(tether_hub_link::protocol::FEATURE_UPDATES),
                     updating: lists(tether_hub_link::protocol::FEATURE_UPDATING),
@@ -160,10 +173,13 @@ pub async fn run(
         cancel.clone(),
         close.clone(),
     ) else {
-        log(&format!(
-            "Mac {} was removed or given a new token before it said hello; refused it",
-            record.id
-        ));
+        crate::log_open(
+            crate::LogLevel::Info,
+            &format!(
+                "Mac {} was removed or given a new token before it said hello; refused it",
+                record.id
+            ),
+        );
         shared.notices.events.record_detail(
             crate::journal::Event::Refused,
             None,
@@ -177,7 +193,10 @@ pub async fn run(
         .await;
         return;
     };
-    log(&format!("Mac {} connected", record.id));
+    crate::log_open(
+        crate::LogLevel::Info,
+        &format!("Mac {} connected", record.id),
+    );
     let mut supported = vec![
         FEATURE_LOAD.to_owned(),
         FEATURE_SESSIONS.to_owned(),
@@ -198,6 +217,9 @@ pub async fn run(
     }
     if features.baselines {
         supported.push(tether_hub_link::protocol::FEATURE_BASELINES.to_owned());
+    }
+    if features.creates {
+        supported.push(tether_hub_link::protocol::FEATURE_CREATE_DEVICE.to_owned());
     }
     if reports_events {
         supported.push(tether_hub_link::protocol::FEATURE_EVENTS.to_owned());
@@ -285,6 +307,7 @@ pub async fn run(
                             Ok(HostMessage::Events { events, dropped }) => {
                                 if reports_events {
                                     shared.note_warmed(&record.id, connection, &events);
+                                    crate::http::saves_ended(&shared, &events);
                                     shared.operations.reports.receive(
                                         &shared.notices.events,
                                         &crate::operations::host_events::Sender {
@@ -300,9 +323,15 @@ pub async fn run(
                                 }
                             }
                             Ok(message) => {
-                                let report = confirm && matches!(message, HostMessage::Devices { .. });
+                                let report = matches!(message, HostMessage::Devices { .. });
                                 handle(&shared, &record.id, connection, message);
-                                if report {
+                                if report && let Some(reply) = shared.unwanted_devices(&record.id, connection)
+                                    && !send(&mut sink, &cancel, text(&reply)).await
+                                {
+                                    ended = "went away";
+                                    break;
+                                }
+                                if report && confirm {
                                     let Some(reply) = shared.confirmed_sessions(&record.id, connection) else { break };
                                     if !send(&mut sink, &cancel, text(&reply)).await {
                                         ended = "went away";
@@ -328,7 +357,7 @@ pub async fn run(
         .closing(connection, crate::operations::close_code(ended));
     shared.disconnect_host(&record.id, connection);
     shared.components.lost(connection);
-    log(&format!("Mac {} {ended}", record.id));
+    crate::log_open(crate::LogLevel::Info, &format!("Mac {} {ended}", record.id));
 }
 
 fn text(message: &HubMessage) -> Message {
@@ -339,6 +368,10 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
     match message {
         HostMessage::Runtimes { inventory } => shared.set_runtimes(id, connection, inventory),
         HostMessage::Baselines { report } => shared.set_baselines(id, connection, report),
+        HostMessage::Catalog { report } => shared.set_catalog(id, connection, report),
+        HostMessage::Creation { booking, progress } => {
+            shared.note_creation(id, connection, &booking, progress);
+        }
         HostMessage::Devices { devices, capacity } => {
             // First, so that whoever waits is woken by the devices and sees both.
             shared.set_capacity(id, connection, capacity);
@@ -381,6 +414,9 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
         }
         HostMessage::ScreenPreviewAnswer { request, jpeg } => {
             shared.answer_preview(id, connection, request, jpeg.as_deref());
+        }
+        HostMessage::BaselineRemoval { request, answer } => {
+            shared.answer_removal(id, connection, request, answer);
         }
         // A repeated hello, or a newer Mac's message this hub does not know: neither needs an
         // answer, and the link stays up.

@@ -10,6 +10,10 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+plist = { workspace = true, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+rawzip = "=0.5.3"
+rustix = { version = "=1.1.6", features = ["fs", "system"] }
 serde_json.workspace = true
 tether-core.workspace = true
 tether-hub-link = { path = "../tether-hub-link" }

@@ -3,6 +3,21 @@ import Testing
 @testable import TetherDaemonCore
 
 struct FleetWorkerRootTests {
+    @Test func testDeviceNamesAreOptInAndNeverReuseAnID() throws {
+        let ordinary = FleetWorkerRoot.deviceName(environment: [:])
+        let test = FleetWorkerRoot.deviceName(environment: ["TETHER_FLEET_TEST_NAMES": "1"])
+        #if DEBUG
+        let prefix = "TetherTest-Fleet-CI-"
+        #else
+        let prefix = "Fleet-CI-"
+        #endif
+        #expect(ordinary.hasPrefix("Fleet-CI-"))
+        #expect(test.hasPrefix(prefix))
+        let first = try #require(UUID(uuidString: String(ordinary.dropFirst("Fleet-CI-".count))))
+        let second = try #require(UUID(uuidString: String(test.dropFirst(prefix.count))))
+        #expect(first != second)
+    }
+
     @Test func exclusiveAcrossProvidersAndReplenishment() throws {
         let manager = FileManager.default
         let state = manager.temporaryDirectory.appending(path: UUID().uuidString)
@@ -52,7 +67,7 @@ func dedicatedProviderRejectsUnsafeStateBeforeCreatingStorage(option: String) as
     try manager.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? manager.removeItem(at: state) }
 
-    func expectRefusal(_ reason: String, at path: URL) async throws {
+    func expectRefusal(_ reason: String, at path: URL, untrusted: Bool = false) async throws {
         let daemon = try TestDaemon(arguments: [
             "--no-real-devices", "--hub", "http://127.0.0.1:1", "--state-dir", path.path,
             "--fleet-agent-access", "--fleet-agents-only", option, "phone@runtime",
@@ -60,6 +75,10 @@ func dedicatedProviderRejectsUnsafeStateBeforeCreatingStorage(option: String) as
         let event = try await daemon.event("error")
         #expect(event["message"]?.contains(reason) == true)
         #expect(!daemon.output.contains("provisioned"))
+        // One typed line for the log, only when the folder itself cannot be trusted.
+        let lines = daemon.output.split(separator: "\n").filter { $0.contains("root_rejected") }
+        #expect(lines.count == (untrusted ? 1 : 0))
+        #expect(lines.allSatisfy { !$0.contains(path.lastPathComponent) })
     }
 
     do {
@@ -72,11 +91,11 @@ func dedicatedProviderRejectsUnsafeStateBeforeCreatingStorage(option: String) as
     try await expectRefusal("Cannot exclude existing", at: state)
     try manager.removeItem(at: other)
     try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: state.path)
-    try await expectRefusal("Worker state must remain private", at: state)
+    try await expectRefusal("Worker state must remain private", at: state, untrusted: true)
     try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
     let link = state.appending(path: "link")
     try manager.createSymbolicLink(at: link, withDestinationURL: state)
-    try await expectRefusal("Cannot open the private worker", at: link)
+    try await expectRefusal("Cannot open the private worker", at: link, untrusted: true)
     try manager.removeItem(at: link)
     #expect(try manager.contentsOfDirectory(atPath: state.path).isEmpty)
 }

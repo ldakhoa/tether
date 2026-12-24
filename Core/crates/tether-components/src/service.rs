@@ -16,6 +16,11 @@ use crate::{
 /// Operations at once, the waiting ones included. Another is refused as busy.
 const AT_ONCE: usize = 8;
 
+/// [`Request::origin`] of an administrator of the hub.
+pub const ADMINISTRATOR: &str = "administrator";
+/// [`Request::origin`] of a booking that needs a system the Mac lacks.
+pub const BOOKING: &str = "booking";
+
 /// Whose requests this Mac serves (`tether serve --component-installs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Policy {
@@ -42,10 +47,12 @@ impl Policy {
         }
     }
 
-    fn serves(self, origin: &str) -> bool {
+    fn serves(self, origin: &str, action: Action) -> bool {
         match origin {
-            "administrator" => self != Self::Off,
-            // Nothing else is served yet, whatever a newer hub calls it.
+            ADMINISTRATOR => self != Self::Off,
+            // A booking adds what it needs. It never learns what else there is, or removes it.
+            BOOKING => self == Self::Bookings && action == Action::Install,
+            // Nobody else is served, whatever a newer hub calls them.
             _ => false,
         }
     }
@@ -70,7 +77,8 @@ pub struct Service {
     licences: bool,
     notify: Box<Notify>,
     cancel: Cancel,
-    runs: Mutex<VecDeque<Run>>,
+    /// With when each ended.
+    runs: Mutex<VecDeque<(Run, Option<Instant>)>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -110,14 +118,21 @@ impl Service {
         Report {
             policy: self.policy.as_str().into(),
             licences: self.licences,
-            runs: lock(&self.runs).iter().cloned().collect(),
+            runs: lock(&self.runs)
+                .iter()
+                .map(|(run, ended)| Run {
+                    ended_ago: ended.map(|at| at.elapsed().as_secs()),
+                    ..run.clone()
+                })
+                .collect(),
+            machine: None,
         }
     }
 
     /// Answers a hub's [`Action::List`]. Takes as long as the vendors' tools do.
     pub fn list(&self, request: &Request) -> ListAnswer {
         let id = request.id.clone();
-        if !self.policy.serves(&request.origin) {
+        if !self.policy.serves(&request.origin, Action::List) {
             return ListAnswer::refused(id, Reason::InstallsOff);
         }
         let platforms = match request.platform.as_deref() {
@@ -169,18 +184,19 @@ impl Service {
             outcome: None,
             refusal: None,
             size_bytes: None,
+            ended_ago: None,
         };
         let accepted = {
             let mut runs = lock(&self.runs);
             // A repeated request is the same operation.
-            if runs.iter().any(|known| known.id == run.id) {
+            if runs.iter().any(|(known, _)| known.id == run.id) {
                 return;
             }
             let running = runs
                 .iter()
-                .filter(|run| run.state == RunState::Running)
+                .filter(|(run, _)| run.state == RunState::Running)
                 .count();
-            let accepted = if !self.policy.serves(&request.origin) {
+            let accepted = if !self.policy.serves(&request.origin, request.action) {
                 Err(Reason::InstallsOff)
             } else if self.cancel.is_set() {
                 Err(Reason::Stopped)
@@ -189,13 +205,18 @@ impl Service {
             } else {
                 component
             };
+            let mut ended = None;
             if let Err(reason) = &accepted {
                 run.state = RunState::Refused;
                 run.refusal = Some((*reason).into());
+                ended = Some(Instant::now());
             }
-            runs.push_back(run);
+            runs.push_back((run, ended));
             while runs.len() > RUNS {
-                let Some(ended) = runs.iter().position(|run| run.state != RunState::Running) else {
+                let Some(ended) = runs
+                    .iter()
+                    .position(|(run, _)| run.state != RunState::Running)
+                else {
                     break;
                 };
                 runs.remove(ended);
@@ -232,8 +253,11 @@ impl Service {
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut Run)) {
-        if let Some(run) = lock(&self.runs).iter_mut().find(|run| run.id == id) {
+        if let Some((run, ended)) = lock(&self.runs).iter_mut().find(|(run, _)| run.id == id) {
             change(run);
+            if run.state != RunState::Running {
+                ended.get_or_insert_with(Instant::now);
+            }
         }
         (self.notify)(Notice::Changed);
     }
@@ -269,6 +293,7 @@ impl Service {
                     ),
                     accept_licences: self.licences.then_some(LicenceBy::Setting),
                     cancel: &self.cancel,
+                    for_booking: request.origin == BOOKING,
                 };
                 self.manager
                     .install(component, Some(&request.id), &options, &mut progress)

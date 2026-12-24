@@ -66,10 +66,10 @@ func recordTestFlow(
         let device = "FAKE-IPHONE"
         let owner = "first"
 
-        init(beforeDiscard: @escaping @Sendable () async -> Void = {}) async throws {
+        init(disk: DiskFloor? = nil, beforeDiscard: @escaping @Sendable () async -> Void = {}) async throws {
             var devices = FakeBackend.sampleDevices()
             devices[2].state = .booted
-            registry = DeviceRegistry(backends: [FakeBackend(devices: devices)])
+            registry = DeviceRegistry(backends: [FakeBackend(devices: devices)], disk: disk)
             await registry.start()
             await registry.refresh()
             sessions = await DeviceSessions.serving(registry)
@@ -169,16 +169,43 @@ func recordTestFlow(
         #expect(discarded.withLock { $0 } == 1)
     }
 
-    @Test func onlyHeldBootedVirtualDevicesAreRecorded() async throws {
+    @Test func aFullDiskStopsNoVideoThatBeganAndStartsNoOther() async throws {
+        let free = Mutex<UInt64?>(.max)
+        let fixture = try await Fixture(disk: DiskFloor { free.withLock { $0 } })
+        let (device, owner, videos) = (fixture.device, fixture.owner, fixture.videos)
+        try await fixture.start()
+        free.withLock { $0 = 0 }
+        try await Task.sleep(for: .milliseconds(100))
+        let result = await videos.handle(device: device, owner: owner, request: .stop)
+        guard case .finished = result else { Issue.record("Recording did not finish"); return }
+        await videos.discard(owner: owner)
+        #expect(await videos.handle(device: device, owner: owner, request: .start) == .unavailable)
+        #expect(try fixture.contents().isEmpty)
+    }
+
+    @Test func onlyHeldBootedDevicesAreRecorded() async throws {
         let fixture = try await Fixture()
         let videos = fixture.videos
         let owner = fixture.owner
         #expect(await videos.handle(device: fixture.device, owner: owner, request: .start) == .unavailable)
-        for device in ["FAKE-IPAD", "FAKE-PHONE", "missing"] {
+        // A real phone that nobody holds is refused like any other device.
+        #expect(await videos.handle(device: "FAKE-PHONE", owner: owner, request: .start) == .unavailable)
+        for device in ["FAKE-IPAD", "missing"] {
             _ = await fixture.sessions.claimAgent(device, owner: owner)
             #expect(await videos.handle(device: device, owner: owner, request: .start) == .unavailable)
         }
         #expect(try fixture.contents().isEmpty)
+    }
+
+    @Test func aHeldRealPhoneIsRecordedForItsHolderOnly() async throws {
+        let fixture = try await Fixture()
+        let (owner, videos, phone) = (fixture.owner, fixture.videos, "FAKE-PHONE")
+        try #require(await fixture.sessions.claimAgent(phone, owner: owner) == .granted)
+        #expect(await videos.handle(device: phone, owner: "second", request: .start) == .unavailable)
+        #expect(await videos.handle(device: phone, owner: owner, request: .start) == .started)
+        #expect(await fixture.sessions.agentDone(phone, agent: .agent(name: owner)))
+        #expect(await fixture.sessions.finishedCleanup(of: phone))
+        try await fixture.expectCleanup()
     }
 
     @Test func privateSilentMovieCanOnlyBeReadInOrderByItsOwner() async throws {

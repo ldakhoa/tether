@@ -17,6 +17,7 @@ fn accepts_downloads_and_checks_every_destination() {
         ("Notes.app.zip", "build.app.zip"),
         ("notes.APK?app=1", "build.apk"),
         ("release.tar.gz", "build.tgz"),
+        ("Device.IPA", "build.ipa"),
     ] {
         let next = redirect(&uri, &format!("/{path}")).unwrap();
         assert_eq!(next.host(), uri.host());
@@ -28,7 +29,6 @@ fn accepts_downloads_and_checks_every_destination() {
         "https://user@builds.example.com/app",
         "https://builds.example.com:8080/app",
         "https://builds.example.com/Notes.app/",
-        "https://builds.example.com/Device.IPA",
         "https://builds.example.com/x#here",
         "https://127.0.0.1/app",
         "https://[::1]/app",

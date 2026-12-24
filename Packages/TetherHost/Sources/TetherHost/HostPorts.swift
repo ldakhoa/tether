@@ -6,7 +6,7 @@ import TetherCore
 import TetherHubLink
 
 /// Answers what a fleet link asks about the ports of this Mac's simulators and emulators, from
-/// the process table, the emulators' announcements and this Mac's adb key.
+/// the process table, the emulators' announcements and their adb keys.
 public struct HostPorts: DevicePorts {
     /// Who has a socket: asked for every connection, so a burst of them waits its turn here.
     private static let sockets = BlockingReads(name: "tether.device-ports.sockets", atOnce: 4)
@@ -31,8 +31,8 @@ public struct HostPorts: DevicePorts {
         await Self.emulators.read { EmulatorAdb.port(of: DeviceID(id)) } ?? nil
     }
 
-    public func adbSign(_ token: Data) async -> Data? {
-        await Self.emulators.read { EmulatorAdb.sign(token: token) } ?? nil
+    public func adbSign(_ token: Data, for id: String) async -> Data? {
+        await Self.emulators.read { EmulatorAdb.sign(token: token, for: DeviceID(id)) } ?? nil
     }
 }
 

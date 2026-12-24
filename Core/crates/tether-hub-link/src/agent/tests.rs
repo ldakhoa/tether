@@ -304,6 +304,8 @@ struct Mac {
     finish_read: Notify,
     /// The device stopped by itself.
     stopped: AtomicBool,
+    /// Refuses to save the device.
+    keeps: AtomicBool,
     calls: AtomicUsize,
 }
 
@@ -377,6 +379,17 @@ impl DeviceAgent for Mac {
             self.booted.notified().await;
             return Reply::Done {
                 text: "booted".into(),
+            };
+        }
+        if request.tool == SAVE_BASELINE {
+            return if self.keeps.load(Ordering::SeqCst) {
+                Reply::Failed {
+                    message: SAVE_NAME.into(),
+                }
+            } else {
+                Reply::Done {
+                    text: SAVE_BEGAN.into(),
+                }
             };
         }
         assert_eq!(request.tool, "query_ui_tree");
@@ -462,6 +475,78 @@ async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
     );
     assert_eq!(last_action.elapsed(), IDLE);
     released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_that_keeps_nothing_is_neither_shared_nor_recorded_and_goes_on() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    let terms = Terms {
+        keep_nothing: true,
+        ..Terms::default()
+    };
+    tokio::spawn(serve_on(host, mac.clone(), terms));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    for tool in [SHARE, VIDEO_START, SAVE_BASELINE] {
+        request(&mut client, tool).await;
+        assert!(
+            matches!(
+                reply(&mut client).await,
+                Reply::Failed { message } if message == NOTHING_KEPT
+            ),
+            "{tool}"
+        );
+    }
+    // What goes to the caller alone still does.
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+}
+
+async fn save(client: &mut DuplexStream) {
+    let request = json!({"tool":SAVE_BASELINE,"arguments":{"name":"shop@1","save":"5f2a"}});
+    send(client, &request, MAX_REQUEST).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_save_that_began_ends_the_hold_and_a_refused_one_does_not() {
+    let (mut client, mac) = connect().await;
+    mac.keeps.store(true, Ordering::SeqCst);
+    save(&mut client).await;
+    let Reply::Failed { message } = reply(&mut client).await else {
+        panic!("the save was not refused");
+    };
+    assert_eq!(
+        crate::refusal::Code::of_sentence(&message),
+        Some(crate::refusal::Code::BaselineSaveRefused)
+    );
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+
+    mac.keeps.store(false, Ordering::SeqCst);
+    save(&mut client).await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == SAVE_BEGAN));
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_save_names_one_version_and_nothing_else() {
+    let whole = json!({"name":"shop@1","save":"5f2a"});
+    assert!(asked(SAVE_BASELINE, whole).is_some());
+    assert!(asked(SAVE_BASELINE, json!({"name":"shop@1"})).is_some());
+    for bad in [
+        json!({}),
+        json!({"name":"shop"}),
+        json!({"name":"../shop@1"}),
+        json!({"name":"shop@1","save":"a/b"}),
+        json!({"name":"shop@1","save":1}),
+        json!({"name":"shop@1","device":"other"}),
+    ] {
+        assert!(asked(SAVE_BASELINE, bad.clone()).is_none(), "{bad}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -958,7 +1043,7 @@ async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
         mac.revoked
             .store(expected == SessionEnd::RenewalDenied, Ordering::SeqCst);
         let mut trace = local::LeaseTrace::default();
-        let session = run_claimed(&mut host, &mac, false, IDLE, &mut trace);
+        let session = run_claimed(&mut host, &mac, Terms::default(), &mut trace);
         let driver = async {
             assert!(matches!(reply(&mut client).await, Reply::Ready));
             request(&mut client, "boot_device").await;
@@ -985,7 +1070,11 @@ async fn the_hold_ends_after_the_idle_time_the_hub_asked_for() {
         let (mut client, mut host) = duplex(4096);
         let mac = Mac::default();
         let mut trace = local::LeaseTrace::default();
-        let session = run_claimed(&mut host, &mac, false, idle, &mut trace);
+        let terms = Terms {
+            idle,
+            ..Terms::default()
+        };
+        let session = run_claimed(&mut host, &mac, terms, &mut trace);
         let driver = async {
             assert!(matches!(reply(&mut client).await, Reply::Ready));
             // A device action keeps the hold for the same time again.
@@ -1340,6 +1429,44 @@ fn requests_that_need_no_app_control_pass_an_older_mac() {
 }
 
 #[test]
+fn a_mac_that_cannot_cut_a_network_is_refused_before_anything_reaches_it() {
+    let mut flow = app_request("check_flow", json!({"network":true}));
+    assert_eq!(flow.network_refusal(false), Some(NETWORK_TOO_OLD));
+    let mut flow = app_request("check_flow", json!({"network":true,"requiresIos":true}));
+    assert_eq!(flow.network_refusal(true), None);
+    // The flag is the hub's alone, so it is gone before the Mac sees the request.
+    assert_eq!(json!(flow.arguments), json!({"requiresIos":true}));
+    let mut step = app_request(FLOW_NETWORK, json!({"offline":true}));
+    assert_eq!(step.network_refusal(false), Some(NETWORK_TOO_OLD));
+    assert_eq!(step.network_refusal(true), None);
+    assert_eq!(step.flow_network(), Some(Some(true)));
+    for (tool, arguments) in [
+        ("check_flow", json!({})),
+        ("check_flow", json!({"network":false})),
+        ("tap", json!({"ref":"@e1"})),
+    ] {
+        assert_eq!(app_request(tool, arguments).network_refusal(false), None);
+    }
+}
+
+#[test]
+fn a_network_request_is_a_check_or_one_state() {
+    let read = |arguments| app_request(FLOW_NETWORK, arguments).flow_network();
+    assert_eq!(read(json!({})), Some(None));
+    assert_eq!(read(json!({"offline":false})), Some(Some(false)));
+    for arguments in [
+        json!({"offline":"true"}),
+        json!({"online":true}),
+        json!({"offline":true,"device":"other"}),
+    ] {
+        assert_eq!(read(arguments), None);
+    }
+    // It is no step an agent may call by itself.
+    assert!(asked(FLOW_NETWORK, json!({"offline":true})).is_none());
+    assert_eq!(app_request("tap", json!({})).flow_network(), None);
+}
+
+#[test]
 fn a_file_address_is_never_a_link_for_a_held_device() {
     for url in [
         "file:///etc/hosts",
@@ -1451,12 +1578,11 @@ async fn a_hold_whose_device_stopped_does_not_wait_for_its_holder_for_ever() {
     // An idle hold of this hub may last half an hour.
     let mac = Arc::new(Mac::default());
     let (mut client, host) = duplex(4096);
-    tokio::spawn(serve_idle(
-        host,
-        mac.clone(),
-        false,
-        Duration::from_secs(1800),
-    ));
+    let terms = Terms {
+        idle: Duration::from_secs(1800),
+        ..Terms::default()
+    };
+    tokio::spawn(serve_on(host, mac.clone(), terms));
     assert!(matches!(reply(&mut client).await, Reply::Ready));
     mac.stopped.store(true, Ordering::SeqCst);
     let started = Instant::now();

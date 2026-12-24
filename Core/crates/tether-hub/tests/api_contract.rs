@@ -106,6 +106,30 @@ async fn the_guide_describes_every_route_the_hub_answers() {
     );
 }
 
+/// A new route that hands the hub something needs a line in `tether_hub::unkept::ROUTES`: whether
+/// it may take content of a device that was booked with retention `none`.
+#[test]
+fn every_route_that_could_store_something_has_a_decision_for_retention_none() {
+    let action = |id: &str| id.split(" action=").next().unwrap().to_owned();
+    let needed: BTreeSet<String> = routes::table()
+        .iter()
+        .filter(|route| {
+            let socket = |call: &routes::Call| call.status == 101 || call.channel;
+            !route.id.starts_with("GET ") || route.probe_upgrade || route.calls.iter().any(socket)
+        })
+        .map(|route| action(&route.id))
+        .collect();
+    let decided: Vec<String> = (tether_hub::unkept::ROUTES.iter())
+        .map(|(route, _)| (*route).to_owned())
+        .collect();
+    let lines: BTreeSet<String> = decided.iter().cloned().collect();
+    assert_eq!(lines.len(), decided.len(), "a route has two lines");
+    let undecided: Vec<_> = needed.difference(&lines).collect();
+    assert!(undecided.is_empty(), "no decision for {undecided:?}");
+    let unknown: Vec<_> = lines.difference(&needed).collect();
+    assert!(unknown.is_empty(), "the hub has no route {unknown:?}");
+}
+
 /// What differs between the routes an administrator token reaches and the list of those it may.
 /// A route that answers a caller with no sign-in at all is open to everyone and is left out.
 fn reached_by_administrator_tokens(probes: &BTreeMap<(String, Who), u16>) -> Vec<String> {
@@ -281,6 +305,7 @@ fn compare(
                     " /api/grid",
                     " /api/components",
                     " /api/hosts/",
+                    " /api/operations/",
                     " /api/v1/profile/",
                 ]
                 .iter()
@@ -293,6 +318,7 @@ fn compare(
                     "/api/v1/bookings",
                     "/api/v1/lease",
                     "/api/v1/baselines",
+                    "/api/v1/catalog",
                     "/api/v1/launch-defaults",
                     "/api/v1/token",
                     "/api/v1/status",
@@ -346,7 +372,10 @@ fn compare(
         // refusal for a full one.
         let disk = table.iter().any(|r| r.id == **id && r.disk);
         let unproven = full && disk;
-        let unseen = |status: u16| unproven || (disk && status == 507);
+        // What another test shows, because it takes a hub this one does not start.
+        let elsewhere =
+            |status: u16| (table.iter()).any(|r| r.id == **id && r.elsewhere == Some(status));
+        let unseen = |status: u16| unproven || (disk && status == 507) || elsewhere(status);
         for status in documented_statuses
             .difference(&statuses)
             .filter(|status| !unseen(**status))
@@ -460,10 +489,12 @@ fn compare(
                 problems.push(format!("{id}: a {} answer {problem}", reply.status));
             }
         }
-        // `retry-after` comes with 429 for account changes, with the booking of a device whose Mac
-        // is away, and with nothing else the calls can provoke.
+        // `retry-after` comes with 429 for account changes and for command lines that want to be
+        // signed in, with the booking of a device whose Mac is away, and with nothing else the
+        // calls can provoke.
         for reply in &mine {
-            let promised = (reply.status == 429 && id.starts_with("POST /api/account"))
+            let promised = (reply.status == 429
+                && (id.starts_with("POST /api/account") || *id == "POST /api/v1/cli/logins"))
                 || (reply.status == 503
                     && *id == "POST /api/v1/bookings/:id"
                     && reply
@@ -568,7 +599,7 @@ fn names(scope: &str, rows: &[Row], used: Vec<(String, String)>, problems: &mut 
 /// Addresses the hub answers that are not for scripts: the fleet page's buttons, a Mac's browser
 /// page, how Macs connect, the health check and the pages themselves. The guide's
 /// "Other addresses" names them.
-const NOT_FOR_SCRIPTS: [&str; 7] = [
+const NOT_FOR_SCRIPTS: [&str; 8] = [
     "/api/hosts/",
     "/hub/v1/",
     "/h/",
@@ -576,6 +607,7 @@ const NOT_FOR_SCRIPTS: [&str; 7] = [
     "/setup",
     "/accept",
     "/reset",
+    "/confirm-email",
 ];
 
 /// How `http.rs` ends the fleet page's button paths, all below `/api/hosts/:id`, and what stands

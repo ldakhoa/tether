@@ -84,6 +84,8 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
         }
         Action::Swipe(swipe) => parsed.viewport.is_some() && swipe.duration_ms <= 30_000,
         Action::Assert(condition) => condition.timeout(max_wait) <= max_wait,
+        // The page replays one step at a time, so nothing would bring the device back online.
+        Action::Network { .. } => false,
         Action::Scroll { until, .. } => {
             let target = &value["until"];
             parsed.viewport.is_none()
@@ -270,6 +272,7 @@ pub async fn replay(
                     match problem.message.as_str() {
                         super::PASTE_UNCHANGED => report["reason"] = json!("paste-unchanged"),
                         super::TYPING_UNCHANGED => report["reason"] = json!("typing-unchanged"),
+                        super::TYPING_UNFOCUSED => report["reason"] = json!("typing-unfocused"),
                         super::DIRECT_FOCUS => report["reason"] = json!("typing-focus"),
                         super::DIRECT_UNSUPPORTED => report["reason"] = json!("typing-unsupported"),
                         super::DIRECT_UNAVAILABLE => report["reason"] = json!("typing-unavailable"),

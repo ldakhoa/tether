@@ -43,6 +43,74 @@ enum SimulatorCatalog {
         return DeviceCatalog(templates: templates, runtimes: ordered)
     }
 
+    /// Every iPhone and iPad the installed runtimes can run, from the output `parse` reads.
+    /// `integratedScreens` counts the built-in screens of a device type from its bundle.
+    static func blueprints(_ json: Data, metal: Bool, integratedScreens: (String) -> UInt) throws -> [DeviceBlueprint] {
+        let catalog = try parse(json)
+        let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        func rows(_ key: String) -> [String: [String: Any]] {
+            Dictionary(((root?[key] as? [[String: Any]]) ?? []).compactMap { row in
+                (row["identifier"] as? String).map { ($0, row) }
+            }, uniquingKeysWith: { first, _ in first })
+        }
+        let types = rows("devicetypes")
+        let architectures = rows("runtimes").mapValues { ($0["supportedArchitectures"] as? [String]) ?? [] }
+        let forms = types.mapValues { type in
+            SimulatorMapping.form(
+                productFamily: type["productFamily"] as? String,
+                integratedScreens: (type["bundlePath"] as? String).map(integratedScreens) ?? 0)
+        }
+        return catalog.runtimes.filter { $0.platform == .iOS }.flatMap { runtime in
+            catalog.templates.filter { [.iOS, .iPadOS].contains($0.platform) && runtime.supports($0) }.map { template in
+                DeviceBlueprint(
+                    templateID: template.id, runtimeID: runtime.id, platform: template.platform, modelName: template.name,
+                    osVersion: runtime.version,
+                    facts: DeviceFacts(
+                        deviceType: template.id, form: forms[template.id] ?? nil,
+                        architectures: architectures[runtime.id] ?? [], metal: metal),
+                    capabilities: SimulatorMapping.inventoryCapabilities(for: template.platform))
+            }
+        }
+    }
+
+    /// Every iPhone and iPad this Mac's simulator tools know, with the systems each could run once
+    /// they are installed, from the output `parse` reads.
+    static func models(_ json: Data, metal: Bool, integratedScreens: (String) -> UInt) throws -> [DeviceBlueprint] {
+        let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        let types = Dictionary(((root?["devicetypes"] as? [[String: Any]]) ?? []).compactMap { row in
+            (row["identifier"] as? String).map { ($0, row) }
+        }, uniquingKeysWith: { first, _ in first })
+        #if arch(arm64)
+        let architectures = ["arm64"]
+        #else
+        let architectures = ["x86_64"]
+        #endif
+        return try parse(json).templates.compactMap { template in
+            guard [.iOS, .iPadOS].contains(template.platform), let type = types[template.id] else { return nil }
+            // A type without a last system names one far out of reach.
+            let newest = (type["maxRuntimeVersionString"] as? String).flatMap { text in
+                (text.split(separator: ".").first.flatMap { Int($0) } ?? .max) < 1000 ? text : nil
+            }
+            let form = SimulatorMapping.form(
+                productFamily: type["productFamily"] as? String,
+                integratedScreens: (type["bundlePath"] as? String).map(integratedScreens) ?? 0)
+            return DeviceBlueprint(
+                templateID: template.id, runtimeID: "", platform: template.platform, modelName: template.name, osVersion: "",
+                facts: DeviceFacts(deviceType: template.id, form: form, architectures: architectures, metal: metal),
+                capabilities: SimulatorMapping.inventoryCapabilities(for: template.platform),
+                systems: DeviceBlueprint.Systems(oldest: type["minRuntimeVersionString"] as? String, newest: newest))
+        }
+    }
+
+    /// The built-in screens a device type's `capabilities.plist` lists; 0 when it cannot be read.
+    static func integratedScreens(bundlePath: String) -> UInt {
+        let file = URL(filePath: bundlePath).appending(path: "Contents/Resources/capabilities.plist")
+        guard let data = try? Data(contentsOf: file),
+              let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let displays = (root["capabilities"] as? [String: Any])?["displays"] as? [[String: Any]] else { return 0 }
+        return UInt(displays.count(where: { $0["displayType"] as? String == "integrated" }))
+    }
+
     /// A name `simctl create` and Simulator.app accept: not empty, one line.
     static func validatedName(_ name: String) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,6 +169,18 @@ extension SimulatorBackend {
         let simctl = try await simctlOrThrow()
         let output = try await simctl.check(["list", "-j", "devicetypes", "runtimes"], timeout: .seconds(60), operation: "to list device types and runtimes")
         return try SimulatorCatalog.parse(Data(output.standardOutput.utf8))
+    }
+
+    /// Every iPhone and iPad simulator the installed runtimes can run, and after them every model
+    /// with the systems it could run.
+    public func blueprints() async throws -> [DeviceBlueprint] {
+        let simctl = try await simctlOrThrow()
+        let output = try await simctl.check(["list", "-j", "devicetypes", "runtimes"], timeout: .seconds(60), operation: "to list device types and runtimes")
+        let json = Data(output.standardOutput.utf8)
+        return try SimulatorCatalog.blueprints(
+            json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
+            + SimulatorCatalog.models(
+                json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
     }
 
     /// Creates a shut-down simulator after checking the runtime can run the device type, so the
@@ -212,6 +292,12 @@ extension SimulatorBackend {
         let simctl = try await simctlOrThrow()
         try await simctl.check(["erase", id.rawValue], timeout: .seconds(120), operation: "to erase \(device.name)")
         SimulatorBootState.shared.forget(id.rawValue)
+    }
+
+    /// The folder that holds the simulator's `device.plist` and its data, in the device set.
+    public func deviceFootprint(_ id: DeviceID) async -> DeviceFootprint? {
+        guard let path = await dataPath(of: id) else { return nil }
+        return DeviceFootprint(folder: URL(filePath: path, directoryHint: .isDirectory).deletingLastPathComponent())
     }
 
     /// Shuts the simulator down when it is running, then deletes it and its data.

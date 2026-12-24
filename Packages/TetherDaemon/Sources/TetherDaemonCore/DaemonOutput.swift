@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import TetherCore
+import TetherHost
 
 public struct DaemonOutput: Sendable {
     private static let outputLock = Mutex(())
@@ -13,6 +14,7 @@ public struct DaemonOutput: Sendable {
     private let json: Bool
     /// The fleet hub that also hears about the events it takes, once this Mac has joined one.
     let hub = DaemonHubEvents()
+    let refusals = HostRefusals()
 
     public init(json: Bool) {
         self.json = json
@@ -56,9 +58,34 @@ public struct DaemonOutput: Sendable {
 }
 
 extension DaemonOutput {
+    /// What the Mac did with a device nobody uses. Ids and words only, never a path.
+    func idle(_ report: IdleDevices.Report) {
+        switch report {
+        case .shutDown(let id):
+            emit("idle_shutdown", "Shut down \(id.rawValue), which nobody used.", fields: ["device": id.rawValue])
+        case .deleted(let id):
+            emit("idle_deleted", "Deleted \(id.rawValue), which Tether made here and nobody used.", fields: ["device": id.rawValue])
+        case .kept(let id, let reason):
+            emit("idle_kept", "Left the unused \(id.rawValue) alone: \(reason.sentence)",
+                 fields: ["device": id.rawValue, "reason": reason.rawValue])
+        }
+    }
+
     /// A device that is not ready after `BootWatch.usual`, and the stage its boot is in.
     func bootStalled(_ device: DeviceID, stage: String = "booting") {
         emit("boot_stalled", "The device takes longer to start than usual.",
              fields: ["device": device.rawValue, "stage": stage])
+    }
+
+    /// A device that is not made after `BootWatch.usualCreation`, and how it is made.
+    func creationStalled(_ stage: DeviceRegistry.NewDevice) {
+        emit("creation_stalled", "Making a device takes longer than usual.", fields: ["stage": stage.rawValue])
+    }
+
+    /// A disposable worker's device that is not deleted after `BootWatch.usualCleanup`. The device
+    /// sessions tell the hub of a device that stays.
+    func deletionStalled(_ device: DeviceID) {
+        emit("cleanup_stalled", "Deleting the disposable device takes longer than usual.",
+             fields: ["device": device.rawValue, "stage": "delete"])
     }
 }

@@ -2,6 +2,9 @@
 //! own ([`tether_update`]), because it restarts this one. The link passes a hub's request on to
 //! it, tells the hub what the update folder says, and tells the updater, through a note in that
 //! folder, whether the hub is connected and keeps this Mac's devices back.
+//!
+//! A worker of a supervisor reports the same, and starts nothing itself: it leaves the request
+//! with its supervisor ([`tether_update::supervised`]), which updates the machine once.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +13,7 @@ use std::time::Duration;
 
 use tether_service::{Home, Identity, Platform};
 use tether_update::state::{Folder, LinkNote, now};
+use tether_update::supervised::Post;
 use tether_update::{Noted, Progress, Reason, Refused, Report, Request, launch, valid_id};
 use tokio::sync::{Mutex, Notify, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +37,9 @@ pub struct UpdateOptions {
     pub own: PathBuf,
     /// The `tether` of the same installation, which starts an update.
     pub program: PathBuf,
+    /// For a worker, the folder it shares with its supervisor, which then decides instead of
+    /// `allowed`.
+    pub supervisor: Option<Post>,
 }
 
 impl UpdateOptions {
@@ -51,6 +58,21 @@ impl UpdateOptions {
             ),
             program: own.with_file_name("tether"),
             own,
+            supervisor: None,
+        })
+    }
+
+    /// For a worker whose supervisor named their folder in its environment
+    /// ([`tether_update::supervised::VARIABLE`]). None for every other process.
+    pub fn of_this_worker() -> Option<Self> {
+        Post::of_this_worker().and_then(Self::of_a_worker)
+    }
+
+    /// For a worker that shares `supervisor` with its supervisor.
+    pub fn of_a_worker(supervisor: Post) -> Option<Self> {
+        Some(Self {
+            supervisor: Some(supervisor),
+            ..Self::of_this_program(false)?
         })
     }
 }
@@ -129,13 +151,20 @@ impl Updates {
             known.connected = connected;
             known.since = now();
         }
-        let UpdateOptions { folder, own, .. } = self.options.clone();
+        let UpdateOptions {
+            allowed,
+            folder,
+            own,
+            supervisor,
+            ..
+        } = self.options.clone();
         let mut note = LinkNote {
             pid: std::process::id(),
             connected: known.connected,
             since: known.since,
             pauses: self.pauses.load(Ordering::Relaxed),
             noted: known.noted.clone(),
+            worker: supervisor.is_some(),
         };
         let (was_pausing, written) = (known.pausing, known.written);
         let looked = tokio::task::spawn_blocking(move || {
@@ -163,20 +192,25 @@ impl Updates {
             {
                 update.noted = folder.note(&update.id).is_ok();
             }
-            (update, folder.newest(), note.noted, pausing, running)
+            let report = Report {
+                allowed: supervisor.as_ref().map_or(allowed, Post::allows),
+                newest: folder.newest(),
+                update,
+                refused: None,
+                machine: supervisor.as_ref().and_then(Post::machine),
+            };
+            (report, note.noted, pausing, running)
         })
         .await;
-        let Ok((update, newest, noted, pausing, running)) = looked else {
+        let Ok((report, noted, pausing, running)) = looked else {
             return;
         };
         known.noted = noted;
         known.pausing = pausing;
         known.written = running;
         let report = Report {
-            allowed: self.options.allowed,
-            newest,
-            update,
             refused: known.refused.clone(),
+            ..report
         };
         self.latest.send_if_modified(|latest| {
             let changed = *latest != report;
@@ -238,12 +272,17 @@ impl Updates {
         tokio::spawn(async move {
             let id = request.id.clone();
             let refused = match turn {
-                _ if !this.options.allowed => Some(Reason::UpdatesOff),
+                _ if this.options.supervisor.is_none() && !this.options.allowed => {
+                    Some(Reason::UpdatesOff)
+                }
                 Err(_) => Some(Reason::Busy),
                 Ok(turn) => {
-                    let program = this.options.program.clone();
+                    let options = this.options.clone();
                     let asked = tokio::task::spawn_blocking(move || {
-                        let answer = launch::pass_on(&program, &request);
+                        let answer = match &options.supervisor {
+                            Some(supervisor) => supervisor.ask(&request),
+                            None => launch::pass_on(&options.program, &request),
+                        };
                         drop(turn);
                         answer
                     });
@@ -289,6 +328,7 @@ mod tests {
             folder: Folder::at(root.join("Update")),
             program: own.with_file_name("tether"),
             own,
+            supervisor: None,
         }
     }
 
@@ -423,5 +463,69 @@ mod tests {
             cancel.cancel();
             looking.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_worker_names_its_machine_and_leaves_the_request_with_the_supervisor() {
+        let place = tempfile::tempdir().unwrap();
+        let root = place.path().canonicalize().unwrap();
+        let supervisor = Post::at(root.join("supervisor"));
+        supervisor.open(|| "machine-1".into()).unwrap();
+        let updates = Updates::new(UpdateOptions {
+            supervisor: Some(supervisor.clone()),
+            ..options(&root, false)
+        });
+        let ask = |id: &str| {
+            updates.take(Request {
+                id: id.into(),
+                version: tether_update::Version::parse("0.8.0").unwrap(),
+                now: false,
+            });
+        };
+        let mut latest = updates.latest.subscribe();
+        let cancel = CancellationToken::new();
+        let (_status, status) = watch::channel(LinkStatus::Connecting);
+        let looking = tokio::spawn(Arc::clone(&updates).run(status, cancel.clone()));
+        let mut hear = async |id: &str| {
+            let about = |report: &Report| {
+                let refused = report.refused.as_ref();
+                report.machine.is_some() && refused.is_some_and(|refused| refused.id == id)
+            };
+            tokio::time::timeout(Duration::from_secs(60), latest.wait_for(about))
+                .await
+                .expect("an answer in time")
+                .unwrap()
+                .clone()
+        };
+
+        ask("a1");
+        let report = hear("a1").await;
+        assert_eq!(report.machine.as_deref(), Some("machine-1"));
+        assert!(!report.allowed);
+        assert_eq!(
+            report.refused.unwrap().reason,
+            Reason::UpdatedByItsMachine,
+            "its supervisor does not allow it"
+        );
+
+        assert!(supervisor.allow(true));
+        ask("a2");
+        let taken = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if let Some(taken) = supervisor.take() {
+                    return taken;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the request in time");
+        assert_eq!(taken.id, "a2");
+        supervisor.answer("a2", Err(Reason::NoService));
+        let report = hear("a2").await;
+        assert!(report.allowed);
+        assert_eq!(report.refused.unwrap().reason, Reason::NoService);
+        cancel.cancel();
+        looking.await.unwrap();
     }
 }

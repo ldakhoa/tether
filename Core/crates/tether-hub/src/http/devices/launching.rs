@@ -3,13 +3,13 @@
 use std::io;
 use std::time::Duration;
 
-use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, restart, send};
 use tether_hub_link::launch_defaults::NOTE;
 use tether_hub_link::refusal::Code;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::outbound;
-use crate::launch_defaults::Defaults;
+use crate::launch_defaults::{Added, Defaults};
 
 /// Stands for the Mac's reason when the hub does not know it.
 const FAILED: &str =
@@ -19,8 +19,52 @@ const REFUSED: &str =
     "The Mac did not take the arguments or variables of this launch. No app was launched.";
 const CANCELLED: &str = "This launch was cancelled. The app may have started.";
 
-/// The answer of a restart with a build, to which the hub adds that its defaults for the app
-/// were not applied: the Mac installs and launches in one step and takes no settings for it.
+/// Adds the app's defaults to a restart with a build, which carries the app's ID by now and
+/// always starts the app anew. `Err` is a refusal; nothing is sent to the Mac then.
+pub(super) fn add_to_restart(
+    defaults: &Defaults,
+    variables: bool,
+    request: &mut agent::Request,
+) -> Result<Option<Added>, String> {
+    let added = defaults.add(&mut request.arguments, variables)?;
+    request.arguments.remove("terminate_running");
+    if serde_json::to_vec(request).map_or(true, |bytes| bytes.len() > MAX_REQUEST) {
+        return Err(format!(
+            "This restart is too large to send with the hub's launch defaults ({} KiB at most). \
+             Nothing was restarted.",
+            MAX_REQUEST / 1024
+        ));
+    }
+    Ok(added)
+}
+
+/// What the caller reads about a restart whose app has defaults. Of a Mac that was sent any, its
+/// own text is not passed on, only a sentence this hub knows.
+pub(super) fn restart_answer(reply: Reply, added: &Added) -> Reply {
+    match reply {
+        Reply::Done { mut text } => {
+            if added.changed() {
+                text = restart::DONE.to_owned();
+            }
+            text.push('\n');
+            text.push_str(&added.note());
+            Reply::Done { text }
+        }
+        reply if !added.changed() => reply,
+        Reply::Failed { message } if restart::known(&message) => Reply::Failed { message },
+        _ => {
+            let mut message = restart::FAILED.to_owned();
+            if let Some(note) = added.refused_note() {
+                message.push('\n');
+                message.push_str(&note);
+            }
+            Reply::Failed { message }
+        }
+    }
+}
+
+/// The answer of a restart with a build on a Mac that takes no settings for it, to which the hub
+/// adds that its defaults for the app were not applied.
 pub(super) async fn not_applied<S: AsyncRead + Unpin>(
     limit: Duration,
     host: &mut S,
@@ -28,8 +72,8 @@ pub(super) async fn not_applied<S: AsyncRead + Unpin>(
     let mut reply = agent::with_deadline(limit, receive(host, MAX_REPLY)).await??;
     if let Reply::Done { text } = &mut reply {
         text.push_str(&format!(
-            "\n{NOTE} were not applied: restart_with_build starts the app itself. Use launch_app \
-             to start it with them."
+            "\n{NOTE} were not applied: this Mac is too old to take them with a restart. Use \
+             launch_app to start it with them."
         ));
     }
     Ok(reply)
@@ -40,14 +84,17 @@ pub(super) async fn not_applied<S: AsyncRead + Unpin>(
 /// compared with the sentences this hub knows.
 fn refused(message: &str, note: Option<String>) -> Reply {
     // A sentence with a code ends or changes what a client does, and clients compare it as a
-    // whole, so nothing is added to it. After none of these does the app run with the defaults.
-    let known = Code::of_sentence(message).is_some()
-        || matches!(message, agent::LAUNCH_NOT_INSTALLED | agent::UNSUPPORTED);
+    // whole, so nothing is added to it. After none of these does the app run with the defaults,
+    // but it may after a launch that the Mac stopped at its time limit.
+    let known = message != agent::COMMAND_STOPPED
+        && (Code::of_sentence(message).is_some()
+            || matches!(message, agent::LAUNCH_NOT_INSTALLED | agent::UNSUPPORTED));
     let mut message = match message {
         known_sentence if known => known_sentence,
         agent::OPERATION_DENIED => DENIED,
         agent::ARGUMENTS_REFUSED => REFUSED,
         agent::OPERATION_CANCELLED => CANCELLED,
+        agent::COMMAND_STOPPED => agent::COMMAND_STOPPED,
         _ => FAILED,
     }
     .to_owned();
@@ -202,6 +249,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_restart_takes_the_defaults_and_shows_no_text_of_the_mac() {
+        let mut request: agent::Request = serde_json::from_value(json!({
+            "tool": "restart_with_build",
+            "arguments": {"buildId": 1, "bundle_id": "com.example.notes"}
+        }))
+        .unwrap();
+        let added = add_to_restart(&defaults(), true, &mut request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Value::Object(request.arguments.clone()),
+            json!({"buildId": 1, "bundle_id": "com.example.notes",
+                "arguments": {"mode": MODE}, "environment": {"APP_TOKEN": SECRET}})
+        );
+        // The Mac takes what the hub made.
+        assert!(request.operation().is_some());
+
+        let note = "Launch defaults from the hub: arguments mode; variables APP_TOKEN.";
+        let done = Reply::Done {
+            text: format!("Restarted with {SECRET}."),
+        };
+        assert_eq!(
+            text(Some(restart_answer(done, &added))),
+            format!("{}\n{note}", restart::DONE)
+        );
+        let known = failure(restart::INSTALL_STEP_FAILED);
+        assert_eq!(
+            text(Some(restart_answer(known, &added))),
+            restart::INSTALL_STEP_FAILED
+        );
+        for answer in [
+            failure(format!("Cannot start with -mode {MODE}.")),
+            failure(format!("{} {SECRET}", restart::FAILED)),
+            Reply::VideoChunk { data: MODE.into() },
+        ] {
+            let said = text(Some(restart_answer(answer, &added)));
+            assert!(said.starts_with(restart::FAILED), "{said}");
+            assert!(!said.contains(SECRET) && !said.contains(MODE), "{said}");
+        }
+    }
+
     #[tokio::test]
     async fn the_mac_gets_the_values_and_the_answer_names_them_only() {
         let (reply, seen) = launch(
@@ -303,6 +392,10 @@ mod tests {
             Code::of_sentence(&answered(failure(agent::DEVICE_STOPPED)).await),
             Some(Code::DeviceStopped)
         );
+        // The app may run with the defaults after this one, so the caller hears of them too.
+        let stopped = answered(failure(agent::COMMAND_STOPPED)).await;
+        assert_eq!(Code::of_sentence(&stopped), Some(Code::OutcomeUnknown));
+        assert!(stopped.ends_with("variables APP_TOKEN."), "{stopped}");
     }
 
     #[tokio::test]

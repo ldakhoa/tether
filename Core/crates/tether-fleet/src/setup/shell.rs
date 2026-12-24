@@ -40,8 +40,20 @@ fn append(profile: &Path, lines: &str) -> io::Result<()> {
         | OFlags::CLOEXEC
         | OFlags::NOFOLLOW
         | OFlags::NONBLOCK;
-    let mut file = File::from(open(profile, flags, Mode::RUSR | Mode::WUSR)?);
+    let file = File::from(open(profile, flags, Mode::RUSR | Mode::WUSR)?);
+    append_once(file, lines)
+}
+
+fn append_once(mut file: File, lines: &str) -> io::Result<()> {
     flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+    let result = append_locked(&mut file, lines);
+    // A child forked by another thread can still have this descriptor until exec.
+    // Closing our copy alone would leave the profile locked in the meantime.
+    flock(&file, FlockOperation::Unlock)?;
+    result
+}
+
+fn append_locked(file: &mut File, lines: &str) -> io::Result<()> {
     let meta = file.metadata()?;
     if !meta.is_file()
         || meta.nlink() != 1
@@ -52,7 +64,7 @@ fn append(profile: &Path, lines: &str) -> io::Result<()> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut text = String::new();
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(meta.len() + 1)
         .read_to_string(&mut text)?;
     if text.len() as u64 != meta.len() {
@@ -125,6 +137,38 @@ mod tests {
                 .unwrap()
                 .contains("ANDROID_HOME='/Android SDK'")
         );
+    }
+
+    #[test]
+    fn a_copy_of_the_descriptor_does_not_hold_the_lock_on_success_or_refusal() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".zshrc");
+        let file = File::options()
+            .read(true)
+            .append(true)
+            .create_new(true)
+            .open(&profile)
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let lines = exports(Path::new("/Android")).unwrap();
+        append_once(file.try_clone().unwrap(), &lines).unwrap();
+        append(&profile, &lines).unwrap();
+        // A fresh open starts at the beginning. A duplicate shares the old offset.
+        let file = File::options()
+            .read(true)
+            .append(true)
+            .open(&profile)
+            .unwrap();
+        let conflict = exports(Path::new("/Other")).unwrap();
+        let error = append_once(file.try_clone().unwrap(), &conflict).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        append(&profile, &lines).unwrap();
+
+        flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let error = append(&profile, &lines).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(&profile).unwrap(), format!("\n{lines}"));
     }
 
     #[test]

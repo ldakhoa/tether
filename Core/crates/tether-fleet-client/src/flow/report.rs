@@ -143,6 +143,17 @@ impl Case {
         }
     }
 
+    /// What went wrong after the last step. A flow that failed before keeps its own reason and
+    /// gets a note.
+    pub(super) fn fail_after(&mut self, problem: Problem) {
+        if self.problem.is_some() {
+            self.note_step(problem.message);
+        } else {
+            self.status = "failed";
+            self.problem = Some(problem);
+        }
+    }
+
     pub fn fail(&mut self, mut problem: Problem) {
         self.status = "failed";
         if let Some(last) = self.steps.last() {
@@ -194,11 +205,13 @@ impl Case {
     }
 }
 
-/// Adds the flow file's line to each failed check in `evidence` and, when whole lines can be
-/// deleted, the ranges whose removal accepts what the app does now.
+/// Adds to each failed check in `evidence` its line in the flow file, and beside it what the file
+/// asks for there. When whole lines can be deleted, adds the ranges whose removal accepts what the
+/// app does now.
 pub(super) fn locate_failed_checks(evidence: &mut Evidence, lines: &super::import::ExpectLines) {
     let mut failed = Vec::new();
-    for item in &mut evidence.expectations {
+    evidence.expected = vec![Value::Null; evidence.expectations.len()];
+    for (item, expected) in (evidence.expectations.iter_mut()).zip(&mut evidence.expected) {
         let (Some(group), Some(entry)) = (
             item["group"].as_str().map(str::to_owned),
             item["entry"].as_u64().map(|entry| entry as usize),
@@ -207,6 +220,9 @@ pub(super) fn locate_failed_checks(evidence: &mut Evidence, lines: &super::impor
         };
         if let Some(line) = lines.line(&group, entry) {
             item["line"] = json!(line);
+        }
+        if let Some(asked) = lines.expected(&group, entry) {
+            *expected = asked.clone();
         }
         failed.push((group, entry));
     }

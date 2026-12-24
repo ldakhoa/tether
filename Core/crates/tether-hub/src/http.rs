@@ -14,8 +14,11 @@
 //! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
 //! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
+//! | `GET /api/account/bookings`, `POST …/<id>/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
+//! | `GET /api/account/devices/explain`, `/catalog`, `/baselines` | a developer | what their own device tokens may use |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
+//! | `POST /api/operations/bookings/<id>/handover`, `/revoke` | an administrator | a secret with which somebody finishes that booking, or its end |
 //! | `POST /api/hosts/<id>/drain`, `/resume` | an administrator | pause agents on a Mac, or let them in again |
 //! | `POST /api/hosts/<id>/remove` | an administrator | `{"confirm": "<its name>"}` takes a Mac out of the fleet |
 //! | `GET /api/resources?range=1h\|6h\|24h\|7d` | a member | each Mac's load over that time |
@@ -52,6 +55,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use serde_json::json;
 use tether_hub_link::WsByteStream;
+use tether_hub_link::cli_login;
 use tether_hub_link::protocol::{
     CIRCUIT_PATH_PREFIX, CONTROL_PATH, MAX_CIRCUIT_CHUNK, control_socket_config, websocket_config,
 };
@@ -65,10 +69,12 @@ use crate::{ConnectionPermit, accounts, control, page};
 
 mod admin;
 mod browser;
+mod cli_logins;
 mod components;
 mod devices;
 mod hosts;
 mod library;
+pub(crate) mod listening;
 mod logo;
 mod operations;
 mod overview;
@@ -79,7 +85,7 @@ mod sessions;
 mod sign_in_proxy;
 mod watch;
 
-pub(crate) use devices::{BookingEnded, Bookings, watch_release};
+pub(crate) use devices::{BookingEnded, Bookings, saves_ended, watch_release};
 pub(crate) use devices::{DirectHolds, LeaseKeys};
 pub(crate) use watch::Watches;
 
@@ -517,6 +523,7 @@ async fn route(
     if request.method() == Method::GET {
         if path == "/api/v1/devices"
             || path == "/api/v1/baselines"
+            || path == "/api/v1/catalog"
             || path == "/api/v1/launch-defaults"
             || path.starts_with("/api/v1/devices/")
             || path.starts_with("/api/v1/sessions/")
@@ -579,6 +586,11 @@ async fn route(
         return Ok(picture::read(&shared, &request));
     }
     if request.method() == Method::POST
+        && matches!(path.as_str(), cli_login::START | cli_login::TOKEN)
+    {
+        return Ok(cli_logins::command_line(&shared, request, &peer).await);
+    }
+    if request.method() == Method::POST
         && !same_origin(&shared, request.headers())
         && !script_change(&shared, &path, request.headers())
     {
@@ -595,7 +607,14 @@ async fn route(
     let response = match (method.clone(), path.as_str()) {
         (
             Method::GET | Method::HEAD,
-            "/" | "/join" | "/setup" | "/account" | "/accept" | "/reset",
+            "/"
+            | "/join"
+            | "/setup"
+            | "/account"
+            | "/accept"
+            | "/reset"
+            | "/confirm-email"
+            | cli_login::PAGE,
         ) => {
             let account = !matches!(path.as_str(), "/" | "/join");
             secure(&shared, page::html(account, shared.page.as_ref()))
@@ -639,9 +658,29 @@ async fn route(
             secure(&shared, response)
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
+        (Method::GET, "/api/v1/invitations/verify") => {
+            let client = peer.client(request.headers());
+            let token = request
+                .uri()
+                .query()
+                .unwrap_or_default()
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("token="))
+                .unwrap_or_default()
+                .to_owned();
+            invitation(&shared, client, &token).await
+        }
         (Method::POST, "/api/leave") => leave(&shared, request.headers()),
         (Method::GET, "/api/account/readiness") => {
             devices::dashboard_readiness(&shared, &request).await
+        }
+        (
+            Method::GET,
+            "/api/account/devices/explain" | "/api/account/catalog" | "/api/account/baselines",
+        ) => devices::own_devices(&shared, &request).await,
+        (Method::GET, "/api/account/bookings") => devices::own_bookings(&shared, request.headers()),
+        (Method::POST, path) if path.starts_with("/api/account/bookings/") => {
+            devices::own_booking(&shared, request).await
         }
         (Method::GET, path) if path.starts_with("/api/account/logo/") => {
             logo::read(&shared, &request)
@@ -649,6 +688,10 @@ async fn route(
         (Method::POST, "/api/account/logo") => {
             let client = peer.client(request.headers());
             logo::upload(&shared, request, client).await
+        }
+        (Method::GET, "/api/account/cli-logins") => cli_logins::offered(&shared, request.headers()),
+        (Method::POST, "/api/account/cli-logins") => {
+            cli_logins::decide(&shared, request, &peer).await
         }
         (Method::GET, "/api/account") => account(&shared, &request, &peer),
         (Method::POST, "/api/account") => change_account(&shared, request, &peer).await,
@@ -909,6 +952,27 @@ async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
     response
 }
 
+/// Says what an invitation is for before anyone uses it. One that never existed, was used,
+/// withdrawn or has expired gets the same answer, and the secret is written nowhere. It waits its
+/// turn as joining does.
+async fn invitation(shared: &Shared, client: accounts::Client, secret: &str) -> Response<Body> {
+    let Some(_turn) = shared.sign_ins.stranger_turn(client).await else {
+        return account_error(shared, accounts::Error::Busy(1));
+    };
+    match shared.invitation(secret) {
+        Some((role, workspace)) => json_response(
+            shared,
+            StatusCode::OK,
+            json!({ "valid": true, "role": role, "workspace": workspace }),
+        ),
+        None => error(
+            shared,
+            StatusCode::NOT_FOUND,
+            "This invite link is not valid (any more).",
+        ),
+    }
+}
+
 fn leave(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
     if let Some(cookie) = session_cookie(shared, headers) {
         shared.leave(&cookie);
@@ -990,12 +1054,31 @@ fn protected(
 
 fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
     let member = member(shared, request.headers());
+    // Read before the accounts are, as the administrator's token list does.
+    let (connected, seen) = match &member {
+        Some(_) => (shared.connected_hosts(), shared.history.last_seen()),
+        None => Default::default(),
+    };
     let fleet = shared.fleet();
     let mut settings = member.and_then(|member| {
         let mut data = fleet.team.settings(&member.key).ok()?;
         data["other_sessions"] = json!(shared.other_sessions(&member.key));
         Some(data)
     });
+    if let Some(tokens) = settings
+        .as_mut()
+        .and_then(|data| data["tokens"].as_array_mut())
+    {
+        for token in tokens {
+            let used = shared.token_last_used(
+                token["id"].as_str().unwrap_or_default(),
+                token["host"].as_str(),
+                &connected,
+                &seen,
+            );
+            token["last_used"] = json!(used);
+        }
+    }
     if let Some(data) = &mut settings
         && data["profile"]["role"] == "admin"
     {
@@ -1141,6 +1224,24 @@ async fn change_account(
                 Ok(value) => json_response(shared, StatusCode::OK, value),
                 Err(failure) => account_error(shared, failure),
             }
+        }
+        Ok(Ok(accounts::Reply::Letters(value, letters))) => {
+            let sender = shared.clone();
+            // After the answer: how long a relay takes must not say which mail was sent.
+            tokio::spawn(async move {
+                let Some(mailer) = &sender.mailer else {
+                    return;
+                };
+                for letter in &letters {
+                    if !mailer.post(letter).await {
+                        crate::log_open(
+                            crate::LogLevel::Warn,
+                            "the mail relay did not confirm a mail about a change of address",
+                        );
+                    }
+                }
+            });
+            json_response(shared, StatusCode::OK, value)
         }
         Ok(Ok(accounts::Reply::Changed(mut value))) => {
             if let (Some(origin), Some(link)) = (shared.policy.public(), value["link"].as_str()) {

@@ -9,7 +9,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
-| Remember Passcode with Touch ID | No | 4 or 6 digits on a supported Mac with control enabled | No | No |
+| Remember Passcode, with or without Touch ID | No | 4 or 6 digits on a supported Mac with control enabled | No | No |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -19,7 +19,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
 | Slim Simulators (fewer background services; Settings, or `tether settings`) | iOS and iPadOS 18.5 or later; applies when the simulator next starts | No | Ignored | No |
-| [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | Ignored | No |
+| [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | [Where the Mac offers them](fleet-sessions.md#service-tiers-of-android-emulators): bundled Google apps stay off | No |
 | [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional standalone Jev button selection across all apps (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
@@ -40,11 +40,12 @@ sections below it say how simulators, emulators and foldables are managed.
 | Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
 | Take offline with airplane mode (Mac app, browser page, CLI and agents) | No: a simulator uses the Mac's connection | No | Yes | Yes, when connected with USB |
 | [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
+| [Offline steps in a flow](flows.md#testing-without-a-network) | iPhone and iPad simulators held through a fleet, with the optional Mac filter | No | Yes | No |
 | Edit hardware settings, duplicate | Clone or erase while shut down | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), posture presets, hinge angles when the AVD has a sensor, and 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
-| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
+| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions & listing for one app, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions & listing for one app, status bar (Demo Mode), memory warning, media import, Unicode paste |
 | Simulated camera and microphone | Separate front and rear files, Mac camera, placeholder, preview mirroring, movie recording and PCM WAV input for supported capture APIs | No | No | No |
 | Enroll and simulate biometrics | Face ID or Touch ID on supported models | No | Fingerprint touch | No |
 | Change time zone | New processes until reboot | No | Yes | Yes |
@@ -56,7 +57,8 @@ sections below it say how simulators, emulators and foldables are managed.
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, once control is set up | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
-| [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse | No |
+| [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse, and lead the web traffic of an emulator deleted with its hold through the agent's machine | No |
+| [Work inside a held fleet device](fleet-device-control.md#work-inside-the-held-device) (opt-in in the agent) | Apps, permissions, preferences, settings, events, logs and crash reports | No | The same, and commands in its shell (approved at the Mac) | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
 
 ## New system and Xcode releases
@@ -203,28 +205,36 @@ screenshots instead. Audio playback is independent of the lock screen.
 
 On a device with control set up and live keyboard and button support, choose **Unlock…** to press
 Home and open a numeric keypad on the Mac, even if the mirror doesn't show the device's keypad.
-Click one digit at a time. Tether checks that the device still requires a passcode before sending
-each key. Manual entry never saves the passcode. The device decides whether to unlock, and the
-keypad closes when it does. If the device doesn't accept keys, requires the first unlock after
-a restart, or uses a passcode with letters, unlock it on the device itself.
+This also removes digits left in the device's passcode field, for example by a click on the
+mirror. Digits go out in the order you click them, and Tether checks that the device still
+requires a passcode before it sends any. Manual entry never saves the passcode. The device decides
+whether to unlock, and the keypad closes when it does. If the device doesn't accept keys, requires
+the first unlock after a restart, or uses a passcode with letters, unlock it on the device itself.
 
-To remember a code, start with an empty passcode field on the device. Check **Remember
-Passcode** before typing and choose 4 or 6 digits. Use the same number pad once. Tether
-sends the code at the selected length and saves it only after the device reports an unlock.
-If it stays locked, check the device and enter the code again. Tether never retries on its
-own. iOS reports lock state, so Tether cannot distinguish a simultaneous Face ID unlock.
-For other lengths leave the checkbox off and enter the code manually.
+To remember a code, check **Remember Passcode** before typing and choose 4 or 6 digits. Use the
+same number pad once. Tether empties the field on the device, sends the code at the selected
+length in one piece and saves it only after the device reports an unlock. If it stays locked,
+check the code and enter it again. Tether never retries on its own. iOS reports lock state, so
+Tether cannot distinguish a simultaneous Face ID unlock. For other lengths leave the checkbox off
+and enter the code manually.
 
-Choose **Unlock with Touch ID** to use the saved copy once. This requires a team-signed Mac
-app, Secure Enclave and enrolled Touch ID. The Mac’s Keychain stores an encrypted copy for
-this device, separate from Settings → Automation. Choose **Forget Passcode** in the keypad
-to remove it. If you change the enrolled fingerprints, forget the old copy and save it again.
+Leave **Require Touch ID** on to protect the copy with your fingerprint, then choose **Unlock with
+Touch ID** to use it once. This requires Secure Enclave and enrolled Touch ID, and the Mac’s
+Keychain stores an encrypted copy. If you change the enrolled fingerprints, forget the old copy
+and save it again.
 
-An agent can request an unlock with `request_user` or `tether unlock --device "Test iPhone"`.
-The Mac banner offers **Unlock…** for the matching locked mirror. A verified remembered entry
-finishes that request. For manual entry, choose **I’m Done** when finished. Agents cannot
-read the code or use this copy without Touch ID. Existing Automation permissions and its
-separately saved passcodes still apply.
+Turn **Require Touch ID** off, or use a Mac without Touch ID, to keep the copy in the Keychain
+alone. **Unlock with Saved Passcode** then uses it with one click, so anyone using your unlocked
+Mac can unlock the device.
+
+Both need a team-signed Mac app and are separate from Settings → Automation. Choose **Forget
+Passcode** in the keypad to remove the copy, also to change between the two.
+
+An agent can request an unlock with `request_user` or `tether unlock --device "Test iPhone"`. The
+Mac banner offers **Unlock…** for the matching locked mirror. A verified remembered entry finishes
+that request. For manual entry, choose **I’m Done** when finished. Agents cannot read the code or
+use this copy; only a person at the keypad can. Existing Automation permissions and its separately
+saved passcodes still apply.
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
@@ -270,7 +280,9 @@ the gRPC port starts at the console port plus 3000 (usually 8554 for the first e
 `TETHER_ANDROID_GRPC_PORT` on the Mac to choose a different first port, from 1024 to 65535.
 If a port is busy, Tether tries the next one two numbers higher, up to 51 choices, without
 wrapping past 65535. This only affects new launches; Tether uses the port and authentication
-token a running emulator reports.
+token a running emulator reports. To open a few ports only, set
+[`android-grpc-port`](fleet-configuration.md#android-tools): Tether then uses that port and the 15 after
+it in steps of two, or none. The same section names the adb to use and the emulators' DNS servers.
 
 If the emulator closes its screen stream but keeps the gRPC connection open, Tether restarts
 the stream automatically. It switches to inline frames immediately if shared memory is refused.
@@ -412,5 +424,5 @@ compact window have no canvas.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are
   told which screen is in use. Folding needs Xcode 27 or later.
 
-In a fleet, enrolled real phones can be lent to agents and CI: see [Lab phones for agents and
-CI](fleet-lab-phones.md).
+In a fleet, enrolled real phones can be lent to agents and CI, which install signed builds there, run
+flows and record them: see [Lab phones for agents and CI](fleet-lab-phones.md).

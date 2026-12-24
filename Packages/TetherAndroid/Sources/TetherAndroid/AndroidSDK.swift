@@ -25,14 +25,35 @@ public struct AndroidSDK: Sendable, Hashable {
         self.avdHome = avdHome
     }
 
-    /// Finds an `adb` binary that can execute on this Mac: SDK `platform-tools/adb` first, then
-    /// Homebrew and `PATH`. Skips incompatible-architecture binaries (e.g. an old x86_64 adb on an
-    /// Apple silicon Mac without Rosetta).
+    /// The variable that names the one adb to use (`tether serve --adb`). Empty names none.
+    public static let adbVariable = "TETHER_SERVE_ADB"
+
+    /// Why the adb the Mac's owner named cannot be used; nil when none is named or it runs here. It
+    /// does not repeat the path, which may travel further than this Mac.
+    public static func namedAdbProblem(
+        environment: [String: String] = ProcessInfo.processInfo.environment, fileManager: FileManager = .default
+    ) -> (reason: String, recovery: String)? {
+        guard environment[adbVariable]?.isEmpty == false,
+              locateAdb(environment: environment, fileManager: fileManager) == nil else { return nil }
+        return ("The adb named in this Mac's settings cannot run: it is missing, is no program, or is made for another processor.",
+                "Correct the adb setting, or set it to auto.")
+    }
+
+    /// Finds an `adb` binary that can execute on this Mac: the one the Mac's owner names, and then no
+    /// other; else the SDK's `platform-tools/adb`, then Homebrew's and `PATH`. Skips binaries for
+    /// another architecture (e.g. an old x86_64 adb on an Apple silicon Mac without Rosetta).
     public static func locateAdb(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         home: URL = URL.homeDirectory,
         fileManager: FileManager = .default
     ) -> URL? {
+        if let named = environment[adbVariable], !named.isEmpty {
+            let url = URL(filePath: named)
+            var isFolder: ObjCBool = false
+            guard named.hasPrefix("/"), fileManager.fileExists(atPath: named, isDirectory: &isFolder), !isFolder.boolValue,
+                  fileManager.isExecutableFile(atPath: named), binaryMatchesHostArchitecture(at: url) else { return nil }
+            return url
+        }
         var candidates: [URL] = []
         for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
             if let value = environment[key], !value.isEmpty {

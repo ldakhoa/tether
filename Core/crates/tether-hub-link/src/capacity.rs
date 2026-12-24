@@ -32,15 +32,18 @@ pub enum StartLimit {
     Running,
     Agents,
     Memory,
+    /// macOS is short of memory. The word is older than the limits: every client knows it.
+    Pressure,
 }
 
 impl StartLimit {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ios,
         Self::Android,
         Self::Running,
         Self::Agents,
         Self::Memory,
+        Self::Pressure,
     ];
 
     /// What programs match, and what a refusal starts with.
@@ -55,6 +58,7 @@ impl StartLimit {
             Self::Running => Code::RunningLimit,
             Self::Agents => Code::AgentLimit,
             Self::Memory => Code::MemoryBudget,
+            Self::Pressure => Code::LowMemory,
         }
     }
 
@@ -83,6 +87,9 @@ impl StartLimit {
             Self::Memory => {
                 "memory_budget: What runs on this Mac leaves too little of its memory for this device. Nothing was started. Try again when a device has stopped."
             }
+            Self::Pressure => {
+                "low_memory: This Mac is short of memory, so it starts no device now. Nothing was started. Try again when a device has stopped."
+            }
         }
     }
 
@@ -103,6 +110,7 @@ impl StartLimit {
     /// with the limits.
     pub fn admission(self, typed: bool) -> Admission {
         match self {
+            Self::Pressure => Admission::LowMemory,
             _ if !typed => Admission::Capacity,
             Self::Ios => Admission::IosLimit,
             Self::Android => Admission::AndroidLimit,
@@ -343,6 +351,9 @@ mod tests {
         let mut memory = mac;
         memory.android.next = Some("memory_budget".into());
         assert_eq!(memory.next_start(true, (0, 0)), Some(StartLimit::Memory));
+        memory.android.next = Some("low_memory".into());
+        let kept = memory.bounded().unwrap();
+        assert_eq!(kept.next_start(true, (0, 0)), Some(StartLimit::Pressure));
     }
 
     #[test]
@@ -383,7 +394,11 @@ mod tests {
             assert_eq!(StartLimit::from_refusal(limit.refusal()), Some(limit));
             assert_eq!(Code::of_sentence(limit.refusal()), Some(limit.code()));
             assert!(limit.code().retryable());
-            assert_eq!(limit.admission(false), Admission::Capacity);
+            let untyped = match limit {
+                StartLimit::Pressure => Admission::LowMemory,
+                _ => Admission::Capacity,
+            };
+            assert_eq!(limit.admission(false), untyped);
             // The words a program reads are the same everywhere, but for the oldest one.
             let word = serde_json::to_value(limit.admission(true)).unwrap();
             let expected = match limit {

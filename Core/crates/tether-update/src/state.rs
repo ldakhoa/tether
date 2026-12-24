@@ -17,8 +17,8 @@ use crate::{Outcome, Progress, Reason, Stage, Version, valid_id};
 
 const FORMAT: u32 = 1;
 const FILE_LIMIT: u64 = 64 << 10;
-/// Notes of hub links read at once; a Mac has one or two.
-const LINKS: usize = 32;
+/// Notes of hub links read at once: a Mac has one or two, and one for each of its workers.
+const LINKS: usize = 64;
 const OUTPUT_LIMIT: u64 = 1 << 20;
 
 /// Seconds since 1970.
@@ -42,6 +42,10 @@ pub struct Managed {
     /// Whether it was connected to its hub just before it was stopped.
     #[serde(default)]
     pub joined: bool,
+    /// The targets of a supervisor that had a worker connected to the hub just before it was
+    /// stopped: with the new version each has to have one again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answering: Vec<String>,
 }
 
 impl Managed {
@@ -52,6 +56,7 @@ impl Managed {
             program,
             on,
             joined: false,
+            answering: Vec::new(),
         }
     }
 
@@ -157,6 +162,9 @@ pub struct LinkNote {
     /// What the hub said about the running update.
     #[serde(default)]
     pub noted: Option<crate::Noted>,
+    /// Whether it is the link of a supervisor's worker.
+    #[serde(default)]
+    pub worker: bool,
 }
 
 #[derive(Serialize, Deserialize)]

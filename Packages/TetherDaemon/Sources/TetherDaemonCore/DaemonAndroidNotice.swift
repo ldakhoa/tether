@@ -19,4 +19,13 @@ enum DaemonAndroidNotice {
         }
         return ignoredSetting().map { "\($0) \(doctor)" }
     }
+
+    /// What a Mac says when the adb its settings name cannot run, since no other is tried.
+    static func adbNotice(
+        options: DaemonOptions,
+        problem: @autoclosure () -> (reason: String, recovery: String)? = AndroidSDK.namedAdbProblem()
+    ) -> String? {
+        guard !options.demo, !options.iosOnly, !options.makesSimulator || options.fleetCreate?.platforms == .any else { return nil }
+        return problem().map { "\($0.reason) \($0.recovery)" }
+    }
 }

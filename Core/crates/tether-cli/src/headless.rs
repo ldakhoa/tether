@@ -128,7 +128,7 @@ fn plan_with_daemon(
         if output.json {
             args.push("--json".to_owned());
         }
-        if !allowed.tools.is_empty() {
+        if !allowed.is_empty() {
             args.extend(["--allow".to_owned(), allowed.names()]);
         }
         if let Some(path) = &request.device_set {
@@ -158,7 +158,7 @@ fn plan_with_daemon(
         if !request.notifications {
             args.push(NO_NOTIFICATIONS_ARGUMENT.to_owned());
         }
-        if !allowed.tools.is_empty() {
+        if !allowed.is_empty() {
             args.extend([ALLOW_ARGUMENT.to_owned(), allowed.names()]);
         }
         if let Some(remote) = &request.remote_browser {
@@ -197,18 +197,8 @@ fn plan_with_daemon(
         })
         .collect();
     // `all` leaves out what is asked every time unless the person stopped the question.
-    if !allowed.left_out.is_empty() {
-        let left_out: Vec<String> = allowed
-            .left_out
-            .iter()
-            .map(|tool| {
-                if tool.action_key(true) == tool.name() {
-                    tool.name().to_owned()
-                } else {
-                    format!("{} with source", tool.name())
-                }
-            })
-            .collect();
+    let left_out = allowed.left_out_names();
+    if !left_out.is_empty() {
         notes.push(format!(
             "--allow all leaves out {}: asked every time unless you name the tool in --allow.",
             spoken_list(&left_out)
@@ -553,7 +543,7 @@ mod tests {
         assert_eq!(
             all.notes,
             [
-                "--allow all leaves out evaluate_webview_js, write_app_file with source, start_browser_pairing and manage_browser_clients: asked every time unless you name the tool in --allow."
+                "--allow all leaves out evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest: asked every time unless you name the tool in --allow."
             ]
         );
     }

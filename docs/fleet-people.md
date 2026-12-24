@@ -54,7 +54,8 @@ wait for all of them.
 - **Developers and QA**, like administrators, can manage apps, builds and reviews. **Viewers**
   can open devices, test builds, leave comments, share recordings and read run results. These
   roles do not override device holds or the Mac's approvals.
-- **Settings → Profile** changes your name and password. **Settings → Tokens** creates an API
+- **Settings → Profile** changes your name and password; an address is [changed](#change-an-email-address)
+  only once it is confirmed. **Settings → Tokens** creates an API
   token with view, build write or virtual device control access. Viewers can create only view
   tokens; developers and QA also build write and device control tokens; only administrators can
   issue a token for a Mac. A device control token has no other access. A refused token says
@@ -73,6 +74,55 @@ wait for all of them.
 - A script keeps your own favorites and saved views with any API token of yours that reads; see
   [the API reference](fleet-api.md#your-favorites-and-views-from-a-script). It cannot hide or
   rename devices, or change anything else about your account.
+
+## Change an email address
+
+You can give your account another address. The hub asks for your password again, and the new
+address counts only once it is confirmed:
+
+- **When the hub [sends mail](#email-invitations-and-password-resets)**, the new address gets a
+  link that works once, for an hour, in a browser that is signed in to your account. The address
+  you have gets a notice. If it was not you who asked, change your password: that ends the request.
+- **Without mail**, another administrator agrees or refuses within seven days. An administrator
+  cannot agree to their own request.
+
+You can ask three times an hour. The hub does not say whether an address has an account; if it has
+one, only its mailbox is told. After the change your other browsers are signed out, unused
+invitations and reset links for either address stop working, and your tokens keep working.
+[The API reference](fleet-api.md#post-apiaccount-action-change_email) has the requests.
+
+On the hub's own computer its operator changes an address without mail and without anyone's
+agreement, for example for the only administrator:
+
+```sh
+tether hub account email old@example.com new@example.com
+```
+
+The person then signs in again with the new address and the same password. The address of an account
+with a linked [proxy sign-in](#people-who-sign-in-through-a-company-sign-in-proxy) comes from that
+sign-in and cannot be changed here. The hub remembers the earlier addresses as hashes, so that
+nobody who was removed comes back with one, and takes at most 16 of them. The event history records
+each change as `account.email-changed` with the person's ID, never an address.
+
+## Sign in a command line
+
+`tether-fleet login --browser` gets a token without anyone copying it out of the browser
+([the command](fleet-cli.md#sign-in-through-the-browser)). It shows an address and a code of eight
+letters, such as `BCDF-GHJK`. Open the address, sign in and type the code. The page then shows what
+the command line calls itself and the network address it asks from. Choose what the token may do
+and for how many days, up to 365, and agree.
+
+**Type a code only when you started the command yourself a moment ago.** Whoever sends you a code
+gets a token of your account if you type it. The name on the page is what the other side says about
+itself and proves nothing.
+
+- You can give no more than you could make under **Settings → Tokens**: a viewer gives read-only
+  tokens. An administrator can also choose the device pool the token is for. An administrator still
+  adds the token to the [device pools](fleet-device-control.md#restrict-device-control-by-pool),
+  on the page or in the file, when the hub has them, and the command prints the token's ID for that.
+- A code works once, for 10 minutes. Five wrong ones a minute are allowed.
+- The token stands under **Settings → Tokens** like any other. Revoke it there.
+- The operator turns all of this off with `tether-hub config set cli-logins off`.
 
 ## Flow capture preference
 
@@ -153,7 +203,8 @@ sign-in instead of a password: see
   role; without rules, only invited people get in.
 - **Administrators** are never linked by email alone. Signed in through the proxy, an
   administrator confirms with their password on the account page; the operator can instead run
-  `tether-hub sign-in-proxy link <email> <subject>`. An `admin` rule for one exact email makes
+  `tether-hub sign-in-proxy link <email> <subject>`, and so can another administrator
+  [on the page](fleet-hub.md#from-the-fleet-page). An `admin` rule for one exact email makes
   an administrator whose sign-in counts as confirmed; it needs an email the token or the operator
   says was [verified](fleet-proxy.md#what-the-hub-accepts).
 - **Making a member an administrator** ends the sessions the proxy opened for them and stops

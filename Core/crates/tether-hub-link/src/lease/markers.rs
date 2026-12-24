@@ -105,6 +105,60 @@ pub(super) fn digest(device: &str) -> String {
         .collect()
 }
 
+/// Whether an operation of an earlier hold on `device` may still go on, by the markers that every
+/// run, this one or an ended one, left in the lease folder `folder`. What cannot be read says that
+/// it may.
+///
+/// `checked_at`, in seconds since 1970, is when a person last made sure of a device that nothing
+/// here shuts down, such as a lab phone. A marker from before it that would wait for a shutdown is
+/// removed.
+pub fn may_still_run(folder: &Path, device: &str, checked_at: i64) -> bool {
+    let entries = |folder: &Path| match std::fs::read_dir(folder) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    };
+    let device = digest(device);
+    let Ok(sessions) = entries(folder) else {
+        return true;
+    };
+    for session in sessions {
+        if session.file_type().is_ok_and(|kind| !kind.is_dir()) {
+            continue;
+        }
+        let Ok(markers) = entries(&session.path()) else {
+            return true;
+        };
+        for leftover in markers
+            .iter()
+            .filter_map(|marker| Leftover::read(marker.path()))
+        {
+            let LeftoverKind::Operation(wait) = leftover.kind else {
+                continue;
+            };
+            if leftover.device != device || wait.until.passed() {
+                continue;
+            }
+            let checked = wait.until == Until::Shutdown
+                && written(&leftover.marker).is_some_and(|written| written < checked_at);
+            if checked {
+                let _ = super::store::remove_any(&leftover.marker);
+            }
+            // The hold may have removed it itself since the folder was listed.
+            if leftover.marker.exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// When the file at `path` was last written, in seconds since 1970.
+fn written(path: &Path) -> Option<i64> {
+    let written = std::fs::metadata(path).ok()?.modified().ok()?;
+    i64::try_from(written.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
+}
+
 /// The markers of one hold.
 pub struct HoldMarkers {
     hold: PathBuf,

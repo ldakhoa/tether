@@ -2,6 +2,7 @@
 //! live views it turned off.
 
 use tether_hub_link::mac::Tiers;
+use tether_hub_link::protocol::RuntimeInventory;
 
 use super::lab_tests::{PHONE, connect, connect_with_id, lab_features, lab_hub, row};
 use super::*;
@@ -51,6 +52,12 @@ async fn a_mac_that_comes_back_with_other_tags_is_one_event_with_a_count() {
     ];
     hub.shared.set_devices(&hub.mac, connection, after.clone());
     assert_eq!(changes(&hub.shared), [Some(2)]);
+    let kept = hub.shared.notices.events.kept();
+    let (.., detail) = (kept.iter())
+        .find(|(event, ..)| *event == Event::TagsChanged)
+        .unwrap();
+    assert_eq!(detail.more.added, ["nightly"]);
+    assert_eq!(detail.more.removed, ["ci"]);
     // Later lists of the same connection are not compared again.
     hub.shared.set_devices(&hub.mac, connection, after);
     assert_eq!(changes(&hub.shared), [Some(2)]);
@@ -124,11 +131,13 @@ async fn the_listing_says_what_a_mac_refuses_and_nothing_of_one_that_refuses_not
     let _old = connect(&hub, lab_features(), vec![tagged(SIMULATOR, &[])]);
     let old = host(&hub);
     assert!(old.get("service_tiers").is_none() && old.get("watching").is_none());
+    assert!(old.get("emulator_tiers").is_none());
     assert!(old["devices"][0].get("tags").is_none());
     let _new = connect(
         &hub,
         HostFeatures {
             tiers: Tiers::parse("stock,lean", "--service-tiers").unwrap(),
+            android_tiers: true,
             watching_off: true,
             ..lab_features()
         },
@@ -136,6 +145,50 @@ async fn the_listing_says_what_a_mac_refuses_and_nothing_of_one_that_refuses_not
     );
     let new = host(&hub);
     assert_eq!(new["service_tiers"], serde_json::json!(["stock", "lean"]));
+    assert_eq!(new["emulator_tiers"], new["service_tiers"]);
     assert_eq!(new["watching"], false);
     assert_eq!(new["devices"][0]["tags"], serde_json::json!(["ci"]));
+}
+
+#[tokio::test]
+async fn a_platform_that_goes_and_comes_back_is_one_event_each_way() {
+    let hub = lab_hub(None);
+    let features = HostFeatures {
+        runtimes: true,
+        ..lab_features()
+    };
+    let report = |names: &[&str]| {
+        Some(RuntimeInventory {
+            available: names.iter().map(|name| (*name).to_owned()).collect(),
+            missing: Vec::new(),
+        })
+    };
+    let said = || -> Vec<(Event, Option<String>)> {
+        (hub.shared.notices.events.kept().into_iter())
+            .filter(|(event, ..)| {
+                matches!(event, Event::PlatformAvailable | Event::PlatformUnavailable)
+            })
+            .map(|(event, _, detail)| (event, detail.reason))
+            .collect()
+    };
+    let (_mac, connection) = connect_with_id(&hub, features, Vec::new());
+    // The first word about a platform is no change.
+    hub.shared
+        .set_runtimes(&hub.mac, connection, report(&["iOS 27.2"]));
+    assert!(said().is_empty());
+    hub.shared.set_runtimes(&hub.mac, connection, report(&[]));
+    hub.shared.set_runtimes(&hub.mac, connection, report(&[]));
+    let gone = (Event::PlatformUnavailable, Some("ios".to_owned()));
+    assert_eq!(said(), std::slice::from_ref(&gone));
+    // A report that cannot say takes nothing back.
+    hub.shared.set_runtimes(&hub.mac, connection, None);
+    assert_eq!(said().len(), 1);
+    // Nor does one of a connection that is over.
+    hub.shared
+        .set_runtimes(&hub.mac, connection + 1, report(&["iOS 27.2"]));
+    assert_eq!(said().len(), 1);
+    hub.shared
+        .set_runtimes(&hub.mac, connection, report(&["iOS 27.2"]));
+    let back = (Event::PlatformAvailable, Some("ios".to_owned()));
+    assert_eq!(said(), [gone, back]);
 }

@@ -367,7 +367,7 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
             .clone();
         assert_eq!(
             guide["inputSchema"]["properties"]["topic"]["enum"],
-            json!(["testing", "migration", "flows"])
+            json!(["testing", "migration", "flows", "ci"])
         );
         let flows = text(&client.tool("get_testing_guide", json!({"topic":"flows"})));
         for phrase in [
@@ -390,6 +390,8 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
             "terminate_app",
             "launch-defaults.yaml",
             "remove_lines",
+            "--retries",
+            "loosen a check",
         ] {
             assert!(flows.contains(phrase), "{phrase}: {flows}");
         }
@@ -410,6 +412,8 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
         }
         let testing = text(&client.tool("get_testing_guide", json!({})));
         assert_ne!(testing, flows);
+        let ci = text(&client.tool("get_testing_guide", json!({"topic":"ci"})));
+        assert!(ci.contains("close-run") && ci.len() < 6 * 1024, "{ci}");
         for args in [
             json!({"topic":"unknown"}),
             json!({"topic":"flows","extra":true}),

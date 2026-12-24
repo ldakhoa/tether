@@ -522,6 +522,10 @@ final class MirrorModel {
         return false
     }
 
+    /// Whether what sits on the dark screen stays at its top. The lock screen's picture comes and
+    /// goes while nothing on it moves; the Unlock button and the keypad open on it must not follow.
+    var holdsOverlayAtTop: Bool { lockPicture != nil || unlockSession != nil }
+
     var unlockSession: PhysicalDeviceSession? {
         guard screenState == .locked, isShown, let physical = session as? PhysicalDeviceSession,
               physical.supportsLockScreenKeypad else { return nil }

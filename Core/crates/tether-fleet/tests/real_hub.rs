@@ -150,6 +150,7 @@ impl DeviceAgent for StandInMac {
         &self,
         _: &agent::build::Staged,
         app: &str,
+        _: &serde_json::Map<String, Value>,
         _: CancellationToken,
     ) -> agent::Rebuilt {
         agent::Rebuilt {
@@ -785,4 +786,175 @@ fn a_restart_with_a_build_needs_its_install_and_a_lost_answer_is_never_repeated(
     assert_eq!(fleet.stand_in.acted(), ["com.example.notes"]);
     lose_the_reply(&mut fleet, &machine, &token, "builds", &restart);
     assert_eq!(fleet.stand_in.installs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_bookings_own_pairs_reach_its_owner_and_the_administrator_and_nobody_it_is_handed_to() {
+    let mut fleet = Fleet::start();
+    let token = fleet.token("Device", false);
+    fleet.connect_mac(&token);
+    let machine = Machine::new(&fleet, &token);
+    let answer = |mut command: Command| -> Value {
+        let output = command.output().unwrap();
+        let (code, text) = machine.output(output.clone());
+        assert_eq!(code, 0, "{text}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let request = machine.expect(&["bookings", "new-id"], 0).trim().to_owned();
+    let pairs = json!({"ticket": "QA-1", "shard": "2 of 3"});
+    let created = answer(machine.fleet(&[
+        "bookings",
+        "create",
+        &request,
+        "--platform",
+        "ios",
+        "--lease-seconds",
+        "60",
+        "--booking-meta",
+        "ticket=QA-1",
+        "--booking-meta",
+        "shard=2 of 3",
+        "--agent-label",
+        "review-agent",
+    ]));
+    assert_eq!(created["meta"], pairs, "{created}");
+    assert_eq!(created["agentLabel"], "review-agent", "{created}");
+    let listed = answer(machine.fleet(&["bookings", "list"]));
+    assert_eq!(listed["items"][0]["meta"], pairs, "{listed}");
+    let (code, _, body) = fleet.http("GET", "/api/operations/bookings", &[], Value::Null);
+    assert_eq!(code, 200, "{body}");
+    let overview: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(overview["held"]["items"][0]["meta"], pairs, "{body}");
+
+    let handed = answer(machine.fleet(&["bookings", "handover", &request]));
+    let mut guest = machine.fleet(&["bookings", "status", &request]);
+    guest.env("TETHER_HUB_API_TOKEN", handed["secret"].as_str().unwrap());
+    let seen = answer(guest);
+    assert_eq!(seen["kind"], "booking", "{seen}");
+    assert!(seen.get("meta").is_none(), "{seen}");
+    assert!(seen.get("agentLabel").is_none(), "{seen}");
+
+    // Nine pairs are refused before the hub is asked.
+    let other = machine.expect(&["bookings", "new-id"], 0).trim().to_owned();
+    let many = (0..9).map(|n| format!("k{n}=v")).collect::<Vec<_>>();
+    let mut args = vec!["bookings", "create", &other, "--platform", "ios"];
+    for pair in &many {
+        args.extend(["--booking-meta", pair]);
+    }
+    let refused = machine.expect(&args, 2);
+    assert!(refused.contains("at most 8 pairs"), "{refused}");
+    machine.expect(&["bookings", "cancel", &request], 0);
+}
+
+#[test]
+fn a_ci_jobs_bookings_make_one_run_that_close_run_ends_and_two_agents_read_apart() {
+    let mut fleet = Fleet::start();
+    let token = fleet.token("Device", false);
+    fleet.connect_mac(&token);
+    let machine = Machine::new(&fleet, &token);
+    // What one job of GitHub Actions sets; no command below is told a run ID.
+    let job = |args: &[&str], code: i32| {
+        let mut command = machine.fleet(args);
+        command.envs([
+            ("GITHUB_ACTIONS", "true"),
+            ("GITHUB_REPOSITORY", "example/notes"),
+            ("GITHUB_RUN_ID", "1001"),
+            ("GITHUB_RUN_ATTEMPT", "1"),
+            ("TETHER_FLEET_AGENT", "build-agent"),
+        ]);
+        let (actual, text) = machine.output(command.output().unwrap());
+        assert_eq!(actual, code, "{args:?}\n{text}");
+        text
+    };
+    let run = job(&["bookings", "new-id", "--from-ci"], 0)
+        .trim()
+        .to_owned();
+    assert!(run.starts_with("0000000000-"), "{run}");
+
+    let held = job(&["device", "connect", "phone", "--platform", "ios"], 0);
+    assert!(
+        held.contains(&format!("Run {run} from the IDs of GitHub Actions.")),
+        "{held}"
+    );
+    let status = machine.status("phone");
+    assert_eq!(status["runId"], run.as_str(), "{status}");
+    assert_eq!(status["agentLabel"], "build-agent", "{status}");
+
+    // A second agent of the same job queues for the busy device under its own label.
+    let request = job(&["bookings", "new-id"], 0).trim().to_owned();
+    let create = [
+        "bookings",
+        "create",
+        &request,
+        "--platform",
+        "ios",
+        "--lease-seconds",
+        "60",
+        "--wait-seconds",
+        "60",
+        "--agent-label",
+        "review-agent",
+    ];
+    let queued = job(&create, 0);
+    assert!(queued.contains("review-agent"), "{queued}");
+    let listed = job(&["bookings", "list"], 0);
+    assert!(
+        listed.contains("build-agent") && listed.contains("review-agent"),
+        "{listed}"
+    );
+    let (code, _, body) = fleet.http("GET", "/api/operations/bookings", &[], Value::Null);
+    assert_eq!(code, 200, "{body}");
+    let overview: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        overview["held"]["items"][0]["agentLabel"], "build-agent",
+        "{body}"
+    );
+    assert_eq!(
+        overview["waiting"]["items"][0]["agentLabel"], "review-agent",
+        "{body}"
+    );
+
+    // The job's last step closes the run by the ID it asks for again.
+    let closed = job(&["bookings", "close-run", &run], 0);
+    let closed: Value = serde_json::from_str(&closed).unwrap();
+    assert_eq!(closed, json!({"runId":run,"status":"closed","matched":2}));
+    machine.ended("phone");
+    wait_until(Duration::from_secs(20), "the Mac released", || {
+        !fleet.stand_in.held.load(Ordering::SeqCst)
+    });
+    let late = job(&["bookings", "new-id"], 0).trim().to_owned();
+    let asks = [
+        "bookings",
+        "create",
+        &late,
+        "--platform",
+        "ios",
+        "--lease-seconds",
+        "60",
+    ];
+    let (code, refused) = machine.output(
+        machine
+            .fleet(&asks)
+            .env("TETHER_FLEET_RUN", &run)
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(code, 0);
+    assert!(refused.contains("Run closed"), "{refused}");
+    // Without a run the same machine still books.
+    let free = job(
+        &[
+            "bookings",
+            "create",
+            &late,
+            "--platform",
+            "ios",
+            "--lease-seconds",
+            "60",
+            "--no-run",
+        ],
+        0,
+    );
+    assert!(!free.contains(&run), "{free}");
+    job(&["bookings", "cancel", &late], 0);
 }

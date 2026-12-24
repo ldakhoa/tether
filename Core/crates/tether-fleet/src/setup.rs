@@ -1,4 +1,6 @@
+pub mod agent;
 mod android;
+mod edit;
 mod shell;
 
 use std::io::{self, BufRead, Write};
@@ -12,6 +14,7 @@ use crate::doctor::{Check, Status};
 use crate::{ios, network, probe};
 
 const HELP: &str = "Usage: tether-fleet setup [ios|android]
+       tether-fleet setup agent <client>   connect a coding agent; see setup agent --help
 Prepare local host tools without booting devices. Review each step at a local terminal.
 Default: iOS on a Mac, plus Android if adb is installed or you request it.
 Redirected input or output only lists outstanding steps. Use doctor for a JSON report.
@@ -145,7 +148,14 @@ fn setup_ios() -> Result<i32, String> {
 pub fn run(args: &[String]) -> Result<i32, String> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     let target = match words.as_slice() {
-        ["setup", "--help" | "-h"] | ["setup", "ios" | "android", "--help" | "-h"] => {
+        ["setup", "--help" | "-h"] => {
+            print!(
+                "{HELP}\n\nOptions of setup agent:\n{}",
+                agent::options_help()
+            );
+            return Ok(exit::OK);
+        }
+        ["setup", "ios" | "android", "--help" | "-h"] => {
             println!("{HELP}");
             return Ok(exit::OK);
         }

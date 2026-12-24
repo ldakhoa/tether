@@ -221,7 +221,9 @@ impl StandIns {
     /// Waits until a `slow` iOS installation has said how far it is and prints nothing more.
     pub fn wait_for_download(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !self.folder.join("child").exists() {
+        while !fs::read_to_string(self.folder.join("child"))
+            .is_ok_and(|pid| pid.trim().parse::<u32>().is_ok())
+        {
             assert!(Instant::now() < deadline, "no download began");
             std::thread::sleep(Duration::from_millis(10));
         }

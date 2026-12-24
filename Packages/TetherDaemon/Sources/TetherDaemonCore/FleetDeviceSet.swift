@@ -41,7 +41,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             guard fstat(directory.fileDescriptor, &held) == 0,
                   fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                   current.st_uid == geteuid(), current.st_dev == held.st_dev, current.st_ino == held.st_ino else {
-                throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.")
+                throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.", refusal: .sandbox)
             }
         }
 
@@ -95,11 +95,14 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             throw DaemonOptionError(message: "Cannot create the dedicated simulator directory.")
         }
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the private Fleet device set.") }
+        guard fd >= 0 else {
+            let refusal = HostRefusal.sandbox.ifUntrusted(errno)
+            throw DaemonOptionError(message: "Cannot open the private Fleet device set.", refusal: refusal)
+        }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
             close(fd)
-            throw DaemonOptionError(message: "The Fleet device set must be private to this user.")
+            throw DaemonOptionError(message: "The Fleet device set must be private to this user.", refusal: .sandbox)
         }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             close(fd)
@@ -127,7 +130,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
               fstatat(descriptor, Self.pending, &current, AT_SYMLINK_NOFOLLOW) == 0,
               held.st_dev == current.st_dev, held.st_ino == current.st_ino,
               current.st_uid == geteuid(), current.st_mode & 0o077 == 0 else {
-            throw DaemonOptionError(message: "Cannot verify the original Fleet cleanup marker. Inspect \(directory.path).")
+            throw DaemonOptionError(message: "Cannot verify the original Fleet cleanup marker. Inspect \(directory.path).", refusal: .sandbox)
         }
     }
 
@@ -136,10 +139,10 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         var locked = stat()
         guard fstat(descriptor, &locked) == 0, lstat(directory.path, &current) == 0,
               current.st_dev == locked.st_dev, current.st_ino == locked.st_ino else {
-            throw DaemonOptionError(message: "The Fleet device set was replaced.")
+            throw DaemonOptionError(message: "The Fleet device set was replaced.", refusal: .sandbox)
         }
         guard locked.st_uid == geteuid(), locked.st_mode & 0o077 == 0 else {
-            throw DaemonOptionError(message: "The Fleet device set must stay private to this user.")
+            throw DaemonOptionError(message: "The Fleet device set must stay private to this user.", refusal: .sandbox)
         }
     }
 
@@ -155,13 +158,23 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
 
     // Keep the provisioned directory alive across waits, even if another
     // process moves it and creates a different directory under the same UDID.
-    func bindDevice(_ deviceID: String) throws {
+    func bindDevice(_ deviceID: String, fromSavedDevice: Bool = false) throws {
         try verifyForAccess(deviceID: deviceID)
         try deviceHandle.withLock { held in
             guard held == nil else { throw DaemonOptionError(message: "Simulator already bound.") }
             let root = try BoundDirectory(parent: descriptor, name: deviceID)
             let data = try BoundDirectory(parent: root.directory.fileDescriptor, name: "data")
             held = BoundDevice(root: root, data: data)
+            if fromSavedDevice {
+                try root.verify(parent: descriptor, name: deviceID)
+                try data.verify(parent: root.directory.fileDescriptor, name: "data")
+                let destination = directory.appending(path: "\(deviceID)/data", directoryHint: .isDirectory)
+                do {
+                    try FleetSimulatorSeed.relocateSettings(in: data.directory.fileDescriptor, to: destination)
+                } catch {
+                    throw DaemonOptionError(message: "Cannot relocate Managed Settings. Inspect the simulator copy in \(directory.path).")
+                }
+            }
         }
         try verifyDevice(deviceID)
     }
@@ -186,7 +199,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
               UUID(uuidString: names[0]) == expected,
               fstatat(descriptor, names[0], &info, AT_SYMLINK_NOFOLLOW) == 0,
               info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else {
-            throw DaemonOptionError(message: "Unexpected simulator storage. Inspect the dedicated Fleet device set.")
+            throw DaemonOptionError(message: "Unexpected simulator storage. Inspect the dedicated Fleet device set.", refusal: .sandbox)
         }
     }
 

@@ -794,6 +794,124 @@ fn capture_requires_a_distinct_confirmation_even_if_the_network_is_ready() {
 }
 
 #[test]
+fn a_device_reset_replays_each_pass_on_the_device_put_in_place() {
+    let log = std::cell::RefCell::new(Vec::new());
+    let mut capture = capture();
+    record(
+        &mut capture,
+        "press_key",
+        json!({"key":"enter"}),
+        None,
+        None,
+    );
+    let mut renew = |build: i64, app: &str| {
+        log.borrow_mut().push(format!("new device: {build} {app}"));
+        Ok(())
+    };
+    let result = capture.verify_on(
+        serde_json::from_value(json!({"reset":"device"})).unwrap(),
+        &CancellationToken::new(),
+        || None,
+        Some(&mut renew),
+        &mut |request| {
+            if matches!(request.tool.as_str(), "clear_app_data" | "press_key") {
+                log.borrow_mut().push(request.tool.clone());
+            }
+            success(request)
+        },
+    );
+    assert_eq!(result["verified"], true, "{result}");
+    // Both the answer and the file say which reset was used.
+    assert_eq!(result["reset"], "device");
+    assert!(
+        result["resetNote"]
+            .as_str()
+            .unwrap()
+            .contains("another disposable device")
+    );
+    let yaml = result["yaml"].as_str().unwrap();
+    assert!(
+        yaml.contains("# Reset before each replay: a new device."),
+        "{yaml}"
+    );
+    let pass = [
+        "new device: 7 com.example.Notes",
+        "clear_app_data",
+        "press_key",
+    ];
+    assert_eq!(*log.borrow(), [pass, pass].concat());
+
+    // Without it the file names the app reset, as before.
+    let result = verify(&mut capture, json!({}), success);
+    assert_eq!(result["verified"], true);
+    assert!(result.get("reset").is_none());
+    let yaml = result["yaml"].as_str().unwrap();
+    assert!(
+        yaml.contains("# Reset before each replay: the app's data"),
+        "{yaml}"
+    );
+}
+
+#[test]
+fn a_replay_without_its_new_device_sends_nothing_and_gives_the_reason() {
+    for passes in [0, 1] {
+        let mut capture = capture();
+        record(
+            &mut capture,
+            "press_key",
+            json!({"key":"enter"}),
+            None,
+            None,
+        );
+        let mut given = 0;
+        let mut renew = |_: i64, _: &str| {
+            given += 1;
+            if given > passes {
+                Err("No other one is free.".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let mut clears = 0;
+        let result = capture.verify_on(
+            serde_json::from_value(json!({"reset":"device"})).unwrap(),
+            &CancellationToken::new(),
+            || None,
+            Some(&mut renew),
+            &mut |request| {
+                clears += usize::from(request.tool == "clear_app_data");
+                success(request)
+            },
+        );
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["reason"], "No other one is free.");
+        assert_eq!(result["reset"], "device");
+        assert!(result.get("yaml").is_none());
+        assert_eq!(clears, passes);
+    }
+}
+
+#[test]
+fn only_a_device_reset_waits_for_a_device() {
+    for (asked, bounded) in [
+        (json!({}), true),
+        (json!({"reset":"app"}), true),
+        (json!({"reset":"device"}), true),
+        (json!({"reset":"device","waitSeconds":120}), true),
+        (json!({"reset":"device","waitSeconds":121}), false),
+        (json!({"reset":"app","waitSeconds":5}), false),
+        (json!({"waitSeconds":5}), false),
+    ] {
+        let selection: Selection = serde_json::from_value(asked.clone()).unwrap();
+        assert_eq!(selection.bounded(), bounded, "{asked}");
+        assert_eq!(selection.new_device().is_some(), asked["reset"] == "device");
+    }
+    for unknown in [json!({"reset":"phone"}), json!({"reset":true})] {
+        assert!(serde_json::from_value::<Selection>(unknown).is_err());
+    }
+}
+
+#[test]
 fn selector_refinement_failure_never_publishes_the_first_version() {
     let mut capture = capture();
     record(

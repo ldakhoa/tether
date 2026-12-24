@@ -34,6 +34,17 @@ struct AndroidNoticeTests {
         #expect(DaemonAndroidNotice.notice(options: demo, availability: missing, ignoredSetting: "ANDROID_HOME names /x.") == nil)
     }
 
+    @Test func aNamedAdbThatCannotRunIsSaidWhereAndroidIsServed() throws {
+        let problem = (reason: "It cannot run.", recovery: "Correct it.")
+        let mac = try DaemonOptions.parse([], environment: [:])
+        #expect(DaemonAndroidNotice.adbNotice(options: mac, problem: problem) == "It cannot run. Correct it.")
+        #expect(DaemonAndroidNotice.adbNotice(options: mac, problem: nil) == nil)
+        for arguments in [["--demo"], ["--platforms", "ios"]] {
+            let options = try DaemonOptions.parse(arguments, environment: [:])
+            #expect(DaemonAndroidNotice.adbNotice(options: options, problem: problem) == nil)
+        }
+    }
+
     @Test func aVariableNamingAFolderWithoutAnEmulatorIsSaidWhenAnotherSDKIsUsed() throws {
         let options = try DaemonOptions.parse(["--android-only"], environment: [:])
         let note = "ANDROID_HOME names /Users/someone/empty, which has no emulator, so Tether uses the Android SDK at /Users/someone/Library/Android/sdk instead."

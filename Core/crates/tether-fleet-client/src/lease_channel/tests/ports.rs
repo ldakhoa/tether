@@ -2,6 +2,7 @@
 //! made for the test.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
 use tether_hub_link::lease::MAX_CONNECTIONS;
@@ -10,6 +11,7 @@ use tether_hub_link::lease::scope::Io;
 use tokio::io::DuplexStream;
 use tokio::net::{TcpListener, TcpStream};
 
+use super::super::hosts::{Network, Reach, destination};
 use super::super::ports::{Direction, Rule};
 use super::*;
 
@@ -18,6 +20,10 @@ use super::*;
 struct Ported {
     reversed: Mutex<HashMap<u16, Arrivals>>,
     listens: AtomicBool,
+    /// The port its system proxy names.
+    proxy: Mutex<Option<u16>>,
+    /// It does not confirm that the proxy is gone.
+    keeps_proxy: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -32,6 +38,20 @@ impl PortDevice for Ported {
 
     async fn end_reverse(&self, port: u16) -> Result<(), Code> {
         self.reversed.lock().unwrap().remove(&port);
+        Ok(())
+    }
+
+    async fn set_proxy(&self, port: u16) -> Result<(), Code> {
+        assert!(self.reversed.lock().unwrap().contains_key(&port));
+        *self.proxy.lock().unwrap() = Some(port);
+        Ok(())
+    }
+
+    async fn clear_proxy(&self) -> Result<(), Code> {
+        if self.keeps_proxy.load(Ordering::SeqCst) {
+            return Err(Code::ProxyLeft);
+        }
+        *self.proxy.lock().unwrap() = None;
         Ok(())
     }
 
@@ -85,6 +105,7 @@ fn mac(allow: Vec<Feature>) -> Mac {
         store: Store::new(lease.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: None,
         allow: allow.clone(),
+        pool_ports: None,
         cancel: cancel.clone(),
         stall: Duration::from_secs(5),
         operations: Default::default(),
@@ -92,7 +113,7 @@ fn mac(allow: Vec<Feature>) -> Mac {
         installs: Default::default(),
         on_device: Default::default(),
         markers: HoldMarkers::begin(&lease, "device").unwrap(),
-        ports: Some(Ports::new(device.clone(), Default::default())),
+        ports: Some(Ports::new(device.clone(), Default::default(), None)),
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });
@@ -170,6 +191,237 @@ async fn an_app_on_the_device_reaches_a_server_on_this_machine() {
     assert!(mac.channel.rules().is_empty());
 }
 
+/// A network of the test's own: what a name leads to, and the server on this machine that stands
+/// for every address.
+struct Elsewhere {
+    leads_to: Mutex<Vec<&'static str>>,
+    /// The address this machine has on that network.
+    own: Option<IpAddr>,
+    server: SocketAddr,
+    connected: Mutex<Vec<SocketAddr>>,
+}
+
+#[async_trait::async_trait]
+impl Network for Elsewhere {
+    async fn lookup(&self, name: &str, _port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        assert_eq!(name, "api.internal");
+        let addresses = self.leads_to.lock().unwrap().clone();
+        Ok(addresses
+            .iter()
+            .map(|address| SocketAddr::new(address.parse().unwrap(), 1))
+            .collect())
+    }
+
+    async fn connect(&self, address: SocketAddr) -> std::io::Result<TcpStream> {
+        self.connected.lock().unwrap().push(address);
+        TcpStream::connect(self.server).await
+    }
+
+    fn is_own(&self, address: IpAddr) -> bool {
+        self.own == Some(address)
+    }
+}
+
+fn elsewhere(server: &TcpListener) -> Arc<Elsewhere> {
+    Arc::new(Elsewhere {
+        leads_to: Mutex::new(vec!["192.0.2.4"]),
+        own: Some("192.0.2.9".parse().unwrap()),
+        server: server.local_addr().unwrap(),
+        connected: Mutex::default(),
+    })
+}
+
+#[tokio::test]
+async fn an_app_on_the_device_reaches_a_listed_host_through_this_machine() {
+    let mac = mac(vec![Feature::Ports]);
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let network = elsewhere(&server);
+    let reach = Reach::on(Some("api.internal:443".parse().unwrap()), network.clone());
+    let (host, port) = destination("api.internal:443").unwrap();
+    let rule = mac.channel.reverse_host(8081, reach, host, port).await;
+    let rule = rule.unwrap();
+    assert_eq!(rule.target.as_deref(), Some("api.internal:443"));
+    let shown = serde_json::to_value(&rule).unwrap();
+    assert!(shown.get("localPort").is_none(), "{shown}");
+    let mut app = mac.device.app(8081).await;
+    let (mut connection, _) = server.accept().await.unwrap();
+    app.write_all(b"GET").await.unwrap();
+    let mut read = [0; 3];
+    connection.read_exact(&mut read).await.unwrap();
+    assert_eq!(&read, b"GET");
+    // The port is the listed one, also when the lookup answers another.
+    assert_eq!(
+        *network.connected.lock().unwrap(),
+        ["192.0.2.4:443".parse::<SocketAddr>().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_listed_or_leads_to_this_machine_is_not_reached() {
+    let mac = mac(vec![Feature::Ports]);
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let network = elsewhere(&server);
+    let list = "api.internal:443,169.254.169.254,192.0.2.9";
+    let reach = Reach::on(Some(list.parse().unwrap()), network.clone());
+    for (wrong, why) in [
+        ("api.internal:80", "does not name"),
+        ("other.internal:443", "does not name"),
+        // The address of a listed name is not the name.
+        ("192.0.2.4:443", "does not name"),
+        ("169.254.169.254:80", "metadata"),
+        // Where this machine itself is found on that network.
+        ("192.0.2.9:22", "this computer itself"),
+    ] {
+        let (host, port) = destination(wrong).unwrap();
+        let refused = mac.channel.reverse_host(8081, reach.clone(), host, port);
+        let refused = refused.await.unwrap_err().to_string();
+        assert!(refused.contains(why), "{wrong}: {refused}");
+    }
+    assert!(mac.channel.rules().is_empty());
+    assert!(mac.device.reversed.lock().unwrap().is_empty());
+    // The name answers differently once the rule is open: every connection is checked.
+    let (host, port) = destination("api.internal:443").unwrap();
+    let rule = mac.channel.reverse_host(8081, reach, host, port).await;
+    rule.unwrap();
+    for bad in [
+        "127.0.0.1",
+        "169.254.169.254",
+        "::ffff:127.0.0.1",
+        "192.0.2.9",
+        "::ffff:192.0.2.9",
+    ] {
+        *network.leads_to.lock().unwrap() = vec![bad];
+        assert!(closed(&mut mac.device.app(8081).await).await, "{bad}");
+        let note = mac.channel.rules().remove(0).note.unwrap();
+        assert!(note.contains("this computer itself"), "{note}");
+    }
+    assert!(network.connected.lock().unwrap().is_empty());
+    // Of several addresses only the ones that may be reached are tried.
+    *network.leads_to.lock().unwrap() = vec!["127.0.0.1", "192.0.2.4"];
+    let _app = mac.device.app(8081).await;
+    server.accept().await.unwrap();
+    assert_eq!(
+        *network.connected.lock().unwrap(),
+        ["192.0.2.4:443".parse::<SocketAddr>().unwrap()]
+    );
+}
+
+/// An app that follows the system's proxy asks it for `target`.
+async fn asks_the_proxy(mac: &Mac, target: &str) -> DuplexStream {
+    let port = mac.device.proxy.lock().unwrap().expect("a proxy is set");
+    let mut app = mac.device.app(port).await;
+    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+    app.write_all(request.as_bytes()).await.unwrap();
+    app
+}
+
+async fn status(app: &mut DuplexStream) -> String {
+    let mut line = [0; 12];
+    tokio::time::timeout(Duration::from_secs(60), app.read_exact(&mut line))
+        .await
+        .expect("an answer")
+        .unwrap();
+    String::from_utf8(line[9..].to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn an_emulators_web_traffic_goes_through_this_machine_until_it_is_turned_off() {
+    let mac = mac(vec![Feature::Ports, Feature::Egress]);
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let network = elsewhere(&server);
+    let rule = mac.channel.egress(Reach::on(None, network.clone())).await;
+    let shown = serde_json::to_value(rule.unwrap()).unwrap();
+    assert_eq!(shown["direction"], "egress");
+    let mut app = asks_the_proxy(&mac, "api.internal:443").await;
+    let (mut connection, _) = server.accept().await.unwrap();
+    assert_eq!(status(&mut app).await, "200");
+    connection.write_all(b"hello").await.unwrap();
+    let mut read = Vec::new();
+    while !read.ends_with(b"hello") {
+        read.push(app.read_u8().await.unwrap());
+    }
+    // One at a time: the emulator has one proxy setting.
+    let second = mac.channel.egress(Reach::on(None, network.clone())).await;
+    assert_eq!(code(second.unwrap_err()), Code::RuleExists);
+
+    // The device's own localhost is what its reversed ports lead to, and nothing else here.
+    let local = server.local_addr().unwrap().port();
+    let mut app = asks_the_proxy(&mac, &format!("localhost:{local}")).await;
+    assert_eq!(status(&mut app).await, "403");
+    mac.channel.reverse(8081, local).await.unwrap();
+    let mut app = asks_the_proxy(&mac, "localhost:8081").await;
+    let _metro = server.accept().await.unwrap();
+    assert_eq!(status(&mut app).await, "200");
+
+    mac.channel.end_egress().await.unwrap();
+    assert_eq!(*mac.device.proxy.lock().unwrap(), None);
+    assert!(closed(&mut connection).await);
+    assert_eq!(mac.channel.rules().len(), 1, "the other rule stays");
+    let again = mac.channel.end_egress().await.unwrap_err();
+    assert_eq!(code(again), Code::NoRule);
+}
+
+#[tokio::test]
+async fn the_proxy_reaches_only_listed_hosts_and_never_this_machine_or_a_metadata_service() {
+    let mac = mac(vec![Feature::Ports, Feature::Egress]);
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let network = elsewhere(&server);
+    let list = "api.internal:443,127.0.0.1,169.254.169.254";
+    let reach = Reach::on(Some(list.parse().unwrap()), network.clone());
+    mac.channel.egress(reach).await.unwrap();
+    for (target, why) in [
+        ("api.internal:80", "does not name"),
+        ("other.internal:443", "does not name"),
+        ("127.0.0.1:443", "the device's own localhost"),
+        ("[::ffff:127.0.0.1]:443", "the device's own localhost"),
+        ("app.localhost:443", "the device's own localhost"),
+        ("169.254.169.254:80", "metadata"),
+    ] {
+        let mut app = asks_the_proxy(&mac, target).await;
+        assert_eq!(status(&mut app).await, "403", "{target}");
+        let noted = || {
+            let note = mac.channel.rules().remove(0).note;
+            note.is_some_and(|note| note.contains(why))
+        };
+        eventually(target, noted).await;
+    }
+    // A listed name that leads here is no way in either.
+    *network.leads_to.lock().unwrap() = vec!["127.0.0.1", "169.254.169.254"];
+    let mut app = asks_the_proxy(&mac, "api.internal:443").await;
+    assert_eq!(status(&mut app).await, "403");
+    assert!(network.connected.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_hold_without_egress_gets_no_proxy() {
+    let mac = mac(vec![Feature::Ports]);
+    let refused = mac.channel.egress(Reach::new(None)).await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("A simulator has no network of its own")
+    );
+    assert_eq!(code(refused), Code::NotAllowed);
+    assert_eq!(*mac.device.proxy.lock().unwrap(), None);
+}
+
+/// An emulator that restarts forgets the port and keeps the setting, which then cuts it off.
+#[tokio::test]
+async fn a_proxy_left_by_a_restart_is_taken_back_when_egress_is_turned_off() {
+    let mac = mac(vec![Feature::Ports, Feature::Egress]);
+    mac.channel.egress(Reach::new(None)).await.unwrap();
+    mac.device.keeps_proxy.store(true, Ordering::SeqCst);
+    mac.device.reversed.lock().unwrap().clear();
+    eventually("the rule ends", || !mac.channel.rules()[0].open).await;
+    let note = mac.channel.rules().remove(0).note;
+    assert_eq!(note.as_deref(), Some(Code::ProxyLeft.sentence()));
+    assert!(mac.device.proxy.lock().unwrap().is_some());
+    mac.device.keeps_proxy.store(false, Ordering::SeqCst);
+    mac.channel.end_egress().await.unwrap();
+    assert_eq!(*mac.device.proxy.lock().unwrap(), None);
+    assert!(mac.channel.rules().is_empty());
+}
+
 #[tokio::test]
 async fn a_missing_local_server_is_noted_with_the_rule() {
     let mac = mac(vec![Feature::Ports]);
@@ -232,7 +484,12 @@ async fn a_port_in_use_on_either_side_is_refused_and_leaves_no_rule() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = taken.local_addr().unwrap().port();
     let refused = mac.channel.forward(port, 9000).await.unwrap_err();
-    assert!(matches!(&refused, ChannelError::Local(why) if why.contains(&port.to_string())));
+    assert!(matches!(refused, ChannelError::LocalPortInUse(named) if named == port));
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("Port {port} is in use"))
+    );
     let refused = mac.channel.reverse(9999, port).await.unwrap_err();
     assert_eq!(code(refused), Code::PortInUse);
     assert!(mac.channel.rules().is_empty());

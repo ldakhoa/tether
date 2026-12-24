@@ -380,6 +380,15 @@ fn events(shared: &Shared, name: &str) -> usize {
         .count()
 }
 
+/// The `keys` of the last event of a kind.
+fn last_keys(shared: &Shared, name: &str) -> Vec<String> {
+    let entries = shared.notices.events.snapshot()["entries"].clone();
+    let mut found = entries.as_array().unwrap().clone();
+    found.retain(|entry| entry["event"] == name);
+    found.sort_by_key(|entry| entry["sequence"].as_u64());
+    serde_json::from_value(found.last().unwrap()["keys"].clone()).unwrap_or_default()
+}
+
 fn write_settings(shared: &Shared, pairs: &[(&str, &str)]) {
     crate::settings::update(&shared.state, |values| {
         values.clear();
@@ -404,6 +413,10 @@ async fn the_settings_file_is_followed_while_a_hold_runs_and_a_bad_file_keeps_th
     assert_eq!(shared.limits().queue_per_mac, 1);
     assert_eq!(shared.limits().lease_max, 7200);
     assert_eq!(events(&shared, "config.reloaded"), 1);
+    assert_eq!(
+        last_keys(&shared, "config.reloaded"),
+        ["lease-max", "queue-per-mac"]
+    );
     // The hold goes on, and nobody else gets the device.
     assert!(!held.disconnected.is_cancelled());
     assert!(matches!(
@@ -426,6 +439,7 @@ async fn the_settings_file_is_followed_while_a_hold_runs_and_a_bad_file_keeps_th
     shared.follow_settings();
     assert_eq!(shared.limits().queue_per_mac, 1);
     assert_eq!(events(&shared, "config.reloaded"), 2);
+    assert!(last_keys(&shared, "config.reloaded").is_empty());
 
     // A good file again takes over, and a change that lowers a limit leaves the hold alone.
     write_settings(&shared, &[("queue-per-mac", "8")]);
@@ -489,4 +503,109 @@ async fn a_mac_is_told_the_idle_limit_only_when_it_says_it_understands_it() {
         let _wait = lease.dispatch(None).unwrap();
         assert_eq!(idle_in(receiver.try_recv().unwrap()), Some(90));
     }
+}
+
+/// A booking that takes any of several devices is one request, however many it stands in line for.
+#[tokio::test]
+async fn a_request_for_several_devices_of_a_mac_takes_one_place_of_its_limits() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        queue_per_mac: 2,
+        queue_per_account: 1,
+        ..Limits::default()
+    });
+    let _a = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let b = shared.reserve_agent("one", "b", &one["b"]).unwrap();
+    let ticket = Arc::new(tokio::sync::Notify::new());
+    let mut any = shared.wait_group("p", deadline(), Rank::new(0));
+    let at_a = any.append_ticket(
+        ("one", "a", &one["a"]),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let at_b = any.append_ticket(("one", "b", &one["b"]), ticket.clone());
+    parked(&mut any).await;
+    assert_eq!(shared.queue_position("one", "b", &ticket), Some(1));
+    // The account's one place is taken; the Mac has a second one, for somebody else.
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "p", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    let mut other = Box::pin(shared.wait_agent("one", "a", &one["a"], "q", deadline()));
+    parked(&mut other).await;
+    assert!(matches!(
+        shared
+            .wait_agent("one", "b", &one["b"], "r", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    // It gives up one device and keeps its turn at the other.
+    any.withdraw(at_a);
+    assert!(!any.waits_for(at_a) && any.waits_for(at_b) && !any.is_empty());
+    parked(&mut any).await;
+    assert_eq!(shared.queue_position("one", "b", &ticket), Some(1));
+    drop(b);
+    let Ok((got, _lease)) = any.await else {
+        panic!("the device it waits for is free");
+    };
+    assert_eq!(got, at_b);
+}
+
+#[tokio::test]
+async fn a_request_for_several_devices_takes_one_and_leaves_the_other_queues() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    let a = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let b = shared.reserve_agent("two", "b", &two["b"]).unwrap();
+    let mut any = shared.wait_group("p", deadline(), Rank::new(0));
+    for target in [
+        ("one", "a", one["a"].as_str()),
+        ("two", "b", two["b"].as_str()),
+    ] {
+        any.append_ticket(target, Arc::new(tokio::sync::Notify::new()));
+    }
+    parked(&mut any).await;
+    // Both are free at once, and it still gets one of them.
+    drop(a);
+    drop(b);
+    let Ok((got, _lease)) = (&mut any).await else {
+        panic!("a device it waits for is free");
+    };
+    assert!(any.is_empty());
+    let left = if got == 0 {
+        shared.reserve_agent("two", "b", &two["b"])
+    } else {
+        shared.reserve_agent("one", "a", &one["a"])
+    };
+    assert!(left.is_ok(), "nobody waits for the other device");
+}
+
+#[test]
+fn a_changed_fleet_file_names_its_parts_and_nothing_in_them() {
+    let (_folder, shared) = agent_hub();
+    shared
+        .state
+        .update(|fleet| {
+            fleet.public_origin = Some("https://secret-name.example.com".into());
+            Ok::<_, std::io::Error>(())
+        })
+        .unwrap();
+    shared.refresh();
+    let keys = last_keys(&shared, "config.reloaded");
+    assert!(keys.contains(&"public_origin".to_owned()), "{keys:?}");
+    assert!(!keys.contains(&"invites".to_owned()), "{keys:?}");
+    let journal = shared.notices.events.snapshot().to_string();
+    assert!(!journal.contains("secret-name"), "{journal}");
+}
+
+#[test]
+fn an_event_names_at_most_as_many_settings_as_it_carries() {
+    let limit = tether_hub_link::protocol::KEYS_LIMIT;
+    let more = crate::journal::More::keys((0..limit + 5).map(|at| format!("key-{at:03}")));
+    assert_eq!(more.keys.len(), limit);
+    assert_eq!(more.keys[0], "key-000");
+    assert_eq!(crate::journal::More::keys(["b", "a", "b"]).keys, ["a", "b"]);
 }

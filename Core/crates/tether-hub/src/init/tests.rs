@@ -177,11 +177,17 @@ fn free_address() -> String {
 fn it_asks_shows_the_plan_and_sets_the_hub_up() {
     let bench = Bench::new();
     let answers = [
+        "4",                         // no such choice
+        "3",                         // a public address
+        "",                          // which has no default
         "fleet.example.com",         // not an origin
         "http://fleet.example.com",  // not over HTTPS
         "https://fleet.example.com", // the address
-        "",                          // no HTTPS of its own
+        "5",                         // no such way
+        "",                          // through a proxy
         "127.0.0.1:48641",           // where the proxy reaches it
+        "",                          // this Mac does not lend
+        "n",                         // no service
         "ana",                       // not an email
         EMAIL,
         "short",
@@ -189,8 +195,6 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
         "another password",
         PASSWORD,
         PASSWORD,
-        "",  // this Mac does not join
-        "n", // no service
         "yes",
     ];
     let ran = bench.run(&[], &answers);
@@ -221,6 +225,8 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
         "tether hub host add <name> --state-dir",
         "https://fleet.example.com/account",
         "tether-fleet doctor hub --listen 127.0.0.1:48641",
+        "The same as one command:",
+        "--listen 127.0.0.1:48641 --public-origin https://fleet.example.com --admin-email ana@example.com --admin-password-file <file> --yes",
     ] {
         assert!(out.contains(part), "{part}: {out}");
     }
@@ -243,14 +249,15 @@ fn it_asks_shows_the_plan_and_sets_the_hub_up() {
 #[test]
 fn stopping_at_any_question_leaves_nothing() {
     let answers = [
+        "3",
         "https://fleet.example.com",
         "",
         "",
+        "y",
+        "n",
         EMAIL,
         PASSWORD,
         PASSWORD,
-        "y",
-        "n",
         "y",
     ];
     for count in 0..answers.len() {
@@ -265,7 +272,7 @@ fn stopping_at_any_question_leaves_nothing() {
     }
     let bench = Bench::new();
     let mut declined = answers;
-    declined[8] = "n";
+    declined[9] = "n";
     assert_eq!(bench.run(&[], &declined).failure(), NOTHING);
     assert!(!bench.state().exists());
     bench.run(&[], &answers).done();
@@ -638,15 +645,18 @@ fn a_service_that_could_not_start_is_refused_before_anything_is_written() {
 #[test]
 fn https_of_its_own_asks_for_its_certificate_first_in_the_next_steps() {
     let bench = Bench::new();
-    // The address, an IP that is not private, the IP, the administrator, no join; a service is not offered yet.
+    // A public address, a certificate of one's own, an IP that is not private, the IP, no
+    // lending, the administrator; a service is not offered yet.
     let answers = [
+        "3",
         "https://fleet.example.com",
+        "2",
         "192.0.2.4",
         "127.0.0.1",
+        "n",
         EMAIL,
         PASSWORD,
         PASSWORD,
-        "n",
         "y",
     ];
     let ran = bench.run(&[], &answers);
@@ -655,7 +665,7 @@ fn https_of_its_own_asks_for_its_certificate_first_in_the_next_steps() {
     assert!(
         ran.shown
             .iter()
-            .any(|text| text.contains("once its certificate is imported"))
+            .any(|text| text.contains("once it has its certificate"))
     );
     let import = out
         .find("tether hub access import <chain.pem> <key.pem> --public-origin https://fleet.example.com")
@@ -665,13 +675,204 @@ fn https_of_its_own_asks_for_its_certificate_first_in_the_next_steps() {
 }
 
 #[test]
+fn this_network_is_served_over_https_with_the_address_offered_in_brackets() {
+    let bench = Bench::new();
+    let answers = [
+        "2",
+        "127.0.0.1",
+        "", // the address offered
+        "n",
+        EMAIL,
+        PASSWORD,
+        PASSWORD,
+        "y",
+    ];
+    let ran = bench.run(&[], &answers);
+    ran.done();
+    assert_eq!(ran.unread, 0);
+    assert!(
+        ran.shown
+            .iter()
+            .any(|text| text.ends_with("on this network [https://127.0.0.1:8443]: ")),
+        "{:?}",
+        ran.shown
+    );
+    assert_eq!(bench.file()["https"], "127.0.0.1");
+    assert_eq!(bench.file()["public-origin"], "https://127.0.0.1:8443");
+}
+
+/// A certificate that is renewed by itself is no setting: the next steps name its commands, in
+/// the order from the check that contacts nobody to the real request, and the daily renewal.
+#[test]
+fn a_renewed_certificate_names_its_commands_and_writes_no_setting_of_its_own() {
+    for answers in [
+        &["3", "https://fleet.example.com", "3", "127.0.0.1"][..],
+        &["2", "127.0.0.1", "https://fleet.example.com", "2"],
+    ] {
+        let bench = Bench::new();
+        let mut answers = answers.to_vec();
+        answers.extend(["n", EMAIL, PASSWORD, PASSWORD, "y"]);
+        let ran = bench.run(&[], &answers);
+        let out = ran.done();
+        assert_eq!(ran.unread, 0);
+        let mut from = 0;
+        for step in [
+            "access dns-check <dns.json> --public-origin https://fleet.example.com --state-dir",
+            "access issue --staging <dns.json>",
+            "access issue <dns.json>",
+            "tether hub serve",
+            "access renew <dns.json>",
+            "host add <name>",
+        ] {
+            let at = out[from..].find(step);
+            from += at.unwrap_or_else(|| panic!("{step}: {out}"));
+        }
+        assert!(!out.contains("access import"), "{out}");
+        assert_eq!(
+            bench.file().into_keys().collect::<Vec<_>>(),
+            ["https", "public-origin"]
+        );
+    }
+}
+
+#[test]
+fn an_ip_address_is_offered_no_certificate_that_is_renewed_by_itself() {
+    let bench = Bench::new();
+    let answers = [
+        "3",
+        "https://192.0.2.4",
+        "3", // needs a name
+        "2",
+        "127.0.0.1",
+        "n",
+        EMAIL,
+        PASSWORD,
+        PASSWORD,
+        "y",
+    ];
+    let ran = bench.run(&[], &answers);
+    assert!(ran.done().contains("access import"));
+    assert_eq!(ran.unread, 0);
+    assert!(ran.shown.iter().any(|text| text.contains("is for a name")));
+}
+
+#[test]
+fn a_tunnel_without_its_file_is_left_to_the_next_steps() {
+    let bench = Bench::new();
+    let answers = [
+        "3",
+        "https://fleet.example.com",
+        "4",
+        "/nowhere/tunnel.json", // the hub would refuse it
+        "",
+        "n",
+        "n",
+        EMAIL,
+        PASSWORD,
+        PASSWORD,
+        "y",
+    ];
+    let ran = bench.run(&[], &answers);
+    let out = ran.done();
+    assert_eq!(ran.unread, 0);
+    let check = out
+        .find("access tunnel-check <tunnel.json> --public-origin https://fleet.example.com")
+        .unwrap();
+    let set = out.find("config set tunnel <tunnel.json>").unwrap();
+    assert!(check < set && set < out.find("tether hub serve").unwrap());
+    assert_eq!(
+        bench.file().into_keys().collect::<Vec<_>>(),
+        ["public-origin"]
+    );
+}
+
+#[test]
+fn a_tunnel_file_the_hub_can_read_becomes_its_setting() {
+    let bench = Bench::new();
+    let private = |name: &str, text: &str| {
+        let path = bench.folder.path().canonicalize().unwrap().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let file = private(
+        "tunnel.json",
+        &serde_json::json!({
+            "host": "edge.example.com",
+            "user": "tether-tunnel",
+            "identity_file": private("key", "made up"),
+            "known_hosts_file": private("known", "edge.example.com ssh-ed25519 AAAA\n"),
+            "remote_port": 39002
+        })
+        .to_string(),
+    );
+    let answers = [
+        "3",
+        "https://fleet.example.com",
+        "4",
+        &file,
+        "n",
+        "n",
+        EMAIL,
+        PASSWORD,
+        PASSWORD,
+        "y",
+    ];
+    let ran = bench.run(&[], &answers);
+    let out = ran.done();
+    assert_eq!(ran.unread, 0);
+    assert_eq!(bench.file()["tunnel"], file);
+    assert!(out.contains("access tunnel-check /"), "{out}");
+    assert!(!out.contains("config set tunnel"), "{out}");
+}
+
+#[test]
 fn only_a_program_that_can_join_this_mac_offers_it() {
     let mut bench = Bench::new();
     bench.joins = false;
     let ran = bench.run(&["--join"], &[]);
     assert!(ran.failure().contains("tether hub init --join"));
-    let ran = bench.run(&[], &["", EMAIL, PASSWORD, PASSWORD, "n", "y"]);
+    let ran = bench.run(&[], &["", "n", EMAIL, PASSWORD, PASSWORD, "y"]);
     let out = ran.done();
     assert!(!out.contains("This Mac"), "{out}");
-    assert!(!ran.shown.iter().any(|text| text.contains("Join this Mac")));
+    assert!(
+        !ran.shown
+            .iter()
+            .any(|text| text.contains("lend its devices"))
+    );
+}
+
+/// `tether lend` makes a hub with an owner nobody can sign in as. `init` is how that owner gets an
+/// address and a password, and how the hub is opened to others.
+#[test]
+fn the_hub_that_lending_made_is_completed_without_force_and_goes_on() {
+    let bench = Bench::new();
+    crate::lend::make(&bench.state(), 48_699).unwrap();
+    let (mac, _) = crate::lend::add_slot(&bench.state(), "Test Mac", 1).unwrap();
+    let (token, _) = crate::lend::add_access(&bench.state(), "tether lend")
+        .unwrap()
+        .unwrap();
+
+    // Without a terminal it still asks for the administrator it needs.
+    let ran = bench.run_with(&["--yes"], &bench.settings(), &[], None);
+    assert!(ran.failure().contains("--admin-email"), "{}", ran.failure());
+
+    let options = bench.unattended();
+    let settings = bench
+        .settings()
+        .with_option("public-origin", "https://fleet.example.com");
+    let ran = bench.run_with(&words(&options), &settings, &[], None);
+    let out = ran.done();
+    assert!(out.contains("service restart"), "{out}");
+    let fleet = bench.fleet();
+    assert!(!open_owner::awaits_administrator(&fleet));
+    assert_eq!(fleet.hosts[0].id, mac);
+    assert_eq!(fleet.team.listed_tokens()[0].id, token);
+    let file = bench.file();
+    assert_eq!(file["public-origin"], "https://fleet.example.com");
+    assert_eq!(file["listen"], "127.0.0.1:48699");
+    assert_eq!(file["lease-idle"], "15m");
+    // From now on it is a hub like any other.
+    let ran = bench.run_with(&["--yes"], &settings, &[], None);
+    assert!(ran.failure().contains("set up already"));
 }

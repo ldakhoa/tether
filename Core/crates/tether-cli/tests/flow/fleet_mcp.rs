@@ -157,6 +157,13 @@ pub(super) fn catalog(socket: &Path) -> Vec<Value> {
             "--allow-files",
             files.to_str().unwrap(),
             "--allow-ports",
+            "--allow-hosts",
+            "api.internal:443",
+            "--allow-egress",
+            "--allow-device-changes",
+            "--allow-logs",
+            "--allow-guest-commands",
+            "--allow-save-baseline",
         ],
     );
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
@@ -806,6 +813,47 @@ fn fleet_connection_loss_requires_reconnecting_before_another_action() {
         let after = client.tool("query_ui_tree", session.clone());
         assert!(after.to_string().contains("for this sessionId first"));
     }
+    world.runtime.block_on(host).unwrap();
+}
+
+#[test]
+fn the_rotate_tool_turns_the_held_device_and_says_how_it_lies() {
+    use tether_hub_link::agent::{self, Reply, Request};
+    let world = allow();
+    let listener = world
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let host = world.runtime.spawn(async move {
+        let mut stream = accept_device(&listener).await;
+        agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+            .await
+            .unwrap();
+        let request = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST)
+            .await
+            .unwrap();
+        assert_eq!(request.tool, "rotate");
+        assert_eq!(request.arguments["orientation"], "landscape_left");
+        let turned = Reply::Done {
+            text: json!({"before":"portrait","orientation":"landscape_left"}).to_string(),
+        };
+        agent::send(&mut stream, &turned, agent::MAX_REPLY)
+            .await
+            .unwrap();
+    });
+    let mut command = cli(&world.socket, &["mcp", "fleet", &origin, "--allow-devices"]);
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut client) = Agent::start(command, "tether-fleet");
+    let id = "A".repeat(43);
+    let connected = client.tool("connect_device", json!({"sessionId":id}));
+    assert!(connected.to_string().contains("connected"), "{connected}");
+    let turned = client.tool(
+        "rotate",
+        json!({"sessionId":id,"orientation":"landscape_left"}),
+    );
+    assert_ne!(turned["result"]["isError"], true, "{turned}");
+    assert!(turned.to_string().contains("landscape_left"), "{turned}");
     world.runtime.block_on(host).unwrap();
 }
 

@@ -71,6 +71,9 @@ pub fn context(options: &Options) -> Context {
         // The state file sits next to the socket, so read the one beside this socket.
         let state_socket = socket.clone();
         context.host_state = Box::new(move || tether_core::statefile::host_state(&state_socket));
+        let note_socket = socket.clone();
+        context.local_use_off =
+            Box::new(move || tether_core::statefile::local_use_off(&note_socket));
     }
     if options.no_launch {
         context.launch_disabled = true;
@@ -83,6 +86,17 @@ pub fn context(options: &Options) -> Context {
         Ok(())
     });
     context
+}
+
+/// Why nothing answers: a Mac that lends its devices away refuses, everything else is out of
+/// reach.
+pub(crate) fn unreachable(message: String) -> Failure {
+    let status = if tether_mcp::failure::is_local_use_off(&message) {
+        exit::REFUSED
+    } else {
+        exit::UNREACHABLE
+    };
+    Failure::new(status, message)
 }
 
 fn failure_of(error: RpcError, what: &str, timeout: Duration) -> Failure {
@@ -142,14 +156,12 @@ impl Session {
 
     pub fn open_local(options: &Options) -> Result<Self, Failure> {
         let context = context(options);
-        let stream = tether_mcp::connect(&context)
-            .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
+        let stream = tether_mcp::connect(&context).map_err(unreachable)?;
         Self::start(stream, options)
     }
 
     pub(crate) fn open_replay(options: &Options) -> Result<Self, Failure> {
-        let stream = tether_mcp::connect(&context(options))
-            .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
+        let stream = tether_mcp::connect(&context(options)).map_err(unreachable)?;
         let mut params = initialize_params(false, options.agent.as_deref());
         params["capabilities"]["experimental"][tether_core::device_holds::RELEASE_ON_CLOSE] =
             json!({});
@@ -165,8 +177,7 @@ impl Session {
         if let Some(url) = remote_connect::target(options)? {
             return Self::open_remote(url, options);
         }
-        let stream = tether_mcp::connect(&context(options))
-            .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
+        let stream = tether_mcp::connect(&context(options)).map_err(unreachable)?;
         let mut client = Client::new(stream, options.verbose);
         client.set_asker(asker);
         Self::start_client(client, options)
@@ -255,6 +266,21 @@ impl Session {
     pub fn capacity(&mut self) -> Option<Value> {
         let method = tether_core::server::CAPACITY_METHOD;
         self.client.request(method, json!({}), self.timeout).ok()
+    }
+
+    /// Calls a method that only the Mac's own socket answers
+    /// ([`tether_core::server::LOCAL_METHODS`]).
+    pub fn local(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        let timeout = self.timeout;
+        self.client
+            .request(method, params, timeout)
+            .map_err(|error| match error {
+                RpcError::Server { code: -32601, .. } => Failure::new(
+                    exit::MISSING_TOOL,
+                    "This Tether cannot do that: it is older than this command, or it is reached over HTTP. Run the command on the Mac itself, with a Tether of the same version.",
+                ),
+                error => failure_of(error, method, timeout),
+            })
     }
 
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).

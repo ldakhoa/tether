@@ -48,6 +48,9 @@ pub struct FfiServerConfig {
     /// mirror. False by default.
     #[uniffi(default = false)]
     pub headless: bool,
+    /// The longest one command on a device may take. `None`: only the tools' own limits.
+    #[uniffi(default = None)]
+    pub command_timeout: Option<Duration>,
     /// The `build_history` store, shared with the app's Build tab. `None`:
     /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
     #[uniffi(default = None)]
@@ -95,6 +98,19 @@ impl From<SocketError> for FfiServerError {
             SocketError::System(_) => Self::System { message },
         }
     }
+}
+
+/// Writes beside `socket_path` that this Mac takes no local commands and lends its devices to the
+/// hub at `hub`, for `tether` and the MCP helper to say. `false` when it could not be written.
+#[uniffi::export]
+pub fn note_local_use_off(socket_path: String, hub: String) -> bool {
+    tether_core::statefile::write_local_use_off(std::path::Path::new(&socket_path), &hub).is_ok()
+}
+
+/// Removes that note, if this process wrote it.
+#[uniffi::export]
+pub fn clear_local_use_off(socket_path: String) {
+    tether_core::statefile::clear_local_use_off(std::path::Path::new(&socket_path));
 }
 
 /// Serves Tether's tools to agents over a Unix socket. Creating it records "server off" in the
@@ -148,6 +164,7 @@ impl FfiAgentServer {
         host.holds = holds.map(|h| Arc::new(DeviceHoldsAdapter(h)) as _);
         host.review_host = reviews.map(|r| Arc::new(ReviewHostAdapter(r)) as _);
         host.headless = config.headless;
+        host.command_timeout = config.command_timeout;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
         }

@@ -27,6 +27,21 @@ impl Guests for Watch {
     }
 }
 
+/// The same, on a machine where these devices run.
+struct Runs(&'static [&'static str]);
+
+impl Guests for Runs {
+    fn delete_simulator(&self, set: &Path, udid: &str) -> Result<(), String> {
+        Watch.delete_simulator(set, udid)
+    }
+    fn emulator_process(&self, avd: &str) -> Result<Option<i32>, String> {
+        Watch.emulator_process(avd)
+    }
+    fn running(&self) -> Result<Vec<String>, String> {
+        Ok(self.0.iter().map(|id| (*id).to_owned()).collect())
+    }
+}
+
 struct World {
     _root: tempfile::TempDir,
     base: PathBuf,
@@ -98,7 +113,8 @@ impl World {
             Start {
                 id: "phone@1",
                 recipe: "phone@1",
-                platform: Platform::Ios,
+                creates: false,
+                platform: Some(Platform::Ios),
                 warm: true,
                 boot: None,
             },
@@ -298,6 +314,80 @@ fn a_free_slot_that_a_process_uses_is_only_a_warning() {
     let _worker = DirLock::try_take(&w.file.daemon_state(1)).unwrap().unwrap();
     let check = w.only();
     assert_eq!((check.id, &check.status), ("slot_in_use", &Status::Warning));
+}
+
+#[test]
+fn an_open_slot_holds_no_device_until_its_worker_makes_one() {
+    let w = World::new();
+    let _supervisor = take_locks(&w.file).unwrap().unwrap();
+    w.record(1, State::Open, None);
+    let look = || {
+        compare(&w.file, &w.workers_file(), &Runs(&[UDID]))
+            .into_iter()
+            .map(|finding| finding.check)
+            .filter(|check| check.status != Status::Ok)
+            .map(|check| (check.id, check.status))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(look(), []);
+    w.simulator(1, UDID);
+    assert_eq!(look(), [("slot_unexpected", Status::Fail)]);
+    // The same device once the worker said that it makes one for a booking.
+    let mut record = load_slot(&w.file, 1);
+    let now = now_ms();
+    record.creates = true;
+    record.apply(br#"{"event":"pool_reserved","pool_slot":"1"}"#, now);
+    record.apply(
+        format!(r#"{{"event":"provisioned","device":"{UDID}"}}"#).as_bytes(),
+        now,
+    );
+    save_slot(&w.file, 1, &record).unwrap();
+    assert_eq!(look(), []);
+}
+
+#[test]
+fn a_device_that_somebody_else_started_or_stopped_is_a_warning_with_its_recover_command() {
+    let w = World::new();
+    let _supervisor = take_locks(&w.file).unwrap().unwrap();
+    w.record(1, State::Ready, Some(UDID));
+    w.simulator(1, UDID);
+    let look = |guests: &dyn Guests| {
+        compare(&w.file, &w.workers_file(), guests)
+            .into_iter()
+            .map(|finding| finding.check)
+            .filter(|check| check.status != Status::Ok)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(look(&Runs(&[UDID])).len(), 0);
+    // A listing that failed says nothing about the device.
+    assert_eq!(look(&Watch).len(), 0);
+    let stopped = look(&Runs(&[OTHER]));
+    assert_eq!(stopped.len(), 1, "{stopped:#?}");
+    assert_eq!(
+        (stopped[0].id, &stopped[0].status),
+        ("device_foreign_state", &Status::Warning)
+    );
+    for part in ["Slot 1", "does not run", w.recover(1).as_str()] {
+        assert!(stopped[0].message.contains(part), "{}", stopped[0].message);
+    }
+    // One that waits unstarted must not run.
+    let mut record = load_slot(&w.file, 1);
+    record.warm = false;
+    save_slot(&w.file, 1, &record).unwrap();
+    assert_eq!(look(&Runs(&[])).len(), 0);
+    let running = look(&Runs(&[UDID]));
+    assert_eq!(running.len(), 1, "{running:#?}");
+    assert!(
+        running[0]
+            .message
+            .contains("its device runs, and its worker did not start it"),
+        "{}",
+        running[0].message
+    );
+    // Whoever holds a device may do either.
+    record.set(State::Held, 3, None);
+    save_slot(&w.file, 1, &record).unwrap();
+    assert_eq!(look(&Runs(&[UDID])).len(), 0);
 }
 
 #[test]

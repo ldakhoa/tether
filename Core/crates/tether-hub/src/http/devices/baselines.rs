@@ -1,11 +1,13 @@
 //! `GET /api/v1/baselines`: what the disposable workers a device token may use are made from.
 //!
-//! A booking will choose a worker by its baseline; [`tether_hub_link::baseline::report::newest`]
-//! says which version a request means.
+//! A booking chooses a worker by its baseline; [`super::keep_newest`] says which version a request
+//! means.
 
 use std::collections::BTreeMap;
 
 use tether_hub_link::baseline::report::{Report, Summary};
+
+use crate::fleet::viewer::Viewer;
 
 use super::{Body, Response, Shared, StatusCode, Value, error, json, json_response};
 
@@ -46,12 +48,12 @@ fn rows(reports: impl IntoIterator<Item = Report>) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn list(shared: &Shared, hash: &str) -> Response<Body> {
-    let mut hosts = shared.agent_listing(hash);
+pub(super) fn list<'a>(shared: &Shared, viewer: impl Into<Viewer<'a>>) -> Response<Body> {
+    let viewer = viewer.into();
+    let mut hosts = shared.agent_listing(viewer);
     let fleet = shared.fleet();
-    if fleet
-        .team
-        .device_key(hash)
+    if viewer
+        .account(&fleet.team)
         .and_then(|key| fleet.team.dashboard(key, &mut hosts))
         .is_none()
     {
@@ -90,6 +92,8 @@ mod tests {
         let report = |device: Summary, pool| Report {
             device: Some(device),
             pool,
+            removes: false,
+            learns: None,
         };
         let rows = rows([
             report(one("shop", 'a', None), Some(list)),

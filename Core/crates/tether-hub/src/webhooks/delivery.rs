@@ -111,7 +111,10 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
                     continue;
                 }
                 _ => {
-                    crate::log_error("Could not read the review webhook queue.");
+                    crate::log_open(
+                        crate::LogLevel::Error,
+                        "Could not read the review webhook queue.",
+                    );
                     sleep(Duration::from_secs(30)).await;
                     continue;
                 }
@@ -125,7 +128,10 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
                 continue;
             }
             if outcome != Outcome::Delivered {
-                crate::log_error("A review webhook could not be delivered; no more retries.");
+                crate::log_open(
+                    crate::LogLevel::Error,
+                    "A review webhook could not be delivered; no more retries.",
+                );
             }
             let writer = shared.clone();
             let removed = tokio::task::spawn_blocking(move || {
@@ -136,7 +142,10 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
             })
             .await;
             if !matches!(removed, Ok(Ok(_))) {
-                crate::log_error("Could not acknowledge a review webhook delivery.");
+                crate::log_open(
+                    crate::LogLevel::Error,
+                    "Could not acknowledge a review webhook delivery.",
+                );
             }
         }
     };
@@ -151,7 +160,8 @@ async fn post(tls: &TlsConnector, delivery: &Delivery) -> Option<Outcome> {
     let stream = match public_https::connect(tls, host, delivery.private).await {
         Ok(stream) => stream,
         Err(public_https::Failure::Blocked) => {
-            crate::log_error(
+            crate::log_open(
+                crate::LogLevel::Error,
                 "A review webhook is on a private address; add \"private\": true to it in review-hooks.json if that is intended.",
             );
             return Some(Outcome::Discard);

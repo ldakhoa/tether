@@ -77,9 +77,7 @@ public enum SessionWording {
         switch reason {
         case .anotherStarting:
             "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds."
-        case .lowMemory:
-            "This Mac is critically short of memory, so it starts no device now. Nothing was started. Try again in about 30 seconds, or use another Mac."
-        case .iosLimit, .androidLimit, .runningLimit, .memoryBudget: startLimit(reason)
+        case .lowMemory, .iosLimit, .androidLimit, .runningLimit, .memoryBudget: startLimit(reason)
         }
     }
 
@@ -89,6 +87,7 @@ public enum SessionWording {
         case .iosLimit: "This Mac already runs as many simulators as it allows."
         case .androidLimit: "This Mac already runs as many Android emulators as it allows."
         case .memoryBudget: "What runs on this Mac leaves too little of its memory for this device."
+        case .lowMemory: "This Mac is short of memory, so it starts no device now."
         default: "This Mac already runs as many simulators and emulators as it allows."
         }
         return "\(reason.rawValue): \(what) Nothing was started. Try again when a device has stopped."

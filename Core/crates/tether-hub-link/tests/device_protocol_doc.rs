@@ -1,11 +1,12 @@
 //! `docs/fleet-device-protocol.md` describes the device WebSocket for people who write their own
 //! client. These tests hold its tool table and worked example to the code, so a tool or argument
-//! added to `Request::operation()` or `Request::build_id()` fails here until the page has it.
+//! added to `Request::operation()`, `Request::build_id()` or the steps of `agent::guest` fails here
+//! until the page has it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
-use tether_hub_link::agent::{RESTART_WITH_BUILD, Request};
+use tether_hub_link::agent::{RESTART_WITH_BUILD, Request, SAVE_BASELINE, guest};
 
 const PAGE: &str = include_str!("../../../../docs/fleet-device-protocol.md");
 const AGENT: &str = include_str!("../src/agent.rs");
@@ -68,9 +69,12 @@ fn accepted() -> (BTreeSet<String>, BTreeSet<String>) {
             if line.starts_with("args.insert(") || line.starts_with("return Some((\"") {
                 continue;
             }
-            // The one tool the code matches by its constant.
+            // The tools the code matches by their constants.
             if line.starts_with("RESTART_WITH_BUILD") {
                 tools.insert(RESTART_WITH_BUILD.to_owned());
+            }
+            if line.starts_with("SAVE_BASELINE") {
+                tools.insert(SAVE_BASELINE.to_owned());
             }
             // A tool alone on its line is followed by its condition; an argument is not.
             let condition = line.ends_with('"')
@@ -108,6 +112,7 @@ fn accepted() -> (BTreeSet<String>, BTreeSet<String>) {
         "posture",
         "json",
         "refs",
+        "save",
         "immediate",
         "auto",
         "direct",
@@ -118,7 +123,78 @@ fn accepted() -> (BTreeSet<String>, BTreeSet<String>) {
     for tool in &tools {
         arguments.remove(tool);
     }
+    // `operation` hands the steps inside the device to a table of their own.
+    for step in guest::names() {
+        tools.insert(step.to_owned());
+        arguments.extend(guest::arguments(step).map(|(name, _)| name.to_owned()));
+    }
     (tools, arguments)
+}
+
+/// A value that a step inside the device takes for an argument the page names.
+fn step_sample(step: &str, argument: &str) -> Value {
+    match (step, argument) {
+        ("set_app_permission", "action") => json!("grant"),
+        ("simulate_biometric", "action") => json!("match"),
+        ("incoming_call", "action") => json!("ring"),
+        ("set_user_default", "value") => json!({ "seen": [1, 2] }),
+        ("set_user_default", "type") => json!("dictionary"),
+        ("set_device_setting", "value") => json!("dark"),
+        (_, "include_system" | "running_only" | "clean" | "latest" | "raw") => json!(true),
+        (_, "bundle_id") => json!("com.example.lakeside"),
+        (_, "service") => json!("photos"),
+        (_, "domain") => json!("group.com.example.lakeside"),
+        (_, "key") => json!("showTour"),
+        (_, "setting") => json!("appearance"),
+        (_, "language") => json!("fr"),
+        (_, "region") => json!("CA"),
+        (_, "locale") => json!("fr_CA"),
+        (_, "zone") => json!("Asia/Singapore"),
+        (_, "latitude") => json!(59.3293),
+        (_, "longitude") => json!(18.0686),
+        (_, "points") => json!([
+            { "latitude": 59.3293, "longitude": 18.0686 },
+            { "latitude": 59.3300, "longitude": 18.0700 }
+        ]),
+        (_, "speed") => json!(1.4),
+        (_, "time") => json!("9:41"),
+        (_, "data_network") => json!("wifi"),
+        (_, "wifi_mode" | "cellular_mode") => json!("active"),
+        (_, "wifi_bars" | "cellular_bars") => json!(3),
+        (_, "operator_name") => json!("Lakeside"),
+        (_, "battery_state") => json!("charged"),
+        (_, "battery_level") => json!(100),
+        (_, "sensor") => json!("face_id"),
+        (_, "payload") => json!({ "aps": { "alert": "Cabin ready" } }),
+        (_, "number") => json!("5550100"),
+        (_, "text") => json!("Cabin ready"),
+        (_, "process" | "app") => json!("Lakeside"),
+        (_, "subsystem") => json!("com.example.lakeside"),
+        (_, "level") => json!("error"),
+        (_, "last_seconds" | "limit" | "wait_seconds") => json!(60),
+        (_, "kind") => json!("crash"),
+        (_, "id") => json!("0123456789abcdef0123456789abcdef"),
+        (step, other) => panic!("give the test a sample value for `{other}` of `{step}`"),
+    }
+}
+
+/// The smallest step around one documented argument.
+fn step_request(step: &str, argument: &str) -> Request {
+    let mut arguments: Map<String, Value> = guest::arguments(step)
+        .filter(|(name, required)| *required || *name == argument)
+        .map(|(name, _)| (name.to_owned(), step_sample(step, name)))
+        .collect();
+    if step == "read_crash_report" && argument != "latest" {
+        // One report by its id, or the newest one of an app.
+        let which = if argument == "raw" { "id" } else { "latest" };
+        if argument != "id" {
+            arguments.insert(which.into(), step_sample(step, which));
+        }
+    }
+    Request {
+        tool: step.into(),
+        arguments,
+    }
 }
 
 /// A value the code accepts for each argument the page names.
@@ -138,6 +214,7 @@ fn sample(argument: &str) -> Value {
         "button" => json!("home"),
         "bundle_id" => json!("com.example.lakeside"),
         "buildId" => json!(7),
+        "name" => json!("shop@1"),
         "at" => json!([0.9, 0.5]),
         "wait_seconds" => json!(60),
         "url" => json!("https://example.com/cabins"),
@@ -153,6 +230,9 @@ fn sample(argument: &str) -> Value {
 
 /// The smallest request around one documented argument that the tool needs.
 fn request(tool: &str, argument: &str) -> Request {
+    if guest::kind(tool).is_some() {
+        return step_request(tool, argument);
+    }
     let mut arguments = Map::new();
     let mut add = |name: &str| {
         arguments.insert(name.to_owned(), sample(name));
@@ -200,6 +280,10 @@ fn every_documented_tool_and_argument_is_accepted() {
         }
         for argument in arguments {
             let request = request(&tool, &argument);
+            assert!(
+                request.arguments.contains_key(&argument),
+                "`{tool}` has no `{argument}`"
+            );
             assert!(
                 accepts(&request),
                 "`{tool}` refuses the documented `{argument}`: {}",

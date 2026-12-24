@@ -915,6 +915,7 @@ impl Work<'_> {
             secrets: &self.options.secrets,
             artifacts: Path::new(crate::defaults::ARTIFACTS_FOLDER),
             devices: &[],
+            stop: None,
         };
         runner::run_fleet(
             std::slice::from_ref(&flow),

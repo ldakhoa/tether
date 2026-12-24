@@ -35,6 +35,12 @@ interface HubOptions {
   renewMs?: number;
   /** The most seconds the hub allows, whatever the client asks for. */
   limit?: number;
+  /** What the Mac answers to a save, or null to close without an answer. */
+  save?: unknown;
+  /** What the receipts say about the save, one after the other. The last one stays. */
+  saves?: unknown[];
+  /** What the hub says it can do. Without it, it is a hub that cannot say. */
+  features?: string[];
 }
 
 // A fake hub: the booking API and the attach WebSocket with the agent framing.
@@ -46,6 +52,9 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
   const attaches: number[] = [];
   let renewing = 0;
   let overlap = 0;
+  // The device each booking by a match got, in the order they were made.
+  const given = new Map<string, (typeof pins)[number]>();
+  let starts = 0;
   const server = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, 'Bearer ' + token);
     assert.match(String(req.headers['x-tether-client']), /^fleet-node\//);
@@ -55,7 +64,19 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
     secrets.set('HTTP', req.headers['x-access-client-secret']);
     seen.push(req.method + ' ' + url.replace(ID, 'ID') + (data && data !== '{}' ? ' ' + data.replace(ID, 'ID') : ''));
     const id = url.split('/')[4]?.split('?')[0];
-    const pin = pins.find(p => data.includes(p.sessionId)) ?? pins[0];
+    if (url === '/api/v1/token') {
+      if (!options.features) res.statusCode = 404;
+      return res.end(JSON.stringify({ kind: 'device', scope: 'devices', hub: { version: '1.0.0', features: options.features } }));
+    }
+    if (data.includes('"match"')) {
+      if (given.size === pins.length) {
+        res.statusCode = 409;
+        return res.end(JSON.stringify({ error: 'No device fits.', code: 'requirements', retryable: true }));
+      }
+      given.set(id, pins[given.size]);
+      return res.end(JSON.stringify({ kind: 'booking', status: 'pending', sessionId: null, revision: null }));
+    }
+    const pin = given.get(id) ?? pins.find(p => data.includes(p.sessionId)) ?? pins[0];
     if (url.startsWith('/api/v1/devices')) {
       return res.end(JSON.stringify({ items: pins.map((p, i) => ({ ...p, host: 'Test Mac', name: 'Test ' + i, platform: 'iOS', busy: false })) }));
     }
@@ -71,7 +92,9 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
       }
     }
     const status = url.endsWith('/cancel') ? 'cancelling' : url.endsWith('/renew') ? 'attached' : options.status ?? 'reserved';
-    res.end(JSON.stringify({ requestId: id, status, ...pin, queueMs: 12, leaseSeconds: 2, ...(options.limit ? { maxLeaseSeconds: options.limit } : {}) }));
+    const saves = requests.some(r => r.tool === 'save_baseline') ? options.saves ?? [] : [];
+    const baseline = saves.length > 1 ? saves.shift() : saves[0];
+    res.end(JSON.stringify({ requestId: id, status, ...pin, baseline, queueMs: 12, leaseSeconds: 2, ...(options.limit ? { maxLeaseSeconds: options.limit } : {}) }));
   });
   // Upgraded sockets leave the server's books, so the cleanup closes them itself.
   const upgraded = new Set<Duplex>();
@@ -122,6 +145,7 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
           const answer = (value: unknown) => socket.write(wsFrame(message(value)));
           switch (request.tool) {
             case 'type_text': socket.destroy(); return;
+            case 'save_baseline': if (!options.save) { socket.destroy(); return; } answer(options.save); break;
             case 'screenshot': answer({ status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' }); break;
             case 'query_ui_tree': {
               // A large reply in many small WebSocket messages.
@@ -133,6 +157,8 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
               if (request.arguments.key === 'pagedown') setTimeout(() => answer({ status: 'done', text: 'Done.' }), 200);
               // Any other key never answers, like an action that hangs.
               break;
+            // The first start on this Mac has to wait for another one.
+            case 'boot_device': answer(starts++ ? { status: 'done', text: 'Started.' } : { status: 'waiting', reason: 'another_starting' }); break;
             case 'disconnect_device': answer({ status: 'released' }); socket.end(); return;
             default: answer({ status: 'done', text: 'Done.' });
           }
@@ -170,6 +196,37 @@ test('attach sends the token in a header, runs one call at a time and never repe
   await assert.rejects(attach(origin, token, bookingId(), { ...pins[0], revision: revision('refuse') }), FleetError);
   assert.throws(() => attach('http://hub.example.com', token, bookingId(), pins[0]), TypeError);
   assert.throws(() => attach(origin, token, '../other', pins[0]), TypeError);
+});
+
+test('a device is saved with the end its receipt tells', async t => {
+  const began = { status: 'done', text: 'The save began, and the hold has ended.' };
+  const saving = { asked: 'shop@1', state: 'saving' };
+  const saved = { asked: 'shop@1', state: 'saved', digest: 'sha256:0a1b' };
+  const run = async (options: HubOptions, waitSeconds?: number) => {
+    const { origin, requests } = await hub(t, options);
+    const device = await attach(origin, token, bookingId(), pins[0]);
+    return { device, requests, save: () => device.saveBaseline('shop@1', { waitSeconds }) };
+  };
+  const whole = await run({ save: began, saves: [saving, saved] });
+  await assert.rejects(whole.device.saveBaseline('Shop'), TypeError);
+  await assert.rejects(whole.device.saveBaseline('shop@01'), TypeError);
+  assert.deepEqual(whole.requests, []);
+  assert.deepEqual(await whole.save(), { baseline: 'shop@1', digest: 'sha256:0a1b' });
+  assert.deepEqual(whole.requests, [{ tool: 'save_baseline', arguments: { name: 'shop@1' } }]);
+  assert(whole.device.closed);
+  // The answer was lost, and the receipt says the rest.
+  const lost = await run({ saves: [saved] });
+  assert.equal((await lost.save()).digest, 'sha256:0a1b');
+  // A refusal keeps the hold.
+  const refused = await run({ save: { status: 'failed', message: 'baseline_save_refused: Not this name.' } });
+  await assert.rejects(refused.save(), { name: 'FleetError', code: 'baseline_save_refused', message: 'Not this name.' });
+  assert(!refused.device.closed);
+  await refused.device.close();
+  const failed = await run({ save: began, saves: [{ asked: 'shop@1', state: 'failed', reason: 'not_quiet' }] });
+  await assert.rejects(failed.save(), { code: 'baseline_save_failed', message: /not_quiet/ });
+  // The wait ends first, or the hub knows of no save.
+  await assert.rejects((await run({ save: began, saves: [saving] }, 1)).save(), OutcomeUnknownError);
+  await assert.rejects((await run({})).save(), OutcomeUnknownError);
 });
 
 test('a refused request leaves no timer or waiter behind and the next call works', async t => {
@@ -308,4 +365,52 @@ test('a length may be left to the hub, and may be up to twelve hours', async t =
   const [refused] = await withWorkerDevices(origin, token, { workers: 1, leaseSeconds: 43201 }, async () => 0);
   assert(refused.error instanceof TypeError);
   assert.equal(created().length, 2);
+});
+
+test('the hub chooses the workers\' devices, and each starts in its tier once it is held', async t => {
+  const { origin, seen, requests } = await hub(t, { features: ['booking-match'] });
+  const results = await withWorkerDevices(origin, token, {
+    workers: 3, platform: 'ios', osVersion: '26.0', require: 'tag=ci', pool: 'mobile', baseline: 'signed-in',
+    serviceTier: { name: 'lean', except: ['push'] }, label: 'Nightly', leaseSeconds: 60, waitSeconds: 5,
+    setup: async device => { await device.call('launch_app', { bundle_id: 'com.example.lakeside' }); },
+  }, async () => 'ok');
+  assert.deepEqual(results.map(r => [r.sessionId, r.value ?? null]),
+    [[pins[0].sessionId, 'ok'], [pins[1].sessionId, 'ok'], ['', null]]);
+  const { error } = results[2];
+  assert(error instanceof FleetError && error.code === 'requirements');
+  const created = seen.filter(s => s.startsWith('POST /api/v1/bookings/ID {')).map(s => JSON.parse(s.split(' ').slice(2).join(' ')));
+  assert.equal(created.length, 3);
+  assert.deepEqual(created[0], {
+    match: { platform: 'ios', osVersion: '26.0', require: 'tag=ci', pool: 'mobile', baseline: 'signed-in' },
+    leaseSeconds: 60, waitSeconds: 5, runId: 'ID', serviceTier: { name: 'lean', except: ['push'] }, label: 'Nightly',
+  });
+  assert(!seen.some(s => s.includes('/devices')), 'the client chose a device itself');
+  // The Mac that started nothing is asked again, and every start comes before the setup.
+  const boots = requests.filter(r => r.tool === 'boot_device');
+  assert.equal(boots.length, 3);
+  assert.deepEqual(boots[0].arguments, { admission: 'immediate', serviceTier: { name: 'lean', keep: [], except: ['push'] } });
+  assert.equal(requests.filter(r => r.tool === 'launch_app').length, 2);
+});
+
+test('a hub that has no devices made is not asked for one', async t => {
+  for (const features of [undefined, ['booking-match']]) {
+    const { origin, seen } = await hub(t, { features });
+    await assert.rejects(withWorkerDevices(origin, token, { workers: 1, platform: 'ios', create: true }, async () => 0),
+      (error: unknown) => error instanceof FleetError && error.code === 'hub_too_old' && error.message.includes('create'));
+    assert(!seen.some(s => s.startsWith('POST /api/v1/bookings/ID {')), 'nothing was booked');
+  }
+});
+
+test('a hub that cannot book by a match gets none of the options it would misread', async t => {
+  for (const features of [undefined, ['codes']]) {
+    const { origin, seen } = await hub(t, { features });
+    for (const more of [{ osVersion: '26.0' }, { pool: 'mobile' }, { kind: 'device' as const }, { label: 'Nightly' }, { serviceTier: { name: 'lean' as const } }]) {
+      await assert.rejects(withWorkerDevices(origin, token, { workers: 1, ...more }, async () => 0),
+        (error: unknown) => error instanceof FleetError && error.code === 'hub_too_old' && error.message.includes('Update the hub'));
+    }
+    assert(!seen.some(s => s.startsWith('POST /api/v1/bookings/ID {')), 'nothing was booked');
+    const [result] = await withWorkerDevices(origin, token, { workers: 1, platform: 'ios', leaseSeconds: 2 }, async () => 'ok');
+    assert.equal(result.value, 'ok');
+    assert(seen.some(s => s === 'GET /api/v1/devices?platform=ios'));
+  }
 });

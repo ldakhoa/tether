@@ -152,6 +152,22 @@ impl crate::fleet::Shared {
         }
     }
 
+    /// When a token was used last. A Mac's is its connection, so that is when the Mac was last
+    /// seen: `connected` are the Macs here now and `seen` is when each was here last.
+    pub(crate) fn token_last_used(
+        &self,
+        id: &str,
+        host: Option<&str>,
+        connected: &[String],
+        seen: &HashMap<String, i64>,
+    ) -> Option<i64> {
+        match host {
+            Some(host) if connected.iter().any(|other| other == host) => Some(now()),
+            Some(host) => seen.get(host).copied(),
+            None => self.token_uses.last(id),
+        }
+    }
+
     /// Writes the uses noted since the last time. Blocks on the database.
     pub(crate) fn save_token_uses(&self) -> rusqlite::Result<()> {
         // The registry is read before the database is taken, never while it is held.

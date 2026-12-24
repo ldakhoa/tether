@@ -85,6 +85,11 @@ pub enum Action {
         until: Option<Selector>,
     },
     Assert(Condition),
+    /// Take the device off the network, or bring it back. It has no tool of its own: only a runner
+    /// that checked the device first, reads each change back and undoes it at the end takes it.
+    Network {
+        offline: bool,
+    },
 }
 
 pub enum Target {
@@ -262,6 +267,13 @@ impl Step {
         let action = match name.as_str() {
             "field_value" => Action::Assert(Condition::field_value(args)?),
             "visible" | "absent" => Action::Assert(Condition::selector(&name, args)?),
+            "network" => Action::Network {
+                offline: match args.as_str() {
+                    Some("offline") => true,
+                    Some("online") => false,
+                    _ => return Err("network is offline or online".into()),
+                },
+            },
             "tap" | "double_tap" | "long_press" | "pinch" => {
                 let tool = Tool::from_name(&name).unwrap();
                 let (mut target, mut options, nested) =

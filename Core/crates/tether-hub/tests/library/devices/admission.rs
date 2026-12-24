@@ -27,10 +27,10 @@ const DENIED: &str = "Nightly devices are for the nightly run.";
 /// Metadata no other text of a test holds.
 const PRIVATE: &str = "customer-7731-zebra";
 
-struct Setup {
-    fleet: Fleet,
-    cookie: String,
-    key: String,
+pub(super) struct Setup {
+    pub fleet: Fleet,
+    pub cookie: String,
+    pub key: String,
     /// The program's folder.
     rule: tempfile::TempDir,
     macs: Vec<(PageServer, tether_hub_link::Connector)>,
@@ -40,7 +40,7 @@ fn chmod(path: &std::path::Path, mode: u32) {
     std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
 }
 
-fn booking() -> String {
+pub(super) fn booking() -> String {
     format!(
         "{}-{}",
         chrono::Utc::now().timestamp(),
@@ -48,13 +48,13 @@ fn booking() -> String {
     )
 }
 
-fn path(id: &str) -> String {
+pub(super) fn path(id: &str) -> String {
     format!("/api/v1/bookings/{id}")
 }
 
 impl Setup {
     /// A hub with a device token called "Device", the program and the Macs `Studio 0` and so on.
-    async fn new(name: &str, actions: Vec<TestMac>) -> Self {
+    pub async fn new(name: &str, actions: Vec<TestMac>) -> Self {
         let mut setup = Self {
             fleet: Fleet::start(name).await,
             cookie: String::new(),
@@ -100,7 +100,7 @@ impl Setup {
     }
 
     /// Changes the settings file and waits until the running hub follows it.
-    async fn set(&self, values: &[(&str, &str)]) {
+    pub(super) async fn set(&self, values: &[(&str, &str)]) {
         tether_hub::settings::update(&self.fleet.state, |file| {
             for (key, value) in values {
                 file.insert((*key).to_owned(), (*value).to_owned());
@@ -112,7 +112,7 @@ impl Setup {
         sleep(Duration::from_millis(2500)).await;
     }
 
-    async fn with_program(&self) {
+    pub async fn with_program(&self) {
         let command = self.command();
         self.set(&[
             ("admission-command", &command),
@@ -121,7 +121,12 @@ impl Setup {
         .await;
     }
 
-    async fn call(&self, method: &str, path: &str, body: Value) -> super::super::support::Answer {
+    pub async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> super::super::support::Answer {
         let bearer = format!("Bearer {}", self.key);
         let headers = [("authorization", bearer.as_str())];
         let body = if body.is_null() {
@@ -133,7 +138,7 @@ impl Setup {
     }
 
     /// The free simulators, one for each Mac.
-    async fn devices(&self, count: usize) -> Vec<Value> {
+    pub async fn devices(&self, count: usize) -> Vec<Value> {
         let list = async || {
             ok(self
                 .call("GET", "/api/v1/devices?platform=ios", Value::Null)
@@ -167,17 +172,17 @@ impl Setup {
         .await;
     }
 
-    async fn cancel(&self, id: &str) {
+    pub async fn cancel(&self, id: &str) {
         ok(self
             .call("POST", &format!("{}/cancel", path(id)), json!({}))
             .await);
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.rule.path().join(name)
     }
 
-    fn inputs(&self) -> Vec<Value> {
+    pub fn inputs(&self) -> Vec<Value> {
         std::fs::read_to_string(self.file("inputs"))
             .unwrap_or_default()
             .lines()
@@ -196,11 +201,11 @@ impl Setup {
         assert_eq!(self.beats(), before, "the program still runs");
     }
 
-    fn dialer(&self) -> Dialer {
+    pub fn dialer(&self) -> Dialer {
         Dialer::new(HubAddress::parse(&self.fleet.origin()).unwrap()).unwrap()
     }
 
-    async fn stop(mut self) {
+    pub async fn stop(mut self) {
         for (_, mac) in self.macs {
             mac.stop().await;
         }
@@ -208,7 +213,7 @@ impl Setup {
     }
 }
 
-fn one(device: &Value) -> String {
+pub(super) fn one(device: &Value) -> String {
     format!(
         "/api/v1/devices/{}?revision={}",
         device["sessionId"].as_str().unwrap(),

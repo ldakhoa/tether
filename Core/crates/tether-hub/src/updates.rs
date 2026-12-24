@@ -7,6 +7,10 @@
 //! sent once: a Mac that does not say how it ended leaves that `unknown`, and its later report
 //! corrects it. A Mac that goes on reporting without an end holds up the others for two hours at
 //! most. Requests are kept in memory only, so a restarted hub starts nothing again.
+//!
+//! The disposable workers of a machine are hosts of their own and one installation. They report
+//! the same machine id ([`Report::machine`]), so they share a [`Row`]: one of them is sent the
+//! request, and any of them may say how it goes, because all of them restart on the way.
 
 mod command;
 
@@ -22,8 +26,10 @@ use tether_update::{Outcome, Progress, Reason, Report, Request, Version};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+pub(crate) use command::write as write_view;
 pub use command::{OPTIONS, UpdateCommand};
 
+use crate::administration::By;
 use crate::components::{NotTaken, chosen};
 use crate::fleet::{Shared, now};
 use crate::journal::{Detail, Event};
@@ -39,6 +45,10 @@ const ANSWER: Duration = Duration::from_secs(90);
 /// How long a Mac may say nothing while its update runs. It reports every few seconds, except
 /// while its services restart, and once more when they go back to the previous version.
 const SILENCE: Duration = Duration::from_secs(600);
+/// The same for a machine that only runs workers. All of them are away while the package manager
+/// works and until a new device of each kind has started, and once more when that fails: twenty
+/// minutes each at most (`tether_update::worker::Limits`), and ten to spare.
+const MACHINE_SILENCE: Duration = Duration::from_secs(70 * 60);
 /// How long the hub waits for one Mac in all, whatever it reports: the hour its agents may finish
 /// their work in, the longest installation (`tether_update::package::INSTALL_LIMIT`), and the
 /// restart with the new version and the one back, with half an hour to spare for both.
@@ -67,6 +77,8 @@ pub(crate) struct Target {
     pub supported: bool,
     /// None before the Mac's first report.
     pub allowed: Option<bool>,
+    /// The machine it is a worker of.
+    pub machine: Option<String>,
     /// Whether an update runs there already.
     pub running: bool,
 }
@@ -128,8 +140,14 @@ impl State {
 }
 
 struct Row {
+    /// The host this row was chosen by. For a machine it is one of the workers.
     mac: String,
     name: String,
+    /// The machine whose workers this row is about, and those workers by id and name.
+    machine: Option<String>,
+    workers: Vec<(String, String)>,
+    /// Whether workers of another supervisor said that this update is theirs too.
+    shared: bool,
     /// The id the Mac was sent, which its reports name.
     request: Option<String>,
     /// When the Mac was asked. Its reports do not move it.
@@ -143,8 +161,50 @@ struct Row {
 }
 
 impl Row {
+    fn new(mac: String, name: String) -> Self {
+        Self {
+            mac,
+            name,
+            machine: None,
+            workers: Vec::new(),
+            shared: false,
+            request: None,
+            asked_at: Instant::now(),
+            heard: Instant::now(),
+            start_noted: false,
+            end_noted: false,
+            state: State::Waiting,
+        }
+    }
+
+    fn has(&self, mac: &str) -> bool {
+        self.mac == mac || self.workers.iter().any(|(id, _)| id == mac)
+    }
+
+    /// The hosts that may be asked for this row.
+    fn hosts(&self) -> Vec<String> {
+        let others = self.workers.iter().map(|(id, _)| id);
+        let others = others.filter(|id| **id != self.mac).cloned();
+        std::iter::once(self.mac.clone()).chain(others).collect()
+    }
+
+    fn take_in(&mut self, workers: impl IntoIterator<Item = (String, String)>) {
+        for worker in workers {
+            if !self.workers.iter().any(|(id, _)| *id == worker.0) {
+                self.workers.push(worker);
+            }
+        }
+    }
+
     fn view(&self) -> Value {
         let mut row = json!({"id": self.mac, "name": self.name, "result": self.state.result()});
+        if self.machine.is_some() {
+            let worker = |(id, name): &(String, String)| json!({"id": id, "name": name});
+            row["workers"] = self.workers.iter().map(worker).collect();
+        }
+        if self.shared {
+            row["shared_installation"] = true.into();
+        }
         match &self.state {
             State::Reported(update) => {
                 row["from"] = json!(update.from);
@@ -180,10 +240,10 @@ impl Row {
 
     /// When the hub stops waiting for the Mac's next word, and what the Mac's row says then.
     fn patience(&self) -> (Instant, State) {
-        let silence = if self.state == State::Asked {
-            ANSWER
-        } else {
-            SILENCE
+        let silence = match self.state {
+            State::Asked => ANSWER,
+            _ if self.machine.is_some() => MACHINE_SILENCE,
+            _ => SILENCE,
         };
         let (silent, over) = (self.heard + silence, self.asked_at + TURN);
         if over <= silent {
@@ -244,6 +304,50 @@ pub(crate) struct News {
 struct Kept {
     jobs: VecDeque<Job>,
     told: HashMap<String, Told>,
+    /// Which machine each worker belongs to, by the worker's own last word. It is remembered
+    /// while the worker is away, so that an empty slot is not taken for a machine of its own.
+    machines: HashMap<String, String>,
+}
+
+impl Kept {
+    /// Notes what `mac` says of its machine, and gives it a place in the row of an update it
+    /// reports, when that row is about a machine: a second supervisor that runs from the same
+    /// installation has the same update. Its own row goes, if its turn has not come.
+    fn place(&mut self, mac: &str, label: &str, report: &Report) {
+        let Some(machine) = &report.machine else {
+            self.machines.remove(mac);
+            return;
+        };
+        if self.machines.get(mac) != Some(machine) {
+            if self.machines.len() >= TOLD {
+                self.machines.clear();
+            }
+            self.machines.insert(mac.to_owned(), machine.clone());
+        }
+        let Some(update) = &report.update else {
+            return;
+        };
+        let theirs =
+            |row: &Row| row.machine.is_some() && row.request.as_deref() == Some(update.id.as_str());
+        for job in &mut self.jobs {
+            let Some(at) = (job.rows.iter()).position(|row| theirs(row) && !row.has(mac)) else {
+                continue;
+            };
+            let other = job.rows[at].machine.as_ref() != Some(machine);
+            let own = (job.rows.iter()).position(|row| {
+                row.state == State::Waiting
+                    && (row.has(mac) || row.machine.as_ref() == Some(machine))
+            });
+            let row = &mut job.rows[at];
+            row.shared |= other;
+            row.take_in([(mac.to_owned(), label.to_owned())]);
+            if let Some(own) = own {
+                let gone = job.rows.remove(own);
+                let at = if own < at { at - 1 } else { at };
+                job.rows[at].take_in(gone.workers);
+            }
+        }
+    }
 }
 
 /// What was asked of the Macs since the hub started, and what they said.
@@ -273,20 +377,79 @@ impl Updates {
         true
     }
 
-    fn change(&self, job: &str, mac: &str, change: impl FnOnce(&mut Row)) {
+    /// The rows for `hosts`: one for each Mac, and one for all workers of a machine. `fleet` are
+    /// the hosts a machine's other workers are found among.
+    fn rows(&self, hosts: Vec<(String, String)>, fleet: &[(String, String)]) -> Vec<Row> {
+        let kept = self.lock();
+        let mut rows: Vec<Row> = Vec::new();
+        for (mac, name) in hosts {
+            if rows.iter().any(|row| row.has(&mac)) {
+                continue;
+            }
+            let mut row = Row::new(mac, name);
+            row.machine = kept.machines.get(&row.mac).cloned();
+            if row.machine.is_some() {
+                let there =
+                    |(id, _): &&(String, String)| kept.machines.get(id) == row.machine.as_ref();
+                let workers: Vec<_> = fleet.iter().filter(there).cloned().collect();
+                row.take_in(workers);
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// The hosts that may be asked for the row of `mac`. Empty when another row took its place.
+    fn hosts(&self, job: &str, mac: &str) -> Vec<String> {
+        let kept = self.lock();
+        let job = kept.jobs.iter().find(|kept| kept.id == job);
+        let Some(row) = job.and_then(|job| job.rows.iter().find(|row| row.mac == mac)) else {
+            return Vec::new();
+        };
+        row.hosts()
+    }
+
+    /// The host of a row turned out to be a worker of `machine`, which nobody knew when the
+    /// request came. False when another row is about that machine, which then has this one too.
+    fn joins(&self, job: &str, mac: &str, machine: &str) -> bool {
+        let mut kept = self.lock();
+        let Some(job) = kept.jobs.iter_mut().find(|kept| kept.id == job) else {
+            return false;
+        };
+        let Some(own) = job.rows.iter().position(|row| row.mac == mac) else {
+            return false;
+        };
+        let theirs = |row: &Row| row.mac != mac && row.machine.as_deref() == Some(machine);
+        if job.rows.iter().any(theirs) {
+            let gone = job.rows.remove(own);
+            if let Some(row) = job.rows.iter_mut().find(|row| theirs(row)) {
+                row.take_in([(gone.mac, gone.name)]);
+            }
+            return false;
+        }
+        let row = &mut job.rows[own];
+        if row.machine.is_none() {
+            row.machine = Some(machine.to_owned());
+            row.take_in([(row.mac.clone(), row.name.clone())]);
+        }
+        true
+    }
+
+    /// False when the row is gone, because another took its place.
+    fn change(&self, job: &str, mac: &str, change: impl FnOnce(&mut Row)) -> bool {
         let mut kept = self.lock();
         let job = kept.jobs.iter_mut().find(|kept| kept.id == job);
-        if let Some(row) = job.and_then(|job| job.rows.iter_mut().find(|row| row.mac == mac)) {
-            change(row);
-        }
+        let row = job.and_then(|job| job.rows.iter_mut().find(|row| row.mac == mac));
+        row.map(change).is_some()
     }
 
     /// What a Mac came to, or when the hub stops waiting for its next word.
+    /// A row that is gone holds nobody up.
     fn standing(&self, job: &str, mac: &str) -> Result<bool, Instant> {
         let kept = self.lock();
         let job = kept.jobs.iter().find(|kept| kept.id == job);
         let Some(row) = job.and_then(|job| job.rows.iter().find(|row| row.mac == mac)) else {
-            return Ok(false);
+            return Ok(true);
         };
         row.state.verdict().ok_or_else(|| row.patience().0)
     }
@@ -307,15 +470,21 @@ impl Updates {
         kept.jobs.iter().find(|job| job.id == id).map(Job::view)
     }
 
+    /// The newest request, which is the one that runs if any does.
+    pub(crate) fn latest(&self) -> Option<Value> {
+        self.lock().jobs.back().map(Job::view)
+    }
+
     /// Takes a Mac's checked report, and says which event it is, if it is news. An update that a
     /// person at the Mac started has events too. A caller that could not record it says so with
     /// [`Self::owe`].
     pub(crate) fn report(&self, mac: &str, label: &str, report: &Report) -> Option<News> {
         let mut kept = self.lock();
+        kept.place(mac, label, report);
         let ended = (report.update.as_ref()).is_some_and(|update| update.outcome.is_some());
         let mut asked = false;
         for row in (kept.jobs.iter_mut()).flat_map(|job| &mut job.rows) {
-            let Some(request) = row.request.as_deref().filter(|_| row.mac == mac) else {
+            let Some(request) = row.request.as_deref().filter(|_| row.has(mac)) else {
                 continue;
             };
             let state = match (&report.update, &report.refused) {
@@ -344,7 +513,14 @@ impl Updates {
             }
         }
         let update = report.update.as_ref()?;
-        let before = (kept.told.get(mac)).filter(|told| told.id == update.id);
+        // One event for all workers of a machine: what another of them said counts.
+        let of_this = |told: &&Told| told.id == update.id;
+        let before = match report.machine {
+            Some(_) => {
+                (kept.told.values().filter(of_this)).max_by_key(|told| (told.ended, !told.owed))
+            }
+            None => kept.told.get(mac).filter(of_this),
+        };
         let again = before.is_some_and(|told| told.owed && told.ended == ended);
         match before {
             _ if again => {}
@@ -361,6 +537,11 @@ impl Updates {
             ended,
             owed: false,
         };
+        if again && report.machine.is_some() {
+            for other in kept.told.values_mut().filter(|told| told.id == update.id) {
+                other.owed = false;
+            }
+        }
         kept.told.insert(mac.to_owned(), told);
         let (event, detail) = event(mac, label, update);
         Some(News {
@@ -408,9 +589,13 @@ fn key(version: Version) -> String {
     format!("tether-{version}")
 }
 
-/// Adds what a Mac says about updates to its row of the hub's status.
+/// Adds what a Mac says about updates to its row of the hub's status. Only the operator and
+/// administrators read these: a machine's id would tell a member which workers sit together.
 pub(crate) fn describe(row: &mut Value, report: &Report) {
     row["takes_updates"] = json!(report.allowed);
+    if let Some(machine) = &report.machine {
+        row["update_machine"] = json!(machine);
+    }
     if let Some(newest) = report.newest {
         row["newest_version"] = json!(newest);
     }
@@ -433,9 +618,9 @@ pub(crate) fn describe(row: &mut Value, report: &Report) {
     }
 }
 
-/// Starts what `ask` says and returns the request's first view. The caller has checked that they
-/// may ask.
-pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask) -> Result<Value, NotTaken> {
+/// The version `ask` is about, and a row for each Mac or machine of workers that it means, or why
+/// it cannot be done.
+fn planned(shared: &Shared, ask: &Ask) -> Result<(Version, Vec<Row>), NotTaken> {
     let own = Version::parse(env!("CARGO_PKG_VERSION"));
     let version = (ask.version.or(own))
         .ok_or_else(|| NotTaken::invalid("Say which version: this hub is not a released one."))?;
@@ -447,24 +632,47 @@ pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask) -> Result<Value, NotTaken> 
     }
     shared.refresh();
     let hosts = chosen(shared, &ask.hosts, ask.all_hosts)?;
+    let mut rows = shared.updates.rows(hosts, &shared.enrolled_hosts());
+    if ask.all_hosts {
+        // People's devices first: a machine of workers takes longer, and nobody waits for it.
+        rows.sort_by_key(|row| row.machine.is_some());
+    }
+    Ok((version, rows))
+}
+
+/// What `ask` would do to each Mac as it is now: `update`, or what it comes to without one. It
+/// asks no Mac anything.
+pub(crate) fn plan(shared: &Shared, ask: &Ask) -> Result<Value, NotTaken> {
+    let (version, rows) = planned(shared, ask)?;
+    let rows: Vec<Value> = (rows.into_iter())
+        .map(|mut row| {
+            let here = connected(shared, row.hosts(), version);
+            let target = here.first().map(|(_, target)| target);
+            row.state = first(target, version);
+            let mut view = row.view();
+            view["runs"] = json!(target.map(|target| &target.version));
+            if row.state == State::Asked {
+                view["result"] = json!("update");
+            }
+            view
+        })
+        .collect();
+    Ok(json!({"dry_run": true, "version": version, "hosts": rows}))
+}
+
+/// Starts what `ask` says and returns the request's first view. The caller has checked that `by`
+/// may ask, and a Mac whose turn comes when they are no administrator any more is not asked.
+/// Every way to update a Mac from here comes through this function.
+pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask, by: &By) -> Result<Value, NotTaken> {
+    let (version, rows) = planned(shared, ask)?;
+    let hosts: Vec<String> = rows.iter().map(|row| row.mac.clone()).collect();
     let id = uuid::Uuid::new_v4().to_string();
     let job = Job {
         id: id.clone(),
         version,
         at: now(),
         done: false,
-        rows: (hosts.iter())
-            .map(|(mac, name)| Row {
-                mac: mac.clone(),
-                name: name.clone(),
-                request: None,
-                asked_at: Instant::now(),
-                heard: Instant::now(),
-                start_noted: false,
-                end_noted: false,
-                state: State::Waiting,
-            })
-            .collect(),
+        rows,
     };
     let view = job.view();
     if !shared.updates.add(job) {
@@ -480,11 +688,15 @@ pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask) -> Result<Value, NotTaken> 
         None,
         Detail::default()
             .device(&key(version))
+            .actor(by.actor())
             .number(i64::try_from(hosts.len()).unwrap_or(i64::MAX)),
     );
-    let (shared, now) = (Arc::clone(shared), ask.now);
+    let (shared, by, now) = (Arc::clone(shared), by.clone(), ask.now);
     tokio::spawn(async move {
-        for (mac, _) in &hosts {
+        for mac in &hosts {
+            if !by.administers(&shared) {
+                break;
+            }
             let went_well = tokio::select! {
                 () = shared.shutdown.cancelled() => return,
                 went_well = update(&shared, &id, mac, version, now) => went_well,
@@ -498,43 +710,93 @@ pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask) -> Result<Value, NotTaken> 
     Ok(view)
 }
 
-/// Updates one Mac and waits for its end. False when the next Mac must not begin.
-async fn update(shared: &Shared, job: &str, mac: &str, version: Version, now: bool) -> bool {
+/// What a Mac that is as `target` says comes to before it is asked for anything.
+fn first(target: Option<&Target>, version: Version) -> State {
+    let Some(target) = target else {
+        return State::NotConnected;
+    };
+    match Version::parse(&target.version) {
+        Some(runs) if runs == version && !target.running => State::Current,
+        Some(runs) if runs > version && !target.running => State::Newer,
+        _ if !target.supported => State::Skipped(Reason::TooOld),
+        _ if target.allowed == Some(false) => State::Skipped(if target.machine.is_some() {
+            Reason::UpdatedByItsMachine
+        } else {
+            Reason::UpdatesOff
+        }),
+        _ => State::Asked,
+    }
+}
+
+/// Those of `hosts` that are connected, with what the hub knows of them. The one to ask comes
+/// first: of a machine's workers one that runs another version than `version`, else any.
+fn connected(shared: &Shared, hosts: Vec<String>, version: Version) -> Vec<(String, Target)> {
+    let mut here: Vec<_> = (hosts.into_iter())
+        .filter_map(|host| shared.update_host(&host).map(|target| (host, target)))
+        .collect();
+    here.sort_by_key(|(_, target)| {
+        let silent = target.supported && target.allowed.is_none();
+        let there = Version::parse(&target.version) == Some(version);
+        (!target.supported, silent, there)
+    });
+    here
+}
+
+/// The host to ask for the row of `mac`, and what the hub knows of it: the Mac itself, or one of
+/// a machine's workers. Waits a moment for one that just connected.
+async fn speaker(
+    shared: &Shared,
+    job: &str,
+    mac: &str,
+    version: Version,
+) -> Option<(String, Target)> {
     let greeted = Instant::now() + GREETING;
-    let target = loop {
-        match shared.update_host(mac) {
-            Some(target)
-                if target.supported && target.allowed.is_none() && Instant::now() < greeted =>
-            {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            target => break target,
+    loop {
+        let hosts = shared.updates.hosts(job, mac);
+        let of_a_machine = hosts.len() > 1;
+        let mut here = connected(shared, hosts, version);
+        let ready = match here.first() {
+            Some((_, target)) => !target.supported || target.allowed.is_some(),
+            None => !of_a_machine,
+        };
+        if ready || Instant::now() >= greeted {
+            return (!here.is_empty()).then(|| here.swap_remove(0));
         }
-    };
-    let state = match target {
-        None => State::NotConnected,
-        Some(target) => match Version::parse(&target.version) {
-            Some(runs) if runs == version && !target.running => State::Current,
-            Some(runs) if runs > version && !target.running => State::Newer,
-            _ if !target.supported => State::Skipped(Reason::TooOld),
-            _ if target.allowed == Some(false) => State::Skipped(Reason::UpdatesOff),
-            _ => State::Asked,
-        },
-    };
-    let asked = state == State::Asked;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Updates one Mac, or the machine of a worker, and waits for its end. False when the next one
+/// must not begin.
+async fn update(shared: &Shared, job: &str, mac: &str, version: Version, now: bool) -> bool {
+    let speaker = speaker(shared, job, mac, version).await;
+    if let Some((_, target)) = &speaker
+        && let Some(machine) = &target.machine
+        && !shared.updates.joins(job, mac, machine)
+    {
+        return true;
+    }
+    let state = first(speaker.as_ref().map(|(_, target)| target), version);
+    let asked = (state == State::Asked).then_some(speaker).flatten();
     let request = Request {
         id: uuid::Uuid::new_v4().to_string(),
         version,
         now,
     };
     // Kept before it is sent, so that no answer comes too early.
-    shared.updates.change(job, mac, |row| {
+    let kept = shared.updates.change(job, mac, |row| {
         row.state = state;
         row.asked_at = Instant::now();
         row.heard = row.asked_at;
-        row.request = asked.then(|| request.id.clone());
+        row.request = asked.is_some().then(|| request.id.clone());
     });
-    if asked && !shared.send_update(mac, request) {
+    if !kept {
+        // An earlier update turned out to be the one of this machine too.
+        return true;
+    }
+    if let Some((host, _)) = asked
+        && !shared.send_update(&host, request)
+    {
         shared
             .updates
             .change(job, mac, |row| row.state = State::NotConnected);
@@ -574,14 +836,9 @@ mod tests {
             done: false,
             rows: (macs.iter())
                 .map(|mac| Row {
-                    mac: (*mac).into(),
-                    name: (*mac).into(),
                     request: Some(format!("{id}-{mac}")),
-                    asked_at: Instant::now(),
-                    heard: Instant::now(),
-                    start_noted: false,
-                    end_noted: false,
                     state: State::Asked,
+                    ..Row::new((*mac).into(), (*mac).into())
                 })
                 .collect(),
         }
@@ -642,6 +899,131 @@ mod tests {
             (&json!("refused"), &json!("no_service"))
         );
         assert_eq!(updates.standing("j", "two"), Ok(false));
+    }
+
+    /// What a worker of `machine` says about update `id`.
+    fn of_machine(machine: &str, id: &str, change: Value) -> Report {
+        Report {
+            machine: Some(machine.into()),
+            ..progress(id, change)
+        }
+    }
+
+    fn named(names: &[&str]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|name| ((*name).into(), (*name).into()))
+            .collect()
+    }
+
+    #[test]
+    fn the_workers_of_a_machine_share_a_row_and_one_event() {
+        let updates = Updates::default();
+        let fleet = named(&["a", "w1", "w2", "w3"]);
+        for worker in ["w1", "w2", "w3"] {
+            updates.report(
+                worker,
+                worker,
+                &Report {
+                    machine: Some("m".into()),
+                    ..Report::default()
+                },
+            );
+        }
+        // Two of them named: one row, with the third as well.
+        let mut rows = updates.rows(named(&["w2", "a", "w3"]), &fleet);
+        let macs: Vec<_> = rows.iter().map(|row| row.mac.as_str()).collect();
+        assert_eq!(macs, ["w2", "a"]);
+        assert_eq!(rows[0].workers, named(&["w1", "w2", "w3"]));
+        assert!(rows[1].workers.is_empty() && rows[1].view().get("workers").is_none());
+        rows[0].request = Some("r".into());
+        rows[0].state = State::Asked;
+        updates.add(Job {
+            rows,
+            ..job("j", &[])
+        });
+        assert_eq!(updates.hosts("j", "w2"), ["w2", "w1", "w3"]);
+
+        let went = |worker: &str, change: Value| {
+            let report = of_machine("m", "r", change);
+            (updates.report(worker, worker, &report)).map(|news| (news.event, news.asked))
+        };
+        assert_eq!(went("w1", json!({})), Some((Event::UpdateStarted, true)));
+        assert_eq!(went("w2", json!({"stage": "installing"})), None);
+        // The one that was asked may not come back; any of them ends it, once.
+        let ended = json!({"stage": "restarting", "outcome": "updated"});
+        assert_eq!(
+            went("w3", ended.clone()),
+            Some((Event::UpdateFinished, true))
+        );
+        assert_eq!(went("w1", ended.clone()), None);
+        assert_eq!(went("w2", ended), None);
+        let row = updates.view("j").unwrap()["hosts"][0].clone();
+        assert_eq!(row["result"], "updated");
+        assert_eq!(row["workers"].as_array().unwrap().len(), 3);
+        assert_eq!(row.get("shared_installation"), None);
+    }
+
+    #[test]
+    fn an_event_that_did_not_fit_is_owed_by_the_whole_machine() {
+        let updates = Updates::default();
+        let ended = || of_machine("m", "r", json!({"outcome": "updated"}));
+        assert!(!updates.report("w1", "w1", &ended()).unwrap().again);
+        updates.owe("w1");
+        assert!(updates.owes_end("w1", "r"));
+        assert!(updates.report("w2", "w2", &ended()).unwrap().again);
+        assert!(!updates.owes_end("w1", "r"));
+        assert_eq!(updates.report("w1", "w1", &ended()), None);
+    }
+
+    #[test]
+    fn two_supervisors_of_one_installation_are_updated_once() {
+        let updates = Updates::default();
+        let fleet = named(&["w1", "x1", "x2"]);
+        for (worker, machine) in [("w1", "m"), ("x1", "n"), ("x2", "n")] {
+            let machine = Some(machine.into());
+            let report = Report {
+                machine,
+                ..Report::default()
+            };
+            updates.report(worker, worker, &report);
+        }
+        let mut rows = updates.rows(fleet.clone(), &fleet);
+        assert_eq!(rows.len(), 2);
+        rows[0].request = Some("r".into());
+        rows[0].state = State::Asked;
+        updates.add(Job {
+            rows,
+            ..job("j", &[])
+        });
+        // Another update of the other machine changes nothing.
+        updates.report("x1", "x1", &of_machine("n", "else", json!({})));
+        assert_eq!(updates.view("j").unwrap()["hosts"][1]["result"], "waiting");
+        updates.report("x1", "x1", &of_machine("n", "r", json!({})));
+        let view = updates.view("j").unwrap();
+        assert_eq!(view["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(view["hosts"][0]["workers"].as_array().unwrap().len(), 3);
+        assert_eq!(view["hosts"][0]["shared_installation"], true);
+        // Its turn is over before it comes.
+        assert!(updates.hosts("j", "x1").is_empty());
+        assert_eq!(updates.standing("j", "x1"), Ok(true));
+        // A Mac that stands for itself is never taken into another's row.
+        updates.report("a", "a", &progress("r", json!({"outcome": "failed"})));
+        assert_eq!(updates.view("j").unwrap()["hosts"][0]["result"], "working");
+    }
+
+    #[test]
+    fn a_machine_known_only_at_its_turn_is_still_updated_once() {
+        let updates = Updates::default();
+        updates.add(Job {
+            rows: updates.rows(named(&["w1", "w2"]), &named(&["w1", "w2"])),
+            ..job("j", &[])
+        });
+        assert!(updates.joins("j", "w1", "m"));
+        assert!(!updates.joins("j", "w2", "m"));
+        let view = updates.view("j").unwrap();
+        assert_eq!(view["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(view["hosts"][0]["workers"].as_array().unwrap().len(), 2);
     }
 
     #[test]

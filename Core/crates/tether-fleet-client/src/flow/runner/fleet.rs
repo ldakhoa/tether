@@ -2,8 +2,8 @@
 mod admission_tests;
 mod external;
 mod held;
-pub use external::external;
 pub(in crate::flow) use external::supervise_at_interval;
+pub use external::{external, while_held};
 pub(in crate::flow) use held::{Held, Waited, refused as refused_as, with_device};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tether_core::tools::{Tool, reach};
-use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{ACTIVITY, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP};
 use tether_hub_link::{launch_defaults, metadata};
 use tokio::runtime::{Builder, Runtime};
@@ -26,7 +25,7 @@ use super::{
 use crate::devices::Row;
 use crate::fleet_mcp::devices::{Connection, OpenError, QueueWait, valid_image};
 use crate::flow::{
-    fleet::{Fleet, Selection, group_queued},
+    fleet::{Fleet, Selection, Unkept, group_queued},
     live, replay,
     video::{Capture, Publisher},
 };
@@ -46,9 +45,14 @@ const UNREACHED: &str = "Cannot reach the Fleet hub. No device was held.";
 const DECIDED: &str = "The hub did not admit this device request. No device was held.";
 /// How long a claim may take apart from its wait in a queue: the hub's decision, then the Mac's.
 const CLAIM: Duration = Duration::from_secs(25).saturating_add(metadata::LONGEST_DECISION);
+/// How long a booked device may take to answer once it is attached.
+const ATTACH: Duration = Duration::from_secs(25);
+const NOT_ATTACHED: &str = "The new device for the next flow did not answer.";
+const NO_NEW_DEVICE: &str = "The run got no new device for a flow (--reset device), so the flows after it did not run. See the message above.";
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
 const INSTALL_NEEDS_APPROVAL: &str = "Build installation needs approval on the Mac, and nobody there could give it. Start that Mac's host with --allow install_app (for example tether serve --hub <origin> --fleet-agent-access --detached --allow install_app, or the same options on tether hub serve --join), or have someone at the Mac approve the install in Tether and choose Always.";
 const INSTALL_DECLINED: &str = "The Mac declined the build installation, or the device hold ended. Ask the person at the Mac, or start its host with --allow install_app.";
+const INSTALL_NO_ROOM: &str = "The Mac has less free disk space than it keeps free, so it did not install the build. Free some space on that Mac, or use another one.";
 const INSTALL_FAILED: &str = "Build installation failed on the Mac. Check that the build is for this device (platform, architecture and minimum OS), and that the Mac allows installs: --allow install_app on a standalone host, or an approval in the Tether app.";
 
 /// What to say about a device that the hub or the Mac did not give. The hub's own sentence, when
@@ -74,6 +78,9 @@ fn install_problem(reply: &Reply) -> Option<&'static str> {
         }
         Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_DECLINED => {
             Some(INSTALL_DECLINED)
+        }
+        Reply::Failed { message } if message == tether_hub_link::agent::INSUFFICIENT_DISK => {
+            Some(INSTALL_NO_ROOM)
         }
         _ => Some(INSTALL_FAILED),
     }
@@ -321,7 +328,9 @@ impl Device {
         let timed = !fleet.admission_timeout.is_zero();
         let deadline = started + fleet.admission_timeout;
         let mut queued = None;
-        if let Some(seconds) = fleet.queue_seconds {
+        if let Some(seconds) = fleet.queue_seconds
+            && fleet.unkept.is_none()
+        {
             let expires = started + Duration::from_secs(seconds);
             let pool = alternates.ok_or(REFUSED)?;
             queued = device.runtime.block_on(async {
@@ -343,10 +352,24 @@ impl Device {
         let mut refreshed = false;
         let mut granted = false;
         loop {
-            let row = &selection.row;
             let claim = if let Some(connection) = queued.take() {
                 Some(Ok(connection))
+            } else if let Some(unkept) = &fleet.unkept {
+                let over = || {
+                    fleet.stop.is_cancelled()
+                        || drained.is_cancelled()
+                        || (timed && Instant::now() >= deadline)
+                };
+                let claim = device.claim_unkept(fleet, unkept, selection, &over);
+                if fleet.stop.is_cancelled() {
+                    return Err(CANCELLED);
+                }
+                if drained.is_cancelled() {
+                    return Ok(None);
+                }
+                Some(claim)
             } else {
+                let row = &selection.row;
                 device.runtime.block_on(async {
                     let connect = async {
                         if last.is_some() {
@@ -372,6 +395,7 @@ impl Device {
                     }
                 })?
             };
+            let row = &selection.row;
             // Only explicit admission responses may redirect a worker. A lost
             // connection or a boot attempt permanently rules out reselection.
             let available_elsewhere = match &claim {
@@ -380,7 +404,9 @@ impl Device {
                     message == tether_hub_link::agent::RESERVED
                 }
                 _ => false,
-            };
+            } || (fleet.unkept.is_some()
+                && matches!(&claim, Some(Err(error))
+                    if error.refusal().code().map(exit_status) == Some(exit::NO_DEVICE)));
             if !granted
                 && available_elsewhere
                 && Instant::now() < deadline
@@ -418,15 +444,16 @@ impl Device {
                     if timed && Instant::now() >= deadline {
                         return Err(EXPIRED);
                     }
-                    let tier = fleet.service_tier.as_ref().filter(|_| {
-                        row.kind == "simulator" && ServiceTier::supported(&row.platform, &row.os)
-                    });
+                    let tier = fleet
+                        .service_tier
+                        .as_ref()
+                        .filter(|_| selection.chooses_tier);
                     if tier.is_none()
                         && let Some(asked) = &fleet.service_tier
                         && asked.name() != "stock"
                     {
                         diagnostic!(
-                            "{label}: this device has the stock service tier only, so the run uses it instead of {}. Pass --strict-tier to leave such devices out.",
+                            "{label}: this device has no service tiers, so the run uses it as it is instead of {}. Pass --strict-tier to leave such devices out.",
                             asked.name()
                         );
                     }
@@ -461,6 +488,13 @@ impl Device {
                             device.timing.boot = Some(boot_start.elapsed());
                             return Ok(Some(device));
                         }
+                        // This device is deleted once it is let go: ask again on the same hold.
+                        Reply::Waiting { reason } if fleet.unkept.is_some() => {
+                            device.timing.grants -= 1;
+                            queued = device.connection.take();
+                            std::thread::sleep(Duration::from_secs(2));
+                            reason
+                        }
                         Reply::Waiting { reason } => {
                             device.release()?;
                             reason
@@ -486,6 +520,155 @@ impl Device {
             if Instant::now() >= deadline {
                 return Err(EXPIRED);
             }
+        }
+    }
+
+    /// Books one of the devices of `selection` with retention `none` and attaches it.
+    fn claim_unkept(
+        &self,
+        fleet: &Fleet,
+        unkept: &Unkept,
+        selection: &mut Selection,
+        over: &dyn Fn() -> bool,
+    ) -> Result<Connection, OpenError> {
+        let booked = fleet
+            .book_unkept(unkept, selection, over)
+            .map_err(|problem| {
+                OpenError::Refused(problem.message().to_owned(), Some(problem.refusal.clone()))
+            })?;
+        let connection = self.runtime.block_on(async {
+            let open = Connection::open_booking(
+                &fleet.dialer,
+                &fleet.token,
+                &booked.id,
+                &selection.row.id,
+                &booked.revision,
+            );
+            tokio::select! {
+                biased;
+                _ = fleet.stop.cancelled() => Err(CANCELLED.into()),
+                result = timeout(CLAIM, open) => result.unwrap_or_else(|_| Err(REFUSED.into())),
+            }
+        });
+        if connection.is_err() {
+            fleet.cancel_booking(&booked.id);
+        }
+        connection
+    }
+
+    /// Puts another disposable device like `held`, ready for the next flow, in the place of this
+    /// one. This one is released only then, and stays when any of it fails. Answers with the new
+    /// device and, for a live run, the link to watch it.
+    fn renew(
+        &mut self,
+        fleet: &Fleet,
+        held: &Selection,
+        live: bool,
+    ) -> Result<(Selection, Option<String>), String> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Cannot start the fleet worker.")?;
+        let (booking, selection) = fleet
+            .fresh(held)
+            .map_err(|problem| problem.message().to_owned())?;
+        let mut next = Self {
+            timing: AdmissionTiming::default(),
+            release_unconfirmed: self.release_unconfirmed.clone(),
+            runtime,
+            stop: fleet.stop.clone(),
+            connection: None,
+            watch_id: None,
+            video: None,
+            flow: 0,
+            takes_environment: !selection.row.platform.eq_ignore_ascii_case("android"),
+            start_seconds: selection.start_seconds,
+            launch_note: None,
+            withheld: false,
+        };
+        let url = match next.attach(fleet, &booking, &selection, live) {
+            Ok(url) => url,
+            Err(message) => {
+                drop(next);
+                fleet.drop_fresh(&booking);
+                return Err(message.into());
+            }
+        };
+        // The old device waited meanwhile. When its Mac ended that hold for being idle, there is
+        // nothing left to release.
+        if let Some(connection) = &mut self.connection {
+            let ended = connection.end_within(Duration::from_millis(100));
+            if self.runtime.block_on(ended).is_some() {
+                self.connection = None;
+            }
+        }
+        *self = next;
+        Ok((selection, url))
+    }
+
+    /// Attaches the booked device, starts it when needed, and prepares it as the first one was.
+    fn attach(
+        &mut self,
+        fleet: &Fleet,
+        booking: &str,
+        selection: &Selection,
+        live: bool,
+    ) -> Result<Option<String>, &'static str> {
+        let revision = selection.revision.as_deref().ok_or(REFUSED)?;
+        let open = Connection::open_booking(
+            &fleet.dialer,
+            &fleet.token,
+            booking,
+            &selection.row.id,
+            revision,
+        );
+        let opened = wait(&self.runtime, &self.stop, ATTACH, NOT_ATTACHED, open);
+        self.connection = Some(opened.map_err(|message| match message {
+            CANCELLED => CANCELLED,
+            _ => NOT_ATTACHED,
+        })?);
+        let tier = (fleet.service_tier.as_ref()).filter(|_| selection.chooses_tier);
+        if selection.row.is_shut_down() || tier.is_some() {
+            let mut boot = request("boot_device", json!({"admission":"immediate"}));
+            if let Some(tier) = tier {
+                boot.arguments.insert("serviceTier".into(), json!(tier));
+            }
+            let started = Instant::now();
+            loop {
+                let message = match self.exchange(&boot)? {
+                    Reply::Done { .. } => break,
+                    // The Mac started nothing: it has no room now.
+                    Reply::Waiting { .. } if started.elapsed() < fleet.admission_timeout => {
+                        self.runtime.block_on(async {
+                            tokio::select! {
+                                _ = self.stop.cancelled() => {}
+                                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                            }
+                        });
+                        if self.stop.is_cancelled() {
+                            return Err(CANCELLED);
+                        }
+                        continue;
+                    }
+                    Reply::Waiting { .. } => return Err(EXPIRED),
+                    Reply::Failed { message } => message,
+                    _ => String::new(),
+                };
+                return Err([
+                    tether_hub_link::agent::START_STORAGE_FAILURE,
+                    tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE,
+                ]
+                .into_iter()
+                .find(|known| message == *known)
+                .unwrap_or(BOOT_FAILED));
+            }
+        }
+        // Not the token that says that no flow is left: this device is for one.
+        self.prepare(fleet, &CancellationToken::new())?;
+        if live {
+            self.share(fleet).map(Some)
+        } else {
+            Ok(None)
         }
     }
 
@@ -561,17 +744,22 @@ impl Device {
         if !fleet.app_control.is_empty() {
             args["appControl"] = json!(true);
         }
+        if fleet.network {
+            args["network"] = json!(true);
+        }
         match self.exchange(&request("check_flow", args))? {
             Reply::Done { text } if text == "flow-ready" => {}
             Reply::Failed { message } => {
                 if let Some(sentence) = crate::flow::replay::known_refusal("check_flow", &message) {
                     return Err(sentence);
                 }
-                if !fleet.app_control.is_empty() {
+                let mut named = fleet.app_control.clone();
+                named.extend(fleet.network.then_some("network"));
+                if !named.is_empty() {
                     // A hub that does not know the steps refuses the check as an unknown build.
                     diagnostic!(
                         "This flow uses {}. The hub and the Mac must both be new enough for them.",
-                        fleet.app_control.join(", ")
+                        named.join(", ")
                     );
                     return Err(
                         "Fleet readiness check failed. The hub or the Mac may be too old for the steps named above: update them or remove those steps.",
@@ -580,6 +768,9 @@ impl Device {
                 return Err("Fleet readiness check failed. Check the hold, build and platform.");
             }
             _ => return Err("Fleet readiness check failed. Check the hold, build and platform."),
+        }
+        if fleet.network {
+            self.flow_network(None)?;
         }
         if let Some(build) = &fleet.build
             && build.install
@@ -597,6 +788,16 @@ impl Device {
             }
         }
         Ok(())
+    }
+
+    /// Checks that the Mac can cut this device's network (`None`), cuts it or brings it back.
+    fn flow_network(&mut self, offline: Option<bool>) -> Result<(), &'static str> {
+        let answer = match self.exchange(&replay::network_request(offline))? {
+            Reply::Done { text } => Ok(text),
+            Reply::Failed { message } => Err(message),
+            _ => Ok(String::new()),
+        };
+        replay::network_confirmed(offline, answer.as_deref().map_err(String::as_str))
     }
 
     fn share(&mut self, fleet: &Fleet) -> Result<String, &'static str> {
@@ -664,6 +865,15 @@ impl Drop for Device {
 
 impl Driver for Device {
     const CAN_BATCH: bool = false;
+    const HOLD_ENDS_OFFLINE: bool = true;
+
+    fn network(&mut self, offline: bool) -> Result<(), Problem> {
+        if self.withheld && !offline {
+            // The device was released, and its Mac brings it back.
+            return Ok(());
+        }
+        (self.flow_network(Some(offline))).map_err(Problem::environment)
+    }
 
     fn takes_launch_environment(&self) -> bool {
         self.takes_environment
@@ -885,7 +1095,6 @@ pub(in crate::flow) fn run_fleet(
                         return;
                     }
                 };
-                let row = &selection.row;
                 let mut runner = Runner {
                     driver,
                     watch: None,
@@ -898,11 +1107,15 @@ pub(in crate::flow) fn run_fleet(
                         exposed: exposed.clone(),
                         ..Launches::default()
                     },
+                    offline: false,
+                    stranded: false,
                 };
-                recording
-                    .lock()
-                    .unwrap()
-                    .device(slot, row, runner.driver.watch_id.as_deref());
+                recording.lock().unwrap().device(
+                    slot,
+                    &selection.row,
+                    runner.driver.watch_id.as_deref(),
+                );
+                let mut first = true;
                 while !fleet.stop.is_cancelled() && !exposed.is_cancelled() {
                     let (index, flow, case) = {
                         let mut pending = queue.lock().unwrap();
@@ -914,6 +1127,40 @@ pub(in crate::flow) fn run_fleet(
                         }
                         next
                     };
+                    if !std::mem::take(&mut first) && fleet.reset_device.is_some() {
+                        let live = fleet.live && !options.private && !exposed.is_cancelled();
+                        let url = match runner.driver.renew(fleet, &selection, live) {
+                            Ok((next, url)) => {
+                                selection = next;
+                                url
+                            }
+                            Err(message) => {
+                                diagnostic!("{label}: {message}");
+                                case.fail(Problem::environment(&message));
+                                (recording.lock().unwrap()).result(index, case, None, None);
+                                *failure.lock().unwrap() = NO_NEW_DEVICE;
+                                break;
+                            }
+                        };
+                        let id = selection.row.id.clone();
+                        alternates.assigned.lock().unwrap().insert(id);
+                        label = format!("Device {}", slot + 1);
+                        if !options.private {
+                            label.push_str(&format!(" ({})", selection.row.name));
+                        }
+                        diagnostic!("{label}: a new device for the next flow");
+                        if let Some(url) = url.filter(|_| !ci) {
+                            diagnostic!("watch {label}: {url}");
+                        }
+                        // The first launch on a new device is a first launch again.
+                        runner.launches = Launches {
+                            exposed: exposed.clone(),
+                            ..Launches::default()
+                        };
+                        let watch = runner.driver.watch_id.as_deref();
+                        (recording.lock().unwrap()).device(slot, &selection.row, watch);
+                    }
+                    let row = &selection.row;
                     runner.driver.flow = index + 1;
                     if fleet.parallel.is_some() {
                         case.device = Some(label.clone());
@@ -976,6 +1223,10 @@ pub(in crate::flow) fn run_fleet(
                         if let Some(reason) = runner.driver.connection_loss() {
                             *failure.lock().unwrap() = reason;
                         }
+                        break;
+                    }
+                    if runner.stranded {
+                        *failure.lock().unwrap() = super::LEFT_OFFLINE;
                         break;
                     }
                 }

@@ -17,6 +17,10 @@
 //!   phone at enrollment and every app the holder installed, then lists the apps again. Only a
 //!   cleanup that succeeded removes the marker. A failed one is retried with growing delays, and
 //!   after [`MAX_ATTEMPTS`] the phone stays blocked until the operator enrolls it again.
+//! - An install can go on in the phone's own system after the hold that started it. The cleanup
+//!   waits for it, also in a host that starts again, so that the app is there to be removed. When
+//!   nothing says for [`OPERATION_LIMIT`] that it is over, the phone stays blocked until the
+//!   operator enrolls it again.
 //! - A phone nobody could see for a while is treated like an absent one: its tool did not answer
 //!   twice in a row, the Mac slept, or no host ran. Every phone is cleaned before a host that
 //!   starts offers it, whether or not a hold was left on it ([`LabHost::recover`]).
@@ -46,6 +50,11 @@ pub const ABSENT_LIMIT: Duration = Duration::from_secs(60);
 /// The longest time between two checks a platform's tool answered that still counts as watching
 /// its phones: several checks, slow ones included.
 const UNSEEN_LIMIT: i64 = 60;
+/// How long a cleanup waits for an operation of an earlier hold: longer than any operation that
+/// was cut off gets to end by itself.
+pub const OPERATION_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Why a phone is blocked whose operation did not end within [`OPERATION_LIMIT`].
+pub const OPERATION_UNFINISHED: &str = "operation_unfinished";
 /// Checks in a row that must miss a phone before it counts as absent.
 const MISSES: u32 = 2;
 
@@ -108,7 +117,10 @@ pub struct Offered {
     pub alias: String,
     pub platform: LabPlatform,
     pub model: String,
+    /// The system version the phone last said, or the one at enrollment.
     pub os: String,
+    /// Android: the ABIs the phone runs, its own first. Empty until it was seen ready.
+    pub abis: Vec<String>,
     pub form: Form,
     pub tags: Vec<String>,
     pub state: PhoneState,
@@ -165,6 +177,27 @@ impl LabEvent {
     }
 }
 
+/// Why a holder may not install or uninstall an app on its lab phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AppRefusal {
+    #[error(
+        "The phone keeps the app with that ID between holds. Tether does not replace or remove it."
+    )]
+    Kept,
+    #[error("That is not an app ID Tether can use.")]
+    InvalidId,
+    #[error("The hold on this lab phone has ended.")]
+    Ended,
+    #[error("Tether could not record the change. Check the state folder at the Mac.")]
+    Unrecorded,
+}
+
+impl From<std::io::Error> for AppRefusal {
+    fn from(_: std::io::Error) -> Self {
+        Self::Unrecorded
+    }
+}
+
 /// The one check a call on a real device passes: the device is an enrolled phone of this Mac
 /// and the hold of this lease is on it now. A pinned session asks it before every call
 /// (`ToolSession::pin_device`), and so does the fleet circuit.
@@ -174,7 +207,9 @@ pub trait HeldPhones: Send + Sync {
     async fn holds(&self, device_id: &str) -> bool;
     /// Records, before an install starts, that the holder installs `app`. Refused for an app the
     /// phone keeps between holds and for Tether's own test runner.
-    async fn installing(&self, device_id: &str, app: &str) -> Result<(), String>;
+    async fn installing(&self, device_id: &str, app: &str) -> Result<(), AppRefusal>;
+    /// Whether the holder may uninstall `app`: any app but the ones [`Self::installing`] refuses.
+    async fn uninstalling(&self, device_id: &str, app: &str) -> Result<(), AppRefusal>;
 }
 
 /// The host's device sessions, which hold a lab phone as they hold a simulator. A cleanup
@@ -183,6 +218,13 @@ pub trait HeldPhones: Send + Sync {
 #[async_trait]
 pub trait SessionsGate: Send + Sync {
     async fn settled(&self, device_id: &str) -> bool;
+    /// Whether an operation of an earlier hold, of this host or one that stopped, may still change
+    /// `phone`: an install that was cut off, which the phone may finish by itself. One that nothing
+    /// would ever call over counts until the operator enrolls the phone again
+    /// ([`Phone::checked_at`]).
+    fn may_still_change(&self, _phone: &Phone) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,6 +248,8 @@ struct Inner {
     /// Per platform: when its tool last answered a check, once the cleanups that check asked for
     /// were recorded.
     watched: HashMap<LabPlatform, i64>,
+    /// What each phone said of itself when it was last seen ready, by alias.
+    seen: HashMap<String, Seen>,
     /// The leases this host granted, by alias. Any other hold in the file is left from a host
     /// that stopped.
     granted: HashMap<String, String>,
@@ -213,6 +257,12 @@ struct Inner {
     unwritten: HashMap<String, Change>,
     /// The holds of a stopped host could not be ended yet.
     recovering: bool,
+}
+
+/// What can change on a phone after its enrollment, such as with a system update.
+struct Seen {
+    os: String,
+    abis: Vec<String>,
 }
 
 /// A change of a phone's marker when a hold ends or the phone goes away.
@@ -537,6 +587,7 @@ impl LabHost {
             inner
                 .misses
                 .retain(|alias, _| file.by_alias(alias).is_some());
+            inner.seen.retain(|alias, _| file.by_alias(alias).is_some());
             for phone in &file.phones {
                 // A platform whose tool did not answer says nothing about its phones.
                 if !sighting.answered(phone.platform) {
@@ -544,6 +595,11 @@ impl LabHost {
                 }
                 match Self::condition(phone, &sighting.phones) {
                     None => {
+                        if let Some(seen) = sighting.phones.iter().find(|seen| seen.id == phone.id)
+                        {
+                            let (os, abis) = (seen.os.clone(), seen.abis.clone());
+                            inner.seen.insert(phone.alias.clone(), Seen { os, abis });
+                        }
                         inner.misses.remove(&phone.alias);
                         if inner.absent.remove(&phone.alias) {
                             self.emit(LabEvent::Returned {
@@ -629,7 +685,7 @@ impl LabHost {
                     (None, None) if ended => PhoneState::Cleaning,
                     (None, None) => PhoneState::Ready,
                 };
-                let mut row = offered(phone, state);
+                let mut row = offered(phone, state, inner.seen.get(&phone.alias));
                 if let Some(tags) = hold
                     .filter(|_| state == PhoneState::Held)
                     .and_then(|hold| hold.tags.clone())
@@ -721,45 +777,46 @@ impl LabHost {
                 .is_some_and(|hold| hold.phase == Phase::Held && hold.lease == lease)
     }
 
-    /// Records that `lease` installs `app` on its phone. Refused for an app the phone keeps and
-    /// for Tether's own test runner.
-    pub fn installing(&self, device_id: &str, lease: &str, app: &str) -> Result<(), &'static str> {
-        const ENDED: &str = "The hold on this lab phone has ended.";
-        let platform = self
-            .store
-            .read()
-            .ok()
-            .and_then(|file| Some(file.phone(device_id)?.platform))
-            .ok_or("No such lab phone.")?;
-        if super::is_tether_runner(platform, app, &super::runner_id(self.store.dir())) {
-            return Err(
-                "That ID belongs to Tether's own test runner, which stays on the phone. Use another bundle ID.",
-            );
+    /// Whether `lease` may uninstall `app` from its phone: not an app the phone keeps, and not
+    /// Tether's own test runner.
+    pub fn uninstalling(&self, device_id: &str, lease: &str, app: &str) -> Result<(), AppRefusal> {
+        if !self.holds(device_id, lease) {
+            return Err(AppRefusal::Ended);
         }
+        if !crate::tools::call::exact_app_id(app) {
+            return Err(AppRefusal::InvalidId);
+        }
+        let file = self.store.read()?;
+        let phone = file.phone(device_id).ok_or(AppRefusal::Ended)?;
+        let runner = super::runner_id(self.store.dir());
+        // Bundle IDs that differ only in case name one app. Package names do not.
+        let ios = phone.platform == LabPlatform::Ios;
+        let is = |kept: &str| kept == app || (ios && kept.eq_ignore_ascii_case(app));
+        if (ios && is(&runner)) || phone.apps.iter().any(|kept| is(kept)) {
+            return Err(AppRefusal::Kept);
+        }
+        Ok(())
+    }
+
+    /// Records that `lease` installs `app` on its phone. Refused as an uninstall of it is.
+    pub fn installing(&self, device_id: &str, lease: &str, app: &str) -> Result<(), AppRefusal> {
+        self.uninstalling(device_id, lease, app)?;
         let unwritten = self.inner().unwritten.clone();
-        self.store
-            .update(|file| {
-                let phone = file.phone(device_id).cloned().ok_or("No such lab phone.")?;
-                if phone.apps.iter().any(|kept| kept == app) {
-                    return Err(
-                        "This phone keeps an app with that ID between holds. Use another bundle or package ID."
-                            .into(),
-                    );
-                }
-                let hold = file
-                    .holds
-                    .get_mut(&phone.alias)
-                    .filter(|hold| hold.phase == Phase::Held && hold.lease == lease)
-                    .filter(|_| !unwritten.contains_key(&phone.alias))
-                    .ok_or(ENDED)?;
-                if !hold.installed.iter().any(|known| known == app)
-                    && hold.installed.len() < super::store::MAX_APPS
-                {
-                    hold.installed.push(app.to_owned());
-                }
-                Ok(())
-            })
-            .map_err(|error: HoldError| error.0)
+        self.store.update(|file| {
+            let phone = file.phone(device_id).cloned().ok_or(AppRefusal::Ended)?;
+            let hold = file
+                .holds
+                .get_mut(&phone.alias)
+                .filter(|hold| hold.phase == Phase::Held && hold.lease == lease)
+                .filter(|_| !unwritten.contains_key(&phone.alias))
+                .ok_or(AppRefusal::Ended)?;
+            if !hold.installed.iter().any(|known| known == app)
+                && hold.installed.len() < super::store::MAX_APPS
+            {
+                hold.installed.push(app.to_owned());
+            }
+            Ok(())
+        })
     }
 
     /// Ends the hold of `lease`: the marker becomes a cleanup, which runs on its own
@@ -777,15 +834,15 @@ impl LabHost {
         ended
     }
 
-    /// The cleanup after a released hold: waits until the device sessions let the phone go
-    /// ([`SessionsGate`]), then cleans it. A wait that runs out leaves the cleanup to the
-    /// periodic check.
+    /// The cleanup after a released hold: waits until the device sessions let the phone go and no
+    /// operation of the hold may still change it ([`SessionsGate`]), then cleans it. A wait that
+    /// runs out leaves the cleanup to the periodic check.
     pub async fn clean_after_release(&self, alias: &str) {
         let Some(phone) = self.resolve(alias) else {
             return;
         };
         let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
-        while !self.settled(&phone.id).await {
+        while !self.settled(&phone).await {
             if tokio::time::Instant::now() >= deadline {
                 return;
             }
@@ -794,10 +851,87 @@ impl LabHost {
         self.clean(alias).await;
     }
 
-    async fn settled(&self, device_id: &str) -> bool {
-        match &self.gate {
-            Some(gate) => gate.settled(device_id).await,
-            None => true,
+    async fn settled(&self, phone: &Phone) -> bool {
+        let Some(gate) = &self.gate else {
+            return true;
+        };
+        !self.unfinished(phone) && gate.settled(&phone.id).await
+    }
+
+    /// Whether an operation of an earlier hold may still change `phone`, so that its cleanup has to
+    /// wait. Its marker says since when; after [`OPERATION_LIMIT`] the phone is blocked until the
+    /// operator enrolls it again.
+    fn unfinished(&self, phone: &Phone) -> bool {
+        let may = self.operation_left(phone);
+        let alias = &phone.alias;
+        let noted = self.store.read().is_ok_and(|file| {
+            file.holds
+                .get(alias)
+                .is_some_and(|marker| marker.waiting_since.is_some())
+        });
+        if !may && !noted {
+            return false;
+        }
+        let now = self.now();
+        let stopped = self.store.update(|file| {
+            let Some(marker) = file
+                .holds
+                .get_mut(alias)
+                .filter(|marker| marker.phase == Phase::Cleaning)
+            else {
+                return Ok::<_, std::io::Error>(None);
+            };
+            // The clock may have been set back.
+            let since = marker
+                .waiting_since
+                .filter(|since| *since <= now)
+                .unwrap_or(now);
+            marker.waiting_since = may.then_some(since);
+            if !may || now - since < OPERATION_LIMIT.as_secs() as i64 {
+                return Ok(None);
+            }
+            marker.waiting_since = None;
+            marker.phase = Phase::Blocked;
+            marker.next_try = i64::MAX;
+            marker.reason = Some(OPERATION_UNFINISHED.into());
+            Ok(Some(marker.attempts))
+        });
+        // A note the state folder does not take is made by a later check. The phone waits anyway.
+        if let Ok(Some(attempts)) = stopped {
+            self.emit(LabEvent::CleanupFailed {
+                alias: alias.clone(),
+                reason: OPERATION_UNFINISHED,
+                attempts,
+                stopped: true,
+            });
+        }
+        may
+    }
+
+    fn operation_left(&self, phone: &Phone) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| gate.may_still_change(phone))
+    }
+
+    /// Goes through the phones whose cleanup waits for an operation, those that are absent too, and
+    /// closes a phone that has no marker while an operation may still change it: it was enrolled
+    /// again meanwhile.
+    fn check_operations(&self) {
+        let Ok(file) = self.store.read() else {
+            return;
+        };
+        for phone in &file.phones {
+            match file.holds.get(&phone.alias) {
+                Some(marker) if marker.waiting_since.is_some() => {
+                    self.unfinished(phone);
+                }
+                None if self.operation_left(phone) => {
+                    let (reason, since) = (AbsentReason::Unknown, self.now());
+                    self.record(&phone.alias, Change::Away { reason, since });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -889,6 +1023,7 @@ impl LabHost {
         if self.options.auto_enroll {
             self.auto_enroll(&attached).await;
         }
+        self.check_operations();
         let Ok(file) = self.store.read() else {
             return Vec::new();
         };
@@ -911,13 +1046,13 @@ impl LabHost {
             .collect()
     }
 
-    /// A cleanup [`check`](Self::check) found due, unless the device sessions still use the
-    /// phone; a later check then finds it again.
+    /// A cleanup [`check`](Self::check) found due, unless the device sessions still use the phone or
+    /// an operation may still change it; a later check then finds it again.
     pub async fn clean_due(&self, alias: &str) {
         let Some(phone) = self.resolve(alias) else {
             return;
         };
-        if self.settled(&phone.id).await {
+        if self.settled(&phone).await {
             self.clean(alias).await;
         }
     }
@@ -1136,12 +1271,17 @@ impl From<std::io::Error> for HoldError {
     }
 }
 
-fn offered(phone: &Phone, state: PhoneState) -> Offered {
+fn offered(phone: &Phone, state: PhoneState, seen: Option<&Seen>) -> Offered {
     Offered {
         alias: phone.alias.clone(),
         platform: phone.platform,
         model: phone.model.clone(),
-        os: phone.os.clone(),
+        os: seen
+            .map(|seen| &seen.os)
+            .filter(|os| !os.is_empty())
+            .unwrap_or(&phone.os)
+            .clone(),
+        abis: seen.map(|seen| seen.abis.clone()).unwrap_or_default(),
         form: phone.form,
         tags: phone.tags.clone(),
         state,
@@ -1160,10 +1300,12 @@ impl HeldPhones for LeaseHold {
         self.host.holds(device_id, &self.lease)
     }
 
-    async fn installing(&self, device_id: &str, app: &str) -> Result<(), String> {
-        self.host
-            .installing(device_id, &self.lease, app)
-            .map_err(str::to_owned)
+    async fn installing(&self, device_id: &str, app: &str) -> Result<(), AppRefusal> {
+        self.host.installing(device_id, &self.lease, app)
+    }
+
+    async fn uninstalling(&self, device_id: &str, app: &str) -> Result<(), AppRefusal> {
+        self.host.uninstalling(device_id, &self.lease, app)
     }
 }
 
@@ -1312,6 +1454,7 @@ pub mod fake {
             connection: Connection::Usb,
             model: "iPhone 18".into(),
             os: "27.2".into(),
+            abis: Vec::new(),
             form: Form::Phone,
             condition: Condition::Ready,
             virtual_device: false,
@@ -1328,6 +1471,7 @@ pub mod fake {
             connection: Connection::Usb,
             model: "Example Test Phone".into(),
             os: "15".into(),
+            abis: vec!["arm64-v8a".into()],
             form: Form::Phone,
             condition: Condition::Ready,
             virtual_device: false,

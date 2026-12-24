@@ -9,7 +9,9 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
-use tether_hub_link::agent::{self, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::agent_label;
+use tether_hub_link::baseline::report::keep_newest;
 use tether_hub_link::capacity::{REASONS_ARGUMENT, REASONS_HEADER, START_SECONDS};
 use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES};
 use tether_hub_link::dial::{
@@ -17,6 +19,7 @@ use tether_hub_link::dial::{
     QUEUE_REMAINING_HEADER, QueueMode,
 };
 use tether_hub_link::lab::REAL_DEVICES_HEADER;
+use tether_hub_link::lease::Feature;
 use tether_hub_link::protocol::websocket_config;
 use tether_hub_link::refusal::Code;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,20 +31,29 @@ use super::{
     Body, ConnectionPermit, Shared, bearer, error, json_response, refuse, switching,
     websocket_accept,
 };
+use crate::fleet::viewer::Viewer;
 use crate::{fleet::CircuitError, library, secrets};
 
 mod admitting;
 mod booking;
-pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release};
+pub(super) use booking::{ADMINISTERED as ADMINISTERED_BOOKINGS, administer as administer_booking};
+pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release, saves_ended};
 mod channel;
 pub(crate) use channel::LeaseKeys;
 mod baselines;
+mod catalog;
+mod downloads;
 mod explain;
 mod inspect;
 mod launching;
 mod live;
 mod outbound;
+mod own;
+pub(super) use own::{booking as own_booking, bookings as own_bookings, read as own_devices};
 mod retagged;
+mod runs;
+mod screen;
+pub(super) use runs::Runs;
 mod slots;
 pub(crate) use slots::DirectHolds;
 mod token;
@@ -55,6 +67,8 @@ struct Target {
     device: String,
     summary: Value,
     lease_limit: Option<Duration>,
+    /// The device pools it was listed under ([`Shared::pool_rules`]).
+    rules: u64,
     /// Its Mac also serves people while `agents-only-macs` is on: listed apart, never claimed.
     excluded: bool,
 }
@@ -63,7 +77,14 @@ impl Target {
     fn identity(&self) -> (&str, &str, &str) {
         (&self.host, &self.device, &self.revision)
     }
+
+    fn session(&self) -> &str {
+        self.summary["sessionId"].as_str().unwrap_or_default()
+    }
 }
+
+/// The refusal of real devices on a hub whose operator put none in a pool.
+const REAL_NEEDS_POOL: &str = "Real devices go only to tokens a device pool names. Ask the hub's operator to add the phone to your token's pool.";
 
 /// Whether the request asks for real devices ([`REAL_DEVICES_HEADER`] is `1`); None for any
 /// other value, or the header given twice.
@@ -111,19 +132,18 @@ fn measured_traits(traits: &Value) -> Option<Value> {
 
 /// [`targets_of`] with the devices `agents-only-macs` leaves out, marked as `excluded`. They can
 /// be read and explained, not claimed.
-fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
-    let mut hosts = shared.agent_listing(hash);
+fn visible<'a>(shared: &Shared, viewer: impl Into<Viewer<'a>>, real: bool) -> Option<Vec<Target>> {
+    let viewer = viewer.into();
+    // From before the listing: rules that change meanwhile count as others.
+    let rules = shared.pool_rules();
+    let mut hosts = shared.agent_listing(viewer);
     let fleet = shared.fleet();
     fleet
         .team
-        .dashboard(fleet.team.device_key(hash)?, &mut hosts)?;
+        .dashboard(viewer.account(&fleet.team)?, &mut hosts)?;
     let mut targets = Vec::new();
     for host in hosts.iter().filter(|host| host["device_agent"] == true) {
         let id = host["id"].as_str()?;
-        let host_capabilities: Vec<_> = HOST_CAPABILITIES
-            .iter()
-            .filter_map(|&(flag, name)| (host[flag] == true).then_some(name))
-            .collect();
         for entry in host["devices"].as_array()? {
             let device = entry["id"].as_str()?;
             let Some(revision) = entry["revision"].as_str() else {
@@ -138,131 +158,10 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
             if !wanted || !tether_hub_link::protocol::agent_device_id(device) {
                 continue;
             }
-            let mut capabilities = host_capabilities.clone();
-            if let Some(confirmed) = entry["capabilities"].as_array() {
-                // Lease features come from the hub's own view below, never from the Mac's row.
-                capabilities.extend(confirmed.iter().filter_map(Value::as_str).filter(|name| {
-                    !tether_hub_link::device_filter::LEASE_CAPABILITIES.contains(name)
-                }));
-            }
-            // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
-            // Adb is Android's alone, and a lab phone's hold has no channel.
-            capabilities.extend(
-                host["lease_allow"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|_| !real)
-                    .filter(|&name| {
-                        name != "adb"
-                            || entry["platform"]
-                                .as_str()
-                                .is_some_and(|p| p.eq_ignore_ascii_case("android"))
-                    }),
-            );
-            let mut summary = json!({
-                "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
-                "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
-                "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
-                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || !entry["start"].is_null() || entry["reserved"] == true,
-                "hostLoad": host["agent_load"], "hostStarting": host["agent_starting"],
-                "hostOverLimit": !host["overload"].is_null(),
-                "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
-                "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
-            });
-            // What the Mac says of its devices, left out when it says nothing.
-            if let Some(tags) = entry.get("tags") {
-                summary["tags"] = tags.clone();
-            }
-            // Whose word each tag is, left out when all are the Mac's.
-            if let Some(sources) = entry.get("tag_sources") {
-                summary["tagSources"] = sources.clone();
-            }
-            if entry["kind"] == "simulator"
-                && let Some(tiers) = host.get("service_tiers")
-            {
-                summary["serviceTiers"] = tiers.clone();
-            }
-            if host["watching"] == false {
-                summary["watching"] = false.into();
-            }
-            if let Some(system) = host.get("system") {
-                summary["hostSystem"] = system.clone();
-            }
-            // Left out at the usual six minutes.
-            if !real && let Some(seconds) = host["capacity"]["start_seconds"].as_u64() {
-                summary["startSeconds"] = seconds.into();
-            }
-            if !real && host["restart_with_build"] == true {
-                summary["restartWithBuild"] = true.into();
-            }
-            if host["agent_draining"] == true {
-                summary["busy"] = true.into();
-                summary["agentDraining"] = true.into();
-                summary["agentHeld"] = (entry["agent_held"] == true).into();
-            }
-            if host["agent_updating"] == true {
-                summary["busy"] = true.into();
-                summary["updating"] = true.into();
-                summary["agentHeld"] = (entry["agent_held"] == true).into();
-            }
-            if host["single_use"] == true
-                && let Some(image) = entry["worker_image"].as_str()
-            {
-                summary["workerImage"] = image.into();
-            }
-            // How many requests wait for the device, and the highest priority among them.
-            if let Some(queue) = entry.get("queue") {
-                summary["queue"] = queue.clone();
-            }
-            if host["single_use"] == true && host["baselines"]["device"].is_object() {
-                summary["baseline"] = host["baselines"]["device"].clone();
-            }
-            if let Some(declared) = entry.get("declared") {
-                summary["declared"] = declared.clone();
-            }
-            // What the Mac measured, left out when it measures nothing.
-            if let Some(traits) = measured_traits(&entry["traits"]) {
-                summary["traits"] = traits;
-            }
-            // Where the operator's word and the Mac's measurement differ, for the operator to
-            // correct: the device meets neither value until then.
-            let conflicts = explain::conflicts(&summary);
-            if !conflicts.is_empty() {
-                summary["conflicts"] = json!(conflicts);
-            }
-            if real {
-                // Tags, lab state and why the phone is absent; nothing that identifies it.
-                summary["lab"] = entry["lab"].clone();
-            }
-            // What a request that names no wait queues for. Left out when the hub has it
-            // queue for nothing.
-            if let Some(wait) = shared.limits().queue_wait {
-                summary["queueWaitSeconds"] = wait.into();
-            }
-            // Left out at the usual five minutes.
-            if let Some(idle) = host.get("agent_idle_seconds") {
-                summary["idleTimeoutSeconds"] = idle.clone();
-            }
-            // What a booking on this device can last: the Mac's pool cap, if any, under the
-            // hub's `lease-max`. Left out when neither differs from the usual hour.
-            let ceiling = shared.limits().lease_max;
-            let lease_limit = match host.get("agent_max_lease_seconds") {
-                Some(value) => {
-                    let cap = value.as_u64()?;
-                    summary["maxLeaseSeconds"] = cap.min(ceiling).into();
-                    Some(Duration::from_secs(cap))
-                }
-                None => {
-                    if ceiling != crate::settings::Limits::default().lease_max {
-                        summary["maxLeaseSeconds"] = ceiling.into();
-                    }
-                    None
-                }
-            };
+            let (summary, lease_limit) = describe(shared, id, host, entry, revision, real)?;
             targets.push(Target {
                 lease_limit,
+                rules,
                 excluded: host["agents_excluded"] == true,
                 host: id.to_owned(),
                 revision: revision.to_owned(),
@@ -272,6 +171,175 @@ fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
         }
     }
     Some(targets)
+}
+
+/// The row of the device `entry` of the Mac `host`, whose id is `id`, and the longest hold the
+/// Mac's pool allows. The same words describe a device a Mac could make ([`catalog`]).
+fn describe(
+    shared: &Shared,
+    id: &str,
+    host: &Value,
+    entry: &Value,
+    revision: &str,
+    real: bool,
+) -> Option<(Value, Option<Duration>)> {
+    let device = entry["id"].as_str()?;
+    let mut capabilities: Vec<_> = HOST_CAPABILITIES
+        .iter()
+        .filter_map(|&(flag, name)| (host[flag] == true).then_some(name))
+        .collect();
+    if let Some(confirmed) = entry["capabilities"].as_array() {
+        // Lease features come from the hub's own view below, never from the Mac's row.
+        capabilities.extend(
+            confirmed
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|name| !tether_hub_link::device_filter::LEASE_CAPABILITIES.contains(name)),
+        );
+    }
+    // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
+    // Adb, commands and egress are Android's alone, and a lab phone's hold has no channel.
+    capabilities.extend(
+        host["lease_allow"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|_| !real)
+            .filter(|&name| {
+                !Feature::parse(name).is_some_and(Feature::is_android_only)
+                    || entry["platform"]
+                        .as_str()
+                        .is_some_and(|p| p.eq_ignore_ascii_case("android"))
+            }),
+    );
+    let mut summary = json!({
+        "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
+        "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
+        "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
+        "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || !entry["start"].is_null() || entry["reserved"] == true,
+        "hostLoad": host["agent_load"], "hostStarting": host["agent_starting"],
+        "hostOverLimit": !host["overload"].is_null(),
+        "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
+        "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
+    });
+    // What the Mac says of its devices, left out when it says nothing.
+    if let Some(tags) = entry.get("tags") {
+        summary["tags"] = tags.clone();
+    }
+    // Whose word each tag is, left out when all are the Mac's.
+    if let Some(sources) = entry.get("tag_sources") {
+        summary["tagSources"] = sources.clone();
+    }
+    // An emulator's are said even when they are all: without them it takes none.
+    let tiers = match entry["kind"].as_str() {
+        Some("simulator") => host.get("service_tiers"),
+        Some("emulator") => host.get("emulator_tiers"),
+        _ => None,
+    };
+    if let Some(tiers) = tiers {
+        summary["serviceTiers"] = tiers.clone();
+    }
+    if entry["kind"] == "simulator" && host["service_except"] == true {
+        summary["serviceExcept"] = true.into();
+    }
+    // The groups the operator put the Mac in, for `pool` in a request.
+    if let Some(pools) = host.get("pools") {
+        summary["pools"] = pools.clone();
+    }
+    if host["watching"] == false {
+        summary["watching"] = false.into();
+    }
+    if let Some(system) = host.get("system") {
+        summary["hostSystem"] = system.clone();
+    }
+    // Left out at the usual six minutes.
+    if !real && let Some(seconds) = host["capacity"]["start_seconds"].as_u64() {
+        summary["startSeconds"] = seconds.into();
+    }
+    if !real && host["restart_with_build"] == true {
+        summary["restartWithBuild"] = true.into();
+        if host["restart_settings"] == true {
+            summary["restartSettings"] = true.into();
+        }
+    }
+    if host["agent_draining"] == true {
+        summary["busy"] = true.into();
+        summary["agentDraining"] = true.into();
+        summary["agentHeld"] = (entry["agent_held"] == true).into();
+    }
+    if host["agent_updating"] == true {
+        summary["busy"] = true.into();
+        summary["updating"] = true.into();
+        summary["agentHeld"] = (entry["agent_held"] == true).into();
+    }
+    if host["single_use"] == true
+        && let Some(image) = entry["worker_image"].as_str()
+    {
+        summary["workerImage"] = image.into();
+    }
+    // How many requests wait for the device, and the highest priority among them.
+    if let Some(queue) = entry.get("queue") {
+        summary["queue"] = queue.clone();
+    }
+    // Whether a booking with retention `none` can have it.
+    if host["single_use"] == true && host["keeps_nothing"] == true {
+        summary["keepsNothing"] = true.into();
+    }
+    // Whether its holder may save it as a version when the hold ends.
+    if host["single_use"] == true && host["save_baseline"] == true {
+        summary["saveBaseline"] = true.into();
+    }
+    if host["single_use"] == true && host["baselines"]["device"].is_object() {
+        summary["baseline"] = host["baselines"]["device"].clone();
+    }
+    // A worker made it for one of this token's bookings, and nothing else can have it.
+    if entry["made_for_booking"] == true {
+        summary["madeForBooking"] = true.into();
+    }
+    if let Some(declared) = entry.get("declared") {
+        summary["declared"] = declared.clone();
+    }
+    // What the Mac measured, left out when it measures nothing.
+    if let Some(traits) = measured_traits(&entry["traits"]) {
+        summary["traits"] = traits;
+    }
+    // Where the operator's word and the Mac's measurement differ, for the operator to
+    // correct: the device meets neither value until then.
+    let conflicts = explain::conflicts(&summary);
+    if !conflicts.is_empty() {
+        summary["conflicts"] = json!(conflicts);
+    }
+    if real {
+        // Tags, lab state and why the phone is absent; nothing that identifies it.
+        summary["lab"] = entry["lab"].clone();
+    }
+    // What a request that names no wait queues for. Left out when the hub has it
+    // queue for nothing.
+    if let Some(wait) = shared.limits().queue_wait {
+        summary["queueWaitSeconds"] = wait.into();
+    }
+    // Left out at the usual five minutes.
+    if let Some(idle) = host.get("agent_idle_seconds") {
+        summary["idleTimeoutSeconds"] = idle.clone();
+    }
+    // What a booking on this device can last: the Mac's pool cap, if any, under the
+    // hub's `lease-max`. Left out when neither differs from the usual hour.
+    let ceiling = shared.limits().lease_max;
+    let lease_limit = match host.get("agent_max_lease_seconds") {
+        Some(value) => {
+            let cap = value.as_u64()?;
+            summary["maxLeaseSeconds"] = cap.min(ceiling).into();
+            Some(Duration::from_secs(cap))
+        }
+        None => {
+            if ceiling != crate::settings::Limits::default().lease_max {
+                summary["maxLeaseSeconds"] = ceiling.into();
+            }
+            None
+        }
+    };
+    Some((summary, lease_limit))
 }
 
 /// A queue request always pins the discovery revision. Reject ambiguous or
@@ -457,6 +525,7 @@ pub(super) async fn dashboard_readiness(
             )
             .unwrap_or_default(),
         Some(&secrets::member_id(&member.key)),
+        false,
     )
     .await
 }
@@ -481,13 +550,15 @@ fn not_allowed(shared: &Shared, hash: &str) -> Response<Body> {
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
     let received = tokio::time::Instant::now();
     let headers = request.headers();
-    let Some(token) = bearer(headers).filter(|token| {
-        !headers.contains_key(header::ORIGIN)
-            && !headers.contains_key(header::COOKIE)
-            && token
-                .strip_prefix("thub_api_")
-                .is_some_and(secrets::well_formed)
-    }) else {
+    let script = !headers.contains_key(header::ORIGIN) && !headers.contains_key(header::COOKIE);
+    let sent = bearer(headers).filter(|_| script);
+    let well_formed =
+        |token: &str, prefix| (token.strip_prefix(prefix)).is_some_and(secrets::well_formed);
+    if let Some(secret) = sent.filter(|token| well_formed(token, booking::GUEST_PREFIX)) {
+        let secret = secrets::hash(secret);
+        return booking::guest(shared, secret, request).await;
+    }
+    let Some(token) = sent.filter(|token| well_formed(token, "thub_api_")) else {
         return error(
             &shared,
             StatusCode::UNAUTHORIZED,
@@ -506,13 +577,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         return token::fleet_status(&shared, &hash);
     }
     if request.uri().path().starts_with("/api/v1/bookings/") {
-        return booking::handle(shared, hash, request).await;
+        return booking::handle(shared, hash, request, None).await;
     }
     if request.uri().path() == tether_hub_link::lease::CHANNEL_PATH {
         return channel::open(shared, hash, request).await;
     }
     if request.uri().path() == "/api/v1/baselines" {
         return baselines::list(&shared, &hash);
+    }
+    if request.uri().path() == "/api/v1/catalog" {
+        return catalog::list(&shared, &hash, request.uri());
     }
     // The apps and the names of what a launch of each gets, never the values.
     if request.uri().path() == "/api/v1/launch-defaults" {
@@ -530,7 +604,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             &shared,
             StatusCode::FORBIDDEN,
             Code::PoolRefused,
-            "Real devices go only to tokens a device pool names. Ask the hub's operator to add the phone to your token's pool.",
+            REAL_NEEDS_POOL,
             None,
         );
     }
@@ -546,13 +620,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         if path.ends_with("/explain") {
             let owner = shared.device_principal(&hash);
-            return explain::report(&shared, devices, fields, &hash, owner.as_deref()).await;
+            return explain::report(&shared, devices, fields, &hash, owner.as_deref(), real).await;
         }
         let filter = match DeviceFilter::parse(&fields) {
             Ok(filter) => filter,
             Err(message) => return error(&shared, StatusCode::BAD_REQUEST, message),
         };
         devices.retain(|target| filter.matches(&target.summary));
+        if let Some(wanted) = filter.baseline() {
+            keep_newest(&mut devices, wanted, |target| &target.summary["baseline"]);
+        }
         let excluded: Vec<Value> = devices
             .extract_if(.., |target| target.excluded)
             .map(|target| {
@@ -712,6 +789,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     };
     let deadline = deadline.map(|deadline| deadline + asked.elapsed());
     let knows_limits = knows_limits(headers);
+    let agent = (headers.get(agent_label::HEADER))
+        .and_then(|value| agent_label::from_header(value.as_bytes()));
     let operator = (holding.as_ref()).map_or_else(Default::default, |holding| holding.operator());
     tokio::spawn(async move {
         let _permit = request.extensions().get::<ConnectionPermit>().cloned();
@@ -876,7 +955,11 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     (host, device, revision)
                 })
         };
-        let limit = |place: usize| all().nth(place).and_then(|target| target.lease_limit);
+        let limit = |place: usize| {
+            all()
+                .nth(place)
+                .and_then(|target| shared.pool_limit(&target.host))
+        };
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
@@ -950,7 +1033,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 operator.asked().await;
                 tokio::time::sleep(OPERATOR_GRACE).await;
             } => {}
-            _ = relay(&shared, &hash, target, RelayMode::Direct(cold.map(|cold| (cold, told)), knows_limits, &operator), &lease, client, Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target, RelayMode::Direct(cold.map(|cold| (cold, told)), knows_limits, &operator, agent.as_deref()), &lease, client, Circuit::new(circuit.socket)) => {}
         }
     });
     let mut response = switching(accept);
@@ -1021,6 +1104,8 @@ enum RelayMode<'a> {
         Option<(bool, Option<&'static str>)>,
         bool,
         &'a crate::fleet::holders::OperatorEnd,
+        /// The name the caller's agent gave itself.
+        Option<&'a str>,
     ),
     Booking(&'a booking::Measurements, bool),
 }
@@ -1038,14 +1123,19 @@ async fn relay(
     if std::env::var_os("TETHER_TEST_FLEET_WIRE").as_deref() == Some("1".as_ref()) {
         Circuit::trace_agent_pair(&mut client, &mut host);
     }
-    let (selected, measurements, knows_limits, operator) = match mode {
-        RelayMode::Direct(selected, knows, operator) => (selected, None, knows, Some(operator)),
-        RelayMode::Booking(sample, knows) => (None, Some(sample), knows, None),
+    let (selected, measurements, knows_limits, operator, agent) = match mode {
+        RelayMode::Direct(selected, knows, operator, agent) => {
+            (selected, None, knows, Some(operator), agent)
+        }
+        RelayMode::Booking(sample, knows) => (None, Some(sample), knows, None, None),
     };
     // A booking is ended through its own `stop`.
     let ended = || operator.filter(|operator| operator.is_asked());
-    let platform = build_platform(&target.summary);
+    // Other Apple simulators can still use Watch and device controls: no build is for them.
+    let runs = Runs::of(&target.summary);
+    let phone = target.summary["kind"] == "physical";
     let restarts = target.summary["restartWithBuild"] == true;
+    let restart_settings = target.summary["restartSettings"] == true;
     let owner = shared.device_owner(hash).unwrap_or_default();
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.
@@ -1089,6 +1179,15 @@ async fn relay(
     } else {
         hello
     };
+    // Forgets this hold's channel key and ends its channel when the relay ends, however it ends.
+    let channel_scope = channel::Scope::new(shared);
+    // Before the client hears that it has the device, so that it can open the screen at once.
+    if ready
+        && let Some(m) = measurements
+        && let Some(doorway) = channel_scope.screen(&target.summary, lease)
+    {
+        let _ = m.screen.set(Arc::new(doorway));
+    }
     agent::with_deadline(
         Duration::from_secs(5),
         send(
@@ -1120,6 +1219,7 @@ async fn relay(
             None,
         );
         facts.kind = crate::operations::bookings::Kind::Agent;
+        facts.agent = agent.map(str::to_owned);
         crate::sessions::direct(shared, facts, lease.expires_at, || {
             if shared.shutdown.is_cancelled() {
                 "ended"
@@ -1140,11 +1240,11 @@ async fn relay(
             }
         })
     });
-    let mut watch = live::Watch::default();
+    let mut watch = live::Watch::new(lease.keep_nothing);
     // Taken when the hold starts: lowering `lease-idle` never ends a hold that runs.
     let idle_limit = Duration::from_secs(shared.limits().lease_idle);
-    // Forgets this hold's channel key and ends its channel when the relay ends, however it ends.
-    let channel_scope = channel::Scope::new(shared);
+    // Whether an app on the device was started with the hub's launch defaults.
+    let mut defaults_sent = false;
     loop {
         // What the Mac reports of the hold's lease channel counts as activity, as it does there.
         let mut idle = tokio::time::Instant::now() + idle_limit;
@@ -1210,7 +1310,15 @@ async fn relay(
             continue;
         }
         if request.tool == tether_hub_link::lease::TOOL && request.arguments.is_empty() {
-            let reply = channel::grant(&channel_scope, hash, &target.summary, lease);
+            // A guest opens the channel with its own secret, for what the owner allowed.
+            let guest = measurements.and_then(|m| m.guest.as_ref());
+            let reply = channel::grant(
+                &channel_scope,
+                guest.map_or(hash, |guest| guest.secret.as_str()),
+                guest.map(|guest| guest.allow.as_slice()),
+                &target.summary,
+                lease,
+            );
             agent::with_deadline(
                 Duration::from_secs(5),
                 send(
@@ -1223,6 +1331,37 @@ async fn relay(
             continue;
         }
         timer.mark("authorized");
+        if request.tool == agent::SAVE_BASELINE {
+            // Nothing here looks at the client: a save that began is not cancelled by leaving.
+            let saved = booking::save(
+                shared,
+                measurements,
+                lease,
+                defaults_sent,
+                request,
+                &mut host,
+            );
+            let (reply, over) = match saved.await? {
+                Ok(began) => (began, true),
+                Err(refused) => (refused, false),
+            };
+            agent::with_deadline(
+                Duration::from_secs(5),
+                send(
+                    &mut outbound::Writer::new(&mut client, permitted),
+                    &reply,
+                    MAX_REQUEST,
+                ),
+            )
+            .await??;
+            if over {
+                return Ok(());
+            }
+            continue;
+        }
+        // The requests the hub adds its launch defaults to.
+        let launch = request.tool == "launch_app"
+            || request.tool == agent::RESTART_WITH_BUILD && restart_settings;
         if request.tool == "boot_device" {
             // The hub's word, never the client's: a Mac from before the limits does not know it.
             request.arguments.remove(REASONS_ARGUMENT);
@@ -1233,6 +1372,7 @@ async fn relay(
             }
         }
         let disconnect = request.disconnect();
+        let tier = measurements.and_then(|_| request.service_tier());
         let boot = (measurements.is_some() && request.tool == "boot_device")
             .then(tokio::time::Instant::now);
         if disconnect {
@@ -1244,9 +1384,10 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, &owner, (platform, lease, restarts), request, &mut host, &timer, permitted) => result?,
+            result = ask_device(shared, &owner, (runs.as_ref(), lease, Taken { phone, restarts, restart_settings }), request, &mut host, &timer, permitted) => result?,
         };
         let host_reply = matches!(reply, Answer::Host(_) | Answer::Noted(_));
+        defaults_sent |= launch && matches!(reply, Answer::Noted(_));
         agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
@@ -1258,6 +1399,19 @@ async fn relay(
                     host.read_exact(&mut answer).await?;
                     if matches!(serde_json::from_slice(&answer), Ok(Reply::Released)) {
                         lease.confirm_release();
+                    }
+                    writer.forward_reply(&mut answer.as_slice(), size).await
+                }
+                // So is the answer to a start with chosen services: the receipt says that it
+                // succeeded.
+                Answer::Host(size) if tier.is_some() && size as usize <= MAX_REQUEST => {
+                    let mut answer = vec![0; size as usize];
+                    host.read_exact(&mut answer).await?;
+                    if let Some(m) = measurements {
+                        let done =
+                            matches!(serde_json::from_slice(&answer), Ok(Reply::Done { .. }));
+                        *m.tier.lock().unwrap_or_else(|e| e.into_inner()) =
+                            tier.clone().filter(|_| done);
                     }
                     writer.forward_reply(&mut answer.as_slice(), size).await
                 }
@@ -1281,10 +1435,29 @@ async fn relay(
     }
 }
 
-// Other Apple simulators can still use Watch and device controls.
-// An iOS build is not evidence of compatibility with those runtimes.
-fn build_platform(summary: &Value) -> Option<Platform> {
-    Platform::for_device(summary["kind"].as_str()?, summary["platform"].as_str()?)
+/// What the hub knows of the held device that decides which requests go to its Mac.
+struct Taken {
+    /// An enrolled lab phone.
+    phone: bool,
+    /// Its Mac restarts it with a build in one request.
+    restarts: bool,
+    /// And takes the launch's arguments and variables with that request.
+    restart_settings: bool,
+}
+
+impl Taken {
+    /// Why an app is not installed on this phone or uninstalled from it. A Mac from before builds
+    /// for lab phones would close the hold over one, so it is sent none.
+    fn app_refusal(&self, tool: &str, lab_builds: impl Fn() -> bool) -> Option<&'static str> {
+        (self.phone && matches!(tool, "install_app" | agent::UNINSTALL_APP) && !lab_builds())
+            .then_some(agent::LAB_BUILDS_UNSUPPORTED)
+    }
+
+    /// Whether the Mac takes `tool` without the feature for steps inside a device: on a phone,
+    /// uninstalling belongs to the builds.
+    fn uninstalls_from_phone(&self, tool: &str) -> bool {
+        self.phone && tool == agent::UNINSTALL_APP
+    }
 }
 
 enum Answer {
@@ -1297,7 +1470,7 @@ enum Answer {
 async fn ask_device(
     shared: &Arc<Shared>,
     owner: &str,
-    (platform, lease, restarts): (Option<Platform>, &crate::fleet::AgentLease<'_>, bool),
+    (runs, lease, taken): (Option<&Runs>, &crate::fleet::AgentLease<'_>, Taken),
     mut request: agent::Request,
     host: &mut Circuit,
     timer: &agent::local::ProofTimer,
@@ -1305,15 +1478,28 @@ async fn ask_device(
 ) -> io::Result<Answer> {
     // Only a Mac that lists the feature takes these. A flow asks before its first step
     // (`check_flow` with `appControl`), a direct tool call is refused on its own.
-    if let Some(message) = request.app_control_refusal(lease.app_control()) {
+    if let Some(message) = request
+        .app_control_refusal(lease.app_control())
+        .or_else(|| {
+            let supported = taken.uninstalls_from_phone(&request.tool) || lease.guest_tools();
+            request.guest_refusal(supported)
+        })
+        .or_else(|| request.network_refusal(lease.flow_network()))
+    {
         return Ok(Answer::Local(Reply::Failed {
             message: message.into(),
         }));
     }
+    if let Some(message) = taken.app_refusal(&request.tool, || lease.lab_builds()) {
+        return Ok(Answer::Local(Reply::Failed {
+            message: message.into(),
+        }));
+    }
+    let takes_variables = runs.is_some_and(Runs::takes_variables);
     let variables = request.tool == "launch_app" && request.arguments.contains_key("environment");
     let requires_ios = request.tool == "check_flow"
         && request.arguments.get("requiresIos") == Some(&Value::Bool(true));
-    if (variables || requires_ios) && platform != Some(Platform::Ios) {
+    if (variables || requires_ios) && !takes_variables {
         return Ok(Answer::Local(Reply::Failed {
             message: "Launch variables require an iOS simulator. No app was launched.".into(),
         }));
@@ -1351,10 +1537,10 @@ async fn ask_device(
         if !request.arguments.is_empty() || app.as_ref().is_some_and(|value| !value.is_string()) {
             return Ok(refusal());
         }
-        let Some(platform) = platform else {
+        let Some(runs) = runs else {
             return Ok(refusal());
         };
-        let Ok(item) = library_file(shared, id, platform).await else {
+        let Ok(item) = library_file(shared, id, runs).await else {
             return Ok(refusal());
         };
         if (resolve && app.is_some())
@@ -1394,17 +1580,17 @@ async fn ask_device(
                 message: reason.to_owned(),
             }))
         };
-        if !restarts {
+        if !taken.restarts {
             return refuse(agent::RESTART_UNSUPPORTED);
         }
         // The client names the build only. The hub adds the build's own app.
         let Some(id) = request.build_id().filter(|_| request.arguments.len() == 1) else {
             return refuse("Use only a positive buildId from list_builds.");
         };
-        let Some(platform) = platform else {
+        let Some(runs) = runs else {
             return Ok(unsupported());
         };
-        let item = match library_file(shared, id, platform).await {
+        let item = match library_file(shared, id, runs).await {
             Ok(item) => item,
             Err(reason) => return refuse(reason),
         };
@@ -1413,24 +1599,36 @@ async fn ask_device(
         };
         request.arguments.insert("bundle_id".into(), json!(app));
     }
+    // The hub's launch defaults for a restart with a build, when the Mac was sent any or had to
+    // go without one.
+    let mut restart_added = None;
+    if request.tool == agent::RESTART_WITH_BUILD && taken.restart_settings {
+        match launching::add_to_restart(&shared.launch_defaults(), takes_variables, &mut request) {
+            Ok(added) => restart_added = added,
+            Err(message) => return Ok(Answer::Local(Reply::Failed { message })),
+        }
+    }
     if matches!(
         request.tool.as_str(),
         "install_app" | agent::RESTART_WITH_BUILD
     ) {
-        let Some(platform) = platform else {
+        let Some(runs) = runs else {
             return Ok(unsupported());
         };
-        let abi = lease.only_abi();
-        let result = transfer_build(shared, owner, (platform, abi), &request, host, permitted);
+        // What an emulator runs may be known only since it started.
+        let now = (!taken.phone).then(|| Runs::virtual_device(runs.platform, lease.only_abi()));
+        let runs = now.as_ref().unwrap_or(runs);
+        let added = restart_added.as_ref();
+        let result = transfer_build(shared, owner, runs, &request, added, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
     } else {
         if let Some(id) = request.build_id() {
-            let Some(platform) = platform else {
+            let Some(runs) = runs else {
                 return Ok(unsupported());
             };
-            let bundle = match library_file(shared, id, platform).await {
+            let bundle = match library_file(shared, id, runs).await {
                 Ok(item) => item.bundle,
                 Err(reason) => {
                     return Ok(Answer::Local(Reply::Failed {
@@ -1449,10 +1647,9 @@ async fn ask_device(
         if request.tool == "launch_app" {
             let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
             let defaults = shared.launch_defaults();
-            let variables = platform == Some(Platform::Ios);
             let launched = launching::with_defaults(
                 &defaults,
-                variables,
+                takes_variables,
                 &mut request,
                 limit,
                 host,
@@ -1473,7 +1670,13 @@ async fn ask_device(
     }
     timer.mark("sent");
     let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
+    if let Some(added) = &restart_added {
+        let reply = agent::with_deadline(limit, receive(host, MAX_REPLY)).await??;
+        timer.mark("header");
+        return Ok(Answer::Noted(launching::restart_answer(reply, added)));
+    }
     if request.tool == agent::RESTART_WITH_BUILD
+        && !taken.restart_settings
         && let Some(app) = request.arguments.get("bundle_id").and_then(Value::as_str)
         && shared.launch_defaults().lists(app)
     {
@@ -1492,26 +1695,28 @@ pub(super) struct LibraryFile {
     pub(super) digest: Option<String>,
     /// The ABIs of an APK's native libraries, comma separated.
     abis: Option<String>,
+    platform: Platform,
+    /// An iOS app signed for real devices. An APK says nothing: it serves emulators and phones.
+    for_devices: bool,
+    /// The lowest iOS version an app says it runs on.
+    minimum_os: Option<String>,
 }
 
-impl LibraryFile {
-    /// Why a device cannot run this build, when the hub knows. `only` is the one ABI the device
-    /// runs; an x86_64 device may run 32-bit x86 code too.
-    pub(super) fn refusal(&self, only: Option<&str>) -> Option<String> {
-        let abis = self.abis.as_deref().filter(|list| !list.is_empty())?;
-        let only = only?;
-        let runs = |abi: &str| abi == only || (only == "x86_64" && abi == "x86");
-        (!abis.split(',').any(runs)).then(|| {
-            format!("This APK has native code for {abis} only, and this device needs {only}.")
-        })
-    }
-}
-
+/// The build `id` for a device of the kind of `runs`; a sentence when it is made for another.
 pub(super) async fn library_file(
     shared: &Arc<Shared>,
     id: i64,
-    platform: Platform,
+    runs: &Runs,
 ) -> Result<LibraryFile, &'static str> {
+    let item = stored_file(shared, id).await?;
+    match item.wrong_target(runs) {
+        Some(reason) => Err(reason),
+        None => Ok(item),
+    }
+}
+
+/// The build `id`, whatever device it is for.
+async fn stored_file(shared: &Arc<Shared>, id: i64) -> Result<LibraryFile, &'static str> {
     let shared = shared.clone();
     tokio::task::spawn_blocking(move || {
         let database = shared.history.database();
@@ -1519,13 +1724,11 @@ pub(super) async fn library_file(
             .map_err(|_| "Choose an existing build whose review is not Done.")?;
         let info = library::build(&database, id, &library::Contributors::new())
             .map_err(|_| "No such build.")?;
-        let expected = match platform {
-            Platform::Ios => "ios",
-            Platform::Android => "android",
+        let platform = match info["platform"].as_str() {
+            Some("ios") => Platform::Ios,
+            Some("android") => Platform::Android,
+            _ => return Err("No such build."),
         };
-        if info["platform"] != expected {
-            return Err("Choose a build matching this virtual device.");
-        }
         let size = info["bytes"]
             .as_u64()
             .filter(|size| (1..=build::LIMIT).contains(size))
@@ -1540,6 +1743,9 @@ pub(super) async fn library_file(
                 let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
                 names.join(",")
             }),
+            platform,
+            for_devices: info["target"] == "device",
+            minimum_os: info["minimum_os"].as_str().map(str::to_owned),
         })
     })
     .await
@@ -1550,8 +1756,9 @@ pub(super) async fn library_file(
 async fn transfer_build(
     shared: &Arc<Shared>,
     owner: &str,
-    (platform, abi): (Platform, Option<&'static str>),
+    runs: &Runs,
     request: &agent::Request,
+    added: Option<&crate::launch_defaults::Added>,
     host: &mut Circuit,
     permitted: impl Fn() -> bool + Unpin,
 ) -> io::Result<Option<Reply>> {
@@ -1570,11 +1777,11 @@ async fn transfer_build(
     else {
         return refuse("The hub is busy. Try again later.");
     };
-    let item = match library_file(shared, id, platform).await {
+    let item = match library_file(shared, id, runs).await {
         Ok(item) => item,
         Err(reason) => return refuse(reason),
     };
-    if let Some(reason) = item.refusal(abi) {
+    if let Some(reason) = item.refusal(runs) {
         return refuse(&reason);
     }
     let bytes = item.bytes;
@@ -1599,7 +1806,13 @@ async fn transfer_build(
     .await?;
     match receive::<Reply>(host, MAX_REQUEST).await? {
         Reply::ReceiveBuild => {}
-        failure @ Reply::Failed { .. } => return Ok(Some(failure)),
+        // The Mac's words, unlike the refusals above, which are this hub's own.
+        failure @ Reply::Failed { .. } => {
+            return Ok(Some(match added {
+                Some(added) => launching::restart_answer(failure, added),
+                None => failure,
+            }));
+        }
         _ => return Err(ErrorKind::InvalidData.into()),
     }
     let mut writer = outbound::Writer::new(host, permitted);
@@ -1607,8 +1820,9 @@ async fn transfer_build(
         &mut writer,
         &Build {
             id,
-            platform,
+            platform: runs.platform,
             bytes,
+            target: runs.target,
         },
         1024,
     )
@@ -1638,12 +1852,36 @@ async fn transfer_build(
         digest: Some(expected),
         ..item
     };
-    if library_file(shared, id, platform).await != Ok(item) {
+    if library_file(shared, id, runs).await != Ok(item) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     writer.write_all(&digest).await?;
     writer.flush().await?;
     Ok(None)
+}
+
+#[test]
+fn apps_come_and_go_only_on_phones_of_a_mac_that_knows_builds_for_them() {
+    let refusal = |phone, lab_builds, tool| {
+        Taken {
+            phone,
+            restarts: false,
+            restart_settings: false,
+        }
+        .app_refusal(tool, || lab_builds)
+    };
+    for tool in ["install_app", agent::UNINSTALL_APP] {
+        assert_eq!(refusal(true, true, tool), None);
+        assert_eq!(
+            refusal(true, false, tool),
+            Some(agent::LAB_BUILDS_UNSUPPORTED)
+        );
+    }
+    for lab_builds in [true, false] {
+        assert_eq!(refusal(false, lab_builds, "install_app"), None);
+        assert_eq!(refusal(false, lab_builds, agent::UNINSTALL_APP), None);
+        assert_eq!(refusal(true, lab_builds, "launch_app"), None);
+    }
 }
 
 #[test]
@@ -1678,6 +1916,7 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                rules: 0,
                 excluded: false,
                 device: "same".into(),
                 revision: "rev".into(),
@@ -1722,6 +1961,7 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                rules: 0,
                 excluded: false,
                 device: "same".into(),
                 revision: rev.clone(),
@@ -1807,58 +2047,4 @@ fn idle_probes_require_both_opt_ins_and_preserve_legacy_slot_limits() {
     headers.remove(QUEUE_IDLE_HEADER);
     assert_eq!(slots(&headers, 4), Some(0));
     assert_eq!(slots(&headers, 1), Some(3));
-}
-
-#[test]
-fn library_builds_require_a_matching_mobile_platform_and_kind() {
-    let platform = |kind: &str, os: &str| build_platform(&json!({"kind":kind, "platform":os}));
-    for os in ["iOS", "iPadOS"] {
-        assert!(matches!(platform("simulator", os), Some(Platform::Ios)));
-        assert!(platform("emulator", os).is_none());
-    }
-    for os in ["android", "Android"] {
-        assert!(matches!(platform("emulator", os), Some(Platform::Android)));
-        assert!(platform("simulator", os).is_none());
-    }
-    for os in ["watchOS", "tvOS", "visionOS", "other", ""] {
-        assert!(platform("simulator", os).is_none());
-    }
-    assert!(platform("physical", "iOS").is_none());
-    assert!(build_platform(&json!({"kind":"simulator"})).is_none());
-}
-
-#[cfg(test)]
-mod abi_tests {
-    use super::LibraryFile;
-
-    #[test]
-    fn refuses_native_code_only_where_the_device_is_known_to_run_one_abi() {
-        let item = |abis: Option<&str>| LibraryFile {
-            name: "file".into(),
-            bytes: 1,
-            bundle: None,
-            digest: None,
-            abis: abis.map(str::to_owned),
-        };
-        assert_eq!(
-            item(Some("armeabi-v7a,x86_64"))
-                .refusal(Some("arm64-v8a"))
-                .as_deref(),
-            Some(
-                "This APK has native code for armeabi-v7a,x86_64 only, and this device needs arm64-v8a."
-            )
-        );
-        for runs in [None, Some(""), Some("arm64-v8a"), Some("arm64-v8a,x86_64")] {
-            assert_eq!(item(runs).refusal(Some("arm64-v8a")), None, "{runs:?}");
-        }
-        assert_eq!(item(Some("x86_64")).refusal(None), None);
-        // An emulator of an x86_64 image.
-        assert_eq!(
-            item(Some("arm64-v8a")).refusal(Some("x86_64")).as_deref(),
-            Some("This APK has native code for arm64-v8a only, and this device needs x86_64.")
-        );
-        for runs in [None, Some(""), Some("x86"), Some("arm64-v8a,x86_64")] {
-            assert_eq!(item(runs).refusal(Some("x86_64")), None, "{runs:?}");
-        }
-    }
 }

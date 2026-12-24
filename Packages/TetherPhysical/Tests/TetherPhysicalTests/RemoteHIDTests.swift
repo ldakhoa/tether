@@ -18,6 +18,7 @@ final class FakeHIDChannel: RemoteHIDChannel {
 
     private struct State {
         var sent: [Sent] = []
+        var times: [ContinuousClock.Instant] = []
         var invalidated = false
         var failsSends = false
     }
@@ -25,6 +26,8 @@ final class FakeHIDChannel: RemoteHIDChannel {
     private let state = Mutex(State())
 
     var sent: [Sent] { state.withLock { $0.sent } }
+    /// When each of `sent` arrived.
+    var times: [ContinuousClock.Instant] { state.withLock { $0.times } }
     var frames: [Sent] { sent.filter { if case .frame = $0 { true } else { false } } }
     var isInvalidated: Bool { state.withLock { $0.invalidated } }
 
@@ -38,6 +41,7 @@ final class FakeHIDChannel: RemoteHIDChannel {
                 throw NSError(domain: TPBErrorDomain, code: TPBError.connectionClosed.rawValue)
             }
             state.sent.append(item)
+            state.times.append(.now)
         }
     }
 
@@ -547,14 +551,13 @@ struct LiveInputSessionTests {
         setup.deviceCtl.awake.withLock { $0 = true }
         let session = try await session(setup)
         #expect(session.supportsLockScreenKeypad)
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput(.digit(2)) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2)]) }
         #expect(setup.opener.attempts == 0)
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
-        try await session.sendLockScreenInput(.showKeypad)
-        try await session.sendLockScreenInput(.digit(2))
-        try await session.sendLockScreenInput(.delete)
-        try await session.sendLockScreenInput(.submit)
+        try await session.sendLockScreenInput([.showKeypad])
+        try await session.sendLockScreenInput([.digit(2), .delete])
+        try await session.sendLockScreenInput([.submit])
         let channel = try #require(setup.opener.latest)
         #expect(channel.sent == [
             .button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false),
@@ -562,12 +565,95 @@ struct LiveInputSessionTests {
             .key(usage: 0x2A, down: true), .key(usage: 0x2A, down: false),
             .key(usage: 0x28, down: true), .key(usage: 0x28, down: false),
         ])
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput(.digit(10)) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(2), .digit(10)]) }
         #expect(try await !session.confirmsUnlock())
         setup.deviceCtl.passcodeRequired.withLock { $0 = false }
         #expect(try await session.confirmsUnlock())
-        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput(.digit(3)) }
+        await #expect(throws: DeviceError.self) { try await session.sendLockScreenInput([.digit(3)]) }
         #expect(channel.sent.count == 8)
+        await session.invalidate()
+    }
+
+    private func keys(_ usages: [UInt64]) -> [FakeHIDChannel.Sent] {
+        usages.flatMap { [.key(usage: $0, down: true), .key(usage: $0, down: false)] }
+    }
+
+    /// What comes before every passcode: digits left in the field would make it wrong.
+    private var emptied: [FakeHIDChannel.Sent] { keys(Array(repeating: 0x2A, count: 6)) }
+
+    @Test func aPasscodeIsTypedInOnePieceAfterOneLockReading() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        // As over Wi-Fi: a reading takes longer than the whole code.
+        setup.deviceCtl.lockDelay.withLock { $0 = .seconds(1) }
+        let start = ContinuousClock.now
+        try await session.enterPasscode(try #require(Passcode("012345")))
+        #expect(ContinuousClock.now - start < .seconds(4))
+        let channel = try #require(setup.opener.latest)
+        #expect(channel.sent == emptied + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22]))
+        for (earlier, later) in zip(channel.times, channel.times.dropFirst()) {
+            #expect(later - earlier >= .milliseconds(50))
+        }
+        await #expect(throws: DeviceError.self) { try await session.enterPasscode(try #require(Passcode("12a4"))) }
+        #expect(channel.sent.count == 24)
+        await session.invalidate()
+    }
+
+    @Test func aPasscodeIsNeverCutShortOnceItsFirstKeyIsOut() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        let code = try #require(Passcode("012345"))
+        // Called off before the first key: nothing is typed.
+        setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(300) }
+        let early = Task { try await session.enterPasscode(code) }
+        try await Task.sleep(for: .milliseconds(50))
+        early.cancel()
+        await #expect(throws: CancellationError.self) { try await early.value }
+        setup.deviceCtl.lockDelay.withLock { $0 = .zero }
+        // Called off after it, as when the keypad closes: the rest follows.
+        let late = Task { try await session.enterPasscode(code) }
+        while setup.opener.latest?.sent.isEmpty ?? true { try await Task.sleep(for: .milliseconds(5)) }
+        late.cancel()
+        try await late.value
+        #expect(setup.opener.latest?.sent == emptied + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22]))
+        await session.invalidate()
+    }
+
+    @Test func digitsWaitForTheKeypadHomeBringsUp() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        try await session.enterPasscode(try #require(Passcode("0123")), showingKeypad: true)
+        let channel = try #require(setup.opener.latest)
+        #expect(channel.sent == [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)]
+                + emptied + keys([0x27, 0x1E, 0x1F, 0x20]))
+        #expect(channel.times[2] - channel.times[1] >= .milliseconds(1400))
+        await session.invalidate()
+    }
+
+    @Test func aFailedLockReadingIsTriedAgainAroundAPasscode() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        setup.deviceCtl.failingLockQueries.withLock { $0 = 1 }
+        try await session.enterPasscode(try #require(Passcode("0123")))
+        #expect(setup.opener.latest?.sent == emptied + keys([0x27, 0x1E, 0x1F, 0x20]))
+        setup.deviceCtl.passcodeRequired.withLock { $0 = false }
+        setup.deviceCtl.failingLockQueries.withLock { $0 = 1 }
+        #expect(try await session.confirmsUnlock())
+        // A device that never answers has not confirmed anything.
+        setup.deviceCtl.lockUnavailable.withLock { $0 = true }
+        await #expect(throws: DeviceError.self) { _ = try await session.confirmsUnlock() }
         await session.invalidate()
     }
 

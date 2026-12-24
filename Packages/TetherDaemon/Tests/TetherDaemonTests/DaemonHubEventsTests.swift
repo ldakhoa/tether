@@ -18,10 +18,17 @@ import Testing
         #expect(forwarded?.reason == "service_version_unclear")
         let stalled = DaemonHubEvents.translate("boot_stalled", fields: ["device": "Test", "stage": "bootstatus"])
         #expect(stalled?.event == "boot_stalled" && stalled?.device == "Test" && stalled?.reason == "bootstatus")
+        let creation = DaemonHubEvents.translate("creation_stalled", fields: ["stage": "clone"])
+        #expect(creation?.event == "creation_stalled" && creation?.device == nil && creation?.reason == "clone")
+        let deletion = DaemonHubEvents.translate("cleanup_stalled", fields: ["device": "Test", "stage": "delete"])
+        #expect(deletion?.event == "cleanup_stalled" && deletion?.device == "Test" && deletion?.reason == "delete")
         let driver = DaemonHubEvents.translate("driver_started", fields: ["device": "Test", "backend": "hid"])
         #expect(driver?.event == "driver_started" && driver?.reason == "hid")
         let idle = DaemonHubEvents.translate("idle_cpu", fields: ["device": "Test", "tier": "slim", "cpu": "7", "pool_slot": "2"])
         #expect(idle?.event == "idle_cpu" && idle?.reason == "slim" && idle?.count == 7)
+        let retired = DaemonHubEvents.translate("retired", fields: ["device": "Test", "rule": "memory_pressure", "pool_slot": "2"])
+        #expect(retired?.event == "retired" && retired?.device == "Test" && retired?.reason == "memory_pressure")
+        #expect(DaemonHubEvents.translate("retired", fields: ["device": "Test"])?.reason == nil)
         // The link reports memory pressure itself; lines for the person at the Mac, and anything
         // carrying a path or message, stay local.
         for local in ["worker_pressure", "started", "error", "camera", "hub_pairing", "simulator_inventory"] {
@@ -29,20 +36,46 @@ import Testing
         }
     }
 
+    @Test func aRefusedAdbServerIsToldWithItsReasonAndTheFoldersOfAWorkerAreNot() {
+        let refused = DaemonHubEvents.translate(HostRefusal.adbServer.rawValue, fields: [:])
+        #expect(refused?.event == "host_refused" && refused?.reason == "adb-server" && refused?.device == nil)
+        let ended = DaemonHubEvents.translate("adb_server_accepted", fields: [:])
+        #expect(ended?.event == "host_refusal_ended" && ended?.reason == "adb-server")
+        // The pool's supervisor tells those.
+        #expect(DaemonHubEvents.translate(HostRefusal.root.rawValue, fields: [:]) == nil)
+        #expect(DaemonHubEvents.translate(HostRefusal.sandbox.rawValue, fields: [:]) == nil)
+    }
+
     @Test func aSettledDeviceIsToldByItsBaselineAndSeconds() {
         let fields = [
             "device": "00000000-0000-0000-0000-00000000A001", "baseline": "shop@2", "seconds": "41", "quiet": "true",
+            "outcome": "quiet", "trigger": "warm",
         ]
-        let started = DaemonHubEvents.translate("settle_started", fields: fields.filter { $0.key != "seconds" })
+        let started = DaemonHubEvents.translate(
+            "settle_started", fields: fields.filter { ["device", "baseline", "trigger"].contains($0.key) }
+        )
+        #expect(started?.trigger == "warm")
         #expect(started?.event == "settle_started")
+        #expect(started?.baseline == "shop@2")
         #expect(started?.reason == "shop@2")
         #expect(started?.count == nil)
         let ended = DaemonHubEvents.translate("settle_ended", fields: fields)
         #expect(ended?.device == "00000000-0000-0000-0000-00000000A001")
-        #expect(ended?.reason == "shop@2")
+        #expect(ended?.reason == "quiet")
+        #expect(ended?.baseline == "shop@2")
         #expect(ended?.count == 41)
-        // A device made without a baseline has no name to report.
-        #expect(DaemonHubEvents.translate("settle_ended", fields: ["seconds": "41"]) == nil)
+        #expect(ended?.trigger == "warm")
+        for outcome in ["limit", "interrupted"] {
+            let ended = DaemonHubEvents.translate("settle_ended", fields: fields.merging(["outcome": outcome]) { $1 })
+            #expect(ended?.reason == outcome)
+        }
+        // A device made without a baseline is told as well, only without its name.
+        let plain = fields.filter { $0.key != "baseline" }.merging(["trigger": "saved"]) { $1 }
+        #expect(DaemonHubEvents.translate("settle_ended", fields: plain) == DaemonHubEvents.Report(
+            event: "settle_ended", device: fields["device"], reason: "quiet", count: 41, trigger: "saved"
+        ))
+        let begun = DaemonHubEvents.translate("settle_started", fields: ["trigger": "saved"])
+        #expect(begun?.reason == nil && begun?.baseline == nil && begun?.trigger == "saved")
         #expect(DaemonHubEvents.translate("baseline_copied", fields: ["copy_ms": "3"]) == nil)
     }
 

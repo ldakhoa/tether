@@ -1077,6 +1077,34 @@ async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
 }
 
 #[tokio::test]
+async fn the_account_says_when_each_of_your_own_tokens_was_used_and_names_no_one_elses() {
+    let fleet = Fleet::start("token-use").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let create = json!({"action":"token","name":"Reader","days":30,"host":false,"write":false});
+    let made = action(&fleet, &viewer, create).await.json();
+    let tokens = async |session: &str| {
+        fleet.get("/api/account", session).await.json()["tokens"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let before = tokens(&viewer).await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0]["last_used"].is_null(), "{before:?}");
+    assert!(tokens(&admin).await.is_empty());
+
+    let header = format!("Bearer {}", made["token"].as_str().unwrap());
+    let answer = fleet
+        .send("GET", "/api/v1/fleet", &[("authorization", &header)], "")
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let after = tokens(&viewer).await;
+    assert!(after[0]["last_used"].as_i64() >= after[0]["created"].as_i64());
+    assert!(tokens(&admin).await.is_empty());
+}
+
+#[tokio::test]
 async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_creation_date() {
     let mut fleet = Fleet::start("viewer-tokens").await;
     let admin = cookie(action(&fleet, "", setup()).await);
@@ -2078,6 +2106,10 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
 
 #[path = "accounts/capture.rs"]
 mod capture;
+#[path = "accounts/cli_logins.rs"]
+mod cli_logins;
+#[path = "accounts/email_change.rs"]
+mod email_change;
 #[path = "accounts/mail.rs"]
 mod mail;
 #[path = "accounts/picture.rs"]
@@ -2174,6 +2206,11 @@ async fn a_token_changes_its_owners_favorites_and_views_and_nothing_else_of_the_
         json!({"action":"accept", "name":"A", "secret":"none", "password":password}),
         json!({"action":"password", "current":PASSWORD, "password":password}),
         json!({"action":"sign_out_others", "current":PASSWORD}),
+        json!({"action":"change_email", "current":password, "email":"c@example.com"}),
+        json!({"action":"cancel_email_change"}),
+        json!({"action":"confirm_email", "secret":"none"}),
+        json!({"action":"approve_email_change", "id":"none"}),
+        json!({"action":"refuse_email_change", "id":"none"}),
         json!({"action":"profile", "name":"Changed"}),
         json!({"action":"manual_capture", "member":other, "enabled":true}),
         json!({"action":"set_visibility", "member":other, "devices":devices, "hidden":true}),
@@ -2221,4 +2258,30 @@ async fn a_token_changes_its_owners_favorites_and_views_and_nothing_else_of_the_
         listed(&viewer).await["hosts"][0]["devices"][0]["favorite"],
         false
     );
+}
+
+#[tokio::test]
+async fn an_invitations_role_is_told_before_joining_and_a_dead_one_says_nothing() {
+    let fleet = Fleet::start("account-invitation-role").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "qa").await;
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let path = format!("/api/v1/invitations/verify?token={secret}");
+    // Asking again changes nothing.
+    for _ in 0..2 {
+        let answer = fleet.get(&path, "").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+        assert_eq!(answer.json()["valid"], true);
+        assert_eq!(answer.json()["role"], "qa");
+        assert!(!answer.text().contains("tester@") && !answer.text().contains("Tester@"));
+    }
+    assert_eq!(pending(&fleet, &admin).await.len(), 1);
+    let unknown = fleet
+        .get("/api/v1/invitations/verify?token=never-made", "")
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    cookie(action(&fleet, "", accept(&link)).await);
+    let used = fleet.get(&path, "").await;
+    assert_eq!(used.status, StatusCode::NOT_FOUND);
+    assert_eq!(used.text(), unknown.text());
 }

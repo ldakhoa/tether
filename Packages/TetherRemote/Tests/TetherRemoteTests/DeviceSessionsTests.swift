@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import TetherCore
 import Testing
 @testable import TetherRemoteHost
 
@@ -493,6 +494,169 @@ struct DeviceSessionsTests {
         #expect(await sessions.open(other, Self.phone, for: .control) == nil)
     }
 
+    @Test func nobodyCanTakeAnIdleDeviceWhileTheMacClosesIt() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let ana = await fixture.connect(Self.ana)
+        #expect(await sessions.isFree(Self.phone))
+        await #expect(throws: DeviceKept.failed) {
+            try await sessions.whileUnused(Self.phone) {
+                #expect(await sessions.agentCall(Self.phone) != nil)
+                #expect(await sessions.claimAgent(Self.phone, owner: "worker") != .granted)
+                #expect(await sessions.open(ana, Self.phone, for: .control) != nil)
+                #expect(await sessions.fleetInventory().unavailable[Self.phone] != nil)
+                do {
+                    try await sessions.whileUnused(Self.phone) {}
+                    Issue.record("closed twice at once")
+                } catch { #expect(error as? DeviceKept == .inUse) }
+                throw DeviceKept.failed
+            }
+        }
+        #expect(await sessions.fleetInventory().unavailable[Self.phone] == nil)
+        // Open again after the failure, and in use from then on.
+        #expect(await sessions.open(ana, Self.phone, for: .control) == nil)
+        #expect(await !sessions.isFree(Self.phone))
+        await #expect(throws: DeviceKept.inUse) { try await sessions.whileUnused(Self.phone) { Issue.record("closed a held device") } }
+        // Nothing here ever closes a real device or one the Mac does not know.
+        for id in [Self.realPhone, "unknown"] {
+            await #expect(throws: DeviceKept.inUse) { try await sessions.whileUnused(id) { Issue.record("closed \(id)") } }
+        }
+        await sessions.endAll()
+    }
+
+    @Test func thePersonAtTheMacCanEndASessionToCloseItsDevice() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let ana = await fixture.connect(Self.ana)
+        let ben = await fixture.connect(Self.ben)
+        #expect(await sessions.use(of: Self.phone) == nil)
+        #expect(await sessions.open(ana, Self.phone, for: .control) == nil)
+        let hers = try #require(await sessions.use(of: Self.phone))
+        #expect(hers.text == "held by Ana")
+        await #expect(throws: DeviceKept.inUse) { try await sessions.whileUnused(Self.phone) { Issue.record("closed a held device") } }
+        #expect(fixture.heard(ana).lost.isEmpty)
+
+        try await sessions.whileUnused(Self.phone, ending: hers.id) {
+            #expect(fixture.heard(ana).lost == [Self.phone])
+            // Neither the one who lost it nor anybody else gets in before it is off.
+            #expect(await sessions.open(ana, Self.phone, for: .control) != nil)
+            #expect(await sessions.open(ben, Self.phone, for: .control) != nil)
+            #expect(await sessions.agentCall(Self.phone) != nil)
+        }
+        // The session had not started it, so ending it left the shutdown to the caller.
+        #expect(fixture.shutDowns.withLock { $0 }.isEmpty)
+        #expect(await sessions.isFree(Self.phone))
+
+        #expect(await sessions.agentCall(Self.phone) == nil)
+        let agents = try #require(await sessions.use(of: Self.phone))
+        #expect(agents.text == "held by an agent")
+        try await sessions.whileUnused(Self.phone, ending: agents.id) {}
+        #expect(await sessions.use(of: Self.phone) == nil)
+        // Never a real device, whoever holds it.
+        await #expect(throws: DeviceKept.inUse) {
+            try await sessions.whileUnused(Self.realPhone, ending: agents.id) { Issue.record("closed a real device") }
+        }
+        await sessions.endAll()
+    }
+
+    /// What `tether shutdown --all` listed can end, and what came after the list cannot.
+    @Test func endingAListedSessionNeverEndsTheOneAfterIt() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let ana = await fixture.connect(Self.ana)
+        let ben = await fixture.connect(Self.ben)
+        #expect(await sessions.agentCall(Self.phone) == nil)
+        let agents = try #require(await sessions.use(of: Self.phone))
+        // It names the session without being the key that resumes it.
+        let resumes = try #require(await sessions.state(of: Self.phone)).sessionID.uuidString
+        #expect(agents.id != resumes)
+
+        // Ana takes the device from the agent, in the same hold.
+        #expect(await sessions.takeOver(ana, Self.phone) == nil)
+        await #expect(throws: DeviceKept.takenOver) {
+            try await sessions.whileUnused(Self.phone, ending: agents.id) { Issue.record("ended Ana's session") }
+        }
+        let hers = try #require(await sessions.use(of: Self.phone))
+        #expect(hers.text == "held by Ana")
+
+        // Ben takes it after Ana is done with it.
+        #expect(await sessions.endSession(ana, Self.phone) == nil)
+        await sessions.finishCleanup(Self.phone)
+        #expect(await sessions.open(ben, Self.phone, for: .control) == nil)
+        for old in [agents, hers] {
+            await #expect(throws: DeviceKept.takenOver) {
+                try await sessions.whileUnused(Self.phone, ending: old.id) { Issue.record("ended Ben's session") }
+            }
+        }
+        #expect(fixture.heard(ben).lost.isEmpty)
+        #expect(await sessions.state(of: Self.phone)?.holder == .person(Self.ben))
+
+        // Only watched when it was listed, and held since.
+        await #expect(throws: DeviceKept.takenOver) {
+            try await sessions.whileUnused(Self.phone, ending: "shown") { Issue.record("ended Ben's session") }
+        }
+        // A use that is over leaves nothing to end.
+        let his = try #require(await sessions.use(of: Self.phone))
+        #expect(await sessions.endSession(ben, Self.phone) == nil)
+        await sessions.finishCleanup(Self.phone)
+        let closed = Mutex(false)
+        try await sessions.whileUnused(Self.phone, ending: his.id) { closed.withLock { $0 = true } }
+        #expect(closed.withLock { $0 })
+        await sessions.endAll()
+    }
+
+    @Test func endingTheSessionThatStartedADeviceWaitsUntilItIsOff() async throws {
+        let fixture = Fixture()
+        await fixture.devices(phoneRunning: false)
+        let sessions = fixture.sessions
+        let ana = await fixture.connect(Self.ana)
+        #expect(await sessions.open(ana, Self.phone, for: .control) == nil)
+        await fixture.devices(phoneRunning: true)
+        let use = try #require(await sessions.use(of: Self.phone))
+        try await sessions.whileUnused(Self.phone, ending: use.id) {
+            #expect(fixture.shutDowns.withLock { $0 } == [Self.phone])
+        }
+        #expect(await sessions.isFree(Self.phone))
+        await sessions.endAll()
+    }
+
+    @Test func aDeviceThatWaitsForItsPersonIsInUse() async throws {
+        let fixture = Fixture()
+        await fixture.devices(phoneRunning: true)
+        let ana = await fixture.connect(Self.ana)
+        await fixture.sessions.show(ana, devices: [Self.phone])
+        await fixture.sessions.disconnect(ana)
+        #expect(await !fixture.sessions.isFree(Self.phone))
+        #expect(await fixture.sessions.use(of: Self.phone)?.text == "kept for Ana")
+        await fixture.sessions.endAll()
+    }
+
+    @Test func onlyAnAnswerToThisClosingConfirmsThatNobodyWaitsAtTheHub() async throws {
+        let fixture = Fixture()
+        await fixture.devices(phoneRunning: false)
+        let sessions = fixture.sessions
+        // Said before the device was closed: it says nothing.
+        await sessions.setUnwantedAtHub([Self.phone])
+        try await sessions.whileUnused(Self.phone) {
+            #expect(await !sessions.hubConfirmsUnwanted(Self.phone, within: .zero))
+            await sessions.setUnwantedAtHub([Self.tablet])
+            #expect(await !sessions.hubConfirmsUnwanted(Self.phone, within: .zero))
+            await sessions.setUnwantedAtHub([Self.phone])
+            #expect(await sessions.hubConfirmsUnwanted(Self.phone, within: .zero))
+            // Somebody took a place in the hub's queue since.
+            await sessions.setUnwantedAtHub([])
+            #expect(await !sessions.hubConfirmsUnwanted(Self.phone, within: .zero))
+            await sessions.setUnwantedAtHub([Self.phone])
+        }
+        try await sessions.whileUnused(Self.phone) {
+            #expect(await !sessions.hubConfirmsUnwanted(Self.phone, within: .zero))
+        }
+        await sessions.endAll()
+    }
+
     @Test func activeHandoffRevokesEveryTabAndReservesAnExactResume() async throws {
         let fixture = Fixture(grace: 10)
         let sessions = fixture.sessions
@@ -847,6 +1011,37 @@ struct DeviceSessionsTests {
         await f.advance(1000)
         #expect(await f.sessions.states().map(\.holder) == [.person(Self.ana), .person(Self.ben)])
         #expect(await f.sessions.states().allSatisfy { !$0.isWaiting })
+    }
+
+    /// The hub's 45 seconds of silence and the grace of a session are two clocks: a Mac that the
+    /// hub counted as gone and that joins again finds its sessions where they were.
+    @Test func aMacTheHubGaveUpOnKeepsASessionUntilItsOwnGraceRunsOut() async throws {
+        let f = Fixture(grace: 90)
+        await f.devices(tabletRunning: true)
+        let members: Set<String> = ["member-a", "member-b"]
+        let link = Shared(true)
+        await f.sessions.endSessions(ofMembersNotIn: members, current: { link.withLock { $0 } })
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        await f.sessions.show(ben, devices: [Self.tablet])
+        let held = try #require(await f.sessions.state(of: Self.phone)?.sessionID)
+
+        // The link goes silent and takes everyone's connections with it.
+        link.withLock { $0 = false }
+        await f.sessions.disconnect(ana)
+        await f.sessions.disconnect(ben)
+        await f.advance(46)
+        #expect(await f.sessions.states().filter(\.isWaiting).count == 2)
+
+        await f.sessions.endSessions(ofMembersNotIn: members)
+        let returned = await f.connect(Self.ana)
+        #expect(await f.sessions.resume(returned, Self.phone, sessionID: held.uuidString) == nil)
+        await f.advance(46)
+        // Whoever came back goes on with the same session; the other one's grace has run out.
+        #expect(await f.sessions.state(of: Self.phone)?.sessionID == held)
+        #expect(await f.sessions.state(of: Self.phone)?.isWaiting == false)
+        #expect(await f.sessions.state(of: Self.tablet) == nil)
     }
 
     @Test func aStreamStoppedByAnOlderClientLetsTheDeviceWait() async throws {

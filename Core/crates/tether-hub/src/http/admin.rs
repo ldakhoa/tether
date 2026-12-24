@@ -70,19 +70,32 @@ pub(super) async fn handle(
             }
         }
     };
-    if !matches!(*request.method(), Method::GET | Method::POST | Method::PUT) {
+    if !matches!(
+        *request.method(),
+        Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
         return error(
             &shared,
             StatusCode::METHOD_NOT_ALLOWED,
-            "Use GET, POST or PUT.",
+            "Use GET, POST, PUT, PATCH or DELETE.",
         );
     }
-    let Some(action) = Action::parse(request.method(), path) else {
+    let action = Action::parse(request.method(), path).filter(|action| !action.only_here());
+    let Some(action) = action else {
         return error(&shared, StatusCode::NOT_FOUND, "Nothing here.");
     };
     let answered = |(status, value): administration::Answer| json_response(&shared, status, value);
     if let Err(refused) = admit(&shared, &by, &action) {
         return answered(refused);
+    }
+    match action {
+        // Both have queries of their own.
+        Action::Follow => {
+            let listener = operations::stream::Listener::Administrator(by);
+            return operations::stream::follow(shared, listener, &request).await;
+        }
+        Action::Logs => return logs(&shared, &by, &request),
+        _ => {}
     }
     let text = match administration::in_words(request.uri().query()) {
         Ok(text) => text,
@@ -98,4 +111,39 @@ pub(super) async fn handle(
     };
     // Asks again whether they may: the body may have taken its time.
     answered(administration::run(&shared, &by, action, text, body).await)
+}
+
+/// The newest lines of the hub's log that may leave its computer (see [`crate::recent_log`]).
+fn logs(shared: &Shared, by: &By, request: &Request<Incoming>) -> Response<Body> {
+    use crate::recent_log::{RECENT, Wanted, write};
+    if let By::Person(_) = by {
+        // A page never shows them, so none that got hold of a session can take them away.
+        let sentence =
+            "The hub's log is read with an administrator token, not from the fleet page.";
+        return error(shared, StatusCode::FORBIDDEN, sentence);
+    }
+    let Some(pairs) = operations::query(request, &["since", "level", "limit", "format"]) else {
+        return error(shared, StatusCode::BAD_REQUEST, "Check the query.");
+    };
+    let get = |name: &str| pairs.get(name).map(String::as_str);
+    let text = match get("format") {
+        None | Some("json") => false,
+        Some("text") => true,
+        Some(_) => {
+            let sentence = "Ask for format json or text.";
+            return error(shared, StatusCode::BAD_REQUEST, sentence);
+        }
+    };
+    let wanted = match Wanted::parse(get("since"), get("level"), get("limit")) {
+        Ok(wanted) => wanted,
+        Err(message) => return error(shared, StatusCode::BAD_REQUEST, &message),
+    };
+    let mut answer = RECENT.read(&wanted);
+    if text {
+        let mut out = Vec::new();
+        // Writing to memory does not fail.
+        let _ = write(&answer, &mut out);
+        answer["text"] = String::from_utf8_lossy(&out).into();
+    }
+    json_response(shared, StatusCode::OK, answer)
 }

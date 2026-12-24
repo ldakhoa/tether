@@ -13,6 +13,10 @@ single-daemon way in [Limit simultaneous disposable workers](#limit-simultaneous
 still works and is what the supervisor runs underneath. The supervisor also runs on
 [a Linux machine](#workers-on-a-linux-machine), for Android.
 
+[`tether lend`](fleet-lend-and-borrow.md) writes the file below, makes the pool and the tokens and
+starts the supervisor as a service, all with one command. Write the file yourself to keep devices
+ready, to use baselines, or to choose the models.
+
 ### The workers file
 
 Write the file, readable by you alone (`chmod 600`). Name each kind of device by its
@@ -54,9 +58,81 @@ they live in, and can then add each digest to the file:
   looks when it starts and when the file changes. Nothing is downloaded: with nothing installed that
   fits, the file is refused.
 
+- A target can keep slots open for devices that do not exist yet, with `create` in place of a
+  baseline. See [Slots that make a device on demand](#slots-that-make-a-device-on-demand).
+- One target can say `"learn_kinds"`: the supervisor then keeps a device of a kind that bookings asked
+  for and nobody offered. See [Kinds learned from bookings](#kinds-learned-from-bookings).
+
 Every field, with its default and range, is in the
 [configuration reference](fleet-configuration.md#the-workers-file). The file is refused when it is
 not private, larger than 64 KiB, or holds a field the supervisor does not know.
+
+### Slots that make a device on demand
+
+A baseline keeps one kind of device ready. To offer many kinds without keeping each of them, name
+what may be made and how many at once:
+
+```json
+{
+  "create": { "platform": "ios", "models": ["apple/iphone-17*"], "os": ["26.*"] },
+  "slots": 1
+}
+```
+
+- `platform` is `ios`, `android` or [`any`](#slots-for-either-platform). `models` are normalised
+  model keys, as `tether-fleet devices catalog` prints them, and `os` are system versions (`16` for
+  Android 16, not its API level). A `*` stands for any text. Each list has 1 to 32 patterns.
+- The Mac offers only what these rules allow **and** what is installed: a model together with a
+  runtime or system image it runs. The slot downloads nothing; a system can only be
+  [installed for a booking](fleet-macs.md#for-a-booking) by the Tether on the same Mac. The hub is
+  told the result, which is the [catalog](fleet-cli.md#see-what-could-be-made), and the Mac holds
+  every request to its own rules again, so a hub cannot have anything else made.
+- `slots` is how many such workers there are, waiting and in use together. Each starts without a
+  device, joins the hub and is shown as `open`. It makes one device for one booking, deletes it
+  afterwards and ends; the supervisor then opens the slot again.
+- An open slot counts against `total`, `ios` or `android`, the memory estimate and the pool like a
+  device, so a booking never finds the place gone. Before it makes the device, the worker checks
+  the free disk space, the memory pressure and a drain of the pool again. If one of them stands in
+  the way it makes nothing: the hub hears why, and the slot stays open for the next request. If one
+  of them changes only after the worker began, the worker ends and the supervisor opens the slot
+  again once the Mac has room. A request that came from
+  [`borrow`](fleet-lend-and-borrow.md) goes back to its place in line then, and another Mac may take
+  it.
+- A device made this way has the hardware its profile names. To set the cores or the memory of an
+  Android device, save a baseline.
+- Without a target like this a Mac makes nothing on request. `ready`, `started` and `most` do not
+  go with `create`, and the workers must run on a Mac with the `tether` command: a
+  [Linux machine](#workers-on-a-linux-machine) keeps baselines only.
+
+`check` warns when nothing installed fits the rules of an iOS target. When you change the rules,
+the supervisor gives back the slots that wait with the old ones and opens new ones.
+
+#### Slots for either platform
+
+With `"platform": "any"` a slot serves both: it decides which device it makes when a booking asks.
+A Mac with room for three devices then lends three iPhones, or an iPhone and two emulators, without
+a setting for the mix. `tether lend` uses such slots.
+
+```json
+{
+  "limits": { "total": 3, "ios": 3, "android": 2 },
+  "targets": [
+    { "create": { "platform": "any", "models": ["*"], "os": ["*"] }, "slots": 3 }
+  ]
+}
+```
+
+- `limits.ios` and `limits.android` are at least 1 and together no less than `total`. Neither
+  platform ever has more devices than its limit: `setup` marks as many of the pool's slots for iOS
+  alone as `total` is above `android`, and the reverse. Workers fill such places first, so the ones
+  for either platform stay free as long as possible.
+- The hub hears when the pool has no place left for one of the two platforms. A request for that one
+  waits, and the requests behind it for the other platform are served meanwhile. When both have a
+  place, the request that came first goes first.
+- A slot that waits counts as the smaller of the two memory estimates, and as its device from the
+  moment it takes a place in the pool.
+- Every slot follows the rules for simulators, so the Mac needs Xcode, and Simulator must not share
+  the Mac's clipboard.
 
 ### Defaults for a Mac with 16 GB
 
@@ -149,6 +225,13 @@ It makes one decision at a time, about once a second:
 - Under macOS memory pressure (warning or critical) or below `free_disk_gb`, it starts nothing and
   gives back unused started devices, one at a time; one that has not gone after two minutes no
   longer holds up the next. It resumes after `resume_after` (60 seconds) of normal readings.
+- `pressure` in `limits` changes at which level that is: `warn`, `critical` or `off`. The default of a
+  pool, `warn`, is stricter than the one of a single Mac's
+  [`warm-pressure`](fleet-configuration.md#a-macs-settings-file), `critical`: a pool fills several
+  devices without anybody looking. `free_memory` is a percentage that must be free before anything
+  starts (`low_memory`); it takes no device away, since those that are ready use some of it.
+  A device that an open slot makes for a booking is not held up by either. `worker check` prints
+  both rules.
 - `fill_delay` spaces two starts apart. An unused started device retires after `idle`; the next
   one for that baseline then starts unbooted, until a lease uses one again.
 - When a target has more unused devices than it wants, after an edit to the file lowered `ready`
@@ -179,8 +262,8 @@ slot: a parked slot is never reused, retried or cleaned up by the supervisor. Se
 tether-fleet worker status ~/FleetWorkers/workers.json
 ```
 
-shows each slot as `free`, `provisioning`, `starting`, `ready`, `held`, `retiring`, `parked` or
-`unknown`, with its baseline, how long it has been so and the last typed reason. For each target
+shows each slot as `free`, `provisioning`, `open`, `starting`, `ready`, `held`, `retiring`,
+`parked` or `unknown`, with its baseline, how long it has been so and the last typed reason. For each target
 it shows free and held devices separately (`phone@1: 1 free of 2 wanted, 1 held, …`). It shows
 the limits, what is in use, the memory estimate against what macOS measures, and what the next
 start waits for. Each slot also shows its worker's link to the hub (`connecting`, `connected`,
@@ -190,6 +273,11 @@ as not bookable, the target line counts those devices, and the supervisor logs `
 when a worker's token is refused. A phase that takes `stalled_factor` (3) times its usual length,
 and at least `stalled_after` (2 minutes), is marked stalled; the supervisor only reports it and never cuts a retirement
 short.
+
+A slot of a [`create` target](#slots-that-make-a-device-on-demand) is `open` while it waits,
+`provisioning` and `starting` while it makes a device for a booking, and `held` once that booking
+uses it. The target line counts them (`create-ios-0a1b2c3d: 1 of 2 slot(s) open to make a device,
+1 held`); the name stands for the rules, which `status --json` has in `create`.
 
 When a target wants started devices but a lease got one that still had to boot, the target line
 says how often that happened in the last 24 hours (`2 grant(s) in 24 hours found no started
@@ -217,6 +305,51 @@ baseline has `learn_after` (3) leases in that window, it keeps as many devices s
 the busiest moment of the last 24 hours, never more than `most`. Until then it starts none ahead.
 `status` says which count it uses and why. `tether-fleet worker forget <file> [<baseline>]`
 clears what it learned, with the supervisor stopped.
+
+### Kinds learned from bookings
+
+The targets are what you expect to be asked for. To let the Mac also keep what people really ask for,
+add a target that names the platforms to learn, beside at least one other target:
+
+```json
+{ "learn_kinds": ["ios", "android"] }
+```
+
+The hub counts the bookings by `match` that name a kind of device no Mac offers them, whether they
+ended or waited. Once three within a day asked for the same kind, the supervisor keeps **one started
+device** of it, made like a target that names a model and an OS version, with a recipe such as
+`auto-iphone-17-pro-27-0@1`. Nothing is downloaded: a kind that no installed runtime or system image
+makes is only named in `status`.
+
+- **What teaches.** A booking that names a model, with or without the platform, an exact system
+  version, a form or a pool. Without a version the newest installed one is meant, and the device
+  follows it when a newer one is installed. A booking that asks for more (a tag, a capability, an
+  oldest or newest version, a baseline, an image, a service tier) or for a real device teaches nothing,
+  because a new device may not have it.
+- **The file comes first.** Such a device starts only when nothing that the file's own targets ask for
+  is missing, and within every limit. When one of them needs the place, an unused learned device is given
+  back (`making_room`), and it is the first to go when memory or disk runs low. A held one stays until
+  its hold ends. The file's targets and the learned kinds are at most 16 together.
+- **How a kind goes.** After seven days in which nobody held a device of it, or with
+  `tether-fleet worker forget <file> <name@version>`, while the supervisor is stopped; without a
+  name, `forget` clears them all. Bookings from before do not bring it back. Taking the platform out of
+  `learn_kinds` drops its kinds at once.
+- **What `status` says.** Each kind with its recipe, how many bookings asked for it and when, and when
+  a device of it was last used; and each that was asked for and is not kept, with the reason. In
+  `--json` they are in `kinds`, with `state` `kept`, `not_installed`, `too_many_targets` or
+  `recipe_failed`. The supervisor logs `kind_learned` and `kind_dropped`.
+
+The hub keeps numbers only, never who asked: up to 64 kinds for each worker pool, for a day, in its
+memory, so a hub that starts again counts anew. A booking counts for the pools on the Macs that its
+token may use, and a supervisor hears only of its own, so two teams with separate
+[device pools](fleet-device-control.md#restrict-device-control-by-pool) never see each other's kinds.
+It counts while a worker of that pool is connected. The slots of one pool share what they learn, also
+when their tokens are in different device pools of the hub.
+
+Some kinds cannot be learned. Android devices are made from the profiles `phone`, `small-phone`,
+`pixel-9`, `tablet` and, on a Mac, `foldable-pixel`, so only the models those stand for are.
+[Workers on Linux](#workers-on-a-linux-machine) do not say which form a device has, so a booking that
+names one teaches them nothing.
 
 ### Drain, stop and restart
 
@@ -256,13 +389,9 @@ device whose ID the old worker logged: the simulator's ID or the Android device'
 checks pass, the slot is free again and the supervisor logs `recovered_after_restart`. When anything does not match, it parks
 the slot (`restart_needs_inspection`), logs why (`restart_recovery_failed`) and fills the others.
 Each `simctl` call may take a minute at most, so a CoreSimulator that stops answering parks its
-slot and does not hold up the rest. The supervisor has no link to the hub of its own, so the next
-worker on that slot reports `device.recovered` or `device.recovery_failed` there, with the time it
-happened. It does the same for what `worker recover --apply` and `worker empty --apply` removed or
-could not (`device.purged`, `device.purge_failed`) and for a device that was slow to start in a
-worker that ended before its link was up (`device.boot_stalled`). A slot keeps at most eight of
-these. A slot that stays parked runs no worker, so its failure reaches the hub only once the slot
-is free again; until then `device.quarantined` says that it needs someone. SIGTERM during this recovery already counts: the supervisor
+slot and does not hold up the rest. The hub learns of both as `device.recovered` and
+`device.recovery_failed`, [from any worker of the pool](#what-the-hub-learns-from-the-supervisor).
+SIGTERM during this recovery already counts: the supervisor
 drains as soon as it begins its loop. A slot parked before the restart stays
 parked.
 
@@ -271,6 +400,82 @@ ID, which the supervisor does not remove. The slot is parked, and after a restar
 `restart_recovery_failed` with `Slot 2's simulator is not the one its worker created. Inspect it by
 hand.` (or `Android device`). `tether-fleet worker recover <file> 2` shows the device and says that
 no ID was logged; `--apply` removes it once you have looked.
+
+### What the hub learns from the supervisor
+
+The supervisor, `worker recover` and `worker empty` have no link to the hub of their own. What they
+find goes into a private file in the pool folder (`.tether-events`), and a worker of the pool that
+is connected takes it to the hub within seconds, whichever slot it runs on. So a failure on a
+parked slot is known when it happens, not when the slot runs a worker again. The file holds at most
+256 events and 256 KiB; the oldest give way, and `worker.events-dropped` says how many. An event
+keeps the time it happened and leaves the file only once it was sent. While no worker of the pool
+is connected, such as after `worker empty`, the events wait there.
+
+[The hub's list of events](fleet-hub.md#recent-hub-events) has them: `device.purged`, `device.purge_failed`,
+`device.recovered`, `device.recovery_failed`, `worker.reconciled`, `cleanup.finished`,
+`warm-pool.target_missed`, `warm-pool.target_met`, `device.foreign`, `device.foreign_state`,
+`device.foreign_ended`, `host.refused` and `host.refusal_ended`. They name the pool by a random ID, the slot by its number, the device by the
+ID the supervisor's records use and the baseline by its name and version, never a folder. Telling
+never holds up a start, a retirement or a clean-up: what cannot be written now is written later.
+
+A worker from before this version leaves the file as it is. A device that was slow to start in a
+worker that ended before its link was up (`device.boot_stalled`) is still told by the next worker on
+the same slot.
+
+### Updates
+
+`tether update` on the machine updates the installation the supervisor runs from and lets the workers
+drain first. With `"hub_updates": true` in the [workers file](#the-workers-file), an administrator of
+the hub can start the same update from there. See
+[Machines that only run workers](fleet-operations.md#machines-that-only-run-workers).
+
+### Slots that stay empty
+
+When the hub removes [Macs that stay away](fleet-operations.md#macs-that-stay-away), a slot that had no
+worker for as long counts as one, and its token ends. Set `host-retention` to more days than a slot is
+ever empty.
+
+### When a pool stays below its target
+
+A target that has fewer started devices than it wants for at least five minutes, or for three times
+as long as its starts usually take when that is longer, sends `warm-pool.target_missed` once, with
+how many are missing. The [attention list](fleet-api.md#get-apioperationsattention) and an
+[alert](fleet-alerts.md#alerts) then name the baseline. `warm-pool.target_met` ends it when the
+devices are there or no longer wanted. A drained pool wants none. A
+[`create` target](#slots-that-make-a-device-on-demand) is told the same way, under the name of its
+rules, when fewer slots are open or in use for a booking than `slots` says. The reason is the word
+that `tether-fleet worker status` shows as well:
+
+| Reason | What to do |
+| --- | --- |
+| `target_stopped` | Its workers failed three times in a row. Read the slot's `current.err`, solve the cause and save the workers file again |
+| `backoff` | A worker failed and the next start waits. Read the slot's `current.err` |
+| `starting`, `boots` | Starts are on their way and take longer than usual, or wait for each other. Look at the Mac's load |
+| `limit_total`, `limit_ios`, `limit_android`, `limit_memory`, `kept_for_android`, `kept_on_demand` | A limit of the file leaves no room. Raise it, or lower `started` |
+| `memory_pressure`, `low_memory`, `low_disk`, `readings_settling`, `readings_unavailable` | The Mac is short of memory or disk space, was until a moment ago, or could not be measured |
+| `no_free_slot`, `pool_full` | Every slot is in use or parked. See [a parked worker slot](fleet-operations.md#a-parked-worker-slot) |
+| `unstarted_ready` | A device is ready but not started, and gives way first |
+
+### Devices the supervisor did not start
+
+Every five seconds the supervisor compares the devices in its slots' folders, and which of them
+run, with its records. What stays different for two looks in a row is told once:
+
+- `device.foreign`: a device that no record names. A slot that is open for a booking holds none
+  until its worker says that it makes one, and from then on that device is the slot's own.
+- `device.foreign_state` with `running` or `stopped`: something other than Tether started or
+  stopped a device that waits for its lease, or one on a parked slot.
+- `device.foreign_state` with `missing`: a recorded device is gone.
+- `device.foreign_ended`: the difference is over, or the slot is now above `limits.total` and
+  nobody follows it.
+
+A leased device may be stopped and started by whoever holds it, so only its loss counts. On a
+parked slot a difference counts after a bit more than three minutes, because `worker recover` may
+be at work there. The supervisor only tells: it never stops, deletes or takes over such a device. A
+device in none of the pool's folders, such as one of your own simulators, is not looked at.
+
+`tether-fleet doctor workers` makes the same comparison and names what to do. For a device on a
+parked slot that is `tether-fleet worker recover`; anything else is yours to look at.
 
 ### Empty a pool
 
@@ -335,7 +540,7 @@ downloaded.
 
 Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
 for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
-answer:
+answer (`create` targets need a Mac):
 
 ```json
 {
@@ -368,6 +573,8 @@ What differs from a Mac:
 
 - Memory pressure comes from what is left and from how long programs waited for memory
   (`/proc/pressure/memory`): a warning below 10 percent free, critical below 5.
+- An agent [works inside the device](fleet-device-control.md#on-a-linux-worker) with most of the
+  steps a Mac takes, and gets no shell in it.
 - `baseline prepare` and `save` need a Mac. A saved device's files are copied with a reflink on
   Btrfs and XFS, and in full on ext4.
 - A worker keeps its emulator in `FleetWorld` in the slot's state folder. A killed worker leaves
@@ -490,6 +697,11 @@ saved passwords, and with the same identifiers inside it: an app sees the same v
 the same Android ID, in each. Use accounts made for testing, never your own, and expect a service to
 see all copies as one device. The simulator or emulator itself gets a new ID each time.
 
+Before the first boot of a simulator copy, the worker updates the system’s Managed Settings
+records to point to the copy. This keeps the simulator from recreating folders on the Mac for a
+device that has already been deleted. If the worker cannot read or relocate the index, it leaves
+the copy closed for inspection.
+
 The saved files are in `.tether-images` in the pool, readable by the worker's account alone, and never
 leave this Mac. A saved device is never started or changed: each worker compares the name, size, date and
 permissions of every file with the record while it copies them, and starts only the copy. On an APFS volume the copy is a clone, which
@@ -502,8 +714,61 @@ A daemon from before saved devices refuses such a baseline instead of making an 
 `save` and a warm worker wait until the device's processes use less than 0.3 of one processor core for
 20 seconds, for at most five minutes. A warm worker is offered at once and waits in the background;
 the wait ends when someone gets the device. A device that never becomes quiet can still be used and
-is marked: `worker status` and the hub's `seed.settle_ended` event say so. A device started only for a
-lease does not wait.
+is marked: `worker status` says so, and the hub's `seed.settle_ended` event gives `limit` as its
+reason. A device started only for a lease does not wait.
+
+### Save the device you hold
+
+A job can also do the setting up, from anywhere, on a disposable device it booked:
+
+```sh
+tether-fleet device connect prep --baseline phone@2 --boot --allow-save-baseline
+tether-fleet device install 42 --name prep
+tether-fleet device flow sign-in.yaml --name prep
+tether-fleet device save-baseline shop@1 --name prep
+```
+
+Three have to agree, and none does by default:
+
+1. The Mac's owner names what may be saved in the [workers file](#the-workers-file), without a
+   version: `"save": ["shop", "qa-*"]`. It holds for devices started after the file changed.
+2. The hub's operator adds `"baselines"` to the pool's
+   [`allow`](fleet-device-control.md#restrict-device-control-by-pool) list.
+3. The caller connects with `--allow-save-baseline`; for an agent, that is an option of
+   `tether mcp fleet` and the tool is `save_baseline`.
+
+**Everything in the device is shared.** Every token whose pool has the saved device can book a copy and
+read what is inside it: accounts, messages and app data. Use accounts made for testing. The command
+says so and asks; without a terminal it needs `--yes`.
+
+Saving ends the hold. The Mac takes no more commands for it, waits until the device is quiet, shuts it
+down and tells the supervisor, which copies its files into the pool as the new version and then
+deletes the device as after every lease. That takes some minutes. The command waits for it and prints
+the digest; the booking's receipt says the same in
+[`baseline`](fleet-api.md#shape-booking), also after a lost connection, which does not stop a save.
+
+When anything goes wrong, and also when the worker, the supervisor or the Mac stops in between, there
+is no version, the device is deleted, and the receipt says `failed` with a reason. Nothing is tried a
+second time.
+
+A save is refused, and the hold goes on, when
+
+- the name is not allowed or the version exists already: a version never changes, so use the next number;
+- the device is not disposable, is a lab phone, is shut down or is still starting;
+- a command ran in it (`device shell`), or the hub gave an app its
+  [launch defaults](fleet-configuration.md#launch-defaults), because the saved device could hold what
+  they left;
+- a flow took it offline and did not bring it back, or its
+  [web traffic goes through your machine](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine) (`device egress`);
+- the Simulator app shares the Mac's clipboard with it (**Edit > Automatically Sync Pasteboard**);
+- the booking has retention `none`, was handed over, or there is no booking.
+
+Devices that are [made on demand](#slots-that-make-a-device-on-demand), workers on Linux and workers
+that run without the supervisor cannot be saved this way.
+
+A new version is not offered by itself. Add it to the workers file as a target, such as
+`{ "baseline": "shop@1", "ready": 1 }`. The supervisor reads the file again by itself, and from then
+on `device connect --baseline shop@1` gets a copy.
 
 ### Check and remove baselines
 
@@ -532,6 +797,40 @@ downloaded or saved again by itself.
 worker or supervisor uses, that a workers file of this pool names or that a preparation is made from.
 If a recipe and a saved device have the same name and version, every use of it is refused; add
 `--recipe` or `--image` to remove one of them.
+
+### Remove a version from another computer
+
+An administrator of the hub sees every version with the Macs that have it, and can have one removed
+where the Mac's owner allows that in the [workers file](#the-workers-file):
+
+```json
+"remote_remove": true
+```
+
+It is off unless the file says so, and the supervisor follows a change of the file by itself. With an
+[administrator token](fleet-hub.md#from-another-computer):
+
+```sh
+tether-fleet admin baselines
+tether-fleet admin baselines remove shop@1 --host "Studio Mac 1"
+tether-fleet admin baselines remove shop@1 --host "Studio Mac 1" --apply
+```
+
+`--host` is any connected worker of that pool. Without `--apply` nothing is asked of the Mac. The
+supervisor makes the same checks as `baseline remove` and never stops anything for it. The command
+prints its answer and exits with 0 only when the version is gone:
+
+| Answer | Meaning |
+| --- | --- |
+| `removed` | The version is gone. |
+| `in_use` | A device, a preparation or a workers file uses it. Change the target first. |
+| `not_allowed` | The workers file does not say `remote_remove`. |
+| `no_such_version` | The pool does not have it. |
+| `pending` | The supervisor did not answer within 30 seconds, for example because it is stopped. It still removes the version if it reads the request within ten minutes. |
+| `failed` | It could not be removed. Look at `tether-fleet doctor workers <workers-file>` on that machine. |
+
+The hub's `baseline.removed` event then names the administrator or the token that asked. A removal at
+the Mac has nobody there.
 
 Anyone with a device token can list the baselines of the connected workers with
 `tether-fleet baselines --hub https://fleet.example.com`. The list has names, versions and reasons,
@@ -672,6 +971,47 @@ emulator, but the worker, its tools and its files are outside it, on the Mac. So
 its own Mac or macOS installation, with its own token. See
 [what an installed build can reach](fleet-security.md#what-an-installed-build-can-reach).
 
+## Book a device that leaves nothing behind
+
+For an app or an account that nobody else may see, ask for retention `none`:
+
+```sh
+request=$(tether-fleet bookings new-id)
+tether-fleet bookings create "$request" --platform ios --retention none --lease-seconds 600 --wait-seconds 120
+tether-fleet bookings wait "$request"
+tether-fleet device connect private --booking "$request"
+tether-fleet device disconnect private
+tether-fleet bookings status "$request"
+```
+
+`device connect`, `flow run --hub` and `tether-fleet run` take `--retention none` too, and an agent
+passes `"retention": "none"` to `connect_device`. It does three things:
+
+- **Only a device that is deleted afterwards fits**: a disposable worker whose Mac measured
+  `retention=discarded`. An operator's label is not enough, and a worker from before this feature does
+  not fit. When there is none, the booking is refused with `requirements` or `unreported`.
+- **Nothing of the hold is stored or shared.** The hub refuses the live view, recordings, screenshots,
+  the results and errors of flows, and everything else that would keep something of the device, each
+  with the code `nothing_kept`. The Mac refuses live views and recordings as well. `flow run` and `run`
+  do not record a run, and take no `--share-…` option. The hub's history counts the booking as it
+  counts everyone's, without its label and its run.
+- **The receipt says whether the device is gone.** `retention` is `none`, and `deviceDeleted` is `yes`
+  once the Mac said that it deleted the device, or `unconfirmed` when it did not say so within two
+  minutes. `release` is `done` only with that word. For `unconfirmed`, see
+  [Verify retirement](#verify-retirement).
+
+What you ask for yourself still reaches you: `device screenshot`, `device logs`, crash reports and
+`device files` go to your computer, and the hub keeps no copy. A secret from `bookings handover` opens
+the same booking with the same retention.
+
+Three things stay. A build you installed stays in the hub's library, for as long as the library keeps
+it. The booking itself stays in the hub's memory for an hour and the count of it in the history. And
+the hub knows a device by the id a report names: a program that reports a picture of this device under
+another device's name is not found out. Because a report may name no device, the hub also refuses such
+a report, and live views without a run, from an account that holds a device with retention `none`.
+That rule goes by the account that booked: after a handover, reports the other side sends from an
+account of its own without naming the device are kept.
+
 ## Disposable workers
 
 **Single-use iOS simulator (experimental).** Use a dedicated macOS account and
@@ -775,6 +1115,8 @@ contains only the expected booted device and reports `warmed` with `boot_ms`
 before starting the idle timer. This measures boot and inventory checks,
 excluding provisioning and hub connection. A failed warmup triggers retirement.
 A boot that is not over after two minutes logs `boot_stalled` once, with its `stage`, and goes on.
+So does making the device after a minute (`creation_stalled`) and deleting it after two
+(`cleanup_stalled`).
 A minute after the device is ready the daemon measures for five seconds how much processor time
 its processes use, unless someone took it, and logs `idle_cpu` with percent of one core as `cpu`.
 By default the daemon exits after one lease or idle expiry. Leave the flag
@@ -788,10 +1130,18 @@ no simulator, `xcodebuild`, Simulator or Xcode's Device Hub is in use. See
 [Simulators on a Mac](fleet-troubleshooting.md#simulators-on-a-mac).
 
 **Memory pressure.** A warm worker checks macOS memory pressure every
-three seconds while awaiting its first lease. If pressure is critical, it
-can withdraw the unused guest early. The worker rechecks its private
+three seconds while awaiting its first lease. If pressure is critical, or at
+the level `--warm-pressure` names (`off`, `warn` or `critical`), it can withdraw
+the unused guest early. It makes no guest while the pressure is that high, or while less
+memory is free than `--warm-free-memory` asks for (a percentage, off by default): it
+prints `warm_waiting` once and starts as soon as there is room. `--pressure` sets the level
+at which any worker's device is refused, also a cold one's. The worker rechecks its private
 device and pressure before it seals admission. A claim that won first
 keeps its lease. Shared devices and cold workers are ineligible.
+
+`tether-fleet worker run` has its own rule for its slots: it starts nothing ahead of a booking from
+the first warning on, unless its workers file [says otherwise](#what-the-supervisor-does). `pressure` and
+`free_memory` in the file go to its workers as `--warm-pressure` and `--warm-free-memory`, also on Linux.
 
 Workers sharing one pool directory retire at most one guest at a time
 for pressure. Separate pools and standalone workers decide independently.
@@ -900,7 +1250,7 @@ These filters do not isolate the Android SDK, ADB or other software running
 under the same account. Keep unrelated users and jobs on separate accounts.
 
 The emulator runs in a sandbox (`sandbox-exec`) that allows everything but
-connections to the Mac itself, so an app in it reaches neither another
+connections to the Mac itself and IPv6, so an app in it reaches neither another
 emulator's console, adb or gRPC port nor an adb server at `10.0.2.2`. Only
 port 8081, for a Metro bundler on the Mac, port 53 and two ports of the
 emulator's own (its console port + 4000 and + 4001) stay open. A rule in Android
@@ -911,6 +1261,11 @@ not offered, or is stopped. See
 What follows from this:
 
 - The emulator has a temporary folder of its own.
+- It has an adb key of its own as well, which is deleted with it. Whoever is root in the guest could
+  answer in place of its adb daemon and choose what the other side signs; with the Mac's own key that
+  would open every other device that trusts it. A Play Store image gives nobody root and does ask
+  for a key, so its emulator keeps the Mac's (`~/.android/adbkey`), with which the adb server of
+  `tether-fleet run` signs in.
 - It has no Bluetooth. The emulated radio is a program the sandbox keeps it from,
   and Android's Bluetooth app crashes without one, with a dialog in front of the
   app under test. So the worker disables that app before it offers the device:

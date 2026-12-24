@@ -12,46 +12,40 @@ use tether_core::device_holds::DeviceHolds;
 use tether_core::host::AgentClient;
 use tether_core::terminal::NOBODY_HERE_PREFIX;
 use tether_core::tools::lease_operation::{
-    ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, DeviceEnd, LeaseFile, NO_APP_FILE,
-    NOBODY_ANSWERED_PREFIX, device_end,
+    ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, APP_NOT_ON_DEVICE, APP_PATH_IS_FOLDER,
+    APP_PATH_THROUGH_FILE, DeviceEnd, LeaseFile, NO_APP_FILE, NOBODY_ANSWERED_PREFIX, device_end,
 };
 use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
 use tether_core::tools::{ToolFailure, ToolHost, ToolOutput, ToolSession};
+use tether_hub_link::lease::commands::CommandDevice;
 use tether_hub_link::lease::ports::PortDevice;
+use tether_hub_link::lease::screen::ScreenDevice;
 use tether_hub_link::lease::server::{End, LeaseDevice, Outcome};
 use tether_hub_link::lease::{Code, DeviceOperation};
 use tokio_util::sync::CancellationToken;
 
+use crate::egress::Egress;
+use crate::guest::Guest;
 use crate::ports::{DevicePorts, HeldPorts};
 
 /// The device side of one hold's lease files.
 pub(crate) struct LeaseFiles {
-    tools: Arc<ToolHost>,
-    client: AgentClient,
-    device: String,
-    lease: Arc<dyn DeviceHolds>,
+    pub(crate) tools: Arc<ToolHost>,
+    pub(crate) client: AgentClient,
+    pub(crate) device: String,
+    pub(crate) lease: Arc<dyn DeviceHolds>,
     /// What the Mac knows of its devices' ports, when its owner lets agents use them.
-    ports: Option<Arc<dyn DevicePorts>>,
-}
-
-pub(crate) fn device(
-    tools: Arc<ToolHost>,
-    client: AgentClient,
-    device: String,
-    lease: Arc<dyn DeviceHolds>,
-    ports: Option<Arc<dyn DevicePorts>>,
-) -> Arc<dyn LeaseDevice> {
-    Arc::new(LeaseFiles {
-        tools,
-        client,
-        device,
-        lease,
-        ports,
-    })
+    pub(crate) ports: Option<Arc<dyn DevicePorts>>,
+    /// The hold's steps inside the device.
+    pub(crate) guest: Option<Arc<Guest>>,
+    /// The shell of a held emulator.
+    pub(crate) commands: Option<Arc<dyn CommandDevice>>,
+    /// The live picture and touches, when the Mac's owner lets agents use them.
+    pub(crate) screen: Option<Arc<dyn ScreenDevice>>,
 }
 
 /// What a tool's result means for a lease operation. Only codes leave the Mac.
-fn code(result: Result<ToolOutput, ToolFailure>) -> Code {
+pub(crate) fn code(result: Result<ToolOutput, ToolFailure>) -> Code {
     match result {
         Ok(output) if !output.is_error => Code::Ok,
         Err(ToolFailure::Denied(_)) => Code::Declined,
@@ -59,6 +53,9 @@ fn code(result: Result<ToolOutput, ToolFailure>) -> Code {
         Err(ToolFailure::Failed(message)) => match message.as_str() {
             INSTALL_NOBODY_TO_ASK => Code::NeedsApproval,
             NO_APP_FILE => Code::NoAppFile,
+            APP_NOT_ON_DEVICE => Code::UnknownApp,
+            APP_PATH_IS_FOLDER => Code::NotAFile,
+            APP_PATH_THROUGH_FILE => Code::NotAFolder,
             APP_FILE_TOO_LARGE => Code::TooLarge,
             ANDROID_COPY_LIMIT => Code::DeviceLimit,
             message
@@ -146,8 +143,18 @@ impl LeaseFiles {
 #[async_trait]
 impl LeaseDevice for LeaseFiles {
     fn ports(&self) -> Option<Arc<dyn PortDevice>> {
-        let ports = HeldPorts::new(self.tools.clone(), self.ports.clone()?, self.device.clone());
-        Some(Arc::new(ports))
+        let ports = self.ports.clone()?;
+        let egress = (self.guest.clone()).map(|hold| Egress::new(hold, ports.clone()));
+        let held = HeldPorts::new(self.tools.clone(), ports, self.device.clone(), egress);
+        Some(Arc::new(held))
+    }
+
+    fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
+        self.commands.clone()
+    }
+
+    fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
+        self.screen.clone()
     }
 
     async fn run(&self, operation: DeviceOperation, cancel: CancellationToken) -> Outcome {
@@ -304,6 +311,11 @@ mod tests {
     }
 
     fn mac_with(phone: Arc<FakeSession>, decision: Option<ApprovalDecision>) -> Mac {
+        let mut apps = tether_core::testing::sample_apps();
+        let mut app = apps[0].clone();
+        app.bundle_id = APP.into();
+        apps.push(app);
+        phone.set_apps(apps);
         let hold = Arc::new(Hold {
             phone: phone.clone(),
             ended: AtomicBool::new(false),
@@ -319,13 +331,16 @@ mod tests {
             caches: caches.path().to_owned(),
             ..HostPaths::for_home(caches.path().to_owned())
         };
-        let device = device(
-            Arc::new(host),
-            AgentClient::new("Fleet"),
-            ID.into(),
-            hold.clone(),
-            None,
-        );
+        let device = Arc::new(LeaseFiles {
+            tools: Arc::new(host),
+            client: AgentClient::new("Fleet"),
+            device: ID.into(),
+            lease: hold.clone(),
+            ports: None,
+            guest: None,
+            commands: None,
+            screen: None,
+        });
         Mac {
             files: tempfile::tempdir().unwrap(),
             caches,
@@ -482,6 +497,45 @@ mod tests {
         assert_eq!(code, Code::TooLarge);
         assert!(!pulled.exists());
         assert_eq!(mac.pull(10).await.0, Code::Ok);
+    }
+
+    #[tokio::test]
+    async fn a_path_of_the_wrong_kind_and_an_unknown_app_have_their_own_codes() {
+        let mac = mac(ApprovalDecision::AllowOnce);
+        mac.phone
+            .add_app_file(APP, &AppContainer::Data, "Documents/notes.txt", b"old");
+        let pull = |app: &str, path: &str| {
+            let destination = mac.files.path().join(".staging-kind");
+            DeviceOperation::PullAppFile {
+                app: app.into(),
+                path: path.into(),
+                name: "pulled.txt".into(),
+                destination,
+                limit: 1024,
+            }
+        };
+        let push = |app: &str, path: &str| DeviceOperation::PushAppFile {
+            app: app.into(),
+            path: path.into(),
+            source: mac.entry("new.txt", b"new"),
+        };
+        for (operation, expected) in [
+            (pull(APP, "Documents"), Code::NotAFile),
+            (push(APP, "Documents"), Code::NotAFile),
+            (pull(APP, "Documents/notes.txt/more"), Code::NotAFolder),
+            (
+                pull("com.example.absent", "Documents/notes.txt"),
+                Code::UnknownApp,
+            ),
+        ] {
+            let code = mac
+                .device
+                .run(operation, CancellationToken::new())
+                .await
+                .code;
+            assert_eq!(code, expected);
+        }
+        assert_eq!(mac.written(), 0);
     }
 
     #[tokio::test]

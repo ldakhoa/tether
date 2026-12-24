@@ -1,6 +1,7 @@
 use saphyr_parser::{Event, Parser, ScalarStyle, Span};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
+use tether_core::flow::selector::safe;
 
 pub(super) struct Document {
     pub config: Vec<(String, Node)>,
@@ -292,6 +293,9 @@ pub(crate) struct CheckLines {
     pub last: usize,
     /// The entry fills whole lines of a block list, so its lines can be deleted.
     pub whole: bool,
+    /// The id, text and role the entry asks for, as the file writes them. One with a variable in it
+    /// is left out: its value came from outside the file.
+    pub expected: Value,
 }
 
 /// The lines of one step's `expect` block.
@@ -310,6 +314,15 @@ impl ExpectLines {
             .iter()
             .find(|check| check.group == group && check.entry == entry)
             .map(|check| check.first)
+    }
+
+    /// What one check asks for, when the file says it in plain words.
+    pub fn expected(&self, group: &str, entry: usize) -> Option<&Value> {
+        self.checks
+            .iter()
+            .find(|check| check.group == group && check.entry == entry)
+            .map(|check| &check.expected)
+            .filter(|expected| expected.as_object().is_some_and(|names| !names.is_empty()))
     }
 
     /// The line ranges to delete so that none of `failed` is checked any more, or `None` when the
@@ -417,6 +430,13 @@ pub(crate) fn expect_lines(source: &str) -> Option<Vec<ExpectLines>> {
                     .push((group, list.line, key_alone(list.line, group)));
                 for (index, item) in list.list().unwrap_or_default().iter().enumerate() {
                     let last = entry_end(&lines, item.line, item.last);
+                    let expected = ["id", "text", "role"]
+                        .into_iter()
+                        .filter_map(|name| {
+                            let text = item.get(name)?.text().filter(|text| safe(text))?;
+                            Some((name.to_owned(), json!(text)))
+                        })
+                        .collect();
                     found.checks.push(CheckLines {
                         group,
                         entry: index + 1,
@@ -426,6 +446,7 @@ pub(crate) fn expect_lines(source: &str) -> Option<Vec<ExpectLines>> {
                             line.starts_with("- ")
                                 && (last == item.line || !line.contains(['{', '[']))
                         }),
+                        expected: Value::Object(expected),
                     });
                 }
             }
@@ -500,6 +521,22 @@ steps:
         assert_eq!(steps[0].removal(&[("appear", 2)]), Some(vec![[8, 8]]));
         assert_eq!(steps[0].removal(&[("appear", 3)]), Some(vec![[9, 10]]));
         assert_eq!(steps[0].removal(&[("appear", 4)]), Some(vec![[11, 12]]));
+    }
+
+    #[test]
+    fn a_check_says_what_it_asks_for_but_never_the_value_of_a_variable() {
+        let source = format!(
+            "steps:\n  - tap: Save\n    expect: {{appear: [{{id: banner, role: text}}, {{text: 'Order 12', ignore_numbers: true}}, {{text: 'Hi ${{NAME}}', role: text}}, {{text: '${{NAME}}'}}, {{text: {}}}]}}\n",
+            "a".repeat(129)
+        );
+        let steps = expect_lines(&source).unwrap();
+        let expected = |entry| steps[0].expected("appear", entry).cloned();
+        assert_eq!(expected(1), Some(json!({"id":"banner","role":"text"})));
+        assert_eq!(expected(2), Some(json!({"text":"Order 12"})));
+        assert_eq!(expected(3), Some(json!({"role":"text"})));
+        for nothing in [4, 5, 6] {
+            assert_eq!(expected(nothing), None);
+        }
     }
 
     #[test]

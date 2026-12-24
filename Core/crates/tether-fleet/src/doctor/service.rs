@@ -98,7 +98,7 @@ fn finding(id: &'static str, status: Status, message: impl Into<String>) -> Find
 
 /// The services of the build `executable` belongs to, by the rule `tether service` uses: the
 /// variable, else the app bundle around the program.
-fn context<'a>(
+pub(crate) fn context<'a>(
     system: &'a dyn System,
     executable: &Path,
     variable: &dyn Fn(&str) -> Option<String>,

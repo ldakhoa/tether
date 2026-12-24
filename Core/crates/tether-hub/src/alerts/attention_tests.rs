@@ -318,3 +318,136 @@ fn a_cleanup_only_a_person_can_finish_is_listed_until_it_recovers() {
     );
     assert!(list(&mut watch, START + 3, &live(), &facts()).is_empty());
 }
+
+#[test]
+fn what_a_pool_reports_stays_until_the_pool_says_it_is_over() {
+    let mut watch = Watch::default();
+    let day = 24 * 60 * 60;
+    let pool = |slot: Option<u8>, baseline: Option<&str>, device: Option<&str>| {
+        let mut detail = Detail::mac("studio", Some("Studio Mac"));
+        detail.more.pool = Some("pool-1".into());
+        detail.more.slot = slot;
+        detail.more.baseline = baseline.map(str::to_owned);
+        detail.device = device.map(str::to_owned);
+        detail
+    };
+    let target = pool(None, Some("shop@1"), None);
+    let parked = pool(Some(2), None, Some("one"));
+    let foreign = pool(Some(3), None, Some("two"));
+    let mut tell = |event, at, detail: &Detail| {
+        assert!(uses(event, detail), "the journal keeps it for the list");
+        watch.event(event, at, detail);
+    };
+    tell(
+        Event::TargetMissed,
+        START,
+        &target.clone().number(2).reason("limit_memory"),
+    );
+    tell(Event::PurgeFailed, START + 1, &parked);
+    tell(
+        Event::DeviceForeignState,
+        START + 2,
+        &foreign.clone().reason("stopped"),
+    );
+    let items = list(&mut watch, START + 3, &live(), &facts());
+    assert_eq!(
+        kinds(&items),
+        ["cleanup.unconfirmed", "pool.below-target", "device.foreign"]
+    );
+    assert_eq!(
+        (&items[0]["slot"], &items[0]["device_id"]),
+        (&json!(2), &json!("one"))
+    );
+    assert_eq!(items[1]["baseline"], "shop@1");
+    assert_eq!(items[1]["count"], 2);
+    assert_eq!(items[1]["reason"], "limit_memory");
+    assert_eq!(items[1]["device_id"], Value::Null);
+    assert_eq!(
+        (&items[2]["slot"], &items[2]["reason"]),
+        (&json!(3), &json!("stopped"))
+    );
+
+    // A target and a device last as long as they do; a parked slot is listed for a day.
+    let items = list(&mut watch, START + 2 * day, &live(), &facts());
+    assert_eq!(kinds(&items), ["pool.below-target", "device.foreign"]);
+
+    // The end of something earlier, brought late, ends nothing that began since.
+    watch.event(Event::TargetMet, START - 60, &target);
+    watch.event(Event::DeviceForeignEnded, START + 60, &foreign);
+    let items = list(&mut watch, START + day, &live(), &facts());
+    assert_eq!(kinds(&items), ["pool.below-target"]);
+    // Another worker of the pool may bring the end.
+    let mut other = target.clone();
+    other.mac = Some("another".into());
+    watch.event(Event::TargetMet, START + 60, &other);
+    assert!(list(&mut watch, START + day, &live(), &facts()).is_empty());
+
+    watch.event(Event::PurgeFailed, START + 70, &parked);
+    watch.event(Event::DevicePurged, START + 80, &parked);
+    assert!(list(&mut watch, START + 90, &live(), &facts()).is_empty());
+
+    // The worker that parked the slot said so under its own name. Clearing the slot ends both.
+    let own = Detail::mac("studio", Some("Studio Mac")).device("one");
+    let mut cleared = parked.clone();
+    cleared.mac = Some("another".into());
+    watch.event(Event::DeviceQuarantined, START + 100, &own);
+    watch.event(Event::DevicePurged, START + 99, &cleared);
+    let items = list(&mut watch, START + 101, &live(), &facts());
+    assert_eq!(kinds(&items), ["cleanup.unconfirmed"], "that was earlier");
+    let mut stranger = cleared.clone();
+    stranger.mac = Some("stranger".into());
+    stranger.more.pool = Some("pool-2".into());
+    watch.event(Event::DevicePurged, START + 105, &stranger);
+    let items = list(&mut watch, START + 106, &live(), &facts());
+    assert_eq!(
+        kinds(&items),
+        ["cleanup.unconfirmed"],
+        "another pool's word"
+    );
+    watch.event(Event::DevicePurged, START + 110, &cleared);
+    assert!(list(&mut watch, START + 111, &live(), &facts()).is_empty());
+
+    // Nothing is left of a pool whose workers were removed.
+    watch.event(Event::TargetMissed, START, &target);
+    let nobody = Facts::default();
+    assert!(list(&mut watch, START + 1, &Live::default(), &nobody).is_empty());
+}
+
+#[test]
+fn what_a_mac_refuses_to_use_is_listed_until_it_is_over() {
+    let mut watch = Watch::default();
+    let mut tell = |event, at, reason: &str, slot: Option<u8>| {
+        let mut detail = Detail::mac("studio", Some("Studio Mac")).reason(reason);
+        detail.more.pool = slot.map(|_| "pool-1".into());
+        detail.more.slot = slot;
+        assert!(uses(event, &detail), "the journal keeps it for the list");
+        watch.event(event, at, &detail);
+    };
+    tell(Event::HostRefused, START, "adb-server", None);
+    tell(Event::HostRefused, START + 1, "folder-open", Some(2));
+    tell(Event::HostRefused, START + 2, "folder-open", Some(3));
+    // The end of one slot's is not that of another, nor of another reason.
+    tell(Event::HostRefusalEnded, START + 3, "folder-open", Some(3));
+    tell(Event::HostRefusalEnded, START + 3, "device-set", Some(2));
+    let items = list(&mut watch, START + 4, &live(), &facts());
+    assert_eq!(kinds(&items), ["host.refused", "host.refused"]);
+    assert_eq!(items[0]["severity"], "problem");
+    assert_eq!(items[0]["reason"], "adb-server");
+    assert_eq!(items[0]["label"], "Studio Mac");
+    assert_eq!(items[0]["since"], START);
+    let anchor = "fleet-troubleshooting.md#what-a-host-refuses-to-trust";
+    assert_eq!(
+        items[0]["action"],
+        json!({"kind": "guide", "anchor": anchor})
+    );
+    assert_eq!(items[1]["reason"], "folder-open");
+    assert_eq!(
+        (&items[1]["pool"], &items[1]["slot"]),
+        (&json!("pool-1"), &json!(2))
+    );
+
+    // A Mac that ended before it was put right never says so: the item goes after a day.
+    let items = list(&mut watch, START + 24 * 60 * 60, &live(), &facts());
+    assert_eq!(items.len(), 1);
+    assert!(list(&mut watch, START + 24 * 60 * 60 + 1, &live(), &facts()).is_empty());
+}

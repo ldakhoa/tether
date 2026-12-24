@@ -14,7 +14,8 @@ perform the test.
 Choose a flow heading to show or hide its steps. **Failures only** hides other flows. Use
 **Next failure** and **Previous failure** to move between them. When the runner opts in with
 `--share-selectors`, **Copy Selector** copies a proposed change. The page never applies it or
-runs it for you.
+runs it for you. The [report](fleet-api.md#shape-run) then also names the element of each proposal
+(`suggestions[].element`) and what each failed check asks for (`expectations[].expected`).
 
 For a failed expected change, the recorded step also keeps each unmet check's line in the flow file
 (`expectations[].line`) and, when whole lines can be deleted, the ranges to remove to accept what the
@@ -130,4 +131,6 @@ live view. See [Run on a fleet](flows.md#run-on-a-fleet) for selection, permissi
 On iOS and iPadOS 18.5 or later, `--service-tier lean` or `--service-tier slim` reduces the
 simulator's background work. Use `--keep push,photos` for features a suite needs or choose
 `--service-tier stock` for a normal boot. Changing the selection restarts a running simulator.
+An Android emulator takes them where its Mac [offers
+them](fleet-sessions.md#service-tiers-of-android-emulators).
 The device list marks reduced services until the next restart; **Runs** shows what was requested.

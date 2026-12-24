@@ -13,12 +13,12 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tether_cli::http_bridge::Bridge;
-use tether_core::device::DeviceRegistry;
+use tether_core::device::{DeviceRegistry, RunningDevice};
 use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver, RecordingService};
 use tether_core::model::{HardwareButton, HidKey, KeyPhase, Recording, Rect, UiElement};
 use tether_core::server::AgentServer;
 use tether_core::server::socket::scratch_socket_path;
-use tether_core::statefile::{ServerState, ServerSwitch, write_state};
+use tether_core::statefile::{ServerState, ServerSwitch, write_local_use_off, write_state};
 use tether_core::testing::{FakeBackend, FakeEvent, TINY_PNG};
 use tether_core::tools::{HostPaths, ToolHost};
 
@@ -180,7 +180,12 @@ fn cli(socket: &Path, args: &[&str]) -> Command {
         .env_remove("TETHER_AUTH_TOKEN")
         // The tests name the agent themselves, whatever runs them.
         .env_remove("TETHER_AGENT")
-        .env_remove("CLAUDECODE");
+        .env_remove("CLAUDECODE")
+        // A CI job that runs these tests must not put its own run on their bookings.
+        .env_remove("TETHER_FLEET_AGENT")
+        .env_remove("TETHER_FLEET_BASELINE")
+        .env_remove("TETHER_FLEET_RUN")
+        .env_remove("GITHUB_ACTIONS");
     command
 }
 
@@ -879,6 +884,28 @@ fn status_with_no_tether() {
     let report = run(&socket, &["status", "--json"], &[]).json();
     assert_eq!(report["state"], "not_running");
     assert_eq!(report["running"], false);
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_mac_that_lends_its_devices_says_so_and_exits_as_for_a_refusal() {
+    let socket = scratch_socket_path("cli");
+    // This test process plays the Mac's `tether serve --fleet-agents-only`: alive, no socket,
+    // and its server recorded as off, as that host records it.
+    write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
+    write_local_use_off(&socket, "https://hub.example.com/").unwrap();
+    let sentence = "This Mac lends its devices to a fleet and takes no local commands. Ask for a \
+                    device through https://hub.example.com.";
+    let ran = run(&socket, &["devices"], &[]);
+    assert_eq!(ran.code, 10, "{}", ran.stderr);
+    assert!(ran.stderr.contains(sentence), "{}", ran.stderr);
+    let ran = run(&socket, &["status"], &[]);
+    assert_eq!(ran.code, 10);
+    assert!(ran.stdout.contains(sentence), "{}", ran.stdout);
+    let report = run(&socket, &["status", "--json"], &[]).json();
+    assert_eq!(report["state"], "local_use_off");
+    assert_eq!(report["code"], "local_use_off");
+    assert_eq!(report["hub"], "https://hub.example.com");
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
 
@@ -3775,6 +3802,63 @@ fn the_device_environment_variable_stands_in_for_the_device_argument() {
     );
 }
 
+fn started(id: &str, used_by: Option<&str>) -> RunningDevice {
+    RunningDevice {
+        id: id.into(),
+        name: format!("Test {id}"),
+        os: "iOS 26.3".into(),
+        registration: Some(format!("start of {id}")),
+        used_by: used_by.map(str::to_owned),
+        use_id: used_by.map(|_| format!("use of {id}")),
+    }
+}
+
+/// The test process has no terminal, so without `--yes` nobody is asked and nothing stops.
+#[test]
+fn shutting_down_everything_needs_a_yes_and_leaves_what_is_in_use() {
+    let world = allow();
+    let old = world.tether(&["shutdown", "--all", "--yes"]);
+    assert_eq!(old.code, 5, "{}", old.stderr);
+    *world.backend.running.lock().unwrap() = Some(vec![
+        started("FAKE-IPHONE", None),
+        started("FAKE-IPAD", Some("held by an agent")),
+        RunningDevice {
+            registration: None,
+            ..started("FAKE-PHONE", None)
+        },
+    ]);
+    for arguments in [
+        &["shutdown", "--all"][..],
+        &["shutdown", "--all", "--include-held"],
+    ] {
+        let ran = world.tether(arguments);
+        assert_eq!(ran.code, 7, "{}", ran.stderr);
+        assert!(
+            ran.stderr.contains("nothing was shut down"),
+            "{}",
+            ran.stderr
+        );
+    }
+    for arguments in [
+        &["shutdown", "--all", "FAKE-IPAD"][..],
+        &["shutdown", "--all", "--yes", "--include-held"],
+        &["shutdown", "--yes", "FAKE-IPAD"],
+        &["shutdown", "--include-held", "FAKE-IPAD"],
+    ] {
+        let ran = world.tether(arguments);
+        assert_eq!(ran.code, 2, "{arguments:?}: {}", ran.stderr);
+    }
+    assert!(world.backend.power().is_empty());
+
+    let ran = world.tether(&["shutdown", "--all", "--yes", "--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let report: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(report["shut_down"][0]["id"], "FAKE-IPHONE");
+    assert_eq!(report["skipped"][0]["used_by"], "held by an agent");
+    assert_eq!(report["not_started_here"][0]["id"], "FAKE-PHONE");
+    assert_eq!(world.backend.power(), ["stop FAKE-IPHONE"]);
+}
+
 const TOKEN: &str = "test-token";
 
 fn http(
@@ -3860,6 +3944,29 @@ fn the_bridge_checks_every_route_and_forwards_json_rpc_to_the_socket() {
             .unwrap()
             .iter()
             .any(|tool| tool["name"] == "list_devices")
+    );
+    // Everyone's devices are the person's at the Mac to shut down, not a remote client's.
+    *world.backend.running.lock().unwrap() = Some(vec![started("FAKE-IPHONE", None)]);
+    for method in tether_core::server::LOCAL_METHODS {
+        let request = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": {
+            "id": "FAKE-IPHONE", "registration": "start of FAKE-IPHONE", "use_id": "use of FAKE-IPHONE"
+        }});
+        let (head, body) = http(addr, "POST", "/mcp", &headers, &request.to_string());
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["error"]["code"], -32601);
+    }
+    assert_eq!(
+        world
+            .backend
+            .running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .len(),
+        1
     );
     let (head, _) = http(addr, "DELETE", "/mcp", &headers, "");
     assert!(head.starts_with("HTTP/1.1 204"), "{head}");

@@ -141,7 +141,7 @@ impl Keys {
                     }
                     Err(failure) => {
                         if state.failure != Some(failure) {
-                            crate::log(&format!(
+                            crate::log_warn(&format!(
                                 "could not read the sign-in proxy's keys from keys_url: {failure}"
                             ));
                         }

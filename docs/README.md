@@ -93,5 +93,9 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   `tether-daemon` binaries, options and hosting modes.
 - [URLSession metrics (`Packages/TetherNetworkMetrics/README.md`)](../Packages/TetherNetworkMetrics/README.md):
   opt-in Debug network summaries on iOS simulators without a proxy.
+- [Product (`PRODUCT.md`)](PRODUCT.md): who Tether is for and the rules that decide what a feature
+  does, for whoever changes it.
+- [Design (`DESIGN.md`)](DESIGN.md): Tether's design philosophy and visual language, for the Mac app,
+  the iPhone and iPad app, the browser page and the Fleet dashboard.
 - [Contributing (`CONTRIBUTING.md`)](../CONTRIBUTING.md): building, live checks, repository layout
   and sending a change.

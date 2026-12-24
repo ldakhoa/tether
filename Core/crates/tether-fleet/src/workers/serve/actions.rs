@@ -198,8 +198,9 @@ pub struct Host {
     pub leases: PathBuf,
     /// The Android versions this machine has images for.
     pub runtimes: Vec<String>,
-    /// The pool's saved devices and recipes, for a worker of a pool that has them.
-    pub baselines: Option<Arc<Mutex<Reporter>>>,
+    /// The pool and who reports its saved devices and recipes, for a worker of a pool that has
+    /// them.
+    pub baselines: Option<(PathBuf, Arc<Mutex<Reporter>>)>,
     pub output: Arc<Output>,
     told: Mutex<Told>,
 }
@@ -213,7 +214,7 @@ pub struct Parts {
     pub device: DeviceSummary,
     pub leases: PathBuf,
     pub runtimes: Vec<String>,
-    pub baselines: Option<Reporter>,
+    pub baselines: Option<(PathBuf, Reporter)>,
     pub output: Arc<Output>,
 }
 
@@ -229,7 +230,7 @@ impl Host {
             runtimes: parts.runtimes,
             baselines: parts
                 .baselines
-                .map(|reporter| Arc::new(Mutex::new(reporter))),
+                .map(|(pool, reporter)| (pool, Arc::new(Mutex::new(reporter)))),
             output: parts.output,
             told: Mutex::default(),
         })
@@ -293,15 +294,22 @@ impl HostActions for Host {
             watching: true,
             ports: None,
             start_seconds: START_SECONDS,
+            folder: self.leases.clone(),
+            // Commands sign in to the emulator with an adb key, and the worker's own stays here.
+            shell: None,
+            // The live stream is the Mac's.
+            screens: None,
         })
     }
 
-    /// Holds are written down. Files, ports and adb of the device are not offered here, so the
-    /// hub refuses a client that asks for them before it gets this device.
+    /// Holds are written down. Files, ports, adb, commands and egress of the device are not
+    /// offered here, so the hub refuses a client that asks for them before it gets this device.
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.leases.clone(),
             features: Default::default(),
+            ports: None,
+            keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
     }
 
@@ -374,8 +382,12 @@ impl HostActions for Host {
         self.baselines.is_some()
     }
 
+    fn baseline_pool(&self) -> Option<PathBuf> {
+        self.baselines.as_ref().map(|(pool, _)| pool.clone())
+    }
+
     async fn baselines(&self) -> Option<(Report, Vec<HostEvent>)> {
-        let reporter = self.baselines.clone()?;
+        let (_, reporter) = self.baselines.clone()?;
         tokio::task::spawn_blocking(move || {
             reporter
                 .lock()
@@ -437,6 +449,10 @@ mod tests {
     }
 
     fn host(devices: Vec<DeviceDescriptor>, folder: &Path) -> Arc<Host> {
+        host_with(devices, folder, hold::tests::parts())
+    }
+
+    fn host_with(devices: Vec<DeviceDescriptor>, folder: &Path, holds: hold::Parts) -> Arc<Host> {
         let (output, _) = recorded();
         let mut tools = ToolHost::new(
             DeviceRegistry::new(vec![Arc::new(FakeBackend::with_devices(
@@ -453,7 +469,7 @@ mod tests {
         Host::new(Parts {
             system: HostSystem::LinuxX86,
             hub: "https://fleet.example.com".into(),
-            holds: Holds::new(hold::tests::parts()),
+            holds: Holds::new(holds),
             tools: Arc::new(tools),
             device: row(
                 &descriptor(DeviceState::Shutdown),
@@ -560,6 +576,40 @@ mod tests {
         // Nothing of a lease channel is offered, so a client that wants one is refused early.
         assert_eq!(host.lease().unwrap().features.len(), 0);
         assert!(!host.restarts_with_build());
+    }
+
+    #[tokio::test]
+    async fn an_agent_works_inside_the_device_but_gets_no_shell() {
+        use tether_hub_link::agent::{Reply, Request, guest};
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut holds = hold::tests::parts();
+        holds.guest = Arc::new(hold::tests::FakeGuest(true.into()));
+        let host = host_with(vec![descriptor(DeviceState::Booted)], folder.path(), holds);
+        let agent = host.agent("d".into(), FrameSize::negotiated(None)).unwrap();
+        agent.claim().await.unwrap();
+        let step = async |tool: &str, arguments: serde_json::Value| {
+            let request = Request {
+                tool: tool.into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            };
+            agent.call(request, Default::default()).await
+        };
+
+        let place = serde_json::json!({"latitude": 48.0, "longitude": 11.0});
+        assert!(matches!(
+            step("set_location", place).await,
+            Reply::Done { .. }
+        ));
+        // It erases data, which nothing allows in advance, and nobody is here to say yes.
+        let app = serde_json::json!({"bundle_id": "com.example.Notes"});
+        let Reply::Failed { message } = step("uninstall_app", app).await else {
+            panic!("the app is gone");
+        };
+        assert_eq!(message, guest::NOBODY_AT_A_WORKER);
+        // The device goes with its hold, so nothing is written down to put back.
+        assert!(!folder.path().join("leases-restore").exists());
+        assert!(agent.lease_device().unwrap().commands().is_none());
     }
 
     #[test]

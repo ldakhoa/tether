@@ -31,24 +31,44 @@ fn sysctl<T: Copy + Default>(name: &std::ffi::CStr) -> Option<T> {
     (status == 0 && size == std::mem::size_of::<T>()).then_some(value)
 }
 
+/// What the machine says of its memory; the disk is read apart.
 #[cfg(target_os = "macos")]
-fn memory() -> (Option<i32>, Option<f64>) {
+fn memory() -> Readings {
     let pressure =
         sysctl::<i32>(c"kern.memorystatus_vm_pressure_level").filter(|l| [1, 2, 4].contains(l));
-    let bytes = sysctl::<u64>(c"hw.memsize");
-    (test_pressure().or(pressure), bytes.map(|b| b as f64 / GB))
+    let free = sysctl::<i32>(c"kern.memorystatus_level");
+    Readings {
+        pressure: test_pressure().or(pressure),
+        memory_gb: sysctl::<u64>(c"hw.memsize").map(|b| b as f64 / GB),
+        free_percent: free.and_then(percent),
+        free_disk_gb: None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn percent(value: i32) -> Option<u8> {
+    u8::try_from(value).ok().filter(|value| *value <= 100)
 }
 
 #[cfg(target_os = "linux")]
-fn memory() -> (Option<i32>, Option<f64>) {
+fn memory() -> Readings {
     let read = |path| std::fs::read_to_string(path).ok();
-    let memory = read("/proc/meminfo");
-    let pressure = linux_pressure(
-        memory.as_deref().unwrap_or_default(),
-        read("/proc/pressure/memory").as_deref(),
-    );
+    let memory = read("/proc/meminfo").unwrap_or_default();
+    let pressure = linux_pressure(&memory, read("/proc/pressure/memory").as_deref());
     let bytes = tether_hub_link::load::physical_memory();
-    (test_pressure().or(pressure), bytes.map(|b| b as f64 / GB))
+    Readings {
+        pressure: test_pressure().or(pressure),
+        memory_gb: bytes.map(|b| b as f64 / GB),
+        free_percent: linux_free_percent(&memory),
+        free_disk_gb: None,
+    }
+}
+
+/// The share of a Linux machine's memory that programs can still have, from `/proc/meminfo`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_free_percent(meminfo: &str) -> Option<u8> {
+    let (used, total) = tether_hub_link::load::linux_memory(meminfo)?;
+    u8::try_from(u128::from(total - used) * 100 / u128::from(total)).ok()
 }
 
 /// The pressure level of a Linux machine, from the text of `/proc/meminfo` and, where the kernel
@@ -103,8 +123,8 @@ pub fn installed() -> Installed {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn memory() -> (Option<i32>, Option<f64>) {
-    (None, None)
+fn memory() -> Readings {
+    Readings::default()
 }
 
 /// macOS's boot session, a UUID that changes with every restart.
@@ -151,14 +171,12 @@ pub fn note_place(file: &WorkersFile) -> bool {
 }
 
 pub fn read(state: &Path) -> Readings {
-    let (pressure, memory_gb) = memory();
     let free_disk_gb = rustix::fs::statvfs(state)
         .ok()
         .map(|info| info.f_bavail as f64 * info.f_frsize as f64 / GB);
     Readings {
-        pressure,
-        memory_gb,
         free_disk_gb,
+        ..memory()
     }
 }
 
@@ -184,6 +202,8 @@ mod tests {
         assert_eq!(level(600, Some(&stalls("14.50", "2.00"))), Some(2));
         assert_eq!(level(600, Some(&stalls("40.00", "11.00"))), Some(4));
         assert_eq!(super::linux_pressure("", None), None);
+        assert_eq!(super::linux_free_percent(&memory(195)), Some(19));
+        assert_eq!(super::linux_free_percent(""), None);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

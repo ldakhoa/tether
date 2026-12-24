@@ -1,5 +1,5 @@
-//! The lease channel: files and ports, and later adb, of one device a client holds through the
-//! hub.
+//! The lease channel: files, ports and commands, and later adb, of one device a client holds
+//! through the hub.
 //!
 //! A client that holds a device asks for a channel on its attach circuit with the request
 //! [`TOOL`]. The hub answers it itself, with a [`Grant`] as the text of a `done` reply, and
@@ -26,16 +26,20 @@ use serde::{Deserialize, Serialize};
 
 pub mod activity;
 pub mod archive;
+pub mod commands;
 pub mod data;
 pub mod markers;
 pub mod mux;
 pub mod names;
+pub mod port_list;
 pub mod ports;
 pub mod scope;
+pub mod screen;
 pub mod server;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 /// The request a client sends on its attach circuit to get a channel key.
 pub const TOOL: &str = "lease_channel";
@@ -72,7 +76,7 @@ pub const MAX_LEASE_BYTES: u64 = 4 * GIB;
 pub const MAX_ENTRIES: usize = 200;
 /// The most files, folders and links one folder entry holds.
 pub const MAX_MEMBERS: usize = 20_000;
-/// The free space a device start needs on the Mac. A write that would leave less is refused.
+/// The free space a write leaves on the Mac, unless its owner chose another amount (`--free-disk`).
 pub const MIN_FREE_BYTES: u64 = 4 * GIB;
 /// How long the Mac waits for a channel's streams to stop when the hold ends, before it deletes
 /// the lease's files. The release that follows still fits the five seconds the agent circuit
@@ -109,25 +113,52 @@ pub const QUARANTINED_PORTS: &str = "Tether could not make sure that the ports o
 /// What a client hears when the hub forwarded [`TOOL`] to the Mac instead of answering it.
 pub const OLD_HUB: &str = "This hub cannot open files or ports of a held device. Update the hub to the current Tether version.";
 /// What the hub answers when the Mac did not say it offers a lease feature.
-pub const OLD_OR_CLOSED_MAC: &str = "The Mac holding this device offers neither files nor ports. Its owner can turn them on with --fleet-agent-files and --fleet-agent-ports, on a current Tether version.";
+pub const OLD_OR_CLOSED_MAC: &str = "The Mac holding this device offers neither files nor ports. Its owner can turn them on with --fleet-agent-files and --fleet-agent-ports, on a current Tether version. Commands run only in an Android emulator that is deleted when its hold ends: connect with --platform android --capabilities single_use.";
+/// What the hub answers for a device of a machine that is not a Mac.
+pub const NOT_ON_LINUX: &str = "The Linux machine holding this device offers no files, ports or commands. Use an emulator on a Mac for them. The other steps inside the device work here too.";
 /// What a client hears when it may use the channel, but not for files.
 pub const NO_FILES: &str = "This hold does not allow files. The Mac's owner can turn them on with --fleet-agent-files, and the hub's operator can allow them for the pool.";
 /// What a client hears when it may use the channel, but not for ports.
-pub const NO_PORTS: &str = "This hold does not allow ports. The Mac's owner can turn them on with --fleet-agent-ports, and the hub's operator can allow them for the pool.";
+pub const NO_PORTS: &str = "This hold does not allow ports. The Mac's owner can turn them on with --fleet-agent-ports, and the hub's operator can allow them for the pool. A pool that lists the allowed ports also needs a Mac on a current Tether version.";
+
+/// What a client hears when it asks for egress on a hold that does not have it.
+pub const NO_EGRESS: &str = "This device's traffic cannot be led through your computer. Only an Android emulator that is deleted when its hold ends can do that, on a Mac whose owner turned on --fleet-agent-ports: connect with --platform android --capabilities egress. A Mac or a pool that lists the allowed ports does not offer it. A simulator has no network of its own, it shares the one of its Mac.";
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// What a lease channel can do. Each needs its own opt-in on the Mac, and a pool can narrow it.
+/// What a hold can do beside its tools. Each needs its own yes on the Mac, and a pool can narrow
+/// it. All but [`Self::Screen`] go through the lease channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
     Files,
     Ports,
     Adb,
+    /// Commands in an emulator's shell ([`commands`]). Only a disposable worker offers them, whose
+    /// emulator is deleted with its one hold, and the person at its Mac answers for that hold.
+    Commands,
+    /// The live picture and touches of the device, on a circuit of its own ([`screen`]).
+    Screen,
+    /// Web traffic of an emulator through the client's computer ([`Head::Egress`]). Only a
+    /// disposable worker offers it: an emulator that stays has apps of its owner in it, whose
+    /// traffic is no client's to see.
+    Egress,
+    /// Saving the held device as a new version ([`crate::agent::SAVE_BASELINE`]). A pool allows
+    /// it like the others, and only by name. It is a request on the hold itself, so no channel
+    /// grant ever has it.
+    Baselines,
 }
 
 impl Feature {
-    pub const ALL: [Self; 3] = [Self::Files, Self::Ports, Self::Adb];
+    pub const ALL: [Self; 7] = [
+        Self::Files,
+        Self::Ports,
+        Self::Adb,
+        Self::Commands,
+        Self::Screen,
+        Self::Egress,
+        Self::Baselines,
+    ];
 
     /// The name in a pool's `allow` list and in a channel grant.
     pub fn name(self) -> &'static str {
@@ -135,7 +166,21 @@ impl Feature {
             Self::Files => "files",
             Self::Ports => "ports",
             Self::Adb => "adb",
+            Self::Commands => "commands",
+            Self::Screen => "screen",
+            Self::Egress => "egress",
+            Self::Baselines => "baselines",
         }
+    }
+
+    /// Whether only an Android device has it.
+    pub fn is_android_only(self) -> bool {
+        matches!(self, Self::Adb | Self::Commands | Self::Egress)
+    }
+
+    /// Whether a lease channel carries it.
+    pub fn is_in_channel(self) -> bool {
+        self != Self::Screen
     }
 
     /// The feature the Mac lists in its hello when its owner turned this on.
@@ -144,6 +189,10 @@ impl Feature {
             Self::Files => crate::protocol::FEATURE_LEASE_FILES,
             Self::Ports => crate::protocol::FEATURE_LEASE_PORTS,
             Self::Adb => crate::protocol::FEATURE_LEASE_ADB,
+            Self::Commands => crate::protocol::FEATURE_LEASE_COMMANDS,
+            Self::Screen => crate::protocol::FEATURE_LEASE_SCREEN,
+            Self::Egress => crate::protocol::FEATURE_LEASE_EGRESS,
+            Self::Baselines => crate::protocol::FEATURE_SAVE_BASELINE,
         }
     }
 
@@ -181,6 +230,12 @@ pub enum Code {
     DeviceFailed,
     /// The app has no file at the path a pull named.
     NoAppFile,
+    /// A file is needed and the entry or the app's path is a folder.
+    NotAFile,
+    /// A folder is needed and the entry, or one on the way to the app's path, is a file.
+    NotAFolder,
+    /// The app is not installed on the device.
+    UnknownApp,
     /// The device takes less than the file holds (an Android emulator: 64 MiB for a file, more
     /// for an app).
     DeviceLimit,
@@ -196,10 +251,30 @@ pub enum Code {
     TooManyRules,
     /// No open rule names this port.
     NoRule,
+    /// The Mac's owner or the Mac's pool lists the ports agents may use, and this is not one.
+    PortNotAllowed,
     /// No app or service of the device listens on the port.
     NothingListening,
     /// The device ended the rule by itself.
     RuleEnded,
+    /// A command without its words: a terminal for a person.
+    NoTerminal,
+    /// The input of a command is larger than one takes.
+    InputTooLarge,
+    /// The command met its time limit and was ended in the guest.
+    CommandTimedOut,
+    /// The emulator ended the connection before it said how the command ended.
+    CommandLost,
+    /// The emulator stays after the hold, and nothing can list what a command changes in it.
+    OnlyDisposable,
+    /// The Mac has less free disk space than its owner keeps.
+    InsufficientDisk,
+    /// The command was cut off, and the guest did not confirm that it ended.
+    CommandUnsure,
+    /// Someone set a proxy in the emulator, which egress would replace.
+    ProxyInUse,
+    /// The emulator did not confirm that the proxy of egress is gone.
+    ProxyLeft,
     Ended,
     Internal,
     /// A code of a later version.
@@ -244,6 +319,11 @@ impl Code {
                 "The device could not do this. Check the app, the path and the device."
             }
             Self::NoAppFile => "The app has no file at that path.",
+            Self::NotAFile => "This needs a file, and what you named is a folder.",
+            Self::NotAFolder => {
+                "This needs a folder, and what you named is or goes through a file."
+            }
+            Self::UnknownApp => "The app is not installed on the device. Install it first.",
             Self::DeviceLimit => {
                 "Tether copies files of at most 64 MiB to or from an Android emulator, and installs apps of at most 512 MiB."
             }
@@ -259,11 +339,29 @@ impl Code {
             Self::RuleExists => "This hold has a rule for this port already. End it first.",
             Self::TooManyRules => "One hold has at most 8 port rules. End one first.",
             Self::NoRule => "This hold has no open rule for this port.",
+            Self::PortNotAllowed => "Port rules may not use this port here. Choose an allowed one.",
             Self::NothingListening => {
                 "Nothing on the device listens on this port. Start the app or service that does."
             }
             Self::RuleEnded => {
                 "The device ended this rule, as when it restarts. Ask for the rule again."
+            }
+            Self::NoTerminal => commands::NO_TERMINAL,
+            Self::InputTooLarge => "A command reads at most 8 MiB as its input.",
+            Self::CommandTimedOut => "The command met its time limit and was ended.",
+            Self::CommandLost => {
+                "The emulator did not say how the command ended, as when it restarts. Check the device before you run it again."
+            }
+            Self::OnlyDisposable => commands::ONLY_DISPOSABLE,
+            Self::InsufficientDisk => crate::agent::INSUFFICIENT_DISK,
+            Self::CommandUnsure => {
+                "The command was cut off, but the emulator did not confirm that it ended. It may run until the hold ends."
+            }
+            Self::ProxyInUse => {
+                "The emulator has a proxy set already, which this would replace. Take it away first."
+            }
+            Self::ProxyLeft => {
+                "The emulator did not confirm that its proxy setting is gone, and the proxy no longer answers. Turn egress on and off again, or release the device."
             }
             Self::Ended => "The hold ended.",
             Self::Internal => "The Mac could not do this. Try again.",
@@ -333,6 +431,11 @@ pub enum Head {
     Reverse {
         port: u16,
     },
+    /// [`Head::Reverse`] of `port`, with the emulator's system proxy set to it for as long as the
+    /// rule lasts. What arrives there speaks HTTP to a proxy, which the client is.
+    Egress {
+        port: u16,
+    },
     /// Let the client connect to `localhost:port` on the device. Lasts like [`Head::Reverse`].
     Forward {
         port: u16,
@@ -340,6 +443,14 @@ pub enum Head {
     /// One connection through an open [`Head::Forward`] rule. Raw bytes follow the answer.
     Connect {
         port: u16,
+    },
+    /// Run `words`, a program and its arguments, in the shell of an emulator for at most
+    /// `seconds`, with `input` bytes to read ([`commands`]).
+    Run {
+        words: Vec<String>,
+        #[serde(default)]
+        input: u64,
+        seconds: u32,
     },
 }
 
@@ -356,6 +467,8 @@ impl Head {
             | Self::AddMedia { .. }
             | Self::Install { .. } => Feature::Files,
             Self::Reverse { .. } | Self::Forward { .. } | Self::Connect { .. } => Feature::Ports,
+            Self::Run { .. } => Feature::Commands,
+            Self::Egress { .. } => Feature::Egress,
         }
     }
 }

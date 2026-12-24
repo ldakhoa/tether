@@ -96,6 +96,11 @@ final class DaemonBrowser: AgentBrowserManager {
         remote?.hasConnectedClients == true
     }
 
+    /// Whether a connected browser shows the device or works on it now.
+    func isUsing(_ id: DeviceID) async -> Bool {
+        await remote?.isUsing(id) == true
+    }
+
     private func sessionHost() throws -> RemoteControlServer {
         guard options.sessionPair, let remote, !closed else {
             throw DaemonOptionError(message: "No browser session is running. Start tether serve with browser access.")

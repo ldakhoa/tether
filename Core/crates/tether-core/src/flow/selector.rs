@@ -241,7 +241,9 @@ impl Selector {
         parts.join("; ")
     }
 
-    pub fn repairs(&self, snapshot: &Snapshot) -> Vec<Value> {
+    /// Up to three selectors that match one element each, with that element's id, label and role.
+    /// A name that cannot stand in a flow, or that belongs to a field, is left out of both.
+    pub fn repairs(&self, snapshot: &Snapshot) -> Vec<(Value, Value)> {
         let matches = self.matches(snapshot);
         let names: Vec<_> = [&self.bare, &self.id, &self.label]
             .into_iter()
@@ -306,7 +308,14 @@ impl Selector {
                     && let [only] = selector.matches(snapshot).as_slice()
                     && std::ptr::eq(*only, element)
                 {
-                    repairs.push(candidate);
+                    let role = Some(element.role.as_str()).filter(|text| safe(text));
+                    let mut about = json!({});
+                    for (name, text) in [("id", id), ("label", label), ("role", role)] {
+                        if let Some(text) = text {
+                            about[name] = json!(text);
+                        }
+                    }
+                    repairs.push((candidate, about));
                     break;
                 }
             }
@@ -318,7 +327,8 @@ impl Selector {
     }
 }
 
-fn safe(text: &str) -> bool {
+/// Whether a flow and a report can hold `text` as it is: short, visible and without a variable.
+pub fn safe(text: &str) -> bool {
     !text.trim().is_empty()
         && text.len() <= 128
         && !text.chars().any(char::is_control)
@@ -493,7 +503,10 @@ mod tests {
         let selector = Selector::parse(json!({"label":"Save","within":2.5})).unwrap();
         assert_eq!(
             selector.repairs(&page),
-            [json!({"id":"submit","within":2.5})]
+            [(
+                json!({"id":"submit","within":2.5}),
+                json!({"id":"submit","label":"Save changes","role":"Button"})
+            )]
         );
     }
 
@@ -509,9 +522,16 @@ mod tests {
         ]);
         let selector = Selector::parse(json!("Save")).unwrap();
         let repairs = selector.repairs(&page);
-        assert_eq!(repairs, [json!({"id":"one"}), json!({"id":"two"})]);
+        let about = |id| json!({"id":id,"label":"Save","role":"Button"});
+        assert_eq!(
+            repairs,
+            [
+                (json!({"id":"one"}), about("one")),
+                (json!({"id":"two"}), about("two"))
+            ]
+        );
         assert_eq!(selector.repairs(&page), repairs);
-        for candidate in repairs {
+        for (candidate, _) in repairs {
             assert_eq!(Selector::parse(candidate).unwrap().matches(&page).len(), 1);
         }
         let page = screen(&[
@@ -521,7 +541,10 @@ mod tests {
         ]);
         assert_eq!(
             Selector::parse(json!("Savee")).unwrap().repairs(&page),
-            [json!({"id":"commit"})]
+            [(
+                json!({"id":"commit"}),
+                json!({"id":"commit","label":"Save","role":"Button"})
+            )]
         );
         assert!(
             Selector::parse(json!("Hint"))

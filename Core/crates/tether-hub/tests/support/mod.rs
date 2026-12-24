@@ -715,6 +715,10 @@ impl Fleet {
         View(self.address).get(path, cookie).await
     }
 
+    pub async fn listen(&self, path: &str, headers: &[(&str, &str)]) -> Listener {
+        View(self.address).listen(path, headers).await
+    }
+
     /// A handle to send requests from another task.
     pub fn view(address: SocketAddr) -> View {
         View(address)
@@ -877,6 +881,33 @@ impl View {
             .await
     }
 
+    /// Asks for an answer that goes on, and reads its head.
+    pub async fn listen(&self, path: &str, headers: &[(&str, &str)]) -> Listener {
+        let stream = TcpStream::connect(self.0).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut request =
+            (Request::get(path)).header("host", format!("127.0.0.1:{}", self.0.port()));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Full::new(Bytes::new())).unwrap();
+        let response = tokio::time::timeout(WAIT, sender.send_request(request))
+            .await
+            .expect("the hub answered in time")
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        Listener {
+            status: parts.status,
+            headers: parts.headers,
+            text: String::new(),
+            body,
+            _sender: sender,
+        }
+    }
+
     /// Opens one connection that stays open for many requests, one after another, for tests that
     /// keep hundreds of requests going without using up the machine's local ports.
     pub async fn connect(&self) -> KeptConnection {
@@ -889,6 +920,70 @@ impl View {
             port: self.0.port(),
             sender,
         }
+    }
+}
+
+/// An answer that is read as it comes (see [`View::listen`]). Dropping it closes the connection.
+pub struct Listener {
+    pub status: StatusCode,
+    pub headers: http::HeaderMap,
+    /// What came so far.
+    pub text: String,
+    body: hyper::body::Incoming,
+    _sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+}
+
+impl Listener {
+    /// Reads the next piece. False once the hub ended the answer.
+    async fn next(&mut self) -> bool {
+        match self.body.frame().await {
+            Some(Ok(frame)) => {
+                if let Some(bytes) = frame.data_ref() {
+                    self.text.push_str(&String::from_utf8_lossy(bytes));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The events that came in full. The connection may cut one anywhere.
+    pub fn whole(&self) -> &str {
+        (self.text.rfind("\n\n")).map_or("", |end| &self.text[..end + 2])
+    }
+
+    /// Reads until an event with `part` came.
+    pub async fn until(&mut self, part: &str) {
+        self.until_so(part, |text| text.contains(part)).await;
+    }
+
+    /// Reads until `fits` says so of all events that came in full.
+    pub async fn until_so(&mut self, what: &str, fits: impl Fn(&str) -> bool) {
+        let read = tokio::time::timeout(WAIT, async {
+            while !fits(self.whole()) {
+                if !self.next().await {
+                    return false;
+                }
+            }
+            true
+        });
+        let found = read.await == Ok(true);
+        assert!(found, "{what:?} did not come: {}", self.text);
+    }
+
+    /// Reads until the hub ends the answer.
+    pub async fn ended(&mut self) {
+        let read = tokio::time::timeout(WAIT, async { while self.next().await {} });
+        let ended = read.await.is_ok();
+        assert!(ended, "the hub goes on: {}", self.text);
+    }
+
+    /// The ID a listener goes on from.
+    pub fn last_event(&self) -> String {
+        (self.whole().lines().rev())
+            .find_map(|line| line.strip_prefix("id: "))
+            .expect("an ID")
+            .to_owned()
     }
 }
 
@@ -994,5 +1089,34 @@ pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
     while !check().await {
         assert!(tokio::time::Instant::now() < deadline, "{what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A way to the hub that can be cut.
+pub struct Wire {
+    pub address: String,
+    lines: Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>>,
+}
+
+impl Wire {
+    pub async fn to(fleet: &Fleet) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let lines: Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>> = Arc::default();
+        let (kept, target) = (Arc::clone(&lines), fleet.address);
+        tokio::spawn(async move {
+            while let Ok((mut near, _)) = listener.accept().await {
+                kept.lock().await.spawn(async move {
+                    if let Ok(mut far) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                    }
+                });
+            }
+        });
+        Self { address, lines }
+    }
+
+    pub async fn cut(&self) {
+        self.lines.lock().await.shutdown().await;
     }
 }

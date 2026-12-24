@@ -149,6 +149,15 @@ struct FleetPressureLiveTests {
         var retirement: FleetWorkerCapacity.Retirement?
         do {
             try await slot.warmUp()
+            // The ordinary boot check from a borrower must keep the same emulator.
+            let processes = await slot.guestProcesses()
+            try #require(processes.count == 1)
+            try await slot.boot(slot.created.id)
+            await #expect(throws: DeviceError.self) {
+                try await slot.boot(slot.created.id, options: BootOptions(coldBoot: true))
+            }
+            await #expect(throws: DeviceError.self) { try await slot.boot(DeviceID("other")) }
+            #expect(await slot.guestProcesses() == processes)
             let devices = await registry.refresh()
             try #require(devices.count == 1 && devices.first?.state == .booted)
             let sessions = await DeviceSessions.serving(registry, fleetAgentsOnly: true, afterSingleUse: {})

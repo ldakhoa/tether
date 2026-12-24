@@ -6,14 +6,18 @@
 pub mod auto;
 pub mod image;
 pub mod installed;
+pub mod kinds;
+pub mod removal;
 pub mod report;
+pub mod save;
 
 use ring::digest::{SHA256, digest};
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, mkdirat,
-    openat, renameat_with, unlinkat,
+    openat, renameat, renameat_with, unlinkat,
 };
 use rustix::io::Errno;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -28,10 +32,10 @@ const BAD_POOL: &str = "Use an absolute path to a private worker pool with priva
 const BAD_ID: &str = "Use a lowercase baseline name and a positive version, for example phone@1.";
 const BAD_DEVICE: &str = "Choose a supported device type and an exact catalog image.";
 const INVALID: &str = "Cannot read this private baseline. Check ownership, format and permissions.";
-const MISSING: &str = "No such baseline version in this pool.";
+pub const MISSING: &str = "No such baseline version in this pool.";
 const SAVE: &str = "Could not save a complete baseline. Check the local pool before trying again.";
 const MAX_SIZE: u64 = 2048;
-pub(crate) const EXISTS: &str = "This version already exists. Choose a new version.";
+pub const EXISTS: &str = "This version already exists. Choose a new version.";
 
 pub fn private_dir(parent: impl AsFd, path: &Path) -> rustix::io::Result<OwnedFd> {
     let fd = openat(
@@ -452,7 +456,7 @@ impl Baseline {
 const TWICE: &str = "This pool holds both a recipe and a saved device with this name and version. \
      Remove one of them first: tether-fleet baseline remove <pool> <name@version> --recipe|--image.";
 const REMOVE: &str = "Could not remove this baseline. Check the local pool before trying again.";
-const IN_USE: &str = "A worker, a preparation or a supervisor on this Mac uses this baseline. Stop \
+pub const IN_USE: &str = "A worker, a preparation or a supervisor on this Mac uses this baseline. Stop \
      it, or give it another version first.";
 
 /// A baseline that cannot be removed while this lives: every worker keeps one for the baseline it
@@ -581,6 +585,58 @@ fn read_all(fd: OwnedFd, limit: u64) -> Option<Vec<u8>> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes a private file whole into the private `folder`, over the one before it, and waits until
+/// it is on the disk. False when nothing changed.
+fn write_whole(folder: &Path, name: &str, bytes: &[u8]) -> bool {
+    let Ok(dir) = private_dir(CWD, folder) else {
+        return false;
+    };
+    let temp = format!(".{name}.{}", nonce());
+    let written = openat(
+        &dir,
+        &temp,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .ok()
+    .and_then(|fd| {
+        let mut file = File::from(fd);
+        file.write_all(bytes).and_then(|()| file.sync_all()).ok()
+    })
+    .and_then(|()| renameat(&dir, &temp, &dir, name).ok());
+    if written.is_none() {
+        let _ = unlinkat(&dir, &temp, AtFlags::empty());
+        return false;
+    }
+    let _ = rustix::fs::fsync(&dir);
+    true
+}
+
+/// Makes a private folder in the pool that its supervisor shares with its workers. False when it
+/// is not there afterwards, or is not private.
+fn open_folder(folder: &Path) -> bool {
+    match mkdirat(CWD, folder, Mode::RWXU) {
+        Ok(()) | Err(Errno::EXIST) => private_dir(CWD, folder).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Removes such a folder with what is in it.
+fn close_folder(folder: &Path) {
+    // Never follows a link: something else under this name is left alone.
+    if std::fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// Reads one of the files of such a folder. None for what is not there, not private or not
+/// readable as what it should be.
+fn read_json<T: DeserializeOwned>(folder: &Path, name: &str, limit: u64) -> Option<T> {
+    let dir = private_dir(CWD, folder).ok()?;
+    let bytes = read_all(private_file(&dir, name).ok()?, limit)?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// A name nobody else picks, for a temporary file or folder in a private store.

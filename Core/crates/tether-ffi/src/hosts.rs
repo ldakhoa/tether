@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
-use tether_core::device::{DeviceBackend, DeviceSession, TapDecision, TypingRoute};
+use tether_core::device::{DeviceBackend, DeviceSession, RunningDevice, TapDecision, TypingRoute};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
     ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
@@ -53,6 +53,17 @@ pub struct FfiReviewCheck {
     pub registration: Arc<dyn FfiReviewRegistration>,
 }
 
+/// See `tether_core::device::RunningDevice`.
+#[derive(uniffi::Record)]
+pub struct FfiRunningDevice {
+    pub id: String,
+    pub name: String,
+    pub os: String,
+    pub registration: Option<String>,
+    pub used_by: Option<String>,
+    pub use_id: Option<String>,
+}
+
 #[derive(uniffi::Record)]
 pub struct FfiOpenedSession {
     pub session: Arc<dyn FfiSessionHost>,
@@ -66,6 +77,18 @@ pub trait FfiDeviceHost: Send + Sync {
     async fn devices(&self, refresh: bool) -> Result<Vec<FfiDevice>, FfiDeviceError>;
     /// How much runs on this Mac, for `tether status`.
     async fn capacity(&self) -> Option<crate::capacity::FfiMacCapacity>;
+    /// The simulators and emulators that run now, for `tether shutdown --all`.
+    async fn running_devices(&self) -> Vec<FfiRunningDevice>;
+    /// Shuts down a device this Tether started, while it is still the one listed. A use of it ends
+    /// only when it is the one `use_id` names.
+    async fn shutdown_started(
+        &self,
+        device_id: String,
+        registration: String,
+        use_id: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
+    /// Why nothing that fills the disk may begin now; None while there is room.
+    async fn disk_shortage(&self) -> Option<String>;
     /// Returns once the device is booted.
     async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn services_match(
@@ -581,6 +604,38 @@ impl DeviceBackend for DeviceHostBackend {
     async fn capacity(&self) -> Option<serde_json::Value> {
         let report = tether_hub_link::capacity::MacCapacity::from(self.0.capacity().await?);
         serde_json::to_value(report).ok()
+    }
+
+    async fn running_devices(&self) -> Option<Vec<RunningDevice>> {
+        let devices = self.0.running_devices().await.into_iter();
+        Some(
+            devices
+                .map(|device| RunningDevice {
+                    id: device.id,
+                    name: device.name,
+                    os: device.os,
+                    registration: device.registration,
+                    used_by: device.used_by,
+                    use_id: device.use_id,
+                })
+                .collect(),
+        )
+    }
+
+    async fn shutdown_started(
+        &self,
+        id: &str,
+        registration: &str,
+        use_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .shutdown_started(id.into(), registration.into(), use_id.map(Into::into))
+            .await?)
+    }
+
+    async fn disk_shortage(&self) -> Option<String> {
+        self.0.disk_shortage().await
     }
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 pub use tether_core::identity::{AppIdentity, BUNDLE_IDENTIFIER_KEY};
-use tether_core::statefile::{HostState, host_state};
+use tether_core::statefile::{HostState, host_state, local_use_off};
 
 pub const SOCKET_ENVIRONMENT_KEY: &str = "TETHER_MCP_SOCKET";
 /// Set to any non-empty value to never start Tether: with no socket the helper fails at once.
@@ -36,6 +36,8 @@ pub const DETACHED_ARGUMENT: &str = "--detached";
 /// (`AppIdentity::headless_log_path` for any build).
 pub const HEADLESS_LOG_PATH: &str = "Library/Logs/Tether/Headless.log";
 pub const NOT_CONNECTED_CODE: i64 = -32000;
+/// The word for [`failure::local_use_off`], the same as `tether_hub_link::refusal`'s.
+pub const LOCAL_USE_OFF_CODE: &str = "local_use_off";
 
 pub mod failure {
     use super::NO_LAUNCH_KEY;
@@ -61,6 +63,15 @@ pub mod failure {
 
     pub fn is_elsewhere(message: &str) -> bool {
         message.starts_with(ELSEWHERE)
+    }
+
+    /// The Mac lends its devices to the hub at `hub`, so nothing here is started or asked.
+    pub fn local_use_off(hub: &str) -> String {
+        tether_core::statefile::local_use_off_sentence(hub)
+    }
+
+    pub fn is_local_use_off(message: &str) -> bool {
+        message.starts_with(tether_core::statefile::LOCAL_USE_OFF)
     }
 
     pub fn launch_disabled() -> String {
@@ -245,6 +256,8 @@ pub struct Context {
     /// Start Tether headless instead of hidden when it is not running (`tether-mcp --headless`).
     pub headless: bool,
     pub host_state: Box<dyn Fn() -> HostState>,
+    /// The hub of a host that keeps the socket closed, from the note beside it.
+    pub local_use_off: Box<dyn Fn() -> Option<String>>,
     pub launch: Launcher,
     /// How long to wait for the socket of a running app whose server reads as off.
     pub grace: Duration,
@@ -285,6 +298,7 @@ impl Context {
                         .is_some_and(|dir| path.parent() == Some(dir.as_path()))
             });
         let state_socket = socket_path.clone();
+        let note_socket = socket_path.clone();
         let app_socket = identity.socket_path(Path::new(
             &environment("HOME").unwrap_or_else(|| "/".into()),
         ));
@@ -292,6 +306,7 @@ impl Context {
             launch_disabled: environment(NO_LAUNCH_KEY).is_some_and(|v| !v.is_empty()),
             headless,
             host_state: Box::new(move || host_state(&state_socket)),
+            local_use_off: Box::new(move || local_use_off(&note_socket)),
             launch: Box::new(move |executable, socket| {
                 let route = launch_route(
                     socket,
@@ -355,6 +370,11 @@ pub fn try_connect(path: &Path) -> Option<UnixStream> {
 pub fn connect(context: &Context) -> Result<UnixStream, String> {
     if let Some(stream) = try_connect(&context.socket_path) {
         return Ok(stream);
+    }
+    // A host that keeps the socket closed is named, and nothing is started beside it. The note
+    // counts for nothing while another Tether runs here.
+    if let Some(hub) = (context.local_use_off)() {
+        return Err(failure::local_use_off(&hub));
     }
     if context.launch_disabled {
         return Err(failure::launch_disabled());
@@ -503,9 +523,11 @@ pub fn error_reply(line: &[u8], message: &str) -> Option<Vec<u8>> {
         let request = item.as_object()?;
         request.get("method")?.as_str()?;
         let id = request.get("id").filter(|id| !id.is_null())?;
-        Some(
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": NOT_CONNECTED_CODE, "message": message}}),
-        )
+        let mut error = json!({"code": NOT_CONNECTED_CODE, "message": message});
+        if failure::is_local_use_off(message) {
+            error["data"] = json!({"code": LOCAL_USE_OFF_CODE});
+        }
+        Some(json!({"jsonrpc": "2.0", "id": id, "error": error}))
     };
     let payload = match &value {
         Value::Array(batch) => {

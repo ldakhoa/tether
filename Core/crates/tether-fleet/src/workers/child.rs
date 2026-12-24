@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 
-use super::config::WorkersFile;
+use super::config::{Source, WorkersFile};
 use super::slots::SlotRecord;
 use super::store;
 
@@ -45,6 +45,14 @@ pub const TOKEN_VARIABLE: &str = "TETHER_HUB_TOKEN";
 /// What happened to the slot while no worker had a link (see `SlotRecord::past_text`). A worker
 /// from before it ignores it.
 pub const PAST_VARIABLE: &str = "TETHER_FLEET_WORKER_PAST";
+
+/// The names under which the holder of the worker's device may save it (`save` in the workers
+/// file), with commas between them. A worker from before it ignores it and offers no saving.
+pub const SAVE_VARIABLE: &str = "TETHER_FLEET_WORKER_SAVE";
+
+/// The folder the worker shares with its supervisor for updates of the machine. A worker from
+/// before it ignores it, and the hub counts it as too old.
+pub use tether_update::supervised::VARIABLE as MACHINE_VARIABLE;
 
 pub fn current_log(file: &WorkersFile, slot: u8) -> PathBuf {
     file.slot_dir(slot).join("current.log")
@@ -118,7 +126,7 @@ pub fn token(file: &WorkersFile, slot: u8) -> Result<String, String> {
 pub fn arguments(
     file: &WorkersFile,
     slot: u8,
-    baseline: &str,
+    source: Source<'_>,
     warm: bool,
     idle_secs: u64,
 ) -> Vec<String> {
@@ -144,15 +152,25 @@ pub fn arguments(
         file.daemon_state(slot).to_string_lossy().into_owned(),
         "--fleet-worker-pool".into(),
         file.pool.to_string_lossy().into_owned(),
-        "--fleet-baseline".into(),
-        baseline.to_owned(),
     ]);
+    let (option, value) = match source {
+        Source::Baseline(id) => ("--fleet-baseline", id),
+        Source::Create(rules) => ("--fleet-create", rules),
+    };
+    args.extend([option.to_owned(), value.to_owned()]);
     if warm {
         args.extend([
             "--fleet-worker-warm".into(),
             "--fleet-worker-idle".into(),
             format!("{idle_secs}s"),
         ]);
+        // What the file does not say is the worker's own default, as before these limits.
+        if let Some(limit) = file.limits.pressure {
+            args.extend(["--warm-pressure".into(), limit.word().into()]);
+        }
+        if let Some(share) = file.limits.free_memory {
+            args.extend(["--warm-free-memory".into(), share.to_string()]);
+        }
     }
     if !file.limits.approve.is_empty() {
         args.extend(["--allow".into(), file.limits.approve.join(",")]);
@@ -190,10 +208,17 @@ pub fn rotate(file: &WorkersFile, slot: u8) -> Result<(File, File), String> {
     Ok((events, errors))
 }
 
+/// What [`SAVE_VARIABLE`] says for one worker. A device made from rules has no baseline that says
+/// what a version of it would be.
+fn saves(file: &WorkersFile, source: Source<'_>) -> Option<String> {
+    (matches!(source, Source::Baseline(_)) && !file.save.is_empty() && file.saves().is_ok())
+        .then(|| file.save.join(","))
+}
+
 pub fn spawn(
     file: &WorkersFile,
     slot: u8,
-    baseline: &str,
+    source: Source<'_>,
     warm: bool,
     idle_secs: u64,
     token: &str,
@@ -202,10 +227,11 @@ pub fn spawn(
     let (log, errors) = rotate(file, slot)?;
     let mut command = Command::new(file.daemon_program());
     command
-        .args(arguments(file, slot, baseline, warm, idle_secs))
+        .args(arguments(file, slot, source, warm, idle_secs))
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env(TOKEN_VARIABLE, token)
+        .env(MACHINE_VARIABLE, super::paths::updates(file))
         .current_dir(file.slot_dir(slot))
         .stdin(Stdio::null())
         .stdout(log)
@@ -214,6 +240,9 @@ pub fn spawn(
         .process_group(0);
     if let Some(past) = past {
         command.env(PAST_VARIABLE, past);
+    }
+    if let Some(names) = saves(file, source) {
+        command.env(SAVE_VARIABLE, names);
     }
     for name in PASSED {
         if let Some(value) = std::env::var_os(name) {
@@ -490,7 +519,7 @@ mod tests {
             "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
             "tokens":"/Users/someone/tokens","limits":{"approve":["tap"]},
             "targets":[{"baseline":"phone@1","ready":1}]})).unwrap();
-        let args = arguments(&file, 2, "phone@1#abc", true, 900);
+        let args = arguments(&file, 2, Source::Baseline("phone@1#abc"), true, 900);
         assert!(
             args.windows(2)
                 .any(|w| w == ["--fleet-worker-idle", "900s"])
@@ -504,22 +533,60 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_that_makes_its_device_later_gets_the_rules_and_no_baseline() {
+        let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
+            "hub":"https://hub.example.com","pool":"/Users/someone/pool","state":"/Users/someone/state",
+            "tokens":"/Users/someone/tokens","daemon":"/usr/local/bin/tether",
+            "targets":[{"create":{"platform":"ios","models":["*"],"os":["26.*"]},"slots":1}]}))
+        .unwrap();
+        let args = arguments(&file, 1, file.targets[0].source(), false, 900);
+        let rules = r#"{"platform":"ios","models":["*"],"os":["26.*"]}"#;
+        assert!(args.windows(2).any(|w| w == ["--fleet-create", rules]));
+        for other in [
+            "--fleet-baseline",
+            "--fleet-worker-warm",
+            "--fleet-worker-idle",
+        ] {
+            assert!(!args.iter().any(|arg| arg == other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_worker_without_a_mac_gets_the_same_arguments_and_reads_them_all() {
         let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
             "hub":"https://hub.example.com","pool":"/srv/pool","state":"/srv/state",
             "tokens":"/srv/tokens","daemon":"/usr/local/bin/tether-fleet",
-            "limits":{"approve":["install_app","clear_app_data"]},
+            "limits":{"approve":["install_app","launch_app"]},
             "targets":[{"baseline":"pixel@1","ready":1}]}))
         .unwrap();
         for warm in [true, false] {
-            let args = arguments(&file, 2, "pixel@1", warm, 900);
+            let args = arguments(&file, 2, Source::Baseline("pixel@1"), warm, 900);
             assert_eq!(args[..2], ["worker", "serve"]);
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
+        let mut ruled = file.clone();
+        ruled.limits.pressure = Some(crate::workers::config::PressureLimit::Warn);
+        ruled.limits.free_memory = Some(20);
+        for warm in [true, false] {
+            let args = arguments(&ruled, 2, Source::Baseline("pixel@1"), warm, 900);
+            let has = |pair: [&str; 2]| args.windows(2).any(|words| words == pair);
+            assert_eq!(has(["--warm-pressure", "warn"]), warm);
+            assert_eq!(has(["--warm-free-memory", "20"]), warm);
+            assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
+        }
+        let plain = arguments(&file, 2, Source::Baseline("pixel@1"), true, 900);
+        assert!(!plain.iter().any(|arg| arg.starts_with("--warm-")));
         let mut refused = file.clone();
         refused.limits.approve = vec!["install.app".into()];
         assert!(
-            crate::workers::serve::accepts(&arguments(&refused, 2, "pixel@1", true, 900)).is_err()
+            crate::workers::serve::accepts(&arguments(
+                &refused,
+                2,
+                Source::Baseline("pixel@1"),
+                true,
+                900
+            ))
+            .is_err()
         );
     }
 
@@ -530,7 +597,7 @@ mod tests {
             "tokens":"/Users/someone/tokens","limits":{},
             "targets":[{"baseline":"phone@1","ready":2}]})).unwrap();
         for (slot, warm) in [(1, true), (2, false)] {
-            let args = arguments(&file, slot, "phone@1", warm, 900);
+            let args = arguments(&file, slot, Source::Baseline("phone@1"), warm, 900);
             assert!(args.windows(2).any(|w| w == ["--port", "0"]), "{args:?}");
         }
     }

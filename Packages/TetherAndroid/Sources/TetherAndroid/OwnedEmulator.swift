@@ -90,17 +90,18 @@ public final class DedicatedEmulator: Sendable {
             })
         guard let lock else { throw DeviceError.operationFailed("No emulator port could be kept.") }
         let isolation = EmulatorIsolation.ports(console: ports.console)
-        let temporary = FileManager.default.temporaryDirectory.appending(
-            path: "tether-fleet-" + name.suffix(8), directoryHint: .isDirectory)
+        let temporary = WorkerAdbKey.folder(emulator: name)
         try FileManager.default.createDirectory(
             at: temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try WorkerAdbKey.prepare(emulator: name, imageTag: avd.config["tag.id"])
         let process = Process()
         process.executableURL = EmulatorIsolation.sandbox
         process.arguments = isolation.arguments(emulator: sdk.emulatorURL, AndroidBackend.emulatorArguments(
             avdName: name, consolePort: ports.console, grpcPort: ports.grpc, coldBoot: false
         ) + ["-no-snapshot", "-idle-grpc-timeout", String(idleSeconds)])
         process.environment = Self.launchEnvironment(
-            sdk: sdk, temporary: temporary, from: ProcessInfo.processInfo.environment)
+            sdk: sdk, temporary: temporary, keys: WorkerAdbKey.home(emulator: name),
+            from: ProcessInfo.processInfo.environment)
         let log = try AndroidBackend.openLog(port: ports.console)
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = log
@@ -120,19 +121,18 @@ public final class DedicatedEmulator: Sendable {
         heartbeat = Self.startHeartbeat(owner, idleSeconds: idleSeconds)
     }
 
-    /// Only what an emulator needs of the worker's environment. It must trust the adb key Tether
-    /// connects with, also when `ANDROID_SDK_HOME` says where that is. It announces itself to no
-    /// adb server: nothing listens on port 1, and whoever has an adb server on this Mac is not to
-    /// find a worker's emulator in it.
+    /// Only what an emulator needs of the worker's environment. It finds its adb key in `keys`,
+    /// where Tether reads the same. It announces itself to no adb server: nothing listens on port
+    /// 1, and whoever has an adb server on this Mac is not to find a worker's emulator in it.
     static func launchEnvironment(
-        sdk: AndroidSDK, temporary: URL, from environment: [String: String]
+        sdk: AndroidSDK, temporary: URL, keys: URL, from environment: [String: String]
     ) -> [String: String] {
         var passed = environment.filter { ["PATH", "USER", "LOGNAME", "LANG"].contains($0.key) }
         passed["TMPDIR"] = temporary.path
         passed["ANDROID_ADB_SERVER_PORT"] = "1"
-        if environment["ANDROID_USER_HOME"]?.isEmpty == false || environment["ANDROID_SDK_HOME"]?.isEmpty == false {
-            passed["ANDROID_USER_HOME"] = AdbKey.defaultURL(environment: environment).deletingLastPathComponent().path
-        }
+        // The emulator knows only the first name, and the tools of the SDK the second.
+        passed["ANDROID_EMULATOR_HOME"] = keys.path
+        passed["ANDROID_USER_HOME"] = keys.path
         return AndroidBackend.launchEnvironment(sdk: sdk, from: passed)
     }
 
@@ -210,6 +210,17 @@ public final class DedicatedEmulator: Sendable {
         return AndroidBackend.facts(for: avd, guest: guest)
     }
 
+    /// Gives the booted guest the services of its start, before the device is offered, and returns
+    /// the tier it runs with; nil with all its apps.
+    public func prepareServices(_ start: SimulatorServicePolicy.Start?) async throws -> SimulatorServiceTier? {
+        guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
+        try owner.verify(row)
+        let adb = try await AdbConnection.connect(
+            port: row.adbPort, key: AdbKey.load(emulator: row.avdName), timeout: .seconds(10))
+        defer { adb.close() }
+        return try await AndroidServiceTiers.prepare(start, over: adb)
+    }
+
     /// The child process ended, by itself or otherwise. Never proof that its AVD is free.
     public var hasExited: Bool { !owner.process.isRunning }
 
@@ -226,7 +237,8 @@ public final class DedicatedEmulator: Sendable {
     public func flushGuest() async throws {
         guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
         try owner.verify(row)
-        let adb = try await AdbConnection.connect(port: row.adbPort, key: AdbKey.load(), timeout: .seconds(10))
+        let adb = try await AdbConnection.connect(
+            port: row.adbPort, key: AdbKey.load(emulator: row.avdName), timeout: .seconds(10))
         defer { adb.close() }
         guard try await adb.shell("sync", timeout: .seconds(60)).succeeded else {
             throw DeviceError.operationFailed("Android could not write its data to the virtual disk.")

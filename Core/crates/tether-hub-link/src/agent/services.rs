@@ -26,33 +26,105 @@ const FEATURES: &[&str] = &[
     "game-center",
     "find-my",
     "screen-time",
+    "assistant",
+    "youtube",
+    "music",
+    "drive",
+    "wellbeing",
+    "car",
 ];
+
+/// The features an Android emulator can keep: groups of its bundled apps. The first four are a
+/// simulator's too, and every other name in [`FEATURES`] is a simulator's alone.
+const EMULATOR: [&str; 10] = [
+    "maps",
+    "photos",
+    "mail",
+    "calendar",
+    "assistant",
+    "youtube",
+    "music",
+    "drive",
+    "wellbeing",
+    "car",
+];
+const SHARED: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceTier {
     name: String,
     keep: Vec<String>,
+    /// Features turned off beside the ones the tier turns off anyway. Left out when there are
+    /// none, because a Mac from before [`crate::protocol::FEATURE_SERVICE_EXCEPT`] refuses it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    except: Vec<String>,
+}
+
+/// Sorted, known and each once.
+fn features(mut names: Vec<String>) -> Result<Vec<String>, bool> {
+    if names.len() > FEATURES.len() || names.iter().any(|key| !FEATURES.contains(&key.as_str())) {
+        return Err(false);
+    }
+    names.sort_unstable();
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(true);
+    }
+    Ok(names)
 }
 
 impl ServiceTier {
-    pub fn new(name: &str, mut keep: Vec<String>) -> Result<Self, &'static str> {
+    pub fn new(name: &str, keep: Vec<String>) -> Result<Self, &'static str> {
         if !matches!(name, "stock" | "lean" | "slim") {
             return Err("--service-tier needs stock, lean or slim");
         }
         if name == "stock" && !keep.is_empty() {
             return Err("--keep requires --service-tier lean or slim");
         }
-        if keep.len() > FEATURES.len() || keep.iter().any(|key| !FEATURES.contains(&key.as_str())) {
-            return Err("--keep needs comma-separated feature names such as push,photos");
-        }
-        keep.sort_unstable();
-        if keep.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err("list each --keep feature only once");
-        }
+        let keep = features(keep).map_err(|twice| match twice {
+            true => "list each --keep feature only once",
+            false => "--keep needs comma-separated feature names such as push,photos",
+        })?;
         Ok(Self {
             name: name.into(),
             keep,
+            except: Vec::new(),
         })
+    }
+
+    /// The tier with `except` turned off as well.
+    pub fn without(name: &str, except: Vec<String>) -> Result<Self, &'static str> {
+        let mut tier = Self::new(name, Vec::new())?;
+        if name == "stock" && !except.is_empty() {
+            return Err("--except requires --service-tier lean or slim");
+        }
+        tier.except = features(except).map_err(|twice| match twice {
+            true => "list each --except feature only once",
+            false => "--except needs comma-separated feature names such as push,photos",
+        })?;
+        Ok(tier)
+    }
+
+    /// What a caller asks a hub for: a name with `keep`, with `except`, or alone.
+    pub fn asked(value: &Value) -> Result<Self, &'static str> {
+        const SHAPE: &str =
+            "serviceTier needs a name (stock, lean or slim) and at most one of keep and except.";
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            name: String,
+            keep: Option<Vec<String>>,
+            except: Option<Vec<String>>,
+        }
+        if !value.is_object() {
+            return Err(SHAPE);
+        }
+        let fields = Fields::deserialize(value).map_err(|_| SHAPE)?;
+        match (fields.keep, fields.except) {
+            (Some(_), Some(_)) => Err(SHAPE),
+            (keep, None) => Self::new(&fields.name, keep.unwrap_or_default()),
+            (None, Some(except)) => Self::without(&fields.name, except),
+        }
+        .map_err(|_| SHAPE)
     }
 
     pub fn parse(value: &Value) -> Result<Self, &'static str> {
@@ -64,10 +136,16 @@ impl ServiceTier {
         struct Fields {
             name: String,
             keep: Vec<String>,
+            #[serde(default)]
+            except: Vec<String>,
         }
         let fields =
             Fields::deserialize(value).map_err(|_| "expected serviceTier with name and keep")?;
-        Self::new(&fields.name, fields.keep)
+        match (fields.keep.is_empty(), fields.except.is_empty()) {
+            (_, true) => Self::new(&fields.name, fields.keep),
+            (true, false) => Self::without(&fields.name, fields.except),
+            (false, false) => Err("serviceTier takes keep or except, not both"),
+        }
     }
 
     /// Reads a list of feature names separated by commas, as `--keep` takes it.
@@ -92,6 +170,40 @@ impl ServiceTier {
         &self.name
     }
 
+    /// Whether only a Mac that lists [`crate::protocol::FEATURE_SERVICE_EXCEPT`] takes it.
+    pub fn has_except(&self) -> bool {
+        !self.except.is_empty()
+    }
+
+    /// Whether it asks for the tier as it is, without `keep` or `except`.
+    pub fn is_plain(&self) -> bool {
+        self.keep.is_empty() && self.except.is_empty()
+    }
+
+    /// Whether a device of this kind can run the tier with the features it names. An Android
+    /// emulator turns off nothing beyond the tier, and whether it takes tiers at all is its Mac's
+    /// word ([`crate::protocol::FEATURE_ANDROID_TIERS`]).
+    pub fn fits(&self, kind: &str, platform: &str, version: &str) -> bool {
+        let named = |names: &[&str], known: &str| names.contains(&known);
+        match kind {
+            "simulator" => {
+                Self::supported(platform, version)
+                    && !self
+                        .keep
+                        .iter()
+                        .chain(&self.except)
+                        .any(|name| named(&EMULATOR[SHARED..], name))
+            }
+            "emulator" => {
+                platform.eq_ignore_ascii_case("android")
+                    && self.except.is_empty()
+                    && self.keep.iter().all(|name| named(&EMULATOR, name))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a simulator of this system has service tiers.
     pub fn supported(platform: &str, version: &str) -> bool {
         if !matches!(platform, "iOS" | "iPadOS") {
             return false;
@@ -143,6 +255,63 @@ mod tests {
     }
 
     #[test]
+    fn a_tier_fits_a_device_that_has_what_it_names() {
+        let slim = |keep: &[&str]| {
+            ServiceTier::new("slim", keep.iter().map(|name| name.to_string()).collect()).unwrap()
+        };
+        let simulator = |tier: &ServiceTier| tier.fits("simulator", "iOS", "26.0");
+        let emulator = |tier: &ServiceTier| tier.fits("emulator", "android", "15");
+        for (keep, on_simulator, on_emulator) in [
+            (&[][..], true, true),
+            (&["maps", "photos"], true, true),
+            (&["push"], true, false),
+            (&["youtube"], false, true),
+            (&["push", "youtube"], false, false),
+        ] {
+            assert_eq!(simulator(&slim(keep)), on_simulator, "{keep:?}");
+            assert_eq!(emulator(&slim(keep)), on_emulator, "{keep:?}");
+        }
+        let less = ServiceTier::without("lean", vec!["photos".into()]).unwrap();
+        assert!(simulator(&less) && !emulator(&less));
+        assert!(!slim(&[]).fits("simulator", "iOS", "18.4"));
+        assert!(!slim(&[]).fits("emulator", "iOS", "26.0"));
+        assert!(!slim(&[]).fits("physical", "android", "15"));
+    }
+
+    #[test]
+    fn swift_knows_the_same_features() {
+        let swift = include_str!(
+            "../../../../../Packages/TetherCore/Sources/TetherCore/DeviceManagement.swift"
+        );
+        let (_, rest) = swift.split_once("enum Feature:").unwrap();
+        let (cases, rest) = rest.split_once("/// The features an Android").unwrap();
+        let mut known: Vec<String> = cases
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("case "))
+            .flat_map(|line| match line.split_once(" = ") {
+                Some((_, name)) => vec![name.trim_matches('"').to_owned()],
+                None => line.split(", ").map(str::to_owned).collect(),
+            })
+            .collect();
+        known.sort();
+        let mut ours = FEATURES.to_vec();
+        ours.sort_unstable();
+        assert_eq!(known, ours);
+        let (_, list) = rest.split_once("emulator: Set<Self> = [").unwrap();
+        let mut emulator: Vec<&str> = list
+            .split_once(']')
+            .unwrap()
+            .0
+            .split(',')
+            .filter_map(|name| name.trim().strip_prefix('.'))
+            .collect();
+        emulator.sort_unstable();
+        let mut ours = EMULATOR.to_vec();
+        ours.sort_unstable();
+        assert_eq!(emulator, ours);
+    }
+
+    #[test]
     fn wire_profile_is_canonical_and_closed() {
         for feature in FEATURES {
             assert!(ServiceTier::new("slim", vec![feature.to_string()]).is_ok());
@@ -152,6 +321,8 @@ mod tests {
             json!(profile),
             json!({"name":"lean","keep":["mail","push"]})
         );
+        let less = json!({"name":"lean","keep":[],"except":["mail","photos"]});
+        assert_eq!(json!(ServiceTier::parse(&less).unwrap()), less);
         for invalid in [
             json!(null),
             json!({"name":"slim"}),
@@ -162,8 +333,35 @@ mod tests {
             json!({"name":"slim","keep":["com.apple.triald"]}),
             json!({"name":"other","keep":[]}),
             json!(["lean", []]),
+            json!({"name":"lean","keep":["push"],"except":["photos"]}),
+            json!({"name":"stock","keep":[],"except":["photos"]}),
         ] {
             assert!(ServiceTier::parse(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_caller_names_a_tier_alone_or_with_one_list() {
+        let asked = |value| ServiceTier::asked(&value).map(|tier| json!(tier));
+        assert_eq!(
+            asked(json!({"name":"lean"})),
+            Ok(json!({"name":"lean","keep":[]}))
+        );
+        assert_eq!(
+            asked(json!({"name":"slim","except":["push","mail"]})),
+            Ok(json!({"name":"slim","keep":[],"except":["mail","push"]}))
+        );
+        for bad in [
+            json!("lean"),
+            json!(["lean", null, null]),
+            json!({"keep":["push"]}),
+            json!({"name":"lean","keep":[],"except":[]}),
+            json!({"name":"stock","except":["push"]}),
+            json!({"name":"lean","except":["unknown"]}),
+            json!({"name":"lean","except":["push","push"]}),
+            json!({"name":"lean","extra":1}),
+        ] {
+            assert!(asked(bad.clone()).is_err(), "{bad}");
         }
     }
 }

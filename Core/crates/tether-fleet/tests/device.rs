@@ -13,15 +13,19 @@ use tether_hub_link::{
     WsByteStream,
     agent::{self, Reply},
     lease::{
-        self, Code, Feature,
+        self, Code, DeviceOperation, Feature,
+        commands::{self, CommandDevice},
         markers::HoldMarkers,
         ports::{Arrivals, PortDevice, Ports},
         scope::Io,
-        server::{self, Channel},
+        server::{self, Channel, LeaseDevice, Outcome},
         store::Store,
     },
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[path = "device/borrow.rs"]
+mod borrow;
 
 const TOKEN: &str = "device-token-private-value";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -82,6 +86,24 @@ struct Hub {
     real: Vec<String>,
     /// The hub and the Mac offer files and ports, kept in this folder.
     channel: Option<PathBuf>,
+    /// The hub books by what a device must be, and says which device a booking has.
+    books: bool,
+    /// The hub lends a device by its name, and makes a client wait in line.
+    lends: bool,
+    /// The hub also has a Mac install a system for a booking.
+    downloads: bool,
+    /// What the next answers about a booking say instead of the usual: fields of the receipt, or
+    /// with `http` a refusal of that status.
+    line: std::collections::VecDeque<Value>,
+    /// The ID of every booking made.
+    made: Vec<String>,
+    /// Closes the Mac's side of every attachment.
+    hang_up: bool,
+    /// How the Mac answers a save of the held device: it began, or why not. It closes without an
+    /// answer when unset.
+    save_answer: Option<Result<&'static str, &'static str>>,
+    /// What a booking's receipt says about its save, one after the other. The last one stays.
+    saves: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -89,6 +111,10 @@ struct Booking {
     lease: u64,
     max: u64,
     attached_at: Option<i64>,
+    /// What was asked for.
+    asked: Value,
+    /// The Mac was asked to save its device, and did not refuse.
+    given: bool,
 }
 
 type Shared = Arc<Mutex<Hub>>;
@@ -145,9 +171,41 @@ fn receipt(hub: &Hub, id: &str) -> Value {
         }
         .into()
     });
-    json!({"status":status,"revision":revision(),"leaseSeconds":booking.lease,
+    let mut receipt = json!({"status":status,"revision":revision(),"leaseSeconds":booking.lease,
         "maxLeaseSeconds":booking.max,"queueMs":12,
-        "expiresAt":booking.attached_at.map(|start| start + booking.lease as i64 + hub.skew)})
+        "expiresAt":booking.attached_at.map(|start| start + booking.lease as i64 + hub.skew)});
+    if hub.books {
+        let wanted = &booking.asked["match"];
+        let (letter, name, platform, kind) = if wanted["kind"] == "device" {
+            ('P', "lab-phone-1", "iOS", "physical")
+        } else if wanted["platform"] == "android" {
+            ('B', "Test Pixel", "Android", "emulator")
+        } else {
+            ('A', "Test iPhone", "iOS", "simulator")
+        };
+        receipt["sessionId"] = json!(session(letter));
+        receipt["device"] = json!({"name":name,"host":"Test Mac","platform":platform,
+            "kind":kind,"osVersion":"26.0","model":name});
+        let tier =
+            tether_hub_link::agent::services::ServiceTier::asked(&booking.asked["serviceTier"]);
+        receipt["serviceTier"] = json!({"asked":tier.ok()});
+    }
+    receipt
+}
+
+/// Keeps a new booking.
+fn make(hub: &mut Hub, id: &str, asked: Value) {
+    let lease = asked["leaseSeconds"].as_u64().unwrap_or(600);
+    let booking = Booking {
+        lease,
+        max: asked["maxLeaseSeconds"].as_u64().unwrap_or(lease),
+        attached_at: None,
+        asked: asked.clone(),
+        given: false,
+    };
+    hub.bookings.insert(id.to_owned(), booking);
+    hub.made.push(id.to_owned());
+    hub.creates.push(asked);
 }
 
 /// Starts the fake hub on a loopback port in a thread of its own.
@@ -248,6 +306,42 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                     (200, devices(hub.busy, &hub.row))
                 }
             }
+            ("GET", ["api", "v1", "token"]) if hub.books => (
+                200,
+                json!({"kind":"device","scope":"devices","pools":null,
+                "limits":{"leaseMax":7200},"hub":{"features":if hub.lends {
+                    match hub.downloads {
+                        true => json!([
+                            "booking-match",
+                            "booking-borrow",
+                            "booking-create",
+                            "booking-download"
+                        ]),
+                        false => json!(["booking-match", "booking-borrow", "booking-create"]),
+                    }
+                } else {
+                    json!(["booking-match"])
+                }}}),
+            ),
+            ("POST" | "GET", ["api", "v1", "bookings", id]) if !hub.line.is_empty() => {
+                let mut told = hub.line.pop_front().unwrap();
+                match told["http"].as_u64() {
+                    Some(code) => {
+                        told.as_object_mut().unwrap().remove("http");
+                        (code as u16, told)
+                    }
+                    None => {
+                        if method == "POST" {
+                            make(&mut hub, id, body);
+                        }
+                        let mut receipt = receipt(&hub, id);
+                        for (key, value) in told.as_object().unwrap() {
+                            receipt[key] = value.clone();
+                        }
+                        (200, receipt)
+                    }
+                }
+            }
             ("POST", ["api", "v1", "bookings", _])
                 if body["leaseSeconds"].as_u64() > hub.ceiling && hub.ceiling.is_some() =>
             {
@@ -266,22 +360,24 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                 (404, json!({"error":"No such booking."}))
             }
             ("POST", ["api", "v1", "bookings", id]) => {
-                let lease = body["leaseSeconds"].as_u64().unwrap_or(600);
-                let max = body["maxLeaseSeconds"].as_u64().unwrap_or(lease);
-                hub.bookings.insert(
-                    id.to_string(),
-                    Booking {
-                        lease,
-                        max,
-                        attached_at: None,
-                    },
-                );
-                hub.creates.push(body);
+                make(&mut hub, id, body);
                 (200, receipt(&hub, id))
             }
             ("GET", ["api", "v1", "bookings", id]) => match hub.error {
                 Some(code) => (code, json!({"error":"nope"})),
-                None => (200, receipt(&hub, id)),
+                None => {
+                    let mut reply = receipt(&hub, id);
+                    if hub.bookings[*id].given
+                        && let Some(save) = hub.saves.first().cloned()
+                    {
+                        reply["status"] = json!("completed");
+                        reply["baseline"] = save;
+                        if hub.saves.len() > 1 {
+                            hub.saves.remove(0);
+                        }
+                    }
+                    (200, reply)
+                }
             },
             ("POST", ["api", "v1", "bookings", _, "renew"]) if hub.renew_error.is_some() => (
                 hub.renew_error.unwrap(),
@@ -300,6 +396,10 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
             _ => (404, json!({"error":"not found"})),
         }
     };
+    // A hub answers a look at a booking that waits when something changes.
+    if reply["status"] == "pending" && target.contains("wait=") {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let body = reply.to_string();
     let response = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -313,8 +413,14 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
 async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: PathBuf) {
     let channel = Arc::new(Channel {
         store: Store::new(folder.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
-        device: None,
-        allow: vec![Feature::Files, Feature::Ports],
+        device: Some(Arc::new(Emulator)),
+        allow: vec![
+            Feature::Files,
+            Feature::Ports,
+            Feature::Commands,
+            Feature::Egress,
+        ],
+        pool_ports: None,
         cancel: Default::default(),
         stall: Duration::from_secs(5),
         operations: Default::default(),
@@ -322,7 +428,11 @@ async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: Path
         installs: Default::default(),
         on_device: Default::default(),
         markers: HoldMarkers::begin(&folder, "device").unwrap(),
-        ports: Some(Ports::new(Arc::new(Echo), Default::default())),
+        ports: Some(Ports::new(
+            Arc::new(Echo::default()),
+            Default::default(),
+            None,
+        )),
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(lease::MAX_STREAMS)),
     });
@@ -331,18 +441,75 @@ async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: Path
     while tasks.join_next().await.is_some() {}
 }
 
-struct Echo;
+/// An emulator whose shell knows a few words. `wait` runs until it is ended and then leaves the
+/// file it was given.
+struct Emulator;
+
+#[async_trait::async_trait]
+impl LeaseDevice for Emulator {
+    async fn run(&self, _: DeviceOperation, _: tokio_util::sync::CancellationToken) -> Outcome {
+        Code::Unsupported.into()
+    }
+
+    fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
+        Some(Arc::new(Emulator))
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandDevice for Emulator {
+    async fn run(
+        &self,
+        command: commands::Command,
+        output: tokio::sync::mpsc::Sender<commands::Output>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<u8, Code> {
+        use commands::Output;
+        if command.words[0] == "refuse" {
+            return Err(Code::NeedsApproval);
+        }
+        let _ = output.send(Output::Started).await;
+        match command.words[0].as_str() {
+            "cat" => {
+                for piece in command.input.chunks(lease::MAX_CHUNK) {
+                    let _ = output.send(Output::Stdout(piece.to_vec())).await;
+                }
+                let _ = output.send(Output::Stderr(b"read it\n".to_vec())).await;
+                Ok(7)
+            }
+            "slow" => Err(Code::CommandTimedOut),
+            _ => {
+                let _ = output.send(Output::Stdout(b"waiting\n".to_vec())).await;
+                cancel.cancelled().await;
+                std::fs::write(&command.words[1], b"ended").unwrap();
+                Err(Code::Ended)
+            }
+        }
+    }
+}
+
+/// Sends back what a port is told. A rule stays until it is ended.
+#[derive(Default)]
+struct Echo {
+    rules: Mutex<std::collections::HashMap<u16, Arrivals>>,
+}
 
 #[async_trait::async_trait]
 impl PortDevice for Echo {
-    async fn reverse(&self, port: u16, _: Arrivals) -> Result<(), Code> {
+    async fn reverse(&self, port: u16, arrivals: Arrivals) -> Result<(), Code> {
         if port == 8082 {
             return Err(Code::PortInUse);
         }
+        self.rules.lock().unwrap().insert(port, arrivals);
         Ok(())
     }
 
-    async fn end_reverse(&self, _: u16) -> Result<(), Code> {
+    async fn end_reverse(&self, port: u16) -> Result<(), Code> {
+        self.rules.lock().unwrap().remove(&port);
+        Ok(())
+    }
+
+    async fn set_proxy(&self, _: u16) -> Result<(), Code> {
         Ok(())
     }
 
@@ -364,6 +531,12 @@ impl PortDevice for Echo {
     }
 }
 
+async fn hung_up(hub: &Shared) {
+    while !hub.lock().unwrap().hang_up {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The Mac's side of an attachment. `press_key pagedown` takes three seconds; `press_key pageup`
 /// closes the connection without an answer.
 async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Shared, id: String) {
@@ -378,8 +551,11 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
         .await
         .unwrap();
     loop {
-        let Ok(request) = agent::receive::<agent::Request>(&mut stream, agent::MAX_REQUEST).await
-        else {
+        let request = tokio::select! {
+            request = agent::receive::<agent::Request>(&mut stream, agent::MAX_REQUEST) => request,
+            () = hung_up(&hub) => break,
+        };
+        let Ok(request) = request else {
             break;
         };
         {
@@ -397,6 +573,24 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
                 message: HOSTILE.into(),
             },
             ("press_key", Some("pageup")) => break,
+            (agent::SAVE_BASELINE, _) => {
+                let answer = hub.lock().unwrap().save_answer;
+                if let Some(Err(message)) = answer {
+                    let message = message.into();
+                    let refused = Reply::Failed { message };
+                    let _ = agent::send(&mut stream, &refused, agent::MAX_REPLY).await;
+                    continue;
+                }
+                if let Some(booking) = hub.lock().unwrap().bookings.get_mut(&id) {
+                    booking.given = true;
+                }
+                if let Some(Ok(text)) = answer {
+                    let text = text.into();
+                    let began = Reply::Done { text };
+                    let _ = agent::send(&mut stream, &began, agent::MAX_REPLY).await;
+                }
+                break;
+            }
             // A reason this client has never heard of, as a newer Mac may send.
             ("press_key", Some("escape")) => Reply::Failed {
                 message: "ack_lost_later: the device did not say what happened.".into(),
@@ -412,7 +606,11 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
                 data: PNG.into(),
             },
             (lease::TOOL, _) if hub.lock().unwrap().channel.is_some() => Reply::Done {
-                text: json!({"key":"k".repeat(43),"allow":["files","ports"]}).to_string(),
+                text: json!({
+                    "key":"k".repeat(43),
+                    "allow":["files","ports","commands","egress"]
+                })
+                .to_string(),
             },
             ("disconnect_device", _) => {
                 let _ = agent::send(&mut stream, &Reply::Released, agent::MAX_REPLY).await;
@@ -677,6 +875,70 @@ fn a_whole_session_runs_one_command_per_action_and_ends_for_good() {
     // The ended name may be connected again.
     machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
     machine.check_files_hold_no_token();
+}
+
+#[test]
+fn device_env_names_the_held_session_for_a_shell_and_nothing_after_it_ends() {
+    let (origin, _hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
+    let status = machine.status("phone");
+    let booking = status["bookingId"].as_str().unwrap();
+
+    let block = machine.expect(&["device", "env"], 0);
+    assert_eq!(
+        block,
+        format!(
+            "export TETHER_FLEET_DEVICE='phone'\nexport TETHER_FLEET_SESSION='{}'\n\
+             export TETHER_FLEET_BOOKING='{booking}'\nexport TETHER_HUB_URL='{origin}'\n\
+             export TETHER_PLATFORM='ios'\n",
+            session('A')
+        )
+    );
+    // A shell reads the block and gets the values.
+    let read = Command::new("/bin/sh")
+        .args(["-c", &format!("{block}printf %s \"$TETHER_FLEET_DEVICE\"")])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(read.stdout, b"phone");
+
+    let fish = machine.expect(&["device", "env", "phone", "--shell", "fish"], 0);
+    assert!(fish.contains("set -gx TETHER_PLATFORM 'ios'\n"), "{fish}");
+    let powershell = machine.expect(&["device", "env", "--shell", "powershell"], 0);
+    assert!(
+        powershell.contains("$env:TETHER_PLATFORM = 'ios'\n"),
+        "{powershell}"
+    );
+    for form in [
+        &["device", "env", "--json"][..],
+        &["device", "env", "--shell", "json"],
+    ] {
+        let object: Value = serde_json::from_str(&machine.expect(form, 0)).unwrap();
+        assert_eq!(object["TETHER_FLEET_SESSION"], session('A'));
+        assert_eq!(object["TETHER_HUB_URL"], origin.as_str());
+    }
+    let unknown = machine.expect(&["device", "env", "--shell", "cmd"], 2);
+    assert!(
+        unknown.contains("sh, fish, powershell or json"),
+        "{unknown}"
+    );
+    machine.expect(&["device", "env", "tablet"], 9);
+
+    // An ended session writes nothing a shell could run.
+    machine.expect(&["device", "disconnect"], 0);
+    let (code, stdout, stderr) = machine.run(&["device", "env", "phone"]);
+    assert_eq!((code, stdout.as_str()), (8, ""), "{stderr}");
+    assert!(stderr.contains("phone has ended"), "{stderr}");
+
+    // The hub lists the system's version beside the platform; the variable has the platform alone.
+    machine.expect(&["device", "connect", "pixel", "--platform", "android"], 0);
+    let block = machine.expect(&["device", "env", "pixel"], 0);
+    assert!(
+        block.contains("export TETHER_PLATFORM='android'\n"),
+        "{block}"
+    );
+    machine.expect(&["device", "disconnect", "pixel"], 0);
 }
 
 #[test]
@@ -1033,6 +1295,55 @@ fn every_action_of_the_guide_reaches_the_mac() {
     assert_eq!(hub.lock().unwrap().tools.len(), before);
 }
 
+/// A build named by a web address is refused, or fails to download, before anything is booked.
+#[test]
+fn an_install_url_that_cannot_be_fetched_holds_no_device() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let address = "https://127.0.0.1:1/app.apk";
+    for (words, sentence) in [
+        (
+            &["--install-url", address][..],
+            "--install-url needs --allow-installs",
+        ),
+        (
+            &["--allow-installs", "--sha256", "abc"][..],
+            "--sha256 goes with --install-url",
+        ),
+        (
+            &[
+                "--allow-installs",
+                "--install-url",
+                "http://127.0.0.1/app.apk",
+            ][..],
+            "Give an https address",
+        ),
+        (
+            &["--allow-installs", "--install-url", address][..],
+            "--allow-private-downloads",
+        ),
+        (
+            &[
+                "--allow-installs",
+                "--allow-private-downloads",
+                "--install-url",
+                address,
+            ][..],
+            "Could not connect to the server",
+        ),
+    ] {
+        let mut args = vec!["device", "connect", "phone"];
+        args.extend(words);
+        let (code, stdout, stderr) = machine.run(&args);
+        assert_ne!(code, 0, "{words:?}");
+        let said = format!("{stdout}{stderr}");
+        assert!(said.contains(sentence), "{words:?}: {said}");
+    }
+    let hub = hub.lock().unwrap();
+    assert!(hub.bookings.is_empty());
+    assert_eq!(hub.attaches, 0);
+}
+
 #[test]
 fn files_and_ports_go_through_the_holds_own_channel() {
     use std::io::{Read, Write};
@@ -1111,10 +1422,393 @@ fn files_and_ports_go_through_the_holds_own_channel() {
     let missing = machine.expect(&["device", "reverse", "--close", "8081"], 1);
     assert!(missing.contains("(no_rule)"), "{missing}");
 
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let port = format!("{port}:9000");
+    let refused = machine.expect(&["device", "forward", &port, "--json"], 2);
+    assert!(refused.contains("local_port_in_use"), "{refused}");
+
     // The forwarded port closes with the hold.
     machine.expect(&["device", "disconnect"], 0);
     assert!(matches!(program.read(&mut read), Ok(0) | Err(_)));
     assert!(std::net::TcpStream::connect(("127.0.0.1", local)).is_err());
+}
+
+#[test]
+fn a_port_leads_to_another_host_only_when_the_hold_was_given_it() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    machine.expect(&["device", "connect", "plain", "--allow-ports"], 0);
+    let refused = machine.expect(&["device", "reverse", "8081:api.internal:443"], 2);
+    assert!(refused.contains("--allow-hosts"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+
+    let wide = [
+        "device",
+        "connect",
+        "wide",
+        "--allow-ports",
+        "--allow-hosts",
+        "*",
+    ];
+    let refused = machine.expect(&wide, 2);
+    assert!(refused.contains("only wildcard"), "{refused}");
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--allow-ports",
+        "--allow-hosts",
+        "api.internal:443",
+    ];
+    let connected = machine.expect(&connect, 0);
+    assert!(
+        connected.contains("allow-ports, allow-hosts"),
+        "{connected}"
+    );
+    let refused = machine.expect(&["device", "reverse", "8081:api.internal:80"], 2);
+    assert!(
+        refused.contains("does not name api.internal:80"),
+        "{refused}"
+    );
+    // Opening the rule looks nothing up.
+    machine.expect(&["device", "reverse", "8081:api.internal:443"], 0);
+    let rules = machine.expect(&["device", "ports"], 0);
+    assert!(
+        rules.contains(
+            "localhost:8081 on the device leads to api.internal:443 through this computer"
+        ),
+        "{rules}"
+    );
+    machine.expect(&["device", "disconnect"], 0);
+}
+
+#[test]
+fn an_emulators_traffic_comes_here_only_when_the_hold_was_given_it() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    let alone = ["device", "connect", "alone", "--allow-egress"];
+    let refused = machine.expect(&alone, 2);
+    assert!(refused.contains("requires --allow-ports"), "{refused}");
+    machine.expect(&["device", "connect", "plain", "--allow-ports"], 0);
+    let refused = machine.expect(&["device", "egress", "on"], 2);
+    assert!(refused.contains("--allow-egress"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--allow-ports",
+        "--allow-egress",
+        "--allow-hosts",
+        "api.internal",
+    ];
+    let connected = machine.expect(&connect, 0);
+    assert!(connected.contains("allow-egress"), "{connected}");
+    machine.expect(&["device", "egress", "sideways"], 2);
+    let on = machine.expect(&["device", "egress", "on"], 0);
+    let sentence = "the emulator's web traffic goes through this computer";
+    assert!(on.contains(sentence), "{on}");
+    let again = machine.expect(&["device", "egress", "on"], 1);
+    assert!(again.contains("(rule_exists)"), "{again}");
+    let rules = machine.expect(&["device", "ports"], 0);
+    assert!(rules.contains(&format!("open  {sentence}")), "{rules}");
+    machine.expect(&["device", "egress", "off"], 0);
+    let missing = machine.expect(&["device", "egress", "off"], 1);
+    assert!(missing.contains("(no_rule)"), "{missing}");
+    machine.expect(&["device", "disconnect"], 0);
+}
+
+#[test]
+fn a_port_command_after_the_hold_ended_says_why() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    machine.expect(&["device", "connect", "phone", "--allow-ports"], 0);
+    machine.expect(&["device", "reverse", "8081"], 0);
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.status = Some("expired".into());
+        hub.hang_up = true;
+    }
+    // Long enough for the connection to close. Whether the command or the holder's own check
+    // meets the end first, the answer carries its reason.
+    thread::sleep(Duration::from_millis(500));
+    let refused = machine.expect(&["device", "ports"], 8);
+    assert!(refused.contains("time limit"), "{refused}");
+}
+
+#[test]
+fn commands_inside_the_device_reach_the_mac_with_their_permission() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "plain"], 0);
+    for (words, option) in [
+        ("apps", "--allow-device-changes"),
+        ("settings", "--allow-device-changes"),
+        ("logs", "--allow-logs"),
+        ("shell -- id", "--allow-guest-commands"),
+        ("save-baseline shop@1 --yes", "--allow-save-baseline"),
+    ] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        let refused = machine.expect(&args, 2);
+        assert!(refused.contains(option), "{refused}");
+    }
+    machine.expect(&["device", "disconnect"], 0);
+    assert_eq!(
+        hub.lock().unwrap().tools,
+        ["disconnect_device"],
+        "a refused command reached the Mac"
+    );
+
+    let connected = machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--allow-device-changes",
+            "--allow-logs",
+        ],
+        0,
+    );
+    assert!(
+        connected.contains("allow-device-changes, allow-logs"),
+        "{connected}"
+    );
+    let app = "com.example.lakeside";
+    for (words, tool, arguments) in [
+        ("apps --system", "list_apps", json!({"include_system":true})),
+        (
+            "uninstall com.example.lakeside",
+            "uninstall_app",
+            json!({"bundle_id":app}),
+        ),
+        (
+            "permissions grant photos com.example.lakeside",
+            "set_app_permission",
+            json!({"bundle_id":app,"service":"photos","action":"grant"}),
+        ),
+        (
+            "defaults com.example.lakeside set tour false",
+            "set_user_default",
+            json!({"bundle_id":app,"key":"tour","value":false}),
+        ),
+        (
+            "settings set appearance dark",
+            "set_device_setting",
+            json!({"setting":"appearance","value":"dark"}),
+        ),
+        (
+            "location set 59.5,18.5",
+            "set_location",
+            json!({"latitude":59.5,"longitude":18.5}),
+        ),
+        (
+            "biometric face-id match",
+            "simulate_biometric",
+            json!({"sensor":"face_id","action":"match"}),
+        ),
+        (
+            "sms 5550100 Hello there",
+            "incoming_sms",
+            json!({"number":"5550100","text":"Hello there"}),
+        ),
+        (
+            "logs --process Lakeside",
+            "read_logs",
+            json!({"process":"Lakeside"}),
+        ),
+        (
+            "crash --latest",
+            "read_crash_report",
+            json!({"latest":true}),
+        ),
+    ] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        machine.expect(&args, 0);
+        let hub = hub.lock().unwrap();
+        assert_eq!(hub.tools.last().unwrap(), tool, "{words}");
+        assert_eq!(hub.arguments.last().unwrap(), &arguments, "{words}");
+    }
+    assert_eq!(
+        machine.status("phone")["lastAction"]["action"],
+        "device crash"
+    );
+    // Refused before anything reaches the Mac.
+    let before = hub.lock().unwrap().tools.len();
+    for words in [
+        "uninstall ../lakeside",
+        "permissions grant photos",
+        "settings set posture folded",
+        "logs --last 0",
+        "apps extra",
+    ] {
+        let mut args = vec!["device"];
+        args.extend(words.split(' '));
+        machine.expect(&args, 2);
+    }
+    assert_eq!(hub.lock().unwrap().tools.len(), before);
+}
+
+#[test]
+fn a_shell_command_passes_bytes_and_ends_with_its_caller_or_the_hold() {
+    use std::io::{BufRead, BufReader, Write};
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+    machine.expect(&["device", "connect", "phone", "--allow-guest-commands"], 0);
+
+    // Both streams byte for byte, more than one piece of them, and the command's own status.
+    let input: Vec<u8> = (0..200_000_u32).map(|n| (n % 256) as u8).collect();
+    let mut child = machine
+        .fleet(&["device", "shell", "--stdin", "--", "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert_eq!(done.status.code(), Some(7));
+    assert!(done.stdout == input, "the output came back changed");
+    assert_eq!(done.stderr, b"read it\n");
+    assert_eq!(
+        machine.status("phone")["lastAction"]["action"],
+        "device shell"
+    );
+
+    // Its own failures say so, with a code.
+    let slow = machine.expect(&["device", "shell", "--", "slow"], 1);
+    assert!(slow.contains("(command_timed_out)"), "{slow}");
+    let (code, stdout, stderr) = machine.run(&["device", "shell", "--json", "--", "refuse"]);
+    assert_eq!((code, stdout.as_str()), (7, ""), "{stderr}");
+    let refused: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(refused["code"], "needs_approval");
+    assert_eq!(refused["outcome"], "declined");
+
+    let wait = |name: &str| {
+        let left = machine.root.path().join(name);
+        let mut child = machine
+            .fleet(&["device", "shell", "--", "wait", left.to_str().unwrap()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "waiting\n");
+        (child, left)
+    };
+    // Control-C ends the command in the emulator and leaves the hold.
+    let (mut child, left) = wait("interrupted");
+    Command::new("/bin/kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    child.wait().unwrap();
+    wait_until(Duration::from_secs(60), "the command to end", || {
+        left.exists()
+    });
+    wait_until(Duration::from_secs(60), "the next command to run", || {
+        machine.run(&["device", "shell", "--", "cat"]).0 == 7
+    });
+    // The end of the hold ends it too, and its caller hears that nobody knows how it went.
+    let (child, left) = wait("released");
+    machine.expect(&["device", "disconnect"], 0);
+    let ended = child.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(8));
+    assert!(String::from_utf8_lossy(&ended.stderr).contains("device shell"));
+    wait_until(Duration::from_secs(60), "the command to end", || {
+        left.exists()
+    });
+}
+
+#[test]
+fn a_saved_device_ends_the_hold_and_the_command_waits_for_the_outcome() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let saving = json!({"asked":"shop@1","state":"saving"});
+    let connect = || {
+        machine.expect(&["device", "connect", "prep", "--allow-save-baseline"], 0);
+    };
+    let save = |words: &[&str], code: i32| {
+        machine.expect(&[&["device", "save-baseline"][..], words].concat(), code)
+    };
+    connect();
+    // Nothing is asked of the Mac without a yes, a version's name and a wait that makes sense.
+    let unasked = save(&["shop@1"], 2);
+    assert!(unasked.contains("--yes"), "{unasked}");
+    assert!(
+        unasked.contains("Every token whose pool has the saved device"),
+        "{unasked}"
+    );
+    let unasked = save(&["shop@1", "--json"], 2);
+    let problem: Value = serde_json::from_str(&unasked).unwrap();
+    assert!(problem["message"].as_str().unwrap().contains("--yes"));
+    save(&["shop", "--yes"], 2);
+    save(&["shop@1", "--yes", "--wait", "0"], 2);
+    assert!(hub.lock().unwrap().tools.is_empty());
+
+    // A refusal keeps the hold.
+    hub.lock().unwrap().save_answer = Some(Err(agent::SAVE_NAME));
+    let refused = save(&["shop@1", "--yes"], 10);
+    assert!(refused.contains("the hold goes on"), "{refused}");
+    assert_eq!(machine.status("prep")["state"], "held");
+
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.save_answer = Some(Ok(agent::SAVE_BEGAN));
+        hub.saves = vec![
+            saving.clone(),
+            json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"}),
+        ];
+    }
+    let saved = save(&["shop@1", "--yes", "--wait", "30"], 0);
+    assert!(saved.contains("Saved shop@1 (sha256:0a1b)."), "{saved}");
+    let ended = machine.wait_for("prep", "ended", Duration::from_secs(10));
+    assert!(
+        ended["reason"].as_str().unwrap().contains("shop@1"),
+        "{ended}"
+    );
+    // The Mac hears the name alone: how long the command waits is its own business.
+    let sent = hub.lock().unwrap().arguments.last().cloned();
+    assert_eq!(sent, Some(json!({"name":"shop@1"})));
+
+    // The Mac could not save it.
+    hub.lock().unwrap().saves =
+        vec![json!({"asked":"shop@1","state":"failed","reason":"not_quiet"})];
+    connect();
+    let failed = save(&["shop@1", "--yes", "--json"], 1);
+    assert!(failed.contains("baseline_save_failed"), "{failed}");
+    assert!(failed.contains("still busy"), "{failed}");
+
+    // The wait ends first: the outcome is open, and the save goes on.
+    hub.lock().unwrap().saves = vec![saving];
+    connect();
+    let open = save(&["shop@1", "--yes", "--wait", "1"], 8);
+    assert!(open.contains("bookings status"), "{open}");
+
+    // The answer was lost, and the receipt says that it was saved.
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.save_answer = None;
+        hub.saves = vec![json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"})];
+    }
+    connect();
+    save(&["shop@1", "--yes"], 0);
+
+    // The connection broke before the request: the hub knows of no save.
+    hub.lock().unwrap().saves = Vec::new();
+    connect();
+    let unknown = save(&["shop@1", "--yes"], 8);
+    assert!(unknown.contains("knows of no save"), "{unknown}");
 }
 
 #[test]
@@ -1209,7 +1903,7 @@ fn the_idle_limit_of_the_hub_explains_the_end_and_shows_in_status() {
             Booking {
                 lease: 60,
                 max: 60,
-                attached_at: None,
+                ..Booking::default()
             },
         );
     }
@@ -1293,6 +1987,8 @@ fn a_lab_phone_is_held_only_when_asked_for_and_without_a_booking() {
             "--physical",
             "--lease-seconds",
             "20",
+            "--allow-installs",
+            "--allow-clear-state",
         ],
         0,
     );
@@ -1300,6 +1996,26 @@ fn a_lab_phone_is_held_only_when_asked_for_and_without_a_booking() {
     assert_eq!(status["physical"], true, "{status}");
     assert_eq!(status["device"], "lab-phone-1");
     assert!(status.get("bookingId").is_none(), "{status}");
+    // Apps come and go; the phone itself is left running.
+    machine.expect(&["device", "install", "7"], 0);
+    machine.expect(&["device", "uninstall", "com.example.Lakeside"], 0);
+    {
+        let hub = hub.lock().unwrap();
+        assert!(
+            hub.tools
+                .ends_with(&["install_app".into(), "uninstall_app".into()])
+        );
+        assert_eq!(
+            hub.arguments.last().unwrap(),
+            &json!({"bundle_id":"com.example.Lakeside"})
+        );
+    }
+    for verb in ["boot", "shutdown"] {
+        let refused = machine.expect(&["device", verb], 2);
+        assert!(refused.contains("never started"), "{refused}");
+    }
+    let refused = machine.expect(&["device", "restart", "7"], 2);
+    assert!(refused.contains("never started"), "{refused}");
     machine.expect(&["device", "tap", "--x", "1", "--y", "2"], 0);
     // Longer than one look at the listing: it says the phone is busy, and the hold goes on.
     thread::sleep(Duration::from_secs(3));
@@ -1354,8 +2070,12 @@ fn a_lab_phone_is_refused_by_a_hub_without_them_and_with_options_it_cannot_have(
     for option in [
         &["--boot"][..],
         &["--keep"],
-        &["--allow-installs"],
         &["--allow-ports"],
+        &["--allow-device-changes"],
+        &["--allow-logs"],
+        &["--allow-guest-commands"],
+        &["--allow-save-baseline"],
+        &["--create"],
         &["--kind", "simulator"],
     ] {
         let mut args = vec!["device", "connect", "lab", "--physical"];
@@ -1837,4 +2557,174 @@ fn type_reads_text_from_stdin_or_a_file_and_keeps_it_out_of_the_process_list() {
         hub.lock().unwrap().typed,
         ["pass word from stdin", "from a file", "plain"]
     );
+}
+
+#[test]
+fn the_hub_chooses_the_device_in_one_booking() {
+    let (origin, hub) = start_hub();
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.row = json!({"idleTimeoutSeconds":90});
+    }
+    let machine = Machine::new(&origin);
+    let held = machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "android",
+            "--tag",
+            "ci",
+            "--label",
+            "Checkout, PR 42",
+            "--wait",
+            "5",
+        ],
+        0,
+    );
+    // The answer and the record name what the hub chose, not what was asked for.
+    assert!(held.contains("Test Pixel (Android 26.0)"), "{held}");
+    assert!(held.contains(&session('B')), "{held}");
+    let status = machine.status("phone");
+    assert_eq!(status["sessionId"], session('B'));
+    assert_eq!(status["idleLimitSeconds"], 90);
+    machine.expect(&["device", "key", "return"], 0);
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    // Alone, --keep renews up to the longest booking the hub allows.
+    machine.expect(&["device", "connect", "long", "--keep"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!(
+        hub.creates[0],
+        json!({"match":{"platform":"android","require":"tag=ci"},
+            "label":"Checkout, PR 42","waitSeconds":5})
+    );
+    assert_eq!(hub.creates[1]["maxLeaseSeconds"], 7200);
+    assert_eq!((hub.creates.len(), hub.attaches), (2, 2));
+    assert_eq!(hub.tools[0], "press_key");
+}
+
+#[test]
+fn a_service_tier_is_booked_and_the_device_started_in_it_once_held() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().books = true;
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--service-tier",
+            "lean",
+            "--service-except",
+            "push",
+        ],
+        0,
+    );
+    let tier = json!({"name":"lean","except":["push"]});
+    let started = json!({"admission":"immediate",
+        "serviceTier":{"name":"lean","keep":[],"except":["push"]}});
+    {
+        let hub = hub.lock().unwrap();
+        assert_eq!(hub.creates[0]["serviceTier"], tier);
+        assert_eq!(hub.tools, ["boot_device"]);
+        assert_eq!(hub.arguments[0], started);
+    }
+    // A device named by its session takes the same, and so does a later start.
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    let id = session('A');
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "named",
+            "--session",
+            &id,
+            "--service-tier",
+            "stock",
+        ],
+        0,
+    );
+    machine.expect(&["device", "boot"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.creates[1]["sessionId"], id);
+    assert_eq!(hub.creates[1]["serviceTier"], json!({"name":"stock"}));
+    assert_eq!(
+        hub.arguments.last().unwrap()["serviceTier"]["name"],
+        "stock"
+    );
+}
+
+#[test]
+fn a_booking_is_attached_by_its_id_alone_and_a_lab_phone_is_booked_like_any_device() {
+    let (origin, hub) = start_hub();
+    let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.lab = true;
+        hub.bookings.insert(
+            booking.into(),
+            Booking {
+                lease: 60,
+                max: 60,
+                asked: json!({"match":{"platform":"android"}}),
+                ..Booking::default()
+            },
+        );
+    }
+    let machine = Machine::new(&origin);
+    machine.expect(&["device", "connect", "given", "--booking", booking], 0);
+    let status = machine.status("given");
+    assert_eq!(status["sessionId"], session('B'));
+    assert_eq!(status["bookingId"], booking);
+    // Whoever comes second does not get it, and does not end it for the first.
+    let late = machine.expect(&["device", "connect", "late", "--booking", booking], 10);
+    assert!(late.contains("already attached"), "{late}");
+    assert_eq!(hub.lock().unwrap().cancels, 0);
+    machine.expect(&["device", "elements", "--name", "given"], 0);
+    machine.expect(&["device", "disconnect", "given"], 0);
+
+    machine.expect(&["device", "connect", "lab", "--physical", "--keep"], 0);
+    let status = machine.status("lab");
+    assert_eq!(status["physical"], true, "{status}");
+    assert_eq!(status["device"], "lab-phone-1");
+    assert!(status["bookingId"].is_string(), "{status}");
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.creates.len(), 1);
+    assert_eq!(hub.creates[0]["match"], json!({"kind":"device"}));
+}
+
+#[test]
+fn a_hub_from_before_gets_no_request_it_would_misread() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    for option in [
+        &["--label", "Checkout"][..],
+        &["--service-tier", "lean"],
+        &["--form", "tablet"],
+        &["--session", &session('A'), "--label", "Checkout"],
+    ] {
+        let mut args = vec!["device", "connect", "phone"];
+        args.extend_from_slice(option);
+        let refused = machine.expect(&args, 10);
+        assert!(refused.contains("Update the hub"), "{refused}");
+    }
+    // Two ways to say which device.
+    let id = session('A');
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--session",
+            &id,
+            "--form",
+            "tablet",
+        ],
+        2,
+    );
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.attaches), (0, 0));
 }

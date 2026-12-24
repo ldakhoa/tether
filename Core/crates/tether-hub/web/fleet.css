@@ -57,7 +57,7 @@ h2 { font-size: 17px; margin: 0; }
 
 /* These fragments select pages, not scroll targets. Apply this before the
    dashboard mounts so WebKit leaves the page heading in view on direct links. */
-main > :is(#macs, #sessions, #builds, #runs, #resources, #profile, #team, #tokens, #hooks, #defaults) {
+main > :is(#macs, #sessions, #builds, #runs, #resources, #profile, #team, #tokens, #hooks, #defaults, #hub) {
   scroll-margin-block-start: 100svh;
 }
 

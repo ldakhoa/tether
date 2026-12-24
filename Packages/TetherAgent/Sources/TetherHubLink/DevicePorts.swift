@@ -17,8 +17,8 @@ public protocol DevicePorts: Sendable {
     /// The loopback port the adb daemon of emulator `id` answers on, while it runs.
     func adbPort(of id: String) async -> UInt16?
 
-    /// The daemon's `token` signed with this Mac's adb key.
-    func adbSign(_ token: Data) async -> Data?
+    /// The daemon's `token` signed with the adb key that emulator `id` trusts.
+    func adbSign(_ token: Data, for id: String) async -> Data?
 }
 
 final class DevicePortsBridge: FfiDevicePorts {
@@ -34,5 +34,5 @@ final class DevicePortsBridge: FfiDevicePorts {
 
     func adbPort(device: String) async -> UInt16? { await ports.adbPort(of: device) }
 
-    func adbSign(token: Data) async -> Data? { await ports.adbSign(token) }
+    func adbSign(device: String, token: Data) async -> Data? { await ports.adbSign(token, for: device) }
 }

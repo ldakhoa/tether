@@ -12,6 +12,8 @@ final class RegistryDeviceHost: FfiDeviceHost {
     private let jevAPIKey: @Sendable () async throws -> String?
     private let inputObserver: AgentInputObserver?
     private let holds: (any AgentDeviceHolds)?
+    /// Whether something other than a device session uses the device, such as a recording.
+    private let isBusy: @Sendable (DeviceID) async -> Bool
     /// The adapter of each device's current session, so the core and the app drive one session.
     private let sessions = Mutex<[String: SessionAdapter]>([:])
     /// The simulators agents made as temporary, so a Tether that crashed deletes them at its next
@@ -25,9 +27,10 @@ final class RegistryDeviceHost: FfiDeviceHost {
         temporary: TemporarySimulatorRecord = .standard,
         jevScope: @escaping @Sendable () -> JevScope = { .off },
         jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil,
-        holds: (any AgentDeviceHolds)? = nil
+        holds: (any AgentDeviceHolds)? = nil, isBusy: @escaping @Sendable (DeviceID) async -> Bool = { _ in false }
     ) {
         self.registry = registry
+        self.isBusy = isBusy
         self.gate = gate
         self.jevScope = jevScope
         self.jevAPIKey = jevAPIKey
@@ -38,6 +41,64 @@ final class RegistryDeviceHost: FfiDeviceHost {
 
     func capacity() async -> FfiMacCapacity? {
         await FfiMacCapacity(holds?.capacity() ?? registry.capacity.report())
+    }
+
+    func runningDevices() async -> [FfiRunningDevice] {
+        let devices = await registry.refresh()
+        let started = await registry.devicesStartedHere()
+        var running: [FfiRunningDevice] = []
+        for device in devices where device.isBooted && device.kind != .physical {
+            var use = await holds?.use(of: device.id.rawValue)
+            if use == nil, await isBusy(device.id) { use = Self.busy }
+            let system = device.platform == .android ? "Android" : device.platform.rawValue
+            running.append(FfiRunningDevice(
+                id: device.id.rawValue, name: device.name, os: "\(system) \(device.osVersion)",
+                registration: started.first { $0.device.id == device.id }?.token.uuidString,
+                usedBy: use?.text, useId: use?.id
+            ))
+        }
+        return running
+    }
+
+    /// The use of a device outside any session. One recording cannot be told from the next.
+    private static let busy = DeviceUse("being recorded or shown in a browser", id: "busy")
+
+    /// Whether a recording or a browser on the device ends with the use that was listed: when it
+    /// was that use, or belongs to the session that was, which still goes on.
+    private func endsBusy(_ useID: String?, on deviceID: String) async -> Bool {
+        guard let useID else { return false }
+        if useID == Self.busy.id { return true }
+        return await holds?.use(of: deviceID)?.id == useID
+    }
+
+    /// Everything the list said is checked again here: the device must still be the same start of
+    /// it, and nobody may use it but the one whose use was listed as `useId`.
+    func shutdownStarted(deviceId: String, registration: String, useId: String?) async throws {
+        let id = DeviceID(deviceId)
+        let mayBeBusy = await endsBusy(useId, on: deviceId)
+        try await stopping(for: .shutdownAll) {
+            do {
+                guard let token = UUID(uuidString: registration) else { throw DeviceKept.changed }
+                let stop: @Sendable () async throws -> Void = { [registry, isBusy] in
+                    if !mayBeBusy, await isBusy(id) { throw useId == nil ? DeviceKept.inUse : .takenOver }
+                    try await registry.shutdownStartedHere(id, requiring: token)
+                }
+                if let holds {
+                    try await holds.closing(deviceId, ending: useId, stop: stop)
+                } else {
+                    try await stop()
+                }
+            } catch let kept as DeviceKept {
+                // The end of a session that started the device shuts it down, which is all we want.
+                if kept == .changed, await registry.refresh().first(where: { $0.id == id })?.state == .shutdown { return }
+                let sentence = kept == .changed ? "it stopped or started again after it was listed." : kept.sentence
+                throw DeviceError.operationFailed(sentence)
+            }
+        }
+    }
+
+    func diskShortage() async -> String? {
+        registry.disk?.shortage()
     }
 
     func devices(refresh: Bool) async throws -> [FfiDevice] {
@@ -66,13 +127,25 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 
     func coldBoot(deviceId: String) async throws {
-        try await bridging { try await registry.boot(DeviceID(deviceId), options: BootOptions(coldBoot: true)) }
+        // A restart keeps the service tier the emulator ran with, while this Mac still accepts it.
+        let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
+        try await bridging {
+            let id = DeviceID(deviceId)
+            var options = before ?? BootOptions()
+            if (try? await registry.checkStart(id, options: options)) == nil { options = BootOptions() }
+            options.coldBoot = true
+            try await registry.boot(id, options: options)
+        }
     }
 
     func shutdown(deviceId: String) async throws {
         let id = DeviceID(deviceId)
-        if let device = await registry.devices().first(where: { $0.id == id }), device.kind == .simulator, device.isBooted {
-            let options = BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
+        if let device = await registry.devices().first(where: { $0.id == id }), device.kind != .physical, device.isBooted {
+            let options: BootOptions? = if device.kind == .simulator {
+                BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
+            } else {
+                device.serviceTier.map { BootOptions(serviceTier: $0) }
+            }
             stoppedAs.withLock { $0[deviceId] = options }
         }
         try await stopping { try await registry.shutdown(id) }

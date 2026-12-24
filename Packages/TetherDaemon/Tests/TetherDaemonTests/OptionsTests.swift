@@ -67,6 +67,15 @@ func rejectsInvalidArguments(arguments: [String]) {
         .decideIfAttended(open) == .allowedWithoutAsking)
 }
 
+@Test func commandsInAnEmulatorAreAllowedAheadByTheirNameOnly() {
+    let request = ApprovalRequest(
+        client: AgentClient(name: "Fleet agent"), tool: "run_in_guest", title: "Run commands?",
+        askedEveryTime: true, canStopAsking: false
+    )
+    #expect(DaemonApprovalPolicy(allowed: ["run_in_guest"]).automaticDecision(for: request) == .allowedEarlier)
+    #expect(DaemonApprovalPolicy(allowAll: true, allowed: ["open_url"]).automaticDecision(for: request) == nil)
+}
+
 @Test func agentsAreToldTheSocketOnlyWhenItIsNotTethersOwn() throws {
     let daemon = URL(filePath: "/Users/someone/tether/bin/tether-daemon")
     let plain = try DaemonOptions.parse([], environment: [:]).agentHelper(executable: daemon)

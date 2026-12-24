@@ -39,6 +39,7 @@ tether push com.example.app --title Hello     # a push notification on a simulat
 tether defaults com.example.app               # what the app saved in UserDefaults
 tether emulator duplicate "Pixel 9" "Clean"   # copy, edit or wipe a stopped emulator
 tether restart "Test iPhone"                  # a simulator or emulator, off and on again
+tether shutdown --all                         # every simulator and emulator Tether started (asks first)
 tether erase "Test iPhone"                    # every app and all its data (asks first)
 tether snapshots save "Signed in"             # a running emulator's state, to load back later
 tether audit --largest-text                   # accessibility problems on this screen
@@ -87,9 +88,10 @@ simulator the other way. See [Shared cache](devices.md#shared-cache).
 
 For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control
 token. An optional, separate `TETHER_HUB_RUN_TOKEN` records results on the same hub.
-For a dedicated iOS or iPadOS 18.5+ simulator, `--service-tier stock|lean|slim` overrides the
-Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
-tier or feature list restarts the simulator before the run.
+For a dedicated iOS or iPadOS 18.5+ simulator, or an Android emulator whose Mac [offers
+tiers](fleet-sessions.md#service-tiers-of-android-emulators), `--service-tier stock|lean|slim`
+overrides the Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
+tier or feature list restarts the device before the run.
 See [Running a flow](flows.md) for the file format, private inputs, reports, [live sharing](flows.md#sharing-a-live-run) and flow exit codes,
 and [A fleet](fleet.md) for team access, builds, reviews and the separate
 [fleet MCP server](fleet-runs.md#read-reports-from-an-agent). The latter uses
@@ -117,7 +119,7 @@ configure it only for an agent trusted to control the selected test device. Its 
 
 Run `tether unlock --device "Test iPhone"` to ask for an unlock. This sends the same
 `device_locked` request as MCP `request_user`. The person can use the [Mac mirror’s
-keypad or Touch ID](devices.md). Existing Automation permissions apply. The CLI takes no
+keypad or a saved passcode](devices.md). Existing Automation permissions apply. The CLI takes no
 passcode. A terminal handoff can ask the person to unlock the device manually. Check the
 screen after completion, and stop if the request is declined.
 
@@ -940,7 +942,8 @@ agents can keep running. A queued `tether boot` waits up to 30 seconds and repor
 See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full) for `tether serve --load-limit
 <percent|off>` and `--agent-devices <count|auto>`. Where the owner set
 [limits](fleet-sessions.md#limits-of-a-mac), a refusal begins with `ios_limit`, `android_limit`,
-`running_limit`, `memory_budget` or `agent_limit`. `tether status` shows how much runs and what stops the
+`running_limit`, `memory_budget` or `agent_limit`; with `low_memory` the Mac is
+[short of memory](fleet-sessions.md#when-memory-is-short). `tether status` shows how much runs and what stops the
 next start.
 [One person per device](fleet-sessions.md#one-person-per-device) explains how sessions work.
 

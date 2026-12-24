@@ -57,6 +57,9 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// The kinds of token `token create --kind` makes on the hub's own computer.
+const TOKEN_KINDS: [&str; 3] = ["view", "build", "device"];
+
 /// The options of these commands: their names, and whether each takes a value.
 pub const OPTIONS: &[(&str, bool)] = &[
     ("token", true),
@@ -70,6 +73,9 @@ pub const OPTIONS: &[(&str, bool)] = &[
     ("admin", false),
     ("name", true),
     ("days", true),
+    ("kind", true),
+    ("for", true),
+    ("pool", true),
     ("lines", true),
     ("since", true),
     ("after", true),
@@ -77,6 +83,9 @@ pub const OPTIONS: &[(&str, bool)] = &[
     ("by", true),
     ("set", true),
     ("clear", false),
+    ("level", true),
+    ("follow", false),
+    ("apply", false),
 ];
 
 /// Where a command runs. Some exist on one side only, because the other has them already.
@@ -87,6 +96,9 @@ pub enum Side {
     /// `tether-fleet admin`, on another one.
     Far,
 }
+
+/// What [`Call::path`]'s `baselines/remove` answers without `apply`: the Mac would be asked.
+pub const REMOVABLE: &str = "removable";
 
 /// How a request is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +165,8 @@ pub struct Command {
     call: Call,
     /// Whether the answer names a job to wait for.
     waits: bool,
+    /// Whether the answer is a stream that goes on.
+    follows: bool,
 }
 
 impl Eq for Command {}
@@ -162,11 +176,20 @@ pub fn begins(word: &str, side: Side) -> bool {
     matches!(
         word,
         "holds" | "release" | "settings" | "token" | "tokens" | "device" | "devices"
-    ) || (side == Side::Far
-        && matches!(
-            word,
-            "status" | "hosts" | "drain" | "resume" | "pools" | "events" | "usage"
-        ))
+    ) || (side == Side::Near && word == "account")
+        || (side == Side::Far
+            && matches!(
+                word,
+                "status"
+                    | "hosts"
+                    | "drain"
+                    | "resume"
+                    | "pools"
+                    | "events"
+                    | "usage"
+                    | "logs"
+                    | "baselines"
+            ))
 }
 
 /// One part of a path or query, with everything but plain characters escaped.
@@ -228,6 +251,7 @@ impl Command {
         let read = |path: &str| Self {
             call: Call::read(path),
             waits: false,
+            follows: false,
         };
         let far = side == Side::Far;
         Ok(match plain.as_slice() {
@@ -271,6 +295,7 @@ impl Command {
                 Self {
                     call: Call::post("admin/holds/release", body.into()),
                     waits: true,
+                    follows: false,
                 }
             }
             ["token", "list"] | ["tokens"] | ["tokens", "list"] => {
@@ -304,6 +329,34 @@ impl Command {
                 Self {
                     call: Call::post("admin/tokens/revoke", body.into()),
                     waits: false,
+                    follows: false,
+                }
+            }
+            ["token", "create"] if !far && value("admin").is_none() => {
+                allowed("token create", &["kind", "name", "for", "days", "pool"])?;
+                let kind = value("kind").filter(|kind| TOKEN_KINDS.contains(kind));
+                let (Some(kind), Some(name), Some(person)) = (kind, value("name"), value("for"))
+                else {
+                    return Err(format!(
+                        "Give --kind {}, --name <name> and --for <id or address>, or --admin, \
+                         --name <name> and --days <1 to {MAX_TOKEN_DAYS}>. A Mac's token comes \
+                         from host add.",
+                        TOKEN_KINDS.join("|")
+                    ));
+                };
+                let mut body = json!({"kind": kind, "name": name, "person": person});
+                if let Some(text) = value("days") {
+                    let days = text.parse::<u32>().ok();
+                    let days = days.filter(|days| (1..=365).contains(days));
+                    body["days"] = json!(days.ok_or("--days is a number from 1 to 365.")?);
+                }
+                if let Some(pool) = value("pool") {
+                    body["pool"] = json!(pool);
+                }
+                Self {
+                    call: Call::post("admin/tokens", body),
+                    waits: false,
+                    follows: false,
                 }
             }
             ["token", "create"] if !far => {
@@ -325,6 +378,7 @@ impl Command {
                 Self {
                     call: Call::post("admin/tokens", body),
                     waits: false,
+                    follows: false,
                 }
             }
             ["devices"] | ["device", "list"] => {
@@ -345,6 +399,7 @@ impl Command {
                 Self {
                     call: Call::put(path, json!({"tags": tags})),
                     waits: false,
+                    follows: false,
                 }
             }
             ["device", ..] => {
@@ -353,6 +408,17 @@ impl Command {
                      with neither to read the tags."
                         .into(),
                 );
+            }
+            ["account", "email", old, new] if !far => {
+                allowed("account email", &[])?;
+                Self {
+                    call: Call::post("admin/accounts/email", json!({"old": old, "new": new})),
+                    waits: false,
+                    follows: false,
+                }
+            }
+            ["account", ..] if !far => {
+                return Err("account takes email <address now> <new address>.".into());
             }
             ["status"] if far => {
                 allowed("status", &[])?;
@@ -366,38 +432,87 @@ impl Command {
                 allowed("pools", &[])?;
                 read("admin/pools")
             }
+            ["baselines"] | ["baselines", "list"] if far => {
+                allowed("baselines", &[])?;
+                read("admin/baselines")
+            }
+            ["baselines", "remove", id] if far => {
+                allowed("baselines remove", &["host", "apply"])?;
+                let host = value("host").ok_or("Say which pool: --host <mac>, from baselines.")?;
+                crate::baseline::version(id)?;
+                let body = json!({"baseline": id, "apply": value("apply").is_some()});
+                Self {
+                    call: Call::post(
+                        format!("admin/hosts/{}/baselines/remove", escaped(host)),
+                        body,
+                    ),
+                    waits: false,
+                    follows: false,
+                }
+            }
+            ["baselines", ..] if far => {
+                return Err(
+                    "baselines takes nothing, or remove <name@version> with --host <mac>.".into(),
+                );
+            }
             [action @ ("drain" | "resume"), host] if far => {
                 allowed(action, &[])?;
                 Self {
                     call: Call::post(format!("admin/hosts/{}/{action}", escaped(host)), json!({})),
                     waits: false,
+                    follows: false,
                 }
             }
-            [kind @ ("events" | "usage")] if far => {
-                let names: &[&str] = if *kind == "events" {
-                    &["lines", "since", "after", "event", "host"]
-                } else {
-                    &["since", "by"]
+            [kind @ ("events" | "usage" | "logs")] if far => {
+                // Each option, and what the hub calls it.
+                let (path, names): (&str, &[(&str, &str)]) = match *kind {
+                    "events" => (
+                        "operations/events",
+                        &[
+                            ("lines", "lines"),
+                            ("since", "since"),
+                            ("after", "after"),
+                            ("event", "event"),
+                            ("host", "host"),
+                        ],
+                    ),
+                    "usage" => ("operations/usage", &[("since", "since"), ("by", "by")]),
+                    _ => (
+                        "admin/logs",
+                        &[("since", "since"), ("level", "level"), ("lines", "limit")],
+                    ),
                 };
-                allowed(kind, names)?;
+                let follows = *kind == "events" && value("follow").is_some();
+                let mut options: Vec<&str> = names.iter().map(|(option, _)| *option).collect();
+                if *kind == "events" {
+                    options.push("follow");
+                }
+                allowed(kind, &options)?;
                 let query: Vec<String> = (names.iter())
-                    .filter_map(|name| Some(format!("{name}={}", escaped(value(name)?))))
+                    .filter_map(|(option, name)| {
+                        Some(format!("{name}={}", escaped(value(option)?)))
+                    })
                     .collect();
+                let path = if follows { "admin/events/stream" } else { path };
                 let mark = if query.is_empty() { "" } else { "?" };
-                read(&format!("operations/{kind}{mark}{}", query.join("&")))
+                Self {
+                    call: Call::read(format!("{path}{mark}{}", query.join("&"))),
+                    waits: false,
+                    follows,
+                }
             }
             _ if far => {
                 return Err(
                     "admin takes status, holds, release, hosts, drain <mac>, resume <mac>, pools, \
-                     device list, device tag <device>, tokens, tokens revoke, events, usage or \
-                     settings."
+                     baselines, baselines remove <name@version>, device list, device tag <device>, \
+                     tokens, tokens revoke, events, usage, logs or settings."
                         .into(),
                 );
             }
             ["token", ..] => {
-                return Err("token takes list, revoke or create --admin.".into());
+                return Err("token takes list, revoke or create.".into());
             }
-            _ => return Err("Say holds, release, settings, token or device.".into()),
+            _ => return Err("Say holds, release, settings, token, device or account.".into()),
         })
     }
 
@@ -414,6 +529,29 @@ impl Command {
             until: Instant::now() + RELEASE_WAIT,
             next: call,
         }
+    }
+
+    /// Whether the answer to [`Session::call`] is a stream of events that goes on, each to be
+    /// printed with [`Self::told`].
+    pub fn follows(&self) -> bool {
+        self.follows
+    }
+
+    /// One event of the stream as it is printed: a line of JSON, or the line the hub wrote for
+    /// it. None for what is no event.
+    pub fn told(&self, data: &str, json: bool) -> Option<String> {
+        let mut event: Value = serde_json::from_str(data).ok()?;
+        let text = event.as_object_mut()?.remove("text");
+        Some(if json {
+            format!("{event}\n")
+        } else {
+            printable(text?.as_str()?).replace('\n', " ") + "\n"
+        })
+    }
+
+    /// Whether the command waits for devices to become free.
+    pub fn waits(&self) -> bool {
+        self.waits
     }
 
     /// Whether the command changes something: when no answer comes, it may have been done.
@@ -433,7 +571,8 @@ fn in_words(call: &mut Call) {
 pub enum Step {
     /// Send [`Session::call`] again after this long.
     Wait(Duration),
-    /// Print this. `complete` is false when a device is not known to be free.
+    /// Print this. `complete` is false when a device is not known to be free, or what a Mac was
+    /// asked for is not done.
     Done { output: String, complete: bool },
     /// The hub refused. `usage` says that the command has to be written differently.
     Refused { message: String, usage: bool },
@@ -473,10 +612,19 @@ impl Session {
             }
             return Step::Wait(POLL);
         }
-        let complete = !self.waits
-            || (settled
-                && (answer["items"].as_array().into_iter().flatten())
-                    .all(|item| item["result"] == RELEASED));
+        // One thing a Mac was asked for says itself what became of it.
+        let one = answer["result"].as_str();
+        let complete = match one {
+            Some(result) => {
+                result == REMOVABLE || result == crate::baseline::removal::Answer::Removed.word()
+            }
+            None => {
+                !self.waits
+                    || (settled
+                        && (answer["items"].as_array().into_iter().flatten())
+                            .all(|item| item["result"] == RELEASED))
+            }
+        };
         let output = if self.json {
             if let Some(fields) = answer.as_object_mut() {
                 fields.remove("text");
@@ -566,6 +714,119 @@ mod tests {
     }
 
     #[test]
+    fn a_version_is_removed_from_one_macs_pool_and_only_with_apply() {
+        assert_eq!(
+            parsed(&["baselines"], Side::Far).unwrap().far(),
+            "/api/v1/admin/baselines"
+        );
+        let words = ["baselines", "remove", "shop@1", "--host", "Studio Mac"];
+        let look = parsed(&words, Side::Far).unwrap();
+        assert_eq!(
+            look.far(),
+            "/api/v1/admin/hosts/Studio%20Mac/baselines/remove"
+        );
+        assert_eq!(
+            look.body,
+            Some(json!({"baseline": "shop@1", "apply": false}))
+        );
+        let apply = parsed(&[&words[..], &["--apply"]].concat(), Side::Far).unwrap();
+        assert_eq!(
+            apply.body,
+            Some(json!({"baseline": "shop@1", "apply": true}))
+        );
+        for wrong in [
+            &["baselines", "remove", "shop@1", "--apply"][..],
+            &["baselines", "remove", "shop", "--host", "m"],
+            &["baselines", "remove", "--host", "m"],
+            &["baselines", "remove", "shop@1", "shop@2", "--host", "m"],
+            &["baselines", "remove", "shop@1", "--host", "m", "--yes"],
+            &["baselines", "--apply"],
+        ] {
+            assert!(parsed(wrong, Side::Far).is_err(), "{wrong:?}");
+        }
+        // At the Mac itself this is `tether-fleet baseline remove`.
+        assert!(parsed(&["baselines"], Side::Near).is_err());
+        assert!(begins("baselines", Side::Far) && !begins("baselines", Side::Near));
+    }
+
+    #[test]
+    fn a_removal_is_done_only_when_the_mac_says_so() {
+        let words = ["baselines", "remove", "shop@1", "--host", "m", "--apply"];
+        let command = Command::parse(&words, Side::Far).unwrap();
+        for (result, done) in [
+            ("removed", true),
+            (REMOVABLE, true),
+            ("pending", false),
+            ("in_use", false),
+            ("not_allowed", false),
+            ("no_such_version", false),
+            ("failed", false),
+        ] {
+            let answer = json!({"result": result, "text": "One line.\n"});
+            let step = command.session(false).answered(200, answer);
+            let output = "One line.\n".to_owned();
+            assert_eq!(
+                step,
+                Step::Done {
+                    output,
+                    complete: done
+                },
+                "{result}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_can_be_followed_and_the_log_read_from_another_computer_only() {
+        let words = &[
+            "events",
+            "--follow",
+            "--since",
+            "2h",
+            "--host",
+            "Studio Mac",
+        ];
+        let follow = Command::parse(words, Side::Far).unwrap();
+        assert!(follow.follows() && !follow.changes());
+        assert_eq!(
+            follow.session(false).call().far(),
+            "/api/v1/admin/events/stream?since=2h&host=Studio%20Mac&format=text"
+        );
+        assert!(!Command::parse(&["events"], Side::Far).unwrap().follows());
+        let logs = &["logs", "--level", "warn", "--lines", "20", "--since", "1h"];
+        assert_eq!(
+            parsed(logs, Side::Far).unwrap().far(),
+            "/api/v1/admin/logs?since=1h&level=warn&limit=20"
+        );
+        assert!(begins("logs", Side::Far) && !begins("logs", Side::Near));
+        for wrong in [
+            &["logs", "--follow"][..],
+            &["logs", "--event", "worker.connected"],
+            &["usage", "--follow"],
+            &["events", "--level", "warn"],
+            &["events", "--follow=yes"],
+        ] {
+            assert!(parsed(wrong, Side::Far).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn an_event_that_is_followed_is_one_line() {
+        let command = Command::parse(&["events", "--follow"], Side::Far).unwrap();
+        let data = r#"{"event":"hub.reloaded","text":"10:15 hub\u001b[2J\nreloaded"}"#;
+        assert_eq!(
+            command.told(data, false).as_deref(),
+            Some("10:15 hub?[2J reloaded\n")
+        );
+        assert_eq!(
+            command.told(data, true).as_deref(),
+            Some("{\"event\":\"hub.reloaded\"}\n")
+        );
+        assert_eq!(command.told("[1]", true), None);
+        assert_eq!(command.told("{}", false), None);
+    }
+
+    #[test]
     fn tags_are_read_set_or_cleared_and_checked_before_they_are_sent() {
         let tag = |more: &[&str]| parsed(&[&["device", "tag"][..], more].concat(), Side::Near);
         let read = tag(&["studio-mac/Test", "iPhone"]).unwrap();
@@ -621,6 +882,81 @@ mod tests {
         let create = &["token", "create", "--admin", "--name", "x", "--days", "9"];
         assert!(parsed(create, Side::Near).is_ok());
         assert!(parsed(create, Side::Far).is_err());
+    }
+
+    #[test]
+    fn an_address_is_changed_on_the_hubs_computer_only() {
+        let words = &["account", "email", "dev@example.com", "new@example.com"];
+        assert!(begins("account", Side::Near) && !begins("account", Side::Far));
+        let call = parsed(words, Side::Near).unwrap();
+        assert_eq!(call.near(), "/v1/admin/accounts/email");
+        let body = json!({"old": "dev@example.com", "new": "new@example.com"});
+        assert_eq!(call.body, Some(body));
+        assert!(parsed(words, Side::Far).is_err());
+        for wrong in [
+            &["account"][..],
+            &["account", "email", "dev@example.com"],
+            &["account", "email", "a@example.com", "b@example.com", "c"],
+            &["account", "name", "dev@example.com", "Test"],
+            &[
+                "account",
+                "email",
+                "a@example.com",
+                "b@example.com",
+                "--yes",
+            ],
+        ] {
+            assert!(parsed(wrong, Side::Near).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_build_or_device_token_is_asked_for_on_the_hubs_computer_only() {
+        let words = &[
+            "token",
+            "create",
+            "--kind",
+            "device",
+            "--name",
+            "Night shift",
+            "--for",
+            "ci@example.com",
+            "--days",
+            "30",
+            "--pool",
+            "ci",
+        ];
+        let made = parsed(words, Side::Near).unwrap();
+        assert_eq!(made.near(), "/v1/admin/tokens");
+        let body = json!({"kind": "device", "name": "Night shift", "person": "ci@example.com",
+            "days": 30, "pool": "ci"});
+        assert_eq!(made.body, Some(body));
+        assert!(parsed(words, Side::Far).is_err());
+        for wrong in [
+            &["token", "create", "--kind", "view", "--name", "x"][..],
+            &["token", "create", "--kind", "view", "--for", "a"],
+            &["token", "create", "--name", "x", "--for", "a"],
+            &[
+                "token", "create", "--kind", "admin", "--name", "x", "--for", "a",
+            ],
+            &[
+                "token", "create", "--kind", "host", "--name", "x", "--for", "a",
+            ],
+            &[
+                "token", "create", "--kind", "view", "--admin", "--name", "x", "--for", "a",
+            ],
+            &[
+                "token", "create", "--kind", "view", "--name", "x", "--for", "a", "--days", "0",
+            ],
+            &[
+                "token", "create", "--kind", "view", "--name", "x", "--for", "a", "--days", "366",
+            ],
+            &[
+                "token", "create", "--kind", "view", "--name", "x", "--for", "a", "--person", "p1",
+            ],
+        ] {
+            assert!(parsed(wrong, Side::Near).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

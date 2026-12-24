@@ -337,6 +337,45 @@ struct AVDTests {
         #expect(AndroidSDK.ignoredSetting(environment: environment, home: nowhere) == nil)
     }
 
+    /// `tether serve --adb`: the one named, and never another in its place.
+    @Test func aNamedAdbIsUsedOrNone() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "tether-adb-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sdk = root.appending(path: "sdk/platform-tools", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sdk, withIntermediateDirectories: true)
+        func program(_ url: URL, _ contents: Data, mode: Int = 0o755) throws {
+            try contents.write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        }
+        let script = Data("#!/bin/sh\n".utf8)
+        let found = sdk.appending(path: "adb"), named = root.appending(path: "adb-named")
+        try program(found, script)
+        try program(named, script)
+        var environment = ["ANDROID_HOME": root.appending(path: "sdk").path, AndroidSDK.adbVariable: named.path]
+        #expect(AndroidSDK.locateAdb(environment: environment, home: root)?.path == named.path)
+        #expect(AndroidSDK.namedAdbProblem(environment: environment) == nil)
+
+        let foreign = root.appending(path: "adb-foreign")
+        var header = Data([0xCF, 0xFA, 0xED, 0xFE])
+        #if arch(arm64)
+        header.appendLE(UInt32(0x0100_0007))
+        #else
+        header.appendLE(UInt32(0x0100_000C))
+        #endif
+        try program(foreign, header)
+        let text = root.appending(path: "adb-text")
+        try program(text, script, mode: 0o644)
+        for wrong in [foreign.path, text.path, root.path, root.appending(path: "nowhere").path, "adb"] {
+            environment[AndroidSDK.adbVariable] = wrong
+            #expect(AndroidSDK.locateAdb(environment: environment, home: root) == nil, "\(wrong)")
+            let problem = try #require(AndroidSDK.namedAdbProblem(environment: environment))
+            #expect(!problem.reason.contains(root.path))
+        }
+        environment[AndroidSDK.adbVariable] = ""
+        #expect(AndroidSDK.locateAdb(environment: environment, home: root)?.path == found.path)
+        #expect(AndroidSDK.namedAdbProblem(environment: environment) == nil)
+    }
+
     @Test func findsTheRequestedAdbSliceAndHandlesIncompleteHeaders() {
         let arm: UInt32 = 0x0100_000C
         let intel: UInt32 = 0x0100_0007

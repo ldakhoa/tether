@@ -46,9 +46,20 @@ fn apk() -> Vec<u8> {
 
 /// Small synthetic simulator archive for testing metadata and transfer.
 fn simulator_bundle() -> Vec<u8> {
+    ios_archive("", 7, false)
+}
+
+/// The same app built for real devices, as the `.ipa` an export makes. Its profile and its
+/// signature are stand-ins: the hub reads neither.
+fn device_ipa() -> Vec<u8> {
+    ios_archive("Payload/", 2, true)
+}
+
+fn ios_archive(folder: &str, platform: u32, signed: bool) -> Vec<u8> {
     let plist = br#"<?xml version="1.0"?><plist version="1.0"><dict>
       <key>CFBundleIdentifier</key><string>com.example.notes</string>
-      <key>CFBundleExecutable</key><string>Notes</string></dict></plist>"#;
+      <key>CFBundleExecutable</key><string>Notes</string>
+      <key>MinimumOSVersion</key><string>18.0</string></dict></plist>"#;
     let program: Vec<u8> = [
         0xfeedfacf,
         0x0100000c,
@@ -60,7 +71,7 @@ fn simulator_bundle() -> Vec<u8> {
         0,
         0x32,
         24,
-        7,
+        platform,
         16 << 16,
         0,
         0,
@@ -69,12 +80,16 @@ fn simulator_bundle() -> Vec<u8> {
     .flat_map(u32::to_le_bytes)
     .collect();
     let mut archive = ZipArchiveWriter::new(Vec::new());
-    for (name, mode, bytes) in [
+    let mut files = vec![
         ("Notes.app/Info.plist", 0o644, plist.as_slice()),
         ("Notes.app/Notes", 0o755, program.as_slice()),
-    ] {
+    ];
+    if signed {
+        files.push(("Notes.app/embedded.mobileprovision", 0o644, b"profile"));
+    }
+    for (name, mode, bytes) in files {
         let (mut entry, config) = archive
-            .new_file(name)
+            .new_file(format!("{folder}{name}"))
             .unix_permissions(mode)
             .start()
             .unwrap();
@@ -218,6 +233,97 @@ async fn build_preview_bounds_recent_comments_without_mixing_builds() {
     assert_eq!(comments[0]["truncated"], true);
     assert_eq!(comments[1]["body"], "Second");
     assert_eq!(comments[2]["body"], "First");
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn comments_carry_their_authors_picture_to_signed_in_members_and_never_to_a_token() {
+    let mut fleet = Fleet::start("comment-pictures").await;
+    let admin = admin(&fleet).await;
+    let viewer = colleague(&fleet, &admin, "viewer").await;
+    add(&fleet, &admin).await;
+    let origin = fleet.origin();
+    let headers = [
+        ("origin", origin.as_str()),
+        ("cookie", admin.as_str()),
+        ("content-type", "image/png"),
+    ];
+    let set = fleet
+        .send("PUT", "/api/v1/profile/picture", &headers, png())
+        .await;
+    let picture = ok(set)["picture"].clone();
+    let comment = json!({"build_id":1,"body":"Looks right"});
+    let theirs = ok(send(&fleet, &viewer, "POST", "/api/v1/comments", comment.clone()).await);
+    assert!(theirs.get("authorPicture").is_none(), "{theirs}");
+    let mine = ok(send(&fleet, &admin, "POST", "/api/v1/comments", comment).await);
+    assert_eq!(mine["authorPicture"], picture);
+
+    // The upload's comment, the viewer's and the administrator's, oldest first.
+    let listed = ok(fleet.get("/api/v1/comments?build_id=1", &viewer).await);
+    assert_eq!(listed[0]["authorPicture"], picture);
+    assert!(listed[1].get("authorPicture").is_none(), "{listed}");
+    assert_eq!(listed[2]["authorPicture"], picture);
+    let preview = ok(fleet.get("/api/v1/builds/1/preview", &viewer).await);
+    assert_eq!(preview["comments"][0]["authorPicture"], picture);
+
+    let read = json!({"action":"token","name":"Reports","host":false,"write":false});
+    let token = ok(send(&fleet, &admin, "POST", "/api/account", read).await);
+    let header = format!("Bearer {}", token["token"].as_str().unwrap());
+    for path in ["/api/v1/comments?build_id=1", "/api/v1/builds/1/preview"] {
+        let answer = fleet
+            .send("GET", path, &[("authorization", &header)], "")
+            .await;
+        assert!(!ok(answer).to_string().contains("authorPicture"), "{path}");
+    }
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn builds_for_real_devices_are_their_own_kind_in_the_library() {
+    let mut fleet = Fleet::start("device-builds").await;
+    let admin = admin(&fleet).await;
+    add(&fleet, &admin).await;
+    let send = async |name: &str, bytes: &[u8]| {
+        upload(
+            &fleet,
+            &admin,
+            "/api/v1/builds",
+            multipart(name, bytes, &[]),
+        )
+        .await
+    };
+    let simulator = ok(send("Notes.app.zip", &simulator_bundle()).await);
+    let device = ok(send("Notes.ipa", &device_ipa()).await);
+    assert_eq!(simulator["target"], "simulator");
+    assert_eq!(device["target"], "device");
+    assert_eq!(device["minimum_os"], "18.0");
+    assert_eq!(device["bundle_id"], simulator["bundle_id"]);
+    assert_eq!(device["app_id"], simulator["app_id"]);
+    let ids = async |query: &str| -> Vec<i64> {
+        let page = ok(fleet
+            .get(&format!("/api/v1/builds?dir=asc&{query}"), &admin)
+            .await);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(page["total"], items.len(), "{query}");
+        items
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect()
+    };
+    // Build 1 is an APK, which serves emulators and phones.
+    assert_eq!(ids("target=simulator").await, [1, 2]);
+    assert_eq!(ids("target=device").await, [1, 3]);
+    assert_eq!(ids("target=device&platform=ios").await, [3]);
+    assert_eq!(ids("platform=ios").await, [2, 3]);
+    let wrong = fleet.get("/api/v1/builds?target=phone", &admin).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+
+    // The same app without a profile runs on no phone, and nothing of it stays.
+    let stored = count(&fleet);
+    let unsigned = send("Notes.ipa", &ios_archive("Payload/", 2, false)).await;
+    assert_eq!(unsigned.status, StatusCode::BAD_REQUEST);
+    assert!(unsigned.text().contains("no provisioning profile"));
+    assert_eq!(count(&fleet), stored);
     fleet.stop().await;
 }
 

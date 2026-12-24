@@ -20,6 +20,16 @@ pub struct Actor {
 // new history rows or match old rows by a possibly reused display name.
 pub type Contributors<'a> = HashMap<&'a str, &'a str>;
 
+/// Where each person's picture is, by their ID. Empty for a caller who may not see pictures.
+pub type Pictures = HashMap<String, String>;
+
+/// Adds its author's picture to a comment, when the caller sees one.
+pub(crate) fn with_picture(comment: &mut Value, author: Option<&str>, pictures: &Pictures) {
+    if let Some(path) = author.and_then(|id| pictures.get(id)) {
+        comment["authorPicture"] = json!(path);
+    }
+}
+
 fn contributor<'a>(
     row: &Row,
     column: &str,
@@ -412,11 +422,11 @@ pub fn add_build(
     let app = match_app(database, meta, fields, now)?;
     let review = status(fields, "status")?;
     database.execute(
-        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploader_id,uploaded_at,completed_at,file,bytes,process_name,abis)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?11,?12,?13,?14,?15,?16)",
+        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploader_id,uploaded_at,completed_at,file,bytes,process_name,abis,target,minimum_os)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?11,?12,?13,?14,?15,?16,?17,?18)",
         params![app, meta.platform, meta.bundle_id, meta.version, meta.number,
             text(fields, "version_name")?, text(fields, "build_number")?, text(fields, "label")?,
-            review, actor.id, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name, meta.abis],
+            review, actor.id, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name, meta.abis, meta.target, meta.minimum_os],
     )?;
     let build_id = database.last_insert_rowid();
     if let Some(body) = fields.get("comment") {
@@ -443,6 +453,7 @@ fn build_row(row: &Row, names: &Contributors<'_>) -> rusqlite::Result<Value> {
         json!({"id":number("id")?, "app_id":number("app_id")?, "name":string("name")?, "platform":string("platform")?, "bundle_id":string("bundle_id")?,
         "process_name":string("process_name")?, "version_name":string("version")?, "build_number":string("number")?, "version_label":string("label")?, "status_label":string("status")?,
         "abis":string("abis")?.map(|list| list.split(',').filter(|abi| !abi.is_empty()).map(str::to_owned).collect::<Vec<_>>()),
+        "target":string("target")?, "minimum_os":string("minimum_os")?,
         "binary":{"version_name":string("file_version")?,"build_number":string("file_number")?}, "uploader":shown(row, "uploader_id", names)?,
         "uploaded_at":number("uploaded_at")?, "completed_at":number("completed_at")?, "delete_after":number("delete_after")?, "bytes":number("bytes")?}),
     )
@@ -466,6 +477,7 @@ pub fn preview(
     build_id: i64,
     now: i64,
     names: &Contributors<'_>,
+    pictures: &Pictures,
 ) -> Result<Value> {
     let build = build(database, build_id, names)?;
     let (total, recordings): (i64, i64) = database.query_row(
@@ -480,11 +492,14 @@ pub fn preview(
          FROM comments WHERE build_id=?1 ORDER BY id DESC LIMIT 3",
         [build_id],
         |row| {
-            Ok(json!({
+            let mut comment = json!({
                 "id": row.get::<_, i64>(0)?, "author": contributor(row, "author_id", names)?.unwrap_or("Removed member"),
                 "createdAt": row.get::<_, i64>(2)?, "body": row.get::<_, String>(3)?,
                 "truncated": row.get::<_, bool>(4)?, "image": row.get::<_, bool>(5)?,
-            }))
+            });
+            let author = row.get::<_, Option<String>>(1)?;
+            with_picture(&mut comment, author.as_deref(), pictures);
+            Ok(comment)
         },
     )?;
     Ok(json!({"build": build, "total": total, "recordings": recordings, "comments": comments}))
@@ -559,12 +574,18 @@ pub fn builds(database: &Connection, fields: &Value, names: &Contributors<'_>) -
     let app = fields.get("app_id").map(id).transpose()?;
     let search = text(fields, "q")?.unwrap_or("");
     let platform = text(fields, "platform")?;
+    let target = match text(fields, "target")? {
+        value @ (None | Some("simulator" | "device")) => value,
+        _ => return Err(invalid("Choose simulator or device.")),
+    };
     let review = status(fields, "status")?;
+    // An APK has no target of its own: it serves emulators and phones.
     let filter = "WHERE (?1 IS NULL OR b.app_id=?1) AND (?2 IS NULL OR b.platform=?2) AND (?3 IS NULL OR b.status=?3)
-        AND (?4='' OR instr(lower(COALESCE(b.version_name,b.file_version)),lower(?4))>0 OR instr(lower(b.label),lower(?4))>0)";
+        AND (?4='' OR instr(lower(COALESCE(b.version_name,b.file_version)),lower(?4))>0 OR instr(lower(b.label),lower(?4))>0)
+        AND (?5 IS NULL OR b.target=?5 OR b.platform='android')";
     let total: i64 = database.query_row(
         &format!("SELECT COUNT(*) FROM builds b {filter}"),
-        params![app, platform, review, search],
+        params![app, platform, review, search, target],
         |row| row.get(0),
     )?;
     let sort = match fields["sort"].as_str() {
@@ -580,13 +601,14 @@ pub fn builds(database: &Connection, fields: &Value, names: &Contributors<'_>) -
     let items = list(
         database,
         &format!(
-            "{BUILD} {filter} ORDER BY {sort} {direction}, b.id {direction} LIMIT ?5 OFFSET ?6"
+            "{BUILD} {filter} ORDER BY {sort} {direction}, b.id {direction} LIMIT ?6 OFFSET ?7"
         ),
         params![
             app,
             platform,
             review,
             search,
+            target,
             limit,
             limit.saturating_mul(page)
         ],
@@ -641,6 +663,7 @@ pub fn comments(
     actor: &Actor,
     build_id: i64,
     names: &Contributors<'_>,
+    pictures: &Pictures,
 ) -> Result<Value> {
     list(
         database,
@@ -649,9 +672,10 @@ pub fn comments(
         |row| {
             let comment: i64 = row.get(0)?;
             let attachments = row.get::<_,Option<String>>(4)?.map(|mime| json!({"id":comment,"file_path":format!("/api/v1/comments/{comment}/image"),"mime":mime})).into_iter().collect::<Vec<_>>();
-            Ok(
-                json!({"id":comment,"body":row.get::<_,String>(1)?,"created_at":row.get::<_,i64>(2)?,"author":contributor(row, "author_id", names)?.unwrap_or("Removed member"),"attachments":attachments,"can_delete":row.get::<_,bool>(5)?}),
-            )
+            let mut shown = json!({"id":comment,"body":row.get::<_,String>(1)?,"created_at":row.get::<_,i64>(2)?,"author":contributor(row, "author_id", names)?.unwrap_or("Removed member"),"attachments":attachments,"can_delete":row.get::<_,bool>(5)?});
+            let author = row.get::<_, Option<String>>(3)?;
+            with_picture(&mut shown, author.as_deref(), pictures);
+            Ok(shown)
         },
     )
 }

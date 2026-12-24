@@ -5,23 +5,26 @@
 //! only inside an enrolled phone's row. The Swift host lists the enrolled phones only
 //! ([`ffi_lab_enrolled`]) and holds each one in its device sessions as it holds a simulator, so a
 //! row's session comes from there. A periodic task checks the phones, ends holds on phones gone
-//! for a minute and cleans phones after each hold, once the device sessions let them go; it
-//! runs the cleanup left by a host that stopped before it lists anything as ready.
+//! for a minute and cleans phones after each hold, once the device sessions let them go and no
+//! operation of a hold may still change them; it runs the cleanup left by a host that stopped
+//! before it lists anything as ready.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use tether_core::identity::AppIdentity;
 use tether_core::lab::hold::{LabOptions, PhoneState};
-use tether_core::lab::store::{Claims, HostLock, host_lock};
+use tether_core::lab::store::{Claims, HostLock, Phone, host_lock};
 use tether_core::lab::{
     LabHost, LabPlatform, LabStore, Offered, PhoneProbe, SessionsGate, fixture, probe,
 };
 use tether_hub_link::DeviceSummary;
 use tether_hub_link::device_traits::{DeviceTraits, ModelSource, RETENTION_KEPT, model_key};
 use tether_hub_link::lab::LabSummary;
+use tether_hub_link::lease::markers;
 use tokio_util::sync::CancellationToken;
 
 use super::{FfiHubLinkError, FfiHubLinkHost};
@@ -42,13 +45,24 @@ impl Drop for Lab {
     }
 }
 
-/// The Swift host's device sessions, asked before each cleanup.
-struct SwiftSessions(Arc<dyn FfiHubLinkHost>);
+/// What is asked before each cleanup: the Swift host's device sessions, and the markers of the
+/// operations that holds left in the lease folder.
+pub(super) struct SwiftSessions {
+    pub(super) sessions: Arc<dyn FfiHubLinkHost>,
+    pub(super) lease_folder: Option<PathBuf>,
+}
 
 #[async_trait]
 impl SessionsGate for SwiftSessions {
     async fn settled(&self, device_id: &str) -> bool {
-        self.0.device_settled(device_id.to_owned()).await
+        self.sessions.device_settled(device_id.to_owned()).await
+    }
+
+    fn may_still_change(&self, phone: &Phone) -> bool {
+        // The hub's holds name a phone by its alias, and so do their markers.
+        self.lease_folder
+            .as_deref()
+            .is_some_and(|folder| markers::may_still_run(folder, &phone.alias, phone.checked_at))
     }
 }
 
@@ -59,6 +73,7 @@ impl Lab {
         state_dir: &str,
         auto_enroll: bool,
         sessions: Arc<dyn FfiHubLinkHost>,
+        lease_folder: Option<PathBuf>,
         reports: Arc<super::reports::Reports>,
     ) -> Result<Arc<Self>, String> {
         let lock = host_lock(std::path::Path::new(state_dir)).map_err(|error| error.to_string())?;
@@ -78,7 +93,10 @@ impl Lab {
             });
         let host = LabHost::new(store, probe, LabOptions { auto_enroll })
             .with_claims(Claims::default_location(&identity))
-            .with_gate(Arc::new(SwiftSessions(sessions)))
+            .with_gate(Arc::new(SwiftSessions {
+                sessions,
+                lease_folder,
+            }))
             .with_events(move |event| {
                 // Typed names, aliases and counts only (LabEvent never carries an ID or app).
                 eprintln!("tether: lab: {} {event:?}", event.name());
@@ -199,7 +217,8 @@ pub(super) fn without_real_devices(rows: Vec<DeviceSummary>) -> Vec<DeviceSummar
 
 /// One phone as the hub sees it: alias, model, system, form, tags and state, with the session
 /// the Swift host reports for it (`listed`). Never its serial, UDID, name or address, and no
-/// capabilities: the lab refuses some of what a real device can do. A phone the Swift host does not list is not usable.
+/// capabilities: the lab refuses some of what a real device can do. A phone the Swift host does
+/// not list is not usable.
 pub(super) fn row(phone: &Offered, listed: Option<&DeviceSummary>) -> DeviceSummary {
     let usable = matches!(phone.state, PhoneState::Ready | PhoneState::Held)
         && listed.is_some_and(|listed| listed.state == "booted");
@@ -231,6 +250,7 @@ pub(super) fn row(phone: &Offered, listed: Option<&DeviceSummary>) -> DeviceSumm
         }),
         tags: listed.map(|listed| listed.tags.clone()).unwrap_or_default(),
         traits: DeviceTraits {
+            abi: phone.abis.clone(),
             form: Some(phone.form.as_str().into()),
             model_key: model_key(match phone.platform {
                 LabPlatform::Ios => ModelSource::AppleName(&phone.model),
@@ -248,7 +268,7 @@ fn sentence(state: PhoneState) -> &'static str {
         PhoneState::Ready | PhoneState::Held => "",
         PhoneState::Cleaning => "Tether is cleaning the phone after a hold.",
         PhoneState::Blocked => {
-            "The cleanup after a hold failed. Tether tries again a few times. After that the operator must check the phone."
+            "The cleanup after a hold failed or could not start. Tether tries again a few times. After that the operator must check the phone."
         }
         PhoneState::Absent(AbsentReason::Unplugged) => "The phone is not connected to the Mac.",
         PhoneState::Absent(AbsentReason::Locked) => "The phone is locked.",

@@ -107,6 +107,8 @@ pub struct Install<'a> {
     pub limit: Duration,
     pub accept_licences: Option<LicenceBy>,
     pub cancel: &'a Cancel,
+    /// Whether a booking on the fleet hub needs it, which the record keeps.
+    pub for_booking: bool,
 }
 
 #[derive(Debug)]
@@ -166,10 +168,11 @@ impl Manager {
             let Some(key) = one.component.as_ref().map(Component::key) else {
                 continue;
             };
-            one.row.installed_at = owned
+            let record = owned
                 .iter()
-                .find(|record| record.component == key && record.identity == one.identity)
-                .map(|record| record.installed_at);
+                .find(|record| record.component == key && record.identity == one.identity);
+            one.row.installed_at = record.map(|record| record.installed_at);
+            one.row.for_booking = record.is_some_and(|record| record.for_booking);
         }
         Ok(found)
     }
@@ -486,6 +489,7 @@ impl Manager {
                 component: component.key(),
                 identity: there.identity,
                 installed_at: now(),
+                for_booking: options.for_booking,
             };
             folder.set_owned(platform, component, Some(owned))?;
         }

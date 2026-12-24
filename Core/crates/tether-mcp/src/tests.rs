@@ -45,6 +45,7 @@ fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
         launch_disabled: false,
         headless: false,
         host_state: Box::new(move || current.get()),
+        local_use_off: Box::new(|| None),
         launch: Box::new(move |executable, _| {
             recorded.borrow_mut().push(executable.to_path_buf());
             on_launch(&socket);
@@ -83,6 +84,37 @@ fn launches_tether_and_waits_for_the_socket() {
     });
     assert!(connect(&f.context).is_ok());
     assert_eq!(f.launches.borrow().len(), 1);
+}
+
+#[test]
+fn a_host_that_takes_no_local_commands_is_named_and_nothing_is_started() {
+    let mut f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    f.context.local_use_off = Box::new(|| Some("https://hub.example.com".into()));
+    let message = connect(&f.context).unwrap_err();
+    assert_eq!(
+        message,
+        "This Mac lends its devices to a fleet and takes no local commands. Ask for a device through https://hub.example.com."
+    );
+    assert!(f.launches.borrow().is_empty());
+    let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+    let reply: Value = serde_json::from_slice(&error_reply(request, &message).unwrap()).unwrap();
+    assert_eq!(reply["error"]["data"]["code"], "local_use_off");
+    assert_eq!(reply["error"]["message"], message);
+}
+
+/// An automation-only host records its server as off; the note still says why. A socket that
+/// answers is used whatever a note says.
+#[test]
+fn the_note_explains_a_server_that_is_off_and_never_replaces_one_that_answers() {
+    let note = || Some("https://hub.example.com".to_owned());
+    let mut f = fixture(HostState::ServerOff, |_| panic!("no launch"));
+    f.context.local_use_off = Box::new(note);
+    assert!(failure::is_local_use_off(&connect(&f.context).unwrap_err()));
+
+    let mut f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    f.context.local_use_off = Box::new(note);
+    let _listener = listen(&f.context.socket_path);
+    assert!(connect(&f.context).is_ok());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! out of use, how loaded the Macs are, the devices that left a Mac lately, and the prepared
 //! devices of a disposable worker. All of it comes from memory.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 use tether_hub_link::protocol::{HOLDER_LOCAL, HostEvent, HostEventKind};
@@ -10,7 +10,6 @@ use tether_hub_link::protocol::{HOLDER_LOCAL, HostEvent, HostEventKind};
 use super::*;
 
 /// How long a device that left its Mac is still named, in seconds.
-pub(crate) const REMOVED_KEPT: i64 = 60 * 60;
 /// How many of them the hub names for each Mac; the oldest go first.
 pub(crate) const REMOVED_EACH: usize = 64;
 
@@ -76,12 +75,24 @@ impl Remembered {
         }
     }
 
-    /// Mac `id` now lists `devices` instead of `host.devices`.
-    pub(super) fn changed(&self, id: &str, host: &LiveHost, devices: &[DeviceSummary], at: i64) {
+    /// Mac `id` now lists `devices` instead of `host.devices`. A device that left stays listed
+    /// for `kept` seconds (the `removed-devices` setting); with `None` none is remembered.
+    pub(super) fn changed(
+        &self,
+        id: &str,
+        host: &LiveHost,
+        devices: &[DeviceSummary],
+        at: i64,
+        kept: Option<u64>,
+    ) {
         let listed: HashSet<&str> = devices.iter().map(|row| row.id.as_str()).collect();
         let mut memory = lock(&self.0);
+        let Some(kept) = kept else {
+            memory.removed.clear();
+            return;
+        };
         for removed in memory.removed.values_mut() {
-            removed.retain(|gone| at - gone.at < REMOVED_KEPT);
+            removed.retain(|gone| at - gone.at < kept as i64);
         }
         if let Some(removed) = memory.removed.get_mut(id) {
             removed.retain(|gone| !listed.contains(gone.id.as_str()));
@@ -171,7 +182,11 @@ impl LiveHost {
                 _ => "unknown",
             };
         }
-        if self.agent_leases.contains_key(&device.id) || self.queue.pending(&device.id) {
+        // One made for a booking is never free for another.
+        if self.creates
+            || self.agent_leases.contains_key(&device.id)
+            || self.queue.pending(&device.id)
+        {
             "reserved"
         } else if out_of_use(device) {
             "unavailable"
@@ -183,6 +198,49 @@ impl LiveHost {
             // The Mac is too old to say who holds a running device.
             "unknown"
         }
+    }
+
+    /// The figures `capacity.changed` carries: the limits the Mac reports, how many of its
+    /// devices are reserved for a claim and how many are started and free. None for a disposable
+    /// worker, whose one device has events of its own, for a Mac too old to say who holds a
+    /// device, and before a Mac has listed any.
+    pub(super) fn figures(&self) -> Option<BTreeMap<String, u32>> {
+        if self.single_use || !self.sessions || self.devices.is_empty() {
+            return None;
+        }
+        let mut figures = BTreeMap::new();
+        if let Some(capacity) = &self.capacity {
+            let agents = capacity.agents.as_ref();
+            let limits = [
+                ("limit", capacity.limit),
+                ("ios_limit", capacity.ios.limit),
+                ("android_limit", capacity.android.limit),
+                // Devices weigh differently, so this one need not be whole.
+                (
+                    "agent_limit",
+                    agents.map(|agents| agents.limit.round() as u32),
+                ),
+            ];
+            for (name, limit) in limits {
+                if let Some(limit) = limit {
+                    figures.insert(name.to_owned(), limit);
+                }
+            }
+        }
+        let how_many = |wanted: fn(&str, &str) -> bool| {
+            let rows = (self.devices.iter())
+                .filter(|device| wanted(self.counts_as(device), &device.state));
+            u32::try_from(rows.count()).unwrap_or(u32::MAX)
+        };
+        figures.insert(
+            "reserved".to_owned(),
+            how_many(|counted, _| counted == "reserved"),
+        );
+        figures.insert(
+            "warm".to_owned(),
+            how_many(|counted, state| counted == "free" && state == "booted"),
+        );
+        Some(figures)
     }
 
     /// The prepared devices of a disposable worker, by kind. None for any other Mac, and for one
@@ -289,9 +347,13 @@ impl Shared {
         })
     }
 
-    /// Adds `recently_removed` to each Mac that a device left within the hour: everything for an
-    /// administrator, and for member `own` what they held last.
+    /// Adds `recently_removed` to each Mac that a device left within the time the
+    /// `removed-devices` setting gives: everything for an administrator, and for member `own`
+    /// what they held last.
     pub(crate) fn attach_removed(&self, listing: &mut [Value], own: Option<&str>) {
+        let Some(kept) = self.limits().removed_devices else {
+            return;
+        };
         let at = now();
         let memory = lock(&self.remembered.0);
         for row in listing {
@@ -301,7 +363,7 @@ impl Shared {
             let shown: Vec<_> = removed
                 .iter()
                 .rev()
-                .filter(|gone| at - gone.at < REMOVED_KEPT)
+                .filter(|gone| at - gone.at < kept as i64)
                 .filter(|gone| own.is_none_or(|own| gone.member.as_deref() == Some(own)))
                 .map(|gone| {
                     json!({

@@ -18,7 +18,7 @@
 //! | SSH tunnel    | `--tunnel`        | `TETHER_HUB_TUNNEL`        | off                             |
 //! | event history | `--event-days`    | `TETHER_HUB_EVENT_DAYS`    | `30` (days, 1 to 365)           |
 //! | usage history | `--usage-days`    | `TETHER_HUB_USAGE_DAYS`    | `90` (days, 1 to 400)           |
-//! | log level     | `--log-level`     | `TETHER_HUB_LOG_LEVEL`     | `info` (`error`, `debug`)       |
+//! | log level     | `--log-level`     | `TETHER_HUB_LOG_LEVEL`     | `info` (or `error`, `warn`, `debug`) |
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -32,7 +32,9 @@ pub use tether_hub_link::settings::Config;
 use tether_hub_link::settings::Configured;
 
 pub use crate::access::{OPTIONS as ACCESS_OPTIONS, Operation as AccessOperation};
+use crate::accounts::open_owner;
 use crate::admin::{self, AdminError};
+use crate::administration::joining;
 pub use crate::components::{ComponentCommand, OPTIONS as COMPONENT_OPTIONS};
 pub use crate::init::{Init, OPTIONS as INIT_OPTIONS};
 pub use crate::journal::Options as LogOptions;
@@ -40,7 +42,7 @@ use crate::settings::{self, Applied, Limits, Source, TABLE};
 pub use crate::sign_in_proxy::Operation as SignInProxyOperation;
 use crate::store::StateDir;
 pub use crate::updates::{OPTIONS as UPDATE_OPTIONS, UpdateCommand};
-use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
+use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root};
 
 /// The environment variable of each setting.
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
@@ -82,6 +84,12 @@ Usage:
   {program} token create --admin --name <name> --days <1 to 90> [--person <id>] [--json]
                                     A token for tether-fleet admin on another computer, shown
                                     once; needs the setting admin-tokens
+  {program} token create --kind view|build|device --name <name> --for <id or address>
+                    [--days <1 to 365>] [--pool <name>] [--json]
+                                    A token of that person, as Settings on the fleet page
+                                    makes it, shown once
+  {program} account email <address now> <new address> [--json]
+                                    Give a person another address; their browsers sign in again
   {program} device list [--json]    The devices, with their Macs' tags and the hub's own
   {program} device tag <device> [--set <tag,tag> | --clear] [--json]
                                     The tags of one device, by its session ID or
@@ -717,11 +725,8 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
     let password = std::env::var_os("TETHER_HUB_ADMIN_PASSWORD");
     if email.is_some() || password.is_some() {
         let state = settings.open_state()?;
-        if !state
-            .load()
-            .map_err(|error| error.to_string())?
-            .has_accounts()
-        {
+        let fleet = state.load().map_err(|error| error.to_string())?;
+        if open_owner::awaits_administrator(&fleet) {
             let (Some(email), Some(password)) = (
                 email.as_deref().and_then(|value| value.to_str()),
                 password.as_deref().and_then(|value| value.to_str()),
@@ -731,8 +736,7 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
                         .into(),
                 );
             };
-            crate::accounts::initialize(&state, "Administrator", email, password)
-                .map_err(for_the_operator)?;
+            open_owner::set_up(&state, email, password).map_err(for_the_operator)?;
         }
     }
     let tunnel = crate::access::tunnel::prepare(settings).await?;
@@ -746,20 +750,18 @@ fn initialize_admin(state: &StateDir) -> Result<(), String> {
     let Some(mut terminal) = crate::prompt::Terminal::open() else {
         return Err("Run admin init in an interactive terminal on the hub machine.".into());
     };
-    if state
-        .load()
-        .map_err(|error| error.to_string())?
-        .has_accounts()
-    {
+    let fleet = state.load().map_err(|error| error.to_string())?;
+    if !open_owner::awaits_administrator(&fleet) {
         return Err(crate::accounts::Error::Initialized.to_string());
     }
-    terminal
-        .say("Creating an administrator disables existing join links and signs out their users.");
+    if !fleet.has_accounts() {
+        terminal.say(
+            "Creating an administrator disables existing join links and signs out their users.",
+        );
+    }
     let email = terminal.line("Administrator email: ")?;
     let password = terminal.hidden("Password (at least 8 characters): ")?;
-    crate::accounts::initialize(state, "Administrator", &email, &password)
-        .map(|_| ())
-        .map_err(for_the_operator)
+    open_owner::set_up(state, &email, &password).map_err(for_the_operator)
 }
 
 /// An account error as the hub machine's operator reads it: a failure to save names the file
@@ -817,7 +819,7 @@ pub async fn run(
             let mut stop = StopSignals::new().map_err(|error| error.to_string())?;
             let hub = start(settings, std::env::current_exe().ok().as_deref()).await?;
             stop.recv().await;
-            log("stopping");
+            crate::log_open(crate::LogLevel::Info, "stopping");
             hub.shutdown().await;
             Ok(())
         }
@@ -994,20 +996,7 @@ fn admin_command(
         Command::HostAdd(name) => {
             let (record, token) = admin::add_host(state, name)?;
             let origin = opened_origin(state);
-            writeln!(out, "Added the Mac “{}” as {}.", record.name, record.id)?;
-            writeln!(out)?;
-            writeln!(out, "Its token, shown only this once:")?;
-            writeln!(out)?;
-            writeln!(out, "  {token}")?;
-            writeln!(out)?;
-            writeln!(
-                out,
-                "Keep it in a file only you can read on that Mac (chmod 600), then join:"
-            )?;
-            writeln!(out)?;
-            writeln!(out, "  tether serve --hub {origin} --hub-token-file <file>")?;
-            writeln!(out)?;
-            writeln!(out, "{}", grants("that Mac"))?;
+            joining::write_host(&record, &token, &origin, out)?;
         }
         Command::HostList => {
             let fleet = admin::fleet(state)?;
@@ -1038,31 +1027,15 @@ fn admin_command(
         Command::InviteAdd(name) => {
             let (record, secret) = admin::add_invite(state, name)?;
             let origin = opened_origin(state);
-            writeln!(out, "Added the invite “{}” as {}.", record.name, record.id)?;
-            writeln!(out)?;
-            writeln!(
-                out,
-                "Its join link, shown only this once. Anyone who opens it joins the fleet:"
-            )?;
-            writeln!(out)?;
-            writeln!(out, "  {origin}/join#{secret}")?;
+            joining::write_invite(&record, &secret, &origin, out)?;
         }
         Command::InviteList => {
             let fleet = admin::fleet(state)?;
-            if fleet.invites.is_empty() {
-                writeln!(out, "No invites. Add one with: {program} invite add <name>")?;
-            }
-            for invite in fleet.invites {
-                writeln!(out, "{}\t{}", invite.id, invite.name)?;
-            }
+            joining::write_invites(&fleet, &format!("{program} invite add <name>"), out)?;
         }
         Command::InviteRemove(name) => {
             let record = admin::remove_invite(state, name)?;
-            writeln!(
-                out,
-                "Removed the invite “{}”. Everyone who joined with it is signed out.",
-                record.name
-            )?;
+            joining::write_invite_removed(&record.name, out)?;
         }
     }
     Ok(())
@@ -1087,6 +1060,18 @@ fn config_command(
         crate::check_config(&hub).map_err(|error| error.to_string())?;
         crate::access::listener::ready(&settings, &hub)?;
         crate::access::tunnel::check_files(&settings)?;
+        // The pools name Macs by ID, and nothing else says when such a Mac has left the fleet.
+        let rows = if folder.join("device-pools.json").exists() {
+            let fleet = settings.open_state()?.load();
+            fleet
+                .and_then(|fleet| crate::fleet::retiring::rows_without_a_mac(folder, &fleet))
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        for row in rows {
+            writeln!(out, "{row}").map_err(|error| error.to_string())?;
+        }
         let file = settings.file.as_ref().map_or(0, BTreeMap::len);
         return writeln!(
             out,
@@ -1450,7 +1435,7 @@ mod tests {
             ),
             ("event-days", "10", "20", "40"),
             ("usage-days", "10", "20", "40"),
-            ("log-level", "error", "debug", "info"),
+            ("log-level", "error", "warn", "info"),
             ("lease-default", "60s", "90s", "120s"),
             ("lease-max", "2h", "3h", "4h"),
             ("lease-idle", "60s", "90s", "120s"),
@@ -1458,18 +1443,24 @@ mod tests {
             ("queue-per-account", "2", "3", "5"),
             ("devices-per-account", "2", "3", "5"),
             ("booking-records", "2h", "3h", "4h"),
+            ("booking-records-max", "1000", "2000", "3000"),
+            ("inspection-release-wait", "11s", "12s", "13s"),
+            ("removed-devices", "2h", "3h", "off"),
             ("component-installs", "administrators", "bookings", "off"),
             ("component-ios", "18", "26.0", "any"),
             ("component-android", "34", "35:google_apis", "none"),
             ("admission-timeout", "2s", "3s", "4s"),
             ("agents-only-macs", "on", "off", "on"),
             ("admin-tokens", "on", "off", "on"),
+            ("cli-logins", "off", "on", "off"),
+            ("web-administration", "off", "on", "off"),
             ("recording-limit", "100", "200", "300"),
             ("host-reply-wait", "10s", "20s", "40s"),
             ("queue-wait", "10s", "20s", "40s"),
             ("queue-wait-max", "10m", "20m", "30m"),
             ("routing", "warm", "list", "warm"),
             ("load-history", "10", "20", "40"),
+            ("host-retention", "10d", "20d", "off"),
             ("build-unpacked-max", "1GiB", "2GiB", "3GiB"),
             ("min-free-disk", "1MiB", "2MiB", "3MiB"),
         ];
@@ -1559,6 +1550,9 @@ mod tests {
             ("queue-per-account", "65"),
             ("devices-per-account", "0"),
             ("booking-records", "59m"),
+            ("booking-records-max", "999"),
+            ("inspection-release-wait", "2m"),
+            ("removed-devices", "30s"),
             ("recording-limit", "63"),
             ("load-limit", "100"),
             // A default length longer than the ceiling is refused as a pair.
@@ -1805,6 +1799,28 @@ mod tests {
         assert!(folder.config(Config::Check).is_err());
         folder.config(Config::Unset("https".into())).unwrap();
         folder.config(Config::Check).unwrap();
+    }
+
+    #[test]
+    fn config_check_names_the_pool_rows_whose_mac_left_and_accepts_them() {
+        let folder = Folder::new("pool-rows");
+        folder
+            .set("public-origin", "https://a.example.com")
+            .unwrap();
+        let mac = "a".repeat(22);
+        let pools = folder.0.join("device-pools.json");
+        let rows = serde_json::json!({
+            "pools": [{"mac": mac, "mode": "agents_only", "tokens": []}]
+        });
+        std::fs::write(&pools, rows.to_string()).unwrap();
+        let said = folder.config(Config::Check).unwrap();
+        assert!(
+            said.contains(&mac) && said.contains("not in the fleet"),
+            "{said}"
+        );
+        // A file the hub would not start with is a fault.
+        std::fs::write(&pools, "{").unwrap();
+        assert!(folder.config(Config::Check).is_err());
     }
 
     /// Writes `text` as the folder's settings file, as a person editing it by hand would.

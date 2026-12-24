@@ -74,8 +74,9 @@ pub struct ApprovalRequest {
     pub action_key: String,
     /// The person may save "Don't ask again" for this agent and `action_key`
     /// ([`crate::tools::Asking::can_stop_asking`]): only for `evaluate_webview_js` and
-    /// `write_app_file` with `source`. False for a call that erases data and for opening browser
-    /// pairing, which a provider must never save or answer from a saved choice.
+    /// `write_app_file` with `source`. False for a call that erases data, for opening browser
+    /// pairing and for a fleet hold's commands, which a provider must never save or answer from a
+    /// saved choice.
     pub can_stop_asking: bool,
 }
 

@@ -9,6 +9,8 @@ use tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT;
 use tether_hub_link::sessions::parse_grace;
 
 use super::approvals::Allowed;
+use crate::workers::config::{MOST_FREE_MEMORY, PressureLimit};
+use crate::workers::plan::Readings;
 
 pub const OPTIONS: &[Opt] = &[
     Opt::value(
@@ -46,9 +48,21 @@ pub const OPTIONS: &[Opt] = &[
         "Give up a device nobody took in this time, such as 30m.",
     ),
     Opt::value(
+        "warm-pressure",
+        "off|warn|critical",
+        "With --fleet-worker-warm: the memory pressure at which no device is started ahead and one \
+         that nobody took yet is given back (default critical).",
+    ),
+    Opt::value(
+        "warm-free-memory",
+        "percent",
+        "With --fleet-worker-warm: start a device ahead only while this share of the memory is \
+         free, 1 to 90, or off (default off).",
+    ),
+    Opt::value(
         "allow",
         "tools",
-        "What agents may do without being asked, such as install_app,clear_app_data, or all. \
+        "What agents may do without being asked, such as install_app,launch_app, or all. \
          Nobody can answer here: everything else that needs approval is refused.",
     ),
     Opt::value(
@@ -89,6 +103,8 @@ pub struct Options {
     pub baseline: String,
     pub warm: bool,
     pub idle: Option<Duration>,
+    pub warm_pressure: PressureLimit,
+    pub warm_free_memory: Option<u8>,
     pub allowed: Allowed,
     pub load_limit: Option<u32>,
     pub memory_limit: Option<u32>,
@@ -168,6 +184,16 @@ impl Options {
             baseline: needed("fleet-baseline")?.to_owned(),
             warm,
             idle,
+            warm_pressure: parsed.value("warm-pressure").map_or(
+                Ok(PressureLimit::Critical),
+                |text| {
+                    PressureLimit::parse(text)
+                        .ok_or("--warm-pressure expects off, warn or critical")
+                },
+            )?,
+            warm_free_memory: parsed
+                .value("warm-free-memory")
+                .map_or(Ok(None), free_memory)?,
             allowed: parsed
                 .value("allow")
                 .map(Allowed::parse)
@@ -179,6 +205,40 @@ impl Options {
             json: parsed.has("json"),
         }))
     }
+
+    /// Why a device does not start ahead of a booking now, in a sentence. What the machine does
+    /// not say is no reason: the check before every start refuses what it cannot verify.
+    pub fn warm_blocker(&self, readings: &Readings) -> Option<String> {
+        if (readings.pressure).is_some_and(|level| self.warm_pressure.reached(level)) {
+            return Some(
+                "The Mac is under memory pressure. The next device starts when that is over."
+                    .into(),
+            );
+        }
+        let (least, free) = self.warm_free_memory.zip(readings.free_percent)?;
+        (free < least).then(|| {
+            format!("Only {free}% of the Mac's memory is free. The next device starts at {least}%.")
+        })
+    }
+}
+
+/// `off`, or a share of the memory such as `20` or `20%`.
+fn free_memory(text: &str) -> Result<Option<u8>, String> {
+    let text = text.trim();
+    if text == "off" {
+        return Ok(None);
+    }
+    let digits = text.strip_suffix('%').unwrap_or(text);
+    (digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| digits.parse::<u8>().ok())
+        .flatten()
+        .filter(|share| (1..=MOST_FREE_MEMORY).contains(share))
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "--warm-free-memory expects a percentage from 1 to {MOST_FREE_MEMORY}, such as 20, or off"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -209,6 +269,10 @@ mod tests {
             (None, None, None)
         );
         assert!(!plain.warm);
+        assert_eq!(
+            (plain.warm_pressure, plain.warm_free_memory),
+            (PressureLimit::Critical, None)
+        );
         let full = parse(&[
             "--fleet-worker-warm",
             "--idle",
@@ -217,6 +281,10 @@ mod tests {
             "off",
             "--memory-limit",
             "90%",
+            "--warm-pressure",
+            "warn",
+            "--warm-free-memory",
+            "20%",
             "--max-lease",
             "2h",
             "--allow",
@@ -227,11 +295,34 @@ mod tests {
         .unwrap();
         assert_eq!(full.idle, Some(Duration::from_secs(1800)));
         assert_eq!((full.load_limit, full.memory_limit), (None, Some(90)));
+        assert_eq!(
+            (full.warm_pressure, full.warm_free_memory),
+            (PressureLimit::Warn, Some(20))
+        );
         assert_eq!(full.max_lease, Some(Duration::from_secs(7200)));
         assert_eq!(full.allowed, Allowed::parse("install_app").unwrap());
         assert!(full.warm && full.json);
         assert_eq!(parse(&["--help"]).unwrap(), None);
         assert_eq!(parse(&["-h"]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_device_starts_ahead_only_with_the_memory_it_was_told_to_leave() {
+        let options = |more: &[&str]| parse(more).unwrap().unwrap();
+        let readings = |pressure, free_percent| Readings {
+            pressure,
+            free_percent,
+            ..Readings::default()
+        };
+        let plain = options(&[]);
+        assert_eq!(plain.warm_blocker(&readings(Some(2), Some(1))), None);
+        assert!(plain.warm_blocker(&readings(Some(4), None)).is_some());
+        let strict = options(&["--warm-pressure", "warn", "--warm-free-memory", "20"]);
+        assert!(strict.warm_blocker(&readings(Some(2), Some(90))).is_some());
+        let few = strict.warm_blocker(&readings(Some(1), Some(19))).unwrap();
+        assert!(few.contains("19%") && few.contains("20%"), "{few}");
+        assert_eq!(strict.warm_blocker(&readings(Some(1), Some(20))), None);
+        assert_eq!(strict.warm_blocker(&Readings::default()), None);
     }
 
     #[test]
@@ -248,6 +339,9 @@ mod tests {
                 &["--memory-limit", "0"],
                 "--memory-limit expects a percentage",
             ),
+            (&["--warm-pressure", "warning"], "off, warn or critical"),
+            (&["--warm-free-memory", "91"], "from 1 to 90"),
+            (&["--warm-free-memory", "+5"], "from 1 to 90"),
             (&["--max-lease", "1"], "--max-lease expects a duration"),
             (&["--allow", "Install"], "--allow expects tool names"),
             (&["--state-dir", "here"], "absolute path"),

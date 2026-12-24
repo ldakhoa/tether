@@ -22,6 +22,8 @@ use crate::{http_client::HttpClient, problem::Problem, session::exit, spec::Pars
 
 const DEADLINE: &str = "External command exceeded its time limit.";
 const PROOF_TIMEOUT: &str = "Device ownership check timed out.";
+/// Longer than any hold lasts.
+const NO_LIMIT: Duration = Duration::from_secs(2 * 86400);
 const PROOF_WAIT: Duration = Duration::from_secs(5);
 
 fn command_limit(value: Option<&str>) -> Result<Duration, &'static str> {
@@ -221,6 +223,55 @@ pub(in crate::flow) fn supervise_at_interval(
     }
 }
 
+/// What a command never gets from the caller's environment: its tokens, and the variables that
+/// lead to a device other than the held one.
+const WITHHELD: [&str; 12] = [
+    "TETHER_AUTH_TOKEN",
+    crate::token::VARIABLE,
+    crate::token::FILE_VARIABLE,
+    "TETHER_HUB_RUN_TOKEN",
+    tether_hub_link::administration::TOKEN_VARIABLE,
+    tether_hub_link::administration::TOKEN_FILE_VARIABLE,
+    "TETHER_HUB_TOKEN",
+    "TETHER_DEVICE",
+    "ANDROID_SERIAL",
+    "ADB_SERVER_SOCKET",
+    "ANDROID_ADB_SERVER_ADDRESS",
+    "ANDROID_ADB_SERVER_PORT",
+];
+
+/// Runs `args` on this machine for as long as `held` says that its device is held, with
+/// `variables` set, and answers with the command's own exit status. When the hold ends first the
+/// command is stopped and its result does not count, as for [`external`].
+pub fn while_held(
+    args: &[String],
+    variables: &[(&str, String)],
+    held: impl Fn() -> bool,
+) -> Result<i32, Problem> {
+    let mut command = Command::new(&args[0]);
+    command.args(&args[1..]);
+    for name in WITHHELD {
+        command.env_remove(name);
+    }
+    command.envs(variables.iter().map(|(name, value)| (name, value)));
+    let stop = CancellationToken::new();
+    let signals =
+        Signals::for_command(stop.clone()).map_err(|_| "Cannot listen for termination.")?;
+    let still = || held().then_some(()).ok_or(LOST);
+    let mut launched = false;
+    // The hold has an end of its own, which comes first.
+    let result = supervise(command, &stop, NO_LIMIT, &mut launched, |_| still());
+    if let Some(code) = signals.code() {
+        return Ok(code);
+    }
+    let result = match result {
+        // A success without the device proves nothing. A failure stays the command's own.
+        Ok(0) => still().map(|()| 0),
+        ended => ended,
+    };
+    result.map_err(|message| stopped(message, launched))
+}
+
 fn driver(args: &[String], native: &str, row: &Row) -> Command {
     let mut command = Command::new(&args[0]);
     command
@@ -231,20 +282,7 @@ fn driver(args: &[String], native: &str, row: &Row) -> Command {
             if row.is_emulator() { "android" } else { "ios" },
         )
         .env("TETHER_FLEET_SESSION", &row.id);
-    for name in [
-        "TETHER_AUTH_TOKEN",
-        crate::token::VARIABLE,
-        crate::token::FILE_VARIABLE,
-        "TETHER_HUB_RUN_TOKEN",
-        tether_hub_link::administration::TOKEN_VARIABLE,
-        tether_hub_link::administration::TOKEN_FILE_VARIABLE,
-        "TETHER_HUB_TOKEN",
-        "TETHER_DEVICE",
-        "ANDROID_SERIAL",
-        "ADB_SERVER_SOCKET",
-        "ANDROID_ADB_SERVER_ADDRESS",
-        "ANDROID_ADB_SERVER_PORT",
-    ] {
+    for name in WITHHELD {
         command.env_remove(name);
     }
     if row.is_emulator() {
@@ -268,6 +306,7 @@ pub(super) fn fault(message: &str) -> Problem {
         super::REFUSED => Code::Conflict,
         super::INSTALL_DECLINED => Code::Declined,
         super::INSTALL_NEEDS_APPROVAL => Code::NobodyHere,
+        super::INSTALL_NO_ROOM => Code::InsufficientDisk,
         LOST | super::BOOT_UNKNOWN => Code::OutcomeUnknown,
         super::CANCELLED => Code::Cancelled,
         _ => Code::ActionFailed,
@@ -310,16 +349,23 @@ pub fn external(
     }
     let limit = command_limit(parsed.value("command-timeout"))?;
     let origin = parsed.value("hub").ok_or("Missing Fleet origin.")?;
-    let writer = writer
-        .filter(|v| !v.is_empty())
-        .ok_or("Set TETHER_HUB_RUN_TOKEN to record the command.")?;
-    let client = HttpClient::hub(origin, "--hub", Some(writer))
-        .map_err(|e| e.replace(crate::token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
-    let body = metadata(parsed)?;
-    let fleet =
-        Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
+    let unkept = crate::choosing::keeps_nothing(parsed)?;
+    if unkept && parsed.value("junit").is_some() {
+        return Err("--junit sends results to the hub, which --retention none rules out.".into());
+    }
+    // Nothing of a command with retention none reaches the hub, so it needs no write token.
+    let writer = writer.filter(|v| !v.is_empty() && !unkept);
+    let mut report = match writer {
+        None if unkept => Preparation::unrecorded(),
+        None => return Err("Set TETHER_HUB_RUN_TOKEN to record the command.".into()),
+        Some(writer) => {
+            let client = HttpClient::hub(origin, "--hub", Some(writer))
+                .map_err(|e| e.replace(crate::token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
+            Preparation::new(client, metadata(parsed)?, parsed.value("junit").is_some())
+        }
+    };
+    let fleet = Fleet::prepare(parsed, token, writer)?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
-    let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
     // Keep raw provider, local tool and HTTP errors out of shared run reports.
     let mut reason = "Device admission interrupted.";
     let mut execute = || -> Result<i32, Problem> {
@@ -523,19 +569,22 @@ pub fn external(
             (None, Ok(code)) => code,
             (None, Err(_)) => exit::USAGE,
         });
-        let report = publish_command(
-            run,
-            parsed,
-            CommandResult {
-                row,
-                code,
-                duration,
-                interruption,
-                video,
-            },
-        );
-        match report {
-            Ok(value) => {
+        let report = run.map(|run| {
+            publish_command(
+                run,
+                parsed,
+                CommandResult {
+                    row,
+                    code,
+                    duration,
+                    interruption,
+                    video,
+                },
+            )
+        });
+        match report.transpose() {
+            Ok(None) => {}
+            Ok(Some(value)) => {
                 diagnostic!(
                     "Fleet run {} · {}",
                     value["id"].as_str().unwrap_or_default(),

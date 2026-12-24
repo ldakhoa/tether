@@ -52,6 +52,7 @@ private extension DeviceSessions {
 @Suite("Agent cleanup")
 struct AgentCleanupTests {
     static let phone = DeviceSessionsTests.phone
+    static let tablet = DeviceSessionsTests.tablet
 
     /// A cleanup that counts its runs and, when gated, waits until it is let go.
     final class Cleanup: Sendable {
@@ -117,6 +118,58 @@ struct AgentCleanupTests {
         await sessions.finishCleanup(Self.phone)
         #expect(Self.runs(recording, capture, buffer) == [1, 1, 1])
         #expect(await sessions.cleanupRefusal(Self.phone) == nil)
+    }
+
+    /// A fleet hold that changed its device: nobody gets the device before it is the way it was,
+    /// also when putting it back fails the first time.
+    @Test(arguments: Ending.allCases)
+    func whatAFleetHoldChangedGoesBackBeforeTheNextOwner(ending: Ending) async throws {
+        let f = DeviceSessionsTests.Fixture(grace: 60)
+        await f.devices()
+        let sessions = f.sessions
+        try #require(await sessions.claimAgent(Self.phone, owner: "first") == .granted)
+        let changes = FailingCleanup(failures: 1)
+        #expect(await !sessions.cleanUp(Self.phone, afterHoldOf: "second", kind: "changes") { try changes.run() })
+        #expect(await !sessions.cleanUp(Self.tablet, afterHoldOf: "first", kind: "changes") { try changes.run() })
+        #expect(await sessions.cleanUp(Self.phone, afterHoldOf: "first", kind: "changes") { try changes.run() })
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") == nil)
+        #expect(changes.count == 0)
+
+        switch ending {
+        case .release:
+            #expect(await sessions.agentDone(Self.phone, agent: .agent(name: "first")))
+        case .expiry:
+            await f.advance(61)
+        case .takeover:
+            let ana = await f.connect(DeviceSessionsTests.ana)
+            _ = await sessions.takeOver(ana, Self.phone)
+        case .remoteAccessStops:
+            await sessions.endAll()
+        }
+        await sessions.finishCleanup(Self.phone)
+        #expect(changes.count == 1)
+        #expect(await sessions.cleanupRefusal(Self.phone) == .cleanupFailed)
+        #expect(await sessions.claimAgent(Self.phone, owner: "second") != .granted)
+        #expect(await !sessions.cleanUp(Self.phone, afterHoldOf: "first", kind: "changes") { try changes.run() })
+        await sessions.retryFailedCleanups(of: Self.phone)
+        #expect(await sessions.finishedCleanup(of: Self.phone))
+        #expect(changes.count == 2)
+        #expect(await sessions.cleanupRefusal(Self.phone) == nil)
+    }
+
+    /// The Mac was stopped before it put a device back: its next run does that first.
+    @Test func whatAnEarlierRunLeftGoesBackBeforeAnyoneGetsTheDevice() async throws {
+        let f = DeviceSessionsTests.Fixture()
+        await f.devices()
+        let sessions = f.sessions
+        let changes = Cleanup(gated: true)
+        await sessions.cleanUpLeftovers(on: Self.phone, kind: "changes") { await changes.run() }
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") != .granted)
+        #expect(await sessions.devicesWithUnfinishedCleanup == [Self.phone])
+        changes.open()
+        #expect(await sessions.finishedCleanup(of: Self.phone))
+        #expect(changes.count == 1)
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") == .granted)
     }
 
     /// Whoever comes next waits for the cleanup: the person taking the device over is let in

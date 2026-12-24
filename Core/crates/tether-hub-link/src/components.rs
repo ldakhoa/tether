@@ -98,17 +98,22 @@ impl Components {
         });
     }
 
-    /// Sends the report now and after each change, until the connection ends.
+    /// Sends the report now and after each change, until the connection ends. `machine` is this
+    /// computer's mark ([`crate::machine`]).
     pub fn reporter(
         &self,
         outgoing: mpsc::Sender<HostMessage>,
+        machine: Option<String>,
     ) -> impl Future<Output = ()> + use<> {
         let service = Arc::clone(&self.service);
         let mut changed = self.changed.clone();
         async move {
             loop {
                 changed.mark_unchanged();
-                let report = service.report();
+                let report = tether_components::Report {
+                    machine: machine.clone(),
+                    ..service.report()
+                };
                 if outgoing
                     .send(HostMessage::Components(report))
                     .await
@@ -152,6 +157,7 @@ fn event(notice: &Notice) -> Option<HostEvent> {
         device: Some(component.key()),
         reason: reason.map(|reason| reason.as_str().to_owned()),
         count: None,
+        more: None,
     })
 }
 

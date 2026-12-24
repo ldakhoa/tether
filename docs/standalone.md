@@ -286,6 +286,15 @@ tether serve config unset offer
 An option wins over its `TETHER_SERVE_…` variable, and the variable over the file. A change counts from
 the next start. See [A Mac's settings file](fleet-configuration.md#a-macs-settings-file) for every key and
 [Offering part of a Mac](fleet-macs.md#offering-part-of-a-mac) for what happens to the other devices.
+`idle-shutdown` and `idle-delete` stop and delete the virtual devices Tether started or made here once
+[nobody uses them](fleet-sessions.md#devices-nobody-uses); both are off until you set them. While the disk
+has less than `free-disk` left, 4 GB unless you set another amount,
+[nothing new fills it](fleet-sessions.md#when-the-disk-fills): installs, recordings and new devices are
+refused with `insufficient_disk`, and `idle-delete` takes devices unused for an hour before their time.
+On a Mac that keeps sessions, `pressure` says at which macOS memory pressure device starts
+[wait](fleet-sessions.md#when-memory-is-short). `command-timeout` stops a command on a device that
+[takes too long](fleet-sessions.md#a-command-that-takes-too-long). `adb`, `android-dns` and
+`android-grpc-port` choose the [Android tools](fleet-configuration.md#android-tools).
 
 ## One person per device
 
@@ -388,13 +397,17 @@ MCP `request_user` with reason `device_locked`, or choose **Request Unlock on Ma
 browser. Respond at the terminal running `tether serve`. You can always unlock the device
 yourself and press Return, or type `decline`.
 
-On a team-signed, interactive standalone host with Touch ID and a Secure Enclave, the local
-terminal also offers these commands during a device unlock request.
+On a team-signed, interactive standalone host, the local terminal also offers these commands
+during a device unlock request.
 
-- `remember` opens a hidden prompt. Start with an empty passcode field on the device. Enter
-  four or six digits once. The server saves the code only when the device reports an unlock.
-  If it stays locked, check the device before typing `remember` again.
+- `remember` opens a hidden prompt. Enter four or six digits once. The server first removes
+  digits left in the device's passcode field, and saves the code only when the device reports an
+  unlock.
+  If it stays locked, check the device before typing `remember` again. Using the code then
+  needs Touch ID, so this requires enrolled Touch ID and a Secure Enclave.
+- `remember without touchid` does the same but keeps the code in the Keychain alone.
 - `touchid` requests local biometric authentication to use this device’s saved code once.
+- `unlock` uses a code saved without Touch ID.
 - `forget` removes the saved copy and leaves the handoff open.
 
 Only enter a code at the hidden prompt. Never put it on a command line or in a tool request.

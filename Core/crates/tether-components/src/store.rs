@@ -47,6 +47,9 @@ pub(crate) struct Owned {
     pub component: String,
     pub identity: String,
     pub installed_at: u64,
+    /// Whether a booking on the fleet hub needed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_booking: bool,
 }
 
 fn unusable<T>(result: rustix::io::Result<T>) -> Result<T, Refusal> {

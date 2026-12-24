@@ -7,7 +7,15 @@ import TetherHubLink
 /// before the link exists (a disposable worker creates and boots its device first) wait, at most
 /// `pendingLimit` of them, and go to the link in order once it is attached.
 final class DaemonHubEvents: Sendable {
-    typealias Report = (event: String, device: String?, reason: String?, count: UInt32?, at: Int64?)
+    struct Report: Equatable {
+        var event: String
+        var device: String?
+        var reason: String?
+        var count: UInt32?
+        var at: Int64?
+        var baseline: String?
+        var trigger: String?
+    }
 
     private struct State {
         var link: HubLink?
@@ -35,10 +43,16 @@ final class DaemonHubEvents: Sendable {
         "simulator_service_restarted": "simulator_service_restarted",
         "simulator_service_recovered": "simulator_recovered",
         "boot_stalled": "boot_stalled",
+        "creation_stalled": "creation_stalled",
+        "cleanup_stalled": "cleanup_stalled",
         "driver_started": "driver_started",
         "idle_cpu": "idle_cpu",
         "settle_started": "settle_started",
         "settle_ended": "settle_ended",
+        // The refusals of a worker's folders are told by its pool's supervisor: such a worker ends
+        // before it has a link.
+        "adb_server_rejected": "host_refused",
+        "adb_server_accepted": "host_refusal_ended",
     ]
 
     /// Sends the events kept so far to `link`, then every later one.
@@ -54,7 +68,10 @@ final class DaemonHubEvents: Sendable {
     }
 
     private static func send(_ report: Report, to link: HubLink) {
-        link.report(event: report.event, device: report.device, reason: report.reason, count: report.count, at: report.at)
+        link.report(
+            event: report.event, device: report.device, reason: report.reason, count: report.count, at: report.at,
+            baseline: report.baseline, trigger: report.trigger
+        )
     }
 
     /// Set by the supervisor of disposable workers: what happened to this worker's slot while no
@@ -71,7 +88,9 @@ final class DaemonHubEvents: Sendable {
             guard parts.count == 4, pastEvents.contains(parts[0]),
                   let at = Int64(parts[1]), at > 0, at <= Int64(now.timeIntervalSince1970),
                   isWord(parts[2], limit: 128), isWord(parts[3], limit: 32) else { return nil }
-            return (parts[0], parts[2].isEmpty ? nil : parts[2], parts[3].isEmpty ? nil : parts[3], nil, at)
+            return Report(
+                event: parts[0], device: parts[2].isEmpty ? nil : parts[2], reason: parts[3].isEmpty ? nil : parts[3], at: at
+            )
         }
     }
 
@@ -97,21 +116,31 @@ final class DaemonHubEvents: Sendable {
     static func translate(_ event: String, fields: [String: String]) -> Report? {
         guard let forwarded = forwarded[event] else { return nil }
         switch event {
-        case "boot_stalled": return (forwarded, fields["device"], fields["stage"], nil, nil)
-        case "driver_started": return (forwarded, fields["device"], fields["backend"], nil, nil)
-        case "idle_cpu": return (forwarded, fields["device"], fields["tier"], fields["cpu"].flatMap { UInt32($0) }, nil)
+        case "boot_stalled", "creation_stalled", "cleanup_stalled":
+            return Report(event: forwarded, device: fields["device"], reason: fields["stage"])
+        case "driver_started": return Report(event: forwarded, device: fields["device"], reason: fields["backend"])
+        case "idle_cpu":
+            return Report(
+                event: forwarded, device: fields["device"], reason: fields["tier"], count: fields["cpu"].flatMap { UInt32($0) }
+            )
+        case "adb_server_rejected", "adb_server_accepted":
+            return Report(event: forwarded, reason: HubLink.adbServerRefusal)
+        case "retired": return Report(event: forwarded, device: fields["device"], reason: fields["rule"])
         default: break
         }
         if event.hasPrefix("settle_") {
-            // Told for a device made from a baseline, by the baseline's name and version.
-            guard let baseline = fields["baseline"] else { return nil }
-            return (forwarded, fields["device"], baseline, fields["seconds"].flatMap { UInt32($0) }, nil)
+            let baseline = fields["baseline"]
+            // The start has no outcome: its reason stays the baseline, where older hubs read it.
+            return Report(
+                event: forwarded, device: fields["device"], reason: event == "settle_started" ? baseline : fields["outcome"],
+                count: fields["seconds"].flatMap { UInt32($0) }, baseline: baseline, trigger: fields["trigger"]
+            )
         }
         let count = fields["boot_ms"].flatMap { UInt32($0) }
         // A simulator problem's code, such as `simulator_service_not_answering`, without the part
         // every one of them shares: a hub keeps codes of at most 32 characters.
         let reason = fields["problem"].map { $0.replacing("simulator_", with: "", maxReplacements: 1) }
-        return (forwarded, fields["device"], reason, count, nil)
+        return Report(event: forwarded, device: fields["device"], reason: reason, count: count)
     }
 
     func forward(_ event: String, fields: [String: String]) {

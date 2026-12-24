@@ -14,6 +14,7 @@ pub(crate) mod video;
 pub(crate) use live::watch_url;
 pub use record::import_junit;
 pub use runner::external;
+pub(crate) use runner::while_held;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -57,6 +58,11 @@ pub const TAG: Opt = Opt::value(
     "names",
     "Comma-separated tags the device must carry, all of them.",
 );
+pub const POOL: Opt = Opt::value(
+    "pool",
+    "name",
+    "Only devices on the Macs the hub's operator put in this group.",
+);
 
 pub const META: Opt = Opt::value(
     "meta",
@@ -72,12 +78,14 @@ pub fn meta(parsed: &Parsed) -> Result<serde_json::Map<String, serde_json::Value
 
 pub const OPTIONS: &[Opt] = &[
     META,
+    crate::caller::AGENT_LABEL,
     KIND,
     MODEL,
     MIN_OS,
     MAX_OS,
     CAPABILITIES,
     TAG,
+    POOL,
     Opt::value(
         "selector-patch",
         "file",
@@ -255,16 +263,27 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "service-tier",
         "stock|lean|slim",
-        "Choose services for this fleet run (iOS/iPadOS 18.5+). Restarts a running simulator if its profile differs.",
+        "Choose services for this fleet run (iOS/iPadOS 18.5+, and Android emulators whose Mac offers it). Restarts a running device if its profile differs.",
     ),
     Opt::value(
         "keep",
         "features",
         "Keep features such as push,photos with --service-tier lean or slim.",
     ),
+    Opt::value(
+        "except",
+        "features",
+        "Turn off these features too with --service-tier lean or slim, on Macs that can. Not with --keep.",
+    ),
+    Opt::value(
+        "baseline",
+        "name[@version]",
+        "Only disposable devices that start from this baseline, for a run with --hub; else TETHER_FLEET_BASELINE. A name means its newest version.",
+    ),
+    crate::choosing::RETENTION,
     Opt::flag(
         "strict-tier",
-        "Use only devices that can start with --service-tier lean or slim. Without it, one that has a single tier (Android, iOS before 18.5) runs with that one.",
+        "Use only devices that can start with --service-tier lean or slim. Without it, one that has no tiers (iOS before 18.5, an Android emulator whose Mac offers none) runs as it is.",
     ),
     Opt::value(
         "queue-seconds",
@@ -281,6 +300,11 @@ pub const OPTIONS: &[Opt] = &[
         "ios|android",
         "Platform for --parallel without a build.",
     ),
+    Opt::value(
+        "reset",
+        "what",
+        "How a fleet run starts each next flow. device: on another disposable device of the same pool; the last one is let go once the new one is ready. app, or without this option: on the same device, where a flow's clear_state resets only its app.",
+    ),
     Opt::flag(
         "allow-clear-state",
         "Allow clear_state on fleet devices selected without an exact --session. Each clear still requires Mac approval.",
@@ -292,7 +316,7 @@ pub const OPTIONS: &[Opt] = &[
     ),
     Opt::flag(
         "share-selectors",
-        "Include suggested selector IDs, labels and roles in a hub report without secret steps.",
+        "Include suggested selector IDs, labels and roles, and what failed checks asked for, in a hub report without secret steps.",
     ),
     Opt::flag(
         "share-screenshots",
@@ -353,11 +377,21 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let finishing = mode == Some("import") && parsed.value("finish-with").is_some();
     if mode != Some("run")
         && !finishing
-        && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES, TAG, META]
-            .iter()
-            .any(|field| parsed.value(field.long).is_some())
+        && [
+            KIND,
+            MODEL,
+            MIN_OS,
+            MAX_OS,
+            CAPABILITIES,
+            TAG,
+            POOL,
+            META,
+            crate::caller::AGENT_LABEL,
+        ]
+        .iter()
+        .any(|field| parsed.value(field.long).is_some())
     {
-        return Err("Fleet device filters and --meta require flow run".into());
+        return Err("Fleet device filters, --meta and --agent-label require flow run".into());
     }
     report::validate_summary(parsed)?;
     if let Some(count) = parsed.value("retries")
@@ -668,13 +702,27 @@ pub fn run(
                 || flow.steps.iter().any(|step| step.secret().is_some())
         });
     let reporting = if fleet.is_some() {
-        run_token.filter(|_| !parsed.has("no-record"))
+        // Nothing of a run with retention none reaches the hub.
+        run_token.filter(|_| !parsed.has("no-record") && parsed.value("retention").is_none())
     } else {
         hub_token
     };
-    let signals = match fleet.as_ref().map(fleet::Signals::listen).transpose() {
+    // A local run is interrupted at once, except where a device has to come back online first.
+    let stop = (fleet.is_none() && parsed.positionals[0] == "run")
+        .then(|| {
+            flows
+                .iter()
+                .any(|flow| !flow.skip && flow.has_network_steps())
+        })
+        .filter(|network| *network)
+        .map(|_| tokio_util::sync::CancellationToken::new());
+    let listening = match (&fleet, &stop) {
+        (Some(fleet), _) => Some(fleet::Signals::listen(fleet)),
+        (None, stop) => stop.clone().map(fleet::Signals::for_command),
+    };
+    let signals = match listening.transpose() {
         Ok(signals) => signals,
-        Err(_) => return setup_error(None, "cannot monitor fleet cancellation".into()),
+        Err(_) => return setup_error(None, "cannot listen for an interruption of the run".into()),
     };
     let tier = fleet.as_ref().and_then(|fleet| fleet.service_tier.as_ref());
     let mut recording = match Recording::begin(parsed, &flows, reporting, private, tier) {
@@ -691,6 +739,7 @@ pub fn run(
         if fleet.is_some()
             && run_token.is_none()
             && !parsed.has("no-record")
+            && parsed.value("retention").is_none()
             && parsed.value("record-hub").is_none()
         {
             diagnostic!(
@@ -717,6 +766,7 @@ pub fn run(
                     .unwrap_or(crate::defaults::ARTIFACTS_FOLDER),
             ),
             devices: parsed.values("device"),
+            stop: stop.as_ref(),
         };
         if let Some(fleet) = fleet {
             runner::run_fleet(&flows, &mut cases, options, fleet, &mut recording);

@@ -24,12 +24,18 @@ public struct MacCapacityReport: Sendable, Equatable {
     public let agents: Agents?
     /// The longest one start may take, in seconds; nil is the usual time.
     public let startSeconds: Int?
+    /// macOS is so short of memory that starts wait for it.
+    public let isShortOfMemory: Bool
 
-    public init(places: DeviceCapacity.Snapshot, weights: PerDeviceSize<Int>, agents: Agents? = nil, startSeconds: Int? = nil) {
+    public init(
+        places: DeviceCapacity.Snapshot, weights: PerDeviceSize<Int>, agents: Agents? = nil, startSeconds: Int? = nil,
+        isShortOfMemory: Bool = false
+    ) {
         self.places = places
         self.weights = weights
         self.agents = agents
         self.startSeconds = startSeconds
+        self.isShortOfMemory = isShortOfMemory
     }
 
     /// What stops an agent's next start. Only certain when it says something: a simulator counts
@@ -37,6 +43,7 @@ public struct MacCapacityReport: Sendable, Equatable {
     public func next(_ kind: DeviceKind) -> StartLimit? {
         let place = kind == .emulator ? places.android : places.ios
         if let limit = place.next { return limit }
+        if isShortOfMemory { return .pressure }
         guard let agents else { return nil }
         let adding = kind == .emulator ? weights.android : min(weights.ios, weights.slim)
         return agents.fixed + adding > agents.limit ? .agents : nil

@@ -1,7 +1,7 @@
 //! The `tether-fleet device` commands. `connect` starts a holder; every other command reads the
 //! session records or sends one call to the holder's socket and prints its answer.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use tether_hub_link::agent::SAVE_BASELINE;
+use tether_hub_link::choice::Match;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
 use tether_hub_link::system::HostSystem;
@@ -18,8 +20,11 @@ use super::holder::{Config, Permissions, USUAL_CEILING, process_alive, process_s
 use super::store::{Record, Store, name_rule, now, valid_name};
 use super::wire::{Answer, Call, exchange};
 use super::{VERSION, exit};
+use crate::caller;
+use crate::choosing;
 use crate::defaults::LEASE_SECONDS;
 use crate::http_client::HttpClient;
+use crate::lease_channel::hosts::destination;
 use crate::problem::{Problem, printable, wants_json};
 use crate::spec::{self, Opt, Parsed};
 use crate::token::Given;
@@ -27,10 +32,10 @@ use crate::token::Given;
 /// The variable that names the session a command acts on.
 pub const NAME_VARIABLE: &str = "TETHER_FLEET_DEVICE";
 /// The longest booking any hub can be set to (`lease-max`); each hub refuses above its own.
-const LONGEST_LEASE: u64 = 43_200;
+pub(super) const LONGEST_LEASE: u64 = 43_200;
 const MAX_FLOW: u64 = 1024 * 1024;
 /// Ended sessions older than this are removed when connecting.
-const PRUNE_AFTER: i64 = 86_400;
+pub(super) const PRUNE_AFTER: i64 = 86_400;
 
 pub const OPTIONS: &[Opt] = &[
     Opt::value("hub", "origin", "Trusted Fleet origin."),
@@ -58,21 +63,45 @@ pub const OPTIONS: &[Opt] = &[
     crate::flow::MAX_OS,
     crate::flow::CAPABILITIES,
     crate::flow::TAG,
+    crate::flow::POOL,
+    crate::choosing::OS_VERSION,
+    crate::choosing::FORM,
+    crate::choosing::IMAGE,
+    crate::choosing::IMAGE_TAG,
+    crate::choosing::BASELINE,
+    crate::choosing::CREATE,
+    crate::choosing::ALLOW_DOWNLOAD,
     Opt::value(
         "require",
         "key=value,...",
         "Hold only a device whose host meets these requirements.",
     ),
+    Opt::value(
+        "service-tier",
+        "stock|lean|slim",
+        "Start the device with this service tier once it is held (iOS/iPadOS 18.5+). One that runs in another tier restarts.",
+    ),
+    Opt::value(
+        "service-keep",
+        "features",
+        "Keep features such as push,photos with --service-tier lean or slim.",
+    ),
+    Opt::value(
+        "service-except",
+        "features",
+        "Turn off these features too with --service-tier lean or slim. Not with --service-keep.",
+    ),
+    crate::choosing::RETENTION,
     // Booking.
     Opt::value(
         "booking",
         "id",
-        "Attach an existing reservation; needs --session and --revision.",
+        "Attach an existing reservation, waiting as long as it still queues.",
     ),
     Opt::value(
         "wait",
         "seconds",
-        "Queue up to 0–3600 seconds for a busy device, if the hub allows it (default: the hub's queue-wait, else 0).",
+        "Queue up to 0–3600 seconds for a busy device, if the hub allows it (default: the hub's queue-wait, else 0). With save-baseline: how long to wait until the device is saved (default 1200).",
     ),
     Opt::flag(
         "boot",
@@ -91,9 +120,12 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "run",
         "id",
-        "Group the booking under a run ID from bookings new-id.",
+        "Group the booking under a run ID from bookings new-id. Else TETHER_FLEET_RUN, or in CI one made from the service's IDs.",
     ),
+    crate::caller::NO_RUN,
+    crate::caller::AGENT_LABEL,
     crate::flow::META,
+    crate::choosing::BOOKING_META,
     Opt::flag(
         "keep",
         "Renew the booking at half its time, up to --max-lease-seconds.",
@@ -123,6 +155,10 @@ pub const OPTIONS: &[Opt] = &[
         "allow-clear-state",
         "Allow clear_state in device flow, subject to Mac approval.",
     ),
+    Opt::flag(
+        "allow-private-downloads",
+        "Let --url and --install-url reach this computer and private networks.",
+    ),
     Opt::flag("allow-recordings", "Allow device record."),
     Opt::value(
         "allow-files",
@@ -132,6 +168,31 @@ pub const OPTIONS: &[Opt] = &[
     Opt::flag(
         "allow-ports",
         "Allow device forward and device reverse (simulators and emulators).",
+    ),
+    Opt::value(
+        "allow-hosts",
+        "HOST[:PORT],…",
+        "With --allow-ports: hosts beyond this computer that device reverse may lead to, such as api.internal:443 or *.example.com.",
+    ),
+    Opt::flag(
+        "allow-egress",
+        "With --allow-ports: allow device egress, for an Android emulator that is deleted with its hold (capability egress).",
+    ),
+    Opt::flag(
+        "allow-device-changes",
+        "Allow the commands that read and change apps, permissions, preferences and settings (simulators and emulators).",
+    ),
+    Opt::flag(
+        "allow-logs",
+        "Allow device logs, device crashes and device crash. They hold what the device's apps wrote.",
+    ),
+    Opt::flag(
+        "allow-guest-commands",
+        "Allow device shell, subject to Mac approval (emulators with --capabilities single_use).",
+    ),
+    Opt::flag(
+        "allow-save-baseline",
+        "Allow device save-baseline, where the Mac's workers file and the hub's pool allow it too.",
     ),
     Opt::flag(
         "share-live",
@@ -155,7 +216,11 @@ pub const OPTIONS: &[Opt] = &[
         "identifier",
         "Tap the element with this accessibility identifier.",
     ),
-    Opt::value("label", "label", "Tap the element with this label."),
+    Opt::value(
+        "label",
+        "label",
+        "Tap the element with this label. With connect: how the booking shows in lists, up to 80 characters.",
+    ),
     Opt::value("x", "points", "Tap at this horizontal position."),
     Opt::value("y", "points", "Tap at this vertical position."),
     Opt::value(
@@ -176,6 +241,21 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value("file", "path", "Read UTF-8 text from a file."),
     Opt::value("build", "id", "A library build ID, for launch and flow."),
     Opt::value(
+        "install-url",
+        "address",
+        "With connect: an https address of an .apk, downloaded before the emulator is held and installed on it (--allow-installs).",
+    ),
+    Opt::value(
+        "url",
+        "address",
+        "With device files put: an https address to download and send instead of a local file.",
+    ),
+    Opt::value(
+        "sha256",
+        "digest",
+        "The SHA-256 the file of --url or --install-url must have.",
+    ),
+    Opt::value(
         "env",
         "KEY=VALUE",
         "Launch with this APP_ or QA_ variable (iOS simulators).",
@@ -190,19 +270,38 @@ pub const OPTIONS: &[Opt] = &[
         "seconds",
         "How long a launch waits for the app to draw, 1–120.",
     ),
+    Opt::flag("yes", "Save the device without a question."),
     Opt::flag("all", "Disconnect every device session."),
+    Opt::value(
+        "shell",
+        "sh|fish|powershell|json",
+        "How device env writes the variables. Default sh.",
+    ),
 ];
 
 pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on it, one command at a time
 
-  device connect NAME      [selection] [--wait S] [--boot] [--lease-seconds S] [--keep] [--meta KEY=VALUE] [permissions]
-                           Hold a device in the background under a local NAME
-  device connect NAME --booking ID --session ID --revision REV
-                           Attach a reservation made with bookings create
+  device connect NAME      [selection] [--wait S] [--boot] [--lease-seconds S] [--keep] [--label TEXT] [--meta KEY=VALUE] [--booking-meta KEY=VALUE] [permissions]
+                           Hold a device in the background under a local NAME. The hub chooses
+                           one that fits the selection, a booted one first
+  device connect NAME --service-tier lean|slim [--service-keep LIST | --service-except LIST]
+                           Restart the device with fewer services once it is held
+  device connect NAME --platform ios|android --retention none
+                           Only a device that is deleted afterwards; nothing of it is kept
+  device connect NAME --platform ios --os-version 27.1 --create --allow-download --wait 1200
+                           Have a Mac make the device, and install that system first if none has it
+  device connect NAME --booking ID
+                           Attach a reservation made with bookings create, or one that was
+                           handed over, with its secret as the token
   device connect NAME --physical
                            Hold a real lab phone your token's pool names
+  device connect NAME --allow-installs --install-url URL [--sha256 DIGEST]
+                           Download an .apk here, then hold an emulator and install it, with
+                           approval on the Mac (the Mac must allow files of held devices)
   device list              Every device session on this machine
   device status [NAME]     Device, time left, last action and why it ended
+  device env [NAME]        Lines that set the held session's variables in a shell
+                           [--shell sh|fish|powershell|json]
   device disconnect [NAME] Release the device (--all for every session)
 
   device elements          The screen's elements, with refs such as @e3
@@ -227,19 +326,53 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
   device record start | stop FILE  (--allow-recordings)
   device files list        What this hold keeps on the Mac (--allow-files FOLDER, for all of these)
   device files put FILE [NAME] | get NAME FILE | delete NAME
+  device files put --url URL [NAME] [--sha256 DIGEST]
+                           Download here, over https, and send that
   device files push-app NAME APP PATH | pull-app APP PATH NAME
                            Copy into or out of an app's data folder
   device files add-media NAME | install NAME
   device reverse DEVICE_PORT[:LOCAL_PORT]
                            Let apps on the device reach a server on this computer (--allow-ports)
+  device reverse DEVICE_PORT:HOST:PORT
+                           Or a host this computer reaches (--allow-hosts HOST[:PORT],…)
   device forward [LOCAL_PORT:]DEVICE_PORT
                            Reach a server on the device from this computer (--allow-ports)
   device reverse | forward --close DEVICE_PORT
+  device egress on | off   Lead an emulator's web traffic through this computer, to the hosts of
+                           --allow-hosts, or to every one it reaches (--allow-ports --allow-egress)
   device ports             The open port rules, and why one ended
+
+  Inside a held simulator or emulator (--allow-device-changes); each has its own --help:
+  device apps [--system] [--running]
+  device foreground
+  device uninstall BUNDLE_ID  Also on a held lab phone, with --allow-installs
+  device permissions list BUNDLE_ID | grant|revoke|reset SERVICE BUNDLE_ID
+  device defaults BUNDLE_ID [get [KEY] | set KEY VALUE | delete KEY]
+  device settings [set SETTING VALUE]
+  device language fr_CA
+  device timezone Asia/Singapore
+  device location set LATITUDE,LONGITUDE | route POINT POINT… | clear
+  device status-bar clean | set [options] | clear
+  device push BUNDLE_ID PAYLOAD.json
+  device keychain reset
+  device biometric face-id|touch-id enroll|unenroll|match|nonmatch
+  device memory-warning
+  device sms NUMBER TEXT
+  device incoming-call [end] NUMBER
+  device logs [--process NAME] [--text TEXT] [--last SECONDS]  (--allow-logs)
+  device crashes           Crash reports since the hold began (--allow-logs)
+  device crash ID | --latest  (--allow-logs)
+  device shell -- COMMAND [ARGUMENT…]
+                           One command inside an Android emulator that is deleted with its hold
+                           (--capabilities single_use --boot --allow-guest-commands)
+  device save-baseline NAME@VERSION [--yes] [--wait S]
+                           Save the held disposable device, which ends the hold. Later bookings
+                           get copies of it (--allow-save-baseline)
 
 Actions act on --name NAME, else TETHER_FLEET_DEVICE, else the only device session.
 One action runs at a time. A command stopped with Control-C leaves its action running:
 device status shows its outcome, and device disconnect stops it and releases the device.
+Control-C on device shell ends its command, whose exit status is device shell's own.
 Exit status 8: the hold ended or the outcome is unknown. 9: no such device session.
 10: refused. 11: no device was free. With --json a failure is one object on standard error.";
 
@@ -290,6 +423,9 @@ pub fn run(
     }
     let json = wants_json(args);
     let fail = |message: String| usage(message).report("tether-fleet", json);
+    if let Some(result) = super::inside::run(args) {
+        return result.unwrap_or_else(|problem| problem.report("tether-fleet", json));
+    }
     let parsed = match spec::parse(args, &OPTIONS.iter().collect::<Vec<_>>()) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -308,7 +444,9 @@ pub fn run(
         return exit::OK;
     }
     for option in OPTIONS {
-        if !matches!(option.long, "env" | "arg" | "meta") && parsed.values(option.long).len() > 1 {
+        if !matches!(option.long, "env" | "arg" | "meta" | "booking-meta")
+            && parsed.values(option.long).len() > 1
+        {
             return fail(format!("pass --{} only once", option.long));
         }
     }
@@ -331,20 +469,24 @@ pub fn run(
     };
     let result = match verb {
         "connect" => given
-            .resolve(parsed.value("token-file"))
+            .resolve_for(
+                parsed.value("token-file"),
+                origin(parsed.value("hub")).ok().as_deref(),
+            )
             .map_err(usage)
             .and_then(|token| connect(&parsed, rest, token.as_deref(), origin, &store)),
         "list" => list(&parsed, rest, &store),
         "status" => status(&parsed, rest, &store),
+        "env" => environment(&parsed, rest, &store),
         "disconnect" => disconnect(&parsed, rest, &store),
         _ => action(&parsed, verb, rest, &store),
     };
     result.unwrap_or_else(|problem| problem.report("tether-fleet", json))
 }
 
-type Outcome = Result<i32, Problem>;
+pub(super) type Outcome = Result<i32, Problem>;
 
-fn usage(message: impl Into<String>) -> Problem {
+pub(super) fn usage(message: impl Into<String>) -> Problem {
     Problem::new(Code::Usage, message)
 }
 
@@ -369,7 +511,7 @@ fn only(parsed: &Parsed, allowed: &[&str], command: &str) -> Result<(), Problem>
     Ok(())
 }
 
-fn number(
+pub(super) fn number(
     parsed: &Parsed,
     name: &str,
     range: std::ops::RangeInclusive<u64>,
@@ -393,7 +535,7 @@ fn number(
 
 /// The session a command acts on: the given name, else TETHER_FLEET_DEVICE, else the only live
 /// one (or the only one at all, so that its end can be explained).
-fn resolve(store: &Store, given: Option<&str>) -> Result<String, Problem> {
+pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Problem> {
     let from_env = std::env::var(NAME_VARIABLE)
         .ok()
         .filter(|name| !name.is_empty());
@@ -430,13 +572,31 @@ fn no_session(name: &str) -> Problem {
     Problem::new(Code::NoSession, format!("No device session named {name}."))
 }
 
-fn time_left(record: &Record) -> Option<i64> {
+fn ended(record: &Record) -> Problem {
+    let name = &record.name;
+    Problem::new(
+        Code::HoldEnded,
+        format!(
+            "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
+            clean(record.reason.as_deref().unwrap_or("no reason recorded."))
+        ),
+    )
+}
+
+fn connecting(name: &str) -> Problem {
+    Problem::new(
+        Code::SessionBusy,
+        format!("{name} is still connecting. Try again when device connect returns."),
+    )
+}
+
+pub(super) fn time_left(record: &Record) -> Option<i64> {
     (record.state == "held")
         .then_some(record.expires_at?)
         .map(|end| (end - now()).max(0))
 }
 
-fn duration(seconds: i64) -> String {
+pub(super) fn duration(seconds: i64) -> String {
     if seconds >= 60 {
         format!("{}m {:02}s", seconds / 60, seconds % 60)
     } else {
@@ -445,14 +605,14 @@ fn duration(seconds: i64) -> String {
 }
 
 /// A short line or a field that came from the hub: no control characters, bounded.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .filter(|ch| !ch.is_control())
         .take(200)
         .collect()
 }
 
-fn summary(record: &Record) -> Value {
+pub(super) fn summary(record: &Record) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_default();
     value["timeLeftSeconds"] = json!(time_left(record));
     value
@@ -533,6 +693,12 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     if let Some(booking) = &record.booking_id {
         println!("  booking    {booking}");
     }
+    if let Some(run) = &record.run_id {
+        println!("  run        {}", clean(run));
+    }
+    if let Some(agent) = &record.agent_label {
+        println!("  agent      {}", clean(agent));
+    }
     let since = record.connected_at.unwrap_or(record.since);
     println!(
         "  since      {} ({} ago)",
@@ -569,6 +735,105 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     Ok(exit::OK)
 }
 
+/// `device env`: what a shell or script needs to use the held session. Nothing in it grants
+/// access: every command still reads the caller's own token.
+fn environment(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
+    only(parsed, &["name", "shell"], "env")?;
+    if rest.len() > 1 || (rest.len() == 1 && parsed.value("name").is_some()) {
+        return Err(usage("device env takes one NAME"));
+    }
+    let shell = match (parsed.value("shell"), parsed.has("json")) {
+        (None | Some("json"), true) => Shell::Json,
+        (Some(_), true) => return Err(usage("--json and --shell json are the same: give one")),
+        (None, false) => Shell::Sh,
+        (Some(word), false) => Shell::from_word(word)
+            .ok_or_else(|| usage("--shell is sh, fish, powershell or json"))?,
+    };
+    let name = resolve(store, rest.first().copied().or(parsed.value("name")))?;
+    let Some(record) = store.current(&name) else {
+        return Err(no_session(&name));
+    };
+    match record.state.as_str() {
+        "held" => {}
+        "ended" => return Err(ended(&record)),
+        _ => return Err(connecting(&name)),
+    }
+    print!("{}", shell.write(&variables(&record)));
+    Ok(exit::OK)
+}
+
+pub(super) fn variables(record: &Record) -> Vec<(&'static str, String)> {
+    // The record keeps the system's version beside the platform. A script compares this variable
+    // with `ios` or `android`, the two words `tether-fleet run` sets it to.
+    let platform = record.platform.as_deref().map(|platform| {
+        let system = platform.split(' ').next().unwrap_or_default();
+        let android = system.eq_ignore_ascii_case("android");
+        String::from(if android { "android" } else { "ios" })
+    });
+    [
+        (NAME_VARIABLE, Some(&record.name)),
+        ("TETHER_FLEET_SESSION", record.session_id.as_ref()),
+        ("TETHER_FLEET_BOOKING", record.booking_id.as_ref()),
+        ("TETHER_HUB_URL", record.hub.as_ref()),
+        ("TETHER_PLATFORM", platform.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(variable, value)| Some((variable, clean(value?))))
+    .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Shell {
+    Sh,
+    Fish,
+    Powershell,
+    Json,
+}
+
+impl Shell {
+    pub(super) fn from_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "sh" => Self::Sh,
+            "fish" => Self::Fish,
+            "powershell" => Self::Powershell,
+            "json" => Self::Json,
+            _ => return None,
+        })
+    }
+
+    /// One line per variable, with every value quoted so that the shell reads it as text.
+    pub(super) fn write(self, variables: &[(&str, String)]) -> String {
+        if matches!(self, Self::Json) {
+            let object = variables
+                .iter()
+                .map(|(variable, value)| ((*variable).to_owned(), json!(value)))
+                .collect::<Map<_, _>>();
+            return format!("{}\n", Value::Object(object));
+        }
+        variables
+            .iter()
+            .map(|(variable, value)| match self {
+                Self::Sh => format!("export {variable}='{}'\n", value.replace('\'', "'\\''")),
+                Self::Fish => format!(
+                    "set -gx {variable} '{}'\n",
+                    value.replace('\\', "\\\\").replace('\'', "\\'")
+                ),
+                // PowerShell also ends a single-quoted string at the typographic quotes.
+                Self::Powershell | Self::Json => {
+                    let mut quoted = String::new();
+                    for ch in value.chars() {
+                        quoted.push(ch);
+                        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+                            quoted.push(ch);
+                        }
+                    }
+                    format!("$env:{variable} = '{quoted}'\n")
+                }
+            })
+            .collect()
+    }
+}
+
 /// The machine that has the device, for a person.
 fn host_noun(record: &Record) -> &'static str {
     match HostSystem::from_word(record.host_system.as_deref()) {
@@ -577,13 +842,13 @@ fn host_noun(record: &Record) -> &'static str {
     }
 }
 
-fn clock(seconds: i64) -> String {
+pub(super) fn clock(seconds: i64) -> String {
     chrono::DateTime::from_timestamp(seconds, 0)
         .map(|time| time.format("%H:%M:%S UTC").to_string())
         .unwrap_or_default()
 }
 
-fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
+pub(super) fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
     only(parsed, &["name", "all"], "disconnect")?;
     let names = if parsed.has("all") {
         if !rest.is_empty() || parsed.value("name").is_some() {
@@ -639,7 +904,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     }) if state == "ended" && reason != super::store::CRASHED => {
                         Answer::done(format!("{name} had already ended: {}", clean(&reason)))
                     }
-                    _ => lost(&name, "disconnect"),
+                    _ => lost(&name, "disconnect", &Map::new()),
                 }
             }
             Err(problem) => {
@@ -648,7 +913,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     report(&Answer::done(format!("{name} had already ended.")), json);
                     continue;
                 }
-                code = code.max(problem.report("tether-fleet", json));
+                code = code.max(problem.report(crate::command_name(), json));
                 continue;
             }
         };
@@ -661,7 +926,7 @@ fn disconnect(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
                     "The holder of {name} has not exited after 30 seconds. tether-fleet device status {name} shows ended once it has."
                 ),
             );
-            code = code.max(late.report("tether-fleet", json));
+            code = code.max(late.report(crate::command_name(), json));
         }
     }
     Ok(code)
@@ -692,7 +957,7 @@ fn stop_connecting(record: &Record) -> Result<Answer, Problem> {
     Ok(Answer::done(format!("Stopped connecting {}.", record.name)))
 }
 
-fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
+pub(super) fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
     let start = std::time::Instant::now();
     while store.alive(name) {
         if start.elapsed() >= limit {
@@ -705,21 +970,22 @@ fn wait_until_free(store: &Store, name: &str, limit: Duration) -> bool {
 
 /// Sends one call to a holder. A failure before the call reached the holder is an error; a holder
 /// that went away after it may have is an answer with the outcome unknown.
-fn call(
+pub(super) fn call(
     store: &Store,
     name: &str,
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<Answer, Problem> {
-    Ok(deliver(store, name, tool, arguments)?.unwrap_or_else(|| lost(name, tool)))
+    let (mut stream, request) = open(store, name, tool, arguments)?;
+    Ok(exchange(&mut stream, &request).unwrap_or_else(|| lost(name, tool, &request.arguments)))
 }
 
-fn lost(name: &str, tool: &str) -> Answer {
+pub(super) fn lost(name: &str, tool: &str, arguments: &Map<String, Value>) -> Answer {
     let problem = Problem::new(
         Code::OutcomeUnknown,
         format!(
             "The holder of {name} stopped during {}; the outcome is unknown. Check the device before repeating it.",
-            super::holder::command(tool)
+            super::holder::label(tool, arguments)
         ),
     );
     Answer::failed("unknown", &problem)
@@ -732,6 +998,17 @@ fn deliver(
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<Option<Answer>, Problem> {
+    let (mut stream, request) = open(store, name, tool, arguments)?;
+    Ok(exchange(&mut stream, &request))
+}
+
+/// The holder's socket and the call to send there.
+pub(super) fn open(
+    store: &Store,
+    name: &str,
+    tool: &str,
+    arguments: Map<String, Value>,
+) -> Result<(UnixStream, Call), Problem> {
     if !valid_name(name) {
         return Err(usage(name_rule()));
     }
@@ -743,27 +1020,12 @@ fn deliver(
             ),
         ));
     };
-    let ended = |record: &Record| {
-        Problem::new(
-            Code::HoldEnded,
-            format!(
-                "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
-                clean(record.reason.as_deref().unwrap_or("no reason recorded."))
-            ),
-        )
-    };
     if record.state == "ended" {
         return Err(ended(&record));
     }
-    let connecting = || {
-        Problem::new(
-            Code::SessionBusy,
-            format!("{name} is still connecting. Try again when device connect returns."),
-        )
-    };
     // The socket exists already, but a command must not wait in it and act minutes later.
     if record.state == "connecting" {
-        return Err(connecting());
+        return Err(connecting(name));
     }
     let socket = store.socket(name).map_err(usage)?;
     let private = std::fs::symlink_metadata(&socket).is_ok_and(|meta| {
@@ -777,10 +1039,10 @@ fn deliver(
     } else {
         None
     };
-    let Some(mut stream) = stream else {
+    let Some(stream) = stream else {
         return match store.current(name) {
             Some(record) if record.state == "ended" => Err(ended(&record)),
-            Some(record) if record.state == "connecting" => Err(connecting()),
+            Some(record) if record.state == "connecting" => Err(connecting(name)),
             // A holder stops listening when its hold ends and then releases the device.
             _ if private => Err(Problem::new(
                 Code::HoldEnded,
@@ -802,11 +1064,11 @@ fn deliver(
         tool: tool.into(),
         arguments,
     };
-    Ok(exchange(&mut stream, &request))
+    Ok((stream, request))
 }
 
 /// Prints an answer: on stdout when it succeeded, on stderr otherwise.
-fn report(answer: &Answer, json: bool) -> i32 {
+pub(super) fn report(answer: &Answer, json: bool) -> i32 {
     if let (true, Some(problem)) = (json, &answer.problem) {
         let mut value = problem.clone();
         value["outcome"] = json!(answer.outcome);
@@ -821,7 +1083,7 @@ fn report(answer: &Answer, json: bool) -> i32 {
         if answer.code == exit::OK {
             println!("{text}");
         } else {
-            eprintln!("tether-fleet: {text}");
+            eprintln!("{}: {text}", crate::command_name());
         }
     }
     answer.code
@@ -831,6 +1093,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     let mut arguments = Map::new();
     let mut save: Option<(String, bool)> = None;
     let mut recording: Option<(String, bool)> = None;
+    let mut version: Option<String> = None;
     let mut allowed = vec!["name"];
     let one = |rest: &[&str], what: &str| -> Result<String, Problem> {
         match rest {
@@ -1042,8 +1305,9 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
             }
         }
         "files" => {
-            allowed.push("force");
-            arguments = files_arguments(rest, parsed.has("force"))?;
+            allowed.extend(["force", "url", "sha256"]);
+            let from = (parsed.value("url"), parsed.value("sha256"));
+            arguments = files_arguments(rest, parsed.has("force"), from)?;
             "device_files"
         }
         "ports" => {
@@ -1053,10 +1317,30 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
             arguments.insert("action".into(), json!("list"));
             "device_ports"
         }
+        "egress" => {
+            let action = match rest {
+                ["on"] => "egress_on",
+                ["off"] => "egress_off",
+                _ => return Err(usage("use device egress on, or device egress off")),
+            };
+            arguments.insert("action".into(), json!(action));
+            "device_ports"
+        }
         "forward" | "reverse" => {
             allowed.push("close");
             arguments = rule_arguments(verb, &one(rest, "port")?, parsed.has("close"))?;
             "device_ports"
+        }
+        "save-baseline" => {
+            allowed.extend(["yes", "wait"]);
+            let id = one(rest, "NAME@VERSION")?;
+            tether_hub_link::baseline::version(&id).map_err(usage)?;
+            arguments.insert("name".into(), json!(id));
+            if let Some(wait) = number(parsed, "wait", 1..=LONGEST_WAIT_SECONDS)? {
+                arguments.insert("wait".into(), json!(wait));
+            }
+            version = Some(id);
+            SAVE_BASELINE
         }
         _ => {
             return Err(usage(
@@ -1066,8 +1350,31 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     };
     only(parsed, &allowed, verb)?;
     let name = resolve(store, parsed.value("name"))?;
+    if let Some(id) = &version {
+        let json = parsed.has("json");
+        if !agreed(parsed.has("yes"), json)? {
+            eprintln!("Nothing was saved, and {name} is still held.");
+            return Ok(exit::OK);
+        }
+        if !json {
+            eprintln!(
+                "Saving {name} as {id}. The hold ends now; Control-C stops the waiting, not the save."
+            );
+        }
+    }
     let mut answer = call(store, &name, tool, arguments)?;
+    let not_saved = (answer.problem.as_ref())
+        .is_some_and(|problem| problem["code"] == Code::BaselineSaveFailed.word());
+    if version.is_some() && (not_saved || matches!(answer.code, exit::OK | exit::HOLD_ENDED)) {
+        // The hold is over, so return when a script can connect the name again.
+        wait_until_free(store, &name, Duration::from_secs(30));
+    }
     if answer.code == exit::OK {
+        if let Some(id) = &version
+            && !parsed.has("json")
+        {
+            answer.text = Some(saved_text(id, answer.text.as_deref()));
+        }
         if let Some((file, force)) = &save {
             let Some(image) = answer.image.take() else {
                 return Err(failed("The device sent no image."));
@@ -1088,16 +1395,82 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
     Ok(report(&answer, parsed.has("json")))
 }
 
+/// The file name an address ends in, where it ends in one.
+fn file_name_of(address: &str) -> Option<String> {
+    let path = address.split(['?', '#']).next()?;
+    let (_, rest) = path.split_once("://")?;
+    let (_, name) = rest.rsplit_once('/')?;
+    Some(name.to_owned()).filter(|name| !name.is_empty())
+}
+
+/// Said before every save, because whoever gets a copy can read what is in it.
+const SHARED: &str = "Every token whose pool has the saved device can book a copy and read what is inside it: accounts, messages and app data. Save only a device that uses test accounts.";
+
+/// Whether the person, or `--yes`, agrees to save the device. `false` is a no. With `--json`,
+/// standard error holds nothing but a failure, so the sentence is part of that one.
+fn agreed(yes: bool, json: bool) -> Result<bool, Problem> {
+    if json && !yes {
+        return Err(usage(format!(
+            "{SHARED} Add --yes to save this device without a question."
+        )));
+    }
+    if !json {
+        eprintln!("{SHARED}");
+    }
+    if yes {
+        return Ok(true);
+    }
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(usage("add --yes to save this device without a question"));
+    }
+    eprint!("Save it and end the hold? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    (stdin.lock().read_line(&mut answer)).map_err(|_| usage("cannot read the answer"))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+/// What a person reads instead of the JSON of a finished save.
+fn saved_text(id: &str, text: Option<&str>) -> String {
+    let saved = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    match saved.as_ref().and_then(|saved| saved["digest"].as_str()) {
+        Some(digest) => format!("Saved {id} ({digest})."),
+        None => format!("Saved {id}."),
+    }
+}
+
 /// The `device_files` call of `device files ...`. Local paths are made absolute here, because the
 /// holder runs in another folder.
-fn files_arguments(rest: &[&str], replace: bool) -> Result<Map<String, Value>, Problem> {
+fn files_arguments(
+    rest: &[&str],
+    replace: bool,
+    (url, sha256): (Option<&str>, Option<&str>),
+) -> Result<Map<String, Value>, Problem> {
     let local = |path: &str| {
         std::path::absolute(path)
             .ok()
             .and_then(|path| path.to_str().map(str::to_owned))
             .ok_or_else(|| usage("Use a local path that is valid UTF-8."))
     };
+    if sha256.is_some() && url.is_none() {
+        return Err(usage("--sha256 goes with --url"));
+    }
     let mut call = match rest {
+        _ if url.is_some() => {
+            let url = url.unwrap_or_default();
+            let name = match rest {
+                ["put"] => file_name_of(url)
+                    .ok_or_else(|| usage("name the entry: device files put --url URL NAME"))?,
+                ["put", name] => (*name).to_owned(),
+                _ => return Err(usage("--url applies to device files put [NAME] only")),
+            };
+            let mut call = json!({"action":"put","url":url,"name":name});
+            if let Some(digest) = sha256 {
+                call["sha256"] = json!(digest);
+            }
+            call
+        }
         ["list"] => json!({"action":"list"}),
         ["put", file, name @ ..] if name.len() <= 1 => {
             let path = local(file)?;
@@ -1172,6 +1545,14 @@ fn rule_arguments(
         return Ok(call);
     }
     call.insert("action".into(), json!(direction));
+    // `8081:api.internal:443`, or an IPv6 address in brackets.
+    if let Some(target) = local.filter(|local| direction == "reverse" && local.contains(':')) {
+        let (host, port) = destination(target).ok_or_else(|| {
+            usage("name the host as HOST:PORT, as in device reverse 8081:api.internal:443")
+        })?;
+        call.insert("host".into(), json!(format!("{host}:{port}")));
+        return Ok(call);
+    }
     if let Some(local) = local {
         let lowest = u16::from(direction == "reverse");
         let local = local
@@ -1192,6 +1573,15 @@ fn channel_text(text: &str) -> String {
     let port = |rule: &Value, key: &str| rule[key].as_u64().unwrap_or_default();
     let rule = |rule: &Value| {
         let (device, local) = (port(rule, "devicePort"), port(rule, "localPort"));
+        if let Some(target) = rule["target"].as_str() {
+            let target = clean(target);
+            return format!(
+                "localhost:{device} on the device leads to {target} through this computer"
+            );
+        }
+        if rule["direction"] == "egress" {
+            return "the emulator's web traffic goes through this computer".into();
+        }
         if rule["direction"] == "reverse" {
             format!("localhost:{device} on the device leads to localhost:{local} on this computer")
         } else {
@@ -1370,24 +1760,49 @@ fn connect(
             "max-os",
             "capabilities",
             "tag",
+            "pool",
+            "os-version",
+            "form",
+            "image",
+            "image-tag",
+            "baseline",
+            "create",
+            "allow-download",
             "require",
+            "service-tier",
+            "service-keep",
+            "service-except",
+            "retention",
+            "label",
             "booking",
             "wait",
             "boot",
             "lease-seconds",
             "max-lease-seconds",
             "run",
+            "no-run",
+            "agent-label",
             "meta",
+            "booking-meta",
             "keep",
             "idle",
             "bind-pid",
             "physical",
             "allow-screenshots",
             "allow-installs",
+            "allow-private-downloads",
+            "install-url",
+            "sha256",
             "allow-clear-state",
             "allow-recordings",
             "allow-files",
             "allow-ports",
+            "allow-hosts",
+            "allow-egress",
+            "allow-device-changes",
+            "allow-logs",
+            "allow-guest-commands",
+            "allow-save-baseline",
             "share-live",
             "live-grid",
             "share-verified-flows",
@@ -1420,6 +1835,21 @@ fn connect(
         return Err(usage("Set TETHER_HUB_API_TOKEN to a device control token."));
     };
     let permissions = permissions(parsed)?;
+    let install_url = parsed.value("install-url");
+    let install_sha256 = parsed.value("sha256");
+    match install_url {
+        Some(address) => {
+            if !permissions.installs {
+                return Err(usage("--install-url needs --allow-installs"));
+            }
+            crate::download::check(address, install_sha256)
+                .map_err(|problem| usage(problem.to_string()))?;
+        }
+        None if install_sha256.is_some() => {
+            return Err(usage("--sha256 goes with --install-url"));
+        }
+        None => {}
+    }
     let physical = parsed.has("physical");
     if physical {
         for option in PHYSICAL_REFUSES {
@@ -1427,8 +1857,7 @@ fn connect(
                 return Err(usage(format!(
                     "--{option} does not apply with --physical: {}",
                     match *option {
-                        "booking" | "run" | "keep" | "max-lease-seconds" =>
-                            "the hub books virtual devices only",
+                        "booking" => "the booking already names its device",
                         "kind" => "it already chooses real phones",
                         _ => "a lab phone does not allow it",
                     }
@@ -1466,41 +1895,57 @@ fn connect(
             Some((pid, started))
         }
     };
-    if let Some(run) = parsed.value("run")
-        && tether_hub_link::dial::booking_timestamp(run).is_none()
-    {
-        return Err(usage("Use a run ID from bookings new-id."));
-    }
+    // A booking made elsewhere has its run already.
+    let run = match parsed.value("booking") {
+        Some(_) => None,
+        None => caller::run(parsed).map_err(usage)?,
+    };
+    let agent = caller::label(parsed).map_err(usage)?;
     let metadata = crate::flow::meta(parsed).map_err(usage)?;
+    let tier = choosing::tier(parsed, "service-keep", "service-except").map_err(usage)?;
+    let label = parsed.value("label");
+    if label.is_some_and(|label| !tether_hub_link::choice::valid_label(label)) {
+        return Err(usage(tether_hub_link::choice::LABEL_RULE));
+    }
+    let unkept = choosing::keeps_nothing(parsed).map_err(usage)?;
+    for option in ["share-live", "allow-recordings"] {
+        if unkept && parsed.has(option) {
+            return Err(usage(format!(
+                "--{option} keeps or shows something of the device, which --retention none rules out"
+            )));
+        }
+    }
+    let meta = choosing::booking_meta(parsed).map_err(usage)?;
     let origin = origin(parsed.value("hub")).map_err(usage)?;
     let mut client = HttpClient::hub(&origin, "--hub", Some(token)).map_err(usage)?;
     if physical {
         client = client.with_real_devices();
     }
+    if !meta.is_empty() && !choosing::offers(&client, choosing::META)? {
+        return Err(choosing::too_old("--booking-meta"));
+    }
+    let mut criteria = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
-        let (Some(session), Some(revision)) = (parsed.value("session"), parsed.value("revision"))
-        else {
+        if parsed.value("session").is_some() != parsed.value("revision").is_some() {
             return Err(usage(
-                "--booking needs --session and --revision, as the booking was made",
+                "With --booking, pass --session and --revision together or leave both out",
             ));
-        };
-        for option in [
+        }
+        for option in choosing::NAMES.iter().copied().chain([
             "device",
-            "platform",
-            "kind",
-            "model",
-            "min-os",
-            "max-os",
-            "capabilities",
-            "tag",
-            "require",
+            "service-tier",
+            "retention",
+            "label",
             "wait",
             "lease-seconds",
             "max-lease-seconds",
             "run",
+            "no-run",
+            "agent-label",
             "meta",
+            "booking-meta",
             "keep",
-        ] {
+        ]) {
             if parsed.value(option).is_some() || parsed.has(option) {
                 return Err(usage(format!(
                     "--{option} does not apply with --booking; the booking already fixed it"
@@ -1510,30 +1955,57 @@ fn connect(
         if tether_hub_link::dial::booking_timestamp(booking).is_none() {
             return Err(usage("Use a booking ID from bookings new-id."));
         }
-        // The booking names the device already. Its listing adds the Mac's idle limit and the
-        // names to show, and is not needed to attach.
-        let mut target = crate::library::list(&client, "devices", &Map::new())
-            .ok()
-            .and_then(|page| {
-                page["items"]
-                    .as_array()?
-                    .iter()
-                    .find(|row| row["sessionId"] == session)
-                    .cloned()
-            })
-            .unwrap_or_else(|| json!({"sessionId":session}));
-        target["revision"] = json!(revision);
+        // The booking names its device, and the holder reads it there. With the device named here,
+        // its listing adds the Mac's idle limit and the names to show.
+        let target = match (parsed.value("session"), parsed.value("revision")) {
+            (Some(session), Some(revision)) => {
+                let mut target = crate::library::list(&client, "devices", &Map::new())
+                    .ok()
+                    .and_then(|page| {
+                        page["items"]
+                            .as_array()?
+                            .iter()
+                            .find(|row| row["sessionId"] == session)
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| json!({"sessionId":session}));
+                target["revision"] = json!(revision);
+                target
+            }
+            _ => json!({}),
+        };
         (target, Some(booking.to_owned()), true)
     } else {
-        (
-            select(&client, parsed, asked_wait)?,
-            (!physical).then(crate::library::booking_id),
-            false,
-        )
+        match book(&client, parsed, tier.is_some() || label.is_some() || unkept)? {
+            // The hub chooses.
+            Some((wanted, ceiling)) => {
+                criteria = Some(json!(wanted));
+                (
+                    json!({"maxLeaseSeconds":ceiling}),
+                    Some(crate::library::booking_id()),
+                    false,
+                )
+            }
+            None => {
+                if physical {
+                    refuse_unbooked(parsed)?;
+                }
+                (
+                    select(&client, parsed, asked_wait)?,
+                    (!physical).then(crate::library::booking_id),
+                    false,
+                )
+            }
+        }
     };
-    let wait = queue_wait(asked_wait, &target);
+    // Only a booking has a run: a lab phone held without one has nothing to close.
+    let run_id = caller::run_to_book(&client, run.filter(|_| booking_id.is_some()))?;
+    let wait = match &criteria {
+        Some(_) => asked_wait,
+        None => Some(queue_wait(asked_wait, &target)),
+    };
     let ceiling = target["maxLeaseSeconds"].as_u64().unwrap_or(USUAL_CEILING);
-    let (lease, max) = lengths(lease, max, keep, physical, ceiling)?;
+    let (lease, max) = lengths(lease, max, keep, booking_id.is_none(), ceiling)?;
     let text = |key: &str| target[key].as_str().map(clean);
     let config = Config {
         name: name.clone(),
@@ -1541,8 +2013,15 @@ fn connect(
         session_id: target["sessionId"].as_str().unwrap_or_default().to_owned(),
         revision: target["revision"].as_str().unwrap_or_default().to_owned(),
         booking_id: booking_id.clone(),
+        criteria,
+        service_tier: tier.as_ref().map(choosing::asked_tier),
+        label: label.map(str::to_owned),
+        keeps_nothing: unkept,
+        meta,
+        physical,
         existing_booking: existing,
-        run_id: parsed.value("run").map(str::to_owned),
+        run_id,
+        agent_label: agent,
         metadata,
         lease_seconds: lease,
         usual_lease_seconds: LEASE_SECONDS.min(ceiling).min(max.unwrap_or(LEASE_SECONDS)),
@@ -1567,11 +2046,16 @@ fn connect(
         }),
         host: text("host"),
         host_system: text("hostSystem"),
+        install_url: install_url.map(str::to_owned),
+        install_sha256: install_sha256.map(str::to_owned),
+        borrow: None,
     };
-    if !crate::fleet_mcp::devices::valid_session(&config.session_id) {
+    if !(config.session_id.is_empty() && booking_id.is_some())
+        && !crate::fleet_mcp::devices::valid_session(&config.session_id)
+    {
         return Err(usage("Check the session ID and revision."));
     }
-    let ready = start_holder(&config, token).map_err(|problem| {
+    let ready = start_holder(&config, token, &mut |_| ()).map_err(|problem| {
         let recover = match &booking_id {
             Some(id) if !existing => {
                 format!(" Booking {id} was cancelled if the hub made it.")
@@ -1601,9 +2085,10 @@ fn connect(
         .map(|h| format!(" on {h}"))
         .unwrap_or_default();
     println!("Holding {device}{platform}{host} as {name}.");
+    let session = record.session_id.as_deref().unwrap_or(&config.session_id);
     match &booking_id {
-        Some(booking) => println!("  session {}  booking {booking}", config.session_id),
-        None => println!("  session {}  lab phone", config.session_id),
+        Some(booking) => println!("  session {session}  booking {booking}"),
+        None => println!("  session {session}  lab phone"),
     }
     if let Some(left) = time_left(&record) {
         let renew = match (record.keep, record.max_lease_seconds) {
@@ -1622,33 +2107,122 @@ fn connect(
     Ok(exit::OK)
 }
 
-/// What a lab phone's hold cannot have (docs/fleet-lab-phones.md): a booking, and the actions the
-/// Mac refuses on a real phone.
+/// Whether the hub makes one booking for a device it chooses itself, and then what the device must
+/// be and the longest booking the hub allows. None is a device this program chooses: the caller
+/// named one, or the hub is from before that. `extra` says that the booking needs such a hub.
+fn book(
+    client: &HttpClient,
+    parsed: &Parsed,
+    extra: bool,
+) -> Result<Option<(Match, u64)>, Problem> {
+    if parsed.value("revision").is_some() && parsed.value("session").is_none() {
+        return Err(usage("--revision needs --session"));
+    }
+    let named = ["session", "device"]
+        .into_iter()
+        .find(|option| parsed.value(option).is_some());
+    let new = choosing::NEW_NAMES
+        .iter()
+        .find(|option| choosing::given(parsed, option));
+    let physical = parsed.has("physical");
+    if let Some(named) = named {
+        if let Some(new) = new {
+            return Err(usage(format!(
+                "--{new} is for a device the hub chooses; leave out --{named}"
+            )));
+        }
+        if physical && extra {
+            return Err(usage(format!(
+                "--label with --physical is for a phone the hub chooses; leave out --{named}"
+            )));
+        }
+        if !extra {
+            return Ok(None);
+        }
+    }
+    let mut wanted = choosing::criteria(parsed, physical).map_err(usage)?;
+    if named.is_none() {
+        wanted = choosing::with_default_baseline(wanted).map_err(usage)?;
+    }
+    let new = new
+        .copied()
+        .or(wanted.baseline.is_some().then_some(choosing::BASELINE.long));
+    let status = match crate::library::token_status(client) {
+        Ok(status) if choosing::names(&status, choosing::BY_MATCH) => status,
+        Err(problem) if !problem.is(Code::HubTooOld) => return Err(problem),
+        _ => {
+            return match new {
+                Some(new) => Err(choosing::too_old(&format!("--{new}"))),
+                None if extra => Err(choosing::too_old(
+                    "--service-tier, --retention and --label of a booking",
+                )),
+                None => Ok(None),
+            };
+        }
+    };
+    if choosing::keeps_nothing(parsed).map_err(usage)?
+        && !choosing::names(&status, choosing::KEEPS_NOTHING)
+    {
+        return Err(choosing::too_old("--retention"));
+    }
+    if let Some((option, _)) = choosing::unknown_to(&status, &json!(wanted)) {
+        return Err(choosing::too_old(&format!("--{option}")));
+    }
+    if named.is_some() {
+        return Ok(None);
+    }
+    let ceiling = choosing::ceiling(&status).unwrap_or(USUAL_CEILING);
+    Ok(Some((wanted, ceiling)))
+}
+
+/// What only a booking has. A lab phone the caller named, or one of a hub that books virtual
+/// devices only, is claimed without one.
+fn refuse_unbooked(parsed: &Parsed) -> Result<(), Problem> {
+    for option in ["run", "keep", "max-lease-seconds"] {
+        if parsed.value(option).is_some() || parsed.has(option) {
+            return Err(usage(format!(
+                "--{option} does not apply with --physical here: a phone you name, or any phone of an older hub, is held without a booking"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What a lab phone's hold cannot have (docs/fleet-lab-phones.md): the actions the Mac refuses on
+/// a real phone.
 const PHYSICAL_REFUSES: &[&str] = &[
     "booking",
-    "run",
-    "keep",
-    "max-lease-seconds",
     "kind",
+    "image",
+    "image-tag",
+    "baseline",
+    "create",
+    "allow-download",
+    "service-tier",
+    "retention",
     "boot",
-    "allow-installs",
-    "allow-clear-state",
+    "install-url",
     "allow-files",
     "allow-ports",
-    "share-verified-flows",
+    "allow-hosts",
+    "allow-egress",
+    "allow-device-changes",
+    "allow-logs",
+    "allow-guest-commands",
+    "allow-save-baseline",
 ];
 
 /// The length and the total to ask for. `ceiling` is the longest hold the device's listing names.
-/// A length nobody gave stays with the hub, except for a lab phone: the hub does not count its
-/// time, so this program does.
+/// A length nobody gave stays with the hub, except for a device held without a booking, a lab
+/// phone: the hub does not count its time, so this program does.
 fn lengths(
     lease: Option<u64>,
     max: Option<u64>,
     keep: bool,
-    physical: bool,
+    unbooked: bool,
     ceiling: u64,
 ) -> Result<(Option<u64>, Option<u64>), Problem> {
-    if physical {
+    if unbooked {
         if lease.is_some_and(|lease| lease > ceiling) {
             return Err(Problem::new(
                 Code::LeaseTooLong,
@@ -1673,12 +2247,19 @@ pub(super) fn lab_phone(row: &Value) -> bool {
     row["kind"] == "physical" && row["lab"].is_object()
 }
 
-fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
+pub(super) fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
     let permissions = Permissions {
         files: spec::FleetDeviceAccess::folder(parsed).map_err(usage)?,
         ports: parsed.has("allow-ports"),
+        hosts: spec::FleetDeviceAccess::hosts(parsed).map_err(usage)?,
+        egress: spec::FleetDeviceAccess::egress(parsed).map_err(usage)?,
+        device_changes: parsed.has("allow-device-changes"),
+        logs: parsed.has("allow-logs"),
+        guest_commands: parsed.has("allow-guest-commands"),
+        save_baseline: parsed.has("allow-save-baseline"),
         screenshots: parsed.has("allow-screenshots"),
         installs: parsed.has("allow-installs"),
+        private_downloads: parsed.has("allow-private-downloads"),
         clear_state: parsed.has("allow-clear-state"),
         recordings: parsed.has("allow-recordings"),
         share_live: parsed.has("share-live"),
@@ -1716,6 +2297,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         ("max-os", "maxOs"),
         ("capabilities", "capabilities"),
         ("tag", "tag"),
+        ("pool", "pool"),
     ] {
         if let Some(value) = parsed.value(option) {
             filters.insert(key.into(), json!(value));
@@ -1808,7 +2390,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         return Err(Problem::new(
             Code::NoSuchDevice,
             if physical {
-                "No matching lab phone. Check the selection, your token's pool, and that the phone is connected and unlocked."
+                "No matching lab phone. See why with tether-fleet devices explain --physical."
             } else {
                 "No matching fleet device. Check the platform, state and selection with tether-fleet devices."
             },
@@ -1825,7 +2407,12 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
 
 /// Starts the holder with the token in its environment and the request on standard input, and
 /// waits for its one-line answer.
-fn start_holder(config: &Config, token: &str) -> Result<Value, Problem> {
+/// `told` hears what the holder of a `borrow` says before that.
+pub(super) fn start_holder(
+    config: &Config,
+    token: &str,
+    told: &mut dyn FnMut(&Value),
+) -> Result<Value, Problem> {
     let program = std::env::current_exe()
         .map_err(|_| usage("Cannot find this program to start the holder."))?;
     let mut command = Command::new(program);
@@ -1851,14 +2438,17 @@ fn start_holder(config: &Config, token: &str) -> Result<Value, Problem> {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&request);
     }
-    let mut line = String::new();
-    let read = child
-        .stdout
-        .take()
-        .map(|stdout| BufReader::new(stdout.take(64 * 1024)).read_line(&mut line));
-    let answer = match read {
-        Some(Ok(_)) => serde_json::from_str::<Value>(&line).ok(),
-        _ => None,
+    let mut said = child.stdout.take().map(BufReader::new);
+    let answer = loop {
+        let mut line = String::new();
+        let read = (said.as_mut()).map(|said| said.take(64 * 1024).read_line(&mut line));
+        match read {
+            Some(Ok(length)) if length > 0 => match serde_json::from_str::<Value>(&line) {
+                Ok(step) if step["progress"].is_object() => told(&step["progress"]),
+                answer => break answer.ok(),
+            },
+            _ => break None,
+        }
     };
     let Some(answer) = answer else {
         let _ = child.try_wait();
@@ -1888,6 +2478,34 @@ mod tests {
             .map(|word| (*word).to_owned())
             .collect::<Vec<_>>();
         spec::parse(&args, &OPTIONS.iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_value_stays_text_in_every_shell() {
+        let value = "it's \\ $(no) `no` \u{2019}; x";
+        let variables = [("TETHER_PLATFORM", value.to_owned())];
+        assert_eq!(
+            Shell::Sh.write(&variables),
+            "export TETHER_PLATFORM='it'\\''s \\ $(no) `no` \u{2019}; x'\n"
+        );
+        assert_eq!(
+            Shell::Fish.write(&variables),
+            "set -gx TETHER_PLATFORM 'it\\'s \\\\ $(no) `no` \u{2019}; x'\n"
+        );
+        assert_eq!(
+            Shell::Powershell.write(&variables),
+            "$env:TETHER_PLATFORM = 'it''s \\ $(no) `no` \u{2019}\u{2019}; x'\n"
+        );
+        let script = format!(
+            "{}printf %s \"$TETHER_PLATFORM\"",
+            Shell::Sh.write(&variables)
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, value.as_bytes());
     }
 
     #[test]
@@ -1979,8 +2597,20 @@ mod tests {
             read("forward", "8081", true),
             Some(json!({"action":"close","direction":"forward","devicePort":8081}))
         );
+        assert_eq!(
+            read("reverse", "8081:API.internal:443", false),
+            Some(json!({"action":"reverse","devicePort":8081,"host":"api.internal:443"}))
+        );
+        assert_eq!(
+            read("reverse", "8081:[2001:db8::1]:443", false),
+            Some(json!({"action":"reverse","devicePort":8081,"host":"[2001:db8::1]:443"}))
+        );
         for (direction, ports, close) in [
             ("reverse", "8081:0", false),
+            ("reverse", "8081:api.internal", false),
+            ("reverse", "8081:https://api.internal:443", false),
+            ("reverse", "8081:api.internal:443", true),
+            ("forward", "8081:api.internal:443", false),
             ("reverse", "80", false),
             ("forward", "8081:80", false),
             ("forward", "3000:8081", true),
@@ -1993,7 +2623,13 @@ mod tests {
 
     #[test]
     fn a_file_command_names_absolute_local_paths_and_checks_its_words() {
-        let read = |words: &[&str], force| files_arguments(words, force).ok().map(Value::Object);
+        let fetch =
+            |words: &[&str], from| files_arguments(words, false, from).ok().map(Value::Object);
+        let read = |words: &[&str], force| {
+            files_arguments(words, force, (None, None))
+                .ok()
+                .map(Value::Object)
+        };
         let here = std::env::current_dir().unwrap();
         let path = here.join("seed.json");
         assert_eq!(
@@ -2013,6 +2649,25 @@ mod tests {
         assert!(read(&["delete", "a"], true).is_none());
         assert!(read(&["put"], false).is_none());
         assert!(read(&[], false).is_none());
+        // An address names the entry where the person did not, and takes no local path.
+        let address = "https://example.com/builds/app.apk?token=a/b";
+        let digest = "a".repeat(64);
+        assert_eq!(
+            fetch(&["put"], (Some(address), None)),
+            Some(json!({"action":"put","url":address,"name":"app.apk"}))
+        );
+        assert_eq!(
+            fetch(&["put", "seed"], (Some(address), Some(&digest))),
+            Some(json!({"action":"put","url":address,"name":"seed","sha256":digest}))
+        );
+        for (words, from) in [
+            (&["put"][..], (Some("https://example.com/"), None)),
+            (&["put", "a", "b"][..], (Some(address), None)),
+            (&["get", "a"][..], (Some(address), None)),
+            (&["put", "seed.json"][..], (None, Some(digest.as_str()))),
+        ] {
+            assert!(fetch(words, from).is_none(), "{words:?}");
+        }
     }
 
     #[test]
@@ -2021,6 +2676,16 @@ mod tests {
         assert_eq!(
             channel_text(&json!({"rules":[rule]}).to_string()),
             "ended localhost:8081 on the device leads to localhost:3000 on this computer: Why."
+        );
+        let rule = json!({"direction":"reverse","devicePort":8081,"target":"api.internal:443","open":true});
+        assert_eq!(
+            channel_text(&json!({"rule":rule}).to_string()),
+            "localhost:8081 on the device leads to api.internal:443 through this computer."
+        );
+        let rule = json!({"direction":"egress","devicePort":24001,"localPort":0,"open":true});
+        assert_eq!(
+            channel_text(&json!({"rules":[rule]}).to_string()),
+            "open  the emulator's web traffic goes through this computer"
         );
         assert_eq!(channel_text(r#"{"rules":[]}"#), "No port rules.");
         assert_eq!(

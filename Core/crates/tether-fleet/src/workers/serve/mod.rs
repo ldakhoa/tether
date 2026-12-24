@@ -18,12 +18,14 @@ use std::time::Duration;
 
 use tether_android_host::emulator::StartOptions;
 use tether_android_host::host::HostState;
-use tether_android_host::{AndroidHost, HostOptions};
+use tether_android_host::{AndroidHost, HostError, HostOptions};
 use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::{Held, Platform, hold as hold_baseline};
+use tether_hub_link::UpdateOptions;
 use tether_hub_link::service_headers::{HUB_VARIABLE, HeaderFile};
+use tether_update::supervised::Post;
 
-use super::child::{PAST_VARIABLE, TOKEN_VARIABLE};
+use super::child::{MACHINE_VARIABLE, PAST_VARIABLE, TOKEN_VARIABLE};
 use super::recover::{EMULATORS, SEED, SIMULATORS};
 use super::{host, store};
 use events::Output;
@@ -51,6 +53,8 @@ struct Given {
     token: Option<String>,
     past: Option<String>,
     supervisor: Option<i32>,
+    /// The folder it shares with its supervisor for updates of the machine.
+    updates: Option<Post>,
 }
 
 impl Given {
@@ -64,8 +68,14 @@ impl Given {
             supervisor: read(SUPERVISOR_VARIABLE)
                 .and_then(|pid| pid.parse().ok())
                 .filter(|pid| *pid > 1),
+            updates: Post::of_this_worker(),
         };
-        let ours = [TOKEN_VARIABLE, PAST_VARIABLE, SUPERVISOR_VARIABLE];
+        let ours = [
+            TOKEN_VARIABLE,
+            PAST_VARIABLE,
+            SUPERVISOR_VARIABLE,
+            MACHINE_VARIABLE,
+        ];
         for name in ours.into_iter().chain(OTHER_TOKENS) {
             // SAFETY: the program has not started a thread yet, so nobody reads the environment.
             unsafe { std::env::remove_var(name) };
@@ -142,8 +152,13 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
         format!("Set {TOKEN_VARIABLE} to the host token tether-hub host add printed.")
     })?;
     let headers = HeaderFile::from_variable(HUB_VARIABLE)?;
-    let _state = take_state(&options.state)?;
-    let held = Arc::new(android_baseline(&options.pool, &options.baseline)?);
+    let _state = take_state(&options.state).inspect_err(|_| {
+        output.refused_root(&options.state);
+    })?;
+    let held = android_baseline(&options.pool, &options.baseline).inspect_err(|_| {
+        output.refused_root(&options.pool);
+    })?;
+    let held = Arc::new(held);
     output.emit(
         "supervision",
         "Accepts release requests from a worker supervisor.",
@@ -161,7 +176,7 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
     } else if !stops.requested() {
         life::forget_files(&options.state)?;
         let state = options.state.clone();
-        let host = Arc::new(open_host(&state).await?);
+        let host = Arc::new(open_host(&state, &output).await?);
         let outcome = life::live(Worker {
             options,
             token,
@@ -174,6 +189,7 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
                 move || host::read(&state)
             }),
             headers,
+            updates: given.updates.and_then(UpdateOptions::of_a_worker),
             #[cfg(test)]
             linked: None,
         })
@@ -192,7 +208,15 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
     Ok(())
 }
 
-async fn open_host(state: &Path) -> Result<AndroidHost, String> {
+/// The sentence that ends the worker, after the typed line when a device folder is not private.
+fn cannot_open(error: &HostError, output: &Output) -> String {
+    if matches!(error, HostError::NotPrivate(_)) {
+        output.refused_sandbox();
+    }
+    error.to_string()
+}
+
+async fn open_host(state: &Path, output: &Output) -> Result<AndroidHost, String> {
     let mut options = HostOptions::new(state.join(WORLD));
     options.start = StartOptions {
         console_timeout: EMULATOR_START,
@@ -207,7 +231,7 @@ async fn open_host(state: &Path) -> Result<AndroidHost, String> {
     }
     let host = AndroidHost::open(options)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| cannot_open(&error, output))?;
     if !host.recovery().kept.is_empty() {
         let _ = host.shut_down().await;
         return Err(

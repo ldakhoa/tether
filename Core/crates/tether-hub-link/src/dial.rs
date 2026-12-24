@@ -20,6 +20,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
+use crate::agent_label::{self, AgentLabel};
 use crate::metadata;
 use crate::protocol::websocket_config;
 use crate::refusal::{Code, Refusal};
@@ -274,6 +275,8 @@ pub struct Dialer {
     metadata_ignored: Arc<AtomicBool>,
     /// The claims are a flow run's own.
     flow: bool,
+    /// Who asks, sent with every claim once it is known ([`crate::agent_label`]).
+    agent: AgentLabel,
     /// A claim that names no wait wants none ([`NO_WAIT_HEADER`]).
     no_wait: bool,
     /// Devices are wanted in the order given, whatever the hub prefers ([`ROUTING_HEADER`]).
@@ -290,6 +293,11 @@ pub enum QueueMode {
 
 /// Additional submissions after four queue slots may only take idle capacity.
 pub const QUEUE_IDLE_HEADER: &str = "tether-queue-idle";
+/// The creation time of a run ID made from a CI service's own IDs. Every machine of one CI run
+/// has to arrive at the same ID, so it cannot say when it was made. A hub that offers `ci-run`
+/// takes such an ID as a run's; as a booking's own ID it is too old.
+pub const CI_RUN_STAMP: i64 = 0;
+
 /// The creation time limits retries even after the hub retires its receipt.
 pub fn booking_timestamp(id: &str) -> Option<i64> {
     let (stamp, nonce) = id.split_once('-')?;
@@ -350,6 +358,7 @@ impl Dialer {
             metadata: None,
             metadata_ignored: Arc::default(),
             flow: false,
+            agent: AgentLabel::default(),
             no_wait: false,
             listed: false,
         })
@@ -390,6 +399,12 @@ impl Dialer {
     /// Says that the claims are a flow run's own.
     pub fn for_flow(mut self) -> Self {
         self.flow = true;
+        self
+    }
+
+    /// Says who asks with every claim made once `label` is set.
+    pub fn with_agent_label(mut self, label: AgentLabel) -> Self {
+        self.agent = label;
         self
     }
 
@@ -615,6 +630,10 @@ impl Dialer {
             request.header(metadata::FLOW_HEADER, "1")
         } else {
             request
+        };
+        let request = match self.agent.get() {
+            Some(label) if claim => request.header(agent_label::HEADER, agent_label::header(label)),
+            _ => request,
         };
         let request = if claim && self.no_wait {
             request.header(NO_WAIT_HEADER, "1")

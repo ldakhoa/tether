@@ -10,6 +10,7 @@ struct Builder {
     /// Refuse before the restart, as a declined question or a refused start turn does.
     decline: AtomicBool,
     apps: std::sync::Mutex<Vec<String>>,
+    settings: std::sync::Mutex<Vec<Value>>,
 }
 
 #[async_trait::async_trait]
@@ -43,6 +44,7 @@ impl DeviceAgent for Builder {
         &self,
         build: &build::Staged,
         app: &str,
+        settings: &Map<String, Value>,
         _: CancellationToken,
     ) -> Rebuilt {
         assert!(build.path().exists());
@@ -56,6 +58,7 @@ impl DeviceAgent for Builder {
         }
         self.restarts.fetch_add(1, Ordering::SeqCst);
         self.apps.lock().unwrap().push(app.to_owned());
+        (self.settings.lock().unwrap()).push(Value::Object(settings.clone()));
         if self.fail_restart.load(Ordering::SeqCst) {
             return Rebuilt {
                 reply: Reply::Failed {
@@ -106,6 +109,7 @@ async fn send_build(hub: &mut DuplexStream, id: i64, contents: &[u8]) {
             id,
             platform: build::Platform::Ios,
             bytes: contents.len() as u64,
+            target: Default::default(),
         },
         1024,
     )
@@ -159,6 +163,34 @@ async fn the_same_bytes_restart_the_device_once_with_the_builds_app() {
     send_build(&mut hub, 7, b"lakeside build").await;
     assert!(matches!(reply(&mut hub).await, Reply::Done { .. }));
     assert_eq!(mac.restarts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_launch_settings_of_a_restart_reach_the_agent_only_when_a_launch_would_take_them() {
+    let (mut hub, mac) = open(true).await;
+    install(&mut hub, 7, b"lakeside build").await;
+    let with = |key: &str, value: Value| {
+        let mut arguments = restart(7);
+        arguments[key] = value;
+        arguments
+    };
+    for bad in [
+        with("arguments", json!("mode")),
+        with("environment", json!({"PATH": "/made/up"})),
+        with("terminate_running", json!(true)),
+    ] {
+        ask(&mut hub, RESTART_WITH_BUILD, bad).await;
+        refused_with(reply(&mut hub).await, RESTART_NOT_INSTALLED);
+    }
+    let mut arguments = with("arguments", json!({"mode": "demo"}));
+    arguments["environment"] = json!({"APP_SERVER": "made-up"});
+    ask(&mut hub, RESTART_WITH_BUILD, arguments).await;
+    send_build(&mut hub, 7, b"lakeside build").await;
+    assert!(matches!(reply(&mut hub).await, Reply::Done { .. }));
+    assert_eq!(
+        *mac.settings.lock().unwrap(),
+        [json!({"arguments": {"mode": "demo"}, "environment": {"APP_SERVER": "made-up"}})]
+    );
 }
 
 #[tokio::test]
@@ -344,4 +376,13 @@ fn only_a_build_id_and_the_hubs_app_id_reach_the_mac() {
                 + Duration::from_secs(120)
     );
     assert!(request.host_reply_limit(START_SECONDS) > request.operation_limit(START_SECONDS));
+    // Launch variables are a second question for the person at the Mac.
+    let asked = Request {
+        tool: RESTART_WITH_BUILD.into(),
+        arguments: Map::from_iter([("environment".into(), serde_json::json!({"A": "1"}))]),
+    };
+    assert_eq!(
+        asked.operation_limit(START_SECONDS),
+        request.operation_limit(START_SECONDS) + Duration::from_secs(120)
+    );
 }

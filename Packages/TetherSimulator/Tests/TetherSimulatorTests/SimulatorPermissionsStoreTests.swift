@@ -74,6 +74,65 @@ struct SimulatorPermissionsStoreTests {
         #expect(snapshot.notifications.isEmpty)
     }
 
+    @Test func iOSChangesNotificationPermissionsItselfWhileTheSimulatorRuns() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let simctl = Simctl(developerDirectory: root) { _, _, _, _ in
+            ProcessOutput(status: 0, standardOutput: "", standardError: "")
+        }
+        var store = SimulatorPermissionsStore(dataPath: root, simctl: simctl, udid: "00000000-0000-0000-0000-00000000A001")
+        // What a simulator has saved, for the changes that name no app.
+        try await store.change(.grant(), of: .notifications, for: "com.example.Alerts")
+        try await store.change(.revoke, of: .notifications, for: "com.example.Quiet")
+        try await store.change(.grant(), of: .notifications, for: "com.apple.MobileSMS")
+        let saved = try await store.listPermissions(for: nil).notifications
+
+        let asked = Mutex<[(NotificationSettingsChange, [String])]>([])
+        store.changeInGuest = { change, apps in
+            asked.withLock { $0.append((change, apps)) }
+            return true
+        }
+        let app = "com.example.Alerts"
+        try await store.change(.grant(), of: .notifications, for: app)
+        try await store.change(.grant(critical: true), of: .notifications, for: app)
+        try await store.change(.revoke, of: .notifications, for: app)
+        try await store.change(.reset, of: .notifications, for: app)
+        try await store.changeCriticalNotifications(.grant, for: app)
+        try await store.changeCriticalNotifications(.revoke, for: app)
+        try await store.change(.reset, of: .notifications, for: nil)
+        try await store.changeCriticalNotifications(.reset, for: nil)
+        let changes = asked.withLock { $0 }
+        #expect(changes.map { $0.0 } == [
+            .grant, .grantCritical, .revoke, .reset, .grantCritical, .revokeCritical, .reset, .resetCritical,
+        ])
+        #expect(changes.prefix(6).allSatisfy { $0.1 == [app] })
+        #expect(changes.suffix(2).allSatisfy { $0.1 == [app, "com.example.Quiet"] })
+        // The file is the simulator's to write then.
+        #expect(try await store.listPermissions(for: nil).notifications == saved)
+    }
+
+    @Test func savedNotificationPermissionsAreEditedOnAnIOSVersionThatCannotChangeThemItself() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let simctl = Simctl(developerDirectory: root) { _, _, _, _ in
+            ProcessOutput(status: 0, standardOutput: "", standardError: "")
+        }
+        var store = SimulatorPermissionsStore(dataPath: root, simctl: simctl, udid: "00000000-0000-0000-0000-00000000A001")
+        store.changeInGuest = { _, _ in false }
+        try await store.change(.grant(critical: true), of: .notifications, for: "com.example.Alerts")
+        try await store.changeCriticalNotifications(.revoke, for: "com.example.Alerts")
+        var snapshot = try await store.listPermissions(for: nil)
+        #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: true, critical: false)])
+
+        // A refusal is the caller's to hear: nothing is edited behind it.
+        store.changeInGuest = { _, _ in throw DeviceError.operationFailed("Install the app first.") }
+        await #expect(throws: DeviceError.operationFailed("Install the app first.")) {
+            try await store.change(.revoke, of: .notifications, for: "com.example.Alerts")
+        }
+        snapshot = try await store.listPermissions(for: nil)
+        #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: true, critical: false)])
+    }
+
     @Test func readsLocationChoicesAsLocationdStoresThem() {
         // What simctl's grant, grant location-always and revoke left in clients.plist on iOS 17.2,
         // 18.6, 26.3 and 27.0 simulators; a reset removes the value.

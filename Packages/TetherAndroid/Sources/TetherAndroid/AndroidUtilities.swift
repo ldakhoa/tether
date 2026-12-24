@@ -3,8 +3,17 @@ import TetherCore
 
 extension AndroidSession: AndroidUtilities {
     public func androidUtility(action: String, value: String?, bundleID: String?) async throws -> String {
-        try await AndroidUtilityRunner(adb: adb, connection: device.connection)
-            .run(action: action, value: value, bundleID: bundleID)
+        let runner = AndroidUtilityRunner(adb: adb, connection: device.connection)
+        if action == "location_switch" {
+            try await runner.requireLocation(kind: device.kind, restore: value == "on")
+            return "on"
+        }
+        if action == "location_cache" || action == "location_fix" {
+            return try await runner.confirmLocation(
+                kind: device.kind, value: value, dex: AndroidAgentLibrary.locate(),
+                restoring: action == "location_cache" && value != nil)
+        }
+        return try await runner.run(action: action, value: value, bundleID: bundleID)
     }
 }
 
@@ -13,6 +22,70 @@ extension AndroidSession: AndroidUtilities {
 struct AndroidUtilityRunner {
     let adb: any AdbTransport
     let connection: DeviceConnection?
+
+    private func locationEnabled() async throws -> Bool {
+        let state = try await execute("cmd location is-location-enabled", operation: "reading the location switch")
+        guard let enabled = Bool(state) else { throw DeviceError.operationFailed("Android did not report the location switch.") }
+        return enabled
+    }
+
+    private func setLocationEnabled(_ enabled: Bool) async throws {
+        try await execute("cmd location set-location-enabled \(enabled)", operation: "changing the location switch")
+        for attempt in 0..<12 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(100)) }
+            if try await locationEnabled() == enabled { return }
+        }
+        throw DeviceError.operationFailed("Android did not confirm the location switch.")
+    }
+
+    func requireLocation(kind: DeviceKind, restore: Bool) async throws {
+        guard kind == .emulator else { throw DeviceError.unsupported("restoring emulator location") }
+        if try await locationEnabled() { return }
+        guard restore else { throw DeviceError.operationFailed("Android could not confirm that Location is on.") }
+        try await setLocationEnabled(true)
+    }
+
+    /// The hold records the enabled switch before requesting a fix. The record covers
+    /// an interruption between stopping the providers and starting them again.
+    func confirmLocation(kind: DeviceKind, value: String?, dex: URL?, restoring: Bool = false) async throws -> String {
+        guard kind == .emulator else { throw DeviceError.unsupported("restoring emulator location") }
+        guard let dex else { throw DeviceError.operationFailed("The Android location helper is missing.") }
+        let input: Data?
+        if let value {
+            let parts = value.split(separator: ",", omittingEmptySubsequences: false)
+            guard parts.count == 2, let latitude = Double(parts[0]), let longitude = Double(parts[1]),
+                GeoLocation(latitude: latitude, longitude: longitude).isValid
+            else { throw DeviceError.operationFailed("The emulator's original location is invalid.") }
+            input = Data("\(latitude),\(longitude)\n".utf8)
+        } else {
+            input = nil
+        }
+        try await AndroidAgentClient.deployIfNeeded(dexURL: dex, over: adb)
+        let enabled = try await locationEnabled()
+        guard enabled || (restoring && input != nil) else {
+            throw DeviceError.operationFailed("Android could not confirm that Location is on.")
+        }
+        // With no app listening Android can keep serving the previous fix for 30 minutes.
+        // Give the providers time to stop after the switch changes. Only the new fixes
+        // themselves, checked below, establish that the caches are ready.
+        do {
+            if enabled { try await setLocationEnabled(false) }
+            try await Task.sleep(for: .milliseconds(500))
+        } catch {
+            try? await setLocationEnabled(true)
+            throw error
+        }
+        try await setLocationEnabled(true)
+        let mode = input == nil ? "check" : "restore"
+        let response = try await adb.exec(
+            "CLASSPATH=\(AndroidAgentClient.remoteDexPath) app_process / dev.tether.agent.LocationReset \(mode)",
+            input: input, timeout: .seconds(20))
+        guard response == Data("confirmed\n".utf8) else {
+            if input == nil { throw DeviceError.operationFailed("Android did not report a fresh location.") }
+            throw DeviceError.operationFailed("Android did not confirm the restored position.")
+        }
+        return "confirmed"
+    }
 
     func run(action: String, value: String?, bundleID: String?) async throws -> String {
         switch action {
@@ -27,6 +100,8 @@ struct AndroidUtilityRunner {
             return "Cleared app data for \(bundleID). The app remains installed."
         case "timezone":
             return try await timeZone(value)
+        case "timezone_read":
+            return try await presentTimeZone()
         default:
             guard let radio = Radio(rawValue: action) else { throw DeviceError.unsupported("the Android action \(action)") }
             guard let value, value == "on" || value == "off" else {
@@ -135,6 +210,21 @@ struct AndroidUtilityRunner {
             throw error
         }
         return "The time zone is \(value). Automatic time zone detection is off."
+    }
+
+    /// The zone someone chose, or nothing while Android finds it out by itself. What a caller
+    /// gives back to `timezone` later, with `reset` for nothing.
+    private func presentTimeZone() async throws -> String {
+        switch try await setting("auto_time_zone") {
+        case "1":
+            return ""
+        case "0", "null":
+            let zone = try await execute("getprop persist.sys.timezone", operation: "reading the time zone")
+            guard !zone.isEmpty else { throw DeviceError.operationFailed("Android does not say which time zone it uses.") }
+            return zone
+        default:
+            throw DeviceError.operationFailed("Could not read Android’s automatic time zone setting.")
+        }
     }
 
     private func setAutomaticTimeZone(_ enabled: Bool) async throws {

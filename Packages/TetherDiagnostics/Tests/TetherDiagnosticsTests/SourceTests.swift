@@ -222,6 +222,18 @@ import TetherDiagnosticsTesting
         #expect(text.contains("AVDs: 1"))
     }
 
+    @Test func theAdbTheOwnerNamesIsTheOnlyOne() async throws {
+        let person = try SyntheticPerson()
+        defer { person.remove() }
+        try makeSDK(person)
+        let named = try person.file("tools/adb", "#!/bin/sh\n")
+        var configuration = person.configuration(runner: ScriptedCommandRunner())
+        configuration.environment["TETHER_SERVE_ADB"] = named.filePath
+        #expect(joined(try await collect(AndroidSource(), configuration)).contains("the one named in the settings cannot run"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: named.filePath)
+        #expect(joined(try await collect(AndroidSource(), configuration)).contains("Found: \(named.filePath)"))
+    }
+
     @Test func doesNotStartAnAdbServerThatIsNotRunning() async throws {
         let person = try SyntheticPerson()
         defer { person.remove() }

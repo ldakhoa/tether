@@ -5,17 +5,24 @@
 pub(crate) mod child;
 pub(crate) mod compare;
 pub(crate) mod config;
+mod foreign;
 pub(crate) mod host;
+mod kinds;
 mod learn;
 pub(crate) mod marker;
 pub(crate) mod named;
 mod plan;
 pub(crate) mod recover;
+mod removing;
 mod run;
+mod saving;
 pub(crate) mod serve;
 mod slots;
 mod status;
 pub(crate) mod store;
+mod tell;
+mod told;
+mod updating;
 
 pub use run::supervisor_running;
 
@@ -40,7 +47,7 @@ const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options
   run <file>                       Supervise workers in the foreground (for launchd or systemd);
                                    SIGTERM drains
   status <file>                    Show each slot, the limits and what fills next
-  forget <file> [<baseline>]       Forget learned usage, for one baseline or all
+  forget <file> [<baseline>]       Forget learned usage and learned kinds, for one baseline or all
   recover <file> <slot> [--apply]  Inspect a parked slot; --apply removes its one guest and frees it
   empty <file> [--platform ios|android] [--apply]
                                    Stop this pool's workers, end their leases and recover the slots
@@ -75,12 +82,24 @@ pub mod paths {
     pub fn learned(file: &WorkersFile) -> PathBuf {
         file.state.join("learned.json")
     }
+    /// The kinds kept because bookings asked for them.
+    pub fn kinds(file: &WorkersFile) -> PathBuf {
+        file.state.join("kinds.json")
+    }
     pub fn status(file: &WorkersFile) -> PathBuf {
         file.state.join("status.json")
+    }
+    /// What the hub was told and is not over yet.
+    pub fn told(file: &WorkersFile) -> PathBuf {
+        file.state.join("told.json")
     }
     /// `worker empty --apply` leaves this for a running supervisor.
     pub fn empty_request(file: &WorkersFile) -> PathBuf {
         file.state.join("empty-request.json")
+    }
+    /// What the workers ask on behalf of the hub, and the machine's id.
+    pub fn updates(file: &WorkersFile) -> PathBuf {
+        file.state.join("updates")
     }
     pub fn slot_record(file: &WorkersFile, slot: u8) -> PathBuf {
         file.slot_dir(slot).join("slot.json")
@@ -224,8 +243,51 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     if file.own_worker() {
         own_worker_checks(&file, &mut problems, &mut warnings);
     }
+    if let Err(refusal) = file.saves() {
+        problems.push(refusal.into());
+    }
+    if let Err(refusal) = file.learns() {
+        problems.push(refusal.into());
+    }
+    let learn_kinds = (file.learn_kinds.iter())
+        .map(|platform| match platform {
+            Platform::Ios => "ios",
+            Platform::Android => "android",
+        })
+        .collect::<Vec<_>>();
+    for (platform, name) in file.learn_kinds.iter().zip(&learn_kinds) {
+        if file.limit(*platform) == 0 {
+            problems.push(format!(
+                "learn_kinds names {name}, but limits allow no {name} devices."
+            ));
+        }
+    }
+    if file.hub_updates && updating::program().is_none() {
+        warnings.push(
+            "hub_updates is on, but no tether command is beside this program, so Tether cannot \
+             update this machine. Update it by hand."
+                .into(),
+        );
+    }
     let mut targets = Vec::new();
     for target in &file.targets {
+        if let Some(create) = &target.create {
+            if let Err(refusal) = file.creates() {
+                problems.push(format!("{} {refusal}", target.id()));
+            }
+            let platform = create.rules.platform.as_str();
+            if installed.could_make(&create.rules) == Some(false) {
+                warnings.push(format!(
+                    "Nothing installed fits the rules of {}, so its workers have nothing to make. \
+                     Nothing is downloaded for a target.",
+                    target.id()
+                ));
+            }
+            problems.extend(not_allowed(&file, target.id(), platform));
+            targets.push(json!({"baseline": target.id(), "platform": platform,
+                "create": create.rules, "slots": target.slots}));
+            continue;
+        }
         if let Some(name) = target.automatic() {
             // Its own problem is named above, and a recipe that is not made yet is none.
             let made =
@@ -273,14 +335,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                     Platform::Ios => "ios",
                     Platform::Android => "android",
                 };
-                if (platform == "ios" && file.limits.ios == 0)
-                    || (platform == "android" && file.limits.android == 0)
-                {
-                    problems.push(format!(
-                        "{} is {platform}, but limits allow no {platform} devices.",
-                        target.id()
-                    ));
-                }
+                problems.extend(not_allowed(&file, target.id(), platform));
                 let started = match target.started() {
                     Started::Count(n) => json!(n),
                     Started::Learn { most } => json!({"learn": true, "most": most}),
@@ -337,8 +392,8 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     let arguments = child::arguments(
         &file,
         1,
-        &file.targets[0].baseline,
-        true,
+        file.targets[0].source(),
+        file.targets[0].create.is_none(),
         file.timing()?.idle.as_secs(),
     );
     // The worker would refuse them too, but only once it starts.
@@ -350,7 +405,11 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     if json {
         print_json(&json!({
             "valid": problems.is_empty(), "problems": problems, "warnings": warnings,
-            "targets": targets, "slots": file.limits.total, "tokens": tokens,
+            "targets": targets, "learn_kinds": learn_kinds, "hub_updates": file.hub_updates,
+            "slots": file.limits.total, "tokens": tokens,
+            "memory": {
+                "pressure": file.limits.pressure_limit(), "free_memory": file.limits.free_memory,
+            },
             "worker": {"program": program, "arguments": arguments, "token_variable": child::TOKEN_VARIABLE},
         }));
     } else {
@@ -361,6 +420,15 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             println!("Problem: {problem}");
         }
         for target in &targets {
+            if target["create"].is_object() {
+                println!(
+                    "{} ({}): keep {} slot(s) open to make a device for a booking.",
+                    target["baseline"].as_str().unwrap_or(""),
+                    target["platform"].as_str().unwrap_or(""),
+                    target["slots"]
+                );
+                continue;
+            }
             println!(
                 "{} ({}): keep {} ready, started {}.",
                 target["baseline"].as_str().unwrap_or(""),
@@ -369,10 +437,27 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                 target["started"]
             );
         }
+        if !learn_kinds.is_empty() {
+            println!(
+                "Learned kinds ({}): keep one started device of each kind that bookings asked for \
+                 often, after everything above.",
+                learn_kinds.join(", ")
+            );
+        }
+        println!(
+            "Updates from the hub: {}.",
+            if file.hub_updates {
+                "on. Its administrators may have the Tether this supervisor runs from updated, \
+                 with every service of that installation"
+            } else {
+                "off"
+            }
+        );
         println!(
             "{} slots, {tokens} with a private token file.",
             file.limits.total
         );
+        println!("{}", memory_rules(&file.limits));
         println!("Each worker runs: {program} {}", arguments.join(" "));
         println!(
             "with the slot's token in {} and nothing else from this environment but HOME, USER, LANG, the developer tool folders and the paths of certificate and header files.",
@@ -392,6 +477,36 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     } else {
         exit::FAILED
     })
+}
+
+/// When the supervisor starts nothing for lack of memory, in a sentence.
+fn memory_rules(limits: &Limits) -> String {
+    let pressure = limits.pressure_limit();
+    let mut text = if pressure == config::PressureLimit::Off {
+        "Memory pressure keeps nothing from starting ahead".to_owned()
+    } else {
+        format!(
+            "Nothing starts ahead from memory pressure \"{}\" on",
+            pressure.word()
+        )
+    };
+    if let Some(share) = limits.free_memory {
+        text.push_str(&format!(
+            ", nor while less than {share}% of the memory is free"
+        ));
+    }
+    text.push('.');
+    text
+}
+
+fn not_allowed(file: &WorkersFile, id: &str, platform: &str) -> Option<String> {
+    let most = match platform {
+        "ios" => file.limits.ios,
+        "android" => file.limits.android,
+        // A file with too little of either is refused when it is read.
+        _ => return None,
+    };
+    (most == 0).then(|| format!("{id} is {platform}, but limits allow no {platform} devices."))
 }
 
 /// What a machine must have to serve Android without a Mac: the lines of `doctor android --serve`,
@@ -428,28 +543,43 @@ fn too_deep_for_adb(file: &WorkersFile) -> Option<String> {
 }
 
 /// The restrictions of a slot that `setup` creates: the top slots are on demand, those for
-/// either platform first, then iOS, then Android.
-fn slot_markers(limits: &Limits, slot: u8) -> &'static [&'static str] {
+/// either platform first, then iOS, then Android. With `either`, for workers that become what
+/// they are asked for, the first slots are kept for one platform, so that the other one never has
+/// more devices than its limit.
+fn slot_markers(limits: &Limits, either: bool, slot: u8) -> Vec<&'static str> {
     let first = u32::from(limits.total) - limits.on_demand_total() + 1;
-    let Some(place) = u32::from(slot).checked_sub(first) else {
-        return &[];
-    };
-    let either = u32::from(limits.on_demand);
-    if place < either {
-        &[marker::ON_DEMAND]
-    } else if place < either + u32::from(limits.on_demand_ios) {
-        &[marker::ON_DEMAND, marker::IOS_ONLY]
-    } else {
-        &[marker::ON_DEMAND, marker::ANDROID_ONLY]
+    let place = u32::from(slot).checked_sub(first);
+    let on_demand = u32::from(limits.on_demand);
+    let mut markers = Vec::new();
+    if place.is_some() {
+        markers.push(marker::ON_DEMAND);
     }
+    if let Some(place) = place.filter(|place| *place >= on_demand) {
+        markers.push(if place < on_demand + u32::from(limits.on_demand_ios) {
+            marker::IOS_ONLY
+        } else {
+            marker::ANDROID_ONLY
+        });
+    } else if either {
+        let above = |limit: u8, kept: u8| (limits.total.saturating_sub(limit)).saturating_sub(kept);
+        let ios = above(limits.android, limits.on_demand_ios);
+        let android = above(limits.ios, limits.on_demand_android);
+        if slot <= ios {
+            markers.push(marker::IOS_ONLY);
+        } else if slot <= ios + android {
+            markers.push(marker::ANDROID_ONLY);
+        }
+    }
+    markers
 }
 
 /// What to say about existing pool slots when they keep fewer or other slots for unstarted
-/// devices than the file asks. Only for a file that names a platform's slots: restrictions made
-/// by hand are the owner's business otherwise.
+/// devices than the file asks, or for one platform. Only for a file that asks for a platform's
+/// slots: restrictions made by hand are the owner's business otherwise.
 fn slot_marker_warnings(file: &WorkersFile) -> Vec<String> {
     let limits = &file.limits;
-    if limits.on_demand_ios == 0 && limits.on_demand_android == 0 {
+    let either = file.serves_either();
+    if limits.on_demand_ios == 0 && limits.on_demand_android == 0 && !either {
         return Vec::new();
     }
     let names = [marker::ON_DEMAND, marker::IOS_ONLY, marker::ANDROID_ONLY];
@@ -461,21 +591,23 @@ fn slot_marker_warnings(file: &WorkersFile) -> Vec<String> {
                 .copied()
                 .filter(|name| dir.join(name).is_dir())
                 .collect::<Vec<_>>();
-            (slot, has, slot_markers(limits, slot))
+            (slot, has, slot_markers(limits, either, slot))
         })
         .collect::<Vec<_>>();
     // Which slots carry the restrictions does not matter, only how many of each.
-    let on_demand = |all: Vec<&[&str]>| {
+    let restricted = |all: Vec<&[&str]>| {
         let mut kinds = all
             .into_iter()
-            .filter(|markers| markers.contains(&marker::ON_DEMAND))
+            .filter(|markers| {
+                markers.contains(&marker::ON_DEMAND) || (either && !markers.is_empty())
+            })
             .map(|markers| markers.join(" "))
             .collect::<Vec<_>>();
         kinds.sort();
         kinds
     };
-    if on_demand(slots.iter().map(|(_, has, _)| has.as_slice()).collect())
-        == on_demand(slots.iter().map(|(_, _, wants)| *wants).collect())
+    if restricted(slots.iter().map(|(_, has, _)| has.as_slice()).collect())
+        == restricted(slots.iter().map(|(_, _, wants)| wants.as_slice()).collect())
     {
         return Vec::new();
     }
@@ -488,7 +620,7 @@ fn slot_marker_warnings(file: &WorkersFile) -> Vec<String> {
     };
     slots
         .iter()
-        .filter(|(_, has, wants)| has.as_slice() != *wants)
+        .filter(|(_, has, wants)| has != wants)
         .map(|(slot, has, wants)| {
             format!(
                 "Pool slot {slot} has the markers {}, but the file asks for {}. setup does not \
@@ -516,14 +648,14 @@ fn setup(path: &Path, json: bool) -> Result<i32, String> {
     // Slots that exist keep their restrictions. Only new top slots are marked.
     for slot in 1..=total {
         let made = store::ensure_dir(&file.pool.join(slot.to_string()))?;
-        let markers = slot_markers(&file.limits, slot);
+        let markers = slot_markers(&file.limits, file.serves_either(), slot);
         if made && !markers.is_empty() {
             let fd = marker::dir(Some(&pool), slot.to_string())
                 .map_err(|_| "Cannot open a pool slot.".to_string())?;
             for name in markers {
-                match mkdirat(&fd, *name, Mode::RWXU) {
+                match mkdirat(&fd, name, Mode::RWXU) {
                     Ok(()) | Err(Errno::EXIST) => {}
-                    Err(_) => return Err(format!("Cannot mark pool slot {slot} as on demand.")),
+                    Err(_) => return Err(format!("Cannot mark what pool slot {slot} is for.")),
                 }
             }
         }
@@ -620,12 +752,18 @@ fn show_status(path: &Path, json: bool) -> Result<i32, String> {
                 .map(|slot| run::load_slot(&file, slot))
                 .collect::<Vec<_>>();
             let learned = Learned::load(&paths::learned(&file));
+            let kinds = if file.learn_kinds.is_empty() {
+                json!([])
+            } else {
+                kinds::Learning::load(paths::kinds(&file), &file).status()
+            };
             status::build(status::Input {
                 file: &file,
                 platforms: &platforms,
                 slots: &slots,
                 targets: &Default::default(),
                 learned: &learned,
+                kinds,
                 stale: &stale,
                 readings: None,
                 running,
@@ -662,10 +800,11 @@ fn forget(path: &Path, baseline: Option<&str>, json: bool) -> Result<i32, String
     let mut learned = Learned::load(&paths::learned(&file));
     let removed = learned.forget(id);
     learned.save(&paths::learned(&file))?;
+    let kinds = kinds::forget(&paths::kinds(&file), id, now_ms())?;
     if json {
-        print_json(&json!({"forgotten": removed}));
+        print_json(&json!({"forgotten": removed, "kinds": kinds}));
     } else {
-        println!("Forgot {removed} learned entries.");
+        println!("Forgot {removed} learned entries and {kinds} learned kind(s) of device.");
     }
     Ok(exit::OK)
 }
@@ -697,6 +836,35 @@ mod tests {
         assert!(
             error.starts_with("Cannot open the workers file."),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn slots_for_either_platform_leave_each_its_limit_and_no_more() {
+        let limits = |value| serde_json::from_value::<Limits>(value).unwrap();
+        let of = |limits: &Limits, either| -> Vec<Vec<&str>> {
+            (1..=limits.total)
+                .map(|slot| slot_markers(limits, either, slot))
+                .collect()
+        };
+        let usual = limits(json!({"total": 3, "ios": 3, "android": 2}));
+        assert_eq!(of(&usual, true), [vec![marker::IOS_ONLY], vec![], vec![]]);
+        assert_eq!(of(&usual, false), [vec![], vec![], Vec::<&str>::new()]);
+        let both = limits(json!({"total": 4, "ios": 3, "android": 2}));
+        assert_eq!(
+            of(&both, true),
+            [
+                vec![marker::IOS_ONLY],
+                vec![marker::IOS_ONLY],
+                vec![marker::ANDROID_ONLY],
+                vec![]
+            ]
+        );
+        // What is kept for unstarted devices of a platform counts for it.
+        let kept = limits(json!({"total": 3, "ios": 3, "android": 2, "on_demand_ios": 1}));
+        assert_eq!(
+            of(&kept, true),
+            [vec![], vec![], vec![marker::ON_DEMAND, marker::IOS_ONLY]]
         );
     }
 

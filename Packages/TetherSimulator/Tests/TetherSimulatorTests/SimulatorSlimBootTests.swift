@@ -134,7 +134,7 @@ struct SimulatorSlimBootTests {
             #expect(!lean.contains("com.apple.\(label)"))
             #expect(slim.contains("com.apple.\(label)"))
         }
-        for feature in SimulatorServiceTier.Feature.allCases {
+        for feature in SimulatorServiceTier.Feature.simulator {
             let keeping = SimulatorSlimBoot.services(for: .init(.slim, keep: [feature]))
             #expect(Set(keeping).isStrictSubset(of: slim))
             #expect(keeping.contains(SimulatorSlimBoot.canary))
@@ -154,8 +154,8 @@ struct SimulatorSlimBootTests {
         #expect(never.isDisjoint(with: SimulatorSlimBoot.disabledServices))
         var tiers: [SimulatorServiceTier] = SimulatorServiceTier.Name.allCases.map { .init($0) }
         for name in SimulatorServiceTier.Name.allCases {
-            tiers += SimulatorServiceTier.Feature.allCases.map { .init(name, keep: [$0]) }
-            tiers.append(.init(name, keep: Set(SimulatorServiceTier.Feature.allCases)))
+            tiers += SimulatorServiceTier.Feature.simulator.map { .init(name, keep: [$0]) }
+            tiers.append(.init(name, keep: SimulatorServiceTier.Feature.simulator))
         }
         for tier in tiers {
             #expect(never.isDisjoint(with: SimulatorSlimBoot.services(for: tier)), "\(tier)")
@@ -229,6 +229,19 @@ struct SimulatorSlimBootTests {
         #expect(store.record(udid: "U", bootTime: "new") == nil)
         store.update(udid: "U", bootTime: "new") { $0.slim = true }
         #expect(store.record(udid: "U", bootTime: "new")?.serviceTier == nil)
+    }
+
+    @Test func aTierTurnsOffWhatACallerNamesBesideItsOwn() throws {
+        let lean = Set(SimulatorSlimBoot.services(for: .init(.lean)))
+        let less = Set(SimulatorSlimBoot.services(for: .init(.lean, except: [.photos])))
+        #expect(!lean.contains("com.apple.assetsd"))
+        #expect(less.contains("com.apple.assetsd"))
+        #expect(less.isSuperset(of: lean))
+        #expect(less.isDisjoint(with: SimulatorSlimBoot.neverDisabled))
+        // As a hub sends it, and as one from before did.
+        let decode = { try JSONDecoder().decode(SimulatorServiceTier.self, from: Data(($0 as String).utf8)) }
+        #expect(try decode(#"{"name":"lean","keep":[],"except":["photos"]}"#) == .init(.lean, except: [.photos]))
+        #expect(try decode(#"{"name":"lean","keep":["push"]}"#) == .init(.lean, keep: [.push]))
     }
 
     // MARK: What a Mac adds (`--slim-keep`, `--slim-disable`)

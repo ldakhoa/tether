@@ -41,6 +41,30 @@ pub const SERVER_NAME: &str = "tether";
 /// it. A server that cannot answer says "Method not found", as one from before it does.
 pub const CAPACITY_METHOD: &str = "tether/capacity";
 
+/// What `tether shutdown --all` asks first: the running simulators and emulators, which of them
+/// this Tether started and who uses them. Not a tool, like [`STOP_METHOD`]: they act for the
+/// person at the Mac, across everyone's devices.
+pub const RUNNING_METHOD: &str = "tether/running-devices";
+
+/// Shuts down one device of that list. The parameters are [`StopRequest`].
+pub const STOP_METHOD: &str = "tether/shutdown-device";
+
+/// The methods answered on the Mac's own socket only. The HTTP bridge refuses them.
+pub const LOCAL_METHODS: [&str; 2] = [RUNNING_METHOD, STOP_METHOD];
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StopRequest {
+    pub id: String,
+    /// The start of the device that was listed; a later one is left alone.
+    pub registration: String,
+    /// The use of the device that was listed ([`RunningDevice::use_id`]), to end it first. A device
+    /// in use is refused without it, and when somebody else uses it by now.
+    ///
+    /// [`RunningDevice::use_id`]: crate::device::RunningDevice::use_id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_id: Option<String>,
+}
+
 /// Cancels `token` when the peer closes its end, so that calls still running (an approval
 /// waiting for the user, say) stop at once instead of when rmcp's drain timer runs out.
 struct HangUpWatcher<R> {
@@ -307,6 +331,25 @@ impl ServerHandler for Connection {
             && let Some(capacity) = self.session.host().registry.capacity().await
         {
             return Ok(CustomResult::new(capacity));
+        }
+        if request.method == RUNNING_METHOD
+            && let Some(devices) = self.session.host().registry.running_devices().await
+        {
+            return Ok(CustomResult::new(serde_json::json!({"devices": devices})));
+        }
+        if request.method == STOP_METHOD {
+            let Ok(Some(stop)) = request.params_as::<StopRequest>() else {
+                return Err(McpError::invalid_params(
+                    "Name the device to shut down.",
+                    None,
+                ));
+            };
+            let registry = &self.session.host().registry;
+            return registry
+                .shutdown_started(&stop.id, &stop.registration, stop.use_id.as_deref())
+                .await
+                .map(|()| CustomResult::new(serde_json::json!({})))
+                .map_err(|error| McpError::internal_error(error.to_string(), None));
         }
         Err(McpError::new(
             ErrorCode::METHOD_NOT_FOUND,

@@ -13,6 +13,7 @@ public final class FakeBackend: DeviceBackend {
 
     private struct State {
         var folders: [DeviceID: URL] = [:]
+        var createdFolders: URL?
         var bootOptions: [DeviceID: BootOptions] = [:]
         var wiped: [DeviceID] = []
         var configurations: [DeviceID: EmulatorConfiguration] = [:]
@@ -261,6 +262,7 @@ public final class FakeBackend: DeviceBackend {
             state.devices.append(device)
             return (device, state.devices)
         }
+        try makeFolder(for: device.id)
         changes.send(devices)
         return device
     }
@@ -280,6 +282,7 @@ public final class FakeBackend: DeviceBackend {
             state.devices.append(copy)
             return (copy, state.devices)
         }
+        try makeFolder(for: copy.id)
         changes.send(devices)
         return copy
     }
@@ -359,6 +362,7 @@ public final class FakeBackend: DeviceBackend {
         progress(0.5)
         try Task.checkCancellation()
         progress(1)
+        try makeFolder(for: copy.id)
         changes.send(devices)
         return copy
     }
@@ -370,6 +374,21 @@ public final class FakeBackend: DeviceBackend {
 
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         state.withLock { $0.folders[id] }
+    }
+
+    public func deviceFootprint(_ id: DeviceID) async -> DeviceFootprint? {
+        let (folder, parent) = state.withLock { ($0.folders[id], $0.createdFolders) }
+        return (folder ?? parent?.appending(path: id.rawValue)).flatMap(DeviceFootprint.init(folder:))
+    }
+
+    /// Gives every device made from now on a folder in `parent`.
+    public func makeFolders(in parent: URL?) {
+        state.withLock { $0.createdFolders = parent }
+    }
+
+    private func makeFolder(for id: DeviceID) throws {
+        guard let parent = state.withLock({ $0.createdFolders }) else { return }
+        try FileManager.default.createDirectory(at: parent.appending(path: id.rawValue), withIntermediateDirectories: true)
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {

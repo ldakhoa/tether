@@ -92,6 +92,7 @@ pub(crate) fn runtimes(
                     RowState::Incomplete
                 },
                 installed_at: None,
+                for_booking: false,
                 devices: Devices::default(),
             }
             .checked(),

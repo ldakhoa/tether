@@ -513,6 +513,7 @@ export interface SettingsView {
   leave?: () => void;
   profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
+  hub?: string | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
   members?: TeamMember[];
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;

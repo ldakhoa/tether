@@ -14,10 +14,13 @@ use super::slots::{SlotRecord, State};
 
 pub struct Input<'a> {
     pub file: &'a WorkersFile,
-    pub platforms: &'a [Platform],
+    /// The platform of each target, or `None` for one whose slots serve either.
+    pub platforms: &'a [Option<Platform>],
     pub slots: &'a [SlotRecord],
     pub targets: &'a BTreeMap<String, TargetState>,
     pub learned: &'a Learned,
+    /// The kinds that bookings asked for often, from [`super::kinds::Learning::status`].
+    pub kinds: Value,
     /// Why a target's baseline no longer fits this Mac, by its name and version.
     pub stale: &'a BTreeMap<String, Stale>,
     pub readings: Option<Readings>,
@@ -69,15 +72,7 @@ pub fn build(input: Input<'_>) -> Value {
         .filter(|s| s.state.busy())
         .collect::<Vec<_>>();
     let count = |p: Platform| occupied.iter().filter(|s| s.platform == Some(p)).count();
-    let estimate = limits.reserve_gb
-        + occupied
-            .iter()
-            .map(|s| match s.platform {
-                Some(Platform::Ios) => limits.ios_gb,
-                Some(Platform::Android) => limits.android_gb,
-                None => limits.ios_gb.max(limits.android_gb),
-            })
-            .sum::<f64>();
+    let estimate = limits.reserve_gb + occupied.iter().map(|s| limits.slot_gb(s)).sum::<f64>();
     let slots = input
         .slots
         .iter()
@@ -95,6 +90,7 @@ pub fn build(input: Input<'_>) -> Value {
                 "baseline": record.baseline,
                 "platform": platform_name(record.platform),
                 "started": record.warm,
+                "creates": record.creates,
                 "since": record.since,
                 "reason": record.reason,
                 "stalled": input.running
@@ -123,12 +119,21 @@ pub fn build(input: Input<'_>) -> Value {
                     s.baseline.as_deref() == Some(id)
                         && matches!(
                             s.state,
-                            State::Provisioning | State::Starting | State::Ready | State::Held
+                            State::Provisioning
+                                | State::Open
+                                | State::Starting
+                                | State::Ready
+                                | State::Held
                         )
                 });
-            let (have, held, bookable) = mine.fold((0, 0, 0), |(have, held, bookable), s| {
-                (have + 1, held + usize::from(s.state == State::Held), bookable + usize::from(s.bookable()))
-            });
+            let mut have = 0;
+            let (mut held, mut open, mut bookable) = (0, 0, 0);
+            for slot in mine {
+                have += 1;
+                held += usize::from(slot.state == State::Held);
+                open += usize::from(slot.state == State::Open);
+                bookable += usize::from(slot.bookable());
+            }
             let started = match target.started() {
                 Started::Count(n) => json!({"mode": "count", "goal": n}),
                 Started::Learn { most } => {
@@ -138,7 +143,14 @@ pub fn build(input: Input<'_>) -> Value {
             };
             json!({
                 "baseline": id,
-                "platform": platform_name(input.platforms.get(index).copied()),
+                "learned": target.learned,
+                "platform": match input.platforms.get(index) {
+                    Some(None) => "any".into(),
+                    known => platform_name(known.copied().flatten()),
+                },
+                "create": target.create.as_ref().map(|create| &create.rules),
+                "slots": target.slots,
+                "open": open,
                 "ready": target.ready,
                 "have": have,
                 "free": have - held,
@@ -167,14 +179,17 @@ pub fn build(input: Input<'_>) -> Value {
         "limits": {
             "total": limits.total, "ios": limits.ios, "android": limits.android, "boots": limits.boots,
             "memory_estimate_gb": estimate, "free_disk_gb_needed": limits.free_disk_gb,
+            "pressure": limits.pressure_limit(), "free_memory_percent": limits.free_memory,
             "on_demand": limits.on_demand, "on_demand_ios": limits.on_demand_ios,
             "on_demand_android": limits.on_demand_android, "stalled_factor": limits.stalled_factor,
         },
         "in_use": {"total": occupied.len(), "ios": count(Platform::Ios), "android": count(Platform::Android)},
         "measured": input.readings.map(|r| json!({
             "memory_pressure": r.pressure, "memory_gb": r.memory_gb, "free_disk_gb": r.free_disk_gb,
+            "free_memory_percent": r.free_percent,
         })),
         "targets": targets,
+        "kinds": input.kinds,
         "slots": slots,
     })
 }
@@ -185,6 +200,73 @@ fn ago(now: u64, since: u64) -> String {
         0..=119 => format!("{secs} s"),
         120..=7199 => format!("{} min", secs / 60),
         _ => format!("{} h", secs / 3600),
+    }
+}
+
+/// Why a target starts nothing now, after its workers failed.
+fn trouble(target: &Value, now: u64) -> String {
+    if target["stopped"] == true {
+        "; stopped after 3 failures in a row".into()
+    } else if let Some(at) = target["retry_after"].as_u64()
+        && at > now
+    {
+        format!("; retrying in {}", ago(at, now))
+    } else {
+        String::new()
+    }
+}
+
+/// The line of a target whose workers make a device once a booking asks for one.
+fn creates(target: &Value, running: bool, now: u64) -> String {
+    let count = |field: &str| target[field].as_u64().unwrap_or(0);
+    let open = count("open");
+    let busy = count("have").saturating_sub(open + count("held"));
+    let mut line = format!(
+        "{}: {open} of {} slot(s) open to make a device, {} held",
+        target["baseline"].as_str().unwrap_or("?"),
+        count("slots"),
+        count("held")
+    );
+    if busy > 0 {
+        line.push_str(&format!(", {busy} starting or making one"));
+    }
+    let waiting = open.saturating_sub(count("bookable"));
+    if running && waiting > 0 {
+        line.push_str(&format!(" ({waiting} not reachable through the hub)"));
+    }
+    line + &trouble(target, now) + "."
+}
+
+/// Why a kind that bookings asked for often is kept, or why it is not.
+fn kind(one: &Value, now: u64) -> String {
+    let words = one["kind"].as_str().unwrap_or("?");
+    let asked = format!(
+        "{} bookings within a day asked for it and no worker offered one, {} ago",
+        one["times"],
+        ago(now, one["asked"].as_u64().unwrap_or(now))
+    );
+    match one["state"].as_str() {
+        Some("kept") => {
+            let used = match one["used"].as_u64() {
+                Some(used) => format!("last used {} ago", ago(now, used)),
+                None => "not used yet".to_owned(),
+            };
+            format!(
+                "Learned {words}: one started device from {}. {asked}; {used}. It goes after 7 \
+                 days without use.",
+                one["baseline"].as_str().unwrap_or("?")
+            )
+        }
+        Some("too_many_targets") => {
+            format!("Not learned {words}: {asked}, but there are 16 targets already.")
+        }
+        Some("recipe_failed") => {
+            format!("Not learned {words}: {asked}, but its recipe could not be written.")
+        }
+        _ => format!(
+            "No device of {words}: {asked}, but no installed runtime or system image was found \
+             for it. Nothing is downloaded."
+        ),
     }
 }
 
@@ -237,8 +319,18 @@ pub fn render(status: &Value, now: u64) -> String {
             measured["free_disk_gb"].as_f64().unwrap_or(0.0),
             limits["free_disk_gb_needed"]
         ));
+        if let Some(least) = limits["free_memory_percent"].as_u64() {
+            let free = measured["free_memory_percent"]
+                .as_u64()
+                .map_or("an unknown share".into(), |free| format!("{free}%"));
+            out.push(format!("Free memory {free}, needs {least}%."));
+        }
     }
     for target in status["targets"].as_array().into_iter().flatten() {
+        if target["create"].is_object() {
+            out.push(creates(target, running, now));
+            continue;
+        }
         let started = &target["started"];
         let goal = if started["mode"] == "learn" {
             format!(
@@ -270,13 +362,7 @@ pub fn render(status: &Value, now: u64) -> String {
                 ", {missed} grant(s) in 24 hours found no started device"
             ));
         }
-        if target["stopped"] == true {
-            line.push_str("; stopped after 3 failures in a row");
-        } else if let Some(at) = target["retry_after"].as_u64()
-            && at > now
-        {
-            line.push_str(&format!("; retrying in {}", ago(at, now)));
-        }
+        line.push_str(&trouble(target, now));
         out.push(line + ".");
         if let Some(reason) = target["stale"].as_str()
             && let Ok(stale) = serde_json::from_value::<Stale>(reason.into())
@@ -287,6 +373,9 @@ pub fn render(status: &Value, now: u64) -> String {
                 stale.sentence()
             ));
         }
+    }
+    for one in status["kinds"].as_array().into_iter().flatten() {
+        out.push(kind(one, now));
     }
     for slot in status["slots"].as_array().into_iter().flatten() {
         let state = slot["state"].as_str().unwrap_or("unknown");
@@ -304,6 +393,15 @@ pub fn render(status: &Value, now: u64) -> String {
             line.push_str(&format!(" ({reason})"));
         }
         match (state, slot["hub"].as_str()) {
+            ("open", Some("refused")) => {
+                line.push_str(", unreachable: the hub refused its worker (check the token)")
+            }
+            ("open", Some("failed")) => {
+                line.push_str(", unreachable: its worker cannot join the hub")
+            }
+            ("open", Some("connecting" | "reconnecting") | None) => {
+                line.push_str(", unreachable for now: its worker has not joined the hub")
+            }
             ("ready", Some("refused")) => {
                 line.push_str(", not bookable: the hub refused its worker (check the token)")
             }
@@ -334,6 +432,7 @@ pub fn render(status: &Value, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::learn::Phase;
+    use super::super::slots::HubLink;
     use super::*;
 
     #[test]
@@ -362,10 +461,11 @@ mod tests {
             let now = began + elapsed;
             let status = build(Input {
                 file: &file,
-                platforms: &[Platform::Ios],
+                platforms: &[Some(Platform::Ios)],
                 slots: &[slot],
                 targets: &BTreeMap::new(),
                 learned: &learned,
+                kinds: json!([]),
                 stale: &BTreeMap::new(),
                 readings: None,
                 running,
@@ -391,6 +491,121 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_that_waits_to_make_a_device_is_shown_as_open() {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version": 1, "hub": "https://hub.example.com", "pool": "/Users/someone/pool",
+            "state": "/Users/someone/state", "tokens": "/Users/someone/tokens",
+            "targets": [{"create": {"platform": "ios", "models": ["*"], "os": ["26.*"]},
+                "slots": 2}]}))
+        .unwrap();
+        let slot = |state: State, hub: Option<HubLink>| SlotRecord {
+            state,
+            baseline: Some(file.targets[0].id().into()),
+            platform: Some(Platform::Ios),
+            creates: true,
+            hub,
+            ..SlotRecord::default()
+        };
+        let shown = |slots: &[SlotRecord]| {
+            let status = build(Input {
+                file: &file,
+                platforms: &[Some(Platform::Ios)],
+                slots,
+                targets: &BTreeMap::new(),
+                learned: &Learned::default(),
+                kinds: json!([]),
+                stale: &BTreeMap::new(),
+                readings: None,
+                running: true,
+                draining: false,
+                decision: None,
+                pid: None,
+                now: 1_000,
+            });
+            let text = render(&status, 1_000);
+            (status, text)
+        };
+        let (status, text) = shown(&[
+            slot(State::Open, Some(HubLink::Connected)),
+            slot(State::Open, Some(HubLink::Refused)),
+        ]);
+        assert_eq!(status["slots"][0]["state"], "open");
+        assert_eq!(status["slots"][0]["bookable"], true);
+        let target = &status["targets"][0];
+        assert_eq!(
+            (&target["open"], &target["bookable"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(target["create"]["os"], json!(["26.*"]));
+        assert!(
+            text.contains("2 of 2 slot(s) open to make a device, 0 held (1 not reachable"),
+            "{text}"
+        );
+        assert!(text.contains("Slot 2: open"), "{text}");
+        assert!(text.contains("the hub refused its worker"), "{text}");
+        let (_, text) = shown(&[
+            slot(State::Starting, Some(HubLink::Connected)),
+            slot(State::Held, Some(HubLink::Connected)),
+        ]);
+        assert!(
+            text.contains(
+                "0 of 2 slot(s) open to make a device, 1 held, 1 starting or making one."
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn learned_kinds_are_named_with_why_each_is_there_or_is_not() {
+        let mut file: WorkersFile = serde_json::from_value(json!({
+            "version": 1, "hub": "https://hub.example.com", "pool": "/Users/someone/pool",
+            "state": "/Users/someone/state", "tokens": "/Users/someone/tokens",
+            "targets": [{"baseline": "phone@1", "ready": 1}]}))
+        .unwrap();
+        let target = super::super::config::Target::learned("auto-iphone-17-27-0@1#abc".into());
+        file.targets.push(target);
+        let kind = |state: &str, baseline: Value| {
+            json!({"kind": "apple/iphone-17 27", "platform": "ios", "state": state,
+                "baseline": baseline, "times": 4, "asked": 60_000, "learned": 90_000, "used": null})
+        };
+        let status = build(Input {
+            file: &file,
+            platforms: &[Some(Platform::Ios), Some(Platform::Ios)],
+            slots: &[],
+            targets: &BTreeMap::new(),
+            learned: &Learned::default(),
+            kinds: json!([
+                kind("kept", "auto-iphone-17-27-0@1".into()),
+                kind("not_installed", Value::Null),
+                kind("too_many_targets", Value::Null),
+            ]),
+            stale: &BTreeMap::new(),
+            readings: None,
+            running: true,
+            draining: false,
+            decision: None,
+            pid: None,
+            now: 120_000,
+        });
+        assert_eq!(status["targets"][0]["learned"], false);
+        assert_eq!(status["targets"][1]["learned"], true);
+        assert_eq!(status["kinds"][0]["state"], "kept");
+        let text = render(&status, 120_000);
+        for part in [
+            "auto-iphone-17-27-0@1: 0 free of 1 wanted",
+            "Learned apple/iphone-17 27: one started device from auto-iphone-17-27-0@1. 4 bookings",
+            "60 s ago",
+            "not used yet",
+            "after 7 days without use",
+            "No device of apple/iphone-17 27: 4 bookings",
+            "Nothing is downloaded.",
+            "16 targets already",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
     fn stalled_after_and_stalled_factor_say_when_a_phase_is_stalled() {
         let shown = |limits: Value, elapsed: u64| {
             let file: WorkersFile = serde_json::from_value(json!({
@@ -411,10 +626,11 @@ mod tests {
             };
             let status = build(Input {
                 file: &file,
-                platforms: &[Platform::Ios],
+                platforms: &[Some(Platform::Ios)],
                 slots: &[slot],
                 targets: &BTreeMap::new(),
                 learned: &learned,
+                kinds: json!([]),
                 stale: &BTreeMap::new(),
                 readings: None,
                 running: true,

@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 import Testing
 import TetherCore
 import TetherCoreFFI
@@ -104,6 +105,19 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(HubLinkSystemReports.lowDiskGiB(free: 5 << 30) == nil)
     }
 
+    @Test func aRefusedAdbServerIsToldOnChangesOnly() async {
+        let told = Mutex<[String]>([])
+        let updates = AsyncStream<Bool> { continuation in
+            for isRefused in [false, true, true, false, false, true] { continuation.yield(isRefused) }
+            continuation.finish()
+        }
+        await HubLink.tellAdbServer(updates) { event in
+            told.withLock { $0.append(event) }
+            return true
+        }
+        #expect(told.withLock { $0 } == ["host_refused", "host_refusal_ended", "host_refused"])
+    }
+
     @Test func runtimeInventoryUsesCompatibleImagesWithoutReportingPaths() async throws {
         #expect(hubRuntimes([]) == nil)
         var catalog = FakeBackend.sampleCatalogWithAndroid
@@ -139,6 +153,33 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         server.stop()
         try await Task.sleep(for: .milliseconds(100))
         #expect(link.status == .stopped)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRetiringWorkersLinkOutlivesItsPage() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let port = try #require(closedLoopbackPort())
+        let isDropped: @Sendable (HubLinkStatus) -> Bool = { if case .disconnected = $0 { true } else { false } }
+        let retiring = try HubLink(server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test")
+        let other = try HubLink(server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_other")
+        let (first, second) = (retiring.statusUpdates(), other.statusUpdates())
+        retiring.start()
+        other.start()
+        _ = try await next(first, where: isDropped)
+        _ = try await next(second, where: isDropped)
+
+        retiring.outlivePage()
+        server.stop()
+        // Any other Mac leaves with its page.
+        _ = try await next(other.statusUpdates()) { $0 == .waitingForPage }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(retiring.status != .waitingForPage)
+        // The word about its device waits on the link, which still tries to reach the hub.
+        retiring.report(event: "retired", device: "00000000-0000-0000-0000-00000000A001")
+        #expect(await retiring.flushEvents(within: .zero) == false)
+        await retiring.stop()
+        #expect(retiring.status == .stopped)
+        await other.stop()
     }
 
     @Test(.timeLimit(.minutes(1))) func replacingTheLinkDuringAdmissionPreservesTheUnusedWorker() async throws {
@@ -196,6 +237,54 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await sessions.endAll()
     }
 
+    /// Nothing listens at the hub's address, so every event waits for the next start.
+    @Test(.timeLimit(.minutes(1))) func aMacThatQuitsKeepsWhatItsHubHasNotHeard() async throws {
+        let state = FileManager.default.temporaryDirectory.appending(path: "HubLinkTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: state) }
+        let phone = "00000000-0000-0000-0000-00000000A001", tablet = "00000000-0000-0000-0000-00000000A002"
+        let server = try await makeServer(sessions: DeviceSessions { _ in })
+        defer { server.stop() }
+        let port = try #require(closedLoopbackPort())
+        let link = try HubLink(
+            server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test",
+            memory: .init(state: state, settings: ["tags": "secret-word"])
+        )
+        let statuses = link.statusUpdates()
+        link.start()
+        _ = try await next(statuses) { if case .disconnected = $0 { true } else { false } }
+        link.report(event: "tier", device: phone, reason: "slim")
+        await link.leave()
+        #expect(link.status == .stopped)
+
+        // What was left when the link closed is on disk before the devices are shut down.
+        let folder = state.appending(path: "Fleet/Events")
+        let file = folder.appending(path: "events.json")
+        func kept() throws -> [[String]] {
+            let stored = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            return try #require(stored["events"] as? [[String: Any]]).map {
+                [$0["event"] as? String ?? "", $0["device"] as? String ?? "", $0["reason"] as? String ?? ""]
+            }
+        }
+        #expect(try kept() == [["tier", phone, "slim"]])
+
+        link.report(event: "stopped", device: phone, reason: "hold")
+        await link.keepEvents()
+        // The phone's stop is told already.
+        await link.keepStops(of: [phone, tablet])
+        #expect(try kept() == [
+            ["tier", phone, "slim"], ["stopped", phone, "hold"], ["stopped", tablet, "person"],
+        ])
+        func mode(_ url: URL) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        #expect(try mode(file) == 0o600)
+        #expect(try mode(folder) == 0o700)
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+            let text = try String(decoding: Data(contentsOf: folder.appending(path: name)), as: UTF8.self)
+            #expect(!text.contains("secret-word"))
+        }
+    }
+
     @Test func changingWhatAHoldMayUseJoinsAgain() async throws {
         let fixture = Fixture()
         fixture.backend.setDevices([FakeBackend.sampleDevices()[0]])
@@ -241,7 +330,113 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(bridge.reservesPort(port: 5037) && !bridge.reservesPort(port: 8081))
         #expect(await bridge.adbPort(device: "emulator") == 5555)
         #expect(await bridge.adbPort(device: "other") == nil)
-        #expect(await bridge.adbSign(token: Data([1, 2])) == Data([2, 1]))
+        #expect(await bridge.adbSign(device: "emulator", token: Data([1, 2])) == Data([2, 1]))
+        #expect(await bridge.adbSign(device: "other", token: Data([1, 2])) == nil)
+    }
+
+    @Test func theScreenOfADeviceIsShownAndTouchedAsAsked() async throws {
+        let fixture = Fixture()
+        await fixture.registry.refresh()
+        // The remote server lists devices of its own. The bridge acts on those the tools use.
+        let server = try await makeServer()
+        defer { server.stop() }
+        let bridge = DeviceScreensBridge(server: server, registry: fixture.registry)
+        let sink = KnownSink()
+        let feed = bridge.openScreen(device: "FAKE-IPHONE", jpegFps: nil, sink: sink)
+        #expect(await eventually(.seconds(30)) { !sink.keyframes.isEmpty })
+        let format = try #require(sink.formats.first)
+        #expect(format.pointWidth == 402 && format.pointHeight == 874 && format.scale == 3)
+        #expect(format.orientation == "portrait")
+        #expect(sink.keyframes.first == true && sink.ends.isEmpty)
+
+        let phone = try await fixture.phone()
+        func touch(_ finger: UInt8, _ phase: FfiTouchPhase, x: Double, y: Double) async -> Bool {
+            let point = FfiTouch(finger: finger, phase: phase, location: FfiPoint(x: x, y: y))
+            return await bridge.sendTouches(device: "FAKE-IPHONE", touches: [point])
+        }
+        #expect(await touch(0, .began, x: 100, y: 200))
+        #expect(await touch(0, .moved, x: 110, y: 200))
+        #expect(await touch(0, .cancelled, x: 110, y: 200))
+        let touches = phone.events.filter { event in
+            if case .touch = event { true } else { false }
+        }
+        #expect(touches == [
+            .touch(.began, CGPoint(x: 100, y: 200)), .touch(.moved, CGPoint(x: 110, y: 200)), .touch(.cancelled, CGPoint(x: 110, y: 200)),
+        ])
+        // A device that refuses, and one that is not there, say so.
+        phone.refuseInput(.timedOut("Test"))
+        #expect(await !touch(0, .began, x: 100, y: 200))
+        #expect(await !bridge.sendTouches(device: "NOBODY", touches: []))
+
+        feed.stop()
+        let gone = KnownSink()
+        let other = bridge.openScreen(device: "NOBODY", jpegFps: 5, sink: gone)
+        #expect(await eventually { gone.ends == [.notBooted] })
+        other.stop()
+        await fixture.registry.closeSession(for: "FAKE-IPHONE")
+    }
+
+    @Test func aSaveBeginsOnceItIsRecordedAndNotWhileTheClipboardIsShared() async throws {
+        let sessions = DeviceSessions(afterSingleUse: {}) { _ in }
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("phone", owner: "worker") == .granted)
+        let shares = Mutex(true)
+        let saving = FleetSave(
+            names: ["shop"], state: URL(filePath: "/Users/someone/state"), generation: "generation",
+            sharesPasteboard: { shares.withLock { $0 } }
+        )
+        let bridge = DeviceSaverBridge(saving, sessions: sessions)
+        let save = KnownSave()
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .pasteboardShared)
+        shares.withLock { $0 = false }
+        #expect(await bridge.beginSave(device: "phone", owner: "other", save: save) == .notRunning)
+        save.accepts = false
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .notRecorded)
+        #expect(!saving.hasBegun && !saving.ready())
+        save.accepts = true
+        #expect(await bridge.beginSave(device: "phone", owner: "worker", save: save) == .began)
+        #expect(saving.hasBegun && saving.ready())
+        saving.fail(.notQuiet)
+        #expect(save.steps == ["accept", "accept", "ready", "fail"])
+        await sessions.endAll()
+    }
+
+    @Test func aHeldDeviceGoesBackThroughTheSessionsWhenItsHoldEnds() async throws {
+        let fixture = Fixture()
+        fixture.backend.setDevices([FakeBackend.sampleDevices()[0]])
+        await fixture.registry.refresh()
+        let id = "FAKE-IPHONE"
+        let sessions = await DeviceSessions.serving(fixture.registry)
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
+        let host = LinkHost(
+            owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: fixture.registry)
+        link.setAllowsAgents(true)
+        let restore = KnownRestore()
+        #expect(await !host.restoreAfterHold(device: id, owner: "worker", restore: restore))
+        try #require(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await host.restoreAfterHold(device: id, owner: "worker", restore: restore))
+        #expect(restore.runs == 0)
+        await host.releaseAgent(device: id, owner: "worker")
+        // The first try fails, so the device stays out of reach.
+        #expect(await eventually { restore.runs == 1 })
+        #expect(await host.agentAccess(device: id, owner: "next", request: .claim) != .granted)
+        #expect(await !host.deviceSettled(device: id))
+        await sessions.retryFailedCleanups(of: id)
+        #expect(await sessions.finishedCleanup(of: id))
+        #expect(restore.runs == 2)
+
+        // The same for what an earlier run left.
+        let leftover = KnownRestore()
+        await host.restoreLeftover(device: id, restore: leftover)
+        #expect(await host.agentAccess(device: id, owner: "next", request: .claim) != .granted)
+        #expect(await eventually { leftover.runs == 1 })
+        await sessions.retryFailedCleanups(of: id)
+        #expect(await sessions.finishedCleanup(of: id))
+        #expect(await host.agentAccess(device: id, owner: "next", request: .claim) == .granted)
+        await link.stop()
+        await sessions.endAll()
     }
 
     @Test func localProofRequiresTheCurrentLinkAndNamedHold() async throws {
@@ -939,6 +1134,41 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(sent.architectures == ["arm64-v8a"] && sent.renderer == "Test renderer" && !sent.metal)
     }
 
+    @Test func offersOnlyDevicesWithAPublicImageAndWhatAllOfThemCanDo() {
+        func blueprint(_ runtime: String, _ platform: DevicePlatform, _ capabilities: DeviceCapabilities) -> DeviceBlueprint {
+            DeviceBlueprint(
+                templateID: "type", runtimeID: runtime, platform: platform, modelName: "Test phone", osVersion: "26.3.1",
+                facts: DeviceFacts(deviceType: "type", form: .phone), capabilities: capabilities)
+        }
+        let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-3"
+        let found = DeviceMakerBridge.installed([
+            blueprint(runtime, .iOS, [.apps, .uiTree]),
+            blueprint("system-images/android-35/google_apis/arm64-v8a/", .android, [.apps, .logs]),
+            blueprint("system-images/android-35/private/arm64-v8a/", .android, []),
+        ])
+        #expect(found.offers.map(\.image) == [runtime, "android-35.google_apis.arm64-v8a"])
+        #expect(found.offers.map(\.runtime).first == runtime)
+        #expect(found.offers.map(\.platform) == ["iOS", "android"])
+        #expect(DeviceCapabilities(rawValue: found.capabilities) == .apps)
+        // A Mac with both says what each kind can do, so nobody is told less than the device has.
+        #expect(DeviceCapabilities(rawValue: found.simulators ?? 0) == [.apps, .uiTree])
+        #expect(DeviceCapabilities(rawValue: found.emulators ?? 0) == [.apps, .logs])
+        let phones = DeviceMakerBridge.installed([blueprint(runtime, .iOS, [.apps])])
+        #expect(phones.simulators != nil && phones.emulators == nil)
+        #expect(DeviceMakerBridge.installed([]).capabilities == 0)
+
+        // A model that waits for a system is no offer, and does not change what the offers can do.
+        var model = blueprint("", .iOS, [.logs])
+        model.osVersion = ""
+        model.systems = .init(oldest: "26.0.0")
+        let both = DeviceMakerBridge.installed([blueprint(runtime, .iOS, [.apps, .uiTree]), model])
+        #expect(both.offers.count == 1)
+        #expect(both.models.map(\.minOs) == ["26.0.0"])
+        #expect(both.models.map(\.name) == ["Test phone"])
+        #expect(DeviceCapabilities(rawValue: both.capabilities) == [.apps, .uiTree])
+        #expect(DeviceCapabilities(rawValue: DeviceMakerBridge.installed([model]).capabilities) == .logs)
+    }
+
     @Test func reportsOnlyPublicCatalogImagesOnDisposableGuests() {
         var device = DeviceDescriptor(
             id: DeviceID(rawValue: "test"), name: "Phone", kind: .emulator, platform: .android,
@@ -1109,11 +1339,68 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
     }
 }
 
+private final class KnownSave: FfiDeviceSave, @unchecked Sendable {
+    private let state = Mutex((accepts: true, steps: [String]()))
+    var steps: [String] { state.withLock { $0.steps } }
+    var accepts: Bool {
+        get { state.withLock { $0.accepts } }
+        set { state.withLock { $0.accepts = newValue } }
+    }
+
+    init() { super.init(noHandle: NoHandle()) }
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func accept() -> Bool {
+        state.withLock { $0.steps.append("accept"); return $0.accepts }
+    }
+    override func ready() -> Bool {
+        state.withLock { $0.steps.append("ready") }
+        return true
+    }
+    override func fail(why: FfiSaveFailure) -> Bool {
+        state.withLock { $0.steps.append("fail") }
+        return true
+    }
+}
+
+/// Fails once and then says the device is back.
+private final class KnownRestore: FfiHoldRestore, @unchecked Sendable {
+    private let count = Mutex(0)
+    var runs: Int { count.withLock { $0 } }
+
+    init() { super.init(noHandle: NoHandle()) }
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func run() async -> Bool {
+        count.withLock { $0 += 1; return $0 > 1 }
+    }
+
+    override func kind() -> String { "holdChanges" }
+}
+
+/// Keeps how the screen it was opened for ended and what it looks like.
+private final class KnownSink: FfiScreenSink, @unchecked Sendable {
+    private struct Seen { var formats: [FfiScreenFormat] = []; var keyframes: [Bool] = []; var ends: [FfiScreenEnd] = [] }
+    private let seen = Mutex(Seen())
+    var formats: [FfiScreenFormat] { seen.withLock { $0.formats } }
+    var keyframes: [Bool] { seen.withLock { $0.keyframes } }
+    var ends: [FfiScreenEnd] { seen.withLock { $0.ends } }
+
+    init() { super.init(noHandle: NoHandle()) }
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func format(format: FfiScreenFormat) { seen.withLock { $0.formats.append(format) } }
+    override func orientation(orientation: String) {}
+    override func picture(keyframe: Bool, micros: UInt64, data: Data) { seen.withLock { $0.keyframes.append(keyframe) } }
+    override func end(reason: FfiScreenEnd) { seen.withLock { $0.ends.append(reason) } }
+    override func queuedBytes() -> UInt64 { 0 }
+}
+
 private struct KnownPorts: DevicePorts {
     func simulator(_ id: String, owns localPort: UInt16, to remotePort: UInt16?, ipv6: Bool) async -> Bool {
         id == "phone" && localPort == 8081 && remotePort == 50000 && ipv6
     }
     func reserves(_ port: UInt16) -> Bool { port == 5037 }
     func adbPort(of id: String) async -> UInt16? { id == "emulator" ? 5555 : nil }
-    func adbSign(_ token: Data) async -> Data? { Data(token.reversed()) }
+    func adbSign(_ token: Data, for id: String) async -> Data? { id == "emulator" ? Data(token.reversed()) : nil }
 }

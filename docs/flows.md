@@ -52,6 +52,9 @@ For trusted test apps, the host can enable [direct typing](remote.md#direct-unic
 to avoid both pasteboards. WKWebView requires a separate opt-in that also checks
 multi-character printable ASCII. Launch the app through that host and tap the field first.
 An unconfirmed edit stops replay as an environment error, even for private inputs.
+If the page reports no keyboard focus and its readable fields show that the text went
+nowhere, replay reports `typing-unfocused`. Tap the intended field before typing again.
+The warning omits the text you entered.
 If the same readable focused field stays unchanged after Paste, replay stops with
 an environment error. Check the field before trying again: an unchanged value
 doesn't prove the app refused Paste. The warning contains no field contents.
@@ -132,15 +135,18 @@ tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --m
   and reads it back. An unavailable setting, lost hold or unconfirmed change stops the worker
   with an environment error before the first step. This doesn't check internet access or
   undo proxy rules. `flow check`, local runs and `--record-hub` alone don't do this.
+- `--reset device` gives each file a [new device](#a-new-device-for-each-flow).
 - Use `--within` or `--timeout` for the default selector deadline. Fleet runs ignore local MCP
   settings, including `TETHER_DEVICE`. Do not combine `--hub` with MCP connection options,
   `--record-hub` or `--build-id`.
 
-**Simulator services.** On iOS and iPadOS simulators from 18.5, choose the background services
-for this run with `--service-tier`. Android and older runtimes have `stock` only: the run uses it
-and says so, or leaves those devices out with `--strict-tier`. A Mac can [accept fewer
-tiers](fleet-sessions.md#service-tiers-of-a-mac), and the run passes it over. Without the option,
-a running device stays as it is and a stopped one uses the Mac's usual boot settings.
+**Service tiers.** On iOS and iPadOS simulators from 18.5, choose the background services
+for this run with `--service-tier`. An Android emulator has tiers where its Mac [offers
+them](fleet-sessions.md#service-tiers-of-android-emulators): `lean` and `slim` both leave out bundled
+Google apps. The run uses a device without tiers as it is and says so, or leaves it out with
+`--strict-tier`. A Mac can [accept fewer tiers](fleet-sessions.md#service-tiers-of-a-mac), and the
+run passes it over. Without the option, a running device stays as it is and a stopped one uses the
+Mac's usual boot settings. On a simulator:
 
 - `stock` starts normally, even when the Mac would otherwise start a slim simulator. It does
   not turn on services that the simulator itself has disabled.
@@ -150,10 +156,11 @@ a running device stays as it is and a stopped one uses the Mac's usual boot sett
   pass `--keep` once with a comma-separated list. This works with `lean` and `slim` and keeps
   the related services, too. For example, keeping reminders also keeps calendar access.
 
-Feature names: `push`, `storekit`, `app-store`, `universal-links`, `spotlight`, `siri`, `icloud`,
+Feature names of a simulator: `push`, `storekit`, `app-store`, `universal-links`, `spotlight`, `siri`, `icloud`,
 `keychain-sync`, `contacts`, `calendar`, `reminders`, `mail`, `photos`, `health`, `homekit`,
 `imessage`, `widgets`, `wallet`, `maps`, `weather`, `news`, `game-center`, `find-my`, `screen-time`.
-List each one only once. Keeping a feature does not sign in, grant permissions or add support
+An Android emulator has `assistant`, `maps`, `photos`, `mail`, `calendar`, `youtube`, `music`, `drive`,
+`wellbeing` and `car`. List each one only once. Keeping a feature does not sign in, grant permissions or add support
 that the runtime lacks.
 
 **A different tier or set of features restarts the simulator** before installation, even with
@@ -247,7 +254,7 @@ accept this option.
 
 **Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU
-or memory use, critically low memory, another start ahead of this one, or no room under the
+or memory use, too little free memory, another start ahead of this one, or no room under the
 [agent device limit](fleet-sessions.md#when-a-mac-is-full). Without `--queue-seconds`, before the first grant, a parallel
 worker can switch to an unused match if admission must wait or the hub reports an
 existing reservation. Workers share up to one spare per worker from the initial list.
@@ -300,6 +307,34 @@ connections, including any pending input or installation. The CLI writes local r
 tries to mark an active report **Cancelled**. Exit codes are 130 and 143 respectively. A
 second signal exits immediately and can interrupt cleanup. Cancellation does not undo changes
 that reached a device. Check its state before starting another job.
+
+### A new device for each flow
+
+`clear_state` resets one app. Other apps, settings, permissions and the iOS keychain stay as the
+last flow left them. When a flow must not see any of that, run the files on disposable devices
+with `--reset device`:
+
+```sh
+tether-fleet flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 1 --reset device
+```
+
+The first file runs on the device the run chose. Before each next file the run books another
+disposable device of the same pool: the same model, system, and
+[baseline](fleet-disposable-workers.md) or image, on the same group of Macs. It starts that device if needed,
+installs the build with the usual approval on the Mac, and only then lets the last one go, which
+its Mac deletes. Without the option, or with `--reset app`, the device stays.
+
+- Only devices with the capability `single_use` can be reset this way. The run leaves other
+  devices out, and says so when no disposable one matches.
+- The run holds two devices for a moment, which counts against the limits of your account and
+  token. Give the pool at least one device more than `--parallel`.
+- When no other device is free, the run looks for one until `--admission-timeout` has passed. Then
+  that file and the ones that waited for this worker fail with an environment error, and no step
+  runs on the used device.
+- `--retries` cannot be combined with it, since a retry runs on the device the flow failed on.
+- What is part of a baseline, such as its apps and accounts, is on every new device.
+- With `--retention none`, each new device is
+  [booked the same way](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind).
 
 ## From a CI build to a run report
 
@@ -856,6 +891,33 @@ report, then repeat the reviewed run. The runner never starts the helper.
   produce gaps rather than silently weakening checks. Recursive calls, aliases, duplicate YAML
   keys, and files exceeding import limits are refused. Import at most 500 entry points at once.
 
+#### Verify each replay on a new device
+
+Clearing the app leaves the iOS keychain, permissions, settings and other apps as the recording
+left them, so a flow can pass only because of them. On a disposable simulator or emulator
+(capability `single_use`), add `"reset": "device"` to `capture_flow`:
+
+```json
+{"sessionId": "<sessionId>", "name": "sign-in", "reset": "device", "waitSeconds": 60}
+```
+
+Before each of the two replays the server books another device of the same pool, starts it if
+needed and installs the build, which needs one more approval on the Mac. Only then does it let the
+held device go, which its Mac deletes. Then the app's data is cleared with approval as usual.
+
+- `waitSeconds` (0 to 120, 0 when left out) is how long to look for a free device before each
+  replay. Without a free one the answer says so, and you keep the device you hold.
+- The hold moves to the new device: use the `sessionId` of the answer from then on, also after a
+  verification that failed. The capture moves with it. Files, ports and logs you opened on the last
+  device ended with it.
+- For a moment you hold two devices, which counts against the limits of your account and token.
+- The first lines of the YAML say that each replay had a new device. `run_flow` still replays on
+  the held device; use [`flow run --reset device`](#a-new-device-for-each-flow) for the same start.
+- The tool offers it only with `--allow-installs` and `--allow-clear-state`, and not with
+  `--share-live`, whose link shows one device, or `--physical`.
+
+`"reset": "app"`, or leaving it out, clears the app's data on the held device.
+
 ## Clearing one app
 
 On a disposable simulator or emulator, `clear_state` stops the app and **permanently deletes
@@ -1218,7 +1280,8 @@ steps:
 
 - A string prefers the exact identifier, then the full label, part of a label, and finally the
   displayed value of a text field (which can be its placeholder). A label ignores case and accents;
-  `exact: true` disables substring matching. An `id` is case-sensitive.
+  `exact: true` disables substring matching. An `id` is case-sensitive. On Android it is the view's
+  full resource name, such as `com.example.lakeside:id/search`, as `tether elements` shows it.
 - Mapping fields narrow the match together. `role` uses Tether's role names; `index` starts at zero
   in snapshot order. Touching multiple matches is an error. `visible` needs at least one match;
   `absent` waits for none. These checks use the on-screen accessibility snapshot, not image matching.
@@ -1372,7 +1435,7 @@ In **Runs**, open the failed step. **Review edit** identifies the entry in
 the touch or still unmet afterward. If no touch was sent, check the starting
 screen first. A recorded run shares the positions, timing relative to the
 touch and whether a check can ignore numbers. This metadata omits labels,
-IDs and field values. Runs with secret steps omit these details entirely.
+IDs and field values, unless `--share-selectors` adds what each check asks for. Runs with secret steps omit these details entirely.
 
 Choose **Compare with local flow** and select the original YAML. The browser checks
 the sequence of actions through the failed touch, the check position and whether
@@ -1453,6 +1516,50 @@ for example `rotate: {orientation: landscape_left, timeout_ms: 5000}`. The Mac s
 one turn. A missing or mismatched confirmation, including from an older host, stops replay
 as an environment failure. Check the actual screen before retrying a relative turn.
 
+### Testing without a network
+
+```yaml
+app_id: com.example.Notes
+steps:
+  - launch
+  - visible: Notes
+  - network: offline
+  - tap: Refresh
+  - visible: You are offline
+  - network: online
+  - tap: Refresh
+  - absent: You are offline
+```
+
+`network: offline` takes the whole device off the network and `network: online` brings it back.
+Each step passes only once the device was read again in that state. A run starts online, and
+Tether brings the device back at the end of every flow, also after a failed step or Ctrl-C.
+
+The step works only where Tether can cut the network and prove it:
+
+| Device | How it goes offline |
+| --- | --- |
+| Android emulator, local or held through a fleet | Airplane mode, with Wi-Fi off too |
+| iPhone or iPad simulator held through a fleet | The Mac's [Tether Network filter](simulator-network.md), when its owner allows offline tests |
+
+Any other device refuses the flow before its first step: a real phone, a watch, a simulator on
+your own Mac without a fleet, an emulator that is already in airplane mode when a local run
+starts, and an emulator whose
+[web traffic goes through your machine](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine),
+which airplane mode does not cut. On a fleet the hub and the Mac must both be new enough
+(`flow_network_v1`). Match and Verify on the browser page do not take the step either.
+
+If someone brings the device online in the middle, the flow fails as an environment failure when
+it asks for the network back, because what it saw does not count as offline. If the device does
+not confirm that it is back online, no other flow runs on it. A Mac of a fleet also brings the
+device back when the hold ends, whatever happened to the run. A local run cannot: a second Ctrl-C
+ends it at once and may leave the emulator in airplane mode.
+
+On a simulator the filter blocks new connections only. One that is already open keeps working,
+and so do servers on the Mac itself, so launch the app or cause a new connection after the step.
+On an emulator, ports you [lead to your machine](fleet-files-and-ports.md) with `device forward`
+or `device reverse` stay open too.
+
 ### Field actions
 
 ```yaml
@@ -1493,7 +1600,7 @@ simulator of this Mac or a held fleet device. A hold takes the same choice with
 default. `keys` presses US keyboard keys, so it refuses other characters and never pastes.
 `direct` hands the text to the field itself: it works only for the app under test on an iPhone or
 iPad simulator whose Mac operator listed that app in `TETHER_SIMULATOR_TEXT_APPS`, and is refused
-elsewhere with nothing typed.
+elsewhere with nothing typed. A step that also clears the field may have emptied it by then.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action
@@ -1788,6 +1895,7 @@ stops replay before the first action. This doesn't install the build or verify t
 Use `launch` with a bundle ID, optional named arguments and [test variables](#fleet-launch-variables),
 `type` with plain test text and optional `clear`, `ime_action`, `button`, `key`, `tap`,
 `double_tap`, `long_press`, `pinch`, `swipe`, `scroll` (including `until`), `rotate`, `fold`,
+[`network`](#testing-without-a-network),
 `back`, `settle`, `visible`, `absent`, `field_value` and `expect`, and `open_url` and `terminate` on a
 hold with [app control](#opening-links-and-ending-apps-on-a-held-device). Device capabilities still apply: for example,
 `fold` needs a foldable device. Unsupported flow steps and secret inputs
@@ -1802,8 +1910,9 @@ reconnect and check the actual state before retrying: earlier steps are not roll
 
 No flow step restarts a held device with its build: an agent does that with
 [`restart_with_build`](fleet-device-control.md#restarting-with-the-build-under-test) and then
-replays. [Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent), the real phones a Mac
-lends, run no flows.
+replays. A held [lab phone](fleet-lab-phones.md#hold-a-phone-from-an-agent), a real phone a Mac
+lends, replays flows too, with its own keyboard and network settings. There `clear_state` works as
+[described for phones](fleet-lab-phones.md#clear-an-apps-data).
 
 ### Author a flow from an agent
 
@@ -1960,8 +2069,8 @@ session before deciding what to do next. Never repeat uncertain input.
 
 Only `verified: true` returns YAML. Its first lines say what was reset before each replay, so
 whoever reads the file knows what it assumes: the app's data, and the emulator's airplane mode or
-the simulator's keyboard language. A new guest for each replay isn't offered, because it would be
-a new device session that needs its own hold and install approval. Review its warnings before saving it under `.tether/flows/`.
+the simulator's keyboard language; or a [new device](#verify-each-replay-on-a-new-device). Review
+its warnings before saving it under `.tether/flows/`.
 Coordinates are fragile and sending input alone does not prove a UI change. On failure inspect
 `refused`, `reason`, `step` (original number) or `flowStep` (replay number) as applicable. You
 can adjust the selection without losing the capture. Do not drop a failing check just to pass.
@@ -2031,8 +2140,10 @@ file contains a secret step, the whole run uses numbered flow names and
 omits filenames and device ids. Keep public names and CI fields free of sensitive information.
 
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
-your team may see control identifiers, roles and labels from the test screen. A failed touch can
-then include up to three suggested selector mappings.
+your team may see control identifiers, roles and labels from the test screen, and the texts your
+flows check for. A failed touch can then include up to three suggested selector mappings, each with
+the id, label and role of its element, and each failed check says which id, text and role it asks
+for. A text with a `${variable}` in it is left out.
 
 In **Runs → Filters**, choose **With selector patches**. Select **Review selector patch**
 to open the first matching step. To compare suggestions without leaving the list, focus

@@ -154,20 +154,147 @@ fn repacks_only_the_simulator_bundle_and_keeps_execute_bits() {
 }
 
 #[test]
-fn rejects_device_slices_even_after_a_simulator_slice_but_allows_legacy_builds() {
-    for executable in [macho(2, 12), universal(2)] {
-        assert!(
-            ingest(&bundle(&executable), "Demo.app.zip", LIMIT)
-                .unwrap_err()
-                .contains("device-only slices")
-        );
+fn tells_simulator_and_device_builds_apart_and_refuses_unsigned_and_mixed_ones() {
+    let upload = |executable: &[u8], signed: bool| {
+        let bytes = if signed {
+            signed_bundle("", executable)
+        } else {
+            bundle(executable)
+        };
+        ingest(&bytes, "Demo.app.zip", LIMIT).map(|(metadata, _)| metadata.target)
+    };
+    assert!(
+        upload(&macho(2, 12), false)
+            .unwrap_err()
+            .contains("no provisioning profile")
+    );
+    assert_eq!(upload(&macho(2, 12), true), Ok(Some("device")));
+    for signed in [false, true] {
+        let mixed = upload(&universal(2), signed).unwrap_err();
+        assert!(mixed.contains("mixes simulator and device"), "{mixed}");
+        // A simulator build stays one, whatever else its folder holds.
+        assert_eq!(upload(&macho(7, 16), signed), Ok(Some("simulator")));
     }
+    // A slice that does not say what it is for: the profile does.
     for executable in [macho(2, 11), b"unknown format".to_vec()] {
-        ingest(&bundle(&executable), "Demo.app.zip", LIMIT).unwrap();
+        assert_eq!(upload(&executable, false), Ok(Some("simulator")));
+        assert_eq!(upload(&executable, true), Ok(Some("device")));
     }
+    let other = upload(&macho(3, 16), true).unwrap_err();
+    assert!(other.contains("not built for iOS"), "{other}");
     let mut malformed = universal(7);
     malformed[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(ingest(&bundle(&malformed), "Demo.app.zip", LIMIT).is_err());
+}
+
+/// The files of a build signed for real devices, below `folder`.
+fn signed_bundle(folder: &str, executable: &[u8]) -> Vec<u8> {
+    let plist = std::str::from_utf8(PLIST).unwrap().replace(
+        "</dict>",
+        "<key>MinimumOSVersion</key><string>17.4</string></dict>",
+    );
+    let at = |name: &str| format!("{folder}Demo.app/{name}");
+    zip(&[
+        (&at("Program"), 0o100755, executable),
+        (&at("Info.plist"), 0o100644, plist.as_bytes()),
+        (&at("embedded.mobileprovision"), 0o100644, b"a profile"),
+        (
+            &at("_CodeSignature/CodeResources"),
+            0o100644,
+            b"a signature",
+        ),
+    ])
+}
+
+#[test]
+fn an_ipa_keeps_its_app_and_every_signed_byte_and_drops_the_rest() {
+    let executable = macho(2, 17);
+    let signed = signed_bundle("Payload/", &executable);
+    let (metadata, output) = ingest(&signed, "Demo.IPA", LIMIT).unwrap();
+    assert_eq!(metadata.target, Some("device"));
+    assert_eq!(metadata.minimum_os.as_deref(), Some("17.4"));
+    assert_eq!(metadata.bundle_id.as_deref(), Some("org.example.demo"));
+    // The same app as an .app.zip is stored as the same file.
+    let (_, zipped) = ingest(&signed_bundle("", &executable), "Demo.app.zip", LIMIT).unwrap();
+    assert_eq!(output, zipped);
+    let archive = ZipArchive::from_slice(&output).unwrap();
+    let mut entries = archive.entries();
+    let mut stored = Vec::new();
+    while let Some(entry) = entries.next_entry().unwrap() {
+        let path = String::from_utf8(entry.file_path().as_bytes().to_vec()).unwrap();
+        let mut bytes = Vec::new();
+        DeflateDecoder::new(archive.get_entry(entry.wayfinder()).unwrap().data())
+            .read_to_end(&mut bytes)
+            .unwrap();
+        stored.push((path, bytes));
+    }
+    assert_eq!(stored[0], ("Payload/Demo.app/Program".into(), executable));
+    assert_eq!(stored[2].1, b"a profile");
+    assert_eq!(stored[3].1, b"a signature");
+    let mut kept = 0;
+    for (name, extra) in [
+        ("Symbols/1.symbols", true),
+        ("SwiftSupport/iphoneos/libswiftCore.dylib", true),
+        ("Payload/Other.app/Program", false),
+        ("Payload/../outside", false),
+    ] {
+        let archive = zip(&[
+            ("Payload/Demo.app/Info.plist", 0o644, PLIST),
+            ("Payload/Demo.app/Program", 0o755, b"program"),
+            (
+                "Payload/Demo.app/embedded.mobileprovision",
+                0o644,
+                b"a profile",
+            ),
+            (name, 0o644, b"beside the app"),
+        ]);
+        let result = ingest(&archive, "Demo.ipa", LIMIT);
+        assert_eq!(result.is_ok(), extra, "{name}");
+        if let Ok((_, output)) = result {
+            assert_eq!(ZipArchive::from_slice(&output).unwrap().entries_hint(), 3);
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 2);
+}
+
+#[test]
+fn an_ipa_has_the_limits_of_the_other_builds() {
+    let signed = signed_bundle("Payload/", &macho(2, 17));
+    assert!(ingest(&signed, "Demo.ipa", signed.len() as u64 - 1).is_err());
+    assert_eq!(
+        ingest_unpacked(&signed, "Demo.ipa", LIMIT, 256).unwrap_err(),
+        TOO_LARGE
+    );
+    // No app inside Payload, and an app that is not inside it.
+    for folder in ["Payload/nested/", "", "payload/"] {
+        let error = ingest(&signed_bundle(folder, &macho(2, 17)), "Demo.ipa", LIMIT).unwrap_err();
+        assert_eq!(error, PAYLOAD, "{folder}");
+    }
+}
+
+#[test]
+fn a_minimum_version_is_kept_only_when_it_is_one() {
+    for (value, kept) in [
+        ("17.4", true),
+        ("26", true),
+        ("16.4.1", true),
+        ("17.4.1.2", false),
+        ("seventeen", false),
+        ("17.", false),
+        ("99999.1", false),
+    ] {
+        let plist = std::str::from_utf8(PLIST).unwrap().replace(
+            "</dict>",
+            &format!("<key>MinimumOSVersion</key><string>{value}</string></dict>"),
+        );
+        let bytes = zip(&[
+            ("Demo.app/Info.plist", 0o644, plist.as_bytes()),
+            ("Demo.app/Program", 0o755, b"code"),
+        ]);
+        let (metadata, _) = ingest(&bytes, "Demo.app.zip", LIMIT).unwrap();
+        assert_eq!(metadata.minimum_os.is_some(), kept, "{value}");
+    }
 }
 
 #[test]
@@ -399,9 +526,9 @@ fn rejects_unsafe_plists_and_missing_declared_executables() {
 #[test]
 fn names_what_is_wrong_with_an_upload_of_another_kind() {
     for (name, expected) in [
-        ("App.ipa", "Build for an iOS simulator instead"),
         ("App.AAB", "Upload the APK instead"),
-        ("App.zip", "Upload a simulator .app.zip"),
+        ("App.zip", "Upload an iOS .app.zip"),
+        ("App.ipa", "not a ZIP archive"),
     ] {
         let error = ingest(b"anything", name, LIMIT).unwrap_err();
         assert!(error.contains(expected), "{name}: {error}");

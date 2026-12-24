@@ -96,6 +96,7 @@ async fn ended_streams_do_not_pile_up_on_a_channel() {
         store: Store::new(folder.path().join("lease"), plenty()),
         device: None,
         allow: files(),
+        pool_ports: None,
         cancel: CancellationToken::new(),
         stall: STALL,
         operations: tokio_util::task::TaskTracker::new(),
@@ -193,8 +194,10 @@ async fn holds_share_the_volumes_free_space() {
     let folder = tempfile::tempdir().unwrap();
     let (_, free) = volume(9 * GIB);
     let reserved = Reserved::default();
-    let store =
-        |name: &str| Store::sharing(folder.path().join(name), free.clone(), reserved.clone());
+    let store = |name: &str| {
+        let folder = folder.path().join(name);
+        Store::sharing(folder, free.clone(), reserved.clone(), 4 * GIB)
+    };
     let (first, second) = (store("first"), store("second"));
     let held = [
         first.reserve("a", EntryKind::File, 2 * GIB, false).unwrap(),
@@ -204,6 +207,26 @@ async fn holds_share_the_volumes_free_space() {
     assert_eq!(more().err(), Some(Code::VolumeFull));
     drop(held);
     assert!(more().is_ok());
+}
+
+#[tokio::test]
+async fn files_leave_the_space_the_macs_owner_keeps_free() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = |name: &str, keep_free: u64| {
+        let (_, free) = volume(9 * GIB);
+        Store::sharing(
+            folder.path().join(name),
+            free,
+            Reserved::default(),
+            keep_free,
+        )
+    };
+    let file = |store: &Arc<Store>| store.reserve("a", EntryKind::File, 2 * GIB, false).err();
+    assert_eq!(file(&store("little", GIB)), None);
+    assert_eq!(file(&store("exactly", 7 * GIB)), None);
+    let full = store("much", 8 * GIB);
+    assert_eq!(file(&full), Some(Code::VolumeFull));
+    assert_eq!(full.copy_room(2 * GIB).err(), Some(Code::VolumeFull));
 }
 
 #[test]

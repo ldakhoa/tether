@@ -135,6 +135,12 @@ codes! {
         "The device does not meet the requirements.";
     Unreported "unreported" [409] false
         "The Mac did not report something the requirements ask about.";
+    UnknownModel "unknown_model" [409] false
+        "No Mac the token may use has or can make a device of that name. The sentence names the nearest.";
+    AmbiguousModel "ambiguous_model" [409] false
+        "The name fits several devices, which the sentence lists. Send the whole name of one.";
+    SystemNotInstalled "system_not_installed" [409] false
+        "No Mac the token may use has that system version for the device. The sentence says which it has.";
     AgentDrain "agent_drain" [] true
         "The operator paused the Mac for new holds.";
     Updating "updating" [] true
@@ -151,10 +157,20 @@ codes! {
         "Agents keep as many devices started on the Mac as it allows them.";
     MemoryBudget "memory_budget" [] true
         "What runs on the Mac leaves too little of its memory for this device.";
+    LowMemory "low_memory" [] true
+        "The Mac is short of memory, and starts wait until some is free.";
     LoadUnknown "load_unknown" [] true
         "The Mac has not reported its load lately, so the hub cannot tell whether it has room.";
     DeviceBusy "device_busy" [409] true
         "Someone uses the device, it is starting, or it is being cleaned.";
+    DeviceCleaning "device_cleaning" [] true
+        "The Mac removes what the last hold left on the lab phone. The phone is free afterwards.";
+    DeviceLocked "device_locked" [] true
+        "The lab phone is locked. Someone at the Mac has to unlock it.";
+    DeviceAbsent "device_absent" [] true
+        "The Mac does not see the lab phone, or cannot use it as it is. Someone has to look at the phone.";
+    DeviceBlocked "device_blocked" [] true
+        "The Mac could not clean the lab phone after its last hold. It tries again and gives the phone to nobody until then.";
     HostFull "host_full" [] true
         "The Mac opens as many connections as it can already.";
     Queued "queued" [] true
@@ -199,6 +215,12 @@ codes! {
         "The booking is attached already.";
     QueueExpired "queue_expired" [] true
         "No device was free before the wait ended.";
+    ClientGone "client_gone" [] true
+        "The booking waited until its turn, and nobody asked about it for a minute, so it left the line.";
+    CreateFailed "create_failed" [] true
+        "The Mac could not make the device for the booking. The receipt's `creation.reason` says why. What it had made of it is deleted.";
+    CreateTimedOut "create_timed_out" [] true
+        "The device the Mac made for the booking was not ready in time. It is deleted.";
     AttachExpired "attach_expired" [409] false
         "Nobody attached in time, so the hub let the device go. Make a new booking.";
     Cancelled "cancelled" [409] false
@@ -226,15 +248,33 @@ codes! {
     ActionFailed "action_failed" [] false
         "The device or the client could not do it. The message says what is known.";
     ServiceTierUnavailable "service_tier_unavailable" [] false
-        "The Mac does not start simulators with the service tier asked for. Nothing was started.";
+        "The Mac does not start this kind of device with the service tier asked for. Nothing was started.";
     WatchingOff "watching_off" [] false
         "The Mac's owner turned live views off.";
+    NothingKept "nothing_kept" [409] false
+        "The device was booked with retention `none`: the hub and the Mac store and share nothing of it.";
     TooManyBuilds "too_many_builds" [] true
         "The Mac installs as many builds as it takes at once. Nothing was sent to the device.";
+    BaselineSaveRefused "baseline_save_refused" [] false
+        "The held device was not saved, for the reason the message gives. Nothing changed, and the hold goes on.";
+    BaselineSaveFailed "baseline_save_failed" [] false
+        "The save of the held device began and did not finish. There is no version of that name from it, and the device is deleted.";
     PreloadRefused "preload_refused" [] false
         "The build was refused before anything was installed. The hold has ended.";
     PreloadFailed "preload_failed" [] false
         "Installing the build did not succeed, and `installed` is `unknown`: look before you use the device. The hold has ended.";
+
+    // Whether a build runs on a device.
+    WrongTarget "wrong_target" [] false
+        "The build is made for another kind of device: another platform, a simulator instead of a real device, or the reverse.";
+    WrongAbi "wrong_abi" [] false
+        "The device runs none of the ABIs the APK has native code for.";
+    OsTooOld "os_too_old" [] false
+        "The device's system version is older than the build needs.";
+    ProfileRefused "profile_refused" [] false
+        "The build's provisioning profile has expired, does not contain the lab phone, or cannot be read. Nothing was installed.";
+    AppKept "app_kept" [] false
+        "The app belongs to the lab phone. A hold does not replace or remove it.";
 
     // Installing and removing iOS runtimes and Android images.
     MacTooOld "mac_too_old" [] false
@@ -247,14 +287,16 @@ codes! {
         "Tether did not install the runtime or image, or it changed since, so Tether leaves it alone.";
     ComponentUnknown "component_unknown" [400] false
         "There is no such iOS runtime or Android image for the Mac, or it is not written as a version.";
-    InstallsOff "installs_off" [] false
+    ComponentInstalling "component_installing" [] true
+        "A Mac installs the system the booking asks for. The booking waits for it.";
+    InstallsOff "installs_off" [409] false
         "The hub or the Mac does not allow installing this runtime or image. `by` says which.";
     InstallFailed "install_failed" [] true
         "The installation of the runtime or image failed. The tool's output is on the Mac.";
     InstallTimeout "install_timeout" [] true
         "The installation did not finish within its time limit and was stopped.";
     InsufficientDisk "insufficient_disk" [] false
-        "The Mac has too little free disk space for the runtime or image.";
+        "The Mac has too little free disk space for what was asked: a device to make, a runtime or image, a build, a recording or a copied file.";
     LicenceNotAccepted "licence_not_accepted" [] false
         "The Android image asks for a license that nobody accepted on the Mac.";
     ToolsMissing "tools_missing" [] false
@@ -269,6 +311,10 @@ codes! {
     // What the client finds by itself.
     Usage "usage" [] false
         "The command or its settings are wrong. Nothing was sent.";
+    LocalUseOff "local_use_off" [] false
+        "The Mac lends its devices to a fleet and takes no local commands. Ask the hub for a device.";
+    LocalPortInUse "local_port_in_use" [] false
+        "Another program on this computer listens on the local port asked for. No rule was made.";
     HubUnreachable "hub_unreachable" [] true
         "The client could not connect to the hub. Nothing was sent.";
     ConnectionLost "connection_lost" [] false
@@ -278,7 +324,15 @@ codes! {
     SessionBusy "session_busy" [] true
         "Another action runs on the held device. Nothing was sent.";
     ConfirmationNeeded "confirmation_needed" [409] false
-        "The request fits more than one hold or token, which the answer lists. Nothing was done. Send `yes` to do it.";
+        "The request does more than it may do unasked: it fits more than one hold or token, or takes something away that the answer names. Nothing was done. Send `yes` to do it.";
+
+    // What an administrator changes on the fleet page.
+    ChangedMeanwhile "changed_meanwhile" [409] false
+        "Somebody changed it since the caller read it. Nothing was saved. `current` has it as it is now.";
+    LocalOnly "local_only" [403, 409] false
+        "Only the hub's own computer can do this.";
+    WebAdministrationOff "web_administration_off" [403] false
+        "The hub's setting `web-administration` is off, so the fleet page changes nothing here.";
 
     // Why a request from the sign-in proxy is not signed in.
     ProxyExpired "expired" [403] false
@@ -355,6 +409,10 @@ impl Code {
                 | Self::HolderLimit
                 | Self::MacNotForAgents
                 | Self::WaitTooLong
+                | Self::UnknownModel
+                | Self::AmbiguousModel
+                | Self::SystemNotInstalled
+                | Self::InstallsOff
         )
     }
 
@@ -387,6 +445,9 @@ pub const HISTORY: &[(&str, Code)] = &[
     ("mac-not-for-agents", Code::MacNotForAgents),
     ("requirements", Code::Requirements),
     ("unreported", Code::Unreported),
+    ("unknown-model", Code::UnknownModel),
+    ("ambiguous-model", Code::AmbiguousModel),
+    ("system-not-installed", Code::SystemNotInstalled),
 ];
 
 /// What the Mac answers when the device has no way to take one kind of input, with the kind's
@@ -428,8 +489,13 @@ impl Code {
             agent::INSTALL_DECLINED | agent::APP_CONTROL_DECLINED | agent::RESTART_DECLINED => {
                 Self::Declined
             }
+            agent::guest::DECLINED => Self::Declined,
+            agent::guest::NEEDS_APPROVAL
+            | agent::guest::NOBODY_AT_A_WORKER
+            | agent::guest::UNANSWERED => Self::NobodyHere,
             agent::INSTALL_NEEDS_APPROVAL
             | agent::APP_CONTROL_NOBODY
+            | agent::APP_REMOVAL_NOBODY
             | agent::RESTART_NEEDS_APPROVAL
             | agent::RESTART_UNANSWERED => Self::NobodyHere,
             agent::APP_CONTROL_HOLD_ENDED => Self::HoldEnded,
@@ -437,12 +503,27 @@ impl Code {
             // The Mac had no room and restarted nothing.
             agent::RESTART_NO_TURN => Self::HostPressure,
             agent::build::TOO_MANY_BUILDS => Self::TooManyBuilds,
+            agent::INSUFFICIENT_DISK => Self::InsufficientDisk,
             agent::SERVICE_TIER_UNAVAILABLE => Self::ServiceTierUnavailable,
             agent::WATCHING_OFF => Self::WatchingOff,
+            agent::NOTHING_KEPT => Self::NothingKept,
+            agent::BUILD_FOR_DEVICES
+            | agent::BUILD_FOR_SIMULATORS
+            | agent::BUILD_FOR_OTHER_PLATFORM => Self::WrongTarget,
+            agent::PROFILE_EXPIRED | agent::PROFILE_WITHOUT_PHONE | agent::PROFILE_UNREADABLE => {
+                Self::ProfileRefused
+            }
+            agent::APP_KEPT_ON_PHONE => Self::AppKept,
+            agent::LAB_BUILDS_UNSUPPORTED => Self::MacTooOld,
+            // A hub adds a line about its launch defaults to it.
+            _ if sentence.lines().next() == Some(agent::COMMAND_STOPPED) => Self::OutcomeUnknown,
+            _ if sentence.starts_with(agent::ABI_REFUSED) => Self::WrongAbi,
+            _ if sentence.starts_with(agent::OS_REFUSED) => Self::OsTooOld,
             _ if StartLimit::from_sentence(sentence).is_some() => {
                 return StartLimit::from_sentence(sentence).map(StartLimit::code);
             }
             _ if input_path(sentence).is_some() => Self::InputUnavailable,
+            _ if sentence.starts_with(agent::SAVE_REFUSED) => Self::BaselineSaveRefused,
             _ => return None,
         })
     }
@@ -680,6 +761,48 @@ mod tests {
         assert_eq!(
             Code::of_sentence(crate::agent::WATCHING_OFF),
             Some(Code::WatchingOff)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::NOTHING_KEPT),
+            Some(Code::NothingKept)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::INSUFFICIENT_DISK),
+            Some(Code::InsufficientDisk)
+        );
+        for refused in [
+            crate::agent::SAVE_NOT_OFFERED,
+            crate::agent::SAVE_POOL,
+            crate::agent::SAVE_NAME,
+            crate::agent::SAVE_NAME_TAKEN,
+            crate::agent::SAVE_DEVICE_OFF,
+            crate::agent::SAVE_COMMANDS,
+            crate::agent::SAVE_NETWORK,
+            crate::agent::SAVE_LAUNCH_DEFAULTS,
+            crate::agent::SAVE_PASTEBOARD,
+            crate::agent::SAVE_NOT_RECORDED,
+        ] {
+            assert_eq!(
+                Code::of_sentence(refused),
+                Some(Code::BaselineSaveRefused),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            Code::of_sentence(crate::agent::COMMAND_STOPPED),
+            Some(Code::OutcomeUnknown)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::DECLINED),
+            Some(Code::Declined)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::NEEDS_APPROVAL),
+            Some(Code::NobodyHere)
+        );
+        assert_eq!(
+            Code::of_sentence(crate::agent::guest::NOBODY_AT_A_WORKER),
+            Some(Code::NobodyHere)
         );
         assert_eq!(Code::of_sentence("Something else."), None);
     }

@@ -19,7 +19,7 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::ListAppPermissions => (
             "list_app_permissions",
             "List app permissions",
-            "Read recorded simulator permission decisions for one app or all apps.",
+            "Read the recorded permission decisions of one app, or of all apps on a simulator. An Android device needs the app's bundle_id.",
         ),
         Tool::SetCaDebug => (
             "set_ca_debug",

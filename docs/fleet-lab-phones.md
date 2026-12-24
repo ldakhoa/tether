@@ -136,10 +136,11 @@ A phone's state is one of:
 | `held` | A holder has it. |
 | `cleaning` | Tether is cleaning it: after a hold, after it was out of sight, or because `tether serve` started. |
 | `absent` | Missed two checks in a row: `unplugged`, `locked`, `untrusted`, `different_phone`, `developer_mode_off` or `state_unknown`. |
-| `blocked` | Cleanup failed. Tether tries again; after the fifth failure it stops, and enrolling the phone again releases it once you have checked it. |
+| `blocked` | Cleanup failed. Tether tries again; after the fifth failure it stops, and enrolling the phone again releases it once you have checked it. An install that does not end within ten minutes after its hold blocks the phone the same way, at once. |
 
 No phone is `ready` until the Mac has checked it once. Only a `ready` phone is given to a holder. A
 `held` or `cleaning` one is listed as busy, and a claim that waits gets it once it is `ready` again.
+[Why a phone cannot be had](#why-a-phone-cannot-be-had) says how agents see the states.
 
 A phone that was out of Tether's sight is cleaned before it is offered again, whoever used it
 meanwhile: one that was `absent`, every free phone when the Mac slept or did not check for more than
@@ -187,7 +188,8 @@ tether mcp fleet https://fleet.example.com --allow-devices --physical
 
 With `--physical`, `list_devices`, `explain_devices` and `connect_device` see only the lab phones
 the token's pool names, never simulators or emulators. Without it they see only virtual devices.
-One answer never mixes the two. Bookings and warm routing offer virtual devices only.
+One answer never mixes the two. `connect_device` takes a `match`, and the hub books a phone that
+fits. Warm routing offers virtual devices only.
 
 From a shell or a CI job, one command per action:
 
@@ -197,23 +199,103 @@ tether-fleet device tap "Book a cabin" -n lab
 tether-fleet device disconnect lab
 ```
 
-The phone is claimed without a booking, so nothing renews the hold: the command's background process
-counts `--lease-seconds` and releases the phone then. A phone someone holds, or that is being
-cleaned, is busy: `--wait SECONDS` queues for it. The rest is as in
+The hub chooses a phone that fits and books it, so `--keep` renews the hold and
+[`bookings handover`](fleet-cli.md#hand-a-booking-over) can give it to somebody else.
+`bookings create --kind device` books one without holding it yet. A phone you name with `--session` or
+`--device`, and any phone of an older hub, is claimed without a booking: nothing renews that hold,
+and the command's background process counts `--lease-seconds` and releases the phone then. A phone
+someone holds, or that is being cleaned, is busy: `--wait SECONDS` queues for it. The rest is as in
 [Hold a device from the shell](fleet-cli.md#hold-a-device-from-the-shell).
 
 A holder may read the screen and UI tree, tap, swipe, type, press keys and buttons, go back,
-rotate, launch apps, end an app a person installed and, with approval on the Mac, open an address.
-Tether's tools do not boot, restart or shut down a phone, change a foldable's posture, run flows,
-choose a service tier, keep files for the hold or install a build: the hub stages builds for
-simulators and emulators only, and Tether never re-signs one for a real phone. Clearing app data
-works on Android only.
+rotate, launch apps, end an app a person installed, replay flows and record them. With approval on
+the Mac it may open an address, [install a build](#install-a-build-on-a-phone), uninstall an app and
+clear an app's data.
+
+Tether's tools do not boot, restart or shut down a phone, change its settings or a foldable's
+posture, choose a service tier, or keep files and open ports for the hold. A flow takes the phone's
+keyboard and network settings as they are, where a simulator gets its own set for the run.
+`flow run`, which books its devices itself, runs on virtual devices only: on a phone, use
+`tether-fleet device flow` or `run_flow` during a hold.
 
 That limits the tools, not the phone. A holder who can tap can do on the screen what a person holding
 the phone can: open Settings or an app store, install an app, restart the phone.
 
 Every call checks, on the Mac, that the phone is enrolled there and held by the caller's own
 hold. Anything else is refused as if the device did not exist.
+
+### Why a phone cannot be had
+
+```sh
+tether-fleet devices explain --physical
+tether-fleet devices explain --physical --build 42
+```
+
+`explain_devices` answers the same to an agent. Each phone of the Macs your token may use comes with
+a `status` and the reasons in its way:
+
+| Code | Why the phone cannot be had |
+| --- | --- |
+| `device_busy` | Another holder has it. |
+| `device_cleaning` | It is being cleaned and is free afterwards. |
+| `device_locked` | It is locked. Someone has to unlock it. |
+| `device_absent` | The Mac does not see it, or cannot use it as it is: unplugged, not trusted, or without Developer Mode. |
+| `device_blocked` | Its cleanup failed. The operator has to look at it if the next attempts fail too. |
+| `pool_refused` | Your token's device pool does not name it. Only its alias and platform are shown. |
+| `wrong_target` | With `--build`: the build is for a simulator or for the other platform. |
+| `wrong_abi` | With `--build`: the phone runs none of the ABIs the APK has native code for. |
+| `os_too_old` | With `--build`: the app needs a newer iOS. |
+
+A phone that nobody enrolled is in none of these answers.
+
+## Install a build on a phone
+
+Upload the app as [a build for real devices](fleet-builds.md#builds-for-real-devices): for an iPhone
+or iPad the signed `.ipa`, for Android the APK. Then install it from the library into a hold that
+may install:
+
+```sh
+tether-fleet devices explain --physical --build 42
+tether-fleet device connect lab --physical --platform ios --lease-seconds 900 --allow-installs \
+  --allow-clear-state
+tether-fleet device install 42 -n lab
+tether-fleet device launch --build 42 -n lab
+tether-fleet device flow smoke.yaml -n lab
+tether-fleet device uninstall com.example.lakeside -n lab
+tether-fleet device disconnect lab
+```
+
+An agent needs `--allow-installs` beside `--physical` for `install_app` and `uninstall_app`.
+
+- **Approval.** The Mac asks before it installs, uninstalls or clears an app, as for a simulator. A
+  Mac that only lends phones can allow installs in advance with `tether serve … --allow install_app`.
+  Uninstalling an app and clearing its data are asked every time, so someone has to be at the Mac or
+  at the terminal that runs `tether serve`. The cleanup after the hold asks nobody.
+- **What is refused.** The hub refuses a build for a simulator, for the other platform, for another
+  ABI or for a newer iOS before it sends anything. The Mac reads the file it received and refuses it
+  again if it is not for this phone, and also when the provisioning profile has expired, does not
+  contain the phone or cannot be read (`profile_refused`). The answer names nothing from the
+  profile. An app Tether cannot read an exact ID from is refused too.
+- **Apps of the phone.** An app that the phone keeps between holds is neither replaced nor
+  uninstalled (`app_kept`). Neither is Tether's own test runner.
+- **Signing.** Tether never signs an app and stores no signing identity. Sign the build with a
+  profile that contains the phone before you upload it.
+- **After the hold** the cleanup removes every app the hold installed.
+
+### Clear an app's data
+
+A flow that starts with `clear_state` clears the app's data when the hold has `--allow-clear-state`.
+What the Mac does depends on the platform:
+
+- **Android** clears the data of this one app, for the active user. That can be an app the phone
+  keeps, too. Apps that came with the system or share their user ID are refused.
+- **iPhone and iPad** have no such step. Tether uninstalls the app and installs the same build again,
+  after one approval, and the answer says so. It works for the build this hold installed last. For
+  any other app the answer says to install it first, and nothing is changed. Items the app left in
+  the Keychain may still be there. If the second half fails, the answer says that the app is gone.
+
+For this the Mac keeps the installed iOS build until the hold ends, at most eight at a time for all
+its phones. A hold beyond that installs as usual and cannot clear.
 
 ## Cleanup after a hold
 
@@ -222,7 +304,14 @@ phone in its device sessions as it holds a simulator. When the hold ends, for wh
 holder released it, its connection or the hub link was lost, it expired, the Mac stopped), the
 device sessions let the phone go, Tether waits until the calls under way returned and what they
 started was stopped, and the phone shows `cleaning`. When it is the phone's turn, or the Mac starts
-again after stopping during a hold or a cleanup, Tether:
+again after stopping during a hold or a cleanup, Tether cleans it.
+
+An install that was cut off can still finish on the phone, because the phone's own system does the
+last part. Tether notes every install on the disk before it begins. While one may still be going on,
+the cleanup waits, also after Tether was started again, so that an app that lands late is removed
+too. Until then the phone stays `cleaning` and goes to nobody.
+
+The cleanup:
 
 1. checks that the same phone answers under the enrolled ID, and stops if it does not;
 2. removes every app that is not on the phone's kept list, including those the hold installed,
@@ -266,14 +355,24 @@ A phone whose cleanup failed is `blocked`, and the log says why. Tether tries ag
 seconds, then 1, 2 and 4 minutes, and stops after the fifth failure. An unplugged phone counts no
 attempt; it is cleaned when it returns. One phone's slow cleanup does not hold up the others.
 
+A cleanup that waits ten minutes for an install does not start any more: the phone is `blocked`
+with the reason `operation_unfinished`, and Tether does not try again by itself. Look at the phone,
+remove any app that does not belong there and enroll it again. `tether lab list` shows the reason of
+every blocked phone, with `--json` as `reason`.
+
 When the state folder takes no writes (a full disk, say), a hold still ends at once, and the phone
 stays `cleaning` until Tether can write again and has cleaned it.
 
 The Mac logs `lab_hold_started`, `lab_hold_ended`, `lab_phone_absent`, `lab_phone_returned`,
 `lab_phone_cleaned`, `lab_cleanup_failed` and `lab_phone_enrolled` with aliases and counts only.
+The hub [records](fleet-hub.md#recent-hub-events) every cleanup as `lab-phone.cleaned`, with how many
+apps were removed and how many of the enrolled ones are gone.
 
 ## Limits
 
-- Installs are not available on lab phones (see above).
+- A Mac with an older Tether lends its phones without builds. The hub says that the Mac is too old
+  before it sends one (`mac_too_old`).
+- On an iPhone, an app that App Store or TestFlight installed is invisible to developer tools, so
+  Tether can neither uninstall it nor clear its data.
 - A lab phone reports no `capabilities`, so a request that filters by them finds none. Leave the
   filter out, and choose phones by platform, model or system version.

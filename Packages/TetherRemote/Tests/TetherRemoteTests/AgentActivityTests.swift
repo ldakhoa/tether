@@ -56,6 +56,22 @@ struct AgentActivityTests {
         #expect(feed.entries[0].activity.summary == "done")
     }
 
+    @Test func theLastUseOfADeviceIsItsLastCall() {
+        let feed = AgentActivityFeed(
+            server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .seconds(4))
+        let start = ContinuousClock.now
+        let later = start + .seconds(100)
+        #expect(feed.lastUse(of: "FAKE-IPHONE", now: later) == nil)
+        feed.record(call("tap", on: "FAKE-IPHONE"), receivedAt: start)
+        feed.record(call("tap", on: "FAKE-IPAD"), receivedAt: start + .seconds(5))
+        feed.record(call("list_devices", on: nil), receivedAt: start + .seconds(6))
+        #expect(feed.lastUse(of: "FAKE-IPHONE", now: later) == start)
+        #expect(feed.lastUse(of: "FAKE-IPAD", now: later) == start + .seconds(5))
+        // A running call that has not said which device it is for may be for any of them.
+        feed.record(call("run_flow", on: nil, outcome: .running), receivedAt: start + .seconds(7))
+        #expect(feed.lastUse(of: "FAKE-IPHONE", now: later) == later)
+    }
+
     @Test func aDeviceDrivesWhileACallRunsAndForTheWindowAfter() {
         let feed = AgentActivityFeed(
             server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .seconds(4)

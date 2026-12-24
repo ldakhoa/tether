@@ -26,6 +26,20 @@ struct BrowserVideoSettingsTests {
         #expect(tuned.jpegQuality == 0.3)
     }
 
+    @Test func theAppleRateHasItsOwnLimitAndNoFleetDefault() {
+        let options = BrowserVideoSettings(environment: ["TETHER_IOS_FPS": "24"])
+        for options in [options, options.forFleet()] {
+            #expect(options.fps(60, on: .iOS) == 24)
+            #expect(options.fps(60, on: .iPadOS) == 24)
+            #expect(options.fps(10, on: .iOS) == 10)
+            #expect(options.fps(60, on: .watchOS) == 60)
+        }
+        #expect(options.fps(60, on: .android) == 60)
+        #expect(options.forFleet().fps(60, on: .android) == 30)
+        // What `tether serve --ios-fps auto` leaves behind: no limit.
+        #expect(BrowserVideoSettings(environment: ["TETHER_IOS_FPS": "", "TETHER_IOS_MAX_SIZE": ""]).fps(60, on: .iOS) == 60)
+    }
+
     @Test func limitsApplyToNativeRequestsAndNeverUpscale() {
         let options = BrowserVideoSettings(environment: [
             "TETHER_MAX_SIZE": "1921", "TETHER_IOS_MAX_SIZE": " 1280 ", "TETHER_ANDROID_MAX_SIZE": "0",

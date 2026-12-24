@@ -15,12 +15,14 @@ use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
 use tether_fleet_client::worker::Held;
+use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
 use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
 use tether_hub_link::service_headers::HeaderFile;
 use tether_hub_link::sessions::DEFAULT_GRACE;
+use tether_hub_link::spool::Spool;
 use tether_hub_link::system::HostSystem;
 
 use super::actions::{Host, Measured, Parts as HostParts, row};
@@ -29,7 +31,7 @@ use super::events::Output;
 use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
 use super::options::Options;
 use super::signals::Stops;
-use super::slot::{Permit, PoolSlot};
+use super::slot::{Permit, PoolSlot, draining};
 use crate::workers::plan::Readings;
 use crate::workers::store;
 
@@ -39,6 +41,9 @@ const LEAST_DISK_GB: f64 = 4.0;
 const LOOK: Duration = Duration::from_secs(3);
 /// After this a start is reported as slow.
 const SLOW_START: Duration = Duration::from_secs(120);
+/// The same for creating the device and for deleting it.
+const SLOW_CREATION: Duration = Duration::from_secs(60);
+const SLOW_CLEANUP: Duration = Duration::from_secs(120);
 /// The agent whose lease ended still gets the answer to its last request.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How long the end waits for the hub to take the last events.
@@ -162,6 +167,8 @@ pub struct Worker {
     /// The machine's memory pressure and free disk, now.
     pub read: Read,
     pub headers: Arc<HeaderFile>,
+    /// What the hub hears about updates of this machine, and where a request of it goes.
+    pub updates: Option<UpdateOptions>,
     /// Told of the hub's side once it is there. For tests, which have no hub.
     #[cfg(test)]
     pub linked: Option<tokio::sync::mpsc::UnboundedSender<Arc<Host>>>,
@@ -212,6 +219,17 @@ enum Cause {
 }
 
 impl Cause {
+    /// Its word in the `retired` event, one of the hub's
+    /// [`RETIREMENTS`](tether_hub_link::device_events::RETIREMENTS).
+    fn rule(self) -> &'static str {
+        match self {
+            Self::Drained => "drained",
+            Self::Pressure => "memory_pressure",
+            Self::Released => "released",
+            Self::Crashed => "crashed",
+        }
+    }
+
     fn tell(self, story: &Story, system: HostSystem) {
         let (event, message) = match self {
             Self::Drained => (
@@ -220,7 +238,7 @@ impl Cause {
             ),
             Self::Pressure => (
                 "worker_pressure",
-                "Retiring unused warm device under critical memory pressure.",
+                "Retiring unused warm device under memory pressure.",
             ),
             Self::Released => (
                 "worker_released",
@@ -271,7 +289,9 @@ impl Lookout {
             return Some((Cause::Crashed, None));
         }
         let draining = || place.draining().unwrap_or(false);
-        let pressed = || self.warm && (worker.read)().pressure == Some(4);
+        let limit = worker.options.warm_pressure;
+        let pressed =
+            || self.warm && ((worker.read)().pressure).is_some_and(|level| limit.reached(level));
         let cause = if draining() {
             Cause::Drained
         } else if pressed() {
@@ -300,6 +320,31 @@ struct Life {
     releases_before: usize,
     /// What a drain or a shortage of memory took; see [`Lookout::look`].
     turn: Option<Permit>,
+    /// Why the device goes, when nobody took it.
+    cause: Option<Cause>,
+}
+
+/// Waits until a device may start ahead of a booking, before anything is reserved or made for it.
+/// False when the worker is told to end meanwhile.
+async fn may_start_ahead(worker: &Worker, system: HostSystem) -> Result<bool, String> {
+    let mut stops = worker.stops.clone();
+    let releases = stops.releases();
+    let mut told = false;
+    while let Some(reason) = worker.options.warm_blocker(&(worker.read)()) {
+        if !std::mem::replace(&mut told, true) {
+            let reason = system.says(&reason);
+            worker.output.emit("warm_waiting", &reason, &[]);
+        }
+        tokio::select! {
+            () = stops.wait() => return Ok(false),
+            () = tokio::time::sleep(LOOK) => {}
+        }
+        // A release asked for meanwhile has nothing to give back: the worker just ends.
+        if stops.releases() != releases || draining(&worker.options.pool)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Runs the worker's one device from its place in the pool to its end.
@@ -308,6 +353,9 @@ pub async fn live(worker: Worker) -> Result<(), String> {
     let releases_before = worker.stops.releases();
     let request = request(&worker.held);
     worker.machine.check(&request)?;
+    if worker.options.warm && !may_start_ahead(&worker, system).await? {
+        return Ok(());
+    }
     room(&(worker.read)(), system)?;
     let options = &worker.options;
     let place = PoolSlot::reserve(&options.pool, &options.state, options.warm)?;
@@ -330,6 +378,7 @@ pub async fn live(worker: Worker) -> Result<(), String> {
         system,
         releases_before,
         turn: None,
+        cause: None,
     };
     let mut link = None;
     let lived = life.use_device(&request, &mut link).await;
@@ -394,7 +443,10 @@ impl Life {
         }
         let connector =
             link.insert(Connector::start(config, host.clone()).map_err(|error| error.to_string())?);
-        self.story.output.link(connector.event_outbox());
+        let outbox = connector.event_outbox();
+        // The supervisor has no link of its own: one worker of the pool takes its events along.
+        outbox.carry(Spool::of_pool(&self.worker.options.pool));
+        self.story.output.link(outbox);
         #[cfg(test)]
         if let Some(linked) = &self.worker.linked {
             let _ = linked.send(host);
@@ -452,6 +504,7 @@ impl Life {
                             lookout.look(&self.worker, &holds, &self.place, &id)
                         {
                             self.turn = turn;
+                            self.cause = Some(cause);
                             cause.tell(&self.story, self.system);
                             break;
                         }
@@ -482,7 +535,18 @@ impl Life {
                 Ok(())
             }) as Fill
         });
-        let made = self.worker.machine.make(request, fill).await?;
+        let made = noticed(
+            self.worker.machine.make(request, fill),
+            SLOW_CREATION,
+            || {
+                self.story.say(
+                    "creation_stalled",
+                    "Creating the device takes unusually long.",
+                    &[("stage", "create")],
+                );
+            },
+        )
+        .await?;
         if let Some(copy) = copied
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -600,10 +664,13 @@ impl Life {
             device,
             leases: private(&worker.options.state, LEASES)?,
             runtimes: worker.machine.versions(),
-            baselines: Some(Reporter::new(
+            baselines: Some((
                 worker.options.pool.clone(),
-                Some(worker.held.baseline.clone()),
-                android_sdk(),
+                Reporter::new(
+                    worker.options.pool.clone(),
+                    Some(worker.held.baseline.clone()),
+                    android_sdk(),
+                ),
             )),
             output: worker.output.clone(),
         }))
@@ -633,6 +700,7 @@ impl Life {
         config.reports_events = true;
         config.system = self.system;
         config.service_headers = self.worker.headers.clone();
+        config.updates = self.worker.updates.clone();
         Ok(config)
     }
 
@@ -648,7 +716,14 @@ impl Life {
             self.story
                 .say("retiring", "Deleting the disposable device.", &[]);
         }
-        let mut gone = self.worker.machine.retire().await;
+        let mut gone = noticed(self.worker.machine.retire(), SLOW_CLEANUP, || {
+            self.story.say(
+                "cleanup_stalled",
+                "Deleting the device takes unusually long.",
+                &[("stage", "delete")],
+            );
+        })
+        .await;
         if gone.is_ok() {
             gone = self.place.release();
         }
@@ -657,8 +732,9 @@ impl Life {
             (Ok(()), Some(device)) => {
                 // The files a tool kept for its agent are nobody's any more.
                 let _ = std::fs::remove_dir_all(self.worker.options.state.join(FILES));
+                let rule = self.cause.map(|cause| ("rule", cause.rule()));
                 self.story
-                    .say("retired", &format!("Deleted {device}."), &[]);
+                    .say("retired", &format!("Deleted {device}."), rule.as_slice());
             }
             (Ok(()), None) => {}
             (Err(_), _) => self.story.say(
@@ -668,6 +744,22 @@ impl Life {
             ),
         }
         gone
+    }
+}
+
+/// Waits for `work` as long as it takes, and calls `slow` once when `limit` is over before.
+pub(super) async fn noticed<T>(
+    work: impl Future<Output = T>,
+    limit: Duration,
+    slow: impl FnOnce(),
+) -> T {
+    let mut work = std::pin::pin!(work);
+    match tokio::time::timeout(limit, work.as_mut()).await {
+        Ok(done) => done,
+        Err(_) => {
+            slow();
+            work.await
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Synchronization
 import TetherAgent
 import TetherAndroid
 import TetherCore
@@ -12,6 +13,15 @@ import TetherRemoteHost
 import TetherSimulator
 import TetherViewProbe
 
+/// The browsers and devices paired with this Mac, for the host that is made before them.
+private final class PairedBrowsers: Sendable {
+    let remote = Mutex<LiveRemoteControl?>(nil)
+
+    func isUsing(_ id: DeviceID) async -> Bool {
+        await remote.withLock { $0 }?.isUsing(id) == true
+    }
+}
+
 /// Builds the environment the shipping app runs against.
 ///
 /// - Parameter secrets: where the remote control keys and the saved passcodes are kept.
@@ -23,7 +33,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // Real iPhones and iPads get the test runner only after the person sets up control.
     let consent = DriverConsentStore()
     let physical = PhysicalDeviceBackend(options: LiveServices.physicalOptions(consent: consent, projectCopy: .live()))
-    let backends = liveBackends(physical: physical)
+    let adbServer = Broadcaster<Bool>(delivery: .latestOnly, replaysLatest: true)
+    let backends = liveBackends(physical: physical, adbServer: adbServer)
     let registry = DeviceRegistry(backends: backends)
     let fleet = FleetHost()
     // A Tether that crashed, or was killed, left its temporary simulators on the record: delete them
@@ -52,6 +63,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         mode: Preferences.automationMode(), store: secrets.passcodeStore(), person: handoffs,
         unlockers: LiveServices.unlockers(registry: registry)
     )
+    // Remote control is made after the host, whose agent server runs its tools.
+    let browsers = PairedBrowsers()
     let host = TetherHost(
         registry: registry, approvals: approvals, handoff: automation,
         recordingOptions: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame,
@@ -64,6 +77,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         options.app = appControl
         options.browser = appControl
         options.deviceHolds = fleet
+        options.deviceInUse = { await browsers.isUsing($0) }
         // Headless runs retain the app's automation and settings without the window tools.
         options.headless = LaunchOptions.current.headless != nil
         options.screenGate = automation
@@ -86,6 +100,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let remote = LiveRemoteControl(
         registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: host.activity
     )
+    browsers.remote.withLock { $0 = remote }
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
@@ -94,17 +109,19 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             // longer than quitting waits, and must not hold up taking simulators off the proxy.
             async let fleetStopped: Void = fleet.stop(quitting: true)
             await host.stopCaptures()
-            // Simulators an agent made as temporary go with the app, by id. Quitting waits only a
-            // few seconds for this; what it misses stays on the record and goes at the next launch.
+            // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
+            // seconds for this; what it misses stays on the record and goes at the next launch.
             await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
             // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
             if Preferences.stopsSimulatorsOnQuit() {
                 let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
-                await withTaskGroup(of: Void.self) { group in
+                let stopped = await withTaskGroup(of: String?.self) { group in
                     for device in running {
-                        group.addTask { try? await registry.shutdown(device.id) }
+                        group.addTask { await (try? registry.shutdown(device.id)).map { device.id.rawValue } }
                     }
+                    return await group.reduce(into: [String]()) { ids, id in ids += id.map { [$0] } ?? [] }
                 }
+                await fleet.stoppedAtQuit(stopped)
             }
             await fleetStopped
         }
@@ -137,7 +154,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         remoteControl: remote,
         fleet: .live(
             host: fleet, backends: backends.filter { $0 is SimulatorBackend || $0 is AndroidBackend },
-            registry: registry, server: server
+            registry: registry, server: server, adbServer: adbServer
         ),
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
@@ -156,7 +173,12 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     )
 }
 
-func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
+/// - Parameter adbServer: gets true when the program on adb's port is no adb server, and false
+///   once one answers there again.
+func liveBackends(
+    physical: PhysicalDeviceBackend,
+    adbServer: Broadcaster<Bool> = Broadcaster(delivery: .latestOnly, replaysLatest: true)
+) -> [any DeviceBackend] {
     // A slim boot that a crashed Tether left half done would make the next boot slim too.
     SimulatorSlimBoot.recoverInterruptedBoots()
     // Android emulators and real Android devices (USB / Wireless Debugging), when this Mac has the
@@ -164,7 +186,14 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
     // ask anyone to install them (`BackendStatus.isQuietWhenUnavailable`), and the reason goes to
     // the log once.
     let android = AndroidBackend()
-    let androidPhysical = AndroidPhysicalBackend()
+    let androidPhysical = AndroidPhysicalBackend(
+        serverRefused: {
+            Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")
+                .warning("The program on adb's port does not answer like an adb server. Real Android devices are not listed.")
+            adbServer.send(true)
+        },
+        serverAccepted: { adbServer.send(false) }
+    )
     Task.detached(priority: .utility) {
         if case .unavailable(let reason, let recovery) = await android.availability() {
             Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")

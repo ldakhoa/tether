@@ -70,10 +70,15 @@ public final class TetherAgentServer: AgentServer {
         /// is one holder, its calls on a device a person holds are refused, and `release_device`
         /// is offered. Nil: agents are not held to sessions.
         public var deviceHolds: (any AgentDeviceHolds)?
+        /// Whether something that is no device session uses a device now: a browser that shows it,
+        /// a recording. `tether shutdown --all` leaves such a device running.
+        public var deviceInUse: @Sendable (DeviceID) async -> Bool = { _ in false }
         /// Tether runs headless (`tether headless`): the server's instructions tell agents that
         /// nobody sees a mirror and ask them to show the person screenshots of the steps that
         /// matter. The window tools are not offered then, whatever `window` is.
         public var headless: Bool
+        /// The longest one command on a device may take, in seconds. Nil: only the tools' own limits.
+        public var commandTimeout: TimeInterval?
         /// Runs before an agent's input, app launch or link reaches a device's screen, so a
         /// locked device is unlocked first or the person is asked to (`DeviceAutomation`). Reading
         /// the screen passes it by. Nil: tools act on whatever the screen shows.
@@ -192,6 +197,7 @@ public final class TetherAgentServer: AgentServer {
             derivedDataRoot: options.derivedDataFolder?.filePath,
             cachesFolder: options.cachesFolder?.filePath,
             headless: options.headless,
+            commandTimeout: options.commandTimeout,
             buildHistoryStore: options.buildHistoryStore?.filePath,
             reviewsFolder: (options.reviewsFolder ?? Tether.identity.reviewsDirectory()).filePath,
             runGoal: options.runGoal,
@@ -207,7 +213,7 @@ public final class TetherAgentServer: AgentServer {
             devices: RegistryDeviceHost(
                 registry: registry, gate: options.screenGate, temporary: options.temporarySimulators,
                 jevScope: options.jevScope, jevAPIKey: options.jevAPIKey, inputObserver: inputObserver,
-                holds: options.deviceHolds
+                holds: options.deviceHolds, isBusy: options.deviceInUse
             ),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),

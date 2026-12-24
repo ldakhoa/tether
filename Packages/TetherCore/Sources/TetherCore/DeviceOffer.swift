@@ -59,13 +59,17 @@ public struct DeviceOffer: Sendable, Equatable {
     }
 }
 
-/// How this Mac starts its simulators: which service tiers it accepts, and what it adds to them.
+/// How this Mac starts its simulators and emulators: which service tiers it accepts, and what it
+/// adds to them.
 public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
     public static let standard = SimulatorServicePolicy()
 
     public var accepted: Set<SimulatorServiceTier.Name>
     /// The tier of a start that names none. Nil leaves it to the start and the backend.
     public var defaultTier: SimulatorServiceTier.Name?
+    /// The tier of an Android emulator's start that names none. Nil until the Mac's owner chose
+    /// one: a start of an emulator can then ask for no tier, and nobody's apps are turned off.
+    public var emulatorTier: SimulatorServiceTier.Name?
     /// Stays running in every lean or slim start.
     public var keep: Set<SimulatorServiceTier.Feature>
     /// Also turned off in slim starts. A feature that is kept wins.
@@ -73,20 +77,24 @@ public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
 
     public init(
         accepted: Set<SimulatorServiceTier.Name> = Set(SimulatorServiceTier.Name.allCases),
-        defaultTier: SimulatorServiceTier.Name? = nil,
+        defaultTier: SimulatorServiceTier.Name? = nil, emulatorTier: SimulatorServiceTier.Name? = nil,
         keep: Set<SimulatorServiceTier.Feature> = [], disable: Set<String> = []
     ) {
         self.accepted = accepted
         self.defaultTier = defaultTier
+        self.emulatorTier = emulatorTier
         self.keep = keep
         self.disable = disable
     }
 
     public static let refusal = "This Mac does not accept the requested service tier."
 
-    /// The tier as this Mac runs it: with the features it always keeps.
-    public func applied(to tier: SimulatorServiceTier) -> SimulatorServiceTier {
-        tier.name == .stock || keep.isEmpty ? tier : SimulatorServiceTier(tier.name, keep: tier.keep.union(keep))
+    /// The tier as this Mac runs it: with the features it always keeps, of those a device of
+    /// `kind` has.
+    public func applied(to tier: SimulatorServiceTier, on kind: DeviceKind = .simulator) -> SimulatorServiceTier {
+        let keep = keep.intersection(SimulatorServiceTier.Feature.known(to: kind))
+        return tier.name == .stock || keep.isEmpty ? tier : SimulatorServiceTier(
+            tier.name, keep: tier.keep.union(keep), except: tier.except.subtracting(keep))
     }
 
     /// Refuses a tier the Mac does not accept, before anything starts.
@@ -94,8 +102,19 @@ public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
         guard accepted.contains(name) else { throw DeviceError.operationFailed(Self.refusal) }
     }
 
-    /// Refuses a start that asks for something the Mac does not accept.
-    public func check(_ options: BootOptions) throws {
+    /// Refuses a tier for a device of `kind`, before anything starts.
+    public func check(_ name: SimulatorServiceTier.Name, on kind: DeviceKind) throws {
+        guard kind != .emulator || emulatorTier != nil else { throw DeviceError.operationFailed(Self.refusal) }
+        try check(name)
+    }
+
+    /// Refuses a start that asks for something the Mac does not accept. The slim choices are for
+    /// simulators, and an emulator ignores them as it always did.
+    public func check(_ options: BootOptions, on kind: DeviceKind = .simulator) throws {
+        if kind == .emulator {
+            if let tier = options.serviceTier { try check(tier.name, on: kind) }
+            return
+        }
         if let tier = options.serviceTier {
             try check(tier.name)
         } else if let slim = options.slimChoice {
@@ -105,7 +124,14 @@ public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
         }
     }
 
-    /// How a simulator starts.
+    /// What an emulator's start gets: the tier it asks for, or the one the Mac's owner chose. Nil
+    /// is a start with all its apps.
+    public func emulatorStart(_ options: BootOptions) -> Start? {
+        guard let tier = options.serviceTier ?? emulatorTier.map({ SimulatorServiceTier($0) }) else { return nil }
+        return Start(tier: applied(to: tier, on: .emulator), slim: false, isExplicit: options.serviceTier != nil)
+    }
+
+    /// How a simulator or an emulator starts.
     public struct Start: Equatable, Sendable {
         /// The tier to start with; nil is a start without one, slim or full as `slim` says.
         public var tier: SimulatorServiceTier?
@@ -113,6 +139,12 @@ public struct SimulatorServicePolicy: Hashable, Sendable, Codable {
         /// Whether the start asked for the tier itself. A device that already runs otherwise is
         /// then an error, where the Mac's own default leaves it as it is.
         public var isExplicit: Bool
+
+        public init(tier: SimulatorServiceTier?, slim: Bool, isExplicit: Bool) {
+            self.tier = tier
+            self.slim = slim
+            self.isExplicit = isExplicit
+        }
     }
 
     /// What a start gets, in order: the tier it asks for, the choice someone made for it, the

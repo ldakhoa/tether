@@ -43,6 +43,7 @@ const WORKER_OPTIONS: &[&str] = &[
     "--fleet-simulator",
     "--fleet-emulator",
     "--fleet-baseline",
+    "--fleet-create",
     "--fleet-prepare",
     "--fleet-worker-pool",
     "--fleet-worker-warm",
@@ -141,7 +142,7 @@ fn prepare_here(
     })
 }
 
-fn service_identity() -> Option<tether_service::Identity> {
+pub(crate) fn service_identity() -> Option<tether_service::Identity> {
     let executable = std::env::current_exe().ok()?;
     let app =
         tether_core::identity::AppIdentity::for_helper(&executable, |key| std::env::var(key).ok());
@@ -258,7 +259,7 @@ fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-fn prepare(
+pub(crate) fn prepare(
     kind: Kind,
     options: &[String],
     situation: &Situation,
@@ -529,20 +530,22 @@ fn prepare_workers(
     let (file, rest) =
         tether_service::workers::file(options, &home(), "tether service install workers")?;
     tether_service::workers::present(&file, situation)?;
-    let tether = this_program()?;
-    let beside = tether.with_file_name("tether-fleet");
-    let program = if beside.is_file() {
-        beside
-    } else {
-        std::env::var("PATH")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|folder| folder.starts_with('/'))
-            .map(|folder| Path::new(folder).join("tether-fleet"))
-            .find(|path| path.is_file())
-            .ok_or_else(|| "tether-fleet is neither beside tether nor on PATH.".to_owned())?
-    };
-    tether_service::workers::prepared(program, &file, rest, situation)
+    tether_service::workers::prepared(fleet_program()?, &file, rest, situation)
+}
+
+/// `tether-fleet`, which runs the workers: the one beside this program, else the one on PATH.
+pub(crate) fn fleet_program() -> Result<PathBuf, String> {
+    let beside = this_program()?.with_file_name("tether-fleet");
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|folder| folder.starts_with('/'))
+        .map(|folder| Path::new(folder).join("tether-fleet"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| "tether-fleet is neither beside tether nor on PATH.".to_owned())
 }
 
 #[cfg(test)]
@@ -1001,6 +1004,8 @@ mod tests {
             "--fleet-agents-only",
             "--fleet-agent-files",
             "--fleet-agent-ports",
+            "--fleet-agent-port-list",
+            "--fleet-agent-screen",
             // Ends an idle emulator, not the daemon.
             "--fleet-avd-idle-exit",
         ];
@@ -1039,6 +1044,10 @@ mod tests {
             (
                 "--admin-password-file",
                 "only hub init reads it, once, and the hub's parser refuses it with serve",
+            ),
+            (
+                "--adb",
+                "the daemon takes only an absolute path, or the word auto, which is no path",
             ),
         ];
         let refused = |long: &str| {

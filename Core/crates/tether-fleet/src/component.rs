@@ -228,6 +228,7 @@ fn install(manager: &Manager, component: &Component, options: &Options) -> Resul
         limit,
         accept_licences: options.accept.then_some(LicenceBy::Command),
         cancel,
+        for_booking: false,
     };
     let terminal = std::io::stderr().is_terminal();
     let mut last: Option<Progress> = None;

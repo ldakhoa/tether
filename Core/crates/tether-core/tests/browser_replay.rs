@@ -97,6 +97,8 @@ async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
         json!({"key":"ime_action"}),
         json!({"open_url":"https://example.org"}),
         json!({"terminate":"app"}),
+        json!({"network":"offline"}),
+        json!({"network":"online"}),
         json!({"key":"enter"}),
         json!({"launch":{"bundle_id":"app","environment":{"TEST":"ok"}}}),
         json!({"launch":"/tmp/app"}),
@@ -346,6 +348,10 @@ async fn private_typing_reports_only_known_field_warnings() {
             "typing-unchanged",
         ),
         (
+            "No field in the page took the typed text. Tap the field before typing into it.",
+            "typing-unfocused",
+        ),
+        (
             "Focus a field in an app enabled for direct typing on this Mac.",
             "typing-focus",
         ),
@@ -551,6 +557,7 @@ async fn typing_into_a_page_with_no_focused_field_fails_instead_of_passing() {
         result["message"],
         "No field in the page took the typed text. Tap the field before typing into it."
     );
+    assert_eq!(result["reason"], "typing-unfocused");
     assert!(!result.to_string().contains("fake-input"));
 
     // Where the text could have arrived unseen, the step is not refused: a field that hides its

@@ -33,6 +33,14 @@ public protocol AgentDeviceHolds: Sendable {
     /// How much runs on the Mac, with what the agents keep started. Nil when these sessions
     /// cannot say; the device registry then answers without the agents.
     func capacity() async -> MacCapacityReport?
+
+    /// Who uses the device, for a list the person at the Mac reads. Nil when nobody does.
+    func use(of deviceID: String) async -> DeviceUse?
+
+    /// Runs `stop`, which shuts the device down, while nobody can take it. Throws
+    /// `DeviceKept.inUse` when somebody uses it, unless `useID` names that use, which then ends
+    /// first, and `DeviceKept.takenOver` when it names another one.
+    func closing(_ deviceID: String, ending useID: String?, stop: @Sendable () async throws -> Void) async throws
 }
 
 /// Whether an agent may start a device now.
@@ -50,6 +58,12 @@ extension AgentDeviceHolds {
     public func endStart(deviceID: String) async {}
 
     public func capacity() async -> MacCapacityReport? { nil }
+
+    public func use(of deviceID: String) async -> DeviceUse? { nil }
+
+    public func closing(_ deviceID: String, ending useID: String?, stop: @Sendable () async throws -> Void) async throws {
+        try await stop()
+    }
 }
 
 /// `AgentDeviceHolds` as the core's device holds. What an agent's call leaves running on a device

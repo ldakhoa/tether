@@ -209,6 +209,39 @@ import TetherCoreTesting
         #expect(backend.bootOptions[Self.tablet]?.policy?.accepted == [.stock, .lean])
     }
 
+    /// A person's emulator keeps its apps until its owner chose a tier for emulators.
+    @Test func anEmulatorTakesATierOnlyWhereTheMacsOwnerChoseOne() async throws {
+        let backend = FakeBackend(devices: [Self.pixel])
+        let lean = SimulatorServiceTier(.lean, keep: [.maps])
+        let ask = BootOptions(serviceTier: lean)
+        for policy in [SimulatorServicePolicy.standard, SimulatorServicePolicy(accepted: [.stock, .lean], defaultTier: .lean)] {
+            let registry = await Self.registry(backend, offer: nil, policy: policy)
+            #expect(await Self.failure { try await registry.checkStart(Self.pixel.id, options: ask) } == .operationFailed(SimulatorServicePolicy.refusal))
+            #expect(await Self.failure { _ = try await registry.serviceTierMatches(lean, on: Self.pixel.id, running: false) }
+                == .operationFailed(SimulatorServicePolicy.refusal))
+            // Without a tier it starts as ever, whatever the simulators of the Mac get.
+            #expect(policy.emulatorStart(BootOptions()) == nil)
+            try await registry.checkStart(Self.pixel.id, options: BootOptions())
+        }
+
+        let policy = SimulatorServicePolicy(accepted: [.stock, .lean], emulatorTier: .stock, keep: [.photos, .push])
+        let registry = await Self.registry(backend, offer: nil, policy: policy)
+        #expect(await Self.failure { try await registry.boot(Self.pixel.id, options: BootOptions(serviceTier: .init(.slim))) }
+            == .operationFailed(SimulatorServicePolicy.refusal))
+        // A feature that no emulator has.
+        await #expect(throws: DeviceError.self) {
+            _ = try await registry.serviceTierMatches(.init(.lean, keep: [.push]), on: Self.pixel.id, running: false)
+        }
+        #expect(backend.bootOptions.isEmpty)
+        #expect(try await !registry.serviceTierMatches(lean, on: Self.pixel.id, running: false))
+        try await registry.boot(Self.pixel.id, options: ask)
+        let given = try #require(backend.bootOptions[Self.pixel.id])
+        // What this Mac always keeps goes with it, of what an emulator has.
+        #expect(given.policy?.emulatorStart(given)
+            == .init(tier: .init(.lean, keep: [.maps, .photos]), slim: false, isExplicit: true))
+        #expect(policy.emulatorStart(BootOptions()) == .init(tier: .init(.stock), slim: false, isExplicit: false))
+    }
+
     @Test func aCallerCannotBringItsOwnPolicy() async throws {
         let backend = FakeBackend()
         var options = BootOptions()
@@ -240,5 +273,8 @@ import TetherCoreTesting
         let policy = SimulatorServicePolicy(keep: [.push])
         #expect(policy.applied(to: .init(.stock)) == .init(.stock))
         #expect(policy.applied(to: .init(.slim, keep: [.siri])) == .init(.slim, keep: [.push, .siri]))
+        // What this Mac always keeps wins over what a caller turns off.
+        #expect(policy.applied(to: .init(.lean, except: [.push, .photos]))
+            == .init(.lean, keep: [.push], except: [.photos]))
     }
 }

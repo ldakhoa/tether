@@ -1,9 +1,9 @@
 //! `GET /api/operations/attention`: what an administrator should look at now, worst first.
 //!
 //! The list is built when it is asked for, from the same conditions the alerts are decided by
-//! ([`Watch::conditions`]) and three that raise no alert: a Mac paused for maintenance, a device
-//! out of use and alerts that were given up. An alert can be about a single event; [`Standing`]
-//! keeps those here until their cause is over, or a day.
+//! ([`Watch::conditions`]) and four that raise no alert: a Mac paused for maintenance, a device
+//! out of use, something a Mac refuses to use and alerts that were given up. An alert can be about
+//! a single event; [`Standing`] keeps those here until their cause is over, or a day.
 
 use super::*;
 use crate::fleet::Inventory;
@@ -25,6 +25,34 @@ struct Noticed {
     reason: Option<String>,
 }
 
+/// The same for something in a worker pool. The Mac is the worker that brought it.
+struct InPool {
+    kind: Kind,
+    mac: String,
+    subject: Subject,
+    count: Option<i64>,
+    event: Noticed,
+}
+
+/// What an event about a pool is told apart by: the pool, and the slot, the device in it or the
+/// baseline. None for an event that is about no pool.
+fn in_pool(event: Event, detail: &Detail) -> Option<(String, String)> {
+    let more = &detail.more;
+    let pool = more.pool.clone()?;
+    let slot = more.slot.unwrap_or_default();
+    let device = detail.device.as_deref().unwrap_or_default();
+    let what = match event {
+        Event::TargetMissed | Event::TargetMet => {
+            format!("target/{}", more.baseline.as_deref().unwrap_or_default())
+        }
+        Event::DeviceForeign | Event::DeviceForeignState | Event::DeviceForeignEnded => {
+            format!("foreign/{slot}/{device}")
+        }
+        _ => format!("slot/{slot}"),
+    };
+    Some((pool, what))
+}
+
 /// Since when each condition holds, and the single events that are not over. Every map is bounded
 /// by [`WATCH_LIMIT`].
 #[derive(Default)]
@@ -32,8 +60,15 @@ pub(super) struct Standing {
     refused: HashMap<String, Noticed>,
     cleanup: HashMap<(String, String), Noticed>,
     lost: HashMap<(String, String), Noticed>,
+    pools: HashMap<(String, String), InPool>,
+    /// The pool each worker brought an event of last. Only a worker of a pool knows its word.
+    members: HashMap<String, String>,
+    /// What a Mac or a pool's worker does not trust, by which of them and the reason.
+    untrusted: HashMap<(String, String), (Subject, Noticed)>,
     /// Alerts given up, by destination.
     failed: HashMap<String, Noticed>,
+    /// When a destination took an alert last, since the hub started.
+    delivered: HashMap<String, i64>,
     draining: HashMap<String, i64>,
     /// Macs low on disk: the first and the last report.
     disk: HashMap<String, (i64, i64)>,
@@ -62,6 +97,9 @@ impl Standing {
         self.refused.remove(mac);
         self.cleanup.retain(|(id, _), _| id != mac);
         self.lost.retain(|(id, _), _| id != mac);
+        self.pools.retain(|_, told| told.mac != mac);
+        self.members.remove(mac);
+        (self.untrusted).retain(|_, (subject, _)| subject.mac.as_deref() != Some(mac));
         self.draining.remove(mac);
         self.disk.remove(mac);
     }
@@ -101,6 +139,23 @@ impl Standing {
         let Some(mac) = detail.mac.clone() else {
             return;
         };
+        if let Some(pool) = &detail.more.pool {
+            keep(&mut self.members, mac.clone(), pool.clone());
+        }
+        if matches!(event, Event::HostRefused | Event::HostRefusalEnded) {
+            let subject = Subject::of(detail);
+            let key = (subject.key(), reason.unwrap_or_default().to_owned());
+            if event == Event::HostRefused {
+                keep(&mut self.untrusted, key, (subject, stands()));
+            } else if (self.untrusted.get(&key)).is_some_and(|(_, told)| told.last <= at) {
+                self.untrusted.remove(&key);
+            }
+            return;
+        }
+        if let Some(key) = in_pool(event, detail) {
+            self.pool_event(event, key, &mac, detail, stands());
+            return;
+        }
         let device = || {
             let device = detail.device.as_deref().unwrap_or("unknown");
             (mac.clone(), device.to_owned())
@@ -113,7 +168,7 @@ impl Standing {
                     self.cleanup.retain(|(id, _), _| *id != mac);
                 }
             }
-            Event::Removed => self.forget(&mac),
+            Event::Removed | Event::HostRetired => self.forget(&mac),
             Event::Refused if reason == Some("token-expired") => {
                 let since = self.refused.get(&mac).map_or(at, |first| first.at);
                 keep(
@@ -125,7 +180,10 @@ impl Standing {
                     },
                 );
             }
-            Event::DeviceQuarantined | Event::CleanupAbandoned => {
+            Event::DeviceQuarantined
+            | Event::CleanupAbandoned
+            | Event::PurgeFailed
+            | Event::RecoveryFailed => {
                 keep(&mut self.cleanup, device(), stands());
             }
             Event::DeviceDeleted
@@ -150,6 +208,65 @@ impl Standing {
         }
     }
 
+    /// Takes in one event about a worker pool, whichever of its workers brought it.
+    fn pool_event(
+        &mut self,
+        event: Event,
+        key: (String, String),
+        mac: &str,
+        detail: &Detail,
+        noticed: Noticed,
+    ) {
+        let (kind, part) = match event {
+            Event::PurgeFailed | Event::RecoveryFailed => {
+                (Kind::CleanupUnconfirmed, detail.device.as_deref())
+            }
+            Event::TargetMissed => (Kind::PoolBelowTarget, detail.more.baseline.as_deref()),
+            Event::DeviceForeign | Event::DeviceForeignState => {
+                (Kind::DeviceForeign, detail.device.as_deref())
+            }
+            Event::DevicePurged
+            | Event::DeviceRecovered
+            | Event::DeviceDeleted
+            | Event::TargetMet
+            | Event::DeviceForeignEnded => {
+                // The worker that made the device may have reported it under its own name. Any
+                // worker of the pool brings the end of it, and no Mac outside the pool does.
+                if event != Event::TargetMet
+                    && event != Event::DeviceForeignEnded
+                    && let Some(gone) = &detail.device
+                {
+                    let members = &self.members;
+                    self.cleanup.retain(|(worker, device), told| {
+                        device != gone
+                            || told.last > noticed.at
+                            || (worker != mac && members.get(worker) != Some(&key.0))
+                    });
+                }
+                // A file is read in order, but the end of one thing never ends a later one.
+                if self
+                    .pools
+                    .get(&key)
+                    .is_some_and(|told| told.event.last <= noticed.at)
+                {
+                    self.pools.remove(&key);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let mut subject = Subject::of(detail);
+        subject.part = part.map(str::to_owned);
+        let told = InPool {
+            kind,
+            mac: mac.to_owned(),
+            subject,
+            count: detail.number.filter(|_| kind == Kind::PoolBelowTarget),
+            event: noticed,
+        };
+        keep(&mut self.pools, key, told);
+    }
+
     pub(super) fn history_over(&mut self, still_failing: bool) {
         if !still_failing {
             self.history = None;
@@ -157,8 +274,18 @@ impl Standing {
     }
 
     /// Alerts reach destination `name` again.
-    pub(super) fn delivered(&mut self, name: &str) {
+    pub(super) fn delivered(&mut self, name: &str, at: i64) {
         self.failed.remove(name);
+        keep(&mut self.delivered, name.to_owned(), at);
+    }
+
+    /// When destination `name` took an alert last, and when and why one was given up since.
+    pub(super) fn destination(&self, name: &str) -> (Option<i64>, Option<(i64, Option<&str>)>) {
+        let failed = self.failed.get(name);
+        (
+            self.delivered.get(name).copied(),
+            failed.map(|event| (event.last, event.reason.as_deref())),
+        )
     }
 
     /// Forgets what is over at `now`, and what is about Macs that left the fleet.
@@ -170,6 +297,15 @@ impl Standing {
             .retain(|(mac, _), event| known(mac) && now - event.at < STANDS_FOR);
         self.lost.retain(|key, event| {
             known(&key.0) && now - event.at < LOST_FOR && !facts.inventory.listed.contains(key)
+        });
+        // The supervisor says when a target is met or a device is gone, so those stay until then.
+        self.pools.retain(|_, told| {
+            known(&told.mac)
+                && (told.kind != Kind::CleanupUnconfirmed || now - told.event.at < STANDS_FOR)
+        });
+        self.members.retain(|mac, _| known(mac));
+        self.untrusted.retain(|_, (subject, event)| {
+            subject.mac.as_deref().is_some_and(known) && now - event.at < STANDS_FOR
         });
         self.failed.retain(|_, event| now - event.at < STANDS_FOR);
         self.draining.retain(|mac, _| facts.paused.contains(mac));
@@ -191,6 +327,7 @@ pub(crate) struct Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Sort {
     Alert(Kind),
+    HostRefused,
     AlertFailed,
     DeviceUnavailable,
     MacDrained,
@@ -200,6 +337,7 @@ impl Sort {
     fn name(self) -> &'static str {
         match self {
             Sort::Alert(kind) => kind.name(),
+            Sort::HostRefused => "host.refused",
             Sort::AlertFailed => "alert.failed",
             Sort::DeviceUnavailable => "device.unavailable",
             Sort::MacDrained => "mac.drained",
@@ -212,8 +350,14 @@ impl Sort {
             Sort::Alert(Kind::Certificate) => count.is_some_and(|days| days <= 0),
             Sort::Alert(kind) => !matches!(
                 kind,
-                Kind::MemoryPressure | Kind::DeviceLost | Kind::BookingWaiting | Kind::Test
+                Kind::MemoryPressure
+                    | Kind::DeviceLost
+                    | Kind::PoolBelowTarget
+                    | Kind::DeviceForeign
+                    | Kind::BookingWaiting
+                    | Kind::Test
             ),
+            Sort::HostRefused => true,
             _ => false,
         }
     }
@@ -230,11 +374,18 @@ impl Sort {
                 Kind::CleanupUnconfirmed => "fleet-operations.md#a-parked-worker-slot",
                 Kind::MemoryPressure => "fleet-macs.md#watching-the-macs-load",
                 Kind::DeviceLost => "fleet-macs.md#devices-started-or-quit-outside-tether",
+                Kind::PoolBelowTarget => {
+                    "fleet-disposable-workers.md#when-a-pool-stays-below-its-target"
+                }
+                Kind::DeviceForeign => {
+                    "fleet-disposable-workers.md#devices-the-supervisor-did-not-start"
+                }
                 Kind::Certificate => "fleet-operations.md#https",
                 Kind::SettingsRefused => "fleet-hub.md#settings",
                 Kind::HistoryFailing => "fleet-hub.md#when-the-hub-cannot-write-its-state-folder",
                 Kind::LowDisk | Kind::Test => "fleet-alerts.md#alerts",
             },
+            Sort::HostRefused => "fleet-troubleshooting.md#what-a-host-refuses-to-trust",
             Sort::AlertFailed => "fleet-alerts.md#delivery",
             Sort::DeviceUnavailable => {
                 "fleet-troubleshooting.md#a-device-does-not-open-shows-no-picture-is-busy-or-the-session-ended"
@@ -257,7 +408,12 @@ struct Item {
 #[cfg(test)]
 pub(super) fn guides() -> Vec<&'static str> {
     let alerts = Kind::ALL.into_iter().map(Sort::Alert);
-    let others = [Sort::AlertFailed, Sort::DeviceUnavailable, Sort::MacDrained];
+    let others = [
+        Sort::HostRefused,
+        Sort::AlertFailed,
+        Sort::DeviceUnavailable,
+        Sort::MacDrained,
+    ];
     alerts.chain(others).filter_map(Sort::guide).collect()
 }
 
@@ -268,15 +424,20 @@ impl Item {
             None => json!({ "kind": "resume" }),
         };
         let about_file = self.sort == Sort::Alert(Kind::SettingsRefused);
+        let about_baseline = self.sort == Sort::Alert(Kind::PoolBelowTarget);
+        let pool = self.subject.pool.as_ref();
         let part = self.subject.part.as_deref();
         json!({
             "kind": self.sort.name(),
             "severity": if self.sort.problem(self.count) { "problem" } else { "warning" },
             "host_id": self.subject.mac,
             "label": self.subject.label,
-            "device_id": part.filter(|_| !about_file),
+            "device_id": part.filter(|_| !about_file && !about_baseline),
             "device": self.name,
             "file": part.filter(|_| about_file),
+            "pool": pool.map(|(pool, _)| pool),
+            "slot": pool.and_then(|(_, slot)| *slot),
+            "baseline": part.filter(|_| about_baseline),
             "count": self.count,
             "reason": self.reason,
             "since": self.since,
@@ -357,6 +518,31 @@ impl Watch {
             for ((mac, device), event) in events {
                 items.push(of_mac(Sort::Alert(kind), mac, Some(device), event));
             }
+        }
+        for told in self.standing.pools.values() {
+            let mut subject = told.subject.clone();
+            subject.label = label(&told.mac, told.event.label.as_ref());
+            items.push(Item {
+                sort: Sort::Alert(told.kind),
+                subject,
+                name: None,
+                count: told.count,
+                reason: told.event.reason.clone(),
+                since: Some(told.event.at),
+            });
+        }
+        for (subject, event) in self.standing.untrusted.values() {
+            let mut subject = subject.clone();
+            let mac = subject.mac.clone().unwrap_or_default();
+            subject.label = label(&mac, event.label.as_ref());
+            items.push(Item {
+                sort: Sort::HostRefused,
+                subject,
+                name: None,
+                count: None,
+                reason: event.reason.clone(),
+                since: Some(event.at),
+            });
         }
         for (name, event) in &self.standing.failed {
             items.push(Item {

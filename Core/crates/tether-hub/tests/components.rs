@@ -4,16 +4,13 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use http::StatusCode;
 use serde_json::{Value, json};
-use support::{Answer, Fleet, PageServer, StandIn, eventually, scratch, wait_for};
+use support::{Answer, Fleet, PageServer, StandIn, Wire, eventually, scratch, wait_for};
 use tether_components::Policy;
 use tether_components::testing::StandIns;
 use tether_hub_link::{ComponentOptions, Connector, ConnectorConfig, LinkStatus};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinSet;
 
 const PASSWORD: &str = "correct horse passing";
 const OTHERS_RUNTIME: &str = "00000000-0000-4000-9000-0000000000ff";
@@ -386,39 +383,10 @@ async fn only_an_administrator_may_ask() {
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
 }
 
-/// A way to the hub that can be cut.
-struct Wire {
-    address: String,
-    lines: Arc<tokio::sync::Mutex<JoinSet<()>>>,
-}
-
-impl Wire {
-    async fn to(hub: &Hub) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let lines: Arc<tokio::sync::Mutex<JoinSet<()>>> = Arc::default();
-        let (kept, target) = (Arc::clone(&lines), hub.fleet.address);
-        tokio::spawn(async move {
-            while let Ok((mut near, _)) = listener.accept().await {
-                kept.lock().await.spawn(async move {
-                    if let Ok(mut far) = TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
-                    }
-                });
-            }
-        });
-        Self { address, lines }
-    }
-
-    async fn cut(&self) {
-        self.lines.lock().await.shutdown().await;
-    }
-}
-
 #[tokio::test]
 async fn a_lost_link_leaves_the_end_unknown_until_the_mac_is_back() {
     let hub = Hub::allowing("components-lost").await;
-    let wire = Wire::to(&hub).await;
+    let wire = Wire::to(&hub.fleet).await;
     let mac = Mac::join_at(&hub, "Studio Mac", Policy::Administrators, &wire.address).await;
     mac.tools.mode("slow");
     let id = hub.install("26.0").await;

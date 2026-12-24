@@ -3,6 +3,19 @@
 How a person opens a device of a [fleet](fleet.md) in the browser, and how the Mac keeps each
 device for one person at a time.
 
+## Bookings and the queue
+
+On a hub with accounts, open **Sessions → My bookings** to see the requests your device
+tokens made. A waiting booking shows its position when known. **Renew** sets the total
+time from attachment, including time used. **Cancel** asks before it takes you out of
+the queue or ends the hold. A direct connection has no booking to change.
+
+Administrators can see the whole queue under **Sessions → Bookings**, download a CSV,
+and open **Holds** for people, agents and flows. Choose **Release** to review a hold or
+a group and optionally give the booking holders a reason. Only the listed holds are
+released. If one ended in the meantime, refresh the list and review it again.
+A Mac that could not be reached has not confirmed cleanup.
+
 ## Manual QA capture
 
 Automatic capture is off by default. Each account can enable it independently.
@@ -348,6 +361,23 @@ developer device as part of automatic cleanup.
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.
 
+#### Simulator's window
+
+Tether starts simulators without a window. With `tether serve --simulator-window`, or the setting
+`simulator-window`, it also asks macOS to open Simulator.app, behind other windows, for each
+simulator it starts. This is for someone at the Mac who wants to see the device while working on a
+tool or a flow. It is off unless asked for, and `tether hub serve --join` takes it too.
+
+- Tether does not bring the window to the front, and does not wait for it or fail a start over it.
+- A Simulator.app that already runs shows the device as its own settings say.
+- Closing the device's window, or quitting Simulator, can shut the simulator down under whoever
+  holds it.
+- Simulator.app shares the Mac's clipboard with its simulators unless you turn that off (Edit ▸
+  Automatically Sync Pasteboard). On a Mac whose devices others hold, such as one joined to a hub,
+  Tether opens no window while it is on, and says so.
+- It shows the default device set only, so it is refused with `--device-set` or
+  `TETHER_SIM_DEVICE_SET`, and with a single-use worker, whose simulator has a set of its own.
+
 ### Previews
 
 A Mac can let the fleet page show a small still of each device nobody has taken. It is off by
@@ -398,7 +428,8 @@ doesn't change the holder's picture. These suggestions are not access controls.
 
 Fleet browser streams default to at most 30 fps on Android and an adaptive H.264 target up to
 8 Mbit/s on Android, iOS and iPadOS. See [stream settings on the Mac](remote.md#browsers-and-the-stream)
-to adjust these values or set a resolution limit for every browser.
+to adjust these values or set a resolution limit for every browser. A Mac keeps its limits of frame rate and
+size in [its settings file](fleet-configuration.md#the-picture-a-browser-gets).
 
 ### Device sound
 
@@ -436,7 +467,9 @@ for browser permissions and the additional simulator setup.
   is let in again pairs anew the next time they open a device on that Mac.
 - **One grace period per fleet.** The hub sends its grace period (`--session-grace`) to each Mac
   when the Mac connects, and the Mac uses it instead of its own option. A Mac that is not joined
-  uses `tether serve --session-grace`.
+  uses `tether serve --session-grace`. A Mac that the hub counts as gone, after 45 seconds of
+  silence, keeps its sessions for this long all the same: see
+  [the two graces](fleet-configuration.md#a-lost-connection-and-the-two-graces).
 - **What the hub is told.** Each Mac reports, with each device, whether it is free, held or
   waiting for its person, who holds it (a member by the hub's id, someone at that Mac, or an
   agent), since when and, for a waiting session, until when. A person who paired at the Mac
@@ -462,8 +495,8 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   next." in the device's place and on the fleet page. A person's start goes ahead of an agent's.
   An agent's boot, restart or erase waits the same way, at most 30 seconds: its answer then says
   how long it waited, or, if the Mac is still busy, that nothing was started and to try again in
-  about 30 seconds. A start also waits, with a sentence of its own, while the Mac's memory is at
-  least 95% in use, for at most the same time.
+  about 30 seconds. A start also waits, with a sentence of its own, while the Mac is
+  [short of memory](#when-memory-is-short), for at most the same time.
 - **Fleet flow runs.** Instead of keeping a stopped device in the Mac's queue, the CLI releases
   it and waits between attempts. `--admission-timeout` sets the budget per
   worker (600 seconds by default). See [Run on a fleet](flows.md#run-on-a-fleet) for the limits
@@ -532,6 +565,136 @@ tether status
 start; `tether status --json` has the same under `capacity`, and so does the Mac's entry in
 [`GET /api/fleet`](fleet-api.md#shape-host).
 
+### Devices nobody uses
+
+A Mac can tidy up after itself. Both settings are off until its owner sets them
+([values](fleet-configuration.md#time-disk-and-pressure)):
+
+```sh
+tether serve config set idle-shutdown 30m
+tether serve config set idle-delete 7d
+```
+
+- **`idle-shutdown`** shuts down a simulator or emulator that this `tether serve` started. One that
+  already ran, or that Xcode, Android Studio or a terminal started, keeps running. After a restart of
+  `tether serve` the devices that still run are left alone.
+- **`idle-delete`** deletes a simulator or emulator that Tether made on this Mac: created, copied or
+  duplicated through the page, the `tether` command or an agent. Tether writes down each one as it is
+  made, with its ID, name, folder and creation time. A device that is not in that record, or no longer
+  matches it, is never deleted. Rename a device to keep it.
+- **Unused** means that nobody holds, shows, records, starts, copies or waits for it, in the browser,
+  through an agent or at the hub, and that no agent called a tool on it. Any use starts the time again.
+  Before a deletion the Mac closes the device to everybody and checks all of it again. In a fleet it
+  also asks the hub whether somebody waits for the device. Without an answer, from a hub of an older
+  version for example, the device stays, and the Mac tries again ten minutes later.
+- **A device you use outside Tether** counts as used when that changed its files, as a start in Xcode
+  does. A window of the Tether app or Simulator that only shows a device Tether started here is not
+  seen, so choose `idle-shutdown` with that in mind.
+- The Mac watches a device for at least ten minutes before it deletes it, whatever its record says, so
+  neither a restart nor a clock that jumps costs a device.
+
+The Mac's output names each device it shut down or deleted (`idle_shutdown`, `idle_deleted`), and once,
+with the reason, one it left alone (`idle_kept`). Saved devices and single-use workers have
+[their own rules](fleet-disposable-workers.md); these settings never touch them.
+
+### Shutting everything down
+
+`tether shutdown --all` on the Mac shuts down the simulators and emulators that the running Tether
+started there. It lists them and asks first:
+
+```sh
+tether shutdown --all                  # list, ask, shut down
+tether shutdown --all --yes            # do not ask
+tether shutdown --all --include-held   # also what somebody uses: ends their sessions
+```
+
+- **What somebody uses** is named with who uses it (a person, an agent, a recording or a browser that
+  shows it) and keeps running. `--include-held` ends those sessions first, tells the people on the
+  page and stops what their sessions left running. It always asks, so it needs a terminal and refuses
+  `--yes`. It ends only the uses it listed: a device that somebody else took since keeps running and is
+  named as "in use by someone else now", and the others still shut down. A device you used through an
+  agent or the `tether` command counts as held by an agent until that session ends;
+  `tether release <device>` ends it at once.
+- **What something else started**, such as Xcode, Android Studio or a terminal, is listed separately
+  and never shut down. So is a device from before the last start of `tether serve` or the app.
+- Each device is checked again right before it is shut down. One that was taken, or started again,
+  since the list keeps running and is named with the reason.
+
+`--json` prints what was shut down, skipped, not started here and still running. The exit status is 0
+when every chosen device is off, 1 when one is still running, 4 when you answered no and 7 when nobody
+was at a terminal to ask. The command works on the Mac itself, never over `--url` or through the hub.
+
+### When the disk fills
+
+A Mac keeps 4 GB of its disk free, or as much as its owner says:
+
+```sh
+tether serve config set free-disk 20G
+```
+
+- **Below it, nothing begins that fills the disk**: creating, copying or duplicating a device, building
+  a shared cache, installing an app, a recording or a flow's video, adding media, saving an emulator
+  snapshot, copying files to a device or an app, a file kept for a hold,
+  [a command in an emulator](fleet-device-control.md#run-a-command-in-an-emulator), and a single-use
+  worker. The answer starts with `insufficient_disk`. On this Mac it also says how much is free and
+  how much stays free; through a hub it does not. An install is refused before anyone is asked to
+  approve it.
+- **Nothing that runs is stopped.** A recording goes on, an upload that began finishes, a held device
+  stays held, and a device that is there can still start.
+- **With `idle-delete` on**, the devices it may delete go before their time while the Mac is short of
+  space: the one unused for longest first, one at a time, until there is room. Every other rule above
+  still holds, and a device stays for an hour after its last use, or for `idle-delete` when that is
+  shorter. Anyone who holds a device can fill the disk, so with `idle-delete` on, a device may go an
+  hour after its last use. Rename one that has to stay.
+- The home folder's volume counts, and those of the state folder and the device set where they are on
+  another one; the fullest decides. When the Mac cannot read how much is free, nothing new begins, and
+  nothing is deleted either.
+
+### When memory is short
+
+macOS says how short of memory it is: normal, warning or critical. A Mac that keeps sessions, as every
+Mac of a fleet does, lets device starts wait while the pressure is critical. Its owner can choose:
+
+```sh
+tether serve config set pressure warn
+tether serve config set pressure off
+```
+
+- **A start waits as any other does.** The device's place says "This Mac is short of memory; your device
+  starts as soon as some is free, within a minute." A person's start goes ahead after that minute. An
+  agent's is refused after 30 seconds with an answer that starts with `low_memory`, and nothing was
+  started. A booking waits in the hub's queue and names `low_memory` in `code`.
+- **Nothing that runs is stopped**, and a device that already runs can be taken and used.
+- Where macOS does not say how short memory is, starts wait at 95% of memory in use.
+- `warn` is early: macOS reports a warning on many busy Macs that still have room. For an amount of
+  memory to keep free, use [`reserve-memory`](#limits-of-a-mac).
+
+Devices that a [warm worker](fleet-disposable-workers.md) starts ahead of a booking have limits of their
+own, `warm-pressure` and `warm-free-memory`, so that a booking somebody waits for goes first:
+
+```sh
+tether serve config set warm-pressure warn
+tether serve config set warm-free-memory 20
+```
+
+### A command that takes too long
+
+Every tool has a limit of its own, which fits what it does: a launch waits 30 seconds for the app to
+draw, a wait as long as it was asked to. The owner of a Mac can set one more above them all:
+
+```sh
+tether serve config set command-timeout 2m
+```
+
+- **It counts one command on one device**, and the time it waits for its turn there. In a batch or a
+  flow, every step counts by itself. The time a person takes to approve a command does not count.
+- **At the limit the command is stopped.** A gesture lifts its fingers. The answer says that the command
+  may have taken effect, so look at the device before you repeat it; through a hub the code is
+  `outcome_unknown`. An install may still finish on the device.
+- **Not counted**: starting, restarting, erasing and shutting down a device, giving it back, ending a
+  recording, and an Xcode build. Starts have
+  [limits of their own](fleet-configuration.md#limits-on-what-runs).
+
 ### Service tiers of a Mac
 
 A simulator can start with fewer background services: `stock`, `lean` or `slim`
@@ -548,11 +711,44 @@ tether serve config set slim-keep push,photos
   --service-tier slim` marks such a device `incompatible` and names what is missing.
 - A Mac that gets such a request anyway, from an older client for example, refuses before it starts,
   restarts or shuts down anything, with the reason `service_tier_unavailable`.
-- Android, and iOS or iPadOS before 18.5, have `stock` only. A run that asks for `lean` or `slim` uses
-  `stock` there and says so. Add `--strict-tier` to leave those devices out.
+- iOS and iPadOS before 18.5 have `stock` only, and so do Android emulators until the Mac's owner
+  [lets a start choose for them](#service-tiers-of-android-emulators). A run that asks for `lean` or
+  `slim` uses such a device as it is and says so. Add `--strict-tier` to leave those devices out.
 - What a start gets, first match: the tier it asks for, Restart as Slim or Full, the way chosen for this
   simulator before (if the Mac still accepts it), `service-tier`, and last the Slim Simulators setting.
 - `service-tiers` without `stock` needs a `service-tier`, since a plain start would otherwise be refused.
+
+#### Service tiers of Android emulators
+
+An Android emulator can start without the Google apps that came with its system image and that an app
+under test rarely needs. That changes what is on the emulator, so it is off until the Mac's owner
+chooses it, apart from the choice for simulators:
+
+```sh
+tether serve config set android-service-tier lean
+```
+
+- **The value** is the tier of a start that names none, and lets a request name another one of
+  `service-tiers`. `stock` starts emulators with all their apps and only lets a request choose. `off`,
+  the default, refuses a request for a tier.
+- **`lean` and `slim` are the same** on Android. Both turn off, where the image has them, the Google
+  app with the assistant, Maps, Photos, Gmail, Calendar, YouTube, YouTube Music, Drive, Digital
+  Wellbeing and Android Auto. Play services, Play Store, WebView, Chrome, the launcher, the keyboards
+  and the contacts, phone and messages apps stay on, and so does any app that is the emulator's
+  launcher, keyboard, WebView or package installer.
+- **`--keep`** leaves some of them on: `assistant`, `maps`, `photos`, `mail`, `calendar`, `youtube`,
+  `music`, `drive`, `wellbeing`, `car`. A device without a feature you name, such as an emulator asked
+  to keep `push`, does not fit. `--except` is for simulators only.
+- **It is done before the device is offered**, after Android has started, and checked. A start that
+  asked for a tier the emulator did not take fails, with the apps back on. The Mac's own choice does
+  not stop a start; the device's row says how it runs.
+- **The apps stay off over a restart of Android**, and in the state the emulator saves. The next start
+  by Tether that does not ask for the tier turns them on again, also after you set the option to `off`.
+  An app that somebody else turned off is left alone. An emulator that already runs is not changed.
+- **A disposable worker's emulator** is nobody's own, so a request may always choose its tier. It takes
+  `--android-service-tier` too, as an option, a variable or from the file in its state folder: `lean`
+  starts each new device so, and `off` refuses requests.
+  [A worker on a Linux machine](fleet-configuration.md#an-android-worker-without-a-mac) offers no tiers.
 
 ### Ending a session from the hub
 

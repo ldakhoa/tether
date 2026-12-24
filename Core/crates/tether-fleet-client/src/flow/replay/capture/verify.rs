@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use rmcp::model::CallToolResult;
 use serde::Deserialize;
@@ -11,13 +12,35 @@ use tokio_util::sync::CancellationToken;
 use super::super::{
     Bindings, Exchange, FleetPolicy, Flow, MAX_SOURCE, disposable_build, run_connected,
 };
-use super::{Capture, contains_private, effects, response, screen, sensitive, snapshot};
+use super::{Capture, contains_private, effects, screen, sensitive, snapshot};
 use tether_core::flow::Problem;
 
 /// What the two replays reset, written at the top of the flow so a reader of the file knows what
 /// it assumes.
 const RESET_HEADER: &str = "# Reset before each replay: the app's data, and the emulator's airplane mode or the simulator's\n# keyboard language. Not reset: other apps and settings, permissions and the iOS keychain.\n";
 const RESET: &str = "Before app approval, replay turns off Android emulator airplane mode or forgets the simulator’s last keyboard language for the next launch on iOS and iPadOS. Only the selected app's data is cleared with Mac approval. Other settings, other apps and the iOS keychain are not reset.";
+
+/// The same for a verification that asked for a new device each time.
+const NEW_DEVICE_HEADER: &str = "# Reset before each replay: a new device. Each one was a disposable device of the same pool that\n# nobody had used, with this build installed. A replay by run_flow or flow run without --reset device\n# clears the app's data only.\n";
+const NEW_DEVICE: &str = "With reset device, each replay runs on another disposable device of the same pool, which nobody has used: the build is installed on it after Mac approval, and the app's data is cleared before its first launch. The device held before is let go only once the new one is ready. The apps, accounts and settings of a baseline are part of every device made from it.";
+
+/// The longest a verification looks for a free device before each replay.
+const LONGEST_WAIT_SECONDS: u64 = 120;
+
+/// Puts another device with this build of the app in the place of the held one. The held one stays
+/// when it fails, with the reason for the person.
+pub(crate) type Renew<'call> = dyn FnMut(i64, &str) -> Result<(), String> + 'call;
+
+/// What a verification resets before each replay.
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Reset {
+    /// The app's data on the held device.
+    #[default]
+    App,
+    /// Everything: each replay gets a new disposable device.
+    Device,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct WatchPass {
@@ -69,6 +92,9 @@ impl WatchPass {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Selection {
+    reset: Reset,
+    #[serde(rename = "waitSeconds")]
+    wait: Option<u64>,
     name: Option<String>,
     from: Option<usize>,
     to: Option<usize>,
@@ -96,6 +122,14 @@ impl Selection {
         [self.drop.len(), self.expect.len(), self.secrets.len()]
             .into_iter()
             .all(|count| count <= super::MAX_STEPS)
+            && self.wait.is_none_or(|seconds| {
+                seconds <= LONGEST_WAIT_SECONDS && self.reset == Reset::Device
+            })
+    }
+
+    /// How long to look for a free device before each replay, when each gets a new one.
+    pub(crate) fn new_device(&self) -> Option<Duration> {
+        (self.reset == Reset::Device).then(|| Duration::from_secs(self.wait.unwrap_or_default()))
     }
 }
 
@@ -398,20 +432,48 @@ impl Capture {
         &mut self,
         selection: Selection,
         cancel: &CancellationToken,
-        mut watch: impl FnMut() -> Option<WatchPass>,
+        watch: impl FnMut() -> Option<WatchPass>,
         call: &mut Exchange<'_>,
     ) -> CallToolResult {
+        super::response(self.verify_on(selection, cancel, watch, None, call))
+    }
+
+    /// [`Self::verify`], with each replay on the device that `renew` puts in place of the held
+    /// one.
+    pub(crate) fn verify_on(
+        &mut self,
+        selection: Selection,
+        cancel: &CancellationToken,
+        watch: impl FnMut() -> Option<WatchPass>,
+        renew: Option<&mut Renew<'_>>,
+        call: &mut Exchange<'_>,
+    ) -> Value {
+        let new_device = renew.is_some();
+        let mut data = self.replay_twice(selection, cancel, watch, renew, call);
+        if new_device && data["resetNote"].is_string() {
+            data["reset"] = json!("device");
+            data["resetNote"] = json!(NEW_DEVICE);
+        }
+        data
+    }
+
+    fn replay_twice(
+        &mut self,
+        selection: Selection,
+        cancel: &CancellationToken,
+        mut watch: impl FnMut() -> Option<WatchPass>,
+        mut renew: Option<&mut Renew<'_>>,
+        call: &mut Exchange<'_>,
+    ) -> Value {
         let mut recipe = match self.select(selection) {
             Ok(recipe) => recipe,
-            Err(reason) => return response(reason),
+            Err(reason) => return reason,
         };
         if let Some(size) = &recipe.viewport
             && snapshot(call).map(|tree| screen::viewport(&tree))
                 != serde_json::from_value::<[f64; 2]>(size.clone()).ok()
         {
-            return response(failed(
-                "Viewport mismatch or unknown screen size. No reset attempted.",
-            ));
+            return failed("Viewport mismatch or unknown screen size. No reset attempted.");
         }
         self.attempts += 1;
         let mut improved = recipe.document.clone();
@@ -419,9 +481,14 @@ impl Capture {
         let mut original: Option<WatchPass> = None;
         for pass in 0..2 {
             let header = format!(
-                "# MCP capture verified on try {} ({} recorded steps).\n{RESET_HEADER}",
+                "# MCP capture verified on try {} ({} recorded steps).\n{}",
                 self.attempts,
-                self.steps.len()
+                self.steps.len(),
+                if renew.is_some() {
+                    NEW_DEVICE_HEADER
+                } else {
+                    RESET_HEADER
+                }
             );
             let comments = recipe
                 .notes
@@ -446,9 +513,15 @@ impl Capture {
                     if let Some(first) = original {
                         first.passed(call, None);
                     }
-                    return response(failed(message));
+                    return failed(message);
                 }
             };
+            if let Some(renew) = renew.as_deref_mut() {
+                let app = flow.app_id.as_deref().unwrap_or_default();
+                if let Err(reason) = renew(recipe.build, app) {
+                    return failed(&reason);
+                }
+            }
             // A draft may be resumed on another hold. Recheck the new
             // target before both passes of a clean capture.
             if let Some(build) = self.reset_build
@@ -458,9 +531,9 @@ impl Capture {
                 if let Some(first) = original {
                     first.passed(call, None);
                 }
-                return response(failed(
+                return failed(
                     "Cannot confirm the disposable target and original build for this pass. No reset attempted for this pass.",
-                ));
+                );
             }
             let policy = FleetPolicy {
                 build_id: Some(recipe.build),
@@ -471,9 +544,7 @@ impl Capture {
             if let Some(group) = live
                 && group.start(call, &flow, self.attempts, pass > 0).is_err()
             {
-                return response(failed(
-                    "Watch connection lost. No reset attempted for this replay.",
-                ));
+                return failed("Watch connection lost. No reset attempted for this replay.");
             }
             let mut before = None;
             let mut unavailable = None;
@@ -535,7 +606,7 @@ impl Capture {
                     if let Some(group) = live {
                         group.finish(call, Outcome::Unavailable {});
                     }
-                    return response(failed(&reason));
+                    return failed(&reason);
                 }
             };
             if let Some(problem) = case.problem {
@@ -559,13 +630,13 @@ impl Capture {
                 let mut data = failed(reason);
                 data["step"] = json!(number);
                 data["flowStep"] = json!(index + 1);
-                return response(data);
+                return data;
             }
             if pass == 1 {
                 if let Some(group) = live {
                     group.passed(call, Some(&yaml));
                 }
-                return response(json!({"verified":true,"yaml":yaml,"resetNote":RESET}));
+                return json!({"verified":true,"yaml":yaml,"resetNote":RESET});
             }
             original = live;
             if observed.values().any(|change| !change.is_null()) {
@@ -575,6 +646,6 @@ impl Capture {
             }
             recipe.document = improved.clone();
         }
-        response(failed("Verification incomplete."))
+        failed("Verification incomplete.")
     }
 }

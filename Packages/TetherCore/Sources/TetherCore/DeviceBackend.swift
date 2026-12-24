@@ -57,6 +57,9 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// The folder on this Mac that holds the device's files (an Android emulator's `.avd`
     /// folder), for Show in Finder; nil when the backend has none to show.
     func deviceFolder(_ id: DeviceID) async -> URL?
+    /// What tells this device from a later one with its id or name; nil when the backend cannot
+    /// say, and then Tether never deletes the device by itself.
+    func deviceFootprint(_ id: DeviceID) async -> DeviceFootprint?
     /// What Edit… shows for a stopped Android emulator: the settings in its `config.ini`.
     func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration
     /// Writes the settings that differ from the emulator's current ones to its `config.ini`, for
@@ -136,6 +139,8 @@ extension DeviceBackend {
     }
 
     public func deviceFolder(_ id: DeviceID) async -> URL? { nil }
+
+    public func deviceFootprint(_ id: DeviceID) async -> DeviceFootprint? { nil }
 
     public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
         throw DeviceError.unsupported("editing devices")

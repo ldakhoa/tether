@@ -8,6 +8,11 @@ and the people on the team open one address to see every Mac and its devices, th
 in Tether's browser page, which the hub serves. Nobody needs to reach a Mac directly: the Macs
 dial the hub, so they can sit behind a home router or an office firewall.
 
+A Mac offers devices in two ways. It shares the ones it has: its simulators, its emulators and, if its
+owner allows it, its real devices. Or it runs [disposable workers](fleet-disposable-workers.md), which
+give each booking a new simulator or emulator and delete it afterwards. Those devices wait ready, made
+from a baseline, or are [made for the booking](fleet-cli.md#have-a-device-made) that asks for them.
+
 The hub is `tether-hub`, built from `Core/crates/tether-hub`. It runs on macOS or Linux and has no
 dependencies besides itself. The `tether` command runs the same hub as `tether hub`, with the same
 commands, options and environment variables, so wherever this guide says `tether-hub`, `tether
@@ -22,6 +27,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 
 ## Guides
 
+- [Lend and borrow devices](fleet-lend-and-borrow.md): start here. One command lends a Mac's
+  simulators and emulators, one gets a device of your own by its name, and one gives it back.
 - [Share simulators with your team](team-simulators.md): set up a first fleet or join one, and
   test a build.
 - [Running the hub](fleet-hub.md): start the hub, its settings, HTTPS and the container image.
@@ -34,6 +41,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
   limit them by pool and watch them.
 - [Files and ports of a held device](fleet-files-and-ports.md): keep files on the Mac for one hold,
   copy them into apps, photos and installs, and reach a development server from the device.
+- [The lease channel](fleet-lease-channel.md): the format of the second connection of a hold, for a
+  program that opens it itself, with a Node.js example.
 - [Capacity and single-use workers](fleet-disposable-workers.md): limit simultaneous workers and
   run clean, disposable ones.
 - [Using a device in the browser](fleet-sessions.md): open a device, one person per device, and
@@ -60,6 +69,22 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 - [Videos on flow reports](run-videos.md): attach a silent video to each flow in a report.
 - [Review webhooks](review-hooks.md): notify a service when a build's review changes.
 - [Remote control](remote.md): the browser page of a single Mac, without a hub.
+
+## What each system can do
+
+| In a fleet | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Run the hub | Yes | Yes | No |
+| Lend iOS, iPadOS and other Apple simulators | Yes | No | No |
+| Lend Android emulators to people in a browser | Yes | No | No |
+| Lend Android emulators to agents and CI | Yes | Yes, a new one for each lease | No |
+| Lend real iPhones, iPads and Android phones | Yes | No | No |
+| Run `tether-fleet`, for scripts, CI and agents | Yes | Yes | No |
+| Open the fleet page and use a device in a browser | Yes | Yes | Yes |
+
+On Linux, the hub and `tether-fleet` are built from source, and the hub also runs from its
+[container image](fleet-hub.md#in-a-container). From Windows, a script can still call [the hub's
+HTTP API](fleet-api.md).
 
 ## Requirements
 

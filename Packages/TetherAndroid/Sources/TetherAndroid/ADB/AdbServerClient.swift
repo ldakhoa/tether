@@ -96,13 +96,21 @@ final class AdbServerClient: Sendable {
     let port: Int
     private let adbExecutable: @Sendable () -> URL?
     private let startLock = Mutex<Bool>(false)
+    private let refused: @Sendable () -> Void
+    private let accepted: @Sendable () -> Void
+    /// Whether the last answer on the port was not an adb server's.
+    private let isRefused = Mutex(false)
 
     init(
         port: Int = AdbServerClient.defaultPort(),
-        adbExecutable: @escaping @Sendable () -> URL? = { AndroidSDK.locateAdb() }
+        adbExecutable: @escaping @Sendable () -> URL? = { AndroidSDK.locateAdb() },
+        refused: @escaping @Sendable () -> Void = {},
+        accepted: @escaping @Sendable () -> Void = {}
     ) {
         self.port = port
         self.adbExecutable = adbExecutable
+        self.refused = refused
+        self.accepted = accepted
     }
 
     static func defaultPort(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
@@ -122,6 +130,9 @@ final class AdbServerClient: Sendable {
     func ensureServerRunning() async throws {
         if LoopbackSocket.isListening(port: port) { return }
         guard let adb = adbExecutable() else {
+            if let problem = AndroidSDK.namedAdbProblem() {
+                throw DeviceError.backendUnavailable("\(problem.reason) \(problem.recovery)")
+            }
             throw DeviceError.backendUnavailable(
                 "Android platform-tools (adb) is not installed, so real Android devices cannot be discovered."
             )
@@ -181,7 +192,7 @@ final class AdbServerClient: Sendable {
             defer { socket.close() }
             socket.setReadTimeout(.seconds(5))
             try Self.sendRequest("host:devices-l", on: socket)
-            try Self.expectOkay(on: socket)
+            try self.expectAdbServer(on: socket)
             let payload = try Self.readLengthPrefixed(on: socket)
             return String(decoding: payload, as: UTF8.self)
         }
@@ -201,7 +212,7 @@ final class AdbServerClient: Sendable {
                     socket.setReadTimeout(.seconds(5))
                     do {
                         try Self.sendRequest("host:track-devices-l", on: socket)
-                        try Self.expectOkay(on: socket)
+                        try self.expectAdbServer(on: socket)
                         socket.setReadTimeout(nil)
                         return socket
                     } catch {
@@ -319,8 +330,25 @@ final class AdbServerClient: Sendable {
         try socket.write(encodeRequest(command))
     }
 
-    private static func expectOkay(on socket: LoopbackSocket) throws {
+    /// The first answer on a connection for the list of devices. An adb server says OKAY or FAIL;
+    /// anything else comes from another program that has its port, which is told once, and so is
+    /// the first answer of a server after it.
+    private func expectAdbServer(on socket: LoopbackSocket) throws {
         let status = try socket.readExactly(4)
+        let isAdb = ["OKAY", "FAIL"].contains(String(decoding: status, as: UTF8.self))
+        let isNew = isRefused.withLock { isRefused in
+            defer { isRefused = !isAdb }
+            return isRefused == isAdb
+        }
+        if isNew { isAdb ? accepted() : refused() }
+        try Self.check(status, on: socket)
+    }
+
+    private static func expectOkay(on socket: LoopbackSocket) throws {
+        try check(socket.readExactly(4), on: socket)
+    }
+
+    private static func check(_ status: Data, on socket: LoopbackSocket) throws {
         let code = String(decoding: status, as: UTF8.self)
         if code == "OKAY" { return }
         if code == "FAIL" {

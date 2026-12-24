@@ -141,12 +141,16 @@ impl SignInProxy {
         match config::read(&self.folder) {
             Ok(Some(rules)) => {
                 self.apply(rules);
-                crate::log("applied the changed sign-in-proxy.json");
+                crate::log_open(
+                    crate::LogLevel::Info,
+                    "applied the changed sign-in-proxy.json",
+                );
             }
             Ok(None) => {
                 let mut current = lock(&self.current);
                 if current.rules.take().is_some() {
-                    crate::log(
+                    crate::log_open(
+                        crate::LogLevel::Info,
                         "sign-in-proxy.json was removed: nobody new signs in through the proxy",
                     );
                 }
@@ -156,7 +160,7 @@ impl SignInProxy {
             Err(message) => {
                 let mut current = lock(&self.current);
                 current.damaged = current.rules.is_some();
-                crate::log(&format!(
+                crate::log_warn(&format!(
                     "{message} The hub keeps the last good settings for the sessions that exist and opens no new ones through the proxy until the file is fixed."
                 ));
             }

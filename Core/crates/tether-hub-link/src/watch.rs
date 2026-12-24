@@ -101,6 +101,7 @@ enum Action {
     OpenUrl,
     Rotate,
     Fold,
+    Network,
     Back,
     Visible,
     Absent,

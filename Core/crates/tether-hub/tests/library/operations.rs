@@ -1,12 +1,16 @@
 //! The operational history routes: who may read them, and what they answer.
 use super::*;
+use crate::support::{Listener, PageServer, StandIn};
 
-const ROUTES: [&str; 4] = [
+const ROUTES: [&str; 5] = [
     "/api/operations/events",
     "/api/operations/events?format=csv",
     "/api/operations/bookings",
     "/api/operations/usage?since=24h&by=token",
+    "/api/operations/bookings?format=csv",
 ];
+/// The events as they happen. The answer has no end, so it is not among the others.
+const STREAM: &str = "/api/operations/events/stream";
 
 async fn bearer(fleet: &Fleet, token: &str, path: &str) -> Answer {
     let header = format!("Bearer {token}");
@@ -58,6 +62,8 @@ async fn only_administrators_and_operations_tokens_read_the_operational_history(
         csv.text()
     );
     assert!(csv.text().contains("hub.started"), "{}", csv.text());
+    let table = fleet.get(ROUTES[4], &admin).await.text();
+    assert!(table.starts_with("list,booking,status,"), "{table}");
     let usage = ok(fleet.get(ROUTES[3], &admin).await);
     assert_eq!(usage["by"], "token");
     assert_eq!(usage["minimumSamples"], 5);
@@ -66,7 +72,7 @@ async fn only_administrators_and_operations_tokens_read_the_operational_history(
     let developer = colleague(&fleet, &admin, "developer").await;
     let viewer = colleague(&fleet, &admin, "viewer").await;
     for cookie in [&developer, &viewer] {
-        for path in ROUTES {
+        for path in ROUTES.into_iter().chain([STREAM]) {
             assert_eq!(fleet.get(path, cookie).await.status, StatusCode::FORBIDDEN);
         }
     }
@@ -76,7 +82,7 @@ async fn only_administrators_and_operations_tokens_read_the_operational_history(
         secret(token(&fleet, &admin, json!({"devices":true})).await),
     ];
     for other in &others {
-        for path in ROUTES {
+        for path in ROUTES.into_iter().chain([STREAM]) {
             assert_eq!(
                 bearer(&fleet, other, path).await.status,
                 StatusCode::FORBIDDEN
@@ -87,10 +93,13 @@ async fn only_administrators_and_operations_tokens_read_the_operational_history(
         bearer(&fleet, "thub_api_nothing", ROUTES[0]).await.status,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        fleet.get(ROUTES[0], "").await.status,
-        StatusCode::UNAUTHORIZED
-    );
+    for path in [ROUTES[0], STREAM] {
+        assert_eq!(
+            fleet.get(path, "").await.status,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
 
     // Only an administrator can make an operations token, and it carries no other scope.
     assert_eq!(
@@ -173,6 +182,172 @@ async fn an_operations_token_ends_when_its_owner_stops_being_an_administrator() 
             "{later}"
         );
     }
+}
+
+async fn listen(fleet: &Fleet, token: &str, query: &str, last: Option<&str>) -> Listener {
+    let bearer = format!("Bearer {token}");
+    let mut headers = vec![("authorization", bearer.as_str())];
+    headers.extend(last.map(|id| ("last-event-id", id)));
+    fleet.listen(&format!("{STREAM}{query}"), &headers).await
+}
+
+/// The places of the events a listener was sent, in the history.
+fn places(listener: &Listener) -> Vec<i64> {
+    (listener.whole().lines())
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| {
+            let entry: Value = serde_json::from_str(data).unwrap();
+            entry["sequence"].as_i64().unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_listener_hears_of_an_event_as_it_happens_and_goes_on_after_a_restart() {
+    let mut fleet = Fleet::start("operations-stream").await;
+    let admin = admin(&fleet).await;
+    let key = secret(token(&fleet, &admin, json!({"operations":true})).await);
+    let mut everything = listen(&fleet, &key, "", None).await;
+    assert_eq!(everything.status, StatusCode::OK);
+    assert_eq!(everything.headers["content-type"], "text/event-stream");
+    everything.until("\"hub.started\"").await;
+    let mut chosen = listen(&fleet, &key, "?event=worker.connected&format=text", None).await;
+    assert_eq!(chosen.status, StatusCode::OK);
+
+    // Both are told of a Mac that comes, without asking again.
+    let page = PageServer::start("studio").await;
+    let mac = fleet.add_mac("Studio Mac");
+    let connector = fleet
+        .connect(&mac, &page, StandIn::new("Test iPhone"))
+        .await;
+    everything.until("\"worker.connected\"").await;
+    chosen.until("\"worker.connected\"").await;
+    assert_eq!(places(&chosen).len(), 1, "{}", chosen.text);
+    assert!(chosen.text.contains("\"text\":\""), "{}", chosen.text);
+    connector.stop().await;
+    everything.until("\"worker.disconnected\"").await;
+    let last = everything.last_event();
+    let heard = places(&everything);
+    assert!(heard.is_sorted_by(|a, b| a < b), "{heard:?}");
+
+    fleet.restart().await;
+    everything.ended().await;
+    let mut again = listen(&fleet, &key, "", Some(&last)).await;
+    assert_eq!(again.status, StatusCode::OK);
+    again.until("\"hub.started\"").await;
+    let since = places(&again);
+    let newest = heard.iter().max();
+    assert!(
+        since.iter().min() > newest,
+        "{since:?} after {newest:?}: {}",
+        again.text
+    );
+    // Nothing between the two connections is missing.
+    let list = ok(bearer(&fleet, &key, &format!("{}?after={last}", ROUTES[0])).await);
+    let kept: Vec<i64> = (list["entries"].as_array().unwrap().iter())
+        .map(|entry| entry["sequence"].as_i64().unwrap())
+        .collect();
+    assert!(kept.starts_with(&since), "{since:?} of {kept:?}");
+
+    for (query, last, status) in [
+        ("?lines=0", None, StatusCode::BAD_REQUEST),
+        ("?format=csv", None, StatusCode::BAD_REQUEST),
+        ("", Some("yesterday"), StatusCode::BAD_REQUEST),
+        ("", Some("0000000000000000:1"), StatusCode::GONE),
+    ] {
+        let refused = listen(&fleet, &key, query, last).await;
+        assert_eq!(refused.status, status, "{query} {last:?}");
+    }
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn one_person_has_a_few_listeners_and_whoever_leaves_makes_room() {
+    let mut fleet = Fleet::start("operations-listeners").await;
+    let admin = admin(&fleet).await;
+    let key = secret(token(&fleet, &admin, json!({"operations":true})).await);
+    let cookie = [("cookie", admin.as_str())];
+    // A token listens for its owner, so the two of them share the places.
+    let mut listening = Vec::new();
+    for _ in 0..2 {
+        listening.push(fleet.listen(STREAM, &cookie).await);
+        listening.push(listen(&fleet, &key, "", None).await);
+    }
+    assert!(listening.iter().all(|one| one.status == StatusCode::OK));
+    assert_eq!(
+        fleet.listen(STREAM, &cookie).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        listen(&fleet, &key, "", None).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // The list itself has no such limit.
+    ok(fleet.get(ROUTES[0], &admin).await);
+    drop(listening.pop());
+    crate::support::eventually("there is room again", async || {
+        fleet.listen(STREAM, &cookie).await.status == StatusCode::OK
+    })
+    .await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn a_stream_closes_with_the_token_the_session_and_the_role_behind_it() {
+    let mut fleet = Fleet::start("operations-stream-ends").await;
+    let admin = admin(&fleet).await;
+    let second = colleague(&fleet, &admin, "qa").await;
+    let person = ok(fleet.get("/api/account", &second).await)["profile"]["id"].clone();
+    let role = async |role: &str| {
+        let change = json!({"action":"role","id":person,"role":role});
+        ok(send(&fleet, &admin, "POST", "/api/account", change).await);
+    };
+    let sign_in = async || {
+        let fields = json!({"action":"sign_in","email":"qa@example.com",
+            "password":"correct horse passing"});
+        session(send(&fleet, "", "POST", "/api/account", fields).await)
+    };
+    let follow = async |cookie: &str| {
+        let listener = fleet.listen(STREAM, &[("cookie", cookie)]).await;
+        assert_eq!(listener.status, StatusCode::OK);
+        listener
+    };
+    role("admin").await;
+    let second = sign_in().await;
+
+    let mut open = follow(&second).await;
+    ok(send(&fleet, &second, "POST", "/api/leave", json!({})).await);
+    open.ended().await;
+
+    let second = sign_in().await;
+    let key = secret(token(&fleet, &second, json!({"operations":true})).await);
+    let mut by_cookie = follow(&second).await;
+    let mut by_token = listen(&fleet, &key, "", None).await;
+    assert_eq!(by_token.status, StatusCode::OK);
+    role("viewer").await;
+    by_cookie.ended().await;
+    by_token.ended().await;
+
+    let made = ok(token(&fleet, &admin, json!({"operations":true})).await);
+    let mut own = listen(&fleet, made["token"].as_str().unwrap(), "", None).await;
+    let mut other = follow(&admin).await;
+    let listed = ok(fleet.get("/api/account", &admin).await);
+    let listed = (listed["tokens"].as_array().unwrap().iter())
+        .find(|token| token["operations"] == true)
+        .unwrap()["id"]
+        .clone();
+    let revoke = json!({"action":"revoke","id":listed});
+    ok(send(&fleet, &admin, "POST", "/api/account", revoke).await);
+    own.ended().await;
+    // The one of the session that made the token goes on.
+    let page = PageServer::start("studio").await;
+    let mac = fleet.add_mac("Studio Mac");
+    let connector = fleet
+        .connect(&mac, &page, StandIn::new("Test iPhone"))
+        .await;
+    other.until("\"worker.connected\"").await;
+    connector.stop().await;
+    fleet.stop().await;
 }
 
 /// The lookup of the hub before the operational history, which knew no `operations` field and
@@ -702,6 +877,7 @@ async fn a_workers_first_and_last_events_reach_the_hub() {
         device: Some(device(n)),
         reason: None,
         count: None,
+        more: None,
     };
     let connector =
         tether_hub_link::Connector::start(config, crate::support::StandIn::new("Test iPhone"))
@@ -779,6 +955,12 @@ async fn slow_starts_cleanup_drivers_and_idle_use_are_typed_events() {
         ),
         (HostEventKind::Recovered, "device.recovered", None, None),
         (
+            HostEventKind::BaselineSaveEnded,
+            "baseline.save_ended",
+            Some("not_quiet"),
+            None,
+        ),
+        (
             HostEventKind::RecoveryFailed,
             "device.recovery_failed",
             None,
@@ -803,6 +985,18 @@ async fn slow_starts_cleanup_drivers_and_idle_use_are_typed_events() {
             Some("slim"),
             Some(7),
         ),
+        (
+            HostEventKind::CleanupStalled,
+            "cleanup.stalled",
+            Some("shutdown"),
+            None,
+        ),
+        (
+            HostEventKind::CreationStalled,
+            "device.creation_stalled",
+            Some("clone"),
+            None,
+        ),
     ];
     for (kind, _, reason, count) in sent {
         connector.report_event(HostEvent {
@@ -811,6 +1005,7 @@ async fn slow_starts_cleanup_drivers_and_idle_use_are_typed_events() {
             device: Some(device(1)),
             reason: reason.map(str::to_owned),
             count,
+            more: None,
         });
     }
     // A sentence or a path in place of a code is left out.
@@ -820,6 +1015,7 @@ async fn slow_starts_cleanup_drivers_and_idle_use_are_typed_events() {
         device: Some(device(2)),
         reason: Some("/Users/someone/Devices".into()),
         count: None,
+        more: None,
     });
     for (_, name, reason, count) in sent {
         let wanted = if name == "device.boot_stalled" { 2 } else { 1 };

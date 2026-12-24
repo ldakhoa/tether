@@ -397,6 +397,13 @@ fn each_kind_is_raised_from_its_event_or_the_live_fleet() {
     watch.event(Event::DiskPressure, PRESSURE_FOR - 60, &disk);
     mac(&mut watch, Event::MemoryPressure, 0, "b", Some("warning"));
     mac(&mut watch, Event::MemoryPressure, 60, "b", Some("critical"));
+    let mut pool = Detail::mac("a", Some("Studio Mac")).number(2);
+    pool.more.pool = Some("pool-1".into());
+    pool.more.baseline = Some("shop@1".into());
+    watch.event(Event::TargetMissed, 1, &pool);
+    device.more.pool = Some("pool-1".into());
+    device.more.slot = Some(3);
+    watch.event(Event::DeviceForeignState, 1, &device);
     watch.event(
         Event::ReloadFailed,
         1,
@@ -445,6 +452,62 @@ fn each_kind_is_raised_from_its_event_or_the_live_fleet() {
     let lost = Subject::mac("a", Some("Studio Mac")).part("00000000-0000-0000-0000-00000000A001");
     assert!(raised.contains(&(Kind::DeviceLost, lost.clone(), None)));
     assert!(raised.contains(&(Kind::CleanupUnconfirmed, lost, None)));
+}
+
+/// The workers of a pool share its events, and any of them may bring one: the alert is about the
+/// pool, and the same thing from another worker is no second alert.
+#[test]
+fn an_alert_about_a_pool_names_the_pool_the_slot_and_what_it_is_about() {
+    let config = config(&format!(
+        r#"{{"destinations": [{}, {}]}}"#,
+        r#"{"name": "slack", "type": "slack", "url": "https://hooks.example.com/services/x", "events": ["*"]}"#,
+        r#"{"name": "hook", "type": "webhook", "url": "https://alerts.example.com/in", "events": ["*"], "secret_file": "hook.secret"}"#
+    ));
+    let mut database = database();
+    let mut watch = Watch::default();
+    for worker in ["a", "b"] {
+        let mut detail = Detail::mac(worker, Some("worker-1"));
+        detail.more.pool = Some("pool-1".into());
+        detail.more.baseline = Some("shop@1".into());
+        watch.event(Event::TargetMissed, 1, &detail.clone().number(2));
+        detail.more.baseline = None;
+        detail.more.slot = Some(3);
+        detail.device = Some("00000000-0000-0000-0000-00000000A001".into());
+        watch.event(Event::PurgeFailed, 1, &detail);
+        watch.event(Event::DeviceForeign, 1, &detail);
+    }
+    round(
+        &mut watch,
+        &mut database,
+        &config,
+        &mut Budget::default(),
+        100,
+        &studio(Some(0), true, 0),
+    );
+    let sent = queued(&database);
+    assert_eq!(sent.len(), 6, "{sent:?}");
+    let text: Vec<_> = sent.iter().filter_map(|m| m["text"].as_str()).collect();
+    assert!(text.iter().any(|text| text.contains("shop@1")), "{text:?}");
+    let slot = "slot 3 in the worker pool of worker-1";
+    assert_eq!(text.iter().filter(|text| text.contains(slot)).count(), 2);
+    let hook = |alert: &str| {
+        let found = sent.iter().find(|m| m["alert"] == alert);
+        found.unwrap_or_else(|| panic!("{alert}: {sent:?}")).clone()
+    };
+    let target = hook("pool.below-target");
+    assert_eq!(target["baseline"], "shop@1");
+    assert_eq!(
+        (&target["count"], &target["pool"]),
+        (&json!(2), &json!("pool-1"))
+    );
+    assert!(target["device"].is_null() && target["slot"].is_null());
+    for alert in ["cleanup.unconfirmed", "device.foreign"] {
+        assert_eq!(hook(alert)["slot"], 3);
+        assert_eq!(
+            hook(alert)["device"],
+            "00000000-0000-0000-0000-00000000A001"
+        );
+    }
 }
 
 #[test]
@@ -970,6 +1033,7 @@ fn alerts_carry_no_member_content_token_or_address() {
         actor: Some("MARK-member@example.com".into()),
         reason: Some("MARK-reason".into()),
         number: Some(2),
+        ..Detail::default()
     };
     // Only an expired token is reported, so that event needs its real reason.
     let refused = detail.clone().reason("token-expired");
@@ -1942,7 +2006,11 @@ fn give_token_an_end(folder: &Path, record: &crate::store::HostRecord, expires: 
                     "hash": record.token_hash, "host": record.id, "write": false,
                     "expires": expires}],
     }], "links": [], "workspace": ""});
-    std::fs::write(&file, serde_json::to_vec(&fleet).unwrap()).unwrap();
+    // Replace the file as the hub does. Both expiry values can have the same length and
+    // two writes can fall within a single tick of the file system clock.
+    let next = folder.join("hub.next");
+    std::fs::write(&next, serde_json::to_vec(&fleet).unwrap()).unwrap();
+    std::fs::rename(next, file).unwrap();
 }
 
 /// The token of a Mac that is away ends: its offline alert goes without a word, and what it last
