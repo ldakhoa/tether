@@ -1,3 +1,4 @@
+import { FleetTokens } from './FleetTokens.tsx';
 import { KeyRound, Monitor, Plus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -157,13 +158,15 @@ export function Tokens({ settings }: { settings: TokenSettings }) {
     const timer = window.setInterval(() => setNow(Date.now() / 1000), 30000);
     return () => clearInterval(timer);
   }, []);
+  const [removed, remove] = useState<string[]>([]);
   const container = document.getElementById('token-controls');
   if (!container) return null;
-  const visible = filterTokens(settings.items, query, filter, now);
-  const full = settings.items.length >= 100;
+  const items = settings.items.filter(token => !removed.includes(token.id));
+  const visible = filterTokens(items, query, filter, now);
+  const full = items.length >= 100;
   return createPortal(<section aria-labelledby="tokens-title">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 ref={heading} tabIndex={-1} id="tokens-title">Your tokens <span className="text-secondary">{settings.items.length}</span></h2>
+      <h2 ref={heading} tabIndex={-1} id="tokens-title">Your tokens <span className="text-secondary">{items.length}</span></h2>
       <Button id="new-token" ref={trigger} aria-expanded={creating} disabled={pending || full} onClick={() => {
         setConfirm(null);
         setCreating(!creating);
@@ -175,7 +178,7 @@ export function Tokens({ settings }: { settings: TokenSettings }) {
       if (saved) { setQuery(''); setFilter(''); }
       else trigger.current?.focus();
     }} />}
-    {!!settings.items.length && <div className="mt-4 flex flex-wrap gap-2">
+    {!!items.length && <div className="mt-4 flex flex-wrap gap-2">
       <SearchField group="tokens" ariaLabel="Find a token" placeholder="Filter by name…" className="basis-44" value={query}
         onChange={value => { setConfirm(null); setQuery(value); }} />
       <Choice ariaLabel="Expiration" options={filters} value={filter} onValueChange={value => { setConfirm(null); setFilter(value); }} />
@@ -205,7 +208,9 @@ export function Tokens({ settings }: { settings: TokenSettings }) {
       </div>}
     </li>)}</ul>
     {!visible.length && !creating && <p className="py-5 text-center text-secondary" role="status">
-      {settings.items.length ? 'No matching tokens' : 'Create a token to connect a CLI or a CI job to Fleet.'}
+      {items.length ? 'No matching tokens' : 'Create a token to connect a CLI or a CI job to Fleet.'}
     </p>}
+    {settings.role === 'admin' && <FleetTokens key={settings.items.map(token => token.id).join(',')}
+      revoked={ids => remove(previous => [...previous, ...ids.filter(id => items.some(token => token.id === id))])} />}
   </section>, container);
 }

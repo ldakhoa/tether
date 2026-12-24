@@ -1,3 +1,4 @@
+import { EventHistory } from './EventHistory.tsx';
 import { DeviceTags, MacOperations } from './MacOperations.tsx';
 import { DeviceGlyphShape, type DeviceShape } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
 import { Button } from './components/ui/button.tsx';
@@ -259,6 +260,7 @@ export function MacResources({ fleet }: { fleet: FleetView }) {
       </div>
       {fleet.accounts && fleet.role === 'admin'
         ? <MacOperations key={fleet.memberId}>{cards}</MacOperations> : cards()}
+      {fleet.accounts && fleet.role === 'admin' && <EventHistory key={fleet.memberId} />}
     </div>
   );
 }

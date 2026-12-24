@@ -517,6 +517,15 @@ installed again.
 
 ## What the hub is doing
 
+Administrators can open **Resources → Event history** to filter by Mac, event name and
+time. **Follow live** shows recent events as they arrive. Download the selected page as
+CSV or continue from its cursor. If the hub no longer has the cursor, start over.
+
+**Settings → Tokens → Workspace tokens** lists tokens by owner, kind, last recorded use
+and expiration. A missing use date means the hub has no record. Review the names before
+revoking tokens. Their holds and connections end. Revoke a Mac token individually because
+its Mac leaves the fleet.
+
 `tether hub status` prints the hub's version, its Macs, the storage and the work. An administrator
 on another computer gets the same with
 [`tether-fleet admin status`](fleet-hub.md#from-another-computer). With `--json` it also has these
