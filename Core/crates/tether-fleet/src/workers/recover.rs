@@ -1857,8 +1857,17 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let ps = root.path().join("ps");
         let script = |body: &str| {
-            std::fs::write(&ps, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // Another process writes the file. A program that a test beside this one starts can
+            // inherit a file open here for a moment, and Linux runs none that is open for writing.
+            let written = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 700 \"$0\"",
+                ])
+                .arg(&ps)
+                .arg(body)
+                .status();
+            assert!(written.unwrap().success());
         };
         script("exit 1");
         assert!(emulator_with(&ps, "Fleet-CI-1").is_err());
