@@ -136,6 +136,23 @@ test('QA and capture require explicit support for a signed-in Fleet member', asy
   assert.deepEqual(await read({ fleetCapture: true }), [undefined, true]);
 });
 
+test('only a fleet can set a positive recording threshold within the supported range', async context => {
+  const page = 'https://fleet.example.com/h/studio/';
+  let body: Record<string, unknown> = {};
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ hostId: 'mac', ...body }));
+  const mib = 1024 * 1024;
+  for (const value of [0, -1, 0.5, '64000', null, undefined, 2048 * mib + 1]) {
+    body = { fleetHub: true, fleetMaxRecordingBytes: value };
+    assert.equal((await loadConfig(page)).fleetMaxRecordingBytes, undefined);
+  }
+  for (const value of [64000, 64 * mib, 1024 * mib, 2048 * mib]) {
+    body = { fleetHub: true, fleetMaxRecordingBytes: value };
+    assert.equal((await loadConfig(page)).fleetMaxRecordingBytes, value);
+  }
+  body = { fleetHub: false, fleetMaxRecordingBytes: 64 * mib };
+  assert.equal((await loadConfig(page)).fleetMaxRecordingBytes, undefined);
+});
+
 test('fleet stream limits use only known link classes and validated size overrides', async (context) => {
   const page = 'https://fleet.example.com/h/studio/';
   let body: Record<string, unknown> = {};

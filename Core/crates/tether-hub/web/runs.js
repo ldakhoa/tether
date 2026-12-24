@@ -195,6 +195,32 @@ runHistory = (() => {
     } };
   }
 
+  function failedChecks(step) {
+    if (step.status !== 'failed' || !Array.isArray(step.expectations) || !step.expectations.length) return [];
+    const notes = step.expectations.flatMap(check => {
+      const selector = ['id', 'text', 'role'].flatMap(key => typeof check.expected?.[key] === 'string'
+        ? [key + ' ' + JSON.stringify(check.expected[key])] : []);
+      const line = Number.isSafeInteger(check.line) && check.line > 0 ? 'Line ' + check.line + ' · ' : '';
+      if (!line && !selector.length && !check.before) return [];
+      const target = selector.join(' · ') || 'check #' + check.entry;
+      if (check.before) {
+        const state = check.group === 'gone' ? 'Already absent' : 'Already visible';
+        return [line + state + ' before the touch · ' + target + '. No touch was sent.'];
+      }
+      const change = check.group === 'gone' ? 'to disappear' : 'to appear';
+      return [line + 'Expected ' + target + ' ' + change];
+    });
+    const ranges = step.removeLines;
+    if (!step.expectations.some(check => check.before) &&
+      Array.isArray(ranges) && ranges.length && ranges.length <= 16 && ranges.every(pair =>
+      Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger) &&
+      pair[0] >= 1 && pair[0] <= pair[1] && pair[1] <= 1000000)) {
+      const lines = ranges.map(([first, last]) => first === last ? first : first + '–' + last);
+      notes.push('To accept this change, review removing these flow lines: ' + lines.join(', ') + '.');
+    }
+    return notes;
+  }
+
   function prepareFlow(run, flow) {
     const path = assetPath(run, flow);
     flow.preview = preview(path, flow);
@@ -205,6 +231,7 @@ runHistory = (() => {
       const reach = step.reach === 'verified' ? 'Target verified' : step.reach === 'delivered' ? 'Gesture delivered'
         : step.reach === 'unchecked' ? 'Target not verified' : null;
       const effect = step.effect === 'confirmed' ? 'Expected change confirmed' : step.effect === 'failed' ? 'Expected change failed' : null;
+      step.checkNotes = failedChecks(step);
       step.evidence = [reach, effect].filter(Boolean).join(' · ');
     }
   }
@@ -262,6 +289,7 @@ runHistory = (() => {
       const text = element('div', '', step.name);
       text.append(element('div', 'detail', [duration(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')));
       if (step.message) text.append(element('p', 'failure', step.message));
+      for (const note of step.checkNotes) text.append(element('p', 'detail', note));
       if (flow.movie?.play) text.append(button('View in video', true, () => flow.movie.play({ attempt: 0, step: position })));
       if (step.suggestions?.length) text.append(element('h3', '', 'Selectors to review'));
       for (const suggestion of step.suggestions || []) {

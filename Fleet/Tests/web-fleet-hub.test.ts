@@ -138,7 +138,7 @@ function fakeNode(tag: string): FakeNode {
 
 /** The fleet page's script with its own `render`, and the parts of the page it writes. */
 function fleetPage(
-  answer: (address: string, body?: unknown) => { status: number; body: unknown } = () => ({ status: 401, body: {} }),
+  answer: (address: string, body?: unknown) => { status: number; body: unknown; headers?: Headers } = () => ({ status: 401, body: {} }),
   search = '',
   hash = '',
 ) {
@@ -176,8 +176,8 @@ function fleetPage(
       asked.push(address);
       const sent = options?.body ? JSON.parse(options.body) : undefined;
       if (options?.method === 'POST') posted.push({ address, body: sent });
-      const { status, body } = answer(address, sent);
-      return { ok: status >= 200 && status < 300, status, json: async () => body };
+      const { status, body, headers } = answer(address, sent);
+      return { ok: status >= 200 && status < 300, status, headers, json: async () => body };
     },
   });
   const script = new URL('../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
@@ -759,7 +759,7 @@ test('build links are explicit, mutually exclusive with files and kept out of pr
     }
   };
   for (value of ['bad link', 'https://localhost/test.zip', 'http://files.example.org/demo.zip',
-    'https://files.example.org/demo.app/', 'https://files.example.org/demo.ipa']) {
+    'https://files.example.org/demo.app/', 'https://files.example.org/demo.ipa#fragment']) {
     await submit();
     assert.equal(control('library-feedback').className, 'detail failure');
     assert.equal(requests.length, 0);
@@ -778,7 +778,9 @@ test('build links are explicit, mutually exclusive with files and kept out of pr
   assert.match(control('library-feedback').textContent, /Check Builds before retrying/);
   assert.deepEqual(links, []);
   assert.equal(requests.length, 1);
+  value = 'https://files.example.org/demo.ipa';
   const confirmed = submit();
+  assert.equal(requests[1].source, value);
   requests[1].onload();
   await confirmed;
   assert.deepEqual(links, ['/?build=23#builds']);
@@ -793,6 +795,7 @@ test('dropping a build updates the picker without submitting or replacing it on 
   const caption = area.children.find((node: FakeNode) => node.className === 'build-caption');
   assert.equal(focus.active, picker);
   assert.equal(picker.required, true);
+  assert.ok(picker.accept.split(',').includes('.ipa'));
   assert.match(texts(area).join(' '), /500 MiB/);
   const first = { name: 'Test <1>.apk', size: 2048 };
   const second = { name: 'Notes.app.zip', size: 4096 };
@@ -2293,6 +2296,36 @@ test('a missing uploader leaves the build and recording details and download lab
   }
 });
 
+test('a build opened before the dashboard loads confirms comment deletion and keeps a refused comment', async () => {
+  let attempts = 0;
+  const note = { id: 19, author: 'Alex', body: 'Try again', attachments: [], created_at: NOW, can_delete: true };
+  const page = fleetPage(address => {
+    if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
+    if (address === '/api/v1/recordings?buildId=23') return { status: 200, body: [] };
+    if (address === '/api/v1/comments?build_id=23') return { status: 200, body: attempts < 2 ? [note] : [] };
+    if (address === '/api/v1/comments/19') return ++attempts === 1
+      ? { status: 403, body: { error: 'Cannot remove this comment.' } } : { status: 200, body: { ok: true } };
+    return { status: 401, body: {} };
+  }, '?build=23');
+  await settle();
+  loadLibrary(page);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+  await settle();
+  const list = page.element('comment-list');
+  const remove = list.children.find(node => node.tag === 'article')!.children[0].children
+    .find(node => node.getAttribute('aria-label') === 'Delete comment by Alex')!;
+  remove.listeners.get('click')!({});
+  assert.equal(page.element('library-dialog-title').textContent, 'Delete this comment?');
+  assert.equal(attempts, 0);
+  const submit = () => page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  await submit();
+  assert.equal(page.element('library-feedback').textContent, 'Cannot remove this comment.');
+  assert.ok(texts(list).includes(note.body));
+  await submit();
+  assert.equal(attempts, 2);
+  assert.deepEqual(texts(list), ['No comments on this build yet.']);
+});
+
 test('a shared build opens its recordings and comments and sign-out clears the review', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
@@ -2597,6 +2630,38 @@ test('commands only act on the visible build or run list for account members', a
   fleet.runs = { items: [{ id: 'test-123', status: 'failed', createdAt: 1, finishedAt: 3, createdBy: 'QA',
     isCi: true, ci: { branch: 'release' }, total: 1, passed: 0, failed: 1, skipped: 0 }], newer: null, older: null };
   assert.equal(commands(fleet, 'release failed')[0].key, 'run:test-123');
+});
+
+test('a dashboard that arrives after a review keeps the comment link and respects work in the basic editor', async () => {
+  for (const draft of ['none', 'text', 'attachment', 'posting', 'focused', 'confirming']) {
+    const page = fleetPage(address => {
+      if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
+      if (address === '/api/v1/recordings?buildId=23') return { status: 200, body: [] };
+      if (address === '/api/v1/comments?build_id=23') return {
+        status: 200, body: [{ id: 20, body: 'A different comment', attachments: [], created_at: NOW }],
+      };
+      return { status: 401, body: {} };
+    }, '?build=23');
+    await settle();
+    loadLibrary(page);
+    page.location.hash = '#comment-19';
+    page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+    await settle();
+    const list = page.element('comment-list');
+    assert.ok(texts(list).includes('A different comment'));
+    Object.assign(page.element('library-dialog'), { open: draft === 'confirming' });
+    Object.assign(page.element('review'), { contains: () => draft === 'focused' });
+    Object.assign(page.element('comment-form'), {
+      elements: { body: { value: draft === 'text' ? 'Still writing' : '' }, attachment: { files: draft === 'attachment' ? [{}] : [] } },
+      querySelector: () => ({ disabled: draft === 'posting' }),
+    });
+    const library = dashboard(page, true).workspace().library;
+    assert.ok(library && 'review' in library);
+    assert.equal(library.linkedComment, 19);
+    assert.equal(!!library.panel, draft === 'none', draft);
+    assert.equal(texts(list).includes('A different comment'), draft !== 'none', draft);
+    assert.equal(page.asked.filter(path => path === '/api/v1/builds/23').length, 1);
+  }
 });
 
 test('a Viewer comment link hands one review to the shared inspector without fetching duplicate feeds', async () => {
@@ -3949,4 +4014,101 @@ test('leaving the dashboard visits the company sign-out page only after the hub 
     assert.deepEqual(page.posted, [{ address: '/api/leave', body: {} }]);
     assert.deepEqual(visits, status === 200 ? ['https://login.example.com/logout'] : []);
   }
+});
+
+test('closed reviews and missing files explain why a build cannot be downloaded', async () => {
+  for (const [status, headers, reason] of [
+    [null, new Headers({ 'tether-build-file': 'unavailable' }), 'Build file unavailable.'],
+    ['Done', new Headers(), 'Reopen the review to download this build.'],
+    [null, new Headers(), null],
+  ] as const) {
+    const page = fleetPage(address => {
+      if (address === '/api/v1/builds/23') return { status: 200, headers, body: { ...sampleBuild, status_label: status } };
+      if (address.startsWith('/api/v1/')) return { status: 200, body: [] };
+      return { status: 401, body: {} };
+    }, '?build=23');
+    await settle();
+    loadLibrary(page);
+    page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+    await settle();
+    const library = dashboard(page).workspace().library;
+    assert.ok(library && 'review' in library);
+    assert.equal(library.review.unavailable, reason);
+    if (reason) assert.equal(library.review.test, null);
+    assert.ok(!page.asked.includes('/api/v1/builds/23/file'));
+  }
+});
+
+test('device builds show their actual target and minimum system without opening a simulator', async () => {
+  for (const target of ['device', 'simulator']) {
+    const page = fleetPage(address => {
+      if (address === '/api/v1/builds/23') return { status: 200, body: { ...sampleBuild, target, minimum_os: '18.0' } };
+      if (address.startsWith('/api/v1/')) return { status: 200, body: [] };
+      return { status: 401, body: {} };
+    }, '?build=23');
+    await settle();
+    loadLibrary(page);
+    page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+    await settle();
+    const library = dashboard(page).workspace().library;
+    assert.ok(library && 'review' in library);
+    assert.match(library.review.detail, /iOS 18.0 or later/);
+    assert.match(library.review.detail, target === 'device' ? /Lab device only/ : /Simulator/);
+    assert.equal(library.review.test === null, target === 'device');
+    assert.equal(page.posted.length, 0);
+  }
+});
+
+test('Watch identifies commands and network changes without exposing their inputs', () => {
+  const { socket, get } = watchPage();
+  socket.emit({ flow: 1, step: 1, action: 'run_in_guest', status: 'passed', arguments: ['private'] });
+  socket.emit({ flow: 1, step: 2, action: 'network', status: 'running' });
+  const labels = texts(get('watch-activity'));
+  assert.ok(labels.includes('1. Run device command') && labels.includes('2. Change network'));
+  assert.ok(!labels.join(' ').includes('private'));
+});
+
+test('run reviews show expected selectors and valid removal lines without changing the flow', async () => {
+  const failure = {
+    name: 'tap', status: 'failed', durationMs: 12,
+    expectations: [
+      { group: 'appear', entry: 1, line: 8, expected: { id: 'next', text: '<Continue>', role: 'Button', other: 'private' } },
+      { group: 'gone', entry: 1, expected: { text: 'Back' } },
+    ],
+    removeLines: [[7, 9], [11, 11]],
+  };
+  const page = fleetPage(address => address === '/api/v1/runs/sample' ? { status: 200, body: {
+    id: 'sample', status: 'failed', createdAt: NOW, flows: [{
+      idx: 0, name: 'Checkout', status: 'failed', steps: [
+        { ...failure, status: 'passed' }, { ...failure, removeLines: [[4, 1]] }, failure,
+        { ...failure, expectations: failure.expectations.map(check => ({ ...check, before: true })) },
+      ],
+    }],
+  } } : { status: 401, body: {} }, '?run=sample');
+  await settle();
+  loadLibrary(page);
+  vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url), 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const notes = [
+    'Line 8 · Expected id "next" · text "<Continue>" · role "Button" to appear',
+    'Expected text "Back" to disappear',
+    'To accept this change, review removing these flow lines: 7–9, 11.',
+  ];
+  const visible = texts(page.element('run-content'));
+  for (const note of notes) assert.ok(visible.includes(note));
+  const results = dashboard(page).workspace().runs;
+  assert.ok(results && 'run' in results);
+  const steps = results.run.flows[0].steps!;
+  assert.deepEqual(Array.from(steps[0].checkNotes!), []);
+  assert.deepEqual(Array.from(steps[1].checkNotes!), notes.slice(0, 2));
+  assert.deepEqual(Array.from(steps[2].checkNotes!), notes);
+  const skipped = [
+    'Line 8 · Already visible before the touch · id "next" · text "<Continue>" · role "Button". No touch was sent.',
+    'Already absent before the touch · text "Back". No touch was sent.',
+  ];
+  assert.deepEqual(Array.from(steps[3].checkNotes!), skipped);
+  for (const note of skipped) assert.ok(visible.includes(note));
+  assert.deepEqual(page.posted, []);
 });

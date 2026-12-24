@@ -1,6 +1,7 @@
 import type { Timeline } from './WatchActivity.tsx';
 
 const labels = {
+  run_in_guest: 'Run device command', network: 'Change network',
   boot: 'Start device', shutdown: 'Shut down device', install: 'Install build', screenshot: 'Take screenshot',
   query: 'Read UI tree', tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch',
   swipe: 'Swipe', scroll: 'Scroll', key: 'Press key', button: 'Press button', launch: 'Launch app',

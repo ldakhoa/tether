@@ -5,6 +5,7 @@ export interface SelectOption {
 }
 
 export interface DeviceRow {
+  preview?: { host: string; device: string };
   browserDisabled?: boolean;
   key: string;
   name: string;
@@ -191,6 +192,8 @@ export interface FleetView {
 }
 
 export interface BuildRow {
+  deviceOnly?: boolean;
+  unavailable: string | null;
   id: number;
   title: string;
   version: string;
@@ -210,7 +213,7 @@ export interface BuildPreview extends Pick<BuildRow, 'title' | 'status' | 'detai
   bundle: string | null;
   recordings: number;
   total: number;
-  comments: { id: number; author: string; posted: string; body: string; image: boolean; truncated: boolean }[];
+  comments: { id: number; author: string; authorPicture?: string; posted: string; body: string; image: boolean; truncated: boolean }[];
 }
 
 export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {
@@ -294,7 +297,7 @@ export interface RunFlow extends Outcome {
   movie?: { note?: string; play?: (target?: { attempt: number; step: number }, shortcuts?: boolean) => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
-    message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[];
+    message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[]; checkNotes?: string[];
   }>;
 }
 

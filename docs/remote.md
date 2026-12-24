@@ -779,9 +779,9 @@ even in a small window, subject to [stream limits](#browsers-and-the-stream). Th
 frame adds pixels around the screen. The browser scales down large pictures to fit the encoder
 budget and a maximum of 4,096 pixels on the longer side. A foldable in 3D records the rendered
 view instead. Wait for the timer before starting your test. You can cancel during setup. The original
-frame size stays fixed if you rotate or fold the device. The browser automatically stops and
-saves when it receives 512 MiB of encoded video. The last frames can push the file over that
-size. Start another recording to continue.
+frame size stays fixed if you rotate or fold the device. The browser stops and saves when
+the encoded video reaches the [hub's recording limit](fleet-configuration.md), 512 MiB by
+default. The last frames can push the file over that size. Start another recording to continue.
 
 The browser saves an MP4 or WebM depending on its encoder. When you open a build for testing, the
 browser also shares the recording with the team for 72 hours. Keep the page open until saving

@@ -30,6 +30,11 @@ a group and optionally give the booking holders a reason. Only the listed holds 
 released. If one ended in the meantime, refresh the list and review it again.
 A Mac that could not be reached has not confirmed cleanup.
 
+An administrator can choose **Hand over** beside a booking before anyone connects.
+Check the owner, booking and device. Pass the one-time secret privately to the intended
+recipient. Creating a new secret invalidates the earlier one. **Revoke handover**
+stops the recipient and ends the booking if they already connected.
+
 ## Manual QA capture
 
 Automatic capture is off by default. Each account can enable it independently.
@@ -401,7 +406,9 @@ default. Whoever runs the Mac turns it on:
 tether serve --hub https://fleet.example.com --hub-token-file ~/hub-token --screen-previews
 ```
 
-The hub asks for a still only while a member looks at the device, and at most once in ten seconds.
+In **Devices**, choose the eye button beside a device to see its preview without
+opening a session. Close the preview or switch tabs to clear the picture. The still can
+be up to a minute old. The hub asks the Mac at most once in ten seconds.
 There is no still of a device that is off, starting, held by a person, being cleaned up or
 connected by USB, and the page is not told which it is. A device an agent drives can be pictured,
 as anyone can already watch it by opening it. The Mac app does not offer previews, and neither does
