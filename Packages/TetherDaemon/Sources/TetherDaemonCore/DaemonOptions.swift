@@ -70,6 +70,9 @@ public struct DaemonOptions: Sendable {
     public private(set) var network = false
     public private(set) var tailscale = false
     public private(set) var browserNetworkCapture = false
+    /// Paired browsers may use a passcode saved without Touch ID. One behind Touch ID always asks
+    /// for a fingerprint at this Mac.
+    public private(set) var browserSavedPasscodes = false
     public private(set) var allowedHosts: [String] = []
     public private(set) var pair = false
     public private(set) var sessionPair = false
@@ -255,6 +258,9 @@ public struct DaemonOptions: Sendable {
           --tailscale          Also serve the page over HTTPS on this Mac's Tailscale tailnet
           --browser-network-capture
                                Let paired browsers capture network traffic, which shows credentials
+          --browser-saved-passcodes
+                               Let every paired browser unlock an iPhone or iPad with a passcode saved here
+                               without Touch ID, not only the ones where it was entered to be remembered
           --allow-host <list>  Accept additional reverse proxy hosts, comma-separated or repeated
           --pair               Open a browser pairing code at startup
           --keychain           Store remote keys and pairings in Keychain
@@ -265,6 +271,8 @@ public struct DaemonOptions: Sendable {
                                Needs --hub and cannot be combined with --real-devices.
           --fleet-agent-files  With --fleet-agent-access, keep files for each held device behind its lease channel.
           --fleet-agent-ports  With --fleet-agent-access, let an agent connect ports of the virtual device it holds.
+          --fleet-agent-adb    With --fleet-agent-access and an emulator this worker makes, let the agent that holds the
+                               emulator use adb on it. A shell there runs any command without being asked.
           --fleet-agent-port-list <list>
                                With --fleet-agent-ports, allow only these ports of the device, such as 8081,3000-3999.
           --fleet-agent-screen With --fleet-agent-access, let an agent's own program watch the virtual device it holds
@@ -710,6 +718,7 @@ public struct DaemonOptions: Sendable {
                 options.web = true
             // Not a reason to start the page: it also covers one that start_browser_pairing starts.
             case "--browser-network-capture": options.browserNetworkCapture = true
+            case "--browser-saved-passcodes": options.browserSavedPasscodes = true
             case "--allow-host":
                 let entries = try value().components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 guard entries.allSatisfy({ entry in
@@ -735,6 +744,7 @@ public struct DaemonOptions: Sendable {
             case "--fleet-agent-access": options.fleetAgentAccess = true
             case "--fleet-agent-files": options.fleetHoldExtras.insert(.files)
             case "--fleet-agent-ports": options.fleetHoldExtras.insert(.ports)
+            case "--fleet-agent-adb": options.fleetHoldExtras.insert(.adb)
             case "--fleet-agent-port-list":
                 let list = try value()
                 if let problem = HubLink.portListProblem(list) {
@@ -907,9 +917,14 @@ public struct DaemonOptions: Sendable {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
         }
         if !options.fleetHoldExtras.isEmpty, !options.fleetAgentAccess {
-            let flag = options.fleetHoldExtras.contains(.files) ? "--fleet-agent-files"
-                : options.fleetHoldExtras.contains(.ports) ? "--fleet-agent-ports" : "--fleet-agent-screen"
+            let extras = options.fleetHoldExtras
+            let flag = extras.contains(.files) ? "--fleet-agent-files"
+                : extras.contains(.ports) ? "--fleet-agent-ports"
+                : extras.contains(.screen) ? "--fleet-agent-screen" : "--fleet-agent-adb"
             throw DaemonOptionError(message: "\(flag) needs --fleet-agent-access.")
+        }
+        if options.fleetHoldExtras.contains(.adb), !options.makesEmulator {
+            throw DaemonOptionError(message: "--fleet-agent-adb needs --fleet-emulator, or --fleet-create with Android: only an emulator that is deleted after one hold has adb.")
         }
         if options.fleetAgentPortList != nil, !options.fleetHoldExtras.contains(.ports) {
             throw DaemonOptionError(message: "--fleet-agent-port-list needs --fleet-agent-ports.")
@@ -985,6 +1000,9 @@ public struct DaemonOptions: Sendable {
         }
         if options.hub != nil, options.sessionPair {
             throw DaemonOptionError(message: "Reusable browser links cannot be combined with --hub. Pair through the hub.")
+        }
+        if options.hub != nil, options.browserSavedPasscodes {
+            throw DaemonOptionError(message: "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock.")
         }
         if options.fleetAgentsOnly {
             guard options.fleetAgentAccess else {

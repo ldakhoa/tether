@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import TetherTheme
 import TetherCore
 import TetherPhysical
@@ -85,6 +86,7 @@ struct MirrorView: View {
                             HandoffBannerSlot(
                                 deviceID: mirror.device.id,
                                 includesUnassigned: !window.isDeviceWindow,
+                                edge: activeReview == nil ? .top : nil,
                                 takesKeys: !window.capturesKeyboard && activeReview == nil,
                                 mirror: mirror
                             )
@@ -122,14 +124,27 @@ struct MirrorView: View {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if activeReview == nil, !window.isCompact, window.zoom != .fit, window.isZoomedBeyondFit,
-                           mirror.phase == .live, mirror.display != nil, !hidesPanHint {
-                            ViewThatFits(in: .horizontal) {
-                                MirrorPanHint { hidesPanHint = true }
-                                    .fixedSize()
-                                Color.clear.frame(width: 0, height: 0)
+                        VStack(spacing: 8) {
+                            if activeReview == nil {
+                                HandoffBannerSlot(
+                                    deviceID: mirror.device.id,
+                                    includesUnassigned: !window.isDeviceWindow,
+                                    edge: .bottom,
+                                    takesKeys: !window.capturesKeyboard,
+                                    mirror: mirror
+                                )
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 4)
                             }
-                            .padding(.horizontal, 8)
+                            if activeReview == nil, !window.isCompact, window.zoom != .fit, window.isZoomedBeyondFit,
+                               mirror.phase == .live, mirror.display != nil, !hidesPanHint {
+                                ViewThatFits(in: .horizontal) {
+                                    MirrorPanHint { hidesPanHint = true }
+                                        .fixedSize()
+                                    Color.clear.frame(width: 0, height: 0)
+                                }
+                                .padding(.horizontal, 8)
+                            }
                         }
                     }
                     .animation(.smooth(duration: 0.25), value: mirror.notice)
@@ -342,12 +357,19 @@ struct UnlockButton: View {
     let session: PhysicalDeviceSession
     var onUnlocked: () -> Void = {}
     @State private var showsKeypad = false
+    /// Read before the keypad opens, so that it opens with the saved passcode's button in place.
+    @State private var status: MirrorPasscode.Status?
 
     var body: some View {
         Button("Unlock…", systemImage: "lock.open") { showsKeypad = true }
             .buttonStyle(.themeProminent)
             .popover(isPresented: $showsKeypad) {
-                UnlockKeypad(mirror: mirror, session: session, onUnlocked: onUnlocked)
+                UnlockKeypad(mirror: mirror, session: session, status: $status, onUnlocked: onUnlocked)
+            }
+            .task(id: showsKeypad) {
+                guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
+                else { return }
+                status = await MirrorPasscode.shared.status(session.device.id)
             }
     }
 }
@@ -355,6 +377,7 @@ struct UnlockButton: View {
 private struct UnlockKeypad: View {
     let mirror: MirrorModel
     let session: PhysicalDeviceSession
+    @Binding var status: MirrorPasscode.Status?
     let onUnlocked: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var keys = LockScreenKeys()
@@ -362,7 +385,6 @@ private struct UnlockKeypad: View {
     @State private var working: Task<Void, Never>?
     @State private var codeFailed = false
     @State private var digitsEntered = 0
-    @State private var status: MirrorPasscode.Status?
     @State private var touchIDAvailable = MirrorPasscode.isTouchIDAvailable
     @State private var draft = MirrorPasscode.Draft()
     @State private var notice: String?
@@ -371,7 +393,7 @@ private struct UnlockKeypad: View {
         VStack(spacing: 12) {
             Text("Unlock \(session.device.name)").font(.headline)
             keypad
-            if let notice {
+            if let notice = notice ?? keys.refusal {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
@@ -382,11 +404,6 @@ private struct UnlockKeypad: View {
         .onAppear {
             send(.showKeypad)
             send(.clear)
-        }
-        .task {
-            guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
-            else { return }
-            status = await MirrorPasscode.shared.status(session.device.id)
         }
         .onDisappear {
             keys.isOnScreen = false
@@ -440,7 +457,7 @@ private struct UnlockKeypad: View {
         }
         .buttonStyle(.bordered)
         .disabled(working != nil || failed)
-        Text(working != nil ? "Working…" : "Digits entered: \(draft.enabled ? draft.count : digitsEntered)")
+        Text(working != nil ? "Working…" : "Digits entered: \(draft.enabled ? draft.count : keys.refusal == nil ? digitsEntered : 0)")
             .font(.callout.monospacedDigit())
             .foregroundStyle(.secondary)
         Group {
@@ -495,8 +512,7 @@ private struct UnlockKeypad: View {
                 throw CancellationError()
             }
             digitsEntered = 0
-            try await session.enterPasscode(value)
-            if try await confirm(value, deviceID: deviceID, remember: remember) {
+            if try await send(value, deviceID: deviceID, remember: remember) {
                 onUnlocked()
             } else {
                 report(remember == .no
@@ -509,9 +525,32 @@ private struct UnlockKeypad: View {
         }
     }
 
-    private func confirm(_ value: Passcode, deviceID: DeviceID, remember: Remember) async throws -> Bool {
-        try await MirrorPasscode.rememberAfterUnlock(value) {
+    /// Tells this keypad from the ones on pages.
+    private static let typist = "app"
+
+    /// Types the code and says whether the device unlocked. A saved one counts as being tried until
+    /// the device has answered, so that no agent or browser sends it as well, or a wrong one again.
+    private func unlocks(_ value: Passcode, deviceID: DeviceID, isSaved: Bool) async throws -> Bool {
+        guard isSaved else {
+            try await session.enterPasscode(value, by: Self.typist)
+            return try await session.confirmsUnlock()
+        }
+        let isOut = Mutex(false)
+        _ = await MirrorPasscode.shared.beginTry(deviceID, isPersonAsking: true)
+        do {
+            try await session.enterPasscode(value, by: Self.typist) { isOut.withLock { $0 = true } }
             let confirmed = try await session.confirmsUnlock()
+            await MirrorPasscode.shared.endTry(deviceID, confirmed ? .unlocked : .unconfirmed)
+            return confirmed
+        } catch {
+            await MirrorPasscode.shared.endTry(deviceID, isOut.withLock { $0 } ? .unconfirmed : .notSent)
+            throw error
+        }
+    }
+
+    private func send(_ value: Passcode, deviceID: DeviceID, remember: Remember) async throws -> Bool {
+        try await MirrorPasscode.rememberAfterUnlock(value) {
+            let confirmed = try await unlocks(value, deviceID: deviceID, isSaved: remember == .no)
             guard mirror.session === session, mirror.isShown, session.device.id == deviceID else {
                 throw CancellationError()
             }
@@ -549,13 +588,14 @@ private struct UnlockKeypad: View {
             case .submit, .showKeypad, .clear: return
             }
         } else {
+            if keys.refusal != nil { digitsEntered = 0 }
             switch input {
             case .digit: digitsEntered += 1
             case .delete: digitsEntered = max(0, digitsEntered - 1)
             case .showKeypad, .submit, .clear: digitsEntered = 0
             }
         }
-        keys.press(input) { try await session.sendLockScreenInput($0) }
+        keys.press(input) { try await session.sendLockScreenInput($0, by: Self.typist) }
     }
 }
 

@@ -662,6 +662,9 @@ impl Fleet {
         configure: impl FnOnce(&mut ConnectorConfig),
     ) -> Connector {
         let mut config = ConnectorConfig::new(self.origin(), token, page.address);
+        // Give each test Mac its own load. Sampling the machine running the tests can
+        // put every worker over the admission limit while a booking waits for a slot.
+        config.load_source = Some(SteadyLoad::new(20, 20));
         config.load_interval = Duration::from_millis(50);
         config.device_poll_interval = Some(Duration::from_millis(50));
         configure(&mut config);

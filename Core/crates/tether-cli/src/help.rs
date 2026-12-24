@@ -30,7 +30,7 @@ Exit codes:
   4  you declined an approval (in Tether, or in this terminal)
   5  the running Tether does not have the tool the command needs
   6  tether headless: another Tether already serves the socket
-  7  it needs a person (an approval, or request_user) and nobody could be asked:
+  7  it needs a person (an approval, a passcode, or request_user) and nobody could be asked:
      no Tether window, no terminal for the daemon, and this command not run in one";
 
 pub fn overview(commands: &[Cmd]) -> String {

@@ -98,30 +98,50 @@ public final class InMemoryPasscodeStore: PasscodeStore {
 /// prompt. Android emulators do it through adb (`AndroidUnlocker`); real iPhones and iPads
 /// through the input driver (`KeypadUnlocker`). Simulators have no passcode and no unlocker.
 public protocol DeviceUnlocker: Sendable {
-    /// Whether the device is locked now; nil when that cannot be read.
+    /// Whether the device is locked now; nil when that cannot be read. Asked before an agent's
+    /// input, so it is quick rather than certain.
     func isLocked() async throws -> Bool?
+    /// The same as surely as it can be told, for before and after a passcode is typed.
+    func confirmsLocked() async throws -> Bool?
     /// Wakes the screen and brings up the lock screen's passcode entry.
     func showPasscodeEntry() async throws
     /// Whether the screen shows the lock screen's passcode entry or the system's own passcode
     /// prompt now, and nothing else: an app's text field never counts.
     func isShowingPasscodeEntry() async throws -> Bool
+    /// Whether that entry has gone, once the passcode was typed; nil when the screen may still show
+    /// it, for example its keypad without the words that name it.
+    func isPasscodeEntryGone() async throws -> Bool?
     /// Types the passcode into the entry on screen and confirms it. Called only right after
     /// `isShowingPasscodeEntry` said yes. Errors must not contain the passcode.
-    func type(_ passcode: Passcode) async throws
+    ///
+    /// - Parameter onFirstKey: Called right before anything is typed. An error thrown without it
+    ///   means that the device got nothing.
+    func type(_ passcode: Passcode, onFirstKey: @escaping @Sendable () -> Void) async throws
 }
 
-/// How one try with a saved passcode went.
+extension DeviceUnlocker {
+    public func confirmsLocked() async throws -> Bool? { try await isLocked() }
+    public func isPasscodeEntryGone() async throws -> Bool? { try await !isShowingPasscodeEntry() }
+    public func type(_ passcode: Passcode) async throws { try await type(passcode) {} }
+}
+
+/// How one try with a passcode went.
 public enum PasscodeEntryResult: Sendable, Equatable {
     /// The device was not locked; nothing was typed.
     case notLocked
-    /// The passcode was typed and the device unlocked, or the prompt went away.
+    /// The passcode was typed and the device unlocked, or the prompt went away at once.
     case accepted
+    /// The passcode was typed and the prompt stayed for a while before it went away. A right one
+    /// closes it at once, so someone may have cancelled it: this says nothing about the passcode.
+    case dismissed
     /// The passcode was typed and the device is still locked, or the prompt still shows.
     case rejected
     /// The passcode entry did not show; nothing was typed.
     case noEntry
-    /// Something failed. The text names what, never the passcode.
+    /// Something failed before anything was typed. The text names what, never the passcode.
     case failed(String)
+    /// At least part of the passcode was typed, and the device did not say how it went.
+    case unconfirmed
 }
 
 /// One try at unlocking a device or answering its passcode prompt with a saved passcode. It types
@@ -131,6 +151,8 @@ public struct PasscodeEntry: Sendable {
     /// How long the entry may take to show, and the device to unlock after typing.
     public var settleTimeout: Duration
     public var checkInterval: Duration
+    /// How long after the last key a prompt that took the passcode may still show.
+    public var closingTime: Duration = .seconds(1)
     var sleep: @Sendable (Duration) async throws -> Void
 
     public init(unlocker: any DeviceUnlocker, settleTimeout: Duration = .seconds(5), checkInterval: Duration = .milliseconds(300)) {
@@ -152,14 +174,14 @@ public struct PasscodeEntry: Sendable {
     /// that the device unlocked.
     public func unlock(with passcode: Passcode) async -> PasscodeEntryResult {
         do {
-            guard let locked = try await unlocker.isLocked() else {
+            guard let locked = try await unlocker.confirmsLocked() else {
                 return .failed("Tether can’t tell whether the device is locked.")
             }
             guard locked else { return .notLocked }
             try await unlocker.showPasscodeEntry()
             guard try await waitUntil({ try await unlocker.isShowingPasscodeEntry() }) else { return .noEntry }
             if let failure = await type(passcode) { return failure }
-            return try await waitUntil({ try await unlocker.isLocked() == false }) ? .accepted : .rejected
+            return await result { try await unlocker.confirmsLocked().map { !$0 } }
         } catch is CancellationError {
             return .failed("Cancelled.")
         } catch {
@@ -172,7 +194,7 @@ public struct PasscodeEntry: Sendable {
         do {
             guard try await unlocker.isShowingPasscodeEntry() else { return .noEntry }
             if let failure = await type(passcode) { return failure }
-            return try await waitUntil({ try await unlocker.isShowingPasscodeEntry() == false }) ? .accepted : .rejected
+            return await result(closingWithin: closingTime) { try await unlocker.isPasscodeEntryGone() }
         } catch is CancellationError {
             return .failed("Cancelled.")
         } catch {
@@ -182,12 +204,37 @@ public struct PasscodeEntry: Sendable {
 
     /// Types, hiding whatever the error said: it could echo what was typed.
     private func type(_ passcode: Passcode) async -> PasscodeEntryResult? {
+        let isOut = Mutex(false)
         do {
-            try await unlocker.type(passcode)
+            try await unlocker.type(passcode) { isOut.withLock { $0 = true } }
             return nil
         } catch {
-            return .failed("Typing the passcode failed.")
+            return isOut.withLock { $0 } ? .unconfirmed : .failed("Typing the passcode failed.")
         }
+    }
+
+    /// What became of the typed passcode. Asked also when the caller has gone: the answer says
+    /// whether the passcode may be used again.
+    ///
+    /// - Parameters:
+    ///   - limit: How long a right passcode may take. Nil: until `settleTimeout`.
+    ///   - worked: Nil when the device does not say.
+    private func result(
+        closingWithin limit: Duration? = nil, _ worked: @escaping @Sendable () async throws -> Bool?
+    ) async -> PasscodeEntryResult {
+        let typed = ContinuousClock.now
+        let answer = await Task { () -> PasscodeEntryResult in
+            var stayed = false
+            while true {
+                let asked = ContinuousClock.now
+                let hasWorked = try await worked()
+                if hasWorked == true { return stayed ? .dismissed : .accepted }
+                if let limit, asked - typed >= limit { stayed = true }
+                if ContinuousClock.now - typed >= settleTimeout { return hasWorked == nil ? .unconfirmed : .rejected }
+                try await sleep(checkInterval)
+            }
+        }.result
+        return (try? answer.get()) ?? .unconfirmed
     }
 
     /// Checks `condition` now and then until it holds or `settleTimeout` passes.
@@ -249,6 +296,9 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
     /// How doing an action went.
     public enum Outcome: Sendable, Equatable {
         case done
+        /// The same, but the passcode the person typed was not saved: that failed, or the device did
+        /// not show that it took it.
+        case doneNotSaved
         /// No passcode is saved for the device.
         case noPasscode
         /// Tether cannot unlock this device.
@@ -264,7 +314,14 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
         /// When each device was last seen unlocked by the gate, so a burst of taps reads its
         /// lock state once.
         var seenUnlocked: [DeviceID: ContinuousClock.Instant] = [:]
+        /// The devices whose saved passcode may be wrong: it was typed, and they did not say how it
+        /// went, or another copy of it did not work.
+        var doubtful: Set<DeviceID> = []
+        /// The last try on each device, which the next one waits for.
+        var tries: [DeviceID: Task<Void, Never>] = [:]
         var onPasscodesChanged: (@Sendable () -> Void)?
+        var onPasscodeFailed: (@Sendable (DeviceID) async -> Void)?
+        var onPasscodeForgotten: (@Sendable (DeviceID) -> Void)?
     }
 
     /// How long a device seen unlocked is not checked again.
@@ -301,9 +358,29 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
         state.withLock { $0.mode = mode }
     }
 
-    /// Called after a passcode is forgotten because it did not work.
+    /// Called after a passcode is forgotten outside Settings: it did not work, or someone who may
+    /// asked for that.
     public func setOnPasscodesChanged(_ handler: (@Sendable () -> Void)?) {
         state.withLock { $0.onPasscodesChanged = handler }
+    }
+
+    /// Called after a saved passcode was typed and did not visibly work, before the try ends: another
+    /// copy of it, kept elsewhere on this Mac, is probably wrong too.
+    public func setOnPasscodeFailed(_ handler: (@Sendable (DeviceID) async -> Void)?) {
+        state.withLock { $0.onPasscodeFailed = handler }
+    }
+
+    /// Called after a device's passcode was forgotten: someone who may asked for that, it did not
+    /// work, or another one took its place.
+    public func setOnPasscodeForgotten(_ handler: (@Sendable (DeviceID) -> Void)?) {
+        state.withLock { $0.onPasscodeForgotten = handler }
+    }
+
+    /// Another copy of the device's passcode did not work: the one kept here is not typed again
+    /// until the person asks for it, or saves it anew.
+    public func distrustPasscode(of deviceID: DeviceID) {
+        guard hasPasscode(for: deviceID) else { return }
+        state.withLock { _ = $0.doubtful.insert(deviceID) }
     }
 
     /// What Automation could do for a request, whatever the mode: unlocking a locked device, or
@@ -332,10 +409,109 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
         await unlockers(deviceID) != nil
     }
 
-    /// Does the action with the saved passcode, whatever the mode: the person asked for it (the
-    /// banner's choice, Save & Enter). A passcode that does not work is forgotten.
-    public func perform(_ action: Action, on deviceID: DeviceID) async -> Outcome {
+    /// Whether a passcode is saved for the device here.
+    public func hasPasscode(for deviceID: DeviceID) -> Bool {
+        (try? store.saved())?.contains { $0.deviceID == deviceID } == true
+    }
+
+    /// Saves the passcode the person typed for the device.
+    public func savePasscode(_ passcode: Passcode, for deviceID: DeviceID, deviceName: String) throws {
+        let isAnother = (try? store.passcode(for: deviceID)) != passcode
+        try store.save(passcode, for: deviceID, deviceName: deviceName)
+        state.withLock { _ = $0.doubtful.remove(deviceID) }
+        if isAnother { state.withLock { $0.onPasscodeForgotten }?(deviceID) }
+    }
+
+    /// Forgets the device's saved passcode, as Settings does.
+    public func forgetPasscode(of deviceID: DeviceID) throws {
+        guard hasPasscode(for: deviceID) else { return }
+        try store.remove(deviceID)
+        state.withLock { _ = $0.doubtful.remove(deviceID) }
+        state.withLock { $0.onPasscodeForgotten }?(deviceID)
+        state.withLock { $0.onPasscodesChanged }?()
+    }
+
+    /// Does the action with the saved passcode, whatever the mode: the person asked for it (in the
+    /// banner). A passcode that does not work is forgotten.
+    ///
+    /// Tries on one device follow each other, so the next one knows how the last one went.
+    ///
+    /// - Parameter isPersonAsking: Without the person at this Mac, a passcode whose last try ended
+    ///   without an answer is not typed again: repeating a wrong one makes the device refuse
+    ///   passcodes for longer and longer.
+    public func perform(_ action: Action, on deviceID: DeviceID, isPersonAsking: Bool = true) async -> Outcome {
+        await inTurn(on: deviceID) { await self.performNow(action, on: deviceID, isPersonAsking: isPersonAsking) }
+    }
+
+    /// Does the action once with a passcode the person has just typed.
+    ///
+    /// - Parameter deviceName: Saves the passcode under this name, once the device has taken it.
+    ///   Nil: it is not kept.
+    public func perform(
+        _ action: Action, with typed: Passcode, on deviceID: DeviceID, savingAs deviceName: String? = nil
+    ) async -> Outcome {
+        await perform(action, with: typed, on: deviceID, onTaken: deviceName.map { name in
+            { @Sendable in
+                try self.savePasscode(typed, for: deviceID, deviceName: name)
+                self.state.withLock { $0.onPasscodesChanged }?()
+            }
+        })
+    }
+
+    /// Does the action once with this passcode.
+    ///
+    /// - Parameter onTaken: Called once the device has shown that the passcode is right, to keep it.
+    ///   When it throws, or the action ended without that proof, the outcome is `doneNotSaved`.
+    public func perform(
+        _ action: Action, with typed: Passcode, on deviceID: DeviceID, onTaken: (@Sendable () async throws -> Void)?
+    ) async -> Outcome {
+        await inTurn(on: deviceID) {
+            guard let unlocker = await self.unlockers(deviceID) else { return .unsupported }
+            switch await self.result(of: action, with: typed, using: unlocker) {
+            case .accepted:
+                self.markUnlocked(deviceID)
+                do { try await onTaken?() } catch { return .doneNotSaved }
+                return .done
+            case .notLocked, .dismissed:
+                self.markUnlocked(deviceID)
+                return onTaken == nil ? .done : .doneNotSaved
+            case .rejected: return .failed("That passcode didn’t work. Check it, then enter it again.")
+            case .unconfirmed: return .failed(Self.unconfirmed)
+            case .noEntry: return .failed(Self.noEntry)
+            case .failed(let reason): return .failed(reason)
+            }
+        }
+    }
+
+    private static let unconfirmed = "Tether couldn’t tell whether the passcode arrived. Check the device itself."
+    private static let noEntry = "The device no longer asks for its passcode, so nothing was typed."
+
+    private func result(of action: Action, with passcode: Passcode, using unlocker: any DeviceUnlocker) async -> PasscodeEntryResult {
+        switch action {
+        case .unlock: await entry(unlocker).unlock(with: passcode)
+        case .passcodePrompt: await entry(unlocker).answerPrompt(with: passcode)
+        }
+    }
+
+    private func inTurn(on deviceID: DeviceID, _ body: @escaping @Sendable () async -> Outcome) async -> Outcome {
+        let attempt = state.withLock { state in
+            let attempt = Task { [previous = state.tries[deviceID]] in
+                await previous?.value
+                guard !Task.isCancelled else { return Outcome.failed("Cancelled.") }
+                return await body()
+            }
+            state.tries[deviceID] = Task { _ = await attempt.value }
+            return attempt
+        }
+        return await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
+    }
+
+    private func performNow(_ action: Action, on deviceID: DeviceID, isPersonAsking: Bool) async -> Outcome {
         guard let unlocker = await unlockers(deviceID) else { return .unsupported }
+        guard isPersonAsking || !state.withLock({ $0.doubtful.contains(deviceID) }) else {
+            return .failed("Tether did not see the saved passcode unlock this device last time, so it was not typed again. "
+                + "Unlock the device, or save its passcode anew.")
+        }
         let passcode: Passcode?
         do {
             passcode = try store.passcode(for: deviceID)
@@ -343,32 +519,53 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
             return .failed("Tether couldn’t read the saved passcode.")
         }
         guard let passcode else { return .noPasscode }
-        let attempt = entry(unlocker)
-        let result = switch action {
-        case .unlock: await attempt.unlock(with: passcode)
-        case .passcodePrompt: await attempt.answerPrompt(with: passcode)
-        }
-        switch result {
-        case .accepted, .notLocked:
+        switch await result(of: action, with: passcode, using: unlocker) {
+        case .accepted:
+            state.withLock { _ = $0.doubtful.remove(deviceID) }
+            markUnlocked(deviceID)
+            return .done
+        case .notLocked:
+            markUnlocked(deviceID)
+            return .done
+        case .dismissed:
+            await doubt(deviceID)
             markUnlocked(deviceID)
             return .done
         case .rejected:
-            // Never tried twice.
-            try? store.remove(deviceID)
+            // Never tried twice, also when the Keychain does not let go of it.
+            do {
+                try store.remove(deviceID)
+                state.withLock { _ = $0.doubtful.remove(deviceID) }
+                state.withLock { $0.onPasscodeForgotten }?(deviceID)
+                await state.withLock { $0.onPasscodeFailed }?(deviceID)
+            } catch {
+                await doubt(deviceID)
+            }
             state.withLock { $0.onPasscodesChanged }?()
             return .rejected
+        case .unconfirmed:
+            await doubt(deviceID)
+            return .failed(Self.unconfirmed)
         case .noEntry:
-            return .failed("The passcode entry didn’t show, so nothing was typed.")
+            return .failed(Self.noEntry)
         case .failed(let reason):
             return .failed(reason)
         }
+    }
+
+    private func doubt(_ deviceID: DeviceID) async {
+        let onFailed = state.withLock { state in
+            state.doubtful.insert(deviceID)
+            return state.onPasscodeFailed
+        }
+        await onFailed?(deviceID)
     }
 
     /// Does what the request asks when the mode allows it and a passcode is saved. True when it
     /// did, and the request need not reach the person.
     public func handles(_ request: HandoffRequest) async -> Bool {
         guard mode.allowsAutomation, let deviceID = request.deviceID, let action = Self.action(for: request) else { return false }
-        return await perform(action, on: deviceID) == .done
+        return await perform(action, on: deviceID, isPersonAsking: false) == .done
     }
 
     // MARK: HandoffProvider
@@ -396,7 +593,7 @@ public final class DeviceAutomation: HandoffProvider, ScreenGate {
         }
         let request = HandoffRequest(
             deviceID: device.id, reason: .deviceLocked,
-            message: "\(device.name) is locked. Unlock it so the agent can go on, then choose I’m Done."
+            message: "\(device.name) is locked. Unlock it so the agent can go on."
         )
         switch await requestUser(request) {
         case .done:

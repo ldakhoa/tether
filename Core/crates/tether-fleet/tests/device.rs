@@ -13,7 +13,8 @@ use tether_hub_link::{
     WsByteStream,
     agent::{self, Reply},
     lease::{
-        self, Code, DeviceOperation, Feature,
+        self, AdbAbout, Code, DeviceOperation, Feature,
+        adb::{AdbDevice, Services},
         commands::{self, CommandDevice},
         markers::HoldMarkers,
         ports::{Arrivals, PortDevice, Ports},
@@ -409,17 +410,12 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
     let _ = socket.shutdown().await;
 }
 
-/// The Mac's side of a lease channel, on a device whose ports each have a server that echoes.
+/// The Mac's side of a lease channel, on a device whose ports and adb services all echo.
 async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: PathBuf) {
     let channel = Arc::new(Channel {
         store: Store::new(folder.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: Some(Arc::new(Emulator)),
-        allow: vec![
-            Feature::Files,
-            Feature::Ports,
-            Feature::Commands,
-            Feature::Egress,
-        ],
+        allow: Feature::ALL.to_vec(),
         pool_ports: None,
         cancel: Default::default(),
         stall: Duration::from_secs(5),
@@ -433,6 +429,7 @@ async fn serve_channel(socket: WsByteStream<tokio::net::TcpStream>, folder: Path
             Default::default(),
             None,
         )),
+        adb: Some(Services::new(Arc::new(Echo::default()), Default::default())),
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(lease::MAX_STREAMS)),
     });
@@ -518,17 +515,34 @@ impl PortDevice for Echo {
     }
 
     async fn connect(&self, _: u16) -> Result<Box<dyn Io>, Code> {
-        let (ours, server) = tokio::io::duplex(1024);
-        tokio::spawn(async move {
-            let (mut read, mut write) = tokio::io::split(server);
-            let _ = tokio::io::copy(&mut read, &mut write).await;
-        });
-        Ok(Box::new(ours))
+        Ok(echo())
     }
 
     async fn close(&self) -> bool {
         true
     }
+}
+
+#[async_trait::async_trait]
+impl AdbDevice for Echo {
+    async fn about(&self) -> Result<AdbAbout, Code> {
+        Ok(AdbAbout::default())
+    }
+
+    async fn open(&self, _: &str) -> Result<Box<dyn Io>, Code> {
+        Ok(echo())
+    }
+
+    async fn close(&self) {}
+}
+
+fn echo() -> Box<dyn Io> {
+    let (ours, server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        let (mut read, mut write) = tokio::io::split(server);
+        let _ = tokio::io::copy(&mut read, &mut write).await;
+    });
+    Box::new(ours)
 }
 
 async fn hung_up(hub: &Shared) {
@@ -608,7 +622,7 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
             (lease::TOOL, _) if hub.lock().unwrap().channel.is_some() => Reply::Done {
                 text: json!({
                     "key":"k".repeat(43),
-                    "allow":["files","ports","commands","egress"]
+                    "allow":["files","ports","commands","egress","adb"]
                 })
                 .to_string(),
             },
@@ -1435,6 +1449,86 @@ fn files_and_ports_go_through_the_holds_own_channel() {
 }
 
 #[test]
+fn adb_leads_the_tools_of_this_machine_to_the_held_device_until_the_hold_ends() {
+    use std::io::{Read, Write};
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    hub.lock().unwrap().channel = Some(machine.root.path().join("mac"));
+
+    machine.expect(&["device", "connect", "plain", "--allow-ports"], 0);
+    let refused = machine.expect(&["device", "adb"], 2);
+    assert!(refused.contains("--allow-adb"), "{refused}");
+    machine.expect(&["device", "disconnect"], 0);
+    assert!(!hub.lock().unwrap().tools.iter().any(|t| t == lease::TOOL));
+
+    let connected = machine.expect(&["device", "connect", "phone", "--allow-adb"], 0);
+    assert!(connected.contains("allow-adb"), "{connected}");
+    let before = machine.expect(&["device", "env", "phone"], 0);
+    assert!(!before.contains("ADB"), "{before}");
+    let environment = machine.expect(&["device", "adb", "phone"], 0);
+    let variable = |name: &str| {
+        let lines = environment.lines();
+        let mut values = lines.filter_map(|line| {
+            let line = line.strip_prefix("export ")?;
+            line.strip_prefix(name)?.strip_prefix('=')
+        });
+        values.next().expect("the variable is there").to_owned()
+    };
+    let port: u16 = variable("ANDROID_ADB_SERVER_PORT").parse().unwrap();
+    assert_eq!(
+        variable("ADB_SERVER_SOCKET"),
+        format!("tcp:127.0.0.1:{port}")
+    );
+    // Asked again, the same endpoint.
+    assert_eq!(machine.expect(&["device", "adb"], 0), environment);
+    // Every shell form of `device env` leads there now, after what it said before.
+    let serial = variable("ANDROID_SERIAL");
+    let sh = machine.expect(&["device", "env", "phone"], 0);
+    assert_eq!(
+        sh,
+        format!(
+            "{before}export ADB_SERVER_SOCKET='tcp:127.0.0.1:{port}'\n\
+             export ANDROID_ADB_SERVER_PORT='{port}'\nexport ANDROID_SERIAL='{serial}'\n"
+        )
+    );
+    for (shell, line) in [
+        ("fish", format!("set -gx ANDROID_SERIAL '{serial}'\n")),
+        ("powershell", format!("$env:ANDROID_SERIAL = '{serial}'\n")),
+        ("json", format!(r#""ANDROID_SERIAL":"{serial}""#)),
+    ] {
+        let block = machine.expect(&["device", "env", "--shell", shell], 0);
+        assert!(block.contains(&line), "{block}");
+    }
+
+    let ask = |request: &str| {
+        let mut tool = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tool.set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        write!(tool, "{:04x}{request}", request.len()).unwrap();
+        let mut answer = [0; 4];
+        tool.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"OKAY", "{request}");
+        tool
+    };
+    let mut version = String::new();
+    ask("host:version").read_to_string(&mut version).unwrap();
+    assert_eq!(version, "00040029");
+    let mut tool = ask(&format!("host:transport:{}", variable("ANDROID_SERIAL")));
+    tool.write_all(b"0009shell:catping").unwrap();
+    let mut read = [0; 8];
+    tool.read_exact(&mut read).unwrap();
+    assert_eq!(&read, b"OKAYping");
+
+    // The endpoint and what runs on it end with the hold.
+    machine.expect(&["device", "disconnect"], 0);
+    assert!(matches!(tool.read(&mut read), Ok(0) | Err(_)));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    let (code, stdout, stderr) = machine.run(&["device", "env", "phone"]);
+    assert_eq!((code, stdout.as_str()), (8, ""), "{stderr}");
+    assert_eq!(machine.status("phone")["adb"], Value::Null);
+}
+
+#[test]
 fn a_port_leads_to_another_host_only_when_the_hold_was_given_it() {
     let (origin, hub) = start_hub();
     let machine = Machine::new(&origin);
@@ -2071,6 +2165,7 @@ fn a_lab_phone_is_refused_by_a_hub_without_them_and_with_options_it_cannot_have(
         &["--boot"][..],
         &["--keep"],
         &["--allow-ports"],
+        &["--allow-adb"],
         &["--allow-device-changes"],
         &["--allow-logs"],
         &["--allow-guest-commands"],

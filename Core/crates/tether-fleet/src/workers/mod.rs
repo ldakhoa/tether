@@ -35,6 +35,7 @@ use serde_json::json;
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::{Baseline, Platform};
+use tether_hub_link::lease::Feature;
 
 use config::{Limits, Started, WorkersFile};
 use learn::Learned;
@@ -363,6 +364,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         ));
     }
     warnings.extend(slot_marker_warnings(&file));
+    warnings.extend(offline_for_adb(&file).map(Into::into));
     let beyond = run::slots_beyond_total(&file);
     if !beyond.is_empty() {
         warnings.push(run::beyond_total_sentence(&beyond));
@@ -389,10 +391,19 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         problems
             .push("The pool is not set up. Run tether-fleet worker setup with this file.".into());
     }
+    // A recipe that is not made yet says nothing. Tether's own worker serves Android alone.
+    let platform = match &file.targets[0].create {
+        Some(create) => create.platform(),
+        None => Some(
+            Baseline::load(&file.pool, &file.targets[0].baseline)
+                .map_or(Platform::Android, |baseline| baseline.platform()),
+        ),
+    };
     let arguments = child::arguments(
         &file,
         1,
         file.targets[0].source(),
+        platform,
         file.targets[0].create.is_none(),
         file.timing()?.idle.as_secs(),
     );
@@ -526,6 +537,18 @@ fn own_worker_checks(file: &WorkersFile, problems: &mut Vec<String>, warnings: &
             crate::doctor::Status::Fail => problems.push(line.message),
         }
     }
+}
+
+/// What offering adb costs on a machine that cannot close an emulator's way to the machine from
+/// outside of Android.
+fn offline_for_adb(file: &WorkersFile) -> Option<&'static str> {
+    use tether_android_host::Isolation;
+    let guest = Isolation::of(false) == Isolation::Guest;
+    (guest && file.limits.offer.contains(&Feature::Adb)).then_some(
+        "limits.offer has adb, so the emulators here start without a network: a shell could remove \
+         the rules that otherwise keep an app away from this machine. Apps that need a server do \
+         not work in them. Leave adb out, or offer it on a Mac.",
+    )
 }
 
 /// What to say when the longest path of an adb socket under the state folder is no socket path.
@@ -880,5 +903,19 @@ mod tests {
         assert_eq!(too_deep_for_adb(&file("/srv/tether")), None);
         let said = too_deep_for_adb(&file(&format!("/srv/{}", "x".repeat(90)))).unwrap();
         assert!(said.contains("too long for adb's socket"), "{said}");
+    }
+
+    #[test]
+    fn a_check_says_that_adb_costs_the_network_where_only_rules_in_android_keep_an_app_in() {
+        let mut file: WorkersFile = serde_json::from_value(json!({
+            "version": 1, "hub": "https://hub.example.com", "pool": "/srv/pool",
+            "state": "/srv/state", "tokens": "/srv/tokens", "limits": {"offer": ["adb"]},
+            "targets": [{"baseline": "pixel@1", "ready": 1}]
+        }))
+        .unwrap();
+        let said = offline_for_adb(&file);
+        assert_eq!(said.is_none(), cfg!(target_os = "macos"), "{said:?}");
+        file.limits.offer.clear();
+        assert_eq!(offline_for_adb(&file), None);
     }
 }

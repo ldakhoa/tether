@@ -3,10 +3,11 @@
 //! An agent circuit ends after its idle limit (`lease-idle` on the hub, [`crate::agent::IDLE`]
 //! unless set) without a request, on the hub and on the Mac. A client busy copying a large file
 //! through its channel sends no requests meanwhile, yet is not idle: the bytes of its transfers
-//! and of its operations on the device count, and so does opening or closing a port rule. The
-//! traffic of a rule's connections does not, or an app that polls its server would hold the
-//! device for ever; nor does a channel that is open but silent. The hold's hard limit, expiry,
-//! drain and revocation are unchanged.
+//! and of its operations on the device count, an adb service counts while it runs, for as long as
+//! an operation may take, and so does opening or closing a port rule. The traffic of a rule's
+//! connections does not, or an app that polls its server would hold the device for ever; nor does
+//! a channel that is open but silent. The hold's hard limit, expiry, drain and revocation are
+//! unchanged.
 //!
 //! The hub only forwards the channel's bytes and cannot tell one kind from the other, so the Mac
 //! says so on the same circuit ([`crate::WsByteStream::reporting`]).

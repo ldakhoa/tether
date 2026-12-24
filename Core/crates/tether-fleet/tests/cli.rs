@@ -478,6 +478,25 @@ fn instructions_prints_each_guide_without_a_hub_or_a_token() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
+/// Small Linux images come without any certificate authority. macOS and Windows always have theirs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_computer_without_certificate_authorities_says_what_to_install() {
+    let root = tempdir().unwrap();
+    let none = root.path().join("none.pem");
+    fs::write(&none, "").unwrap();
+    let mut command = cli(root.path());
+    command
+        .args(["devices", "list", "--hub", "https://127.0.0.1:1"])
+        .env("SSL_CERT_FILE", &none);
+    let (_, error) = invoke_streams(&mut command, 2);
+    assert!(
+        error.contains("No trusted certificate authorities"),
+        "{error}"
+    );
+    assert!(error.contains("ca-certificates package"), "{error}");
+}
+
 fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tether-fleet"));
     command

@@ -1,16 +1,17 @@
 import Foundation
 import Observation
 import TetherCore
+import TetherHost
 
 /// Keeps what agents and the prompt watcher ask the person to do on a device (Face ID, a
 /// passcode, signing in, a purchase), for several agents and devices at once. An agent's
 /// `request_user` suspends in `requestUser` until the person answers in the banner, the menu bar
 /// or a notification; a request whose task is cancelled (the agent went away) is dropped with
 /// `.cancelled`. The prompt watcher raises requests nobody waits for (`raise`) and withdraws them
-/// when the prompt goes away.
+/// when the prompt goes away. Paired pages show and answer the same list (`BrowserRequests`).
 @MainActor
 @Observable
-final class HandoffCenter: HandoffProvider {
+final class HandoffCenter: HandoffProvider, PersonRequestList {
     /// One request as the app shows it.
     struct Item: Identifiable, Hashable, Sendable {
         enum Origin: Hashable, Sendable {
@@ -31,6 +32,9 @@ final class HandoffCenter: HandoffProvider {
 
     /// Oldest first.
     private(set) var items: [Item] = []
+    /// Requests whose passcode is being entered, here or from a paired page.
+    private(set) var entering: Set<UUID> = []
+    @ObservationIgnored private nonisolated let changed = Broadcaster<Void>(delivery: .latestOnly, replaysLatest: false)
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<HandoffOutcome, Never>] = [:]
 
     /// Called after a request joins the list.
@@ -108,43 +112,57 @@ final class HandoffCenter: HandoffProvider {
         finish(id, with: outcome)
     }
 
+    // MARK: Paired pages
+
+    var openRequests: [OpenPersonRequest] {
+        items.map {
+            OpenPersonRequest(
+                request: $0.request, title: $0.title, isWaiting: $0.origin == .agent, isEntering: entering.contains($0.id)
+            )
+        }
+    }
+
+    nonisolated func changes() -> AsyncStream<Void> { changed.stream() }
+
+    func beginEntering(_ id: UUID) -> HandoffRequest? {
+        // One passcode at a time on a device: two would mix their digits.
+        guard let item = item(id), !entering.contains(where: { $0 == id || self.item($0)?.deviceID == item.deviceID }) else { return nil }
+        entering.insert(id)
+        changed.send(())
+        return item.request
+    }
+
+    func endEntering(_ id: UUID) {
+        guard entering.remove(id) != nil else { return }
+        changed.send(())
+    }
+
     private func add(_ item: Item) {
         items.append(item)
         onAdd?(item)
+        changed.send(())
     }
 
     private func finish(_ id: UUID, with outcome: HandoffOutcome) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
+        entering.remove(id)
         waiting.removeValue(forKey: id)?.resume(returning: outcome)
         onRemove?(item, outcome)
+        changed.send(())
     }
 }
 
 /// The short title a request shows.
 enum HandoffTitle {
-    static let yourTurn = "Your turn"
+    static let yourTurn = PersonRequestTitle.yourTurn
 
-    static func of(_ request: HandoffRequest) -> String {
-        switch request.reason {
-        case .agentRequest: return yourTurn
-        case .deviceLocked: return "Unlock needed"
-        case .authentication:
-            // The reason does not say which kind; the agent's words usually do.
-            let message = request.message
-            if message.localizedCaseInsensitiveContains("passcode") { return "Passcode needed" }
-            if message.localizedCaseInsensitiveContains("Touch ID") { return "Touch ID needed" }
-            return "Face ID needed"
-        }
-    }
+    static func of(_ request: HandoffRequest) -> String { PersonRequestTitle.of(request) }
 
-    /// What the request's banner says asked for it: the agent, or the watcher on its behalf.
-    static func requester(of item: HandoffCenter.Item) -> String {
-        let agent = item.request.client?.name
-        switch item.origin {
-        case .agent: return agent.map { "Asked by \($0)" } ?? "Asked by an agent"
-        case .prompt: return agent.map { "Seen while \($0) works" } ?? "Seen while an agent works"
-        }
+    /// The agent that asked; nil for a prompt the watcher saw, which nobody asked for.
+    static func requester(of item: HandoffCenter.Item) -> String? {
+        guard item.origin == .agent else { return nil }
+        return item.request.client.map { "Asked by \($0.name)" } ?? "Asked by an agent"
     }
 
     /// `text` cut to `limit` characters at a word, for a menu item.

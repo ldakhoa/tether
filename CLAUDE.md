@@ -123,9 +123,9 @@ same thing. The rule still holds for a command they miss.
 
 ## Writing code
 
-- The Mac UI follows current Apple apps: Xcode's Device Hub for the sidebar and inspector, Xcode's
-  Settings window (a sidebar of panes) for Settings. Use system controls, materials, text styles
-  and SF Symbols; no custom chrome where the system has a component.
+- Tether has its own design, described in [docs/DESIGN.md](docs/DESIGN.md): read it before changing
+  anything a person sees. Build with system controls, materials, text styles and SF Symbols; draw a
+  control only where the system has none that does the job.
 - The iOS app is native Apple UI throughout.
 - Write comments, names and documents for an outside reader.
 - Tether is licensed under GPL-3.0 (`LICENSE`). Code adapted from elsewhere, and every new

@@ -12,6 +12,7 @@ use serde_json::Value;
 use tether_fleet_client::worker::installed::Installed;
 use tether_fleet_client::worker::{Platform, auto, save};
 use tether_hub_link::creation::Rules;
+use tether_hub_link::lease::Feature;
 
 pub const MAX_FILE: u64 = 64 * 1024;
 pub const MAX_SLOTS: u8 = 16;
@@ -81,6 +82,10 @@ pub struct Limits {
     pub fill_delay: String,
     pub drain_grace: String,
     pub approve: Vec<String>,
+    /// What agents may use of the devices they hold beside the tools. adb goes to Android
+    /// workers alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offer: Vec<Feature>,
     /// Warn about a saved device older than this, such as `30d`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baseline_max_age: Option<String>,
@@ -110,6 +115,7 @@ impl Default for Limits {
             fill_delay: "10s".into(),
             drain_grace: "10m".into(),
             approve: Vec::new(),
+            offer: Vec::new(),
             baseline_max_age: None,
         }
     }
@@ -555,6 +561,24 @@ impl WorkersFile {
                 "limits.approve lists up to 64 tool or action names, such as tap or all.".into(),
             );
         }
+        if self.own_worker() && l.offer.iter().any(|feature| *feature != Feature::Adb) {
+            return Err(
+                "limits.offer can hold only adb here: a worker that is not Tether's own on a Mac \
+                 has no files, ports or screen of its device to offer."
+                    .into(),
+            );
+        }
+        // A worker has no option for the others: commands and egress come with a device that is
+        // deleted after one hold, and what may be saved is in `save`.
+        if (l.offer.iter())
+            .any(|f| matches!(f, Feature::Commands | Feature::Egress | Feature::Baselines))
+        {
+            return Err(
+                "limits.offer can hold files, ports, screen and adb. Commands and egress need no \
+                 word here, and save lists what may be saved."
+                    .into(),
+            );
+        }
         if !save::valid_names(&self.save) {
             return Err(
                 "save lists up to 32 names of baselines without a version, such as shop or qa-*. \
@@ -915,6 +939,31 @@ mod tests {
             file.serves(Platform::Ios).is_ok(),
             cfg!(target_os = "macos")
         );
+    }
+
+    #[test]
+    fn a_worker_without_a_mac_offers_adb_and_nothing_else() {
+        let with = |program: &str, offer: Value| {
+            let value = json!({"version":1,"hub":"https://hub.example.com","pool":"/srv/pool",
+                "state":"/srv/state","tokens":"/srv/tokens","daemon":program,
+                "limits":{"offer":offer},"targets":[{"baseline":"pixel@1","ready":1}]});
+            let file: WorkersFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            file.validate().map(|()| file.limits.offer)
+        };
+        let own = "/usr/local/bin/tether-fleet";
+        assert_eq!(with(own, json!(["adb"])), Ok(vec![Feature::Adb]));
+        for feature in ["files", "ports"] {
+            let refused = with(own, json!(["adb", feature])).unwrap_err();
+            assert!(refused.contains("limits.offer"), "{refused}");
+        }
+        assert!(with(own, json!(["shell"])).is_err());
+        let tether = "/usr/local/bin/tether";
+        let all = with(tether, json!(["files", "ports", "screen", "adb"]));
+        assert_eq!(all.is_ok(), cfg!(target_os = "macos"));
+        for feature in ["commands", "egress", "baselines"] {
+            let refused = with(tether, json!([feature])).unwrap_err();
+            assert!(refused.contains("limits.offer"), "{refused}");
+        }
     }
 
     #[test]

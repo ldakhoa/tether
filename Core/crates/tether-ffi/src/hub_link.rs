@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tether_device_agent::{AdbHost, DirectAdb};
 use tether_hub_link::baseline::Baseline;
 use tether_hub_link::baseline::report::{self, Report, Reporter};
 use tether_hub_link::connector::FleetAdmission;
@@ -145,6 +146,10 @@ pub struct FfiHubLinkConfig {
     /// Whether an agent may keep files for the device it holds (`--fleet-agent-files`).
     #[uniffi(default = false)]
     pub lease_files: bool,
+    /// Whether an agent may use adb on the emulator it holds (`--fleet-agent-adb`). Offered by a
+    /// worker that deletes its device after one hold, and by no other Mac.
+    #[uniffi(default = false)]
+    pub lease_adb: bool,
     /// The only ports of a held device an agent's port rules may use, as numbers and ranges
     /// (`--fleet-agent-port-list`); none allows any.
     #[uniffi(default = None)]
@@ -792,9 +797,11 @@ fn lease(
     let ports = ports.then_some(Feature::Ports);
     let commands = shell.then_some(Feature::Commands);
     let screen = screen.then_some(Feature::Screen);
+    // adb takes the way of the commands. Its shell asks nobody, so the owner turns it on.
+    let adb = (config.lease_adb && shell).then_some(Feature::Adb);
     Some(LeaseConfig {
         folder: config.lease_folder.as_ref()?.into(),
-        features: [files, ports, commands, screen, egress]
+        features: [files, ports, commands, screen, egress, adb]
             .into_iter()
             .flatten()
             .collect(),
@@ -813,14 +820,14 @@ struct Actions(
     Option<Arc<lab::Lab>>,
     /// Whether anyone may watch this Mac's devices live.
     bool,
-    /// How agents reach the ports of their devices, with `--fleet-agent-ports`.
+    /// What the ports of a held device need this Mac for.
     Option<Arc<dyn FfiDevicePorts>>,
     /// The longest one start may take, in seconds.
     u64,
     /// A disposable worker's pool, and who reports its baselines.
     Option<(std::path::PathBuf, Arc<Mutex<Reporter>>)>,
-    /// How commands reach the shell inside a disposable worker's emulator. A person at the Mac
-    /// still decides.
+    /// How commands, about which a person at the Mac still decides, and adb reach a disposable
+    /// worker's emulator.
     Option<Arc<dyn FfiDevicePorts>>,
     Arc<reports::Reports>,
     /// Who makes a device for a booking, on a worker that has none yet.
@@ -950,6 +957,8 @@ impl HostActions for Actions {
         device: String,
         size: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn tether_hub_link::agent::DeviceAgent>> {
+        let lease = self.2.as_ref();
+        let offers_adb = lease.is_some_and(|lease| lease.features.contains(&Feature::Adb));
         tether_device_agent::open(tether_device_agent::Opening {
             host: Arc::new(swift::Sessions(self.0.clone(), self.12.clone())),
             tools: self.1.clone()?,
@@ -958,6 +967,9 @@ impl HostActions for Actions {
             lab: self.3.as_ref().map(|lab| lab.host.clone()),
             watching: self.4,
             ports: self.5.clone().map(swift::ports),
+            adb: (self.8.clone())
+                .filter(|_| offers_adb)
+                .map(|ports| Arc::new(DirectAdb(swift::ports(ports))) as Arc<dyn AdbHost>),
             start_seconds: self.6,
             folder: self.2.as_ref()?.folder.clone(),
             shell: self.8.clone().map(swift::ports),
@@ -1182,10 +1194,11 @@ impl FfiHubLink {
     /// the ones the Mac's device sessions decide with; without one it reads the load itself. With
     /// `ports`, an agent may open port rules on the device it holds (`--fleet-agent-ports`).
     /// `shell` is how an approved command reaches the shell of a held emulator; without it none
-    /// does, and only a Mac that serves one agent and then deletes its device uses it. `maker`
-    /// makes the device of a worker that starts without one. With `screens`, a program may watch
-    /// and touch the device it holds (`--fleet-agent-screen`). `saver` keeps a held device so that
-    /// it can be saved as a new version ([`FfiHubLinkConfig::saving`]).
+    /// does, and only a Mac that serves one agent and then deletes its device uses it. It is the
+    /// way of adb too ([`FfiHubLinkConfig::lease_adb`]). `maker` makes the device of a worker that
+    /// starts without one. With `screens`, a program may watch and touch the device it holds
+    /// (`--fleet-agent-screen`). `saver` keeps a held device so that it can be saved as a new
+    /// version ([`FfiHubLinkConfig::saving`]).
     #[uniffi::constructor]
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -1720,6 +1733,7 @@ mod tests {
             sessions: true,
             lease_folder: None,
             lease_files: false,
+            lease_adb: false,
             lease_port_list: None,
             keep_free_disk: None,
             lab_state_dir: None,
@@ -1778,6 +1792,21 @@ mod tests {
             assert!(offered(&named, true).contains(&Feature::Ports));
             assert!(!offered(&named, true).contains(&Feature::Egress));
         }
+    }
+
+    #[test]
+    fn adb_is_offered_by_a_worker_that_deletes_its_device_alone() {
+        let mut asked = config("https://fleet.example.com");
+        asked.lease_folder = Some("/Users/someone/state/Lease Files".into());
+        // `disposable` is also what gives the link its way to the shell.
+        let offers = |config: &FfiHubLinkConfig, disposable| {
+            let lease = lease(config, true, disposable, false, disposable).unwrap();
+            lease.features.contains(&Feature::Adb)
+        };
+        assert!(!offers(&asked, true));
+        asked.lease_adb = true;
+        assert!(offers(&asked, true));
+        assert!(!offers(&asked, false));
     }
 
     #[test]

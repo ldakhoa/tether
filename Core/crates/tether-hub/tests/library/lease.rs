@@ -10,6 +10,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
 use tether_hub_link::dial::Dialer;
+use tether_hub_link::lease::adb::AdbDevice;
 use tether_hub_link::lease::commands::{Command, CommandDevice, Frame, Output};
 use tether_hub_link::lease::data::{self, DataWriter};
 use tether_hub_link::lease::ports::{Arrivals, PortDevice};
@@ -17,7 +18,7 @@ use tether_hub_link::lease::scope::{Io, LeaseConfig};
 use tether_hub_link::lease::screen::ScreenDevice;
 use tether_hub_link::lease::server::{LeaseDevice, Outcome};
 use tether_hub_link::lease::{
-    self, Answer, Code, DeviceOperation, EntryKind, Feature, Grant, Head, mux,
+    self, AdbAbout, Answer, Code, DeviceOperation, EntryKind, Feature, Grant, Head, mux,
 };
 use tether_hub_link::{DeviceSummary, HostActions, HubAddress, MemberRef, WsByteStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -182,7 +183,7 @@ impl DeviceAgent for LeaseMac {
 /// What a hold reaches of the device beside its tools.
 struct Held(Arc<screen::Glass>);
 
-/// A device whose every port has a server that sends back what it hears.
+/// A device whose every port and adb service sends back what it hears.
 struct Echo;
 
 #[async_trait]
@@ -195,6 +196,10 @@ impl LeaseDevice for Held {
         Some(Arc::new(Echo))
     }
 
+    fn adb(&self) -> Option<Arc<dyn AdbDevice>> {
+        Some(Arc::new(Echo))
+    }
+
     fn commands(&self) -> Option<Arc<dyn CommandDevice>> {
         Some(Arc::new(Echo))
     }
@@ -202,6 +207,29 @@ impl LeaseDevice for Held {
     fn screen(&self) -> Option<Arc<dyn ScreenDevice>> {
         Some(Arc::new(screen::Shown(self.0.clone())))
     }
+}
+
+#[async_trait]
+impl AdbDevice for Echo {
+    async fn about(&self) -> Result<AdbAbout, Code> {
+        Ok(AdbAbout::default())
+    }
+
+    async fn open(&self, _: &str) -> Result<Box<dyn Io>, Code> {
+        Ok(echo())
+    }
+
+    async fn close(&self) {}
+}
+
+/// A connection that sends back what it hears.
+fn echo() -> Box<dyn Io> {
+    let (ours, server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        let (mut read, mut write) = tokio::io::split(server);
+        let _ = tokio::io::copy(&mut read, &mut write).await;
+    });
+    Box::new(ours)
 }
 
 /// Its shell prints the words of a command and what it reads.
@@ -236,12 +264,7 @@ impl PortDevice for Echo {
     }
 
     async fn connect(&self, _: u16) -> Result<Box<dyn Io>, Code> {
-        let (ours, server) = tokio::io::duplex(1024);
-        tokio::spawn(async move {
-            let (mut read, mut write) = tokio::io::split(server);
-            let _ = tokio::io::copy(&mut read, &mut write).await;
-        });
-        Ok(Box::new(ours))
+        Ok(echo())
     }
 
     async fn close(&self) -> bool {
@@ -664,6 +687,134 @@ async fn a_pool_that_names_only_ports_grants_only_ports() {
     // The connection ends with the hold.
     drop(held);
     assert!(matches!(connection.read(&mut read).await, Ok(0) | Err(_)));
+}
+
+/// A hub with one Mac that offers `features`, held by an agent. `allow` is the list of the Mac's
+/// pool, None for a hub without pools.
+async fn held_with(
+    name: &str,
+    features: Vec<Feature>,
+    (android, single_use): (bool, bool),
+    allow: Option<&[&str]>,
+) -> (
+    Hub,
+    String,
+    WsByteStream<tether_hub_link::dial::HubStream>,
+    impl Sized,
+) {
+    let mut hub = Hub::start(name).await;
+    let (mac_token, mac_id) = hub.token("Worker", true).await;
+    let (token, token_id) = hub.token("Agent", false).await;
+    if let Some(allow) = allow {
+        let pool = json!([{"mac":mac_id,"mode":"single_use","tokens":[token_id],"allow":allow}]);
+        std::fs::write(
+            hub.fleet.state_dir.join("device-pools.json"),
+            pool.to_string(),
+        )
+        .unwrap();
+        hub.fleet.restart().await;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let files = folder.path().join("Lease Files");
+    let mut mac = LeaseMac::clone(&LeaseMac::with_an_emulator(
+        files, features, single_use, single_use,
+    ));
+    mac.android = android;
+    let connector = hub
+        .fleet
+        .connect_actions(&mac_token, &hub.page, Arc::new(mac), true)
+        .await;
+    let held = hub.hold(&token).await;
+    (hub, token, held, (connector, folder))
+}
+
+#[tokio::test]
+async fn adb_is_granted_only_on_a_disposable_emulator_of_a_pool_that_names_it() {
+    use Feature::{Adb, Files};
+    let disposable = (true, true);
+    for (name, device, allow, granted) in [
+        ("adb-disposable", disposable, None, vec![Files, Adb]),
+        // An emulator that goes to the next agent would keep what a shell left in it.
+        ("adb-kept", (true, false), None, vec![Files]),
+        ("adb-simulator", (false, true), None, vec![Files]),
+        ("adb-unnamed", disposable, Some(&["files"][..]), vec![Files]),
+        ("adb-named", disposable, Some(&["adb"][..]), vec![Adb]),
+    ] {
+        let (hub, token, mut held, _mac) = held_with(name, vec![Files, Adb], device, allow).await;
+        let listed = hub.devices(&token).await[0]["capabilities"].clone();
+        let listed = listed.as_array().unwrap();
+        for feature in [Files, Adb] {
+            assert_eq!(
+                listed.contains(&json!(feature.name())),
+                granted.contains(&feature),
+                "{name}: {listed:?}"
+            );
+        }
+        // Who asks for adb hears why this device has none.
+        let auth = format!("Bearer {token}");
+        let explained = ok(hub
+            .fleet
+            .send(
+                "GET",
+                "/api/v1/devices/explain?capabilities=adb",
+                &[("authorization", &auth)],
+                "",
+            )
+            .await);
+        let row = &explained["items"][0];
+        let why = match name {
+            "adb-kept" => "deleted when its hold ends",
+            "adb-simulator" => "Only an Android emulator",
+            "adb-unnamed" => "your token's pool does not allow it",
+            _ => "",
+        };
+        if why.is_empty() {
+            assert_eq!(row["missing"], json!([]), "{name}: {explained}");
+        } else {
+            assert_eq!(row["missing"], json!(["adb"]), "{name}: {explained}");
+            let blockers = row["blockers"].as_array().unwrap();
+            let unmet = (blockers.iter()).find(|one| one["code"] == "requirements");
+            let message = unmet.unwrap()["message"].as_str().unwrap();
+            assert!(message.contains(why), "{name}: {message}");
+            let advice = explained["advice"].as_str().unwrap();
+            assert!(advice.contains(why), "{name}: {advice}");
+        }
+        let grant = ask_for_channel(&mut held).await.unwrap();
+        assert_eq!(grant.allow, granted, "{name}");
+        let channel = open_channel(&hub, &token, &grant.key).await.unwrap();
+        let service = |name: &str| Head::Adb {
+            service: name.into(),
+        };
+        let (mut stream, answer) = ask(&channel, service("shell:cat")).await.unwrap();
+        if !granted.contains(&Adb) {
+            assert_eq!(answer.code, Code::NotAllowed, "{name}");
+            continue;
+        }
+        assert_eq!(answer.code, Code::Ok, "{name}");
+        stream.write_all(b"ping").await.unwrap();
+        let mut read = [0; 4];
+        stream.read_exact(&mut read).await.unwrap();
+        assert_eq!(&read, b"ping");
+        // The Mac keeps its own list, whatever the hub granted.
+        for refused in ["reverse:forward:tcp:1;tcp:2", "reboot:", "tcpip:5555"] {
+            let (_, answer) = ask(&channel, service(refused)).await.unwrap();
+            assert_eq!(answer.code, Code::AdbService, "{refused}");
+        }
+        // The command ends with the hold.
+        drop(held);
+        assert!(matches!(stream.read(&mut read).await, Ok(0) | Err(_)));
+    }
+}
+
+#[tokio::test]
+async fn a_mac_with_adb_alone_offers_nothing_on_a_simulator() {
+    let (_hub, _token, mut held, _mac) =
+        held_with("adb-alone", vec![Feature::Adb], (false, true), None).await;
+    // Not the pool's sentence: no list of the operator's would change it.
+    assert_eq!(
+        ask_for_channel(&mut held).await.unwrap_err(),
+        lease::OLD_OR_CLOSED_MAC
+    );
 }
 
 /// Node.js, wherever this machine has it.

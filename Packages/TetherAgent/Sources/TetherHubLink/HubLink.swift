@@ -116,7 +116,7 @@ public final class HubLink: Sendable {
         /// own, never one a person uses. It keeps a device out while a build that was cut off
         /// may still go on, whatever else this Mac offers.
         public let leaseFolder: URL
-        /// What the ports of a held device need this Mac for; nil offers no ports.
+        /// What the ports, the shell and the adb daemon of a held device need this Mac for; nil offers none.
         public let devicePorts: (any DevicePorts)?
         /// The only ports of a held device an agent may connect (`--fleet-agent-port-list`, such as
         /// `8081,3000-3999`); nil allows any.
@@ -143,6 +143,9 @@ public final class HubLink: Sendable {
         public static let files = Self(rawValue: 1)
         /// Connect ports of the held device with the agent's machine (`--fleet-agent-ports`).
         public static let ports = Self(rawValue: 2)
+        /// Use adb on the held emulator (`--fleet-agent-adb`). A shell can change anything on the
+        /// device, so only a worker that deletes its device after one hold offers it.
+        public static let adb = Self(rawValue: 8)
         /// Watch the screen of the held device live and touch it from a program of the agent's own
         /// (`--fleet-agent-screen`).
         public static let screen = Self(rawValue: 4)
@@ -685,6 +688,7 @@ public final class HubLink: Sendable {
                 config: FfiHubLinkConfig(
                     hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil,
                     leaseFolder: agents?.leaseFolder.path, leaseFiles: access.extras.contains(.files),
+                    leaseAdb: access.extras.contains(.adb),
                     leasePortList: agents?.portList,
                     keepFreeDisk: (agents?.server.registry ?? previews)?.disk?.minimum,
                     labStateDir: labPhones?.stateDirectory, labAutoEnroll: labPhones?.autoEnroll ?? false,
@@ -748,6 +752,7 @@ public final class HubLink: Sendable {
         for (name, isOn) in [
             ("fleet-agent-access", access.allowed), ("fleet-agent-files", access.extras.contains(.files)),
             ("fleet-agent-ports", access.extras.contains(.ports)), ("fleet-agent-screen", access.extras.contains(.screen)),
+            ("fleet-agent-adb", access.extras.contains(.adb)),
         ] { settings[name] = isOn ? "on" : "off" }
         return settings.sorted { $0.key < $1.key }.map { FfiHubSetting(name: $0.key, value: $0.value) }
     }

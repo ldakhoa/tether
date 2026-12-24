@@ -332,7 +332,8 @@ every Mac and CI runner that connects. Teammates' browsers need it too.
 - **Linux** uses the system's trusted certificates. On Debian and Ubuntu, copy the root to
   `/usr/local/share/ca-certificates/` with a `.crt` name and run `sudo update-ca-certificates`.
   `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` also work, but they replace the system list for
-  that command rather than add to it.
+  that command rather than add to it. A small container image such as `debian:12-slim` has no list at
+  all: install its `ca-certificates` package, for a hub with a public certificate too.
 - **Windows** uses the Trusted Root Certification Authorities store.
 
 When a connection fails on the certificate, the message says which problem it is: an authority
@@ -516,6 +517,29 @@ runtime, the baseline is `runtime_missing` and its workers do not start until th
 installed again.
 
 ## What the hub is doing
+
+Open **Resources → Booking usage** to compare completed bookings, device time and
+wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
+Each bar includes its value. A blank timing estimate means there are too few samples.
+The CSV uses the same grouping and period.
+
+Administrators can open **Settings → Hub → Alerts** to see deliveries and failures.
+When editing a destination, leave the hidden address and signing secret blank to keep them.
+**Test** sends a real message after confirmation. Private addresses and file-based secrets
+stay under the control of the hub computer.
+
+Under **App launches**, select a bundle or package ID to change the arguments and variables
+that everyone gets at the next launch. Only names are visible. Review the changes before
+saving. Select **Remove** on a field to clear its value.
+
+Administrators can open **Resources → Event history** to filter by Mac, event name and
+time. **Follow live** shows recent events as they arrive. Download the selected page as
+CSV or continue from its cursor. If the hub no longer has the cursor, start over.
+
+**Settings → Tokens → Workspace tokens** lists tokens by owner, kind, last recorded use
+and expiration. A missing use date means the hub has no record. Review the names before
+revoking tokens. Their holds and connections end. Revoke a Mac token individually because
+its Mac leaves the fleet.
 
 `tether hub status` prints the hub's version, its Macs, the storage and the work. An administrator
 on another computer gets the same with
@@ -840,6 +864,10 @@ the one of `host remove`: the Mac's token ends, and a machine that comes back is
 a new one. The hub records `host.retired` in [its events](fleet-hub.md#recent-hub-events). Turned on,
 the setting applies at once, so Macs that are over the limit already leave within a minute:
 `tether hub status` shows beforehand when each was last seen.
+
+On the fleet page, open **Hub → Settings**, edit `host-retention` and review the change.
+The preview lists offline Macs and estimates when each could leave based on its last connection.
+If a Mac never connected, check its join date before you save.
 
 A Mac stays on the list, however long it was away, while
 

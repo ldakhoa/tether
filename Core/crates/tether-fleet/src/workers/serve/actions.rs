@@ -8,7 +8,7 @@ use tether_android_host::avd::GpuMode;
 use tether_android_host::sdk::SystemImage;
 use tether_core::model::{Capabilities, DeviceDescriptor, DeviceState};
 use tether_core::tools::ToolHost;
-use tether_device_agent::{Opening, device_capabilities};
+use tether_device_agent::{AdbHost, Opening, device_capabilities};
 use tether_hub_link::agent::DeviceAgent;
 use tether_hub_link::baseline::report::{Report, Reporter};
 use tether_hub_link::capacity::{MacCapacity, PlatformCapacity, START_SECONDS};
@@ -16,6 +16,7 @@ use tether_hub_link::connector::{FleetAdmission, HostActions, LinkStatus};
 use tether_hub_link::device_traits::{
     DeviceTraits, GPU_SOFTWARE, ModelSource, RETENTION_DISCARDED, gpu_of_renderer, model_key,
 };
+use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::protocol::{
     DeviceSummary, HostEvent, MemberRef, RuntimeInventory, SessionTarget,
@@ -193,6 +194,8 @@ pub struct Host {
     pub hub: String,
     pub holds: Arc<Holds>,
     pub tools: Arc<ToolHost>,
+    /// The way to the device's adb, when this machine's owner lets agents use it.
+    pub adb: Option<Arc<dyn AdbHost>>,
     pub device: DeviceSummary,
     /// Where the holds are written down, so a build cut off by a crash is known afterwards.
     pub leases: PathBuf,
@@ -211,6 +214,8 @@ pub struct Parts {
     pub hub: String,
     pub holds: Arc<Holds>,
     pub tools: Arc<ToolHost>,
+    /// The way to the device's adb, when this machine's owner lets agents use it.
+    pub adb: Option<Arc<dyn AdbHost>>,
     pub device: DeviceSummary,
     pub leases: PathBuf,
     pub runtimes: Vec<String>,
@@ -225,6 +230,7 @@ impl Host {
             hub: parts.hub,
             holds: parts.holds,
             tools: parts.tools,
+            adb: parts.adb,
             device: parts.device,
             leases: parts.leases,
             runtimes: parts.runtimes,
@@ -293,6 +299,7 @@ impl HostActions for Host {
             lab: None,
             watching: true,
             ports: None,
+            adb: self.adb.clone(),
             start_seconds: START_SECONDS,
             folder: self.leases.clone(),
             // Commands sign in to the emulator with an adb key, and the worker's own stays here.
@@ -302,12 +309,13 @@ impl HostActions for Host {
         })
     }
 
-    /// Holds are written down. Files, ports, adb, commands and egress of the device are not
-    /// offered here, so the hub refuses a client that asks for them before it gets this device.
+    /// Holds are written down. Files, ports, commands and egress of the device are not offered
+    /// here, nor is adb unless this machine's owner allows it, so the hub refuses a client that
+    /// asks for them before it gets this device.
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.leases.clone(),
-            features: Default::default(),
+            features: self.adb.iter().map(|_| Feature::Adb).collect(),
             ports: None,
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
@@ -471,6 +479,7 @@ mod tests {
             hub: "https://fleet.example.com".into(),
             holds: Holds::new(holds),
             tools: Arc::new(tools),
+            adb: None,
             device: row(
                 &descriptor(DeviceState::Shutdown),
                 &image("x86_64"),

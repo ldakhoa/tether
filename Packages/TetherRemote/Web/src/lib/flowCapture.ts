@@ -86,6 +86,7 @@ export function flowInput(message: unknown): FlowInput | null {
     case 'open_url': case 'hide_keyboard': case 'system_action': case 'set_device_setting':
     case 'press_button': case 'launch_app': case 'terminate_app': case 'rotate_crown':
       return { deviceId, action: 'unsupported' };
+    // Unlocking is no step of a flow, and nothing of `passcode_keypad` may be kept in one.
     default: return null;
   }
 }

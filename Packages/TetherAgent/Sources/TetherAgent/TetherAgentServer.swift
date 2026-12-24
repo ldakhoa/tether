@@ -83,6 +83,10 @@ public final class TetherAgentServer: AgentServer {
         /// locked device is unlocked first or the person is asked to (`DeviceAutomation`). Reading
         /// the screen passes it by. Nil: tools act on whatever the screen shows.
         public var screenGate: (any ScreenGate)?
+        /// Serves `unlock_device`: unlocks a real iPhone or iPad with a passcode kept on this Mac,
+        /// or one typed at the terminal of the `tether` command. Nil: the tool hands the unlock to
+        /// the person, as `request_user` does.
+        public var unlock: (any DeviceUnlockProvider)?
         /// Which iOS Simulator apps may send tap goals and button labels to Jev.
         /// Read at request time so the host can revoke permission on open sessions.
         public var jevScope: @Sendable () -> JevScope
@@ -116,6 +120,7 @@ public final class TetherAgentServer: AgentServer {
             deviceHolds: (any AgentDeviceHolds)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
+            unlock: (any DeviceUnlockProvider)? = nil,
             jevScope: @escaping @Sendable () -> JevScope = {
                 JevScope(legacyBundleID: ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"])
             },
@@ -143,6 +148,7 @@ public final class TetherAgentServer: AgentServer {
             self.deviceHolds = deviceHolds
             self.headless = headless
             self.screenGate = screenGate
+            self.unlock = unlock
             self.jevScope = jevScope
             self.jevAPIKey = jevAPIKey
             self.temporarySimulators = temporarySimulators
@@ -217,6 +223,7 @@ public final class TetherAgentServer: AgentServer {
             ),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),
+            unlock: options.unlock.map(UnlockAdapter.init),
             recording: recording.map { RecordingAdapter($0, registry: registry) },
             rollingBuffer: rollingBuffer.map(RollingBufferAdapter.init),
             observer: observer,

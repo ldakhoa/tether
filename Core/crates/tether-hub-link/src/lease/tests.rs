@@ -15,6 +15,7 @@ use super::store::Store;
 use super::*;
 use crate::agent::{ClaimError, DeviceAgent, Reply, Request, build};
 
+mod adb_services;
 mod bounds;
 mod builds;
 mod command_runs;
@@ -68,6 +69,7 @@ async fn fixture_serving(
     arrived: impl FnMut(mux::Stream) + Send + 'static,
 ) -> Fixture {
     let ports = device.as_ref().and_then(|device| device.ports());
+    let adb = device.as_ref().and_then(|device| device.adb());
     let activity = activity::Activity::default();
     let (mac, client) = tokio::io::duplex(1 << 20);
     let cancel = CancellationToken::new();
@@ -86,6 +88,7 @@ async fn fixture_serving(
         on_device: Default::default(),
         markers: markers::HoldMarkers::begin(&markers.path().join("hold"), "device").unwrap(),
         ports: ports.map(|device| ports::Ports::new(device, activity.clone(), None)),
+        adb: adb.map(|device| adb::Services::new(device, activity.clone())),
         activity: activity.clone(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });
@@ -972,6 +975,8 @@ struct Agent {
     watch: Mutex<Option<std::path::PathBuf>>,
     device: Option<Arc<dyn LeaseDevice>>,
     watching_off: bool,
+    /// Whether it refuses every call.
+    refuses: bool,
 }
 
 #[async_trait::async_trait]
@@ -992,6 +997,11 @@ impl DeviceAgent for Agent {
         None
     }
     async fn call(&self, _request: Request, _cancel: CancellationToken) -> Reply {
+        if self.refuses {
+            return Reply::Failed {
+                message: "Refused.".into(),
+            };
+        }
         Reply::Done {
             text: "Done.".into(),
         }

@@ -342,9 +342,7 @@ pub const LONGEST_WAIT_SECONDS: u64 = 3600;
 impl Dialer {
     pub fn new(address: HubAddress) -> Result<Self, DialError> {
         let tls = if address.secure {
-            Some(crate::tls::connector().map_err(|error| {
-                DialError::Failed(format!("Could not set up TLS for the hub: {error}"))
-            })?)
+            Some(crate::tls::connector().map_err(DialError::Failed)?)
         } else {
             None
         };

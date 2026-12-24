@@ -22,6 +22,7 @@ let enhancedTokens = false;
 let enhancedHooks = false;
 let enhancedInvitations = false;
 let enhancedGrace = false;
+let enhancedHub = false;
 let gracePolicy = null;
 
 function connectSettingsDashboard(draw, features) {
@@ -50,9 +51,14 @@ function connectSettingsDashboard(draw, features) {
     byId('token-list').closest('section').hidden = true;
     byId('token-list').replaceChildren();
   }
+  enhancedHub = Boolean(features?.hub && byId('hub'));
   enhancedGrace = Boolean(features?.disconnectGrace);
   if (enhancedGrace) byId('disconnect-controls').replaceChildren();
   if (enhancedInvitations) byId('invitations').replaceChildren();
+  if (enhancedHub && profile?.role === 'admin' && !linkAction) {
+    byId('tabs').querySelector('[href="#hub"]').hidden = false;
+    if (location.hash === '#hub') { showTab(); return; }
+  }
   publishSettings();
 }
 
@@ -68,6 +74,7 @@ function publishSettings() {
     leave: () => byId('sign-out').click(),
     profile: enhancedProfile && !byId('profile').hidden ? { id: profile.id, name: profile.name, email: profile.email,
       role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile } : null,
+    hub: enhancedHub && location.hash === '#hub' && profile.role === 'admin' ? profile.id : null,
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
@@ -262,7 +269,7 @@ function entry(data) {
   const form = byId('entry');
   byId('access').hidden = false;
   byId('tabs').hidden = true;
-  for (const id of ['profile', 'tokens', 'team', 'hooks', 'defaults']) byId(id).hidden = true;
+  for (const id of ['profile', 'tokens', 'team', 'hooks', 'defaults', 'hub']) byId(id).hidden = true;
   form.hidden = !available;
   byId('title').textContent = reset ? 'Reset password' : linkAction ? 'Join the fleet' : setup ? 'Set up accounts' : 'Sign in';
   byId('explanation').textContent = !available ? (linkAction ? 'Open the complete link your administrator sent you.' : 'Ask the person running this hub to set up accounts on the hub machine.')
@@ -604,7 +611,7 @@ videoForm.onsubmit = async event => {
 };
 
 /** Who each tab is for, to say so when a link opens one the person's role does not include. */
-const tabAudience = { '#team': 'Team is only for administrators.', '#defaults': 'Defaults are only for administrators.',
+const tabAudience = { '#hub': 'Hub settings are only for administrators.', '#team': 'Team is only for administrators.', '#defaults': 'Defaults are only for administrators.',
   '#hooks': 'Webhooks are not available to Viewers.' };
 let roleNote = '';
 
@@ -671,6 +678,7 @@ async function load() {
   byId('tabs').hidden = false;
   byId('tabs').querySelector('[href="#team"]').hidden = !data.members;
   byId('tabs').querySelector('[href="#defaults"]').hidden = profile.role !== 'admin';
+  byId('tabs').querySelector('[href="#hub"]').hidden = !enhancedHub || profile.role !== 'admin';
   byId('tabs').querySelector('[href="#tokens"]').hidden = false;
   byId('tabs').querySelector('[href="#hooks"]').hidden = profile.role === 'viewer';
   byId('title').textContent = 'Settings';

@@ -28,9 +28,9 @@ node docs/examples/lease-channel.mjs SESSION_ID 8081 "hello"
    and the key in the `tether-lease-key` header. Send no cookie and no `origin` header. Never put
    the key in the address.
 
-`allow` says what this hold may do: `files`, `ports`, `commands`, `egress` and `adb`. No request on
-this page needs `adb`. Ignore a word you do not know. The device's row may also list `screen`, which
-is [a WebSocket of its own](fleet-api.md#the-messages-of-a-screen-socket), and a pool can allow
+`allow` says what this hold may do: `files`, `ports`, `commands`, `egress` and `adb`. Ignore a word
+you do not know. The device's row may also list `screen`, which is
+[a WebSocket of its own](fleet-api.md#the-messages-of-a-screen-socket), and a pool can allow
 `baselines`, which is [a request on the hold](fleet-device-protocol.md). Neither is ever in this
 `allow`.
 
@@ -91,7 +91,7 @@ JSON. The Mac answers the same way:
 ```
 
 `code` is one of [the codes](#codes) and `message` a sentence for a person. `kind`, `size`,
-`entries` and `used` appear where the table below says so. Ignore a field you do not know. A request
+`entries`, `used` and `adb` appear where the table below says so. Ignore a field you do not know. A request
 with an unknown field, or without one it needs, is answered `invalid_request`. A request must arrive
 within 30 seconds of opening the stream.
 
@@ -110,6 +110,8 @@ within 30 seconds of opening the stream.
 | `forward` | `port` | A [port rule](#port-rules). |
 | `connect` | `port` | One connection through a `forward` rule. |
 | `run` | `words`, `input`, `seconds` | A [command in an emulator](#commands). |
+| `adb` | `service` | Open one [service of the emulator's adb](#adb): raw bytes go both ways after `ok`. |
+| `adb_device` | | `ok` with `adb`: what the emulator's adb daemon says about itself. |
 
 `push_app`, `pull_app`, `add_media` and `install` act on the device, and may wait for a person at
 the Mac. Until they end the Mac answers `working` every 10 seconds, then the final answer. A client
@@ -164,6 +166,23 @@ length and that many bytes, at most 65,536.
 A stream that ends without an `ended` frame was cut off, and how the command ended is unknown.
 Ending your side of the stream ends the command.
 
+## adb
+
+`adb` opens one service of the held emulator's adb daemon, by the name adb gives it, such as
+`shell,v2,raw:getprop` or `sync:`. After `ok` the stream carries the bytes of that service as adb
+defines them, both ways. adb has no half close, so ending your side ends the service.
+
+These names pass: `shell` with its options, `exec`, `sync`, `abb`, `abb_exec`, `jdwp`, `track-jdwp`,
+the local sockets of the device (`localabstract` and the like), and `tcp:` with a port alone, which
+needs `ports` in `allow` and follows the [rules for ports](#port-rules). Any other is answered
+`adb_service`. `sync`, `abb` and `abb_exec` are answered `insufficient_disk` while the Mac is short
+of disk space.
+
+`adb_device` answers with `{"product":"…","model":"…","device":"…","features":["shell_v2"]}` as
+`adb`, where `features` has only what a client may use here. A client that puts an adb server of its
+own in front of this, as `tether-fleet device adb` does, needs it for `adb devices -l` and
+`adb features`.
+
 ## Codes
 
 | Code | When |
@@ -197,6 +216,7 @@ Ending your side of the stream ends the command.
 | `copy_limit` | The hold has copied 8 GiB to its device. |
 | `port_in_use` | Something else has the port. |
 | `adb_port` | The port is the emulator's adb. |
+| `adb_service` | `adb` named a service that does not pass. |
 | `rule_exists` | The hold has this rule already. |
 | `too_many_rules` | The hold has 8 rules already. |
 | `no_rule` | No `forward` rule names this port. |
@@ -238,10 +258,12 @@ A channel needs a hub and a Mac that have it.
 | --- | --- |
 | Message of the WebSocket | 64 KiB |
 | Window of one stream at the start | 256 KiB |
-| Streams of the channel at once | 328 |
+| Streams of the channel at once | 392 |
 | File transfers at once | 128 |
 | Connections of all port rules | 64 |
 | Port rules of a hold | 8 |
+| adb services at once | 32 |
+| Name of an adb service | 16 KiB |
 | Lowest device port | 1024 |
 | Request or answer | 64 KiB |
 | Data chunk | 64 KiB |
@@ -259,4 +281,4 @@ A channel needs a hub and a Mac that have it.
 | Input of a command | 8 MiB |
 | Longest command | 600 seconds |
 
-One stream past 328 ends the whole channel. The other limits refuse one request.
+One stream past 392 ends the whole channel. The other limits refuse one request.

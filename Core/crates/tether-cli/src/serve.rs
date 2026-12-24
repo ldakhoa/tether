@@ -43,6 +43,8 @@ pub struct Request {
     /// `--tailscale`: also serve the page to machines on this Mac's Tailscale tailnet.
     pub tailscale: bool,
     pub browser_network_capture: bool,
+    /// `--browser-saved-passcodes`: every paired browser may use a passcode saved without Touch ID.
+    pub browser_saved_passcodes: bool,
     pub allow_hosts: Vec<String>,
     pub tunnel: bool,
     pub public_origin: Option<RemoteUrl>,
@@ -64,6 +66,8 @@ pub struct Request {
     pub fleet_agent_port_list: Option<String>,
     /// Let a program of an agent watch the virtual device it holds live and touch it.
     pub fleet_agent_screen: bool,
+    /// Let an agent use adb on the emulator it holds. Only for a worker with one of its own.
+    pub fleet_agent_adb: bool,
     /// `--screen-previews`: answer the hub with small stills of devices no person holds.
     pub screen_previews: bool,
     /// `--hub-updates`: the hub's administrators may update Tether on this Mac.
@@ -274,6 +278,9 @@ pub fn plan(
     if request.browser_network_capture {
         arguments.push("--browser-network-capture".into());
     }
+    if request.browser_saved_passcodes {
+        arguments.push("--browser-saved-passcodes".into());
+    }
     match request.real_devices {
         Some(true) => arguments.push("--real-devices".into()),
         Some(false) => arguments.push("--no-real-devices".into()),
@@ -338,6 +345,9 @@ pub fn plan(
         }
         if request.fleet_agent_ports {
             arguments.push("--fleet-agent-ports".into());
+        }
+        if request.fleet_agent_adb {
+            arguments.push("--fleet-agent-adb".into());
         }
         if let Some(list) = &request.fleet_agent_port_list {
             arguments.extend(["--fleet-agent-port-list".into(), list.clone()]);
@@ -1023,6 +1033,7 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: true,
+                browser_saved_passcodes: true,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -1031,6 +1042,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,
@@ -1080,6 +1092,7 @@ mod tests {
                 "--demo",
                 "--detached",
                 "--browser-network-capture",
+                "--browser-saved-passcodes",
                 "--tags",
                 "ci,gpu",
                 "--web",
@@ -1113,6 +1126,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 fleet_agents_only: true,
                 lab_devices: false,
                 components: Default::default(),
@@ -1142,6 +1156,7 @@ mod tests {
                 fleet_agent_ports: true,
                 fleet_agent_port_list: Some("8081,3000-3999".into()),
                 fleet_agent_screen: true,
+                fleet_agent_adb: true,
                 screen_previews: true,
                 hub_updates: true,
                 ..Request::default()
@@ -1156,14 +1171,14 @@ mod tests {
                 "--fleet-agent-access",
                 "--fleet-agent-files",
                 "--fleet-agent-ports",
-                "--fleet-agent-port-list"
+                "--fleet-agent-adb"
             ]));
-        assert!(
-            files
-                .arguments
-                .windows(2)
-                .any(|w| w == ["--fleet-agent-port-list", "8081,3000-3999"])
-        );
+        assert!(files.arguments.windows(3).any(|w| w
+            == [
+                "--fleet-agent-port-list",
+                "8081,3000-3999",
+                "--fleet-agent-screen"
+            ]));
         for flag in ["--screen-previews", "--hub-updates"] {
             assert!(files.arguments.iter().any(|arg| arg == flag), "{flag}");
         }
@@ -1183,6 +1198,7 @@ mod tests {
                 || arg == "--fleet-agent-ports"
                 || arg == "--fleet-agent-port-list"
                 || arg == "--fleet-agent-screen"
+                || arg == "--fleet-agent-adb"
                 || arg == "--screen-previews"
                 || arg == "--hub-updates"
         }));
@@ -1195,6 +1211,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 fleet_agents_only: true,
                 lab_devices: false,
                 components: Default::default(),

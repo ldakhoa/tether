@@ -6,10 +6,9 @@
 //! reserve their ports through lock files in a shared folder, held until their emulator is gone,
 //! so two workers that check at the same moment never pick the same pair.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -61,7 +60,17 @@ pub struct Reservation {
     /// Where the emulator reaches its own modem. It connects there itself, so an emulator that
     /// may not connect to this machine needs to know the port beforehand.
     pub modem: u16,
-    _locks: Vec<File>,
+    locks: [File; 3],
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // A concurrent spawn can hold copies until exec. Closing our descriptors
+        // alone would leave the ports locked after the worker gave them up.
+        for lock in &self.locks {
+            let _ = lock.unlock();
+        }
+    }
 }
 
 impl Reservation {
@@ -121,7 +130,7 @@ pub fn reserve(
                     console,
                     grpc: port,
                     modem,
-                    _locks: vec![console_lock, grpc_lock, modem_lock],
+                    locks: [console_lock, grpc_lock, modem_lock],
                 });
             }
         }
@@ -148,16 +157,10 @@ fn take(folder: &Path, port: u16) -> Result<Option<File>, HostError> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(folder.join(format!("port-{port}.lock")))?;
-    // SAFETY: `flock` takes the descriptor of a file this function owns.
-    let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if status == 0 {
-        return Ok(Some(file));
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        Ok(None)
-    } else {
-        Err(error.into())
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
@@ -209,13 +212,13 @@ mod tests {
         let second = reserve(&folder, consoles.clone(), None).unwrap();
         assert_ne!(first.console, second.console);
         assert_ne!(first.grpc, second.grpc);
-        let console = first.console;
+        assert_ne!(first.modem, second.modem);
+        // Keep a copy of each descriptor as a child would between fork and exec.
+        let _inherited = first.locks.each_ref().map(|lock| lock.try_clone().unwrap());
+        let ports = first.all();
         drop(first);
-        // Released with the reservation.
-        assert_eq!(
-            reserve(&folder, consoles.clone(), None).unwrap().console,
-            console
-        );
+        let next = reserve(&folder, consoles, None).unwrap();
+        assert_eq!(next.all(), ports);
     }
 
     #[test]

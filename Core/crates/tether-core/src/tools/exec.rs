@@ -291,6 +291,7 @@ impl Executor<'_> {
                 return Ok(ToolOutput::text(text).with_summary(format!("Release {}", device.name)));
             }
             ToolCall::RequestUser { .. }
+            | ToolCall::Unlock(_)
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
@@ -1447,6 +1448,7 @@ impl Executor<'_> {
             | ToolCall::EraseDevice
             | ToolCall::ReleaseDevice
             | ToolCall::RequestUser { .. }
+            | ToolCall::Unlock(_)
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }

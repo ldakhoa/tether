@@ -11,11 +11,33 @@ use std::sync::Arc;
 use rustls::{CertificateError, ClientConfig};
 use tokio_rustls::TlsConnector;
 
-/// A TLS connector that verifies hubs with the operating system's trust.
-pub fn connector() -> Result<TlsConnector, rustls::Error> {
+/// A TLS connector that verifies hubs with the operating system's trust, or one sentence that says
+/// why there is none and what to do.
+pub fn connector() -> Result<TlsConnector, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
-    with_verifier(provider, Arc::new(verifier))
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
+        .map_err(|error| no_trust(&error))?;
+    with_verifier(provider, Arc::new(verifier)).map_err(|error| no_tls(&error))
+}
+
+/// A small Linux image often has no certificate authorities at all, and the verifier refuses to be
+/// made without one.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn no_trust(error: &rustls::Error) -> String {
+    match error {
+        rustls::Error::General(_) => format!(
+            "No trusted certificate authorities were found on {THIS}, so it cannot check who answers over https. Install them (on Debian and Ubuntu: the ca-certificates package), or point SSL_CERT_FILE at a PEM file that holds the hub's authority."
+        ),
+        _ => no_tls(error),
+    }
+}
+#[cfg(not(all(unix, not(target_vendor = "apple"))))]
+fn no_trust(error: &rustls::Error) -> String {
+    no_tls(error)
+}
+
+fn no_tls(error: &rustls::Error) -> String {
+    format!("Could not set up TLS on {THIS}: {error}.")
 }
 
 fn with_verifier(
@@ -280,6 +302,23 @@ mod tests {
         #[cfg(all(unix, not(target_vendor = "apple")))]
         assert!(sentences[0].contains("update-ca-certificates"));
         assert!(sentences[1].contains("Renew"));
+    }
+
+    #[test]
+    fn a_computer_without_certificate_authorities_is_told_how_to_get_them() {
+        // What the verifier answers when it finds none.
+        let sentence = no_trust(&rustls::Error::General(
+            "No CA certificates were loaded from the system".into(),
+        ));
+        if cfg!(all(unix, not(target_vendor = "apple"))) {
+            assert!(sentence.contains("ca-certificates package"), "{sentence}");
+            assert!(sentence.contains("SSL_CERT_FILE"), "{sentence}");
+        } else {
+            assert!(
+                sentence.starts_with("Could not set up TLS on this "),
+                "{sentence}"
+            );
+        }
     }
 
     #[test]

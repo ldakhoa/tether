@@ -11,7 +11,7 @@ use futures_util::io::{AsyncRead as FuturesRead, AsyncWrite as FuturesWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt};
 
-use super::{MAX_CONNECTIONS, MAX_RULES, MAX_STREAMS};
+use super::{MAX_ADB_SERVICES, MAX_CONNECTIONS, MAX_RULES, MAX_STREAMS};
 
 /// A stream inside the channel, as Tokio reads and writes it.
 pub type Stream = Compat<yamux::Stream>;
@@ -20,9 +20,9 @@ pub type Stream = Compat<yamux::Stream>;
 pub const STREAM_WINDOW: usize = 256 * 1024;
 
 /// The most streams the multiplexer itself takes, which ends the channel at one more. Files,
-/// connections and rules each have their own lower bound, and refuse one stream; the rest is for
-/// streams that one side has ended and the other has not dropped yet.
-pub const ALL_STREAMS: usize = MAX_STREAMS + MAX_RULES + 3 * MAX_CONNECTIONS;
+/// connections, rules and adb services each have their own lower bound, and refuse one stream; the
+/// rest is for streams that one side has ended and the other has not dropped yet.
+pub const ALL_STREAMS: usize = MAX_STREAMS + MAX_RULES + 3 * MAX_CONNECTIONS + 2 * MAX_ADB_SERVICES;
 
 /// The channel's settings: [`ALL_STREAMS`] streams, and a connection window that gives each of
 /// them its full stream window.

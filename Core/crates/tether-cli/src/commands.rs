@@ -174,6 +174,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("run_steps", "steps"),
     ("run_goal", "goal"),
     ("request_user", "ask"),
+    ("unlock_device", "unlock"),
     ("request_review", "review request"),
     ("list_reviews", "review list"),
     ("get_review", "review show"),
@@ -867,12 +868,14 @@ struct FleetWorker {
     create: Option<String>,
 }
 
-/// What a Mac offers for a device an agent holds means nothing while agents are kept out.
-fn check_hold_extras(p: &Parsed) -> Result<(), String> {
+/// What a Mac offers for a device an agent holds means nothing while agents are kept out, and
+/// adb is for an emulator of `worker` alone: nothing undoes what a shell did to a device.
+fn check_hold_extras(p: &Parsed, worker: &FleetWorker) -> Result<(), String> {
     for flag in [
         "fleet-agent-files",
         "fleet-agent-ports",
         "fleet-agent-screen",
+        "fleet-agent-adb",
     ] {
         if p.has(flag) && !p.has("fleet-agent-access") {
             return Err(format!("--{flag} needs --fleet-agent-access"));
@@ -884,6 +887,18 @@ fn check_hold_extras(p: &Parsed) -> Result<(), String> {
         }
         tether_hub_link::lease::port_list::PortList::parse(list)
             .map_err(|problem| format!("--fleet-agent-port-list: {problem}"))?;
+    }
+    let makes_emulator = worker.emulator.is_some()
+        || worker.create.as_deref().is_some_and(|rules| {
+            tether_hub_link::creation::Rules::parse(rules).is_ok_and(|rules| rules.android())
+        });
+    if p.has("fleet-agent-adb") && !makes_emulator {
+        return Err(
+            "--fleet-agent-adb needs a disposable Android worker, which deletes its device after \
+             one hold: --fleet-emulator, --fleet-baseline with an Android baseline, or \
+             --fleet-create with rules for Android"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -1207,6 +1222,12 @@ fn serve(p: &Parsed) -> Built {
                 .into(),
         );
     }
+    if hub.is_some() && p.has("browser-saved-passcodes") {
+        return Err(
+            "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock."
+                .into(),
+        );
+    }
     if hub.is_none() && hub_token_file.is_some() {
         return Err("--hub-token-file needs --hub with the hub's address".into());
     }
@@ -1218,7 +1239,7 @@ fn serve(p: &Parsed) -> Built {
     }
     let real_devices = real_devices(p)?;
     let worker = check_agents_only(p)?;
-    check_hold_extras(p)?;
+    check_hold_extras(p, &worker)?;
     if p.has("fleet-agent-access") && (hub.is_none() || real_devices == Some(true)) {
         return Err(
             "--fleet-agent-access needs --hub and cannot be combined with --real-devices".into(),
@@ -1288,6 +1309,7 @@ fn serve(p: &Parsed) -> Built {
         demo: p.has("demo"),
         detached: p.has("detached"),
         browser_network_capture: p.has("browser-network-capture"),
+        browser_saved_passcodes: p.has("browser-saved-passcodes"),
         hub,
         hub_token_file,
         hub_headers_file,
@@ -1296,6 +1318,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agent_ports: p.has("fleet-agent-ports"),
         fleet_agent_port_list: p.value("fleet-agent-port-list").map(str::to_owned),
         fleet_agent_screen: p.has("fleet-agent-screen"),
+        fleet_agent_adb: p.has("fleet-agent-adb"),
         screen_previews: p.has("screen-previews"),
         hub_updates: p.has("hub-updates"),
         fleet_agents_only: p.has("fleet-agents-only"),
@@ -1527,7 +1550,7 @@ fn hub(p: &Parsed) -> Built {
     if p.has("fleet-agent-access") && real_devices == Some(true) {
         return Err("--fleet-agent-access cannot be combined with --real-devices".into());
     }
-    check_hold_extras(p)?;
+    check_hold_extras(p, &worker)?;
     let offer = mac_offer(p)?;
     let components = components(p, "mac-component-installs", join)?;
     check_screen_previews(p)?;
@@ -1550,6 +1573,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agent_ports: p.has("fleet-agent-ports"),
             fleet_agent_port_list: p.value("fleet-agent-port-list").map(str::to_owned),
             fleet_agent_screen: p.has("fleet-agent-screen"),
+            fleet_agent_adb: p.has("fleet-agent-adb"),
             screen_previews: p.has("screen-previews"),
             fleet_agents_only: p.has("fleet-agents-only"),
             lab_devices: p.has("lab-devices"),
@@ -1636,6 +1660,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-agent-ports",
     "fleet-agent-port-list",
     "fleet-agent-screen",
+    "fleet-agent-adb",
     "screen-previews",
     "fleet-agents-only",
     "lab-devices",
@@ -3363,16 +3388,37 @@ fn builds(p: &Parsed) -> Built {
     plan("build_history", args)
 }
 
+/// `tether unlock`'s options, with the arguments of `unlock_device` each stands for.
+const UNLOCK_ACTIONS: [(&str, &str, Option<&str>); 5] = [
+    ("enter", "enter", None),
+    ("remember", "enter", Some("touch_id")),
+    (
+        "remember-without-touch-id",
+        "enter",
+        Some("without_touch_id"),
+    ),
+    ("status", "status", None),
+    ("forget", "forget", None),
+];
+
 fn unlock(p: &Parsed) -> Built {
     let device = p
         .value("device")
         .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(crate::simulator_run::device_from_environment)
         .ok_or("missing device (use --device with a name or id from `tether devices`)")?;
     let mut args = Map::new();
     args.insert("device".into(), json!(device));
-    args.insert("reason".into(), json!("device_locked"));
-    args.insert("message".into(), json!("Please unlock this device."));
-    plan("request_user", args)
+    let mut given = UNLOCK_ACTIONS.iter().filter(|(option, ..)| p.has(option));
+    if let Some((option, action, remember)) = given.next() {
+        if let Some((other, ..)) = given.next() {
+            return Err(format!("--{option} and --{other} cannot be used together"));
+        }
+        args.insert("action".into(), json!(action));
+        set_text(&mut args, "remember", *remember);
+    }
+    plan("unlock_device", args)
 }
 
 fn ask(p: &Parsed) -> Built {
@@ -3785,7 +3831,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-adb] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
             tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
             tether_fleet_client::fleet_mcp::PHYSICAL,
@@ -3806,6 +3852,7 @@ pub static COMMANDS: &[Cmd] = &[
             tether_fleet_client::fleet_mcp::ALLOW_LOGS,
             tether_fleet_client::fleet_mcp::ALLOW_GUEST_COMMANDS,
             tether_fleet_client::fleet_mcp::ALLOW_SAVE_BASELINE,
+            tether_fleet_client::fleet_mcp::ALLOW_ADB,
             tether_fleet_client::fleet_mcp::ALLOW_SCREENSHOTS,
             tether_fleet_client::token::OPTION,
             Opt::value("watch-hub", "origin", "With replay: permit one-use live links for the unredacted test screen on a trusted hub. Requires TETHER_HUB_API_TOKEN."),
@@ -3935,7 +3982,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, unlock_device, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
@@ -3971,7 +4018,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[config list|get|set|unset|check|path] [--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--hub-headers <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--run-goal] [--http-port <port>] [--platforms <all|ios|android>] [--offer <names>] [--virtual-devices <all|ios|android|none>] [--tags <tags>] [--service-tiers <tiers>] [--watching <on|off>] [--simulator-window] [--ios-devices <count|off>] [--android-devices <count|off>] [--running-devices <count|off>] [--reserve-memory <size|off>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--log-file <absolute-path>] [--json] [--socket <path>]",
+        usage: "[config list|get|set|unset|check|path] [--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--browser-saved-passcodes] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--hub-headers <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--run-goal] [--http-port <port>] [--platforms <all|ios|android>] [--offer <names>] [--virtual-devices <all|ios|android|none>] [--tags <tags>] [--service-tiers <tiers>] [--watching <on|off>] [--simulator-window] [--ios-devices <count|off>] [--android-devices <count|off>] [--running-devices <count|off>] [--reserve-memory <size|off>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--log-file <absolute-path>] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -4002,6 +4049,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "browser-network-capture",
                 "Let paired browsers capture network traffic; it shows the credentials apps send.",
+            ),
+            Opt::flag(
+                "browser-saved-passcodes",
+                "Let every paired browser that may control a device unlock it with a passcode saved without Touch ID, unasked. Otherwise only a browser where it was entered to be remembered may. The passcode stays on this Mac. Not with --hub.",
             ),
             Opt::value(
                 "allow-host",
@@ -4124,6 +4175,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "fleet-agent-screen",
                 "With --fleet-agent-access: let an agent's own program watch the virtual device it holds live and touch it, until the hold ends. Off by default.",
+            ),
+            Opt::flag(
+                "fleet-agent-adb",
+                "With --fleet-agent-access and a disposable Android worker: let the agent that holds the emulator use adb on it. adb includes a shell that runs any command there without being asked. Off by default.",
             ),
             Opt::flag(
                 "screen-previews",
@@ -4396,7 +4451,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
+                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, unlock_device, start_browser_pairing, manage_browser_clients and run_in_guest, the shell commands of a fleet hold: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
             ),
             Opt::value(
                 "http-port",
@@ -4975,6 +5030,10 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "With --fleet-agent-access: let an agent's own program watch the virtual device it holds live and touch it, until the hold ends. Off by default.",
             ),
             Opt::flag(
+                "fleet-agent-adb",
+                "With --fleet-agent-access and a disposable Android worker: let the agent that holds the emulator use adb on it. adb includes a shell that runs any command there without being asked. Off by default.",
+            ),
+            Opt::flag(
                 "screen-previews",
                 "With --join: let the hub's members see small stills of running simulators and emulators that no person holds. Off by default. Not with --fleet-agents-only.",
             ),
@@ -5447,12 +5506,30 @@ are left out unless --real-devices is given.",
     Cmd {
         name: "unlock",
         group: Group::Control,
-        summary: "Request an unlock for a named device and wait for the handoff.",
-        usage: "--device <device>",
-        options: &[],
+        summary: "Unlock an iPhone or iPad with its passcode, saved on this Mac or typed here.",
+        usage: "--device <device> [--enter | --remember | --remember-without-touch-id | --status | --forget]",
+        options: &[
+            Opt::flag(
+                "enter",
+                "Type the passcode in this terminal, hidden, instead of using a saved one.",
+            ),
+            Opt::flag(
+                "remember",
+                "Type it here and, once it unlocked the device, save it on this Mac behind Touch ID.",
+            ),
+            Opt::flag(
+                "remember-without-touch-id",
+                "Type it here and, once it unlocked the device, save it on this Mac without Touch ID.",
+            ),
+            Opt::flag(
+                "status",
+                "Say whether the device is locked and how its passcode is saved.",
+            ),
+            Opt::flag("forget", "Remove the saved passcode from this Mac."),
+        ],
         max_positionals: 0,
-        notes: "Uses request_user with reason device_locked. In the Mac mirror the person can enter the code or use Touch ID for a remembered code. Existing Automation settings still apply. Never pass a passcode here. Check the screen after the handoff.",
-        example: "tether unlock --device 'Test iPhone'",
+        notes: "Without an option it uses the saved passcode: one saved with Touch ID after a fingerprint at this Mac, one saved without it after a yes each time, unless Settings let agents use it. With none saved, it asks the person at the Mac to unlock the device, or for the passcode in this terminal when nobody is there. The passcode is 4 or 6 digits, is sent once and is never an argument: there is no option that takes one. It is typed only at a terminal on this Mac, never through a URL or a hub.",
+        example: "tether unlock --device 'Test iPhone'\n  tether unlock --device 'Test iPhone' --remember",
         build: unlock,
     },
     Cmd {
@@ -8198,7 +8275,20 @@ mod tests {
         else {
             panic!("mcp fleet plans a FleetMcp action");
         };
-        assert!(devices.is_some_and(|access| access.ports && access.files.is_none()));
+        assert!(
+            devices.is_some_and(|access| access.ports && !access.adb && access.files.is_none())
+        );
+        let Action::FleetMcp { devices, .. } =
+            ports(&["--allow-devices", "--allow-adb"]).unwrap().action
+        else {
+            panic!("mcp fleet plans a FleetMcp action");
+        };
+        assert!(devices.is_some_and(|access| access.adb && !access.ports));
+        assert!(
+            ports(&["--allow-adb"])
+                .unwrap_err()
+                .contains("--allow-adb requires --allow-devices")
+        );
         assert!(
             ports(&["--allow-ports"])
                 .unwrap_err()
@@ -8323,6 +8413,7 @@ mod tests {
             "--fleet-agent-files",
             "--fleet-agent-ports",
             "--fleet-agent-screen",
+            "--fleet-agent-adb",
         ] {
             let refusal = format!("{flag} needs --fleet-agent-access");
             assert_eq!(
@@ -8338,17 +8429,63 @@ mod tests {
                 assert_eq!(request.fleet_agent_files, flag == "--fleet-agent-files");
                 assert_eq!(request.fleet_agent_ports, flag == "--fleet-agent-ports");
                 assert_eq!(request.fleet_agent_screen, flag == "--fleet-agent-screen");
+                assert_eq!(request.fleet_agent_adb, flag == "--fleet-agent-adb");
             };
-            let arguments = [hub.as_slice(), &["--fleet-agent-access", flag]].concat();
+            let worker = [
+                "--fleet-agents-only",
+                "--fleet-emulator",
+                "pixel_9@system-images;android-36;google_apis;arm64-v8a",
+            ];
+            let agents = if flag == "--fleet-agent-adb" {
+                [&["--fleet-agent-access", flag][..], &worker].concat()
+            } else {
+                vec!["--fleet-agent-access", flag]
+            };
+            let arguments = [hub.as_slice(), &agents].concat();
             let Action::Serve(request) = built("serve", &arguments).unwrap().action else {
                 panic!("serve plans a Serve action");
             };
             offered(&request);
-            let arguments = ["serve", "--join", "--fleet-agent-access", flag];
+            let arguments = [&["serve", "--join"][..], &agents].concat();
             let Action::Hub(request) = built("hub", &arguments).unwrap().action else {
                 panic!("hub plans a Hub action");
             };
             offered(&request.mac.expect("--join serves this Mac"));
+        }
+    }
+
+    #[test]
+    fn adb_is_for_the_emulator_of_a_disposable_worker() {
+        let agents = [
+            "--hub",
+            "https://fleet.example.com",
+            "--fleet-agent-access",
+            "--fleet-agent-adb",
+        ];
+        let simulator = [
+            "--fleet-agents-only",
+            "--fleet-simulator",
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-26-0",
+        ];
+        for worker in [&[][..], &["--fleet-agents-only"], &simulator] {
+            let refused = built("serve", &[&agents[..], worker].concat()).unwrap_err();
+            assert!(
+                refused.contains("needs a disposable Android worker"),
+                "{refused}"
+            );
+        }
+        // A worker that makes its device for a booking has one of what its rules allow.
+        for (platform, offered) in [("android", true), ("ios", false)] {
+            let rules = format!(r#"{{"platform":"{platform}","models":["*"],"os":["26.*"]}}"#);
+            let worker = [
+                "--fleet-agents-only",
+                "--fleet-worker-pool",
+                "/tmp/worker-pool",
+                "--fleet-create",
+                &rules,
+            ];
+            let answer = built("serve", &[&agents[..], &worker].concat());
+            assert_eq!(answer.is_ok(), offered, "{platform}");
         }
     }
 
@@ -9002,6 +9139,7 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: false,
+                browser_saved_passcodes: false,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -9010,6 +9148,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,
@@ -9047,6 +9186,7 @@ mod tests {
                     "48635",
                     "--network",
                     "--browser-network-capture",
+                    "--browser-saved-passcodes",
                     "--public-origin",
                     "https://sim.example.com"
                 ]
@@ -9076,6 +9216,7 @@ mod tests {
                 demo: false,
                 detached: false,
                 browser_network_capture: true,
+                browser_saved_passcodes: true,
                 hub: None,
                 hub_token_file: None,
                 hub_headers_file: None,
@@ -9084,6 +9225,7 @@ mod tests {
                 fleet_agent_ports: false,
                 fleet_agent_port_list: None,
                 fleet_agent_screen: false,
+                fleet_agent_adb: false,
                 screen_previews: false,
                 hub_updates: false,
                 fleet_agents_only: false,
@@ -9345,6 +9487,21 @@ mod tests {
         assert!(plan.mac.unwrap().browser_microphone);
         assert!(built("hub", &["serve", "--browser-microphone"]).is_err());
         assert!(built("serve", &["--no-web", "--browser-microphone"]).is_err());
+        // A device of a fleet has no unlock, so nothing starts that would look as if it had.
+        assert_eq!(
+            built(
+                "serve",
+                &[
+                    "--hub",
+                    "https://fleet.example.com",
+                    "--browser-saved-passcodes"
+                ]
+            )
+            .err()
+            .unwrap(),
+            "--browser-saved-passcodes does not work with --hub: devices of a fleet have no unlock."
+        );
+        assert!(built("hub", &["serve", "--join", "--browser-saved-passcodes"]).is_err());
         assert!(built("hub", &["serve", "--device-sound"]).is_err());
         assert!(built("hub", &["admin", "init"]).is_ok());
         assert!(
@@ -10648,11 +10805,38 @@ mod tests {
             json!({"message": "Sign in", "reason": "device_locked"}),
         );
         assert!(refused("ask", &[]).starts_with("missing message"));
-        maps(
-            &["unlock", "--device", "Test iPhone"],
-            "request_user",
-            json!({"device": "Test iPhone", "reason": "device_locked", "message": "Please unlock this device."}),
+        for (options, arguments) in [
+            (&[][..], json!({"device": "Test iPhone"})),
+            (
+                &["--enter"],
+                json!({"device": "Test iPhone", "action": "enter"}),
+            ),
+            (
+                &["--remember"],
+                json!({"device": "Test iPhone", "action": "enter", "remember": "touch_id"}),
+            ),
+            (
+                &["--remember-without-touch-id"],
+                json!({"device": "Test iPhone", "action": "enter", "remember": "without_touch_id"}),
+            ),
+            (
+                &["--status"],
+                json!({"device": "Test iPhone", "action": "status"}),
+            ),
+            (
+                &["--forget"],
+                json!({"device": "Test iPhone", "action": "forget"}),
+            ),
+        ] {
+            let words = [&["unlock", "--device", "Test iPhone"], options].concat();
+            maps(&words, "unlock_device", arguments);
+        }
+        assert_eq!(
+            refused("unlock", &["-d", "Test iPhone", "--remember", "--forget"]),
+            "--remember and --forget cannot be used together"
         );
+        // No option takes a passcode, and a word after the options is not one either.
+        assert!(!refused("unlock", &["-d", "Test iPhone", "--passcode", "482913"]).is_empty());
         assert!(refused("unlock", &[]).starts_with("missing device"));
         assert!(!refused("unlock", &["-d", "Test iPhone", "extra"]).is_empty());
         maps(

@@ -45,11 +45,15 @@ public struct AndroidUnlocker: DeviceUnlocker {
         return AndroidLockParsing.showsPasscodeEntry(output)
     }
 
-    public func type(_ passcode: Passcode) async throws {
+    public func type(_ passcode: Passcode, onFirstKey: @escaping @Sendable () -> Void) async throws {
         let typing = passcode.withText { AndroidInjectedKeys.textCommands($0[...]) }
         let command = (typing + ["input keyevent \(AndroidLockParsing.enterKeyCode)"]).joined(separator: " && ")
+        try Task.checkCancellation()
+        onFirstKey()
         do {
-            _ = try await shell(command)
+            // Also when the caller is cancelled: a passcode without its Enter stays in the field
+            // and spoils the next one.
+            _ = try await Task { [shell] in try await shell(command) }.value
         } catch {
             // The error could repeat the command.
             throw DeviceError.operationFailed("Typing on the lock screen failed.")

@@ -222,6 +222,7 @@ impl Mac {
             lab: None,
             watching: true,
             ports,
+            adb: None,
             start_seconds: 360,
             folder: self.lease(),
             shell,

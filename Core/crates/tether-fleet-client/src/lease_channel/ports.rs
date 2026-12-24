@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::egress::{self, Refused, Way};
 use super::hosts::{Host, Reach, Unreached};
-use super::{ChannelError, LeaseChannel};
+use super::{ChannelError, LeaseChannel, Line};
 
 /// How long a server on this machine may take to accept a connection.
 const CONNECT_LIMIT: Duration = Duration::from_secs(5);
@@ -293,7 +293,7 @@ async fn connect(port: u16) -> Option<TcpStream> {
 }
 
 /// Listen on `port` of this machine's loopback addresses, or on a free one for 0.
-async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), ChannelError> {
+pub(super) async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), ChannelError> {
     let none_free = || ChannelError::Local("This computer has no free port.".into());
     let failed = |error: io::Error| match port {
         0 => none_free(),
@@ -320,8 +320,60 @@ async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), ChannelError> {
 }
 
 impl LeaseChannel {
+    /// Lead `localhost:device_port` on the device to `localhost:local_port` on this machine.
+    pub async fn reverse(&self, device_port: u16, local_port: u16) -> Result<Rule, ChannelError> {
+        self.line.reverse(device_port, local_port).await
+    }
+
+    /// Lead `localhost:local_port` on this machine, or a free port for 0, to
+    /// `localhost:device_port` on the device.
+    pub async fn forward(&self, local_port: u16, device_port: u16) -> Result<Rule, ChannelError> {
+        self.line.forward(local_port, device_port).await
+    }
+
+    /// Lead `localhost:device_port` on the device to `port` of `host`, as far as `reach` allows.
+    /// The Mac and the hub hear of the device's port only.
+    pub async fn reverse_host(
+        &self,
+        device_port: u16,
+        reach: Reach,
+        host: Host,
+        port: u16,
+    ) -> Result<Rule, ChannelError> {
+        self.line.reverse_host(device_port, reach, host, port).await
+    }
+
+    /// Lead the emulator's web traffic through this machine, to the hosts `reach` allows. Its
+    /// system proxy is set for as long as the rule is open. Apps that ask no proxy, and traffic
+    /// that is not HTTP or HTTPS, keep the emulator's own way out.
+    pub async fn egress(&self, reach: Reach) -> Result<Rule, ChannelError> {
+        self.line.egress(reach).await
+    }
+
+    /// End [`Self::egress`], and wait until the Mac says that the proxy setting is gone.
+    pub async fn end_egress(&self) -> Result<(), ChannelError> {
+        self.line.end_egress().await
+    }
+
+    /// The rules asked for on this channel, and those that ended by themselves.
+    pub fn rules(&self) -> Vec<Rule> {
+        self.line.rules()
+    }
+
+    /// End a rule and wait until the Mac says that nothing of it is left. One that ended by
+    /// itself is only forgotten.
+    pub async fn end_rule(
+        &self,
+        direction: Direction,
+        device_port: u16,
+    ) -> Result<(), ChannelError> {
+        self.line.end_rule(direction, device_port).await
+    }
+}
+
+impl Line {
     fn needs_ports(&self, device_port: u16) -> Result<(), ChannelError> {
-        if !self.allow().contains(&Feature::Ports) {
+        if !self.allow.contains(&Feature::Ports) {
             return Err(ChannelError::Answered {
                 code: Code::NotAllowed,
                 message: NO_PORTS.into(),
@@ -335,8 +387,11 @@ impl LeaseChannel {
         Ok(())
     }
 
-    /// Lead `localhost:device_port` on the device to `localhost:local_port` on this machine.
-    pub async fn reverse(&self, device_port: u16, local_port: u16) -> Result<Rule, ChannelError> {
+    pub(super) async fn reverse(
+        &self,
+        device_port: u16,
+        local_port: u16,
+    ) -> Result<Rule, ChannelError> {
         self.needs_ports(device_port)?;
         if local_port == 0 {
             return Err(ChannelError::Local(
@@ -355,9 +410,7 @@ impl LeaseChannel {
         self.open_rule(rule, target, Vec::new()).await
     }
 
-    /// Lead `localhost:device_port` on the device to `port` of `host`, as far as `reach` allows.
-    /// The Mac and the hub hear of the device's port only.
-    pub async fn reverse_host(
+    async fn reverse_host(
         &self,
         device_port: u16,
         reach: Reach,
@@ -380,9 +433,11 @@ impl LeaseChannel {
         self.open_rule(rule, target, Vec::new()).await
     }
 
-    /// Lead `localhost:local_port` on this machine, or a free port for 0, to
-    /// `localhost:device_port` on the device.
-    pub async fn forward(&self, local_port: u16, device_port: u16) -> Result<Rule, ChannelError> {
+    pub(super) async fn forward(
+        &self,
+        local_port: u16,
+        device_port: u16,
+    ) -> Result<Rule, ChannelError> {
         self.needs_ports(device_port)?;
         let (local_port, listeners) = listeners(local_port).await?;
         let rule = Rule {
@@ -397,11 +452,8 @@ impl LeaseChannel {
         self.open_rule(rule, target, listeners).await
     }
 
-    /// Lead the emulator's web traffic through this machine, to the hosts `reach` allows. Its
-    /// system proxy is set for as long as the rule is open. Apps that ask no proxy, and traffic
-    /// that is not HTTP or HTTPS, keep the emulator's own way out.
-    pub async fn egress(&self, reach: Reach) -> Result<Rule, ChannelError> {
-        if !self.allow().contains(&Feature::Egress) {
+    async fn egress(&self, reach: Reach) -> Result<Rule, ChannelError> {
+        if !self.allow.contains(&Feature::Egress) {
             return Err(ChannelError::Answered {
                 code: Code::NotAllowed,
                 message: NO_EGRESS.into(),
@@ -433,8 +485,7 @@ impl LeaseChannel {
         Err(taken.unwrap_or(ChannelError::Unknown))
     }
 
-    /// End [`Self::egress`], and wait until the Mac says that the proxy setting is gone.
-    pub async fn end_egress(&self) -> Result<(), ChannelError> {
+    async fn end_egress(&self) -> Result<(), ChannelError> {
         let Some((port, open)) = self.proxied() else {
             return Err(ChannelError::answered(Code::NoRule.into()));
         };
@@ -484,8 +535,7 @@ impl LeaseChannel {
         self.open_rule(rule, Target::Proxy(reach), Vec::new()).await
     }
 
-    /// The rules asked for on this channel, and those that ended by themselves.
-    pub fn rules(&self) -> Vec<Rule> {
+    pub(super) fn rules(&self) -> Vec<Rule> {
         self.ports
             .entries()
             .values()
@@ -493,9 +543,7 @@ impl LeaseChannel {
             .collect()
     }
 
-    /// End a rule and wait until the Mac says that nothing of it is left. One that ended by
-    /// itself is only forgotten.
-    pub async fn end_rule(
+    pub(super) async fn end_rule(
         &self,
         direction: Direction,
         device_port: u16,
@@ -549,8 +597,7 @@ impl LeaseChannel {
             return Err(ChannelError::answered(answer));
         }
         asked.key = None;
-        let keep = keep(self.ports.clone(), key, end.clone(), stream, self.stall);
-        for listener in listeners {
+        let listening = listeners.into_iter().map(|listener| {
             tokio::spawn(serve(
                 self.ports.clone(),
                 self.opener.clone(),
@@ -558,8 +605,10 @@ impl LeaseChannel {
                 key,
                 end.clone(),
                 self.stall,
-            ));
-        }
+            ))
+        });
+        let listening = listening.collect();
+        let keep = keep(self.ports.clone(), key, end, stream, listening, self.stall);
         if let Some(entry) = self.ports.entries().get_mut(&key) {
             entry.task = Some(tokio::spawn(keep));
         }
@@ -586,6 +635,7 @@ async fn keep(
     key: Key,
     end: CancellationToken,
     mut stream: mux::Stream,
+    listening: Vec<tokio::task::JoinHandle<()>>,
     stall: Duration,
 ) -> Result<(), ChannelError> {
     let ended = tokio::select! {
@@ -604,6 +654,10 @@ async fn keep(
         };
         rules.ended(key, &end, note);
         return Ok(());
+    }
+    // The next rule may want the same port of this machine.
+    for listener in listening {
+        let _ = listener.await;
     }
     let _ = stream.shutdown().await;
     let answer = data::receive_head::<Answer>(&mut stream, stall)

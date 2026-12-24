@@ -45,14 +45,22 @@ final class LockScreenKeys {
     typealias Input = PhysicalDeviceSession.LockScreenInput
 
     private(set) var failed = false
+    /// Why the last keys were not sent, when somebody else is typing. The next key begins again.
+    private(set) var refusal: String?
     /// Whether the keypad still shows. The Touch ID prompt can close it, and so does another click
     /// on the Mac; what was asked for goes on, and says elsewhere how it ended.
     @ObservationIgnored var isOnScreen = true
     @ObservationIgnored private var waiting: [Input] = []
     @ObservationIgnored private var sending: Task<Void, Never>?
+    @ObservationIgnored private var beginsAgain = false
 
     func press(_ input: Input, send: @escaping @MainActor ([Input]) async throws -> Void) {
         guard !failed else { return }
+        if beginsAgain {
+            beginsAgain = false
+            waiting += [.showKeypad, .clear]
+        }
+        refusal = nil
         waiting.append(input)
         guard sending == nil else { return }
         sending = Task {
@@ -63,6 +71,10 @@ final class LockScreenKeys {
                     waiting = []
                     try await send(inputs)
                 }
+            } catch let error as DeviceUnlockError where error.isBusy {
+                waiting = []
+                beginsAgain = true
+                refusal = error.message
             } catch {
                 waiting = []
                 failed = true

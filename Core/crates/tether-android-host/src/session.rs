@@ -33,6 +33,7 @@ use crate::gate::Gate;
 use crate::grpc::{Grpc, KeyEventType, Touch};
 use crate::parse::{self, AndroidKey, LogProcesses, shell_quoted};
 use crate::reader::{Agent, check};
+use crate::services::DeviceServices;
 use crate::tree::Geometry;
 
 /// How long a new signal strength may take to reach the device.
@@ -116,6 +117,11 @@ impl Drop for AndroidSession {
 }
 
 impl AndroidSession {
+    /// The adb services of this device, which end with the session.
+    pub fn services(&self) -> DeviceServices {
+        DeviceServices::new(self.adb.clone(), self.serial.clone())
+    }
+
     /// Asks the device for its screen and Android version and opens the session.
     pub async fn open(mut parts: SessionParts) -> Result<Self, DeviceError> {
         parts.adb = parts.adb.gated(parts.gate.clone());

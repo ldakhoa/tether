@@ -72,6 +72,7 @@ pub enum Tool {
     BuildAndRun,
     BuildHistory,
     RequestUser,
+    UnlockDevice,
     Batch,
     RunSteps,
     RunGoal,
@@ -184,7 +185,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 161] = [
+    pub const ALL: [Self; 162] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -248,6 +249,7 @@ impl Tool {
         Self::BuildAndRun,
         Self::BuildHistory,
         Self::RequestUser,
+        Self::UnlockDevice,
         Self::Batch,
         Self::RunSteps,
         Self::RunGoal,
@@ -462,6 +464,7 @@ impl Tool {
             Self::BuildAndRun => "build_and_run",
             Self::BuildHistory => "build_history",
             Self::RequestUser => "request_user",
+            Self::UnlockDevice => "unlock_device",
             Self::Batch => "batch",
             Self::RunSteps => "run_steps",
             Self::RunGoal => "run_goal",
@@ -627,6 +630,7 @@ impl Tool {
                 | Self::SetLocation
                 | Self::ClearLocation
                 | Self::PlayRoute
+                | Self::UnlockDevice
                 | Self::SendPushNotification
                 | Self::SetAppPermission
                 | Self::SetStatusBar
@@ -732,6 +736,7 @@ impl Tool {
                 | Self::RemoveDeviceControl
                 | Self::StartBrowserPairing
                 | Self::ManageBrowserClients
+                | Self::UnlockDevice
                 | Self::PasteText
                 | Self::GetClipboard
                 | Self::GetPasteboard
@@ -774,7 +779,9 @@ impl Tool {
     /// How an approval for this tool is remembered; see [`Asking`]. `start_browser_pairing` lets
     /// someone outside this Mac control its devices, so it is never saved and never allowed by
     /// `--allow all`, the session, Don't ask again or the questions being off: only by name in
-    /// `--allow`. `set_up_device_control` installs signed code on the person's phone, so it is
+    /// `--allow`. The same goes for `unlock_device`, which uses or removes the passcode the person
+    /// saved; its `status` never asks, and what else it asks about is in `session/unlock.rs`.
+    /// `set_up_device_control` installs signed code on the person's phone, so it is
     /// asked every time like a call that erases data. `copies_mac_file` is whether
     /// this call is a `write_app_file` with `source`, which reads a file from this Mac: the core
     /// decides it per call, because the same tool with `content` stays [`Asking::Remembered`].
@@ -792,7 +799,10 @@ impl Tool {
             || self == Self::SetUpDeviceControl
         {
             Asking::EveryTime
-        } else if matches!(self, Self::StartBrowserPairing | Self::ManageBrowserClients) {
+        } else if matches!(
+            self,
+            Self::StartBrowserPairing | Self::ManageBrowserClients | Self::UnlockDevice
+        ) {
             Asking::EveryTimeUnlessNamed
         } else if self == Self::EvaluateWebviewJs || (self == Self::WriteAppFile && copies_mac_file)
         {
@@ -877,6 +887,7 @@ impl Tool {
             Self::BuildAndRun => "Build and run",
             Self::BuildHistory => "Build history",
             Self::RequestUser => "Ask the user",
+            Self::UnlockDevice => super::unlock::TITLE,
             Self::Batch => "Batch",
             Self::RunSteps => "Run steps",
             Self::RunGoal => "Run goal",
@@ -1127,8 +1138,9 @@ impl Tool {
                 "Build an Xcode project (with xcodebuild) or an Android Gradle project (with gradlew) for the device, then install and launch the app, after the user approves; on failure it returns the compiler errors."
             }
             Self::RequestUser => {
-                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a purchase, a captcha, a sign-in whose account you were not given) and wait until they say it is done or decline. For an unlock, specify device and reason device_locked. The Mac mirror offers local keypad or Touch ID entry. Never include a passcode."
+                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a purchase, a captcha, a sign-in whose account you were not given) and wait until they say it is done or decline. For a locked iPhone or iPad use unlock_device. Never include a passcode."
             }
+            Self::UnlockDevice => super::unlock::DESCRIPTION,
             Self::Batch => {
                 "Run known steps in order on one device. Give a step wait_for only for a transition you have seen, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
             }
@@ -2591,6 +2603,7 @@ impl Tool {
                 ]),
                 &["message"],
             ),
+            Self::UnlockDevice => super::unlock::schema(),
             Self::Batch => object(
                 with_device(props(&[
                     (
@@ -2607,7 +2620,7 @@ impl Tool {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
+                                    "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch, request_user and unlock_device cannot be steps."},
                                     "arguments": {"type": "object", "description": "The tool's arguments, without device."},
                                     "wait_for": action_condition(),
                                     "when": when_condition(),
@@ -2832,9 +2845,9 @@ pub fn instructions() -> &'static str {
      \n\
      Make few calls. Put known steps in one batch: {\"steps\": [{\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}], \"return_ui\": true} (when for a step that may not apply, repeat_until for repeats). Use fill for forms. Take a screenshot only when the elements do not answer the question.\n\
      \n\
-     Sign in with an account the task gives you. For other sign-ins, purchases, passcodes, Face ID, a captcha or needs_person, call request_user and wait. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
+     Sign in with an account the task gives you. For other sign-ins, purchases, Face ID, a captcha or needs_person, call request_user and wait. Unlock with unlock_device. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
      \n\
-     Network captures can hold credentials. Give them, pairing links (start_browser_pairing) and other secrets only to the intended person. Respect every approval prompt, and do not retry a declined action. The Mac window is for the person watching: use select_device and the mirror tools only when asked, and set_up_device_control only on request."
+     Network captures can hold credentials. Give them, pairing links (start_browser_pairing) and other secrets only to the intended person. Respect every approval prompt, and do not retry a declined action. The Mac window is for the person watching: use select_device, the mirror tools and set_up_device_control only when asked."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`). It comes first.
@@ -2902,7 +2915,8 @@ pub enum Asking {
     /// Asked every time, and nothing is saved, as for [`Asking::EveryTime`]; only a tool
     /// `--allow` named covers it, for that run. Not covered by "Don't ask again", the session,
     /// `--allow all` or the questions being off: opening browser pairing
-    /// (`start_browser_pairing`), which lets someone elsewhere control this Mac's devices.
+    /// (`start_browser_pairing`), which lets someone elsewhere control this Mac's devices, and a
+    /// saved passcode (`unlock_device`).
     EveryTimeUnlessNamed,
     /// Asked every time, and nothing is remembered: the call erases data or cannot be undone
     /// from this Mac (`Tool::erases_data`).
@@ -2996,7 +3010,7 @@ pub fn tools_that_ask() -> Vec<Tool> {
 /// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
 /// but the ones that erase data and the calls that are asked every time unless stopped or named
 /// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`,
-/// `manage_browser_clients`, and [`RUN_IN_GUEST`], which is no tool); naming one of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
+/// `manage_browser_clients`, `unlock_device`, and [`RUN_IN_GUEST`], which is no tool); naming one of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
 /// asks. A name that is not a tool that asks is refused with the valid names.
 pub fn parse_allow(text: &str) -> Result<AllowList, String> {
     let words: Vec<&str> = text
@@ -3147,6 +3161,7 @@ mod tests {
             list.left_out,
             [
                 Tool::EvaluateWebviewJs,
+                Tool::UnlockDevice,
                 Tool::WriteAppFile,
                 Tool::StartBrowserPairing,
                 Tool::ManageBrowserClients
@@ -3198,6 +3213,11 @@ mod tests {
             Tool::StartBrowserPairing.asking(false),
             Asking::EveryTimeUnlessNamed
         );
+        // So does using or removing a saved passcode.
+        assert_eq!(
+            Tool::UnlockDevice.asking(false),
+            Asking::EveryTimeUnlessNamed
+        );
         assert!(!Asking::EveryTimeUnlessNamed.can_stop_asking());
         assert!(Asking::EveryTimeUnlessNamed.allowed_by_name_only());
         assert!(Asking::EveryTimeUnlessStopped.can_stop_asking());
@@ -3216,6 +3236,7 @@ mod tests {
             by_name,
             [
                 Tool::EvaluateWebviewJs,
+                Tool::UnlockDevice,
                 Tool::WriteAppFile,
                 Tool::StartBrowserPairing,
                 Tool::ManageBrowserClients

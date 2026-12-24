@@ -25,6 +25,12 @@ import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
+import { ScreenUnlockButton, UnlockButton } from './components/PasscodeKeypad.tsx';
+import { RequestCard, RequestMarks } from './components/RequestCard.tsx';
+import { DEVICE_REQUESTS_TOOL, RequestFeed, requestMarks, shownRequest, type RequestCall } from './lib/deviceRequests.ts';
+import { RequestNotifier, type NotificationClass } from './lib/requestNotifications.ts';
+import { LockWatch, PASSCODE_KEYPAD_TOOL, canUseKeypad } from './lib/passcodeKeypad.ts';
+import type { KeypadRequest } from './lib/passcodeKeypad.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, sendTypedText, typingRefusal } from './lib/typing.ts';
 import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
@@ -338,6 +344,12 @@ function screenshotName(deviceName: string) {
 
 // Read before anything slow, so the pairing code leaves the address bar at once.
 const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() : null;
+
+function followVisibility(listener: () => void): () => void {
+  document.addEventListener('visibilitychange', listener);
+  return () => document.removeEventListener('visibilitychange', listener);
+}
+const isPageVisible = () => document.visibilityState !== 'hidden';
 
 export function App() {
   return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp />;
@@ -1484,21 +1496,6 @@ function RemoteApp() {
     mainMirrorRef.current?.syncAppearance();
     for (const engine of canvasEnginesRef.current.values()) engine.mirror.syncAppearance();
   }, [theme]);
-
-  // Keep the browser tab title updated.
-  useEffect(() => {
-    if (gridActive) {
-      document.title = 'Devices – Tether';
-    } else if (canvasActive) {
-      document.title = 'Canvas – Tether';
-    } else if (selectedDevice) {
-      document.title = `${selectedDevice.name} – Tether`;
-    } else if (connectionState.name === 'connected' && hostName) {
-      document.title = `${hostName} – Tether`;
-    } else {
-      document.title = 'Tether';
-    }
-  }, [gridActive, canvasActive, selectedDevice, connectionState.name, hostName]);
 
   // Sidebar controls.
   const showSidebar = useCallback((visible: boolean, moveFocus = true) => {
@@ -2729,6 +2726,78 @@ function RemoteApp() {
     }
   }, [showToast, unlocking]);
 
+  // Never recorded or shown: a request may hold passcode digits.
+  const callKeypad = useCallback((deviceId: string, request: KeypadRequest) => {
+    const connection = connectionRef.current;
+    if (!connection) return Promise.reject(new Error('Not connected to Tether.'));
+    return connection.request((id) => callToolMessage(id, deviceId, PASSCODE_KEYPAD_TOOL, { ...request }));
+  }, []);
+  // Whether the device shown is locked, for the button on its screen.
+  const [keypadOpen, setKeypadOpen] = useState(false);
+  /** The keypad open now is the one of the button on the device's screen. */
+  const [screenKeypadOpen, setScreenKeypadOpen] = useState(false);
+  const onScreenKeypad = useCallback((open: boolean) => {
+    setKeypadOpen(open);
+    setScreenKeypadOpen(open);
+  }, []);
+  const [lockWatch] = useState(() => new LockWatch({ call: callKeypad }));
+  const lockedId = useSyncExternalStore(lockWatch.subscribe, lockWatch.getSnapshot);
+  const pageVisible = useSyncExternalStore(followVisibility, isPageVisible);
+  const hasKeypad = canUseKeypad(selectedDevice, toolNameSet);
+  const lockWatchId = hasKeypad && controlReady && !gridActive ? selectedDevice?.id ?? null : null;
+  useEffect(() => lockWatch.watch(lockWatchId, keypadOpen || !pageVisible), [lockWatch, lockWatchId, keypadOpen, pageVisible]);
+  useEffect(() => () => lockWatch.watch(null), [lockWatch]);
+  const keypad = hasKeypad ? {
+    call: callKeypad, say: showToast, onOpenChange: setKeypadOpen, onUnlocked: () => lockWatch.unlocked(),
+  } : undefined;
+
+  // What devices need their person for: the card, the marks in the lists, notifications, the title.
+  const [requestFeed] = useState(() => new RequestFeed({
+    // Never recorded or shown: a call may hold a passcode.
+    call: (request: RequestCall) => callHostTool(DEVICE_REQUESTS_TOOL, { ...request }),
+  }));
+  const feed = useSyncExternalStore(requestFeed.subscribe, requestFeed.getSnapshot);
+  const hasRequests = connected && toolNameSet.has(DEVICE_REQUESTS_TOOL);
+  useEffect(() => requestFeed.setActive(hasRequests), [requestFeed, hasRequests]);
+  useEffect(() => () => requestFeed.setActive(false), [requestFeed]);
+  const requestedDevice = useRef(selectDevice);
+  requestedDevice.current = selectDevice;
+  const [notifier] = useState(() => new RequestNotifier({
+    Notification: (globalThis as { Notification?: NotificationClass }).Notification,
+    secure: globalThis.isSecureContext !== false,
+    session: sessionStorage,
+    local: localStorage,
+    open: ({ device }) => {
+      window.focus();
+      if (device !== null && devicesRef.current.some((entry) => entry.id === device)) requestedDevice.current(device);
+    },
+  }));
+  const notificationState = useSyncExternalStore(notifier.subscribe, notifier.getSnapshot);
+  const requestDeviceId = gridActive ? null : selectedDevice?.id ?? null;
+  useEffect(() => {
+    if (feed.live) notifier.update(feed.requests, !pageVisible, requestDeviceId);
+  }, [notifier, feed, pageVisible, requestDeviceId]);
+  useEffect(() => {
+    const close = () => notifier.closeAll();
+    window.addEventListener('pagehide', close);
+    return () => {
+      window.removeEventListener('pagehide', close);
+      close();
+    };
+  }, [notifier]);
+  const openRequests = feed.requests.length;
+  const shown = useMemo(() => shownRequest(feed.requests, requestDeviceId), [feed.requests, requestDeviceId]);
+  const marks = useMemo(() => requestMarks(feed.requests, requestDeviceId), [feed.requests, requestDeviceId]);
+
+  // Keep the browser tab title updated.
+  const pageTitle = gridActive ? 'Devices – Tether'
+    : canvasActive ? 'Canvas – Tether'
+      : selectedDevice ? `${selectedDevice.name} – Tether`
+        : connectionState.name === 'connected' && hostName ? `${hostName} – Tether` : 'Tether';
+  useEffect(() => {
+    document.title = openRequests ? `(${openRequests}) ${pageTitle}` : pageTitle;
+  }, [openRequests, pageTitle]);
+
   const goBack = useCallback(async () => {
     const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
@@ -3228,6 +3297,59 @@ function RemoteApp() {
     reviewing: reviewingCurrentScreen,
     review: reviewOwner !== null ? () => (reviewActive ? endReview() : startReview()) : undefined,
   }) : [];
+  const askAtMac = canRequestUnlock(selectedDevice, toolNameSet) ? () => void requestUnlock() : undefined;
+  const sayNotSaved = (notSaved: boolean) => {
+    if (notSaved) showToast('The passcode was entered, but not saved on the Mac.');
+  };
+  const unlockRequested = keypad && selectedDevice && shown?.request.kind === 'unlock' && !shown.request.passcode
+    && shown.request.device === selectedDevice.id;
+  const screenLocked = keypad && selectedDevice && lockedId === selectedDevice.id;
+  const requestCard = shown && (
+    <RequestCard
+      key={shown.request.id}
+      request={shown.request}
+      more={shown.more}
+      busy={feed.busy.has(shown.request.id)}
+      failure={feed.failures.get(shown.request.id) ?? null}
+      unlockButton={unlockRequested ? (
+        <UnlockButton
+          place="card"
+          deviceId={selectedDevice.id}
+          deviceName={selectedDevice.name}
+          connected={deviceConnected}
+          call={keypad.call}
+          say={keypad.say}
+          onOpenChange={keypad.onOpenChange}
+          onUnlocked={keypad.onUnlocked}
+          onAskAtMac={askAtMac}
+          asking={unlocking}
+        />
+      ) : null}
+      atBottom={Boolean(screenLocked && !unlockRequested)}
+      overControls={canvasActive}
+      onEnter={(code, remember) => void requestFeed.enter(shown.request.id, code, remember).then(sayNotSaved)}
+      onUseSaved={() => void requestFeed.useSaved(shown.request.id).then(sayNotSaved)}
+      onAnswer={(answer) => void requestFeed.answer(shown.request.id, answer)}
+      onNotify={notificationState === 'default' ? () => void notifier.setOn(true) : undefined}
+    />
+  );
+  // The card has the same button.
+  const unlockButton = screenLocked && (!unlockRequested || screenKeypadOpen) && (
+    <ScreenUnlockButton
+      key={selectedDevice.id}
+      screen={screenGeometry.rect}
+      points={uprightPoints}
+      deviceId={selectedDevice.id}
+      deviceName={selectedDevice.name}
+      connected={deviceConnected}
+      call={keypad.call}
+      say={keypad.say}
+      onOpenChange={onScreenKeypad}
+      onUnlocked={keypad.onUnlocked}
+      onAskAtMac={askAtMac}
+      asking={unlocking}
+    />
+  );
   const toolbar = (
     <Toolbar
       microphoneStatus={microphoneStatus}
@@ -3246,8 +3368,7 @@ function RemoteApp() {
       onDiscardRecording={fleet ? browserRecording.discard : undefined}
       onPressButton={pressButton}
       unlocking={unlocking}
-      onRequestUnlock={canRequestUnlock(selectedDevice, toolNameSet)
-        ? () => void requestUnlock() : undefined}
+      onRequestUnlock={hasKeypad ? undefined : askAtMac}
       onGoBack={() => void goBack()}
       onScreenshot={takeScreenshot}
       onToggleRecording={toggleRecording}
@@ -3265,6 +3386,7 @@ function RemoteApp() {
   return (
     <GlassAppearance.Provider value={glass.appearance}>
     <MacTooltipProvider>
+    <RequestMarks.Provider value={marks}>
       <DeviceGlyphLight className="visually-hidden" />
       {speaker.control && <span className="visually-hidden" role="status">{speaker.announcement}</span>}
 
@@ -3477,6 +3599,7 @@ function RemoteApp() {
             onStopMeasuring={stopMeasuring}
             touches={touchStore}
             mode={stageMode}
+            unlockButton={canvasActive || gridActive ? null : unlockButton}
             onInspectDown={handleInspectDown}
             onInspectMove={handleInspectMove}
             onInspectLeave={handleInspectLeave}
@@ -3527,6 +3650,7 @@ function RemoteApp() {
             ) : null}
           />
 
+          {!gridActive && !canvasActive && requestCard}
           {gridActive ? (
             <GridPanel
               devices={devices}
@@ -3578,9 +3702,12 @@ function RemoteApp() {
               onInspectLeave={handleInspectLeave}
               handleRef={canvasHandleRef}
               toolbar={toolbar}
+              unlockButton={unlockButton}
             />
           ) : toolbar}
+          {(gridActive || canvasActive) && requestCard}
 
+          <span className="visually-hidden" role="status">{shown ? `${shown.request.title}. ${shown.request.message}` : ''}</span>
           <div id="toast" className="toast" role="alert" hidden={!toastMessage}>
             {toastMessage}
           </div>
@@ -3712,6 +3839,7 @@ function RemoteApp() {
       />
 
       <SettingsDialog
+        notifications={hasRequests ? { state: notificationState, setOn: (on) => void notifier.setOn(on) } : null}
         jev={connectionRef.current && offersJev(toolNameSet)
           ? { connection: connectionRef.current, tools: toolNameSet } : null}
         runGoal={connectionRef.current && offersRunGoal(toolNameSet) ? { connection: connectionRef.current } : null}
@@ -3827,6 +3955,7 @@ function RemoteApp() {
         onSend={(text) => void sendTextToPasteboard(text)}
         onCopy={(text) => writeClipboard(browserClipboard(), text)}
       />
+    </RequestMarks.Provider>
     </MacTooltipProvider>
     </GlassAppearance.Provider>
   );

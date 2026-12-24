@@ -30,6 +30,7 @@ import { WorkspaceSearch } from './WorkspaceSearch.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
 import { Builds } from './Builds.tsx';
+import { HubAdministration } from './HubAdministration.tsx';
 import { Members } from './Members.tsx';
 import { Tokens } from './Tokens.tsx';
 import { Webhooks } from './Webhooks.tsx';
@@ -42,7 +43,7 @@ import { keepDialogOpeners } from './dialogFocus.ts';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean; search: boolean; pendingRunFilters: boolean }): void;
-declare function connectSettingsDashboard(draw: Draw, features: { profile: boolean; invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean }): void;
+declare function connectSettingsDashboard(draw: Draw, features: { profile: boolean; invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean; hub: boolean }): void;
 
 // Every request below tells the pages, in one place, when the hub does not answer.
 installHubLink();
@@ -52,7 +53,7 @@ const navigationIcons: Record<string, LucideIcon> = {
   refresh: RefreshCw, clear: SlidersHorizontal, keyboard: Keyboard, star: Star,
   '#sessions': Radio,
   '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
-  '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
+  '#hub': Settings, '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
 };
 
 type RailHandle = Rail.Handle<ReactNode>;
@@ -561,6 +562,7 @@ function DashboardApp() {
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
     {model.view === 'settings' && !!model.members?.length && <Members members={model.members} />}
     {model.view === 'settings' && model.tokens && <Tokens key={`${model.tokens.owner}:${model.tokens.role}`} settings={model.tokens} />}
+    {model.view === 'settings' && model.hub && createPortal(<HubAdministration key={model.hub} />, document.getElementById('hub')!)}
     {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} request={model.hooks.request} />}
     {model.view !== 'settings' && <FilterShortcuts value={enabled}><Workspace key={model.memberId} fleet={model} /></FilterShortcuts>}
   </TooltipProvider>;
@@ -581,7 +583,7 @@ if (shell) {
     addEventListener('hashchange', openLink);
   }
   const draw: Draw = model => current.set(model);
-  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
+  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true, hub: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true, search: true, pendingRunFilters: true });
   createRoot(shell).render(<DashboardApp />);
 }

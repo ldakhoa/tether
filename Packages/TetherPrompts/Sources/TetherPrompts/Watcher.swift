@@ -10,7 +10,7 @@ public enum PromptEvent: Hashable, Sendable {
 
 /// Polls a device's accessibility tree and reports prompts appearing and going away.
 ///
-/// Cost: one `uiTree()` read per interval and a walk of the tree (microseconds). The interval
+/// Cost: one `watchedTree()` read per interval and a walk of the tree (microseconds). The interval
 /// starts at `minimumInterval` and doubles, up to `maximumInterval`, while the tree stays the
 /// same; any change brings it back to the minimum, and it stays there while a prompt shows. With
 /// the defaults a device with nothing happening is read every 4 s; a simulator read takes about
@@ -63,7 +63,7 @@ public struct PromptWatcher: Sendable {
         var interval = minimumInterval
         while !Task.isCancelled {
             do {
-                let tree = try await session.uiTree()
+                let tree = try await session.watchedTree()
                 let fingerprint = tree.hashValue
                 let prompt = recognizer.recognize(tree, platform: session.device.platform)
                 if prompt?.identity != shown?.identity {

@@ -7,6 +7,7 @@ import { Mirror } from '../lib/mirror.ts';
 import { mayPreview, sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Protocol } from '../types.ts';
+import { RequestMark } from './RequestCard.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { pageSessions, useEndedStreams, useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
 
@@ -116,6 +117,7 @@ function GridTile({
           )}
         </div>
         <p className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-secondary">
+          <RequestMark deviceId={id} />
           <span className={`h-1.5 w-1.5 rounded-full ${live && !shuttingDown ? 'bg-success' : 'bg-tertiary'}`} aria-hidden="true" />
           {status}
         </p>

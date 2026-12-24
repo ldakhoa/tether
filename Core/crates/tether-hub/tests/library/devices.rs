@@ -750,7 +750,20 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         list().await["items"].as_array().unwrap().len() == 2
     })
     .await;
-    let stale = ok(get("/api/v1/devices/explain?platform=ios").await);
+    // An online Mac's seenAt is the time of each read. Check it against its own
+    // request window before comparing everything else across the two routes.
+    let readiness = |mut reply: Value, started: i64| {
+        let host = &mut reply["hosts"][0];
+        assert_eq!(host["state"], "online");
+        let seen = host["seenAt"].take().as_i64().unwrap();
+        assert!((started..=chrono::Utc::now().timestamp()).contains(&seen));
+        reply
+    };
+    let started = chrono::Utc::now().timestamp();
+    let stale = readiness(
+        ok(get("/api/v1/devices/explain?platform=ios").await),
+        started,
+    );
     assert_eq!(stale["items"][0]["reason"], "load_unknown");
     let settings = ok(fleet.get("/api/account", &cookie).await);
     let token_id = settings["tokens"]
@@ -762,7 +775,11 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         .as_str()
         .unwrap();
     let dashboard = format!("/api/account/readiness?tokenId={token_id}&platform=ios");
-    assert_eq!(ok(fleet.get(&dashboard, &cookie).await), stale);
+    let started = chrono::Utc::now().timestamp();
+    assert_eq!(
+        readiness(ok(fleet.get(&dashboard, &cookie).await), started),
+        stale
+    );
     let teammate = colleague(&fleet, &cookie, "developer").await;
     assert_eq!(
         fleet.get(&dashboard, &teammate).await.status,

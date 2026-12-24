@@ -52,6 +52,7 @@ fn mac(folder: &Path, takes: Duration) -> (LeaseChannel, Arc<Slow>) {
         on_device: Default::default(),
         markers: HoldMarkers::begin(&folder.join("lease"), "device").unwrap(),
         ports: None,
+        adb: None,
         activity: Default::default(),
         transfers: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS)),
     });
@@ -318,5 +319,6 @@ async fn a_cancelled_folder_get_leaves_nothing_beside_the_destination() {
     panic!("left behind: {:?}", left());
 }
 
+mod adb;
 mod commands;
 mod ports;

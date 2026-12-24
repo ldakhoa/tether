@@ -554,6 +554,7 @@ pub enum ToolCall {
         message: String,
         reason: HandoffReason,
     },
+    Unlock(super::unlock::UnlockCall),
     Batch {
         steps: Vec<BatchStep>,
         return_ui: bool,
@@ -773,6 +774,10 @@ impl ParsedCall {
         home: &Path,
     ) -> Result<Self, ToolFailure> {
         let args = Args::new(tool.name(), values);
+        if tool == Tool::UnlockDevice {
+            // First, because the next check repeats the name of an argument it does not know.
+            super::unlock::refuse_other_arguments(values)?;
+        }
         misspelled_argument(tool, values)?;
         if tool == Tool::ClearAppData
             && let Some(device) = args.string("device")?
@@ -1814,6 +1819,7 @@ impl ToolCall {
                     _ => HandoffReason::AgentRequest,
                 },
             },
+            Tool::UnlockDevice => Self::Unlock(super::unlock::UnlockCall::parse(args)?),
             Tool::Batch => {
                 let return_ui = args.bool("return_ui")?.unwrap_or(false);
                 let Some(items) = args.object_array("steps")? else {
@@ -1841,6 +1847,7 @@ impl ToolCall {
                             | Tool::RunSteps
                             | Tool::RunGoal
                             | Tool::RequestUser
+                            | Tool::UnlockDevice
                             | Tool::RequestReview
                             | Tool::WatchFrame
                             | Tool::CreateSimulator
@@ -2221,6 +2228,7 @@ impl ToolCall {
                 )
             }
             Self::RequestUser { message, .. } => format!("Ask the user: {}", abbreviated(message)),
+            Self::Unlock(call) => call.summary().into(),
             Self::Batch { steps, .. } => {
                 if steps.len() == 1 {
                     "Batch of 1 step".into()

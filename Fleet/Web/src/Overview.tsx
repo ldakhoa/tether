@@ -1,3 +1,6 @@
+import { BookingUsage } from './BookingUsage.tsx';
+import { EventHistory } from './EventHistory.tsx';
+import { DeviceTags, MacOperations } from './MacOperations.tsx';
 import { DeviceGlyphShape, type DeviceShape } from '../../../Packages/TetherWebShared/DeviceGlyph.tsx';
 import { Button } from './components/ui/button.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
@@ -5,13 +8,15 @@ import { Choice, FilterPopover, FilterTabs, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { ChevronRight, Ellipsis, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { EmptyDevices } from './EmptyDevices.tsx';
 import { emptyDevicesState } from './emptyDevices.ts';
 import { ViewMenu } from './DeviceViews.tsx';
 import { useDeviceSelection } from './DeviceSelection.tsx';
+import { HubPanel, useHubRead } from './HubPanel.tsx';
+import { fleetCounts, type MemberOverview } from './memberOverview.ts';
 
 function deviceShape({ factor, platform, model, name }: DeviceRow): DeviceShape {
   const label = model || name;
@@ -79,8 +84,8 @@ export function WaitingSessions({ fleet }: { fleet: FleetView }) {
   </div>;
 }
 
-export function MacCard({ mac, children, noteId, availability }: {
-  mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string;
+export function MacCard({ mac, children, noteId, availability, management }: {
+  mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string; management?: ReactNode;
 }) {
   const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory],
     availability ? ['For this build', availability] : [mac.browserDisabled ? 'Free for automation' : 'Free devices', mac.free]];
@@ -115,6 +120,7 @@ export function MacCard({ mac, children, noteId, availability }: {
           <RefreshCw className={mac.rescan.pending ? 'motion-safe:animate-spin' : ''} size={13} aria-hidden />Rescan
         </Button>
       </div>}
+      {management}
       {mac.inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
           <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
@@ -133,6 +139,8 @@ export function MacCard({ mac, children, noteId, availability }: {
 
 export function Overview({ fleet }: { fleet: FleetView }) {
   const selection = useDeviceSelection(fleet);
+  const [tags, toggleTags] = useState(false);
+  const admin = fleet.accounts && fleet.role === 'admin';
   const { finding, hidden, find } = fleet;
 
   const summary = [
@@ -160,6 +168,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>}
+        {admin && <Button variant="outline" aria-expanded={tags} onClick={() => toggleTags(!tags)}>Device tags</Button>}
         {selection.trigger}
         <Tooltip label="Refresh Devices">
           <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
@@ -167,6 +176,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
           </Button>
         </Tooltip>
       </div>
+      {admin && tags && <DeviceTags />}
       <WaitingSessions fleet={fleet} />
       <div role="search" aria-label="Devices" className="fleet-filters">
         {fleet.availability && <FilterTabs ariaLabel="Device status" value={finding.availability ?? ''} options={fleet.availability.map(option => ({
@@ -235,20 +245,46 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   );
 }
 
+function FleetAvailability() {
+  const read = useHubRead<MemberOverview>('/api/account/overview', 0, 10000);
+  return <HubPanel read={read} label="fleet availability">{value => {
+    const { summary, states, work, readings } = fleetCounts(value);
+    return <details className="mb-3 border-b border-separator pb-3 text-sm">
+      <summary className="cursor-pointer py-2 font-medium">
+        {summary} <span className="ml-1 text-xs font-normal text-secondary">{work}</span>
+      </summary>
+      {!!value.devices.total && <dl className="grid grid-cols-2 gap-x-5 gap-y-2 py-2 text-xs sm:grid-cols-4">
+        {states.map(({ label, count }) => <div key={label} className="flex justify-between gap-2">
+          <dt className="text-secondary">{label}</dt>
+          <dd className="tabular-nums">{count}</dd>
+        </div>)}
+      </dl>}
+      <p className="text-xs text-secondary">{readings}</p>
+    </details>;
+  }}</HubPanel>;
+}
+
 export function MacResources({ fleet }: { fleet: FleetView }) {
   const connected = fleet.hosts.filter(host => host.connected).length;
+  const cards = (control?: (id: string) => ReactNode) => (
+      <div className="grid gap-3">
+        {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac} management={control?.(mac.id)}>
+          <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
+        </MacCard>)}
+        {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
+      </div>
+  );
   return (
     <div className="mb-3 w-full">
       <div className="fleet-page-header justify-between">
         <h2 className="text-lg font-semibold tracking-tight">Mac resources</h2>
         <span className="text-xs text-secondary">{connected} of {fleet.hosts.length} connected</span>
       </div>
-      <div className="grid gap-3">
-        {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
-          <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
-        </MacCard>)}
-        {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
-      </div>
+      {fleet.accounts && <FleetAvailability key={fleet.memberId} />}
+      {fleet.accounts && fleet.role === 'admin'
+        ? <MacOperations key={fleet.memberId}>{cards}</MacOperations> : cards()}
+      {fleet.accounts && fleet.role === 'admin' && <EventHistory key={fleet.memberId} />}
+      {fleet.accounts && fleet.role === 'admin' && <BookingUsage key={fleet.memberId} />}
     </div>
   );
 }

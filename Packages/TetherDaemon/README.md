@@ -116,6 +116,7 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--network` | Also serve the browser page over HTTPS on the local network (implies `--web`) |
 | `--tailscale` | Also serve the browser page over HTTPS to machines on this Mac's Tailscale tailnet, under its MagicDNS name and tailnet address; exits with an error when the Mac is on no tailnet (implies `--web`) |
 | `--browser-network-capture` | Let paired browsers use the Network tab, which shows the credentials apps send (off by default) |
+| `--browser-saved-passcodes` | Let paired browsers unlock an iPhone or iPad with a passcode saved here without Touch ID (off by default; one saved with Touch ID always asks for a fingerprint at this Mac) |
 | `--allow-host <list>` | Accept additional reverse-proxy hostnames, comma-separated or repeated (implies `--web`) |
 | `--pair` | Open a browser pairing code at startup and print its link (implies `--web`) |
 | `--keychain` | Store remote keys and pairings in Keychain instead of the daemon state directory |
@@ -127,6 +128,7 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--hub <address>`, `--hub-token-file <path>` | Join a [fleet hub](../../docs/fleet-macs.md#adding-macs) using a token file or `TETHER_HUB_TOKEN` |
 | `--fleet-agent-access`, `--fleet-agents-only` | Let fleet device tokens control virtual devices (or disable browser pairing and the local socket for agent-only hosts) |
 | `--fleet-agent-files`, `--fleet-agent-ports` | With `--fleet-agent-access`, offer [files and ports of a held device](../../docs/fleet-files-and-ports.md) |
+| `--fleet-agent-adb` | With `--fleet-agent-access` and `--fleet-emulator`, let the agent that holds the emulator [use adb on it](../../docs/fleet-files-and-ports.md#adb-on-a-held-emulator) |
 | `--allow-display-sleep` | While joined to a hub, keep the Mac awake but allow its display to sleep |
 
 See the [Fleet configuration reference](../../docs/fleet-configuration.md) for disposable worker

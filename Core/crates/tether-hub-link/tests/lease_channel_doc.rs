@@ -152,6 +152,11 @@ fn the_page_states_the_limits_of_the_code() {
             lease::MAX_CONNECTIONS.to_string(),
         ),
         ("Port rules of a hold", lease::MAX_RULES.to_string()),
+        ("adb services at once", lease::MAX_ADB_SERVICES.to_string()),
+        (
+            "Name of an adb service",
+            bytes(lease::MAX_ADB_SERVICE as u64),
+        ),
         ("Lowest device port", lease::MIN_DEVICE_PORT.to_string()),
         ("Request or answer", bytes(lease::MAX_HEAD as u64)),
         ("Data chunk", bytes(lease::MAX_CHUNK as u64)),

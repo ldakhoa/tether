@@ -9,7 +9,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
-| Remember Passcode, with or without Touch ID | No | 4 or 6 digits on a supported Mac with control enabled | No | No |
+| [Unlock keypad](#unlocking-an-iphone-or-ipad) (Mac app, browser page, `tether serve`, `tether unlock`), and Remember Passcode with or without Touch ID | No | With control enabled; remembers 4 or 6 digits | No | No |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -58,6 +58,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
 | [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse, and lead the web traffic of an emulator deleted with its hold through the agent's machine | No |
+| [Your own `adb`, Gradle or Maestro on a held fleet device](fleet-files-and-ports.md#adb-on-a-held-emulator) (opt-in on the Mac and in the agent) | No | No | Emulators that are deleted after the hold | No |
 | [Work inside a held fleet device](fleet-device-control.md#work-inside-the-held-device) (opt-in in the agent) | Apps, permissions, preferences, settings, events, logs and crash reports | No | The same, and commands in its shell (approved at the Mac) | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
 
@@ -203,6 +204,8 @@ When the screen turns off, the Mac window and device canvas hide the last frame.
 Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries
 screenshots instead. Audio playback is independent of the lock screen.
 
+### Unlocking an iPhone or iPad
+
 On a device with control set up and live keyboard and button support, choose **Unlock…** to press
 Home and open a numeric keypad on the Mac, even if the mirror doesn't show the device's keypad.
 This also removes digits left in the device's passcode field, for example by a click on the
@@ -227,14 +230,56 @@ Turn **Require Touch ID** off, or use a Mac without Touch ID, to keep the copy i
 alone. **Unlock with Saved Passcode** then uses it with one click, so anyone using your unlocked
 Mac can unlock the device.
 
-Both need a team-signed Mac app and are separate from Settings → Automation. Choose **Forget
-Passcode** in the keypad to remove the copy, also to change between the two.
+Both need a team-signed Mac app and are kept apart from the passcodes in **Settings ▸ Automation**.
+Choose **Forget Passcode** in the keypad to remove the copy, also to change between the two.
 
-An agent can request an unlock with `request_user` or `tether unlock --device "Test iPhone"`. The
-Mac banner offers **Unlock…** for the matching locked mirror. A verified remembered entry finishes
-that request. For manual entry, choose **I’m Done** when finished. Agents cannot read the code or
-use this copy; only a person at the keypad can. Existing Automation permissions and its separately
-saved passcodes still apply.
+The same passcodes work outside the app's window:
+
+- In a [paired browser](remote.md#mirror-and-control), **Unlock…** opens the same keypad. A
+  passcode saved without Touch ID works in the browser where you entered it with **Remember
+  Passcode** on. **Settings ▸ Remote ▸ Let Browsers Use Saved Passcodes** allows every paired browser.
+- [`tether unlock`](cli.md#request-an-unlock) uses the saved passcode, or asks for one at a hidden
+  prompt in your terminal.
+- An agent calls `unlock_device`. It can use a saved passcode but never read one or send one of its
+  own. With Touch ID, the prompt on the Mac names the agent. Without it, the Mac asks you each time,
+  unless **Settings ▸ Automation** already lets agents use saved passcodes.
+- With no saved passcode, an agent's request appears over the device in the Mac app and the browser
+  page, with **Unlock…**, as with `request_user`. A remembered entry that unlocks the device
+  finishes the request. After manual entry, choose **I’m Done**.
+
+Only one keypad types on a device at a time. While somebody uses another one, yours says so, and
+your next digit starts a new entry once they have paused for ten seconds.
+
+A saved passcode is sent once. If Tether does not see it unlock the device, browsers, agents and
+`tether unlock` do not send it again until you save it anew, forget it, use it successfully in the
+app's keypad, or restart Tether.
+
+Passcodes saved in **Settings ▸ Automation** are used when the keypad has none for the device.
+Forgetting a passcode from a browser, an agent or `tether unlock --forget` removes both.
+
+### When a device needs you
+
+While an agent works, a device may ask for something only you can give: its passcode, Face ID, an
+Apple Account password or a purchase. The Mac app and the browser page show it over the device, and
+both can notify you while you look elsewhere. For a passcode you can type it there: Tether sends it
+to the device once, and keeps it only if you tick **Remember passcode** and the device took it. The
+next time one click enters it, also one you saved in the Unlock keypad. When
+the prompt stays a while before it goes, someone may have cancelled it, so the passcode is not kept.
+A prompt that goes away on the device goes away in Tether too. The passcode page of a locked device
+is not such a prompt: the mirror has its **Unlock…** button for that.
+
+Tether's own test runner can be the one that asks. When it starts on a device it was set up on, iOS
+may show **Enter iPhone Passcode for “XCTest”** first, also while no agent works, and the runner
+fails when nobody answers within about a minute. Tether shows that prompt like the others, where it
+can read the screen without the runner. `tether unlock` and `unlock_device` answer it too, with the
+saved passcode or one you type. To stop iOS asking, turn on **Settings ▸ Developer ▸ Enable UI
+Automation** on the device.
+
+The browser page notifies you after you choose **Notify Me**, for as long as the page is open.
+Browsers allow that only over HTTPS or on `localhost`. Elsewhere the page's title counts the
+requests.
+
+### Real devices without the Mac app
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until

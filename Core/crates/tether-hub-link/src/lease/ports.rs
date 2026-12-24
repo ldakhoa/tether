@@ -318,16 +318,43 @@ impl Ports {
         Some(Code::Ok.into())
     }
 
+    /// One connection to `port` that an adb client asks for by itself, without a rule. The same
+    /// ports are refused, by the same lists, and the same bound holds as for a rule's.
+    pub(super) async fn open(
+        &self,
+        stream: &mut mux::Stream,
+        port: u16,
+        pool: Option<&PortList>,
+        linger: Duration,
+    ) -> Option<Answer> {
+        if let Some(refused) = self.not_allowed(port, pool) {
+            return Some(refused);
+        }
+        if port < MIN_DEVICE_PORT {
+            return Some(Code::InvalidRequest.into());
+        }
+        let Ok(_permit) = self.connections.clone().try_acquire_owned() else {
+            return Some(connections_busy());
+        };
+        self.activity.touch();
+        let mut connection = match self.device.connect(port).await {
+            Ok(connection) => connection,
+            Err(code) => return Some(code.into()),
+        };
+        if answered(stream).await {
+            super::adb::relay(stream, &mut connection, linger).await;
+        }
+        self.activity.touch();
+        None
+    }
+
     async fn connect(&self, stream: &mut mux::Stream, port: u16) -> Option<Answer> {
         let rule = self.rules().get(&(Direction::Forward, port)).cloned();
         let Some(rule) = rule else {
             return Some(Code::NoRule.into());
         };
         let Ok(_permit) = self.connections.clone().try_acquire_owned() else {
-            return Some(Answer {
-                message: CONNECTIONS_BUSY.into(),
-                ..Code::Busy.into()
-            });
+            return Some(connections_busy());
         };
         let connected = tokio::select! {
             () = rule.cancelled() => return Some(Code::NoRule.into()),
@@ -349,8 +376,15 @@ impl Ports {
     }
 }
 
-/// Tell the client that its rule or connection stands. False when it is gone.
-async fn answered(stream: &mut mux::Stream) -> bool {
+fn connections_busy() -> Answer {
+    Answer {
+        message: CONNECTIONS_BUSY.into(),
+        ..Code::Busy.into()
+    }
+}
+
+/// Tell the client that its rule, connection or service stands. False when it is gone.
+pub(super) async fn answered(stream: &mut mux::Stream) -> bool {
     data::send_head(stream, &Answer::code(Code::Ok))
         .await
         .is_ok()

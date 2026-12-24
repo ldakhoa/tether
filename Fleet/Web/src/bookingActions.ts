@@ -85,6 +85,7 @@ export function sessionViews(admin: boolean, viewer: boolean) {
   const views = [{ value: 'list', label: 'List' }, { value: 'grid', label: 'Live Grid' }];
   if (!viewer) views.push({ value: 'mine', label: 'My bookings' });
   if (admin) views.push({ value: 'holds', label: 'Holds' }, { value: 'bookings', label: 'Bookings' });
+  views.push({ value: 'history', label: 'History' });
   return views;
 }
 

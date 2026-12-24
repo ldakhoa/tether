@@ -4,9 +4,9 @@ import { canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, 
 import { HubRefusal, hubRequest } from '../Web/src/hubRequest.ts';
 
 test('only administrators get all holds and bookings, and viewers have no token actions', () => {
-  assert.deepEqual(sessionViews(false, true).map(x => x.value), ['list', 'grid']);
-  assert.deepEqual(sessionViews(false, false).map(x => x.value), ['list', 'grid', 'mine']);
-  assert.deepEqual(sessionViews(true, false).map(x => x.value), ['list', 'grid', 'mine', 'holds', 'bookings']);
+  assert.deepEqual(sessionViews(false, true).map(x => x.value), ['list', 'grid', 'history']);
+  assert.deepEqual(sessionViews(false, false).map(x => x.value), ['list', 'grid', 'mine', 'history']);
+  assert.deepEqual(sessionViews(true, false).map(x => x.value), ['list', 'grid', 'mine', 'holds', 'bookings', 'history']);
 });
 
 const hold = { id: 'first', holder: 'Alex', state: 'held', host: 'desk', host_name: 'Desk',

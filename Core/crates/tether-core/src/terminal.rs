@@ -34,6 +34,15 @@
 //!
 //! The request's params are a [`Question`]; the reply's result is an [`Answer`]. A reply that is
 //! an error, or that does not parse, counts as nobody there.
+//!
+//! # A passcode
+//!
+//! [`Question::Passcode`] is the one question whose answer carries a secret: the passcode a person
+//! types, hidden, to unlock an iPhone or iPad. It travels only as the reply on the connection that
+//! asked, which is the server's Unix socket: the `tether` command declares no terminal for a server
+//! it reaches at a URL, the HTTP bridge of `tether serve` answers every such question with
+//! "method not found", and a hub's connections have none. In both programs it is held in a
+//! [`Passcode`], whose `Debug` hides it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +55,7 @@ use rmcp::model::{
 use rmcp::service::{Peer, PeerRequestOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::host::Passcode;
 #[cfg(doc)]
 use crate::host::{ApprovalDecision, HandoffOutcome};
 
@@ -118,6 +128,13 @@ pub enum Question {
         device: Option<String>,
         message: String,
     },
+    /// The device's passcode, typed without being shown. Answered with [`Answer::passcode`], or
+    /// no.
+    Passcode {
+        client: String,
+        /// The device's name.
+        device: String,
+    },
 }
 
 /// The person's answer.
@@ -131,9 +148,83 @@ pub enum Reply {
 }
 
 /// The reply's result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub answer: Reply,
+    /// With a yes to [`Question::Passcode`] only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "passcode_on_the_wire"
+    )]
+    pub passcode: Option<Passcode>,
+}
+
+impl From<Reply> for Answer {
+    fn from(answer: Reply) -> Self {
+        Self {
+            answer,
+            passcode: None,
+        }
+    }
+}
+
+/// The person's answer to [`Question::Passcode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasscodeReply {
+    Typed(Passcode),
+    Declined,
+}
+
+impl From<PasscodeReply> for Answer {
+    fn from(reply: PasscodeReply) -> Self {
+        match reply {
+            PasscodeReply::Typed(passcode) => Self {
+                answer: Reply::Yes,
+                passcode: Some(passcode),
+            },
+            PasscodeReply::Declined => Reply::No.into(),
+        }
+    }
+}
+
+impl Answer {
+    /// The answer to [`Question::Passcode`]; `None` for a yes that brings no passcode.
+    fn passcode_reply(self) -> Option<PasscodeReply> {
+        match (self.answer, self.passcode) {
+            (Reply::Yes, Some(passcode)) => Some(PasscodeReply::Typed(passcode)),
+            (Reply::Yes, None) => None,
+            (Reply::No, _) => Some(PasscodeReply::Declined),
+        }
+    }
+}
+
+/// [`Passcode`] has no `Serialize` of its own, so this reply is the only place one is written.
+mod passcode_on_the_wire {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    use crate::host::Passcode;
+
+    pub fn serialize<S: Serializer>(
+        passcode: &Option<Passcode>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match passcode {
+            Some(passcode) => serializer.serialize_str(passcode.reveal()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    /// An error never repeats what was there.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Passcode>, D::Error> {
+        let wrong = || D::Error::custom("the passcode must be a string of 4 or 6 digits");
+        match Option::<String>::deserialize(deserializer).map_err(|_| wrong())? {
+            Some(digits) => Passcode::new(digits).map(Some).ok_or_else(wrong),
+            None => Ok(None),
+        }
+    }
 }
 
 /// The person at the terminal of the process that made the call.
@@ -142,6 +233,13 @@ pub trait CallerTerminal: Send + Sync {
     /// The person's reply, or `None` when nobody could be asked after all (the client refused the
     /// request or went away). Dropping the future withdraws the question.
     async fn ask(&self, question: Question) -> Option<Reply>;
+
+    /// Asks for the passcode of `device`, for `client`, as [`Question::Passcode`]. `None` as in
+    /// [`CallerTerminal::ask`], and from a terminal that has no hidden entry.
+    async fn ask_passcode(&self, client: String, device: String) -> Option<PasscodeReply> {
+        let _ = (client, device);
+        None
+    }
 }
 
 /// Asks over the MCP connection the call came in on.
@@ -153,11 +251,8 @@ impl PeerTerminal {
     pub fn new(peer: Peer<RoleServer>) -> Arc<Self> {
         Arc::new(Self { peer })
     }
-}
 
-#[async_trait]
-impl CallerTerminal for PeerTerminal {
-    async fn ask(&self, question: Question) -> Option<Reply> {
+    async fn put(&self, question: Question) -> Option<Answer> {
         let params = serde_json::to_value(&question).ok()?;
         let request = ServerRequest::CustomRequest(CustomRequest::new(METHOD, Some(params)));
         // The server's own approval timeout bounds the wait; this only keeps rmcp from giving up
@@ -169,11 +264,22 @@ impl CallerTerminal for PeerTerminal {
             .await
             .ok()?;
         match handle.await_response().await.ok()? {
-            ClientResult::CustomResult(result) => serde_json::from_value::<Answer>(result.0)
-                .ok()
-                .map(|answer| answer.answer),
+            ClientResult::CustomResult(result) => serde_json::from_value(result.0).ok(),
             _ => None,
         }
+    }
+}
+
+#[async_trait]
+impl CallerTerminal for PeerTerminal {
+    async fn ask(&self, question: Question) -> Option<Reply> {
+        self.put(question).await.map(|answer| answer.answer)
+    }
+
+    async fn ask_passcode(&self, client: String, device: String) -> Option<PasscodeReply> {
+        self.put(Question::Passcode { client, device })
+            .await?
+            .passcode_reply()
     }
 }
 
@@ -208,6 +314,53 @@ mod tests {
         let answer: Answer = serde_json::from_value(json!({"answer": "yes"})).unwrap();
         assert_eq!(answer.answer, Reply::Yes);
         assert!(serde_json::from_value::<Answer>(json!({"answer": "always"})).is_err());
+        // A plain answer carries no other field.
+        assert_eq!(
+            serde_json::to_value(Answer::from(Reply::Yes)).unwrap(),
+            json!({"answer": "yes"})
+        );
+    }
+
+    #[test]
+    fn a_passcode_travels_only_in_its_own_answer_and_is_never_shown() {
+        let question = Question::Passcode {
+            client: "tether-cli".into(),
+            device: "Test iPhone".into(),
+        };
+        let wire = json!({"kind": "passcode", "client": "tether-cli", "device": "Test iPhone"});
+        assert_eq!(serde_json::to_value(&question).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Question>(wire).unwrap(), question);
+
+        let typed = PasscodeReply::Typed(Passcode::new("482913").unwrap());
+        assert!(!format!("{typed:?}").contains("482913"));
+        let answer = Answer::from(typed.clone());
+        assert!(!format!("{answer:?}").contains("482913"));
+        let wire = json!({"answer": "yes", "passcode": "482913"});
+        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+        let read: Answer = serde_json::from_value(wire).unwrap();
+        assert_eq!(read.passcode_reply(), Some(typed));
+
+        let declined = Answer::from(PasscodeReply::Declined);
+        assert_eq!(
+            serde_json::to_value(&declined).unwrap(),
+            json!({"answer": "no"})
+        );
+        assert_eq!(declined.passcode_reply(), Some(PasscodeReply::Declined));
+        // A yes without a passcode is not an answer to this question.
+        assert_eq!(Answer::from(Reply::Yes).passcode_reply(), None);
+
+        for wrong in [
+            json!("48291"),
+            json!("48291a"),
+            json!(482913),
+            json!(["482913"]),
+        ] {
+            let error =
+                serde_json::from_value::<Answer>(json!({"answer": "yes", "passcode": wrong}))
+                    .unwrap_err()
+                    .to_string();
+            assert!(!error.contains("4829"), "{error}");
+        }
     }
 
     #[test]

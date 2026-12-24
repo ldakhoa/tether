@@ -41,14 +41,14 @@ const MAX_KEYS: usize = 4096;
 const KEY_REFUSED: &str =
     "This channel key is not valid for this token, or its hold ended. Ask for a channel again.";
 /// What a client hears when the pool forbids a lease channel.
-const POOL_FORBIDS: &str = "The hub's operator does not allow files, ports or commands on these devices. Ask them to add \"files\", \"ports\" or \"commands\" to the pool's allow list.";
+const POOL_FORBIDS: &str = "The hub's operator does not allow files, ports, commands or adb on these devices. Ask them to add \"files\", \"ports\", \"commands\" or \"adb\" to the pool's allow list.";
 /// What a client hears when only the pool's port list keeps a Mac too old to check it from
 /// offering anything.
 const PORTS_UNCHECKED: &str = "The pool of this Mac names the ports agents may use, and the Mac runs a Tether that cannot check them. Ask its owner to update Tether, or the hub's operator to remove the list.";
 /// What a client hears on a held lab phone: the phone keeps nothing from a hold.
-const LAB_PHONE: &str = "Files and ports are not available on a lab phone.";
+const LAB_PHONE: &str = "Files, ports and adb are not available on a lab phone.";
 /// What a guest hears when the booking's owner did not hand over anything its lease channel offers.
-const OWNER_FORBIDS: &str = "The booking's owner did not allow files, ports or commands. Ask them to hand it over again with what you need.";
+const OWNER_FORBIDS: &str = "The booking's owner did not allow files, ports, commands or adb. Ask them to hand it over again with what you need.";
 const ALREADY_OPEN: &str =
     "This hold has a channel open. Use it, or close it and ask for a channel again.";
 const NO_HOLD: &str = "The hold is not ready for a channel. Connect to the device again.";

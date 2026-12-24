@@ -5,6 +5,15 @@ one is.
 
 ## Adding Macs
 
+In **Settings → Hub → Macs & links**, an administrator can add a Mac by typing its name
+twice. Save the token on that Mac in a file only you can read before closing the dialog.
+The command shown there joins it to the fleet. Removing a Mac ends its sessions and
+revokes its token.
+
+The same page previews updates for selected Macs. Check which workers update together
+before starting. By default each Mac waits until its agents finish. Use **Latest update**
+to check progress after reopening the page.
+
 ```sh
 tether-hub host add "Studio Mac"
 ```
@@ -206,6 +215,14 @@ the device list. After a restart of the hub the first connection records none.
 
 ### Tags from the hub
 
+In **Devices → Device tags**, administrators can search by device, Mac or tag. **Edit tags**
+replaces the tags from the hub. Clear the field to remove them. Check the device and Mac
+before saving. Waiting requests may no longer qualify.
+
+On **Resources**, administrators can see which problems need attention and how many
+agent slots each Mac is using. **Pause agents** lets existing work finish. People can still
+open devices. Choose **Resume agents** when the Mac is ready to accept new jobs.
+
 An administrator can give one device tags without touching its Mac:
 
 ```sh
@@ -289,6 +306,11 @@ One installation or removal per platform runs at a time on a Mac. A second reque
 component waits for the first and shares its result.
 
 ### From the hub
+
+In **Settings → Hub → Systems**, select the Macs and platform, then **List installed**.
+Choose a version to install it or preview a removal. The hub reports progress for each Mac.
+Review the preview before removing a runtime or image. Under **Saved devices**, review
+the version, digest and Mac before removing a saved version from its pool.
 
 Both sides have to allow it, and both start with it off. The person at the Mac decides with an
 option, or once for every start with `tether serve config set component-installs administrators`:

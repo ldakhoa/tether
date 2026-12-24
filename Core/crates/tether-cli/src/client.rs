@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use http::HeaderValue;
 use serde_json::{Value, json};
+use tether_core::terminal::{Answer, Question};
 
 use crate::http_client::HttpClient;
 use crate::remote_connect::RemoteUrl;
@@ -83,12 +84,15 @@ impl Client {
         if method == tether_core::terminal::METHOD
             && let Some(asker) = self.asker.as_mut()
         {
-            let question = params.and_then(|p| {
-                serde_json::from_value::<tether_core::terminal::Question>(p.clone()).ok()
+            let question = params.and_then(|p| serde_json::from_value::<Question>(p.clone()).ok());
+            let answer = question.and_then(|question| match question {
+                Question::Passcode { client, device } => {
+                    asker.ask_passcode(&client, &device).map(Answer::from)
+                }
+                question => asker.ask(&question).map(Answer::from),
             });
-            return match question.and_then(|q| asker.ask(&q)) {
-                Some(answer) => json!({"jsonrpc": "2.0", "id": id, "result":
-                    tether_core::terminal::Answer { answer }}),
+            return match answer {
+                Some(answer) => json!({"jsonrpc": "2.0", "id": id, "result": answer}),
                 None => json!({"jsonrpc": "2.0", "id": id, "error":
                     {"code": -32603, "message": "Nobody answered in the terminal."}}),
             };
@@ -125,12 +129,23 @@ impl Client {
 
     fn send(&mut self, message: &Value, timeout: Duration) -> Result<(), RpcError> {
         let line = serde_json::to_vec(message).map_err(|e| RpcError::Protocol(e.to_string()))?;
-        self.trace("→", &line);
+        match without_passcode(message) {
+            Some(shown) => self.trace("→", shown.to_string().as_bytes()),
+            None => self.trace("→", &line),
+        }
         match &mut self.transport {
             Transport::Socket(socket) => socket.send(line),
             Transport::Http(http) => http.post(line, timeout).map(|_| ()),
         }
     }
+}
+
+/// `message` as `--verbose` prints it, when it is the answer that carries a passcode.
+fn without_passcode(message: &Value) -> Option<Value> {
+    message.pointer("/result/passcode")?;
+    let mut shown = message.clone();
+    shown["result"]["passcode"] = json!("(hidden)");
+    Some(shown)
 }
 
 fn trace(verbose: bool, arrow: &str, line: &[u8]) {
@@ -312,10 +327,10 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::answer;
     use crate::terminal::tests::{FakeConsole, open_url};
+    use crate::terminal::{answer, ask_passcode};
     use std::io::{BufRead, BufReader};
-    use tether_core::terminal::{METHOD, Question, Reply};
+    use tether_core::terminal::{METHOD, PasscodeReply, Reply};
 
     /// Answers from a fake terminal, as the real one does from `/dev/tty`.
     struct Scripted(FakeConsole);
@@ -323,6 +338,10 @@ mod tests {
     impl Asker for Scripted {
         fn ask(&mut self, question: &Question) -> Option<Reply> {
             answer(question, &mut self.0)
+        }
+
+        fn ask_passcode(&mut self, client: &str, device: &str) -> Option<PasscodeReply> {
+            ask_passcode(client, device, &mut self.0)
         }
     }
 
@@ -377,6 +396,30 @@ mod tests {
         let gone = call_with(Some(FakeConsole::default()), question.clone());
         assert!(gone.get("error").is_some(), "{gone}");
         // Without a person at the terminal the client does not know the method at all.
+        let none = call_with(None, question);
+        assert_eq!(none["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn a_typed_passcode_goes_back_to_the_server_and_not_to_the_verbose_lines() {
+        let question = json!({"kind": "passcode", "client": "tether-cli", "device": "Test iPhone"});
+        let typed = call_with(Some(FakeConsole::typing_hidden("482913")), question.clone());
+        assert_eq!(
+            typed,
+            json!({"jsonrpc": "2.0", "id": 77, "result": {"answer": "yes", "passcode": "482913"}})
+        );
+        let shown = without_passcode(&typed).unwrap();
+        assert_eq!(
+            shown["result"],
+            json!({"answer": "yes", "passcode": "(hidden)"})
+        );
+
+        let declined = call_with(Some(FakeConsole::typing_hidden("")), question.clone());
+        assert_eq!(declined["result"], json!({"answer": "no"}));
+        assert_eq!(without_passcode(&declined), None);
+        // No hidden entry: an error, which the server reads as nobody.
+        let gone = call_with(Some(FakeConsole::typing(&["482913"])), question.clone());
+        assert!(gone.get("error").is_some(), "{gone}");
         let none = call_with(None, question);
         assert_eq!(none["error"]["code"], -32601);
     }
