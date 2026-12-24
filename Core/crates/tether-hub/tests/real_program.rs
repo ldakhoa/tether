@@ -16,7 +16,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use rawzip::{CompressionMethod, ZipArchiveWriter};
 use serde_json::{Value, json};
-use support::{Answer, View, scratch};
+use support::{Answer, View, eventually, scratch};
 
 const PASSWORD: &str = "correct horse passing";
 const FORM: &str = "multipart/form-data; boundary=TestBoundary";
@@ -761,4 +761,111 @@ async fn a_build_is_kept_for_the_days_the_variable_gives_and_a_bad_value_means_s
             .await;
         assert_eq!(cancelled.json()["delete_after"], Value::Null);
     }
+}
+
+// MARK: The log a service manager writes to a file
+
+/// The command docs/fleet-hub.md gives for rotating a log file that the hub holds open.
+fn rotation_command() -> String {
+    let guide = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/fleet-hub.md"),
+    )
+    .unwrap();
+    let section = guide.split_once("### How much the hub logs").unwrap().1;
+    let block = section.split_once("```sh\n").unwrap().1;
+    block.split_once("\n```").unwrap().0.to_owned()
+}
+
+#[tokio::test]
+async fn the_guides_rotation_keeps_the_log_file_the_hub_holds_open_and_a_rename_does_not() {
+    let home = scratch("rotation-home");
+    let logs = home.join("Library/Logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let file = logs.join("tether-hub.log");
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    // As a service manager opens it: for appending, and handed to the hub as standard error.
+    let stderr = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .unwrap();
+    let state = state_folder("rotation");
+    let mut command = program(
+        Some(&home),
+        &[
+            "serve",
+            "--listen",
+            "0",
+            "--state-dir",
+            state.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let child = command.stderr(stderr).spawn().unwrap();
+    // Guarded from here on, so that a failed check does not leave the hub running.
+    let mut hub = Running {
+        child,
+        lines: mpsc::channel().1,
+        log: Vec::new(),
+        address: SocketAddr::from(([127, 0, 0, 1], 0)),
+    };
+    let listening = || {
+        read(&file).split_inclusive('\n').find_map(|line| {
+            let (_, address) = line.strip_suffix('\n')?.split_once("the hub listens on ")?;
+            address.parse::<SocketAddr>().ok()
+        })
+    };
+    eventually("the hub listens", async || listening().is_some()).await;
+    hub.address = listening().unwrap();
+
+    // Renaming alone, as `newsyslog` does, leaves the hub writing to the renamed file.
+    let renamed = logs.join("renamed.log");
+    std::fs::rename(&file, &renamed).unwrap();
+    let refused = hub
+        .view()
+        .send("GET", "/", &[("host", "elsewhere.example.com")], "")
+        .await;
+    assert_eq!(refused.status, StatusCode::MISDIRECTED_REQUEST);
+    eventually("the line reaches the renamed file", async || {
+        read(&renamed).contains("HTTP 421")
+    })
+    .await;
+    assert!(!file.exists(), "the hub opened its log again");
+
+    // The guide's command copies the file and empties it, and the hub goes on writing there.
+    std::fs::rename(&renamed, &file).unwrap();
+    let rotated = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(rotation_command())
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
+        .env("HOME", &home)
+        .status()
+        .unwrap();
+    assert!(rotated.success());
+    let kept = read(&logs.join("tether-hub.log.1"));
+    assert!(
+        kept.contains("the hub listens on ") && kept.contains("HTTP 421"),
+        "{kept}"
+    );
+    assert_eq!(read(&file), "");
+    let refused = hub
+        .view()
+        .send(
+            "POST",
+            "/api/account",
+            &[("origin", "http://elsewhere.example.com")],
+            "{}",
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    eventually("the next line reaches the emptied file", async || {
+        read(&file).contains("HTTP 403")
+    })
+    .await;
+    // Written at the start of the emptied file, not after a hole of the old length.
+    assert!(!read(&file).contains('\0'));
+    assert!(!read(&file).contains("HTTP 421"));
+    // And the hub keeps no log file of its own beside its state.
+    assert!(files_in(&state).iter().all(|name| !name.ends_with(".log")));
 }

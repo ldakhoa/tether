@@ -197,3 +197,18 @@ async fn the_other_closes_show_their_reason_or_a_plain_sentence_and_only_refusal
         }
     }
 }
+
+#[tokio::test]
+async fn the_guide_quotes_what_a_mac_says_when_another_took_its_place() {
+    let said = refused_for(close_with(CLOSE_REPLACED, "", true).await);
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/fleet-macs.md"),
+    )
+    .unwrap();
+    // The sentence may be wrapped anywhere.
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        guide.contains(&said),
+        "docs/fleet-macs.md does not quote: {said}"
+    );
+}
