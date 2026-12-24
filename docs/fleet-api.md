@@ -351,6 +351,9 @@ Lists builds, newest first unless sorted. Everyone who can sign in may read.
 
 ### `GET /api/v1/builds/:id`
 
+If the stored file is missing, the review is still available. Its response includes
+the header `tether-build-file: unavailable`.
+
 **Callers:** admin, developer, qa, viewer, view token, write token, device token.
 
 **Status**

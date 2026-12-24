@@ -4,6 +4,8 @@ export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export interface BuildComment {
+  canDelete?: boolean;
+  picture?: string;
   id: number;
   author: string;
   body: string;
@@ -55,8 +57,19 @@ export async function readComments(buildId: number, signal: AbortSignal): Promis
     if (image && (attachment?.id !== item.id || attachment.file_path !== image || !IMAGE_TYPES.includes(attachment.mime))) {
       throw new Error(invalid);
     }
-    return { id: item.id, author: item.author, body: item.body, createdAt: item.created_at, image };
+    const picture = typeof item.authorPicture === 'string'
+      && /^\/api\/v1\/people\/[a-zA-Z0-9_-]+\/picture\/[a-zA-Z0-9_-]+$/.test(item.authorPicture) ? item.authorPicture : null;
+    return { id: item.id, author: item.author, body: item.body, createdAt: item.created_at, image,
+      ...(item.can_delete === true ? { canDelete: true } : {}), ...(picture ? { picture } : {}) };
   });
+}
+
+export async function deleteComment(item: BuildComment, signal: AbortSignal) {
+  if (!positive(item.id) || item.canDelete !== true) throw Error('Choose a comment you can delete.');
+  const result = await fleetRequest('comments/' + item.id, signal, 'DELETE');
+  const reply = await result.json().catch(() => null);
+  signal.throwIfAborted();
+  if (reply?.ok !== true) throw Error('Deletion was not confirmed. Refresh the review to check.');
 }
 
 export function imageProblem(file: File): string | null {

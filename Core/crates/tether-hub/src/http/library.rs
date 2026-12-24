@@ -488,12 +488,27 @@ async fn execute(
         .map_err(|_| unavailable())??;
     }
     match reply {
+        Reply::Build(detail, file) => {
+            // Check the selected build after the transaction, without reading its contents.
+            let path = library::folder(&shared.history).join(file);
+            let available = tokio::fs::symlink_metadata(path)
+                .await
+                .is_ok_and(|info| info.is_file());
+            let mut response = json_response(&shared, StatusCode::OK, detail);
+            if !available {
+                response
+                    .headers_mut()
+                    .insert("tether-build-file", HeaderValue::from_static("unavailable"));
+            }
+            Ok(response)
+        }
         Reply::Json(status, value) => Ok(json_response(&shared, status, value)),
         Reply::File(asset) => stream(&shared, asset, revoked.ok_or_else(missing)?).await,
     }
 }
 
 enum Reply {
+    Build(Value, String),
     Json(StatusCode, Value),
     File(library::Download),
 }
@@ -571,7 +586,11 @@ impl Operation {
                 library::rearrange(database, item()?, None, fields, *now)?
             }
             ("GET", ["builds"]) => library::builds(database, query, &team.contributors())?,
-            ("GET", ["builds", _]) => library::build(database, item()?, &team.contributors())?,
+            ("GET", ["builds", _]) => {
+                let (build, file) =
+                    library::build_and_file(database, item()?, &team.contributors())?;
+                return Ok(Reply::Build(build, file));
+            }
             ("GET", ["builds", _, "preview"]) => {
                 library::preview(database, item()?, *now, &team.contributors(), &pictures)?
             }
@@ -1094,6 +1113,75 @@ mod tests {
         (Response::from_parts(head, ()), body)
     }
 
+    const STORED_NAME: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+    fn stored_build(folder: &Path) -> (Arc<Shared>, String, Vec<u8>) {
+        let state = StateDir::open(folder).unwrap();
+        let key = accounts::initialize(
+            &state,
+            "Test Admin",
+            "admin@example.com",
+            "correct horse battery staple",
+        )
+        .unwrap();
+        let shared = hub(folder);
+        let cookie = shared.open_session(key, accounts::LIFETIME, 4);
+        let action = Action::Token {
+            name: "Downloads".into(),
+            days: None,
+            host: false,
+            write: false,
+            devices: false,
+            operations: false,
+        };
+        let token = change(&shared, &cookie, action)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let package = b"a stored build".repeat(1000);
+        let library = library::folder(&shared.history);
+        std::fs::create_dir_all(&library).unwrap();
+        // Stored files are named like the hub's own secrets: 43 URL-safe characters.
+        let name = STORED_NAME;
+        std::fs::write(library.join(name), &package).unwrap();
+        shared
+            .history
+            .database()
+            .execute_batch(&format!(
+                "INSERT INTO apps(name, created_at) VALUES ('Lakeside', 0);
+                 INSERT INTO builds(app_id, platform, uploader, uploaded_at, file, bytes)
+                 VALUES (1, 'android', 'Test Admin', 0, '{name}', {});",
+                package.len()
+            ))
+            .unwrap();
+        (shared, token, package)
+    }
+
+    #[tokio::test]
+    async fn a_review_reports_a_missing_file_without_exposing_its_storage_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let (shared, token, _) = stored_build(folder.path());
+        let library = library::folder(&shared.history);
+        let name = STORED_NAME;
+        // A review and its comments remain readable when the archive goes missing.
+        for available in [true, false] {
+            if !available {
+                std::fs::remove_file(library.join(name)).unwrap();
+            }
+            let (answer, body) = get(&shared, "builds/1", &token).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            let review: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                answer.headers().get("tether-build-file"),
+                (!available)
+                    .then(|| HeaderValue::from_static("unavailable"))
+                    .as_ref()
+            );
+            assert_eq!(review["id"], 1);
+            assert!(!review.to_string().contains(name));
+        }
+    }
+
     /// The first download of a build waits for a turn to read builds without holding a thread
     /// of the blocking pool, so other requests go on meanwhile; if no turn comes it gets the
     /// hub's own `busy` answer with nothing done, and the same request works once a turn is free.
@@ -1107,44 +1195,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let folder = tempfile::tempdir().unwrap();
-            let state = StateDir::open(folder.path()).unwrap();
-            let key = accounts::initialize(
-                &state,
-                "Test Admin",
-                "admin@example.com",
-                "correct horse battery staple",
-            )
-            .unwrap();
-            let shared = hub(folder.path());
-            let cookie = shared.open_session(key, accounts::LIFETIME, 4);
-            let action = Action::Token {
-                name: "Downloads".into(),
-                days: None,
-                host: false,
-                write: false,
-                devices: false,
-                operations: false,
-            };
-            let token = change(&shared, &cookie, action)["token"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            let package = b"a stored build".repeat(1000);
-            let library = library::folder(&shared.history);
-            std::fs::create_dir_all(&library).unwrap();
-            // Stored files are named like the hub's own secrets: 43 URL-safe characters.
-            let name = "B".repeat(43);
-            std::fs::write(library.join(&name), &package).unwrap();
-            shared
-                .history
-                .database()
-                .execute_batch(&format!(
-                    "INSERT INTO apps(name, created_at) VALUES ('Lakeside', 0);
-                     INSERT INTO builds(app_id, platform, uploader, uploaded_at, file, bytes)
-                     VALUES (1, 'android', 'Test Admin', 0, '{name}', {});",
-                    package.len()
-                ))
-                .unwrap();
+            let (shared, token, package) = stored_build(folder.path());
             let digest = || {
                 shared
                     .history

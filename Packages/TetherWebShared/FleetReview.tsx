@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { FleetRequestError } from './fleetRequest.ts';
 import {
-  commentPath, dayLabel, IMAGE_TYPES, imageProblem, postComment, readComments, readRecordings, recordingExpiry,
+  commentPath, dayLabel, deleteComment, IMAGE_TYPES, imageProblem, postComment, readComments, readRecordings, recordingExpiry,
   type BuildComment, type BuildRecording,
 } from './fleetReview.ts';
 import { formatBytes } from './formatBytes.ts';
@@ -97,7 +97,55 @@ function CommentEditor({ buildId, hidden, onPosted, onDenied }: {
   </form>;
 }
 
-function Comments({ items, buildId, highlight }: { items: BuildComment[]; buildId: number; highlight: number | null }) {
+function DeleteComment({ item, reload }: { item: BuildComment; reload: () => void }) {
+  const [reviewing, review] = useState(false);
+  const [pending, send] = useState(false);
+  const [error, fail] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  function close() {
+    if (pending) return;
+    review(false);
+    fail('');
+    trigger.current?.focus();
+  }
+  async function remove() {
+    if (request.current) return;
+    const controller = request.current = new AbortController();
+    send(true);
+    try {
+      await deleteComment(item, controller.signal);
+      if (controller.signal.aborted) return;
+      review(false);
+      trigger.current?.closest<HTMLElement>('[role="region"]')?.focus();
+      reload();
+    } catch (failure) {
+      if (!controller.signal.aborted) fail(errorMessage(failure));
+    } finally {
+      request.current = null;
+      send(false);
+    }
+  }
+  return <>
+    <button type="button" ref={trigger} aria-expanded={reviewing} className="push-button small"
+      aria-label={'Delete comment by ' + item.author} onClick={() => reviewing ? close() : review(true)}>Delete…</button>
+    {reviewing && <div className="flex w-full flex-wrap items-center gap-2 py-1" role="group"
+      aria-label="Confirm comment deletion" onKeyDown={event => {
+        if (event.key === 'Escape') { event.stopPropagation(); close(); }
+      }}>
+      <p>Delete this comment{item.image && ' and its image'} permanently?</p>
+      {error && <p role="alert" className="text-error">{error}</p>}
+      <button type="button" autoFocus className="push-button small" disabled={pending} onClick={close}>{error ? 'Close' : 'Cancel'}</button>
+      {!error && <button type="button" className="push-button small" disabled={pending}
+        onClick={remove}>{pending ? 'Deleting…' : 'Delete comment'}</button>}
+    </div>}
+  </>;
+}
+
+function Comments({ items, buildId, highlight, reload }: {
+  items: BuildComment[]; buildId: number; highlight: number | null; reload: () => void;
+}) {
   const [feedback, setFeedback] = useState<{ text: string } | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
   const target = useRef<HTMLElement>(null);
@@ -135,7 +183,9 @@ function Comments({ items, buildId, highlight }: { items: BuildComment[]; buildI
         {startsDay && <h3 className="pt-3 pb-1 text-[11px] font-semibold text-secondary">{dayLabel(posted, today)}</h3>}
         <article id={`comment-${item.id}`} ref={highlight === item.id ? target : null}
           className={`group/comment rounded-lg px-2 py-1.5 wrap-anywhere ${focused === item.id ? 'bg-accent/10 ring-1 ring-accent' : 'hover:bg-hover'}`}>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {item.picture && <img loading="lazy" src={item.picture} alt="" width={20} height={20}
+              onError={event => { event.currentTarget.hidden = true; }} className="size-5 rounded-full object-cover" />}
             <strong className="min-w-0 font-semibold">{item.author}</strong>
             <time className="shrink-0 text-[11px] text-secondary" dateTime={posted.toISOString()}>{clock.format(posted)}</time>
             <MacTooltip label="Copy Link to Comment">
@@ -144,6 +194,7 @@ function Comments({ items, buildId, highlight }: { items: BuildComment[]; buildI
                 <Link2 size={14} aria-hidden />
               </button>
             </MacTooltip>
+            {item.canDelete && <DeleteComment item={item} reload={reload} />}
           </div>
           {item.body && <p className="select-text whitespace-pre-wrap">{item.body}</p>}
           {item.image && <a href={item.image} target="_blank" rel="noopener noreferrer" className="mt-1.5 block w-fit max-w-full">
@@ -246,11 +297,12 @@ export const FleetReview = memo(function FleetReview({ buildId, active = true, u
         </button>
       </MacTooltip>
     </div>
-    <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-0.5" aria-busy={loading} role="region"
+    <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-0.5" aria-busy={loading} role="region" tabIndex={-1}
       aria-label={section === 'comments' ? 'Build comments' : 'Build recordings'}>
       {problem && <p className="py-2 wrap-anywhere text-error" role="alert">{problem}</p>}
       {!feed && loading && <p className="py-4 text-center text-secondary" role="status">Loading {section}…</p>}
-      {feed && ('comments' in feed ? <Comments buildId={buildId} items={feed.comments} highlight={posted ?? linkedComment} />
+      {feed && ('comments' in feed ? <Comments buildId={buildId} items={feed.comments} highlight={posted ?? linkedComment}
+        reload={() => { setFeed(null); setRevision(value => value + 1); }} />
         : <Recordings items={feed.recordings} />)}
     </div>
     <CommentEditor hidden={section !== 'comments'} buildId={buildId} onPosted={setPosted} onDenied={() => setDenied(true)} />

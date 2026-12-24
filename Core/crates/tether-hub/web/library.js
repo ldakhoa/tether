@@ -55,6 +55,9 @@ buildLibrary = (() => {
       error.status = response.status;
       throw error;
     }
+    if (response.headers?.get('tether-build-file') === 'unavailable') {
+      return { ...await response.json(), fileUnavailable: true };
+    }
     return response.json();
   }
 
@@ -114,7 +117,6 @@ buildLibrary = (() => {
       !/\.[a-z]+$/.test(url.hostname) || /\.(localhost|local|internal|arpa)$/.test(url.hostname) ||
       url.href.length > 8192) throw new Error(linkHint);
     if (url.pathname.endsWith('/')) throw new Error('Link to a file. For an .app folder, zip it first.');
-    if (/\.ipa$/i.test(url.pathname)) throw new Error('Use a ZIP containing a simulator .app. Device .ipa files won’t work.');
     return url;
   }
 
@@ -241,9 +243,9 @@ buildLibrary = (() => {
     const file = element('input');
     file.type = 'file';
     file.name = 'file';
-    file.accept = '.zip,.tar.gz,.tgz,.apk';
+    file.accept = '.zip,.tar.gz,.tgz,.ipa,.apk';
     file.required = true;
-    file.setAttribute('aria-label', 'Simulator app or Android package');
+    file.setAttribute('aria-label', 'iOS app, signed IPA or Android package');
     file.setAttribute('aria-describedby', 'build-formats');
     const icon = svg('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true });
@@ -265,7 +267,7 @@ buildLibrary = (() => {
         path.setAttribute('d', 'M12 15V3m-5 5 5-5 5 5 M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3');
         caption.textContent = 'Drop a build here or ';
         caption.append(element('span', 'build-browse', 'browse'));
-        info.textContent = `.app.zip, .tar.gz, .tgz or .apk${limit}`;
+        info.textContent = `.app.zip, .tar.gz, .tgz, .ipa or .apk${limit}`;
       }
     }
     file.onchange = () => {
@@ -311,7 +313,7 @@ buildLibrary = (() => {
     url.autocapitalize = 'none';
     url.placeholder = 'https://example.com/Notes.app.zip';
     url.setAttribute('aria-describedby', 'build-url-hint');
-    const hint = element('span', 'detail', `Use a direct HTTPS link to a ZIP with one simulator .app or an APK${limit}.`);
+    const hint = element('span', 'detail', `Use a direct HTTPS link to an iOS app archive, signed IPA or APK${limit}.`);
     hint.id = 'build-url-hint';
     remote.append(hint);
     url.oninput = () => feedback('', false, 'library-feedback');
@@ -421,6 +423,7 @@ buildLibrary = (() => {
   };
 
   function compatible(build, device) {
+    if (build.target === 'device') return false;
     return build.platform === 'ios' ? ['iOS', 'iPadOS'].includes(device.platform) && device.kind === 'simulator'
       : build.platform === 'android' && device.platform === 'android' && device.kind !== 'physical';
   }
@@ -555,13 +558,20 @@ buildLibrary = (() => {
   function buildRow(build) {
     const edited = build.version_name !== build.binary.version_name || build.build_number !== build.binary.build_number;
     const done = build.status_label === 'Done';
+    const deviceOnly = build.target === 'device';
+    const unavailable = build.fileUnavailable ? 'Build file unavailable.'
+      : done ? 'Reopen the review to download this build.' : null;
+    const target = deviceOnly ? 'Lab device only' : build.target === 'simulator' ? 'Simulator' : '';
+    const platform = [target, build.minimum_os && 'iOS ' + build.minimum_os + ' or later',
+      Array.isArray(build.abis) && build.abis.join(', ')].filter(Boolean);
     return {
       id: build.id, title: title(build), version: build.version_name || 'No version', status: build.status_label || 'Not reviewed',
-      detail: [build.uploader, date(build.uploaded_at), bytes(build.bytes)].filter(Boolean).join(' · '),
+      detail: [...platform, build.uploader, date(build.uploaded_at), bytes(build.bytes)].filter(Boolean).join(' · '),
       original: edited ? `Edited · File: ${build.binary.version_name || 'No version'} (${build.binary.build_number || 'No number'})` : null,
       deletion: build.delete_after ? `Scheduled for deletion ${date(build.delete_after)}` : null,
       open: () => navigate(build), edit: editable ? () => editBuild(build) : null,
-      test: !done && lastFleet.page !== false ? () => chooseDevice(build) : null,
+      deviceOnly, unavailable,
+      test: !unavailable && !deviceOnly && lastFleet.page !== false ? () => chooseDevice(build) : null,
       schedule: editable ? () => scheduleDeletion(build) : null,
       remove: editable && current === build ? () => deleteBuild(build) : null,
     };
@@ -581,12 +591,22 @@ buildLibrary = (() => {
     const actions = element('div', 'actions');
     if (item.edit) actions.append(button('Edit…', true, item.edit));
     const test = button('Test…', !!item.test, () => item.test?.());
-    if (build.status_label === 'Done') test.title = 'Reopen the review to test this build again.';
+    if (build.fileUnavailable) test.title = item.unavailable;
+    else if (item.deviceOnly) test.title = 'This build requires a lab device. Browser testing uses virtual devices.';
+    else if (build.status_label === 'Done') test.title = 'Reopen the review to test this build again.';
     actions.append(test);
     if (expanded) {
       const runs = element('a', '', 'Flow Runs');
       runs.href = `/?build=${build.id}#runs`;
       actions.append(runs);
+      if (item.unavailable) {
+        actions.append(element('span', 'detail', item.unavailable));
+      } else {
+        const download = element('a', '', 'Download build');
+        download.download = '';
+        download.href = '/api/v1/builds/' + build.id + '/file';
+        actions.append(download);
+      }
     }
     if (expanded && item.schedule) actions.append(button(item.deletion ? 'Keep Build…' : 'Schedule Deletion…', true, item.schedule));
     if (expanded && item.remove) actions.append(button('Delete Build…', true, item.remove));
@@ -693,6 +713,7 @@ buildLibrary = (() => {
   function comments(build, items) {
     const list = get('comment-list');
     list.replaceChildren();
+    if (!items.length) list.append(element('p', 'detail', 'No comments on this build yet.'));
     let previous = '';
     const today = new Date();
     const yesterday = new Date();
@@ -716,6 +737,19 @@ buildLibrary = (() => {
         } catch { copy.textContent = 'Couldn’t copy link'; }
       });
       top.append(element('h3', '', `${comment.author} · ${time}`), copy);
+      if (comment.can_delete === true && Number.isSafeInteger(comment.id) && comment.id > 0) {
+        const remove = button('Delete…', true, () => {
+          present('Delete this comment?', 'Delete', async () => {
+            if (current !== build) throw new Error('Open this review again.');
+            await api('comments/' + comment.id, 'DELETE');
+            return { review: true };
+          });
+          fields.append(element('p', '', comment.author + ' · ' + comment.body.slice(0, 180)),
+            element('p', 'detail', 'This also removes any attached image. This cannot be undone.'));
+        });
+        remove.setAttribute('aria-label', 'Delete comment by ' + comment.author);
+        top.append(remove);
+      }
       item.append(top, element('p', '', comment.body));
       for (const attachment of comment.attachments) {
         const link = element('a');
