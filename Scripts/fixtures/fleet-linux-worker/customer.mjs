@@ -122,7 +122,8 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
 }
 
 /// Every device is held and somebody else asks: the request waits, and when the device it waits
-/// for is released it gets the one that follows. `fleet.held` is then a hold nobody has ended.
+/// for is released it gets the one that follows. `fleet.held` is then that request's hold, which
+/// has just been used: one that is left alone for five minutes ends by itself.
 export async function queue(fleet, steps, { more }) {
     const names = ['one', ...more]
     let device
@@ -141,14 +142,18 @@ export async function queue(fleet, steps, { more }) {
         let released
         for (const name of names) if ((await fleet.slotOf(name)).slot === device.slot) released = name
         const began = Date.now()
-        await fleet.client(['device', 'disconnect', released])
+        // A request waits for one device at a time and takes the next that is listed when that one
+        // is gone. With a hold left on another slot it could wait there while this slot is free.
+        for (const name of [released, ...names.filter(name => name !== released)]) {
+            await fleet.client(['device', 'disconnect', name])
+        }
         const done = await fleet.waiting
         assert.equal(done.status, 0, done.text)
         const next = await fleet.slotOf('three')
         assert.notEqual(next.device, device.device, 'it got the released device')
         const { status } = await fleet.device('three', ['launch', APP], { status: null })
         assert.notEqual(status, 0, 'the app of an earlier lease is still there')
-        fleet.held = names.find(name => name !== released) ?? 'three'
+        fleet.held = 'three'
         return `held again ${Math.round((Date.now() - began) / 1000)} s after the release`
     })
 }

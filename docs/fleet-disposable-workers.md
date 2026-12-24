@@ -395,8 +395,9 @@ On an x86_64 processor the emulators run x86_64 images, so the baseline names
 - **Virtualization has to be on.** `tether-fleet doctor android --serve` says whether `/dev/kvm` opens.
   On your own hardware switch on VT-x or AMD-V in the firmware. A rented virtual machine needs nested
   virtualization, which many plans leave out.
-- **Emulators draw in software.** The list says `gpu_software`. That needs no graphics card and costs
-  processor time instead: count two processor threads for each slot, and leave some for the rest.
+- **Emulators draw in software.** The list says so in `traits.gpu`, and a booking with
+  `--require gpu=hardware` does not get one. That needs no graphics card and costs processor time
+  instead: count two processor threads for each slot, and leave some for the rest.
 - **Plan memory and disk by the slot.** An emulator is given 2 GB for Android and takes more for
   itself, about 3.4 GB in all once it runs, with 1 to 1.5 GB on disk before an app is installed.
   `android_gb`, 4 by default, is what the supervisor counts for it. Set `reserve_gb` to what the
@@ -940,7 +941,8 @@ port 8081, for a Metro bundler on the Mac, port 53 and two ports of the
 emulator's own (its console port + 4000 and + 4001) stay open. A rule in Android
 closes its adb daemon to the apps on it. The worker sets the rule before it
 offers the device and looks for it every 30 seconds; without it the device is
-not offered, or is stopped. See
+not offered, or is stopped, as is one that does not answer five looks in a row.
+See
 [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 What follows from this:
 

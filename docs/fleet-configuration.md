@@ -614,7 +614,9 @@ worker closes that way before it offers a device:
 
 On both, a rule in the guest also closes Android's own adb daemon, which would give an app a root
 shell on its own device. The worker's own adb connection does not come that way and keeps working,
-and so do [port rules](fleet-files-and-ports.md) where a host offers them.
+and so do [port rules](fleet-files-and-ports.md) where a host offers them. More rules keep the
+guest's own loopback (`127.0.0.0/8` and `::1`) inside it: such an address neither arrives nor leaves
+on any other interface.
 
 - A Metro bundler on the worker machine's `localhost:8081` is `10.0.2.2:8081` inside. An app reaches
   a server on another port there only through the machine's address on the network, on Linux, or
@@ -622,6 +624,9 @@ and so do [port rules](fleet-files-and-ports.md) where a host offers them.
 - A device whose rules cannot be set or read back is not offered, and the emulator is stopped when
   it loses them for good. If Android's network daemon crashes, its rules are gone until the next
   look, at most 30 seconds.
+- A device that does not say five times in a row whether it has its rules is stopped too, which
+  takes between two and a half and five minutes. A machine that is only slow, for example while
+  another emulator starts, answers in between and keeps its device.
 - On Linux, setting the rules needs an image that gives root: `google_apis` or `default`. A Play
   Store image is offered there only with the device's network blocked. On a Mac it is offered as it
   is, since its adb daemon asks for a key.

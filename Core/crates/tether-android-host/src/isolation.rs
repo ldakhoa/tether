@@ -6,7 +6,8 @@
 //! adb port and gives a root shell. So the way there is closed: on macOS around the emulator's
 //! process, elsewhere by rules in the guest that no app can change. In both cases a rule in the
 //! guest closes the adb daemon to the guest's own apps and to neighbours on the emulated Wi-Fi;
-//! the worker's adb does not come that way.
+//! the worker's adb does not come that way. Others keep the guest's own loopback inside it: what
+//! listens there takes whoever reaches it for a part of the same device.
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,8 +24,19 @@ const ADDRESS_PORT: u16 = 67;
 /// Where the guest's adb daemon listens inside the guest.
 const GUEST_ADB_PORT: u16 = 5555;
 
+/// How many looks in a row may stay without an answer before the guest is ended.
+///
+/// One missing answer means a busy machine: while another emulator starts, it takes every
+/// processor there is, and on a hosted machine with four of them that lasted 82 seconds. Looks
+/// come 30 seconds apart and wait up to 30 for their answer, so five in a row are two and a half
+/// minutes without any at the least and five at the most. A healthy guest gets a word in during
+/// such a start; one that is silent for longer cannot be used, and nobody knows what it lets out.
+const SILENT_LOOKS: u32 = 5;
+
 const CLOSED: &str = "closed";
 const ASKS_FOR_A_KEY: &str = "asks for a key";
+/// Another program of the guest held the lock on the rules for longer than the wait for it.
+const BUSY: &str = "busy";
 
 /// What keeps a leased app from this machine's loopback. A device with neither is not offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,13 +92,17 @@ fn profile(own: &[u16]) -> String {
 }
 
 /// Sets the rules `isolation` needs in the guest where they are missing and reads them back.
-/// `Ok(false)` when the guest answered that it does not have them.
+/// `Ok(false)` when the guest answered that it does not have them, and an error when it did not
+/// answer or could not look.
 pub async fn close(adb: &Adb, serial: &str, isolation: Isolation) -> Result<bool, HostError> {
     let output = adb
         .shell(serial, &command(isolation), Duration::from_secs(30))
         .await?;
     let output = output.output();
     let answer = output.trim().lines().next_back().unwrap_or_default().trim();
+    if answer == BUSY {
+        return Err(HostError::TimedOut("Android's network rules".into()));
+    }
     Ok(answer == CLOSED || (answer == ASKS_FOR_A_KEY && isolation == Isolation::Machine))
 }
 
@@ -111,6 +127,47 @@ pub async fn require(adb: &Adb, serial: &str, isolation: Isolation) -> Result<()
     ))
 }
 
+/// Why a guest is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// It said that it does not have its rules, and did not take them again.
+    Rules,
+    /// It did not say anything [`SILENT_LOOKS`] times in a row.
+    Answer,
+}
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rules => write!(f, "lost its network rules"),
+            Self::Answer => write!(
+                f,
+                "did not say {SILENT_LOOKS} times in a row whether it still has its network rules"
+            ),
+        }
+    }
+}
+
+/// Looks every `every` whether the guest is still closed, and returns when it must not go on.
+/// `look` is [`close`] on that guest.
+pub async fn watch<F>(every: Duration, mut look: impl FnMut() -> F) -> Lost
+where
+    F: Future<Output = Result<bool, HostError>>,
+{
+    let mut silent = 0;
+    loop {
+        tokio::time::sleep(every).await;
+        match look().await {
+            Ok(true) => silent = 0,
+            Ok(false) => return Lost::Rules,
+            Err(_) => silent += 1,
+        }
+        if silent == SILENT_LOOKS {
+            return Lost::Answer;
+        }
+    }
+}
+
 /// The shell command of [`close`]. An image without a way to root answers whether its adb
 /// daemon asks for a key instead.
 fn command(isolation: Isolation) -> String {
@@ -123,18 +180,25 @@ fn command(isolation: Isolation) -> String {
 }
 
 /// Puts each rule first in its chain unless it is there, checks it, and prints `closed` when all
-/// are there.
+/// are there. `iptables` ends with 4 when it could not get the lock.
 fn script(isolation: Isolation) -> String {
     let mut lines = vec![
+        format!("no() {{ [ $1 = 4 ] && echo {BUSY}; exit 1; }}"),
         "keep() { t=$1; c=$2; shift 2; \
-         $t -w 5 -t raw -C $c \"$@\" 2>/dev/null || $t -w 5 -t raw -I $c \"$@\" || exit 1; \
-         $t -w 5 -t raw -C $c \"$@\" || exit 1; }"
+         $t -w 5 -t raw -C $c \"$@\" 2>/dev/null || $t -w 5 -t raw -I $c \"$@\" || no $?; \
+         $t -w 5 -t raw -C $c \"$@\" || no $?; }"
             .to_owned(),
     ];
-    for tool in ["iptables", "ip6tables"] {
+    for (tool, own) in [("iptables", "127.0.0.0/8"), ("ip6tables", "::1")] {
         lines.push(format!(
             "keep {tool} PREROUTING -p tcp --dport {GUEST_ADB_PORT} -j DROP"
         ));
+        for end in ["-s", "-d"] {
+            lines.push(format!(
+                "keep {tool} PREROUTING ! -i lo {end} {own} -j DROP"
+            ));
+            lines.push(format!("keep {tool} OUTPUT ! -o lo {end} {own} -j DROP"));
+        }
     }
     if isolation == Isolation::Guest {
         // The networks the emulator answers for, whole: which of their addresses lead to this
@@ -199,8 +263,118 @@ mod tests {
             }
         }
         let machine = script(Isolation::Machine);
-        assert!(!machine.contains("OUTPUT"));
+        assert!(!machine.contains("--dport 54:8080"));
         assert_eq!(machine.matches("dport 5555").count(), 2);
+    }
+
+    /// Runs the script with stand-ins for the two programs that keep their rules in files, and
+    /// returns what it printed and each rule as `<program> <chain> <rule>`.
+    fn rules(isolation: Isolation, folder: &Path, takes: &str) -> (String, Vec<String>) {
+        let table = folder.join("rules");
+        let mut stand_ins = String::new();
+        for tool in ["iptables", "ip6tables"] {
+            // `<tool> -w 5 -t raw -C|-I <chain> <rule>`
+            stand_ins.push_str(&format!(
+                "{tool}() {{ shift 4; \
+                 way=$1; shift; \
+                 if [ $way = -C ]; then grep -qxF -- \"{tool} $*\" '{table}'; \
+                 else case \"$*\" in {takes}) echo \"{tool} $*\" >> '{table}';; *) return 1;; esac; fi; }}\n",
+                table = table.display()
+            ));
+        }
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{stand_ins}{}", script(isolation))])
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            std::fs::read_to_string(table)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn loopback_addresses_stay_inside_every_guest() {
+        for isolation in [Isolation::Machine, Isolation::Guest] {
+            let folder = tempfile::tempdir().unwrap();
+            let (answer, set) = rules(isolation, folder.path(), "*");
+            assert_eq!(answer.trim(), CLOSED);
+            for (tool, own) in [("iptables", "127.0.0.0/8"), ("ip6tables", "::1")] {
+                for end in ["-s", "-d"] {
+                    for rule in [
+                        format!("{tool} PREROUTING ! -i lo {end} {own} -j DROP"),
+                        format!("{tool} OUTPUT ! -o lo {end} {own} -j DROP"),
+                    ] {
+                        assert!(set.contains(&rule), "{isolation:?} {rule}: {set:?}");
+                    }
+                }
+            }
+            // The next look finds them all and adds none.
+            let (answer, again) = rules(isolation, folder.path(), "*");
+            assert_eq!(answer.trim(), CLOSED);
+            assert_eq!(again, set);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guest_whose_firewall_is_busy_has_not_said_that_it_is_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let (answer, _) = rules(Isolation::Guest, folder.path(), "*dport*) return 4;; *");
+        assert_eq!(answer.trim(), BUSY);
+        let fake = FakeAdb::start(move |_| Reply {
+            status: 1,
+            ..Reply::ok(answer.clone())
+        })
+        .await;
+        for isolation in [Isolation::Machine, Isolation::Guest] {
+            let look = close(&fake.adb(), "emulator-5600", isolation).await;
+            assert!(matches!(look, Err(HostError::TimedOut(_))), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn a_guest_that_refuses_one_of_the_loopback_rules_is_not_closed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (answer, _) = rules(Isolation::Machine, folder.path(), "*dport*|PREROUTING*");
+        assert_eq!(answer, "");
+    }
+
+    /// Why a guest ends that answers its looks like this, and after how many; `None` when it
+    /// goes on through all of them.
+    async fn after(answers: &[Option<bool>]) -> Option<(Lost, usize)> {
+        let looks = std::cell::Cell::new(0);
+        let watching = watch(Duration::from_millis(1), || {
+            let answer = answers.get(looks.get()).copied();
+            looks.set(looks.get() + 1);
+            async move {
+                match answer {
+                    Some(Some(closed)) => Ok(closed),
+                    Some(None) => Err(HostError::TimedOut("the look".into())),
+                    None => std::future::pending().await,
+                }
+            }
+        });
+        tokio::time::timeout(Duration::from_millis(300), watching)
+            .await
+            .ok()
+            .map(|lost| (lost, looks.get()))
+    }
+
+    #[tokio::test]
+    async fn a_guest_goes_on_through_a_busy_spell_and_not_through_silence() {
+        let (yes, no, silent) = (Some(true), Some(false), None);
+        // Four looks without an answer, again and again: a slow machine.
+        let slow = [silent, silent, silent, silent, yes].repeat(4);
+        assert_eq!(after(&slow).await, None);
+        assert_eq!(
+            after(&[yes, silent, silent, silent, silent, silent, yes]).await,
+            Some((Lost::Answer, 6))
+        );
+        assert_eq!(after(&[yes, no, yes]).await, Some((Lost::Rules, 2)));
+        assert_eq!(after(&[silent, silent, no]).await, Some((Lost::Rules, 3)));
     }
 
     #[test]

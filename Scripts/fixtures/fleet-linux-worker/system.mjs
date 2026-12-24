@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { EMAIL, healthy } from './account.mjs'
 import * as customer from './customer.mjs'
@@ -173,10 +174,26 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
         await fleet.client(['device', 'disconnect', 'one'])
         await until('the worker to end', 120, async () => (await fleet.record(released.slot)).generation !== released.generation)
         assert.equal(await fleet.emulator(released.device), null, 'its emulator still runs')
-        await fleet.ready(slots)
+        // How long the neighbour takes to answer while the start uses every processor: the worker
+        // ends a device that is silent for five looks in a row.
+        let started = false
+        let slowest = 0
+        let silent = 0
+        const neighbour = slots > 1 && await fleet.record(released.slot === 1 ? 2 : 1)
+        const asking = (async () => {
+            while (neighbour && !started) {
+                const began = Date.now()
+                const answer = await fleet.shell(neighbour, 'su 0 iptables -w 5 -t raw -S >/dev/null; echo here').catch(() => '')
+                if (!answer.endsWith('here')) silent++
+                slowest = Math.max(slowest, (Date.now() - began) / 1000)
+                await new Promise(resolve => setTimeout(resolve, 1000))
+            }
+        })()
+        await fleet.ready(slots).finally(() => { started = true })
+        await asking
         const next = await fleet.record(released.slot)
         assert.notEqual(next.device, released.device)
-        return `${released.device}, then ${next.device}`
+        return `${released.device}, then ${next.device}` + (neighbour ? `\nthe neighbour took ${slowest.toFixed(1)} s at most to answer meanwhile, and did not answer ${silent} times` : '')
     })
 
     // --- The unit stops and starts ---
@@ -207,6 +224,11 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
         assert.ok(liveTest, 'the live test was not built')
         const world = join(fleet.folder, 'live')
         for (const folder of [world, join(world, 'avd'), join(fleet.logs, 'blocked')]) mkdirSync(folder, { mode: 0o700 })
+        // Another address of this machine stands for everything outside the device.
+        const address = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)?.address
+        assert.ok(address, 'this machine has no address besides its loopback')
+        const outside = createServer(socket => socket.on('error', () => {}).end())
+        await new Promise((resolve, reject) => outside.once('error', reject).listen(0, address, resolve))
         const { text } = await fleet.run([liveTest, '--ignored', '--nocapture'], {
             seconds: 600,
             env: {
@@ -214,11 +236,12 @@ export async function system(fleet, steps, { slots, abi, port, apk, foreignApk, 
                 TETHER_LIVE_WORLD: world, TETHER_LIVE_APK: apk, TETHER_LIVE_DEX: process.env.CHECK_DEX,
                 TETHER_EMULATOR_AVD: `TetherTest-Fleet-CI-${randomUUID()}`, TETHER_EMULATOR_CONSOLE_PORT: '5670', TETHER_EMULATOR_GRPC_PORT: '8670',
                 TETHER_LIVE_BLOCK_NETWORK: '1', TETHER_LIVE_EVIDENCE: join(fleet.logs, 'blocked'),
+                TETHER_LIVE_OUTSIDE: `${address}:${outside.address().port}`,
             },
-        })
+        }).finally(() => outside.close())
         assert.match(text, /isolation: Machine/)
         assert.match(text, /test result: ok\. 1 passed/)
-        return 'isolation: Machine; Metro\'s port, other ports and adbd stay closed over Wi-Fi and mobile data'
+        return 'isolation: Machine; Metro\'s port, other ports and adbd stay closed over Wi-Fi and mobile data, and so does the machine\'s own address'
     })
     await run('started', 'systemctl start fills the slots again', { needs: ['stopped'] }, async () => {
         await fleet.root(['systemctl', 'start', WORKERS])

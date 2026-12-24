@@ -130,11 +130,12 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         for (const word of [fleet.folder, process.env.HOME, hostname(), userInfo().username]) {
             assert.ok(!stdout.includes(word), 'the list names a path, an account or this machine')
         }
-        const wanted = LINUX ? [abi === 'x86_64' ? 'linux-x86_64' : 'linux-arm64', 'gpu_software'] : ['abi_arm64']
-        for (const word of wanted) assert.ok(stdout.includes(word), `the list does not say ${word}`)
+        const [{ hostSystem, capabilities, traits }] = JSON.parse(stdout).items
+        const says = LINUX ? `${hostSystem}, gpu ${traits.gpu}` : capabilities.find(name => name === 'abi_arm64')
+        assert.equal(says, LINUX ? `${abi === 'x86_64' ? 'linux-x86_64' : 'linux-arm64'}, gpu software` : 'abi_arm64')
         const abis = await fleet.abis()
         assert.ok(abis.startsWith(abi), abis)
-        return `${wanted.join(', ')}; runs ${abis}`
+        return `${says}; runs ${abis}`
     })
 
     // --- What a customer does ---
@@ -145,6 +146,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
 
     await run('supervisor-killed', 'the supervisor is killed: its leases go on and the next one follows them', { needs: ['queue-served'] }, async () => {
         const victim = fleet.held
+        await fleet.device(victim, ['elements'])
         const { pid } = await fleet.status()
         const before = await fleet.slotOf(victim)
         process.kill(pid, 'SIGKILL')
@@ -164,7 +166,10 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
     let lost
     await run('worker-killed', 'a worker is killed in a lease: the client is told and the slot is parked', { needs: ['queue-served'] }, async () => {
         const victim = fleet.held
+        // The hold has to be alive here, or its end says nothing about the worker.
+        await fleet.device(victim, ['elements'])
         lost = await fleet.slotOf(victim)
+        assert.ok(lost.device, 'the slot of the hold has no device')
         const { stdout } = await fleet.run(['ps', '-o', 'args=', '-ww', '-p', String(lost.pid)])
         assert.match(stdout, /worker serve/)
         process.kill(lost.pid, 'SIGKILL')
@@ -174,6 +179,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
             return tried.status !== 0 && tried
         })
         assert.equal(ended.status, 8, ended.text)
+        assert.doesNotMatch(ended.text, /No action came/, 'the hold ended because nobody used it')
         return `client: exit 8, ${ended.text.trim()}\nslot: ${(await fleet.slot(lost.slot)).reason}`
     })
     await run('recovered', 'worker recover only shows what is left; with --apply it frees the slot', { needs: ['worker-killed'] }, async () => {
@@ -203,8 +209,9 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
             const { LoadState } = await show(fleet, WORKERS, 'LoadState')
             assert.equal(LoadState, 'not-found')
         }
-        const { stdout } = await fleet.run(['ps', '-axww', '-o', 'args='])
-        assert.ok(!stdout.split('\n').some(line => line.includes(fleet.state) && !line.includes('check.mjs')), 'a process of the workers is left')
+        const { stdout } = await fleet.run(['ps', '-axww', '-o', 'pid=,args='])
+        const left = stdout.split('\n').filter(line => line.includes(fleet.state) && !line.includes('check.mjs'))
+        assert.deepEqual(left.map(line => line.trim().slice(0, 200)), [], 'a process of the workers is left')
         for (let slot = 1; slot <= slots; slot++) {
             assert.ok(!await fleet.exists(join(fleet.state, `slots/${slot}/daemon/FleetWorld`)), `slot ${slot} left its FleetWorld`)
         }
