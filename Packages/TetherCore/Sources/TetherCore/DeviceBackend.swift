@@ -85,6 +85,10 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// Makes this Mac stop trusting a real device: it lists as not paired afterwards, and using it
     /// again needs a cable and Trust on the device. Throws for a device that is not paired.
     func unpairDevice(_ id: DeviceID) async throws
+
+    /// Asks a real device to trust this Mac, and returns once it does. The device has to be on a
+    /// cable and unlocked, and the person taps Trust on it when it asks.
+    func pairDevice(_ id: DeviceID) async throws
 }
 
 extension DeviceBackend {
@@ -158,6 +162,10 @@ extension DeviceBackend {
 
     public func unpairDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("unpairing")
+    }
+
+    public func pairDevice(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("pairing")
     }
 
     public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
