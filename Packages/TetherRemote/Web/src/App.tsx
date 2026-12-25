@@ -3523,7 +3523,7 @@ function RemoteApp() {
                 orientation: mirrorView.orientation, displayRevision: mirrorView.posture?.displayRevision }}
               canMatch={toolNameSet.has('describe_ui')} canReplay={toolNameSet.has('flow_step')
                 && (liveDevice.kind === 'simulator' || liveDevice.kind === 'emulator') && liveDevice.state === 'booted'}
-              build={buildId === null ? null : { bundleId: sharedBuild !== null ? build?.bundle_id : null }}
+              build={buildId === null ? null : { id: sharedBuild, bundleId: sharedBuild !== null ? build?.bundle_id : null }}
               onClose={automatic?.close ?? (() => setCaptureSession(null))} />
           )}
           {fleetBuildId !== null && (

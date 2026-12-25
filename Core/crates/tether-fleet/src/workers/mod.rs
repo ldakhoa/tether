@@ -548,6 +548,23 @@ fn machine_checks(file: &WorkersFile) -> Vec<Check> {
         .unwrap_or(Path::new("/"));
     let root = Path::new("/");
     let mut lines = crate::android::Sdk::locate().serve_checks(folder);
+    let (images, emulators) = android_sources(file);
+    if !emulators {
+        // A container needs no SDK, no system image and no KVM.
+        lines.retain(|line| matches!(line.id, "serve_disk" | "serve_memory"));
+    }
+    if !images.is_empty() {
+        let mut problems = if cfg!(target_os = "linux") {
+            tether_android_host::container::problems(&images)
+        } else {
+            vec!["Android in a container needs a Linux machine.".into()]
+        };
+        if file.limits.offer.contains(&Feature::Adb) {
+            problems.push(serve::NO_ADB.into());
+        }
+        let line = |problem| Check::new("serve_container", Status::Fail, problem);
+        lines.extend(problems.into_iter().map(line));
+    }
     lines.extend(
         wsl::folder_problem(root, file)
             .map(|problem| Check::new("serve_wsl", Status::Fail, problem)),
@@ -573,11 +590,28 @@ pub(crate) fn wsl_checks(path: &Path) -> Vec<Check> {
         .collect()
 }
 
+/// The container images the targets start Android from, and whether some target is an emulator. A
+/// baseline that is not there yet counts as an emulator.
+fn android_sources(file: &WorkersFile) -> (Vec<String>, bool) {
+    let mut images = Vec::new();
+    let mut emulators = file.targets.is_empty();
+    for target in &file.targets {
+        let baseline = Baseline::load(&file.pool, &target.baseline).ok();
+        match baseline.as_ref().and_then(Baseline::container) {
+            Some(image) => images.push(image.to_owned()),
+            None => emulators = true,
+        }
+    }
+    images.sort();
+    images.dedup();
+    (images, emulators)
+}
+
 /// What offering adb costs on a machine that cannot close an emulator's way to the machine from
 /// outside of Android.
 fn offline_for_adb(file: &WorkersFile) -> Option<&'static str> {
     use tether_android_host::Isolation;
-    let guest = Isolation::of(false) == Isolation::Guest;
+    let guest = Isolation::of(false) == Isolation::Guest && android_sources(file).1;
     (guest && file.limits.offer.contains(&Feature::Adb)).then_some(
         "limits.offer has adb, so the emulators here start without a network: a shell could remove \
          the rules that otherwise keep an app away from this machine. Apps that need a server do \
@@ -940,6 +974,41 @@ mod tests {
         assert_eq!(too_deep_for_adb(&file("/srv/tether")), None);
         let said = too_deep_for_adb(&file(&format!("/srv/{}", "x".repeat(90)))).unwrap();
         assert!(said.contains("too long for adb's socket"), "{said}");
+    }
+
+    #[test]
+    fn a_target_is_an_emulator_or_a_container() {
+        use std::os::unix::fs::PermissionsExt;
+        let pool = tempfile::tempdir().unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(pool.path(), private.clone()).unwrap();
+        std::fs::create_dir(pool.path().join("1")).unwrap();
+        std::fs::set_permissions(pool.path().join("1"), private).unwrap();
+        let image = format!("android@sha256:{}", "0".repeat(64));
+        let system = "phone@system-images/android-35/google_apis/x86_64/";
+        let container = format!("phone@container/{image}");
+        for (id, spec) in [
+            ("pixel@1", system),
+            ("box@1", &container),
+            ("box@2", &container),
+        ] {
+            Baseline::create(pool.path(), id, Platform::Android, spec).unwrap();
+        }
+        let sources = |names: &[&str]| {
+            let targets = names
+                .iter()
+                .map(|name| json!({"baseline": name, "ready": 1}));
+            let file: WorkersFile = serde_json::from_value(json!({
+                "version": 1, "hub": "https://hub.example.com", "pool": pool.path(),
+                "state": "/srv/state", "tokens": "/srv/tokens",
+                "targets": targets.collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            android_sources(&file)
+        };
+        assert_eq!(sources(&["box@1", "box@2"]), (vec![image.clone()], false));
+        assert_eq!(sources(&["box@1", "pixel@1"]), (vec![image], true));
+        assert_eq!(sources(&["not-made-yet@1"]), (Vec::new(), true));
     }
 
     #[test]

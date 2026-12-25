@@ -387,33 +387,35 @@ function entry(data) {
   if (linkAction && available) void checkLink(form);
 }
 
-/**
- * Says before the form that a link has been used, revoked or has expired. The hub checks a link
- * before it looks at the password, so a request that is bound to fail on the password tells a
- * live link (400) from a dead one (403) and uses nothing up. It answers this to whoever holds the
- * link, as it does when the form is sent; when it cannot be asked, the form stays as it was.
- */
-async function checkLink(form) {
-  form.hidden = true;
-  const usual = byId('explanation').textContent;
-  byId('explanation').textContent = 'Checking this link…';
-  let dead = '';
+// Send a personal link only in the same-origin request body. Checking it never signs anyone in.
+async function checkLink(form, usual = byId('explanation').textContent) {
+  const hint = byId('explanation');
+  const retry = byId('check-link-again');
+  const reset = route === '/reset';
+  retry.hidden = form.hidden = true;
+  hint.textContent = 'Checking this link…';
   try {
-    const response = await fetch('/api/account', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'accept', secret, name: '', password: '' }) });
+    const response = await fetch('/api/account/check-link', {
+      method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret, reset }),
+    });
+    const details = await response.json().catch(() => null);
     if (response.status === 403) {
-      const problem = await response.json().catch(() => null);
-      dead = typeof problem?.error === 'string' && problem.error.trim() ? problem.error.trim() : 'This link is invalid or has expired. Ask your administrator for a new one.';
+      hint.textContent = typeof details?.error === 'string' && details.error.trim()
+        ? details.error.trim() : 'This link is invalid or has expired. Ask your administrator for a new one.';
+      return;
     }
+    if (!response.ok || details?.valid !== true) throw Error();
+    const workspace = details.workspace || 'this fleet';
+    hint.textContent = reset ? usual : 'Join ' + workspace + ' as ' + roles[details.role] + '. ' + usual;
+    form.hidden = false;
   } catch {
-    // The hub did not answer: show the form, which says the same when it is sent.
+    hint.textContent = 'Could not check this link. ' + usual;
+    retry.onclick = () => checkLink(form, usual);
+    retry.hidden = false;
+    // The form checks the link again when submitted.
+    form.hidden = false;
   }
-  if (dead) {
-    byId('explanation').textContent = dead;
-    return;
-  }
-  form.hidden = false;
-  byId('explanation').textContent = usual;
 }
 
 // The user code only comes from this input. A link must never supply a request to approve.

@@ -29,10 +29,19 @@ enum SimulatorCrashReports {
             let url = directory.appending(path: name)
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
-            guard let prefix = try? handle.read(upToCount: scanLength) else { return nil }
+            guard let prefix = try? handle.read(upToCount: scanLength), mentions(udid, in: prefix) else { return nil }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
             return report(name: name, url: url, prefix: prefix, udid: udid, modified: modified)
         }.sorted { $0.date > $1.date }
+    }
+
+    /// Whether the bytes hold `udid` at all. Both markers `belongs` looks for contain it, so a
+    /// report without it is someone else's and is not worth decoding.
+    static func mentions(_ udid: String, in data: Data) -> Bool {
+        var udid = udid
+        return udid.withUTF8 { needle in
+            data.withUnsafeBytes { memmem($0.baseAddress, $0.count, needle.baseAddress, needle.count) != nil }
+        }
     }
 
     /// The report described by the start of a `.ips` file, when it belongs to `udid`.
@@ -189,6 +198,7 @@ enum SimulatorLog {
 
     /// "2026-12-03 21:57:15.642903+0800".
     static func parseTimestamp(_ text: String) -> Date? {
+        if let date = LogTimestamp.date(from: text) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"

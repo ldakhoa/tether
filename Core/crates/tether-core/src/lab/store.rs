@@ -261,11 +261,6 @@ impl LabStore {
         read_file(&self.path())
     }
 
-    /// When the file last changed, for a host to notice the `tether lab` commands.
-    pub fn modified(&self) -> Option<std::time::SystemTime> {
-        fs::metadata(self.path()).and_then(|m| m.modified()).ok()
-    }
-
     /// Reads the file under the lock, lets `change` change it, and writes it back when `change`
     /// succeeds. Nothing is written when it fails.
     pub fn update<T, E: From<io::Error>>(

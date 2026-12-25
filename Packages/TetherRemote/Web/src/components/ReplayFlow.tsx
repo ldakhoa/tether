@@ -20,6 +20,10 @@ interface ReplayProps {
   selection: ReturnType<FlowCapture['selection']>;
   launch: string;
   clear: boolean;
+  canReset: boolean;
+  installsBuild: boolean;
+  onResetChange: (clear: boolean) => void;
+  freshCommand: string | null;
   observe: boolean;
   verification: Verification | null;
   frame?: FrameSource;
@@ -95,7 +99,7 @@ function SkippedTaps({ capture, excluded, keep, onChange }: {
   </div>;
 }
 
-export function ReplayFlow({ authorize, mode, connection, screen, capture, selection, launch, clear, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onReviewChecks, onExport }: ReplayProps) {
+export function ReplayFlow({ authorize, mode, connection, screen, capture, selection, launch, clear, canReset, installsBuild, onResetChange, freshCommand, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onReviewChecks, onExport }: ReplayProps) {
   const [status, setStatus] = useState<'ready' | 'running' | 'passed' | 'failed' | 'stopped'>('ready');
   const [progress, setProgress] = useState<Progress>({ index: 0, phase: 'checking' });
   const [results, setResults] = useState<Map<number, StepResult>>(new Map());
@@ -106,6 +110,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
   const observing = useRef(false);
   const [restored, setRestored] = useState<number | null>(null);
   const [ready, setReady] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const [decision, setDecision] = useState<{ mismatch: Mismatch; proceed: () => void } | null>(null);
   const latest = useRef(screen);
   const fields = useRef<HTMLDivElement>(null);
@@ -145,8 +150,9 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
   }
 
   async function start() {
-    if (stop.current || document.hidden || !ready) return;
-    if (authorize && (!await authorize() || stop.current || document.hidden || !fields.current)) return;
+    const confirmation = fields.current;
+    if (stop.current || document.hidden || !ready || !confirmation) return;
+    if (authorize && (!await authorize() || stop.current || document.hidden || fields.current !== confirmation)) return;
     const inputs = capture.fields.forReplay(steps);
     for (const field of fields.current!.querySelectorAll<HTMLInputElement>('input[type=password]')) {
       if (!field.value) return;
@@ -205,7 +211,36 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
     onEdit(positions[progress.index - offset] ?? 0);
   }
 
+  if (status === 'ready' && !matching && fresh) return <>
+    <p className="text-primary">Verify on a disposable device</p>
+    {freshCommand ? <>
+      <p>Preview and save this YAML. In the download folder, use a signed-in Fleet terminal with TETHER_HUB_URL set to this hub.
+        The runner books a single-use device and releases it for deletion afterwards. This browser session stays open.</p>
+      <code className="block select-all break-all rounded-lg bg-control p-2">{freshCommand}</code>
+      {!installsBuild && <p>The test app must already be on the image. To install a build, open it in Fleet before capturing.</p>}
+      {clear && <p className="text-error">The saved steps also clear app data after approval on the Mac.</p>}
+      <p>Check the result in the terminal. This separate run cannot mark the current session as verified.</p>
+    </> : <p role="alert">The selected build or device is no longer available. Review the flow in Edit.</p>}
+    <div className="flex flex-wrap justify-end gap-2">
+      <button type="button" className="push-button" onClick={() => setFresh(false)}>Back to Verify</button>
+      {freshCommand && <button type="button" className="push-button primary" onClick={onExport}>Preview YAML</button>}
+    </div>
+  </>;
+
   if (status === 'ready') return <>
+    {!matching && <label className="flex flex-wrap items-center gap-2 text-primary">Starting state
+      <select className="mac-input min-w-0 max-w-full" value={clear ? 'app' : 'keep'} onChange={event => {
+        setReady(false);
+        if (event.target.value === 'device') setFresh(true);
+        else onResetChange(event.target.value === 'app');
+      }}>
+        <option value="keep">Keep app data</option>
+        <option value="app" disabled={!canReset}>Clear app data here</option>
+        {connection.config?.fleetHub && <option value="device" disabled={!freshCommand}>New device in Fleet CLI…</option>}
+      </select>
+    </label>}
+    {!matching && !canReset && <p>To clear app data, set the exact app ID in Edit and leave room for the clear step.</p>}
+    {!matching && clear && <p>Clearing data also applies to Match and the saved YAML. Other apps and the simulator keychain stay as they are.</p>}
     {restored !== null && <p role="status" className="text-primary">Recorded tap {restored + 1} is back in the flow. Restore the starting state before replaying from the beginning.</p>}
     <p>{matching ? 'Replay positions and look for unique control IDs. You choose which replacements to keep.'
       : 'Run the edited steps with the same checks as the command line. A delivered touch alone doesn’t check what the app did.'}</p>
@@ -225,7 +260,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
     {clear && <p className="text-error">After approval on the Mac, this pass stops the app and permanently clears its data before launch. Stopping replay cannot undo this.</p>}
     {names.length > 0 ? <p>Use test values only. They go to the focused field and may appear on screen. Only values marked Keep as Text are saved in YAML. ID matching and change suggestions are off for this run.</p>
       : observe && <p>Review observed changes after Match. After Verify, you can include them as checks in Preview YAML. If Verify can’t find a target, the page reads the screen for similar IDs.</p>}
-    <div ref={fields} className="flex max-h-48 flex-col gap-2 overflow-auto" onInput={event => {
+    <div key={clear ? 'clear' : 'keep'} ref={fields} className="flex max-h-48 flex-col gap-2 overflow-auto" onInput={event => {
       setReady(Array.from(event.currentTarget.querySelectorAll('input')).every(field => field.checkValidity()));
     }}>
       {names.map(name => retained.has(name) ? <p key={name} className="break-all">{name} · Using field value kept in this tab</p>
