@@ -30,10 +30,6 @@ jobs:
     name: Live screen of a Linux emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        attempt: [1, 2, 3]
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -103,7 +99,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: fleet-live-screen-${{ matrix.attempt }}
+          name: fleet-live-screen
           path: ${{ runner.temp }}/fleet-live-screen
           if-no-files-found: warn
           retention-days: 7
