@@ -201,6 +201,11 @@ If GitHub assigned a job no Mac and nothing else failed, a workflow on the defau
 the missing jobs again, up to four times. It skips closed or superseded pull requests, commits
 that are no longer the head of `main`, manual cancellations and build or test failures.
 
+When a workflow fails on `main`, **Alert about main** sends the commit, its pull request and the
+failed jobs to the Claude threads listed in the repository secret `MAIN_CI_ALERT_HOOKS`. Each line
+holds the address of a scheduled task's API trigger, a space and its token. Jobs that a newer merge
+replaced or that got no Mac are not reported. Without the secret nobody is told.
+
 Fleet builds its Debug host in a separate checkout. It checks locks, process reports and XML
 reports, and runs the demo integration tests. Fleet host and standalone also support manual runs
 of their own. The optional `ios-simulator` label requests a separate Mac for simulator tests.
