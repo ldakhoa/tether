@@ -49,7 +49,9 @@ mod launching;
 mod live;
 mod outbound;
 mod own;
-pub(super) use own::{booking as own_booking, bookings as own_bookings, read as own_devices};
+pub(super) use own::{
+    booking as own_booking, bookings as own_bookings, read as own_devices, report as own_report,
+};
 mod retagged;
 mod runs;
 mod screen;
@@ -1616,7 +1618,7 @@ async fn ask_device(
             return Ok(unsupported());
         };
         // What an emulator runs may be known only since it started.
-        let now = (!taken.phone).then(|| Runs::virtual_device(runs.platform, lease.only_abi()));
+        let now = (!taken.phone).then(|| Runs::virtual_device(runs.platform, lease.abis()));
         let runs = now.as_ref().unwrap_or(runs);
         let added = restart_added.as_ref();
         let result = transfer_build(shared, owner, runs, &request, added, host, permitted);

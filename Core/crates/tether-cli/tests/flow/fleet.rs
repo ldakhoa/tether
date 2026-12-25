@@ -49,6 +49,8 @@ struct Hub {
     /// The HTTP status the hub answers `refuse` with.
     refuse_status: u16,
     refusal: &'static str,
+    /// Says that it stored the results sent with a new run.
+    stores_results: bool,
     close: &'static str,
     no_keyframe: bool,
     delay_video_until_finish: Option<Barrier>,
@@ -78,6 +80,7 @@ impl Default for Hub {
             refuse: "",
             refuse_status: 403,
             refusal: PRIVATE,
+            stores_results: false,
             close: "",
             no_keyframe: false,
             delay_video_until_finish: None,
@@ -489,6 +492,9 @@ impl Hub {
                     (200, json!({ "items": items }))
                 }
                 "/api/v1/builds/7" => (200, self.build.clone()),
+                "/api/v1/runs" if self.stores_results => {
+                    (201, json!({"id":RUN,"resultsStored":true}))
+                }
                 "/api/v1/runs" => (201, json!({"id":RUN})),
                 _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
                 _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
@@ -2220,6 +2226,7 @@ fn parallel_workers_pull_files_once_keep_order_and_retire_on_disconnect() {
         devices: vec![row("A"), second],
         close: "type_text",
         gate: Some(Barrier::new(2)),
+        stores_results: true,
         ..Hub::default()
     };
     let mut args = vec![
@@ -2244,7 +2251,12 @@ fn parallel_workers_pull_files_once_keep_order_and_retire_on_disconnect() {
     let report = ran.json();
     let cases = report["flows"].as_array().unwrap();
     assert_eq!(cases[0]["status"], "skipped");
-    assert_eq!(trace.payload("/flows/0")["skipReason"], "tag-filter");
+    let sent = &trace.payload("/runs")["flows"];
+    assert_eq!(sent[0]["result"]["skipReason"], "tag-filter");
+    assert!(sent[1].get("result").is_none());
+    let alone = |path: &&str| path.ends_with("/flows/0") || path.ends_with("/flows/0/start");
+    assert!(!trace.paths().iter().any(alone));
+    assert!(trace.paths().iter().any(|path| path.ends_with("/flows/1")));
     assert_eq!(
         cases
             .iter()

@@ -554,3 +554,61 @@ test('saved YAML quotes user text, deduplicates tags, and maps platform controls
   ]);
   assert.equal(flowFile('../', '', ['settle'], '').name, 'captured-flow.yaml');
 });
+
+test('opted-in Match Next prefers a unique ID, then an exact label, then an allowed position', () => {
+  const book = { ...button, label: 'Book', identifier: undefined };
+  const other = { ...book, path: '0.2', frame: { ...frame, y: 100 } };
+  function press(nodes: TreeElement[], labels = true, positions = true) {
+    const capture = new FlowCapture(positions);
+    capture.matchNext(matchTargets(tree(...nodes), screen, labels));
+    tap(capture);
+    return capture.selection().steps;
+  }
+  const named = [{ tap: { label: 'Book', exact: true } }];
+  assert.deepEqual(press([{ ...book, identifier: 'book' }]), [{ tap: { id: 'book' } }]);
+  assert.deepEqual(press([book]), named);
+  assert.deepEqual(press([{ ...book, identifier: 'row' }, { ...other, identifier: 'row', label: 'Share' }]), named);
+  const point = [{ tap: [0.2, 0.1], viewport: [402, 874] }];
+  assert.deepEqual(press([book, other]), point);
+  assert.deepEqual(press([book, { ...other, label: 'Bóok' }]), point);
+  assert.deepEqual(press([book], false), point);
+  assert.deepEqual(press([book], false, false), []);
+  assert.deepEqual(press([{ ...book, role: 'TextField' }], true, false), []);
+  assert.deepEqual(press([{ ...book, label: 'Password' }], true, false), []);
+  assert.deepEqual(press([{ ...book, secure: true }]), []);
+  const capture = new FlowCapture(false);
+  capture.refused();
+  capture.matchNext(matchTargets(tree(book), screen, true));
+  tap(capture);
+  assert.deepEqual(capture.selection().steps, []);
+});
+
+test('a repeated row action never becomes a tap on its enclosing row', () => {
+  const remove: TreeElement = { ...button, identifier: undefined, label: 'Delete' };
+  const milk: TreeElement = { path: '0.1', role: 'Cell', label: 'Milk, 2 litres',
+    frame: { x: 0, y: 0, width: 100, height: 60 }, children: [remove] };
+  const other = { ...remove, path: '0.2', frame: { ...frame, y: 100 } };
+  for (const identifier of [undefined, 'milk']) {
+    for (const positions of [false, true]) {
+      const capture = new FlowCapture(positions);
+      capture.matchNext(matchTargets(tree({ ...milk, identifier }, other), screen, true));
+      tap(capture);
+      assert.deepEqual(capture.selection().steps, positions ? [{ tap: [0.2, 0.1], viewport: [402, 874] }] : []);
+      assert.equal(capture.getSnapshot().omitted, positions ? 0 : 1);
+    }
+  }
+});
+
+test('text inside an identified row uses its ID while an independent child button keeps its own target', () => {
+  const row: TreeElement = { path: '0.1', role: 'Cell', identifier: 'milk',
+    frame: { x: 0, y: 0, width: 100, height: 60 }, children: [] };
+  function press(child: TreeElement) {
+    const capture = new FlowCapture(false);
+    capture.matchNext(matchTargets(tree({ ...row, children: [child] }), screen, true));
+    tap(capture);
+    return capture.selection().steps;
+  }
+  assert.deepEqual(press(label('Milk, 2 litres')), [{ tap: { id: 'milk' } }]);
+  assert.deepEqual(press({ ...button, identifier: undefined, label: 'Delete' }), [{ tap: { label: 'Delete', exact: true } }]);
+  assert.deepEqual(press(button), [{ tap: { id: 'save' } }]);
+});

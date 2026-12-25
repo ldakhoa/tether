@@ -49,7 +49,11 @@ a Mac of your own the wrappers cost nothing.
 - Run the CLI and MCP helper from this worktree's `Core/build/` after `make core`. The next
   build can replace executables in the shared target. Keep Swift `.build` and Xcode `Derived`
   local to each worktree.
-- Never run `cargo clean` on the shared cache or delete it. `make clean` keeps it intact.
+- Never run `cargo clean` on the shared cache or delete anything in it by hand. `make clean` keeps
+  it intact. When less than 30 GB is free on the disk, `heavy.sh` trims it with
+  `Scripts/trim-cargo-cache.py`. Dependencies and nearly all of what an existing checkout built
+  stay. Incremental state, and crates built on their own that name no checkout, may go and are
+  compiled again when needed.
   Once your branch is merged or dropped, remove the worktree you created
   (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
   files and folders you wrote. Leave other sessions' worktrees and files alone.
@@ -61,8 +65,8 @@ set of checks, and `make test-packages PACKAGE=TetherCore` (with `FILTER=<test>`
 What `make check` runs, from the repository root:
 
 ```sh
-Scripts/heavy.sh Scripts/build-core.sh          # make core: Rust core and its Swift bindings
-Scripts/heavy.sh Scripts/build-remote-core.sh   # make remote-core: remote protocol and bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-core.sh         # make core: Rust core and its Swift bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-remote-core.sh  # make remote-core: remote protocol and bindings
 # make test-core, then make lint (Clippy and the formatting check):
 (cd Core && ../Scripts/heavy.sh cargo test -j 8 --workspace)
 (cd Core && ../Scripts/heavy.sh cargo clippy -j 8 --workspace --all-targets -- -D warnings)

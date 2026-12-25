@@ -489,9 +489,9 @@ impl<'a> AgentLease<'a> {
                 .disposable_qa(mac, self.host, row)
     }
 
-    /// The one ABI the held device runs, when its host says so.
-    pub(crate) fn only_abi(&self) -> Option<&'static str> {
-        self.shared.only_abi(self.host, self.device)
+    /// The ABIs whose native code the held device runs; none when its host does not say.
+    pub(crate) fn abis(&self) -> Vec<String> {
+        self.shared.abis(self.host, self.device)
     }
 
     /// Whether this Mac, on the connection that holds the lease, does the app control that the
@@ -3720,7 +3720,7 @@ impl Shared {
         let registry = lock(&self.registry);
         let fleet = &registry.fleet;
         if fleet.has_accounts() {
-            let role = fleet.team.invited_role(secret)?;
+            let role = fleet.team.link_role(secret, false)?;
             return Some((Some(role), fleet.team.workspace().to_owned()));
         }
         fleet
@@ -3728,6 +3728,16 @@ impl Shared {
             .iter()
             .any(|record| secrets::matches(&record.secret_hash, secret))
             .then(|| (None, String::new()))
+    }
+
+    /// The browser can check a password reset without learning whose account it is.
+    pub(crate) fn valid_reset(&self, secret: &str) -> bool {
+        if !secrets::well_formed(secret) {
+            return false;
+        }
+        self.refresh();
+        let registry = lock(&self.registry);
+        registry.fleet.team.link_role(secret, true).is_some()
     }
 
     /// Opens a session for an invite secret: the new session's cookie value and the invite's

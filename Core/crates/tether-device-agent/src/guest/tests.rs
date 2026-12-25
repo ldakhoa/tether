@@ -221,6 +221,7 @@ impl Mac {
             watch_size: FrameSize::negotiated(None),
             lab: None,
             watching: true,
+            unattended: false,
             ports,
             adb: None,
             start_seconds: 360,

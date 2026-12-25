@@ -605,6 +605,22 @@ final class DeviceListModel {
         apply(await registry.devices())
     }
 
+    /// Asks a real iPhone or iPad to trust this Mac, which waits for the person to tap Trust.
+    func pair(_ id: DeviceID) {
+        guard let device = device(id), device.canBePaired else { return }
+        guard !transitioning.contains(id) else { return }
+        transitioning.insert(id)
+        Task {
+            defer { transitioning.remove(id) }
+            do {
+                try await registry.pairDevice(id)
+                apply(await registry.devices())
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func perform(
         on id: DeviceID,
         failure: String,

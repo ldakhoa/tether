@@ -1238,15 +1238,14 @@ impl Team {
         self.logo.as_ref()
     }
 
-    /// The role of the invitation `secret` opens, while it can still be accepted. A link that
-    /// resets a password is no invitation.
-    pub(crate) fn invited_role(&self, secret: &str) -> Option<Role> {
+    /// Match the purpose as well as the secret. The role of a reset is private.
+    pub(crate) fn link_role(&self, secret: &str, reset: bool) -> Option<Role> {
         let time = now();
         self.links
             .iter()
             .find(|link| {
                 secrets::matches(&link.hash, secret)
-                    && link.reset.is_none()
+                    && link.reset.is_some() == reset
                     && link.valid(self, time)
             })
             .map(|link| link.role)

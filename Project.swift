@@ -107,6 +107,7 @@ let project = Project(
                 .pre(
                     script: """
                     set -euo pipefail
+                    if [[ "${CONFIGURATION}" != Release ]]; then export TETHER_RUST_FAST=1; fi
                     "${SRCROOT}/Scripts/build-core.sh"
                     """,
                     name: "Build Rust core",
@@ -373,8 +374,8 @@ let project = Project(
                     // Nothing is sent from the app; the person attaches the diagnostics and submits.
                     // Set it to "" to remove the menu item.
                     "TETHER_NEW_ISSUE_URL": .string(repositoryURL + "/issues/new"),
-                    // Where the About window's "Star on GitHub" link goes. Set it to "" to remove
-                    // the link.
+                    // Where the About window's "Star on GitHub" link and Settings ▸ General ▸ Source
+                    // Code go. Set it to "" to remove both.
                     "TETHER_REPOSITORY_URL": .string(repositoryURL),
                     // The EdDSA public key updates are signed with (Sparkle's generate_keys prints
                     // it; see Scripts/release-mac.sh). While it is empty the updater stays off and

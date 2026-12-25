@@ -22,6 +22,8 @@ Core/
   crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector
+  crates/tether-gateway         `tether-gateway`, which stands in front of a hub and answers a device
+                                tool in the tool's own remote protocol (docs/fleet-gateway.md)
   crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
   crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
   crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
@@ -34,6 +36,7 @@ Core/
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
                                 the Mac's load sampler, and the limits of the session grace
                                 period, the load limit and the agents' cap
+  crates/tether-scratch         temporary folders for the tests, removed when the test program ends
   crates/tether-service         `tether service`: launchd and systemd units for the hub, a Mac and its
                                 workers, shared by the three commands
   crates/tether-update          `tether update`: installs a newer version with Homebrew or npm,
@@ -97,7 +100,11 @@ so rustup uses [Rust 1.100.0](../rust-toolchain.toml) with the native Mac target
 rustup toolchain install --no-self-update
 Scripts/build-core.sh          # release: what the app ships
 Scripts/build-core.sh --debug  # faster to compile
+TETHER_RUST_FAST=1 Scripts/build-core.sh  # optimized, but without the slow whole-program step
 ```
+
+`make core` and Debug builds of the apps use `TETHER_RUST_FAST=1`. `Scripts/release-mac.sh` builds
+the libraries again without it.
 
 The script rewrites these files only when its inputs change.
 

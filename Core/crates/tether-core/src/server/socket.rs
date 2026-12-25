@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use socket2::{Domain, SockAddr, Socket, Type};
 
@@ -129,12 +129,6 @@ pub(super) fn claim_and_listen(
     Ok((ownership, bind(path)?))
 }
 
-/// Binds and listens. Must run inside a Tokio runtime.
-pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
-    prepare(path)?;
-    bind(path)
-}
-
 fn bind(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
     clear_stale(path)?;
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)
@@ -183,19 +177,13 @@ pub fn remove(path: &Path) {
     }
 }
 
-/// A short private path for tests: `$TMPDIR` can be too long for a socket.
-pub fn scratch_socket_path(tag: &str) -> PathBuf {
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    PathBuf::from(format!("/tmp/tether-{tag}-{}/mcp.sock", &id[..12]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rejects_long_paths() {
-        let long = PathBuf::from(format!("/tmp/{}/mcp.sock", "x".repeat(100)));
+        let long = std::path::PathBuf::from(format!("/tmp/{}/mcp.sock", "x".repeat(100)));
         assert!(matches!(
             check_length(&long),
             Err(SocketError::PathTooLong { .. })
@@ -204,7 +192,7 @@ mod tests {
 
     #[test]
     fn an_inherited_descriptor_does_not_extend_socket_ownership() {
-        let path = scratch_socket_path("claim");
+        let path = tether_scratch::socket_path("claim");
         let initial = claim(&path).unwrap();
         // A concurrent spawn can hold the same open file description until exec.
         let inherited = initial.0.try_clone().unwrap();
@@ -219,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn listens_privately_and_recovers_a_stale_socket() {
-        let path = scratch_socket_path("sock");
+        let path = tether_scratch::socket_path("sock");
         let (ownership, listener) = claim_and_listen(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -230,7 +218,7 @@ mod tests {
         assert_eq!(folder_mode & 0o777, 0o700);
 
         // A live socket is not stolen.
-        assert!(matches!(listen(&path), Err(SocketError::AlreadyRunning(_))));
+        assert!(matches!(bind(&path), Err(SocketError::AlreadyRunning(_))));
 
         // Stop drops the listener before the last connections have drained. The
         // socket looks stale, but the host still owns it and its state file.
@@ -249,7 +237,7 @@ mod tests {
         // A regular file is left alone.
         remove(&path);
         std::fs::write(&path, b"not a socket").unwrap();
-        assert!(matches!(listen(&path), Err(SocketError::NotASocket(_))));
+        assert!(matches!(bind(&path), Err(SocketError::NotASocket(_))));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

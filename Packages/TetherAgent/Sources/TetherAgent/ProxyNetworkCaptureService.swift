@@ -14,7 +14,7 @@ internal import TetherCoreFFI
 ///
 /// Call `stopAllCaptures()` before the app quits so no simulator or emulator is left pointing at
 /// a proxy that is gone.
-public final class ProxyNetworkCaptureService: NetworkCaptureService {
+public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkRequestSelecting {
     /// `~/Library/Application Support/dev.tether.Tether/Network` (the release's).
     public static var defaultDataDirectory: URL { dataDirectory(for: Tether.identity) }
 
@@ -273,6 +273,10 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
 
     public func requests(for deviceID: DeviceID) async -> [NetworkRequest] {
         engine.requests(deviceId: deviceID.rawValue).map(NetworkRequest.init)
+    }
+
+    func selectRequests(for deviceID: DeviceID, query: FfiNetworkQuery) async -> FfiNetworkSelection {
+        engine.selectRequests(deviceId: deviceID.rawValue, query: query)
     }
 
     public func events(for deviceID: DeviceID) -> AsyncStream<NetworkEvent> {

@@ -1,7 +1,8 @@
 import { Slider } from '@base-ui/react/slider';
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { Action, FlowCapture, ReplayStep } from '../lib/flowCapture.ts';
+import type { Action, FlowCapture, ReplayStep, Target } from '../lib/flowCapture.ts';
 import type { Mismatch, StepPicture } from '../lib/flowPictures.ts';
+import { labelOutlines } from '../lib/flowLabels.ts';
 import { tapReasons } from '../lib/flowTaps.ts';
 import type { Rect } from '../types.ts';
 
@@ -11,8 +12,8 @@ export function actionName(step: ReplayStep) {
 }
 
 export function stepTitle(step: Action) {
-  const target = (value: [number, number] | { id: string }) => Array.isArray(value)
-    ? `${Math.round(value[0] * 100)}%, ${Math.round(value[1] * 100)}%` : value.id;
+  const target = (value: Target) => Array.isArray(value)
+    ? `${Math.round(value[0] * 100)}%, ${Math.round(value[1] * 100)}%` : 'id' in value ? value.id : '“' + value.label + '”';
   if (step === 'back') return 'Go back';
   if (step === 'settle') return 'Wait for screen';
   if (step === 'ime_action') return 'Press keyboard action';
@@ -67,10 +68,8 @@ export function StepImage({ frame, mismatch, highlights, small = false }: {
         context.strokeRect(area.x, area.y, area.width, area.height);
       };
       for (const area of highlights.available) outline(area, 'rgba(0,122,255,0.42)', 0.6);
-      for (const area of highlights.expected) outline(area, '#30b65d', 1.25);
-      if (highlights.selected) {
-        outline(highlights.selected, '#fff', 3);
-        outline(highlights.selected, '#007aff', 1.6);
+      for (const ring of labelOutlines(highlights.expected, highlights.selected)) {
+        outline(ring.frame, ring.color, ring.width);
       }
     } else if (mismatch) {
       if (mismatch.mostly) box({ x: 0, y: 0, width, height }, false);

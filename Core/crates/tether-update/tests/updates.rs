@@ -75,10 +75,22 @@ fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
 }
 
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
 fn script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    fs::write(&draft, text).unwrap();
+    fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    fs::remove_file(draft).unwrap();
 }
 
 fn program(path: &Path, version: &str) {
@@ -1031,12 +1043,54 @@ fn a_new_hub_that_does_not_answer_takes_every_service_back() {
     assert_eq!(state.progress.reason, Some(Reason::NotStarted));
     assert!(state.backed_up.is_some());
 
-    let (rig, mut ask) = whole_machine();
-    // A backup that cannot be made keeps the new hub from starting.
-    ask.backup = Some(rig.root.join("missing"));
-    let state = rig.update(&ask).unwrap();
+    let (rig, ask) = whole_machine();
+    // A backup that can no longer be made once the hub has stopped keeps the new one from
+    // starting.
+    let state = waiting(&rig, &ask);
+    fs::remove_dir(ask.backup.unwrap()).unwrap();
+    let state = rig.with(|machine| {
+        machine.folder.write_state(&state).unwrap();
+        rig.guard(machine);
+        machine.folder.state().unwrap().unwrap()
+    });
     rig.check(&state, Outcome::Failed);
     assert_eq!(state.progress.reason, Some(Reason::BackupFailed));
+    assert_eq!(state.progress.failed_at, Some(Stage::Restarting));
+}
+
+#[test]
+fn a_backup_without_room_ends_the_update_while_the_hub_still_runs() {
+    let (rig, ask) = whole_machine();
+    // Sparse: it takes no room here, and more than any disk has as a copy.
+    let large = fs::File::create(rig.hub_state().join("recording")).unwrap();
+    large.set_len(8 << 40).unwrap();
+    let pids = || [Kind::Mac, Kind::Hub, Kind::Workers].map(|kind| rig.pid(kind));
+    let before = pids();
+    rig.fake.calls.lock().unwrap().clear();
+    let state = rig.update(&ask).unwrap();
+    rig.check(&state, Outcome::Failed);
+    assert_eq!(state.progress.failed_at, Some(Stage::Checking));
+    assert_eq!(state.progress.reason, Some(Reason::BackupFailed));
+    assert!(order(&rig, "bootout").is_empty());
+    assert_eq!(pids(), before);
+    assert!(!rig.calls().iter().any(|call| call.starts_with("install")));
+    assert_eq!(fs::read_dir(ask.backup.unwrap()).unwrap().count(), 0);
+    let text = command::ended(&state, &rig.home());
+    assert!(text.contains("name another folder with --backup"), "{text}");
+    assert!(
+        text.contains("Nothing was installed; 0.7.0 runs."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_backup_folder_is_not_looked_at_when_there_is_nothing_to_install() {
+    let (rig, mut ask) = whole_machine();
+    fs::write(rig.prefix().join("newest"), OLD).unwrap();
+    ask.version = None;
+    ask.backup = Some(rig.root.join("missing"));
+    let state = rig.update(&ask).unwrap();
+    rig.check(&state, Outcome::Current);
 }
 
 #[test]
@@ -1083,15 +1137,20 @@ fn a_whole_machine_survives_a_killed_updater() {
     }
 }
 
-/// Stops an update right before it runs the package manager, as if it was killed while that ran.
-fn killed_while_installing(rig: &Rig) -> State {
-    let mut state = rig.plan(&to(NEW)).unwrap();
+/// An update that has checked and copied, and has not yet waited for the holds.
+fn waiting(rig: &Rig, ask: &Ask) -> State {
+    let mut state = rig.plan(ask).unwrap();
     rig.with(|machine| {
         machine.folder.open().unwrap();
-        while state.progress.stage != Stage::Waiting {
-            machine.run(&mut state);
-        }
+        machine.run(&mut state);
     });
+    assert_eq!(state.progress.stage, Stage::Waiting, "{state:?}");
+    state
+}
+
+/// Stops an update right before it runs the package manager, as if it was killed while that ran.
+fn killed_while_installing(rig: &Rig) -> State {
+    let mut state = waiting(rig, &to(NEW));
     state.progress.stage = Stage::Installing;
     state.installer = true;
     state

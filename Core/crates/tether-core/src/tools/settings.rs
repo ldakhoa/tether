@@ -48,19 +48,6 @@ pub enum SettingsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_settings(self) -> bool {
-        matches!(
-            self,
-            Self::GetDeviceSettings
-                | Self::SetDeviceSetting
-                | Self::SetLocation
-                | Self::ClearLocation
-                | Self::PlayRoute
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => "get_device_settings",

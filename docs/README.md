@@ -12,7 +12,8 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   exit statuses, approvals and `tether tunnel`.
 - [Benchmarks](benchmarks.md): one confirmed tap against WebDriverAgent, Appium and XcodeBuildMCP,
   how long whole tasks take three agents, before and after, with `run_steps` and with `run_goal`,
-  and how evenly and how soon the live mirror shows a device's pictures.
+  how evenly and how soon the live mirror shows a device's pictures, and how many full and slim
+  simulators fit on a Mac.
 - [Inspecting views and web pages](inspecting.md): the View Inspector, the Web Inspector and
   visual reviews.
 - [Remote control: the companion app and the browser page](remote.md): the paired browser page,
@@ -57,12 +58,16 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   an agent.
 - [Connect agents and CI to a fleet](fleet-agents.md): scoped tokens, Fleet MCP configuration and
   a CI recipe.
+- [A tool with its own remote protocol](fleet-gateway.md): let another device automation tool use
+  the fleet's devices through `tether-gateway`.
 - [Device control for agents and CI](fleet-device-control.md): let agents and CI control virtual
   devices, limit them by pool and watch them live.
 - [Your own rule for who gets a device](fleet-admission.md): refuse or reorder claims with a small
   program, and limit how many devices a token holds.
 - [Lab phones for agents and CI](fleet-lab-phones.md): enroll real iPhones, iPads and Android
   phones on a Mac, lend them to agents by pool and clean them after each hold.
+- [A Windows PC](fleet-disposable-workers.md#a-windows-pc): lend single-use Android emulators to
+  agents and CI from inside WSL 2.
 - [Capacity and single-use workers](fleet-disposable-workers.md): cap concurrent workers and run
   clean disposable simulators or emulators.
 - [The `tether-fleet` command](fleet-cli.md): upload builds, run flows, serve Fleet MCP and check

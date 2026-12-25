@@ -725,7 +725,7 @@ pub fn run(
         Err(_) => return setup_error(None, "cannot listen for an interruption of the run".into()),
     };
     let tier = fleet.as_ref().and_then(|fleet| fleet.service_tier.as_ref());
-    let mut recording = match Recording::begin(parsed, &flows, reporting, private, tier) {
+    let mut recording = match Recording::begin(parsed, &flows, &cases, reporting, private, tier) {
         Ok(recording) => recording,
         Err(error) => return setup_error(None, error),
     };

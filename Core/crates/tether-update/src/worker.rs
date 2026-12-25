@@ -306,7 +306,30 @@ impl Machine<'_> {
         if to == from {
             state.finish(Outcome::Current);
         } else {
+            self.check_backup(state)?;
             state.go(Stage::Copying);
+        }
+        Ok(())
+    }
+
+    /// A hub is stopped before its state is copied. What would keep the copy from being made is
+    /// said while it still runs.
+    fn check_backup(&self, state: &State) -> Result<(), Failure> {
+        let hubs = state
+            .services
+            .iter()
+            .filter(|managed| managed.on)
+            .filter_map(Managed::service)
+            .filter(|service| service.kind == Kind::Hub);
+        for service in hubs {
+            let folder = state
+                .backup
+                .as_deref()
+                .ok_or_else(|| plain(Reason::BackupNeeded))?;
+            let installed =
+                ops::unchanged(self.context, &service).map_err(told(Reason::UnitEdited))?;
+            copy::can_back_up(&self.hub_state(&installed), folder)
+                .map_err(told(Reason::BackupFailed))?;
         }
         Ok(())
     }
