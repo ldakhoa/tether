@@ -122,8 +122,6 @@ pub struct Recovery {
     /// Markers it kept for the next attempt: a process it could not stop, a process it cannot
     /// prove that uses the device, or files it could not delete.
     pub kept: Vec<String>,
-    /// Markers whose process is gone or was never proven; nothing else was touched for them.
-    pub forgotten: Vec<String>,
 }
 
 /// What [`World::retire`] did with one virtual device.
@@ -208,10 +206,6 @@ impl World {
         }
         let recovery = world.recover();
         Ok((world, recovery))
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn home(&self) -> PathBuf {
@@ -370,7 +364,6 @@ impl World {
                 let _ = fs::remove_file(self.adb_socket());
             }
             let _ = self.remove_marker(&marker);
-            recovery.forgotten.push(marker.name.clone());
         }
         // With the devices that have no marker: a worker that ended between making the device
         // and writing the marker, or a marker that could not be read.
@@ -429,14 +422,19 @@ impl World {
                 "A process still uses the virtual device {name}."
             )))
         } else {
-            self.delete_avd(name).and_then(|()| match &marker {
-                Some(marker) => self.remove_marker(marker),
-                None => {
-                    // One that could not be read.
-                    let _ = fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
-                    Ok(())
-                }
-            })
+            let folder = self.avd_home().join(format!("{name}.avd"));
+            let removed = crate::container::remove_left(&folder, name);
+            removed
+                .and_then(|()| self.delete_avd(name))
+                .and_then(|()| match &marker {
+                    Some(marker) => self.remove_marker(marker),
+                    None => {
+                        // One that could not be read.
+                        let _ =
+                            fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
+                        Ok(())
+                    }
+                })
         };
         Retired { stopped, result }
     }
@@ -743,7 +741,7 @@ mod tests {
         let (_dir, root) = root();
         let (world, recovery) = World::open(&root).unwrap();
         assert_eq!(recovery, Recovery::default());
-        for folder in [world.root().to_owned(), world.avd_home(), world.user_home()] {
+        for folder in [root.clone(), world.avd_home(), world.user_home()] {
             let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", folder.display());
         }

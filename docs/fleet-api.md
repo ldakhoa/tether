@@ -93,9 +93,10 @@ Which of `401` and `403` a caller who is not on a route's `**Callers:**` line ge
 | administrator token | `401` | `403` | `401` | `401` | `401` | `403` | `403` |
 | unknown or revoked token | `401` | `403` | `403` | `401` | `401` | `403` | `401` |
 
-Two exceptions: a viewer who asks for [readiness](#get-apiaccountreadiness), or for the devices,
-systems or saved devices [they could book](#get-apiaccountdevicesexplain), gets `403`, and so does
-every member but an administrator who asks for [components](#components).
+A viewer gets `403` for [readiness](#get-apiaccountreadiness) and for the devices, systems or
+saved devices [they could book](#get-apiaccountdevicesexplain). A signed-in member without
+administrator access gets `403` for [components](#components) and
+[delivery settings](#get-apiaccountdelivery).
 
 The first two columns of the table assume that a request without a token which changes something
 carries the hub's own `origin`. Without it the answer is `403`, signed in or not.
@@ -1369,6 +1370,27 @@ the run takes no more reports.
 The hub tells a URL about review events. Only URLs listed in `review-hooks.json` in the hub's
 state folder may be used; see [Review webhooks](review-hooks.md). Every route here needs a
 caller who may write, even to read.
+
+### `GET /api/account/delivery`
+
+The delivery settings in effect for this hub. A signed-in administrator can see the approved
+review destinations, including those without an active registration. Changing the list and
+configuring the mail relay require access to the hub computer.
+
+**Callers:** admin.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The current configuration. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| email_delivery | boolean | The hub has a mail relay configured. It does not send a test message. |
+| approved | [string] | The exact review webhook URLs approved at startup. No signing secrets. |
 
 ### `GET /api/v1/webhooks`
 
@@ -3403,7 +3425,9 @@ filters and `require` of `explain`. `tokenId` is the token's `id` from
 What [`GET /api/v1/devices/explain`](#get-apiv1devicesexplain) answers a device token, for the person
 signed in: whether they could have a device now, and why not. It counts the devices that any of their
 device tokens may use. Whoever has no device token sees what a new one of theirs could use. It takes
-the same queries and claims nothing.
+the same queries and claims nothing. The optional `tokenId` filter limits the result to one of the
+member's active device tokens. Supply only its public ID. The answer includes that token's own
+remaining slots alongside the account total.
 
 **Callers:** admin, developer, qa.
 
@@ -3412,8 +3436,8 @@ the same queries and claims nothing.
 | Status | Meaning |
 | --- | --- |
 | 200 | The answer. |
-| 400 | A bad id, label or filter, or `revision` without `sessionId`. |
-| 404 | The library has no build `buildId`. |
+| 400 | A bad id, label or filter, a repeated filter, or `revision` without `sessionId`. |
+| 404 | The library has no build `buildId`, or `tokenId` does not name an active device token of this member. |
 
 **Reply `200`**
 
@@ -4350,6 +4374,127 @@ What other people hold is not here, for an administrator either: they have
 | direct[].startedAt | integer | Since when, in seconds since 1970. |
 | direct[].expiresAt | integer\|null | When the hold ends, in seconds since 1970; `null` for one without an end. |
 
+### `POST /api/account/bookings/:id`
+
+Reserve a simulator or emulator for one of your own active device tokens. Use a fresh
+[booking id](#bookings). Retrying the same request with that id returns its receipt.
+The page can follow or cancel the request. Once accepted, run
+`tether-fleet device connect phone --booking ID` with the selected token. It waits for the
+device. Once the device is reserved, there are 15 seconds to attach.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The receipt. |
+| 400 | Invalid id, description, duration or wait. |
+| 403 | The hub's admission program refused the request. |
+| 404 | No such active device token on your account. |
+| 409 | This id has another request, the device is unavailable or no permitted model fits. |
+| 503 | The admission program did not answer or the Mac is offline. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+| platform | string | `ios` or `android`. |
+| device | string? | Model name, model key or family, as in `match.device`. Required unless you give a saved device. |
+| baseline | string? | Saved device name or `name@version`. Requires `create` and `allowDownload` to be false. |
+| capabilities | string? | Required capabilities separated by commas. Grants no permissions. |
+| require | string? | Traits and tags as in `match.require`. |
+| imageTag | string? | Android system image tag, such as `google_apis`. |
+| serviceTier | object? | Services required on the device. |
+| serviceTier.name | "stock"\|"lean"\|"slim" | The service tier. |
+| serviceTier.keep | [string]? | Features to keep enabled for lean or slim. |
+| serviceTier.except | [string]? | Additional features to turn off for lean or slim. Omit when using `keep`. |
+| retention | string? | `none` requires a disposable device and disables saving and sharing session content. |
+| os | string? | A version or range as in `match.os`. |
+| pool | string? | Name of a group of Macs. |
+| label | string? | Up to 80 printable characters describing the work. |
+| leaseSeconds | integer | How long to hold the device. |
+| maxLeaseSeconds | integer? | Longest total time after renewal. Defaults to the requested duration. |
+| waitSeconds | integer | How long to queue, or zero for an immediate answer. |
+| create | boolean | Allow a Mac to make a disposable device if no free one fits. |
+| allowDownload | boolean | Allow the Mac to install the requested system first. Requires `create` and an exact version. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | Booking | The receipt. |
+
+### `GET /api/account/bookings/:id`
+
+A receipt for your own device token. You can still read the result after it leaves the active
+list, until the hub forgets the receipt. This does not keep a terminal's place in the queue.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The receipt. |
+| 400 | Missing token id. |
+| 404 | No such active device token or no record of this booking. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | Booking | The receipt. |
+
+### `GET /api/account/booking-stats`
+
+The last hour of booking outcomes and timings in memory for one of your own active device tokens.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Booking figures by device. |
+| 400 | Missing token id. |
+| 404 | No such active device token on your account. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| minimumSamples | integer | Samples a percentile needs. |
+| windowSeconds | integer | How far back the figures reach. |
+| items | [object] | One entry per device and revision. |
+| items[].sessionId | string | The device. |
+| items[].revision | string | Its revision. |
+| items[].attempts | integer | Bookings made. |
+| items[].statuses | map | How many ended in each status. |
+| items[].grants | map | How many the Mac answered in each way. |
+| items[].grantPercent | integer\|null | How many of those answers were `ready`, from five. |
+| items[].totalGrantedMs | integer\|null | Time devices were held, in all. |
+| items[].grantedMs | Timing | Time a device was held. |
+| items[].queueMs | Timing | Time in the queue. |
+| items[].attachMs | Timing | Time to attach. |
+| items[].readyMs | Timing | Time until the Mac was ready. |
+| items[].firstReplyMs | Timing | Time to the first reply. |
+| items[].bootReplyMs | Timing | Time to the first boot reply. |
+| items[].firstFrameMs | Timing | Time to the first picture. |
+
 ### `POST /api/account/bookings/:id/renew`
 
 [Renews](#post-apiv1bookingsidrenew) a booking of one of your own device tokens. A booking of anybody
@@ -4405,6 +4550,99 @@ Send `{}` when there is nothing to say.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | . | Booking | The receipt. |
+
+### `POST /api/account/bookings/:id/handover`
+
+Hand over your own booking before anyone attaches. This replaces any earlier
+[booking secret](#post-apiv1bookingsidhandover) and grants no extra permissions.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The secret, shown once. |
+| 400 | Missing token ID or invalid request. |
+| 404 | None of your current tokens matches this token ID and booking. |
+| 409 | Someone is attached or the booking has ended. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | The ID of your device token that made the booking. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| secret | string | The one-time secret. |
+| allow | [string] | Empty. |
+| status | string | The booking's status. |
+
+### `POST /api/account/bookings/:id/handover/revoke`
+
+Revoke the handover for your own booking. This ends the booking immediately
+if the recipient already connected.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The receipt. |
+| 400 | Missing token ID or invalid request. |
+| 404 | None of your current tokens matches this token ID and booking. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | The ID of your device token that made the booking. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | Booking | The receipt. |
+
+### `POST /api/account/bookings/:id/close-run`
+
+Select an active **booking** by its ID. After reviewing the run, send the
+matching token ID and run ID. This [closes the run](#post-apiv1bookingsidclose-run)
+for that token, including requests made during review.
+
+If the hub requested cancellation but could not record the closure, it
+returns 503. New bookings may still be accepted. If the booking has gone
+from the page, use `tether-fleet bookings close-run <runId>` with the same
+device token to finish closing the run.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The run is closed. |
+| 400 | Missing token ID, bad run ID or invalid request. |
+| 404 | None of your active bookings matches all three IDs. |
+| 503 | The hub could not confirm that the run is closed to new bookings. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | The ID of the token that made the booking. |
+| confirmRunId | string | The run ID you reviewed. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| status | "closed" | The hub refuses new bookings for this run and token. |
+| matched | integer | How many bookings of this run and token the hub holds. |
 
 ### `GET /api/v1/bookings/stats`
 
@@ -4469,7 +4707,7 @@ What the hub keeps about its Macs and bookings, for whoever runs it
 ([running the hub](fleet-operations.md#operational-history-over-https)). An administrator reads it
 from a signed-in browser, any other program with an operations token. An administrator token reads
 the events and the usage. The `GET` routes change nothing; a hub that cannot read its history
-answers `503`. Only a signed-in administrator can hand over a booking.
+answers `503`. Only a signed-in administrator can hand over another member's booking.
 
 ### `GET /api/operations/events`
 

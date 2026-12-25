@@ -7,8 +7,8 @@
 <p align="center">
   Mac とブラウザで使える、オールインワンのデバイスアプリ。<br>
   iPhone、iPad、Android 実機、シミュレータ、エミュレータの画面を映して操作できます。<br>
-  コーディングエージェントも同じ画面でテストし、いつでも操作を引き継げます。<br>
-  Tether Fleet を使えば、Mac 上のデバイスをチーム全員で共有できます。
+  Claude Code、Codex、Cursor も MCP 経由で同じ画面でテストし、いつでも操作を引き継げます。<br>
+  Tether Fleet を使えば、手元の Mac がチーム全員で使えるセルフホストのデバイスファームになります。
 </p>
 
 <p align="center">

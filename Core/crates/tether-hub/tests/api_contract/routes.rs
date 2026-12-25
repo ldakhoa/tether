@@ -972,6 +972,8 @@ fn devices() -> Vec<Route> {
             .call(Admin, "/api/account/devices/explain?sessionId=short", 400)
             .loose()
             .call(Admin, "/api/account/devices/explain?buildId=999999999", 404)
+            .loose()
+            .call(Admin, "/api/account/devices/explain?tokenId=missing", 404)
             .loose(),
     );
     routes.push(
@@ -1214,6 +1216,11 @@ fn bookings() -> Vec<Route> {
             .call(Admin, "/api/operations/bookings?format=xml", 400)
             .loose(),
     );
+    routes.push(
+        Route::new("GET /api/account/delivery")
+            .member_refusal(403)
+            .call(Admin, "/api/account/delivery", 200),
+    );
     routes.push(Route::new("GET /api/account/overview").calls(
         &PEOPLE,
         "/api/account/overview",
@@ -1298,6 +1305,19 @@ fn bookings() -> Vec<Route> {
     // The administrator owns the token, so they renew and end its bookings on the page. To anybody
     // else such a booking does not exist.
     let mine = |id: &str, action: &str| format!("/api/account/bookings/{id}/{action}");
+    for (action, attached) in [("handover", 409), ("handover/revoke", 200)] {
+        routes.push(
+            Route::new(&format!("POST /api/account/bookings/:id/{action}"))
+                .call(Admin, &mine(&any, action), 200)
+                .json(json!({"tokenId": "{devtoken_admin}"}))
+                .call(Admin, &mine(&first, action), attached)
+                .json(json!({"tokenId": "{devtoken_admin}"}))
+                .call(Admin, &mine(&any, action), 400)
+                .json(json!({}))
+                .call(Developer, &mine(&any, action), 404)
+                .json(json!({"tokenId": "{devtoken_admin}"})),
+        );
+    }
     routes.push(
         Route::new("POST /api/account/bookings/:id/renew")
             .call(Admin, &mine(&first, "renew"), 200)
@@ -1323,6 +1343,69 @@ fn bookings() -> Vec<Route> {
     );
     let route = get(route, &format!("/api/v1/bookings/active?runId={run}"), 200);
     routes.push(get(route, "/api/v1/bookings/active?runId=none", 400).loose());
+    let page_id = id(26);
+    let page = format!("/api/account/bookings/{page_id}");
+    let ask = |wait| {
+        json!({
+            "tokenId":"{devtoken_admin}", "platform":"ios", "device":"iPhone 17 Pro",
+            "os":"newest", "pool":"mobile", "leaseSeconds":60, "maxLeaseSeconds":1200, "waitSeconds":wait,
+            "create":true, "allowDownload":false, "label":"Page request"
+        })
+    };
+    let mut invalid = ask(30);
+    invalid["leaseSeconds"] = json!(0);
+    let saved = json!({
+        "tokenId":"{devtoken_admin}", "platform":"android", "baseline":"shop@1",
+        "imageTag":"google_apis", "capabilities":"touch,keyboard", "require":"tag=nightly",
+        "serviceTier":{"name":"lean"}, "retention":"none",
+        "leaseSeconds":60, "waitSeconds":0, "create":false, "allowDownload":false
+    });
+    let mut keep = ask(30);
+    keep["serviceTier"] = json!({"name":"lean", "keep":["push"]});
+    let mut turn_off = ask(30);
+    turn_off["serviceTier"] = json!({"name":"lean", "except":["photos"]});
+    routes.push(
+        Route::new("POST /api/account/bookings/:id")
+            .call(Developer, &page, 404)
+            .json(ask(30))
+            .call(Admin, &page, 400)
+            .json(invalid)
+            .call(Admin, &format!("/api/account/bookings/{}", id(27)), 403)
+            .json(ask(141))
+            .call(Admin, &format!("/api/account/bookings/{}", id(28)), 503)
+            .json(ask(142))
+            .call(Admin, &page, 200)
+            .json(ask(30))
+            .call(Admin, &page, 200)
+            .json(ask(30))
+            .call(Admin, &page, 409)
+            .json(saved)
+            .call(Admin, &page, 409)
+            .json(keep)
+            .call(Admin, &page, 409)
+            .json(turn_off)
+            .call(Admin, &page, 409)
+            .json(ask(60)),
+    );
+    let receipt = format!("{page}?tokenId={{devtoken_admin}}");
+    routes.push(
+        Route::new("GET /api/account/bookings/:id")
+            .call(Admin, &receipt, 200)
+            .call(Admin, &page, 400)
+            .call(Developer, &receipt, 404),
+    );
+    let figures = "/api/account/booking-stats?tokenId={devtoken_admin}";
+    routes.push(
+        Route::new("GET /api/account/booking-stats")
+            .call(Admin, figures, 200)
+            .call(Admin, "/api/account/booking-stats", 400)
+            .call(Developer, figures, 404),
+    );
+    routes.push(
+        Route::new("POST /api/account/bookings/:id/cancel")
+            .call(Admin, &mine(&page_id, "cancel"), 200)
+            .json(json!({"tokenId":"{devtoken_admin}"})),
+    );
     let own = "/api/account/bookings";
     routes.push(Route::new("GET /api/account/bookings").calls(&PEOPLE, own, 200));
     let route = Route::new("POST /api/v1/bookings/:id/cancel");
@@ -1334,6 +1417,19 @@ fn bookings() -> Vec<Route> {
     );
     routes.push(get(route, "/api/v1/bookings/stats", 401).header("cookie", "unrelated=1"));
 
+    let close = mine(&second, "close-run");
+    let confirm = json!({"tokenId":"{devtoken_admin}", "confirmRunId":run});
+    routes.push(
+        Route::new("POST /api/account/bookings/:id/close-run")
+            // page_administration simulates a failed write of the closure marker.
+            .elsewhere(503)
+            .call(Developer, &close, 404)
+            .json(confirm.clone())
+            .call(Admin, &close, 400)
+            .json(json!({"tokenId":"{devtoken_admin}"}))
+            .call(Admin, &close, 200)
+            .json(confirm),
+    );
     let route = Route::new("POST /api/v1/bookings/:id/close-run");
     let route = get(route, &path(&run, "close-run"), 200);
     let route = get(route, &path(&run, "close-run"), 200);

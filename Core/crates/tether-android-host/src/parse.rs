@@ -2,7 +2,7 @@
 //! fixtures. Each one follows `AndroidParsing` in `Packages/TetherAndroid`.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use tether_core::model::{AppInfo, AppLaunchOptions, HardwareButton, LogEntry, LogLevel};
 use tether_core::orientation::DeviceOrientation;
@@ -925,13 +925,6 @@ pub fn is_message_text(text: &str) -> bool {
         && text.chars().all(|c| c == '\n' || !c.is_control())
 }
 
-/// Seconds since 1970, for comparing log times.
-pub fn since_epoch(time: SystemTime) -> f64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 // MARK: Console commands
 
 /// `14.4`, `500`.
@@ -1299,7 +1292,8 @@ mod tests {
         assert_eq!(entry.process_id, Some(1234));
         assert_eq!(entry.category.as_deref(), Some("MyTag"));
         assert_eq!(entry.message, "it broke: badly");
-        assert!((since_epoch(entry.date) - 1_733_300_000.123).abs() < 0.001);
+        let seconds = entry.date.duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+        assert!((seconds - 1_733_300_000.123).abs() < 0.001);
     }
 
     #[test]

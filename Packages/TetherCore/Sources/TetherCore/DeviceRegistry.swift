@@ -774,6 +774,11 @@ public actor DeviceRegistry {
         try await performMaintenance(id) { try await $0.unpairDevice(id) }
     }
 
+    /// Asks a real device to trust this Mac, then lists the devices again.
+    public func pairDevice(_ id: DeviceID) async throws {
+        try await performMaintenance(id) { try await $0.pairDevice(id) }
+    }
+
     // A Swift dictionary key can match a canonically equivalent ID. A pinned
     // session and any later cleanup must still use the registered bytes.
     private func exactPresence(_ id: DeviceID) -> Presence? {
