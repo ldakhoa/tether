@@ -44,16 +44,6 @@ jobs:
           node-version: 26
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            Core/target
-          key: fleet-windows-wsl-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
-          restore-keys: |
-            fleet-windows-wsl-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Build the hub, the workers, the client and the apps
         run: |
           sudo apt-get update -qq
