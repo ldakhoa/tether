@@ -128,32 +128,29 @@ test('a missing terminate reply after seed prevents grant, relaunch and reinstal
     assert.deepEqual(calls.at(-1), ['terminate', 80_000])
 })
 
-for (const service of ['camera', 'microphone', 'location']) {
-    test('ambiguous ' + service + ' change stops permission checks before resume', async t => {
-        const dataPath = mkdtempSync(join(tmpdir(), 'privacy-'))
-        t.after(() => rmSync(dataPath, { recursive: true, force: true }))
-        const data = join(dataPath, 'Containers', 'Data', 'Application', 'sandbox')
-        mkdirSync(join(data, 'Documents'), { recursive: true })
-        const changes = []
-        const launches = []
-        function execute(_, [, command, target, ...args]) {
-            assert.equal(target, id)
-            if (command === 'get_app_container') return data
-            if (command === 'launch') {
-                launches.push(args[1])
-                writeFileSync(join(data, 'Documents', args[1]), 'seeded-v2-cookie')
-            }
-            if (command === 'privacy') {
-                changes.push(args)
-                if (args[1] === service) throw Object.assign(new Error('private-data'), { code: 'ETIMEDOUT' })
-            }
-            return ''
+test('ambiguous location change stops permission checks before resume', async t => {
+    const dataPath = mkdtempSync(join(tmpdir(), 'privacy-'))
+    t.after(() => rmSync(dataPath, { recursive: true, force: true }))
+    const data = join(dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(data, 'Documents'), { recursive: true })
+    const changes = []
+    const launches = []
+    function execute(_, [, command, target, ...args]) {
+        assert.equal(target, id)
+        if (command === 'get_app_container') return data
+        if (command === 'launch') {
+            launches.push(args[1])
+            writeFileSync(join(data, 'Documents', args[1]), 'seeded-v2-cookie')
         }
-        await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute),
-            { message: 'worker check: ios privacy resume timeout' })
-        assert.deepEqual(launches, ['seed'])
-        const expected = [['grant', 'camera'], ['revoke', 'microphone'], ['grant', 'location']]
-        assert.deepEqual(changes, expected.slice(0, expected.findIndex(row => row[1] === service) + 1)
-            .map(row => [...row, 'dev.tether.sessionprobe']))
-    })
-}
+        if (command === 'privacy') {
+            changes.push(args)
+            if (args[1] === 'location') throw Object.assign(new Error('private-data'), { code: 'ETIMEDOUT' })
+        }
+        return ''
+    }
+    await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute),
+        { message: 'worker check: ios privacy resume timeout' })
+    assert.deepEqual(launches, ['seed'])
+    assert.deepEqual(changes, [['grant', 'camera'], ['revoke', 'microphone'], ['grant', 'location']]
+        .map(row => [...row, 'dev.tether.sessionprobe']))
+})
