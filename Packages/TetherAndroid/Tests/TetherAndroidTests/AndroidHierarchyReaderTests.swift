@@ -440,11 +440,17 @@ struct AndroidHierarchyReaderTests {
     @Test func aTouchMapWaitsForAnotherUiAutomationClient() async throws {
         let adb = Transport()
         let reader = AndroidHierarchyReader(dexURL: dex)
-        async let held: Void = reader.withUiAutomation { try await Task.sleep(for: .milliseconds(80)) }
-        try await Task.sleep(for: .milliseconds(20))
+        let (holds, hasIt) = AsyncStream.makeStream(of: Void.self)
+        let (end, letGo) = AsyncStream.makeStream(of: Void.self)
+        async let held: Void = reader.withUiAutomation {
+            hasIt.finish()
+            for await _ in end {}
+        }
+        for await _ in holds {}
         async let waiting = reader.touchMap(over: adb, decode: { _ in "agent" }) { "one-shot" }
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(20)) // real-time: only a reader that does not wait is caught by it
         #expect(adb.totals.open == 0)
+        letGo.finish()
         let (_, value) = try await (held, waiting)
         #expect(value == "agent")
         #expect(adb.totals.open == 1)
