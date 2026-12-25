@@ -28,7 +28,10 @@ FROM node:${NODE_VERSION}-slim AS node
 # Each build stage has a separate Cargo package lock outside the mounted registry.
 # Serialize registry writers so two stages cannot unpack the same crate concurrently.
 # The hub, and its state folder for the user the image runs as (distroless's `nonroot`).
+# The two arguments let a check that throws the image away build it with less work.
 FROM rust AS hub
+ARG CARGO_PROFILE_RELEASE_LTO=thin
+ARG CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4
 COPY Core Core
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/Core/target,id=tether-hub-target \

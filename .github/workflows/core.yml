@@ -31,19 +31,64 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# What both Fleet jobs do on a pull request: compile and lint without the rest of the workspace. The
+# same pull request runs these crates' tests in Scripts/check.sh on Linux, so running them here
+# too would only do the work twice. After the merge that script runs on a Mac, and the Fleet jobs
+# run the tests.
 jobs:
+  plan:
+    name: Select the Linux checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A pull request is checked out as a merge, whose first parent is the branch it goes to.
+      # The tests that read docs/ or fixtures outside Core run in Scripts/check.sh, whatever changed.
+      - name: Look for changes that reach the Fleet programs
+        id: plan
+        run: |
+          set -euo pipefail
+          rust=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            grep -qE '^(Core/|rust-toolchain\.toml$|Makefile$|LICENSE$|Scripts/|Tools/tether-distribution/|\.github/(actions/fleet-flow/|workflows/core\.yml$))' \
+              <<<"$files" || rust=false
+          fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+
   fleet-linux:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     name: Standalone Fleet client on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
-      - name: Test without the Mac CLI or hub
-        run: cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet-client -p tether-fleet
+      - name: ${{ github.event_name == 'pull_request' && 'Compile' || 'Test' }} without the Mac CLI or hub
+        run: >-
+          cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet-client -p tether-fleet
+          ${{ github.event_name == 'pull_request' && '--no-run' || '' }}
       - name: Check the Fleet action against a loopback hub
         run: python3 .github/actions/fleet-flow/test.py Core/target/debug/tether-fleet
+      # This archive is thrown away. Whole-program optimization takes most of its build.
+      - name: Build Rust faster than a release does
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo CARGO_PROFILE_RELEASE_LTO=off
+            echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            echo CARGO_PROFILE_RELEASE_DEBUG=0
+          } >> "$GITHUB_ENV"
       - name: Build and check the independent archive
         run: |
           make package-fleet-cli JOBS=4
@@ -53,9 +98,14 @@ jobs:
           test -s "$RUNNER_TEMP/fleet/RUST-NOTICES.txt"
 
   fleet-hub-linux:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     name: Fleet hub and host protocol on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
         working-directory: Core
@@ -69,8 +119,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint the Linux hub and protocol
         run: cargo clippy --locked -j 4 -p tether-hub -p tether-hub-link --all-targets -- -D warnings
-      - name: Test the Linux hub and protocol
-        run: cargo test --locked -j 4 -p tether-hub -p tether-hub-link
+      - name: ${{ github.event_name == 'pull_request' && 'Compile the tests of' || 'Test' }} the Linux hub and protocol
+        run: >-
+          cargo test --locked -j 4 -p tether-hub -p tether-hub-link
+          ${{ github.event_name == 'pull_request' && '--no-run' || '' }}
 
   check:
     name: Scripts/check.sh on ${{ github.event_name == 'pull_request' && 'Linux' || 'macOS' }}
