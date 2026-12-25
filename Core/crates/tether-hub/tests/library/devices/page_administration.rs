@@ -6,6 +6,7 @@ use super::refusals::{Client, booking, id, refused};
 use super::*;
 use crate::support::Answer;
 use tether_hub::administration::command;
+use tether_hub_link::device_traits::DeviceTraits;
 use tether_hub_link::dial::HubStream;
 use tether_hub_link::refusal::Code;
 
@@ -449,6 +450,347 @@ async fn new_pools_hold_for_what_comes_next_and_leave_a_hold_what_it_was_granted
 const OWN: &str = "/api/account/bookings";
 
 #[tokio::test]
+async fn reserving_on_the_page_uses_only_the_members_current_device_token() {
+    let mut fleet = Fleet::start("page-reservation").await;
+    let admin = admin(&fleet).await;
+    let developer = colleague(&fleet, &admin, "developer").await;
+    let viewer = colleague(&fleet, &admin, "viewer").await;
+    let (key, mine) = token(&fleet, &developer, "Workbench", false).await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Desk"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let holder = client(&fleet, &key);
+    let row = holder.row("simulator").await;
+    let request = id(0, 26);
+    let path = format!("{OWN}/{request}");
+    let stats = format!("/api/account/booking-stats?tokenId={mine}");
+    let body = json!({"tokenId": mine, "device": row["model"], "platform": "ios",
+        "create": true, "allowDownload": false, "leaseSeconds": 600, "maxLeaseSeconds": 1200, "waitSeconds": 120});
+    for other in [&admin, &viewer] {
+        assert_eq!(
+            send(&fleet, other, "POST", &path, body.clone())
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(fleet.get(&stats, other).await.status, StatusCode::NOT_FOUND);
+    }
+    let headers = [
+        ("cookie", developer.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let answer = fleet.send("POST", &path, &headers, body.to_string()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    let mut invalid = body.clone();
+    invalid["kind"] = json!("device");
+    let answer = send(&fleet, &developer, "POST", &path, invalid).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    for (field, value) in [
+        ("device", Value::Null),
+        ("baseline", json!("shop@2")), // Cannot also allow creation.
+        ("serviceTier", json!({"name":"stock", "keep":["push"]})),
+        ("retention", json!("forever")),
+        ("capabilities", json!("touch,touch")),
+        ("require", json!("invalid")),
+        ("imageTag", json!("../image")),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        let answer = send(&fleet, &developer, "POST", &path, invalid).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{field}");
+    }
+    assert_eq!(ok(fleet.get(OWN, &developer).await)["items"], json!([]));
+
+    for _ in 0..2 {
+        let receipt = ok(send(&fleet, &developer, "POST", &path, body.clone()).await);
+        assert!(!receipt.to_string().contains(&key));
+    }
+    holder.until(&request, "reserved").await;
+    let stream = attach(&fleet, &key, &request, &row).await;
+    holder.until(&request, "attached").await;
+    let receipt = format!("{path}?tokenId={mine}");
+    assert_eq!(
+        fleet.get(&receipt, &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let longer = json!({"tokenId": mine, "leaseSeconds": 900});
+    ok(send(&fleet, &developer, "POST", &format!("{path}/renew"), longer).await);
+    assert_eq!(
+        ok(fleet.get(&receipt, &developer).await)["leaseSeconds"],
+        900
+    );
+    let figures = ok(fleet.get(&stats, &developer).await);
+    assert_eq!(figures["items"][0]["attempts"], 1, "{figures}");
+    assert_eq!(figures, ok(holder.get("/api/v1/bookings/stats").await));
+    let answer = send(
+        &fleet,
+        &developer,
+        "POST",
+        &format!("{path}/cancel"),
+        json!({"tokenId":mine}),
+    )
+    .await;
+    ok(answer);
+    holder.until(&request, "cancelled").await;
+    assert_eq!(
+        ok(fleet.get(&receipt, &developer).await)["status"],
+        "cancelled"
+    );
+    // A retry with a different requirement cannot silently reuse the earlier booking.
+    for (field, value) in [
+        ("serviceTier", json!({"name":"lean", "except":["push"]})),
+        ("retention", json!("none")),
+        ("capabilities", json!("touch,keyboard")),
+        ("require", json!("tag=nightly")),
+    ] {
+        let mut changed = body.clone();
+        changed[field] = value;
+        let answer = send(&fleet, &developer, "POST", &path, changed).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{field}");
+    }
+    let mut saved = body;
+    saved.as_object_mut().unwrap().remove("device");
+    saved["create"] = json!(false);
+    saved["baseline"] = json!("shop@2");
+    let answer = send(&fleet, &developer, "POST", &path, saved).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    drop(stream);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn reserving_on_the_page_matches_a_saved_version_and_requires_deletion() {
+    let mut fleet = Fleet::start("page-saved").await;
+    let admin = admin(&fleet).await;
+    let developer = colleague(&fleet, &admin, "developer").await;
+    let (key, mine) = token(&fleet, &developer, "Workbench", false).await;
+    let worker = TestMac {
+        disposable_android: true,
+        traits: Some(DeviceTraits {
+            form: Some("phone".into()),
+            retention: Some("discarded".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let page = PageServer::start("mac").await;
+    let host = fleet.add_mac("Desk");
+    let mac = fleet
+        .connect_configured(&host, &page, Arc::new(worker), |config| {
+            config.sessions = true;
+            config.reports_events = true;
+        })
+        .await;
+    let holder = client(&fleet, &key);
+    eventually("the saved device is listed", async || {
+        holder.row("emulator").await["baseline"]["version"] == 2
+    })
+    .await;
+    let row = holder.row("emulator").await;
+    assert_eq!(row["keepsNothing"], true, "{row}");
+    let request = id(0, 27);
+    let path = format!("{OWN}/{request}");
+    let body = json!({"tokenId": mine, "platform": "android", "baseline": "shop@2",
+        "imageTag": "google_apis", "require": "form=phone", "retention": "none",
+        "create": false, "allowDownload": false, "leaseSeconds": 60, "waitSeconds": 30});
+    ok(send(&fleet, &developer, "POST", &path, body.clone()).await);
+    holder.until(&request, "reserved").await;
+    let receipt = ok(fleet
+        .get(&format!("{path}?tokenId={mine}"), &developer)
+        .await);
+    assert_eq!(receipt["sessionId"], row["sessionId"], "{receipt}");
+    assert_eq!(receipt["retention"], "none");
+    assert_eq!(receipt["deviceDeleted"], Value::Null);
+    for (field, value) in [
+        ("baseline", "shop@1"),
+        ("imageTag", "default"),
+        ("require", "form=tablet"),
+    ] {
+        let mut changed = body.clone();
+        changed[field] = json!(value);
+        let answer = send(&fleet, &developer, "POST", &path, changed).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{field}");
+    }
+    let cancel = format!("{path}/cancel");
+    ok(send(
+        &fleet,
+        &developer,
+        "POST",
+        &cancel,
+        json!({"tokenId": mine}),
+    )
+    .await);
+    holder.until(&request, "cancelled").await;
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+async fn requires_page_session(client: &Client<'_>, cookie: &str, path: &str, body: &Value) {
+    let fleet = client.fleet;
+    let mut headers = vec![("cookie", cookie), ("content-type", "application/json")];
+    let answer = fleet.send("POST", path, &headers, body.to_string()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "no origin");
+    assert!(!client.post(path, body.clone()).await.status.is_success());
+    let origin = fleet.origin();
+    headers.push(("origin", &origin));
+    headers.push(("authorization", &client.bearer));
+    let answer = fleet.send("POST", path, &headers, body.to_string()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(answer.text().contains("Authorization header"));
+}
+
+#[tokio::test]
+async fn closing_a_run_on_the_page_needs_an_active_booking_of_the_selected_token_and_run() {
+    let mut fleet = Fleet::start("page-close-run").await;
+    let admin = admin(&fleet).await;
+    let developer = colleague(&fleet, &admin, "developer").await;
+    let viewer = colleague(&fleet, &admin, "viewer").await;
+    let (key, mine) = token(&fleet, &developer, "Work", false).await;
+    let (other_key, _) = token(&fleet, &developer, "Other", false).await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Desk"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let (holder, waiter) = (client(&fleet, &other_key), client(&fleet, &key));
+    let row = holder.row("simulator").await;
+    let run = id(0, 30);
+    let mut data = select(&row);
+    data["runId"] = json!(run);
+    let first = id(0, 31);
+    let second = id(0, 32);
+    ok(holder.post(&booking(&first), data.clone()).await);
+    holder.until(&first, "reserved").await;
+    let stream = attach(&fleet, &other_key, &first, &row).await;
+    holder.until(&first, "attached").await;
+    for request in [&first, &second] {
+        ok(waiter.post(&booking(request), data.clone()).await);
+        waiter.until(request, "pending").await;
+    }
+    let path = format!("{OWN}/{first}/close-run");
+    let body = json!({"tokenId":mine, "confirmRunId":run});
+    requires_page_session(&waiter, &developer, &path, &body).await;
+    for (who, request, status) in [
+        (&admin, body.clone(), StatusCode::NOT_FOUND),
+        (&viewer, body.clone(), StatusCode::NOT_FOUND),
+        (
+            &developer,
+            json!({"tokenId":mine, "confirmRunId":id(-3600,35)}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (&developer, json!({"tokenId":mine}), StatusCode::BAD_REQUEST),
+        (
+            &developer,
+            json!({"confirmRunId":run}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &developer,
+            json!({"tokenId":mine,"confirmRunId":id(0,33)}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            send(&fleet, who, "POST", &path, request).await.status,
+            status
+        );
+    }
+    let result = ok(send(&fleet, &developer, "POST", &path, body.clone()).await);
+    assert_eq!(result, json!({"status":"closed","matched":2}));
+    waiter.until(&first, "cancelled").await;
+    waiter.until(&second, "cancelled").await;
+    assert_eq!(
+        send(&fleet, &developer, "POST", &path, body).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let late = waiter.post(&booking(&id(0, 34)), data).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+    holder.until(&first, "attached").await;
+
+    // A partial close cancels the selected work but must not promise a durable marker.
+    let third = id(0, 36);
+    let another = id(0, 37);
+    let mut data = select(&row);
+    data["runId"] = json!(another);
+    ok(waiter.post(&booking(&third), data).await);
+    waiter.until(&third, "pending").await;
+    let db = rusqlite::Connection::open(fleet.state_dir.join("hub.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_close BEFORE INSERT ON booking_requests
+         BEGIN SELECT RAISE(ABORT, 'simulated close failure'); END;",
+    )
+    .unwrap();
+    let partial = send(
+        &fleet,
+        &developer,
+        "POST",
+        &format!("{OWN}/{third}/close-run"),
+        json!({"tokenId":mine, "confirmRunId":another}),
+    )
+    .await;
+    db.execute_batch("DROP TRIGGER fail_close").unwrap();
+    drop(db);
+    assert_eq!(partial.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(partial.text().contains("Cancellation requested"));
+    waiter.until(&third, "cancelled").await;
+    let retry = format!("{}/close-run", booking(&another));
+    assert_eq!(ok(waiter.post(&retry, json!({})).await)["status"], "closed");
+    drop(stream);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn revoking_a_connected_handover_on_the_page_ends_the_booking() {
+    let mut fleet = Fleet::start("page-end-handover").await;
+    let owner = admin(&fleet).await;
+    let (key, mine) = token(&fleet, &owner, "Work", false).await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Desk"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let holder = client(&fleet, &key);
+    let row = holder.row("simulator").await;
+    let request = id(0, 1);
+    ok(holder.post(&booking(&request), select(&row)).await);
+    holder.until(&request, "reserved").await;
+    let path = format!("{OWN}/{request}/handover");
+    let body = json!({"tokenId":mine});
+    let receipt = ok(send(&fleet, &owner, "POST", &path, body.clone()).await);
+    let secret = receipt["secret"].as_str().unwrap();
+    let stream = attach(&fleet, secret, &request, &row).await;
+    assert_eq!(
+        holder.until(&request, "attached").await["handover"],
+        "attached"
+    );
+    ok(send(&fleet, &owner, "POST", &format!("{path}/revoke"), body).await);
+    holder.until(&request, "cancelled").await;
+    assert_eq!(
+        client(&fleet, secret).get(&booking(&request)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    drop(stream);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn a_member_ends_and_renews_the_bookings_of_their_own_tokens_only() {
     let mut fleet = Fleet::start("page-own-bookings").await;
     let admin = admin(&fleet).await;
@@ -493,6 +835,53 @@ async fn a_member_ends_and_renews_the_bookings_of_their_own_tokens_only() {
 
     let cancel = format!("{OWN}/{same}/cancel");
     let renew = format!("{OWN}/{same}/renew");
+    let give = format!("{OWN}/{same}/handover");
+    let revoke = format!("{give}/revoke");
+    let selected = json!({"tokenId": second});
+    for path in [&give, &revoke] {
+        requires_page_session(&waiter, &developer, path, &selected).await;
+        for other in [&admin, &viewer] {
+            let answer = send(&fleet, other, "POST", path, selected.clone()).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        }
+        for body in [
+            json!({}),
+            json!({"tokenId": second, "allow": ["files"]}),
+            json!({"tokenId": second, "leaseSeconds": 60}),
+        ] {
+            let answer = send(&fleet, &developer, "POST", path, body).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        }
+    }
+    let attached = send(&fleet, &developer, "POST", &give, json!({"tokenId": first})).await;
+    assert_eq!(attached.status, StatusCode::CONFLICT);
+    let handover = ok(send(&fleet, &developer, "POST", &give, selected.clone()).await);
+    assert_eq!(handover["allow"], json!([]));
+    let secret = handover["secret"].as_str().unwrap();
+    assert!(!secret.is_empty());
+    let bookings = ok(fleet.get(OWN, &developer).await);
+    assert!(!bookings.to_string().contains(secret));
+    assert_eq!(waiter.until(&same, "pending").await["handover"], "open");
+    let replacement = ok(send(&fleet, &developer, "POST", &give, selected.clone()).await);
+    let next = replacement["secret"].as_str().unwrap();
+    assert_ne!(secret, next);
+    let route = booking(&same);
+    assert_eq!(
+        client(&fleet, secret).get(&route).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client(&fleet, next).get(&route).await.status,
+        StatusCode::OK
+    );
+    let answer = ok(send(&fleet, &developer, "POST", &revoke, selected).await);
+    assert_eq!(
+        client(&fleet, next).get(&route).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(answer["handover"].is_null());
+    assert_eq!(answer["status"], "pending");
+    assert_eq!(holder.until(&same, "attached").await["status"], "attached");
     let longer = |token: &str| json!({"leaseSeconds": 900, "tokenId": token});
     // To everybody else, administrators too, it does not exist.
     for other in [&admin, &viewer] {
@@ -627,6 +1016,23 @@ async fn a_member_reads_the_devices_they_could_book_as_a_token_of_theirs_would()
     let rows = |answer: Value| answer["items"].as_array().unwrap().len();
     assert!(rows(ok(fleet.get(explain, &admin).await)) > 0);
     assert_eq!(rows(ok(fleet.get(explain, &developer).await)), 0);
+    let (_, other) = token(&fleet, &admin, "Other", false).await;
+    let selected = format!("{explain}?tokenId={listed}&platform=ios");
+    let restricted = format!("{explain}?tokenId={other}");
+    assert_eq!(
+        ok(fleet.get(&selected, &admin).await),
+        ok(agent.get("/api/v1/devices/explain?platform=ios").await)
+    );
+    assert_eq!(rows(ok(fleet.get(&restricted, &admin).await)), 0);
+    assert!(rows(ok(fleet.get(explain, &admin).await)) > 0);
+    assert_eq!(fleet.get(&selected, &developer).await.status, 404);
+    assert_eq!(fleet.get(&selected, &viewer).await.status, 403);
+    let repeated = format!("{selected}&tokenId={other}");
+    assert_eq!(fleet.get(&repeated, &admin).await.status, 400);
+    let (_, personal) = token(&fleet, &developer, "Personal", false).await;
+    let personal = format!("{explain}?tokenId={personal}");
+    assert_eq!(fleet.get(&personal, &admin).await.status, 404);
+    assert_eq!(rows(ok(fleet.get(&personal, &developer).await)), 0);
     for (own, _) in PAGES {
         let seen = ok(fleet.get(own, &developer).await).to_string();
         assert!(

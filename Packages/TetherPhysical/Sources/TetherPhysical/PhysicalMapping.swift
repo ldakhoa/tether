@@ -25,7 +25,9 @@ public enum PhysicalMapping {
     /// Maps one entry of `devicectl list devices`. Simulators are left out unless
     /// `includeSimulators` is set (useful for exercising the devicectl paths without a phone);
     /// Macs are always left out.
-    static func record(for device: DCDevice, includeSimulators: Bool = false, lockState: LockStateResult? = nil) -> DeviceRecord? {
+    static func record(
+        for device: DCDevice, includeSimulators: Bool = false, lockState: LockStateResult? = nil, isCabled: Bool = false
+    ) -> DeviceRecord? {
         let hardware = device.hardware
         let isSimulator = hardware?.reality == "simulated" || device.visibilityClass == "simulators"
             || device.properties?.state?.visibilityClass == "simulators"
@@ -36,7 +38,7 @@ public enum PhysicalMapping {
         let transport = connection?.transportType ?? device.connectionProperties?.transportType
         let name = device.properties?.state?.name ?? device.deviceProperties?.name ?? hardware?.marketingName ?? "Device"
         let osVersion = device.properties?.software?.osVersionNumber?.stringValue ?? device.deviceProperties?.osVersionNumber ?? ""
-        let reason = unavailabilityReason(for: device, platform: platform, lockState: lockState)
+        let reason = unavailabilityReason(for: device, platform: platform, lockState: lockState, isCabled: isCabled)
 
         let descriptor = DeviceDescriptor(
             id: DeviceID(device.identifier),
@@ -104,8 +106,11 @@ public enum PhysicalMapping {
         }
     }
 
-    /// Nil when the device can be used. The text names the cause and the fix.
-    static func unavailabilityReason(for device: DCDevice, platform: DevicePlatform, lockState: LockStateResult?) -> String? {
+    /// Nil when the device can be used. The text names the cause and the fix. `isCabled` is whether
+    /// USB sees the device, which it also does while CoreDevice cannot reach it.
+    static func unavailabilityReason(
+        for device: DCDevice, platform: DevicePlatform, lockState: LockStateResult?, isCabled: Bool = false
+    ) -> String? {
         let connection = device.properties?.connection
         let pairing = connection?.pairingState ?? device.connectionProperties?.pairingState
         if let pairing, pairing != "paired" {
@@ -114,6 +119,8 @@ public enum PhysicalMapping {
         let state = connection?.state
         let transport = connection?.transportType ?? device.connectionProperties?.transportType
         if state == "unavailable" || transport == nil {
+            // Asking for a cable would not help here: there is one.
+            if isCabled { return pairing == nil ? DeviceDescriptor.notPairedReason : DeviceDescriptor.cabledButNotReadyReason }
             return platform == .watchOS
                 ? "Not reachable: keep the paired iPhone connected and unlocked, and the watch on its charger nearby."
                 : "Not connected: connect it with a cable, or put it on the same Wi-Fi network as this Mac."

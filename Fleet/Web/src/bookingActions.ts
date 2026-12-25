@@ -1,4 +1,5 @@
-import { hubRequest, segment } from './hubRequest.ts';
+import { HubRefusal, hubRequest, segment } from './hubRequest.ts';
+import { validBookingID, type Preparation } from './newBooking.ts';
 
 export interface Hold {
   id: string;
@@ -64,7 +65,7 @@ interface Connection {
   agentLabel?: string;
 }
 
-export interface MyBooking extends Connection {
+export interface MyBooking extends Connection, Preparation {
   handover?: 'open' | 'attached' | null;
   kind: 'booking';
   requestId: string;
@@ -123,6 +124,26 @@ export function canRenew(row: MyBooking) {
   return row.status === 'attached' && (row.leaseSeconds ?? 0) < row.maxLeaseSeconds;
 }
 
+export function runBookings(items: MyBooking[], selected: MyBooking) {
+  if (!selected.runId || !selected.token.id) return [];
+  return items.filter(item => item.token.id === selected.token.id && item.runId === selected.runId);
+}
+
+export function closeBookingRun(row: MyBooking) {
+  if (row.kind !== 'booking' || !row.token.id || !row.runId) throw Error('Choose a booking with a run.');
+  return hubRequest<{ status: 'closed'; matched: number }>(
+    '/api/account/bookings/' + segment(row.requestId) + '/close-run',
+    { body: { tokenId: row.token.id, confirmRunId: row.runId } });
+}
+
+// Cancellation can remove the row before the hub records the closure.
+export function closeRunRecovery(row: MyBooking, error: unknown) {
+  if (!(error instanceof HubRefusal) || error.status !== 503) return;
+  const command = row.runId && validBookingID(row.runId)
+    ? 'tether-fleet bookings close-run ' + row.runId : undefined;
+  return { message: error.message, command };
+}
+
 export function changeBooking(row: MyBooking, change: 'cancel' | 'renew', total?: number) {
   if (row.kind !== 'booking' || !row.token.id) throw new Error('Choose a booking with a device token.');
   if (change === 'renew' && (!canRenew(row) || !total || !Number.isInteger(total)
@@ -136,25 +157,35 @@ export function changeBooking(row: MyBooking, change: 'cancel' | 'renew', total?
 
 // A booking can move between lists during review. Only the same request by
 // the same owner can be confirmed, even if its name has been reused.
-export function reviewedBooking(row: Booking, orders?: Orders) {
-  if (!orders) return;
+export function reviewedBooking(row: Booking | MyBooking, lists?: Orders | MyBookings) {
+  if (!lists) return;
+  if ('requestId' in row) {
+    if (!('items' in lists)) return;
+    return lists.items.find(item => item.requestId === row.requestId && item.token.id === row.token.id);
+  }
+  if (!('waiting' in lists)) return;
   const same = (item: Booking) => item.booking === row.booking && item.token === row.token && item.created === row.created;
-  return orders.waiting.items.find(same) ?? orders.held.items.find(same);
+  return lists.waiting.items.find(same) ?? lists.held.items.find(same);
 }
 
-type HandoverRequest = Pick<Booking, 'token' | 'booking' | 'status' | 'handover'>;
+type HandoverRequest = Pick<Booking, 'token' | 'booking' | 'status' | 'handover'> |
+  Pick<MyBooking, 'token' | 'requestId' | 'status' | 'handover'>;
 
 export function canHandOver(row: HandoverRequest) {
-  return !!row.token && row.handover !== 'attached' && ['pending', 'preparing', 'reserved'].includes(row.status);
+  const token = 'requestId' in row ? row.token.id : row.token;
+  return !!token && row.handover !== 'attached' && ['pending', 'preparing', 'reserved'].includes(row.status);
 }
 
 export async function handOver(row: HandoverRequest, action: 'issue' | 'revoke') {
   const issuing = action === 'issue';
-  if (!row.token || (issuing ? !canHandOver(row) : !row.handover)) {
+  const tokenId = 'requestId' in row ? row.token.id : row.token;
+  if (!tokenId || (issuing ? !canHandOver(row) : !row.handover)) {
     throw Error('The booking has changed. Review its status first.');
   }
-  const path = '/api/operations/bookings/' + segment(row.booking) + '/handover' + (issuing ? '' : '/revoke');
-  const result = await hubRequest<{ status: string; secret?: string }>(path, { body: { tokenId: row.token } });
+  const booking = 'requestId' in row ? '/api/account/bookings/' + segment(row.requestId)
+    : '/api/operations/bookings/' + segment(row.booking);
+  const path = booking + '/handover' + (issuing ? '' : '/revoke');
+  const result = await hubRequest<{ status: string; secret?: string }>(path, { body: { tokenId } });
   if (issuing && !result.secret) throw Error('No secret was returned. Check the handover before continuing.');
   return { status: result.status, secret: issuing ? result.secret : undefined };
 }

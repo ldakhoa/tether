@@ -205,6 +205,12 @@ impl Setup {
         Dialer::new(HubAddress::parse(&self.fleet.origin()).unwrap()).unwrap()
     }
 
+    /// Ends the connection of the Mac `Studio {index}`, after which the later ones count one less.
+    pub(super) async fn unplug(&mut self, index: usize) {
+        let (_, mac) = self.macs.remove(index);
+        mac.stop().await;
+    }
+
     pub async fn stop(mut self) {
         for (_, mac) in self.macs {
             mac.stop().await;

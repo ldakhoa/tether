@@ -1,5 +1,5 @@
-//! The screen's pixels, for the contrast check: an RGB buffer read from the app's own bitmap or
-//! decoded from the PNG a session's screenshot is encoded as.
+//! The screen's pixels, for the contrast check: an RGB buffer decoded
+//! from the PNG a session's screenshot is encoded as.
 //!
 //! The decoder covers what screenshots are written as (8- or 16-bit greyscale, RGB, palette and
 //! their alpha forms, not interlaced). It exists so the core needs no image library for one
@@ -21,22 +21,6 @@ pub struct Pixels {
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 
 impl Pixels {
-    /// From tightly packed RGBA bytes (four per pixel); alpha is ignored, a screen is opaque.
-    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
-        let count = (width as usize).checked_mul(height as usize)?;
-        if rgba.len() < count * 4 {
-            return None;
-        }
-        let rgb = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(count)
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        Some(Self { width, height, rgb })
-    }
-
     /// The red, green and blue of the pixel at column `x`, row `y`.
     pub fn at(&self, x: u32, y: u32) -> [u8; 3] {
         let i = (y as usize * self.width as usize + x as usize) * 3;
@@ -348,13 +332,5 @@ mod tests {
             Pixels::from_png(&png[..png.len() - 30]).unwrap_err(),
             "the PNG is cut short"
         );
-    }
-
-    #[test]
-    fn reads_rgba_buffers() {
-        let rgba = [1, 2, 3, 255, 4, 5, 6, 0];
-        let pixels = Pixels::from_rgba(2, 1, &rgba).unwrap();
-        assert_eq!(pixels.at(1, 0), [4, 5, 6]);
-        assert!(Pixels::from_rgba(3, 1, &rgba).is_none());
     }
 }

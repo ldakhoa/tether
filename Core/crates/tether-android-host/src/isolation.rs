@@ -152,7 +152,8 @@ impl std::fmt::Display for Lost {
 }
 
 /// Looks every `every` whether the guest is still closed, and returns when it must not go on.
-/// `look` is [`close`] on that guest.
+/// `look` is [`close`] on that guest. One that says it is open is asked once more at once: when
+/// Android writes its own rules while the look sets these, the look misses what it just set.
 pub async fn watch<F>(every: Duration, mut look: impl FnMut() -> F) -> Lost
 where
     F: Future<Output = Result<bool, HostError>>,
@@ -162,7 +163,10 @@ where
         tokio::time::sleep(every).await;
         match look().await {
             Ok(true) => silent = 0,
-            Ok(false) => return Lost::Rules,
+            Ok(false) => match look().await {
+                Ok(true) => silent = 0,
+                _ => return Lost::Rules,
+            },
             Err(_) => silent += 1,
         }
         if silent == SILENT_LOOKS {
@@ -376,8 +380,13 @@ mod tests {
             after(&[yes, silent, silent, silent, silent, silent, yes]).await,
             Some((Lost::Answer, 6))
         );
-        assert_eq!(after(&[yes, no, yes]).await, Some((Lost::Rules, 2)));
-        assert_eq!(after(&[silent, silent, no]).await, Some((Lost::Rules, 3)));
+        assert_eq!(after(&[yes, no, yes, yes]).await, None);
+        assert_eq!(after(&[yes, no, no, yes]).await, Some((Lost::Rules, 3)));
+        assert_eq!(after(&[yes, no, silent]).await, Some((Lost::Rules, 3)));
+        assert_eq!(
+            after(&[silent, silent, no, no]).await,
+            Some((Lost::Rules, 4))
+        );
     }
 
     #[test]
