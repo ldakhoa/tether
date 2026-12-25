@@ -1,3 +1,5 @@
+import { HubPanel, useHubRead } from './HubPanel.tsx';
+import { deliveryStatus, type Delivery } from './hubCondition.ts';
 import { Plus, Webhook } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -6,7 +8,7 @@ import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { Choice, SearchField } from './Filters.tsx';
-import { filterHooks, hookChanges, hookError, type HookFields, type HookSettings, type ReviewHook } from './hookSettings.ts';
+import { filterHooks, hookChanges, hookError, reviewEntry, type HookFields, type HookSettings, type ReviewHook } from './hookSettings.ts';
 
 const delivery = [{ value: 'enabled', label: 'Enabled' }, { value: 'paused', label: 'Paused' }];
 const filters = [{ value: '', label: 'All webhooks' }, ...delivery,
@@ -63,7 +65,44 @@ function Editor({ hook, saving, cancel, save }: {
 
 type Action = { kind: 'edit' | 'pause' | 'delete'; id: number } | { kind: 'create' };
 
-export function Webhooks({ request }: Pick<HookSettings, 'request'>) {
+function DestinationDraft({ approved }: { approved: string[] }) {
+  const [address, change] = useState('');
+  const entry = reviewEntry(address, approved);
+  return <div className="mt-3 grid min-w-0 gap-2">
+    <label>Check a public destination
+      <Input value={address} autoComplete="off" spellCheck={false} inputMode="url" aria-describedby="destination-help"
+        aria-invalid={!!entry.error} placeholder="https://hooks.example.com/reviews"
+        onChange={event => change(event.target.value)} />
+    </label>
+    <p className="detail" id="destination-help">This browser checks the format without contacting the address. Keep secrets out of the URL.
+      An approved endpoint can receive review results for every app.</p>
+    <div role="status">
+      {entry.error && <p className="text-error">{entry.error}</p>}
+      {entry.json && <p>{approved.length ? 'Add this entry to the existing JSON array on the hub computer. Keep the other entries intact.'
+        : 'For a new file, use this JSON array on the hub computer.'}</p>}
+    </div>
+    {entry.json && <>
+      <code className="select-all">{entry.json}</code>
+      <p className="detail">The operator must approve the change and restart the hub before you register the webhook.</p>
+    </>}
+  </div>;
+}
+
+function ApprovedDestinations() {
+  const read = useHubRead<Delivery>('/api/account/delivery', 0);
+  const [open, toggle] = useState(false);
+  return <HubPanel read={read} label="approved destinations">{info => <details className="my-3 text-sm wrap-anywhere"
+    onToggle={event => toggle(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{deliveryStatus(info).hooks}</summary>
+    {info.approved.length > 0 && <ul aria-label="Approved review destinations">
+      {info.approved.map(address => <li key={address}><code className="select-all">{address}</code></li>)}
+    </ul>}
+    <p className="detail">To change this list, edit <code>review-hooks.json</code> on the hub computer and restart the hub.</p>
+    {open && <DestinationDraft approved={info.approved} />}
+  </details>}</HubPanel>;
+}
+
+export function Webhooks({ request, admin }: Pick<HookSettings, 'request'> & { admin: boolean }) {
   const [items, setItems] = useState<ReviewHook[] | null>(null);
   const [retry, setRetry] = useState(0);
   const [query, setQuery] = useState('');
@@ -123,6 +162,7 @@ export function Webhooks({ request }: Pick<HookSettings, 'request'>) {
       </Button>
     </div>
     <p className="detail">Send Done and Rejected reviews from every app to a service. The hub operator must approve the exact HTTPS address first.</p>
+    {admin && <ApprovedDestinations />}
     {items && items.length >= 32 && <p role="status">Remove a webhook before adding another.</p>}
     {!items && (error ? <Button variant="outline" onClick={() => { setError(''); setRetry(retry + 1); }}>Retry</Button>
       : <p role="status">Loading webhooks…</p>)}

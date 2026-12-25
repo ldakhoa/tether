@@ -66,7 +66,7 @@ struct DriverProtocolTests {
 
     @Test func addresses() {
         let candidates = DriverAddresses.candidates(
-            from: ["192.0.2.4", "fe80::abcd%en2", "::1", "fe80::1%lo0", "2001:db8::5", "192.0.2.4"],
+            from: ["192.0.0.2", "192.0.2.4", "fe80::abcd%en2", "::1", "fe80::1%lo0", "2001:db8::5", "192.0.2.4"],
             macInterfaces: ["en0", "anpi0"]
         )
         #expect(candidates == ["192.0.2.4", "2001:db8::5", "fe80::abcd%en0", "fe80::abcd%anpi0"])

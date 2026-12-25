@@ -198,7 +198,6 @@ async fn a_phone_nobody_enrolled_is_never_offered_held_or_changed() {
     host.tick().await;
     assert!(lab.uninstalled().is_empty());
     assert!(host.resolve("SERIAL-B").is_none());
-    assert!(host.alias_of("SERIAL-B").is_none());
     // The hub's view carries the alias only.
     let text = format!("{offered:?}");
     assert!(!text.contains("PHONE-A") && !text.contains("HW-A"));

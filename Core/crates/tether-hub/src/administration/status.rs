@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Answer, ok, refusal};
 use crate::fleet::Shared;
+use crate::history::History;
 use crate::status::{ago, plain, size, span, write_rows, write_table};
 
 /// Adds the work to a running hub's status.
@@ -28,33 +29,35 @@ pub(crate) fn add_work(shared: &Shared, status: &mut Value) {
         }
     }
     status["booking_states"] = json!({"held": held, "waiting": waiting, "ending": ending});
-    status["storage"] = storage(shared);
+    status["storage"] = storage(&shared.history, shared.state.path());
     // Without a destination nobody is told anything, so that part is off. A file that cannot be
     // used is reported by `alerts check` and by the log.
     let alerts = crate::alerts::load(shared.state.path()).unwrap_or_default();
     if !alerts.destinations.is_empty() {
-        let undelivered = count(shared, "SELECT count(*) FROM alert_deliveries");
+        let undelivered = count(&shared.history, "SELECT count(*) FROM alert_deliveries");
         status["alerts"] =
             json!({"destinations": alerts.destinations.len(), "undelivered": undelivered});
     }
 }
 
 /// A number the database answers `query` with; null when it cannot be read now.
-fn count(shared: &Shared, query: &str) -> Option<i64> {
-    (shared.history.database())
+fn count(history: &History, query: &str) -> Option<i64> {
+    (history.database())
         .query_row(query, [], |row| row.get(0))
         .ok()
 }
 
-fn storage(shared: &Shared) -> Value {
-    let sum = |table: &str| {
+fn storage(history: &History, folder: &Path) -> Value {
+    let sum = |files: &str| {
         count(
-            shared,
-            &format!("SELECT coalesce(sum(bytes),0) FROM {table}"),
+            history,
+            &format!("SELECT coalesce(sum(bytes),0) FROM {files}"),
         )
     };
-    let (builds, recordings, videos) = (sum("builds"), sum("recordings"), sum("flow_videos"));
-    let database = shared.history.size_bytes();
+    let (builds, recordings) = (sum("builds"), sum("recordings"));
+    // A video whose file was removed to make room keeps its row, and its size, with the run.
+    let videos = sum("flow_videos WHERE file IS NOT NULL");
+    let database = history.size_bytes();
     let used = (builds.zip(recordings).zip(videos))
         .map(|((builds, recordings), videos)| builds + recordings + videos)
         .and_then(|files| u64::try_from(files).ok())
@@ -62,7 +65,7 @@ fn storage(shared: &Shared) -> Value {
     json!({
         "builds_bytes": builds, "recordings_bytes": recordings, "run_videos_bytes": videos,
         "database_bytes": database, "used_bytes": used,
-        "free_bytes": free(shared.state.path()),
+        "free_bytes": free(folder),
     })
 }
 
@@ -247,6 +250,26 @@ mod tests {
         let mut out = Vec::new();
         write_work(status, 1_000_000, &mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn storage_leaves_out_run_videos_whose_files_were_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), 1_800_000_000).unwrap();
+        (history.database())
+            .execute_batch(
+                "INSERT INTO flow_runs(id,owner,author,client,reset_requested,created_at,updated_at)
+                 VALUES('run-1','qa','QA','test',0,1,1);
+                 INSERT INTO flow_cases(run_id,idx,name,status,result)
+                 VALUES('run-1',0,'Book a cabin','passed','{}'),('run-1',1,'Sign in','passed','{}');
+                 INSERT INTO flow_videos(run_id,idx,meta,file,bytes)
+                 VALUES('run-1',0,'{}','kept',2048),('run-1',1,'{}',NULL,4096);",
+            )
+            .unwrap();
+        let storage = storage(&history, folder.path());
+        assert_eq!(storage["run_videos_bytes"], 2048);
+        let database = storage["database_bytes"].as_u64().unwrap();
+        assert_eq!(storage["used_bytes"], 2048 + database);
     }
 
     #[test]

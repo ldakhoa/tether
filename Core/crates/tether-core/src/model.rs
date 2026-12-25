@@ -119,12 +119,6 @@ impl SharedCacheStatus {
             Self::RestartNeeded => "restart_needed",
         }
     }
-
-    pub fn parse(word: &str) -> Option<Self> {
-        [Self::Present, Self::Missing, Self::RestartNeeded]
-            .into_iter()
-            .find(|status| status.as_str() == word)
-    }
 }
 
 /// What an Apple simulator's host knows about how it runs. Every field keeps its default for a
@@ -938,15 +932,6 @@ pub struct EncodedScreenshot {
     /// native resolution.
     pub point_size: Size,
     pub scale: f64,
-}
-
-impl EncodedScreenshot {
-    pub fn native_pixel_size(&self) -> (u32, u32) {
-        (
-            (self.point_size.width * self.scale).round() as u32,
-            (self.point_size.height * self.scale).round() as u32,
-        )
-    }
 }
 
 // MARK: Diagnostics
