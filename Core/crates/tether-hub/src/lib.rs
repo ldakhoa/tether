@@ -75,6 +75,7 @@ pub use http::{MAX_CONFIG_BYTES, attachment, download_name, page_policy};
 use operations::LogLevel;
 use origin::{Origin, OriginPolicy};
 use store::StateDir;
+pub use uploads::RATE_WINDOW as UPLOAD_RATE_WINDOW;
 
 /// The port the hub listens on unless told otherwise.
 pub use tether_hub_link::health::DEFAULT_PORT;
@@ -218,6 +219,9 @@ pub struct HubConfig {
     /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out from
     /// its memory. A Mac's own `--agent-devices` wins over it.
     pub agent_devices: Option<u32>,
+    /// How long the hub averages an upload's rate over before it ends one that is too slow
+    /// ([`UPLOAD_RATE_WINDOW`] unless set).
+    pub upload_window: Duration,
     /// The limits a booking and its queue keep, and what to show of the settings. A running hub
     /// follows the settings file for the limits no option or variable gave.
     pub settings: settings::Applied,
@@ -408,6 +412,7 @@ impl Hub {
             },
         )?;
         shared.mailer = mailer;
+        shared.uploads = uploads::Uploads::with_window(config.upload_window);
         shared.apply_settings(config.settings.clone());
         shared.start_launch_defaults().map_err(StartError::Config)?;
         shared.operations = operations::Operations::new(config.operations.clone());
@@ -708,6 +713,7 @@ mod tests {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: uploads::RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         }

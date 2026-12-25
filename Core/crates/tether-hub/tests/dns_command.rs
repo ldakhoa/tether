@@ -46,8 +46,9 @@ impl Operator {
     /// A lego that answers `--version` and, when asked to run, writes the arguments and the whole
     /// environment it was given to `seen`, prints something private, and fails.
     fn lego(&self) -> PathBuf {
-        self.write(
-            "lego",
+        let lego = self.dir.join("lego");
+        support::write_program(
+            &lego,
             r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
     echo 'lego version 5.10.3 test'
@@ -59,7 +60,8 @@ echo 'private diagnostic from the provider' >&2
 exit 1
 "#,
             0o700,
-        )
+        );
+        lego
     }
 
     /// A settings file. `change` edits the default fields.
@@ -336,7 +338,11 @@ fn settings_the_hub_cannot_trust_are_refused_before_lego_is_asked() {
         "cloudflare",
         ORIGIN,
         &|operator, _| {
-            operator.write("lego", "#!/bin/sh\necho 'lego version 4.0.0'\n", 0o700);
+            support::write_program(
+                &operator.dir.join("lego"),
+                "#!/bin/sh\necho 'lego version 4.0.0'\n",
+                0o700,
+            );
         },
         CLIENT,
     );

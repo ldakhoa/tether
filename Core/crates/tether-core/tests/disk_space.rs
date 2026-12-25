@@ -15,7 +15,7 @@ fn short() -> Option<String> {
 }
 
 fn app() -> Value {
-    let path = scratch_dir("disk-space").join("Sample.app");
+    let path = tether_scratch::folder("disk-space").join("Sample.app");
     std::fs::create_dir_all(&path).unwrap();
     json!({"device": "FAKE-IPHONE", "path": path})
 }

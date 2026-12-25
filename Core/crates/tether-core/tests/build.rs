@@ -31,7 +31,7 @@ struct Stub {
 /// named Notes, records its arguments, and fails, hangs or builds for over a second when asked to
 /// by marker files.
 fn stub() -> Stub {
-    let folder = scratch_dir("build");
+    let folder = tether_scratch::folder("build");
     let project = folder.join("Notes");
     std::fs::create_dir_all(project.join("Notes.xcodeproj")).unwrap();
     let products = folder.join("Products");
@@ -420,7 +420,7 @@ async fn builds_a_real_fixture_app() {
     if std::env::var("TETHER_BUILD_TESTS").as_deref() != Ok("1") {
         return;
     }
-    let folder = scratch_dir("fixture");
+    let folder = tether_scratch::folder("fixture");
     write_fixture(&folder);
     let tuist = std::env::var("TUIST").unwrap_or_else(|_| "/usr/local/bin/tuist".into());
     let generated = std::process::Command::new(&tuist)

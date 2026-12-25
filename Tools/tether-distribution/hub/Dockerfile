@@ -47,7 +47,8 @@ COPY Core Core
 COPY Tools/tether-distribution/rust-notices.mjs /tmp/rust-notices.mjs
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir /out \
- && node /tmp/rust-notices.mjs Core/Cargo.toml hub > /out/RUST-NOTICES.txt
+ && node /tmp/rust-notices.mjs Core/Cargo.toml hub "$(rustc -vV | sed -n 's/^host: //p')" \
+      > /out/RUST-NOTICES.txt
 
 # The browser client's WebAssembly, made with the wasm-bindgen tool at the exact version the
 # tether-remote-wasm crate pins (as Scripts/build-remote-core.sh does).

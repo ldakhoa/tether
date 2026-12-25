@@ -229,9 +229,14 @@ device that a lease holds gets `drain_grace` before its lease ends. When the sup
 its workers and their leases go on, and the next one follows them. One emulator stopped for lack of
 memory does not stop the service.
 
+On [a Windows PC](fleet-disposable-workers.md#a-windows-pc) the same service runs inside WSL 2, and a
+scheduled task keeps Windows from ending the distribution.
+
 A user unit cannot limit which devices its programs open. For a machine that only serves the fleet,
 `print --system` shows a system unit for an account of its own, `tether-fleet`, that may open
-`/dev/kvm` and no other device, sees no home folders and writes only to `/var/lib/tether-fleet`:
+`/dev/kvm` and no other device, sees no home folders and writes only to `/var/lib/tether-fleet`. It is
+for emulators: [containers](fleet-disposable-workers.md#android-in-a-container-without-kvm) need the
+user unit.
 
 ```sh
 tether-fleet service print --system /var/lib/tether-fleet/workers.json

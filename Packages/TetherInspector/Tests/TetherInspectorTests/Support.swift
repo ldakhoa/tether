@@ -25,8 +25,5 @@ func makeFakeSession() -> FakeSession {
 
 /// A fresh empty folder under the temporary directory.
 func makeTemporaryFolder() throws -> URL {
-    let url = FileManager.default.temporaryDirectory
-        .appending(path: "TetherInspectorTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url
+    TestFiles.folder()
 }

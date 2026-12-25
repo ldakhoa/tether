@@ -26,6 +26,7 @@ pub mod manager;
 pub mod ops;
 pub mod unit;
 pub mod workers;
+pub mod wsl;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

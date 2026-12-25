@@ -4,7 +4,8 @@ Three kinds of timing: [one confirmed tap](#one-confirmed-tap), with no model, a
 of driving an iPhone simulator and an Android emulator, [whole tasks done by an
 agent](#agent-task-timings) on an iPhone simulator, with the model's thinking included, and [the
 live mirror](#the-live-mirror): how evenly and how soon the app and the browser page show a
-device's pictures.
+device's pictures. And one count: [how many simulators fit](#slim-simulators) on a Mac when they
+start full and when they start slim.
 
 ## One confirmed tap
 
@@ -634,3 +635,37 @@ The iPhone 18 Pro Max:
 - Whether a device sends more than 60 pictures a second. The schedule and the page can show 120 on
   a 120 Hz display, which only made-up frames have done so far.
 - Other Macs. The window server's deadline was measured on one.
+
+## Slim simulators
+
+How many iPhone simulators a Mac runs before memory gets short, started full and started slim. A
+[slim simulator](devices.md#managing-simulators-and-emulators) leaves off background services that testing rarely needs, such as
+Siri, Spotlight indexing, iCloud and analytics.
+
+- A MacBook Pro with an Apple M5 Pro and 24 GB of memory, macOS 27.2.1 and Xcode 27.2, on
+  20 December 2026.
+- iPhone 17 simulators, freshly made, with no app installed or open. iOS 26.3 and iOS 27.0, both
+  with their shared cache built.
+- [`Tools/SimulatorCapacity`](../Tools/SimulatorCapacity/README.md) started them one at a time, 60
+  seconds apart, until macOS gave a memory pressure warning that lasted 10 seconds. The simulator
+  that brought the warning does not count.
+- **One run of each kind**, with the browsers closed and no build running. The memory that was free
+  before each run is in the table, because it was not the same every time.
+
+|  | iOS 26.3, full | iOS 26.3, slim | iOS 27.0, full | iOS 27.0, slim |
+| --- | ---: | ---: | ---: | ---: |
+| Simulators that fit | 2 | 4 | 1 | 2 |
+| Footprint of one simulator, median (MB) | 5,115 | 3,202 | 13,213 | 8,050 |
+| Growth of the Mac's Memory Used for one simulator, median (MB) | 2,689 | 1,653 | 8,075 | 4,210 |
+| Memory Used before the first simulator (MB) | 12,791 | 11,473 | 10,914 | 8,783 |
+| Free memory before the first simulator | 72% | 69% | 68% | 75% |
+
+- The footprint is 37% smaller on iOS 26.3 and 39% smaller on iOS 27.0. It adds up every process of
+  the simulator and counts memory that several processes share once for each of them, so it
+  compares the two ways of starting and is more than a simulator really takes from the Mac.
+- The growth of Memory Used is closer to that cost, and it moves with whatever else the Mac does in
+  the same minute. The medians leave out the simulator that brought the warning.
+- The slim run with iOS 27.0 began with more memory free than the full one, because the run before
+  it had moved about 2 GB to swap. That favors slim a little in this pair.
+- With Safari and Chrome open, the same Mac fit no full simulator with iOS 27.0 and one slim one.
+- An app under test adds its own memory, and a Mac with more memory fits more of both kinds.

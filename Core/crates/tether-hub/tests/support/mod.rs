@@ -32,16 +32,7 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
-pub fn scratch(name: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "tether-hub-test-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
+pub use tether_scratch::path as scratch;
 
 // MARK: A Mac's page server
 
@@ -542,6 +533,11 @@ impl Fleet {
         Self::start_with(name, None, None, |config| config.session_grace = grace).await
     }
 
+    /// A hub without the page that averages an upload's rate over `window`.
+    pub async fn start_with_upload_window(name: &str, window: Duration) -> Self {
+        Self::start_with(name, None, None, |config| config.upload_window = window).await
+    }
+
     async fn start_with(
         name: &str,
         web_root: Option<PathBuf>,
@@ -561,6 +557,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
@@ -784,6 +781,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
@@ -923,6 +921,16 @@ impl View {
             port: self.0.port(),
             sender,
         }
+    }
+
+    /// The same, and waits until the hub has taken the connection: an answer shows that. A test that
+    /// opens hundreds in a row can otherwise get ahead of a busy hub. The connections it has not
+    /// taken yet then fill the listen queue, and macOS resets the next one.
+    pub async fn connect_and_wait(&self) -> KeptConnection {
+        let mut connection = self.connect().await;
+        let answer = connection.send("GET", "/healthz", &[], Bytes::new()).await;
+        assert!(answer.is_some(), "the hub closed a new connection");
+        connection
     }
 }
 
@@ -1122,4 +1130,21 @@ impl Wire {
     pub async fn cut(&self) {
         self.lines.lock().await.shutdown().await;
     }
+}
+
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
+pub fn write_program(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u32) {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    std::fs::write(&draft, text).unwrap();
+    std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_file(draft).unwrap();
 }
