@@ -634,6 +634,10 @@ image where the others name a system image.
 > own in between: where KVM works, use one. See
 > [What a leased app reaches from a container](fleet-configuration.md#from-android-in-a-container).
 
+No worker does this by itself. It takes a baseline that names a container image, which only somebody
+on this machine makes with `baseline create`: neither a hub, an agent nor a target without a baseline
+can choose one.
+
 The machine needs:
 
 - **An image of Android made for containers**, for its processor, that takes the settings
