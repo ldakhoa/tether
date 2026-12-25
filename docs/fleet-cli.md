@@ -189,9 +189,9 @@ the filter for offline tests. On Linux the iOS section only warns that a Mac is 
 `tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
 emulator, aapt, system image and virtual device configuration. It does not run SDK tools,
 start adb or boot anything. A missing image or device is a warning, not a failure. On Linux
-this checks the SDK, and with `ldd` whether the machine lacks a library the emulator needs
-(`emulator_libraries`); hosting devices for people still takes a Mac. With `--serve` it says
-instead whether this machine, Linux included, could serve emulators itself: see
+this checks the SDK, and asks the system's loader whether the machine lacks a library the
+emulator needs (`emulator_libraries`); hosting devices for people still takes a Mac. With
+`--serve` it says instead whether this machine, Linux included, could serve emulators itself: see
 [An Android worker without a Mac](fleet-configuration.md#an-android-worker-without-a-mac).
 
 The common checks use `--listen`, then `TETHER_HUB_LISTEN`, then `127.0.0.1:48640`.

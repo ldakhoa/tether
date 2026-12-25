@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -245,20 +246,44 @@ impl Sdk {
     }
 }
 
+/// The system's own loader, which lists a program's libraries without starting it. `ldd` is a shell
+/// script around it: the folder it is told to look in would also decide which libraries that shell
+/// loads and runs.
+const LOADER: &str = if cfg!(target_arch = "aarch64") {
+    "/lib/ld-linux-aarch64.so.1"
+} else {
+    "/lib64/ld-linux-x86-64.so.2"
+};
+
 /// The line about libraries this machine lacks for the emulator in the SDK at `root`, if it does.
 /// `windowed` is how bad it is when only the emulator with a window cannot start.
 fn libraries(root: &Path, windowed: Status) -> Option<Check> {
-    let (status, message) = missing_libraries(root, windowed, Path::new("/usr/bin/ldd"))?;
+    if !cfg!(target_os = "linux") || !Path::new(LOADER).is_file() {
+        return None;
+    }
+    let (status, message) = missing_libraries(root, windowed, ask_loader)?;
     Some(Check::new("emulator_libraries", status, message))
 }
 
+/// What the loader says about the libraries of `program`, looking in the folders `own` first.
+fn ask_loader(program: &Path, own: &OsStr) -> Option<String> {
+    let mut command = probe::command(LOADER);
+    command
+        // What `ldd` sets. `--list` would stop at the first missing library.
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .arg("--library-path")
+        .arg(own)
+        .arg(program);
+    probe::read(&mut command, Duration::from_secs(5), 1 << 18).map(|(_, text)| text)
+}
+
 /// What the emulator lacks to start on this Linux machine. Its programs are there, but one that is
-/// linked to a missing library ends at once. `ldd` asks the loader and does not run them. `None`
-/// where nothing is missing or nothing can be asked.
-fn missing_libraries(root: &Path, windowed: Status, ldd: &Path) -> Option<(Status, String)> {
-    if !cfg!(target_os = "linux") || !ldd.is_file() {
-        return None;
-    }
+/// linked to a missing library ends at once. `None` where nothing is missing.
+fn missing_libraries(
+    root: &Path,
+    windowed: Status,
+    ask: impl Fn(&Path, &OsStr) -> Option<String>,
+) -> Option<(Status, String)> {
     let folder = root.join("emulator");
     let arch = std::env::consts::ARCH;
     let machine = folder.join(format!("qemu/linux-{arch}/qemu-system-{arch}"));
@@ -271,10 +296,8 @@ fn missing_libraries(root: &Path, windowed: Status, ldd: &Path) -> Option<(Statu
         if !executable(program) {
             return BTreeSet::new();
         }
-        let mut command = probe::command(ldd);
-        command.env("LD_LIBRARY_PATH", &own).arg(program);
-        probe::read(&mut command, Duration::from_secs(5), 1 << 18)
-            .map(|(_, text)| not_found(&text).map(str::to_owned).collect())
+        ask(program, &own)
+            .map(|text| not_found(&text).map(str::to_owned).collect())
             .unwrap_or_default()
     };
     let mut missing = lacks(&folder.join("emulator"));
@@ -304,14 +327,21 @@ fn missing_libraries(root: &Path, windowed: Status, ldd: &Path) -> Option<(Statu
     ))
 }
 
-/// The libraries `ldd` did not find: lines such as `libxkbfile.so.1 => not found`.
+/// The libraries the loader did not find: lines such as `libxkbfile.so.1 => not found`. The names
+/// come from the SDK's files and end up in a command to paste, so one that `apt` would read as an
+/// option (`-c…`) or as a package to remove (`…-`) is left out.
 fn not_found(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .filter_map(|line| line.trim().strip_suffix("=> not found"))
         .map(str::trim)
         .filter(|name| {
-            name.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            name.starts_with("lib")
+                && name.contains(".so")
+                && !name.contains("-.so")
+                && !name.ends_with('-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
         })
 }
 
@@ -350,6 +380,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_name_apt_would_read_as_something_else_is_left_out() {
+        let text = "\t-cx.conf => not found\n\tlibfoo-.so => not found\n\tlibfoo.so.1- => not found\n\
+                    \tlibfoo.so;id => not found\n\tsudo => not found\n\tlibstdc++.so.6 => not found\n";
+        assert_eq!(not_found(text).collect::<Vec<_>>(), ["libstdc++.so.6"]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn an_emulator_that_lacks_a_library_is_not_ready() {
@@ -365,13 +402,16 @@ mod tests {
         script(&root.join("emulator/emulator"), "");
         script(&root.join(&headless), "");
         // It finds everything for the launcher and lacks two for the program behind it.
-        let ldd = root.join("ldd");
-        script(
-            &ldd,
-            "#!/bin/sh\ncase \"$1\" in *-headless) printf '\\tlibxkbfile.so.1 => not found\\n\\tlibX11.so.6 => not found\\n\\tlibc.so.6 => /lib/libc.so.6 (0x1)\\n';; esac\n",
-        );
-        let look = || missing_libraries(root, Status::Warning, &ldd);
-        let (status, message) = look().unwrap();
+        let (status, message) = missing_libraries(root, Status::Warning, |program, _| {
+            Some(if program.ends_with(&headless) {
+                "\tlibxkbfile.so.1 => not found\n\tlibX11.so.6 => not found\n\
+                 \tlibc.so.6 => /lib/libc.so.6 (0x1)\n"
+                    .into()
+            } else {
+                String::new()
+            })
+        })
+        .unwrap();
         assert_eq!(status, Status::Fail);
         assert!(
             message.contains("lacks libX11.so.6, libxkbfile.so.1.")
@@ -385,16 +425,30 @@ mod tests {
             root.join(headless.trim_end_matches("-headless")),
         )
         .unwrap();
-        let everywhere = "#!/bin/sh\nprintf '\\tlibxkbfile.so.1 => not found\\n'\n";
         fs::remove_file(root.join("emulator/emulator")).unwrap();
-        script(&ldd, everywhere);
-        let (status, message) = look().unwrap();
+        let (status, message) = missing_libraries(root, Status::Warning, |_, _| {
+            Some("\tlibxkbfile.so.1 => not found\n".into())
+        })
+        .unwrap();
         assert_eq!(status, Status::Warning);
         assert!(message.contains("with a window"), "{message}");
-        script(&ldd, "#!/bin/sh\n");
-        assert_eq!(look(), None);
-        fs::remove_file(&ldd).unwrap();
-        assert_eq!(look(), None);
+        let nothing = |answer: Option<String>| {
+            missing_libraries(root, Status::Warning, |_, _| answer.clone())
+        };
+        assert_eq!(nothing(Some(String::new())), None);
+        assert_eq!(nothing(None), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_loader_lists_the_libraries_of_a_program_without_starting_it() {
+        if !Path::new(LOADER).is_file() {
+            return;
+        }
+        // Started, `ls` would list the folder of the test.
+        let text = ask_loader(Path::new("/bin/ls"), OsStr::new("/nonexistent")).unwrap();
+        assert!(text.contains("libc.so.6 => "), "{text}");
+        assert!(!text.contains("Cargo.toml"), "{text}");
     }
 
     #[test]
