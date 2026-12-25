@@ -237,7 +237,7 @@ impl Emulator {
         match self.child.try_wait() {
             Ok(Some(status)) => Some(stopped_while_starting(
                 &status.to_string(),
-                &check::acceleration_line(Path::new("/dev/kvm")),
+                &check::acceleration_line(Path::new("/dev/kvm"), None),
                 &log_tail(&self.log),
             )),
             _ => None,
@@ -678,7 +678,7 @@ pub(crate) mod tests {
     /// AVD is already on disk, announces itself like the emulator does, and then keeps running
     /// with the emulator's command line under the SDK's emulator folder, as QEMU does.
     pub fn fake_sdk_with_emulator(root: &Path, markers: &Path) -> Sdk {
-        fake_sdk_running(root, markers, r#"/bin/sh -c 'while :; do sleep 1; done'"#)
+        fake_sdk_running(root, markers, r#"/bin/bash -c 'while :; do sleep 1; done'"#)
     }
 
     /// The same, listening on its gRPC port and appending a line to `calls` for each connection
