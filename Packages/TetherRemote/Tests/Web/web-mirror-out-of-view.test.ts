@@ -287,88 +287,273 @@ test('a connection lost during a rest ends the mirror as it does a stream', asyn
   assert.equal(requests.length, 1, 'the page starts it again once it is connected');
 });
 
-for (const rests of [true, false]) {
-  test(`a quiet link ${rests ? 'does not drop' : 'drops'} the connection of a device that ${rests ? 'rests' : 'streams'}`, async (context) => {
-    let sockets = 0;
-    let answers = true;
-    const sent: { type: string }[] = [];
-    const events: Record<string, unknown>[] = [];
-    let opened!: (socket: Socket) => void;
-    const opening = new Promise<Socket>((resolve) => { opened = resolve; });
-    class Socket {
-      static OPEN = 1;
-      readyState = Socket.OPEN;
-      onmessage?: (event: { data: ArrayBuffer }) => void;
-      constructor() { sockets += 1; opened(this); }
-      close() {}
-    }
-    const deliver = (event: Record<string, unknown>) => {
-      events.push(event);
-      socket.onmessage?.({ data: new ArrayBuffer(0) });
-    };
-    setGlobals(context, {
-      WebSocket: Socket, location: { protocol: 'https:', host: 'example.com' },
-      window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
-      ResizeObserver: class { observe() {} disconnect() {} },
-      requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    });
-    context.mock.method(globalThis, 'fetch', async () => ({
-      ok: true, json: async () => ({ hostId: 'test-host', versions: { min: 1, max: 15 } }),
-    }) as unknown as Response);
-    const client = {
-      send: (message: { type: string }) => sent.push(message), receive: () => events.splice(0),
-      takeOutgoing: () => new Uint8Array(), free() {}, sendFeedback() {}, roundTripMs: () => 5,
-      ping() { if (answers) queueMicrotask(() => deliver({ type: 'pong' })); },
-    };
-    const protocol = { Client: { connect: () => client }, protocolVersion: () => 15, quarterTurns: () => 0 };
-    const connection = new Connection(protocol as never, { host: () => ({ hostId: 'test-host' }), renameHost() {} } as never);
-    let lost = 0;
-    connection.on('disconnected', () => { lost += 1; });
-    connection.start();
-    const socket = await opening;
-    context.mock.timers.enable({ apis: ['setTimeout'] });
-    const seconds = async (count: number) => {
+/** A page on a real connection to a host whose messages the test writes. */
+async function connectedPage(context: TestContext) {
+  const page = { sockets: 0, answers: true, lost: 0 };
+  const sent: { type: string; requestId?: number; deviceId?: string; streamId?: number }[] = [];
+  const events: Record<string, unknown>[] = [];
+  let opened!: () => void;
+  const opening = new Promise<void>((resolve) => { opened = resolve; });
+  let socket!: Socket;
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    onmessage?: (event: { data: ArrayBuffer }) => void;
+    onclose?: () => void;
+    constructor() { page.sockets += 1; socket = this; opened(); }
+    close() {}
+  }
+  const deliver = (event: Record<string, unknown>) => {
+    events.push(event);
+    socket.onmessage?.({ data: new ArrayBuffer(0) });
+  };
+  let refreshes: FrameRequestCallback[] = [];
+  setGlobals(context, {
+    WebSocket: Socket, location: { protocol: 'https:', host: 'example.com' },
+    window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => refreshes.push(callback), cancelAnimationFrame() {},
+    createImageBitmap: async () => ({ width: 200, height: 400, close() {} }),
+  });
+  context.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, json: async () => ({ hostId: 'test-host', versions: { min: 1, max: 15 } }),
+  }) as unknown as Response);
+  const client = {
+    send: (message: { type: string }) => sent.push(message), receive: () => events.splice(0),
+    takeOutgoing: () => new Uint8Array(), free() {}, sendFeedback() {}, roundTripMs: () => 5,
+    hostToClientUs: () => (performance.timeOrigin + performance.now()) * 1000,
+    frameDisplayed() {}, frameSkipped() {}, framesDiscarded() {}, frameDropped() {},
+    ping() { if (page.answers) queueMicrotask(() => deliver({ type: 'pong' })); },
+  };
+  const protocol = { Client: { connect: () => client }, protocolVersion: () => 15, quarterTurns: () => 0 };
+  const connection = new Connection(protocol as never, { host: () => ({ hostId: 'test-host' }), renameHost() {} } as never);
+  connection.on('disconnected', () => { page.lost += 1; });
+  connection.start();
+  await opening;
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  deliver({ type: 'established', version: 15 });
+  const starts = (deviceId = device.id) => sent.filter((message) => message.type === 'startStream' && message.deviceId === deviceId);
+  return {
+    page, sent, connection, starts,
+    mirror: () => new Mirror({
+      connection, protocol: protocol as never, codecPreference: 'mjpeg', keepsEnded: () => true,
+      canvas: {
+        width: 0, height: 0, style: {}, hidden: true,
+        getContext: () => ({ setTransform() {}, drawImage() {}, rotate() {} }),
+      } as never,
+      stage: { dataset: {}, clientWidth: 240, clientHeight: 400 } as never,
+    }),
+    /** Sends a picture of the stream and draws it. */
+    async picture(streamId: number) {
+      deliver({
+        type: 'videoFrame', streamId, keyframe: true, captureTimeUs: streamId * 33_333,
+        parameterSets: [], data: new Uint8Array(4),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const callbacks = refreshes;
+      refreshes = [];
+      for (const callback of callbacks) callback(performance.now() + 100);
+    },
+    /** Answers the latest request for a stream of the device. */
+    answer(streamId: number, deviceId = device.id) {
+      deliver({
+        type: 'reply', requestId: starts(deviceId).at(-1)!.requestId,
+        result: {
+          type: 'streamStarted',
+          info: {
+            streamId, deviceId, codec: 'mjpeg', orientation: 'portrait',
+            width: 200, height: 400, pointWidth: 360, pointHeight: 720,
+          },
+        },
+      });
+    },
+    /** Loses the connection and lets the page connect again. */
+    async reconnect() {
+      const sockets = page.sockets;
+      socket.onclose!();
+      for (let turn = 0; turn < 50 && page.sockets === sockets; turn++) {
+        context.mock.timers.tick(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(page.sockets, sockets + 1);
+      deliver({ type: 'established', version: 15 });
+    },
+    async seconds(count: number) {
       for (let step = 0; step < count * 10; step++) {
         context.mock.timers.tick(100);
         await Promise.resolve();
       }
-    };
-    deliver({ type: 'established', version: 15 });
-    const mirror = new Mirror({
-      connection, protocol: protocol as never, codecPreference: 'mjpeg', keepsEnded: () => true,
-      canvas: { getContext: () => null, style: {}, hidden: true } as never,
-      stage: { dataset: {}, clientWidth: 240, clientHeight: 400 } as never,
-    });
+    },
+  };
+}
+
+for (const rests of [true, false]) {
+  test(`a quiet link ${rests ? 'does not drop' : 'drops'} the connection of a device that ${rests ? 'rests' : 'streams'}`, async (context) => {
+    const { page, sent, connection, answer, seconds, ...made } = await connectedPage(context);
+    const mirror = made.mirror();
     const shown = mirror.show(device.id, device);
-    const request = sent.find(({ type }) => type === 'startStream') as unknown as { requestId: number };
-    deliver({
-      type: 'reply', requestId: request.requestId,
-      result: {
-        type: 'streamStarted',
-        info: {
-          streamId: 1, deviceId: device.id, codec: 'mjpeg', orientation: 'portrait',
-          width: 200, height: 400, pointWidth: 360, pointHeight: 720,
-        },
-      },
-    });
+    answer(1);
     await shown;
     sent.length = 0;
     if (rests) mirror.setInView(false);
     await seconds(HIDDEN_RELEASE_MS / 1000 + 5);
-    answers = false;
+    page.answers = false;
     await seconds(6);
-    assert.equal(lost, rests ? 0 : 1);
+    assert.equal(page.lost, rests ? 0 : 1);
     if (rests) {
-      answers = true;
+      page.answers = true;
       await seconds(60);
-      assert.equal(lost, 0);
-      assert.equal(sockets, 1);
+      assert.equal(page.lost, 0);
+      assert.equal(page.sockets, 1);
       assert.deepEqual(sent.map(({ type }) => type), ['stopStream'], 'no session is ended, held longer or taken over');
     }
     mirror.destroy();
     connection.leave();
   });
 }
+
+const slow = { ...device, id: 'DEV-2', name: 'Slow iPhone' } as Device;
+
+for (const [what, leave] of [
+  ['is taken off the canvas', (mirror: Mirror) => mirror.destroy()],
+  ['rests too', () => {}],
+] as const) {
+  for (const pictured of [true, false]) {
+    test(`a device ${pictured ? 'with' : 'without'} a picture comes back while another one, slow to start, ${what}`, async (context) => {
+      const { sent, connection, answer, picture, seconds, starts, ...made } = await connectedPage(context);
+      const mirror = made.mirror();
+      const shown = mirror.show(device.id, device);
+      answer(1);
+      await shown;
+      if (pictured) await picture(1);
+      const status = pictured ? 'live' : 'starting';
+      assert.equal(mirror.status, status);
+      const other = made.mirror();
+      void other.show(slow.id, slow);
+      mirror.setInView(false);
+      other.setInView(false);
+      await seconds(HIDDEN_RELEASE_MS / 1000);
+      leave(other);
+      mirror.setInView(true);
+      await seconds(1);
+      assert.equal(mirror.status, status);
+      assert.equal(starts(slow.id).length, 1);
+      assert.equal(starts().length, 2, 'the host has not answered for the other device, and this one is in view');
+      answer(2);
+      await seconds(1);
+      assert.equal(mirror.streamId, 2);
+
+      // The answer that nobody waits for any more ends that stream, and only that one.
+      answer(3, slow.id);
+      await seconds(1);
+      assert.deepEqual(sent.filter(({ type }) => type === 'stopStream').map(({ streamId }) => streamId), [1, 3]);
+      other.destroy();
+      mirror.destroy();
+      connection.leave();
+    });
+  }
+}
+
+test('devices that come back never ask for more streams at once than the host starts', async (context) => {
+  const { connection, answer, picture, seconds, sent, ...made } = await connectedPage(context);
+  const ids = Array.from({ length: 9 }, (_, index) => `DEV-${index + 1}`);
+  const mirrors = ids.map(() => made.mirror());
+  const shown = mirrors.map((mirror, index) => mirror.show(ids[index], { ...device, id: ids[index] }));
+  ids.forEach((id, index) => answer(index + 1, id));
+  await Promise.all(shown);
+  for (const index of ids.keys()) await picture(index + 1);
+  assert.ok(mirrors.every(({ status }) => status === 'live'));
+  const others = ['SLOW-1', 'SLOW-2'].map((id) => {
+    const mirror = made.mirror();
+    void mirror.show(id, { ...device, id });
+    return mirror;
+  });
+  for (const mirror of mirrors) mirror.setInView(false);
+  await seconds(HIDDEN_RELEASE_MS / 1000);
+  for (const mirror of others) mirror.destroy();
+  sent.length = 0;
+  for (const mirror of mirrors) mirror.setInView(true);
+  await seconds(1);
+  const asked = () => sent.filter(({ type }) => type === 'startStream').map(({ deviceId }) => deviceId);
+  assert.deepEqual(asked(), ids.slice(0, 7), 'the two slow ones take two of the nine places');
+  answer(21, ids[0]);
+  await seconds(1);
+  assert.deepEqual(asked(), ids.slice(0, 8));
+  answer(22, ids[1]);
+  await seconds(1);
+  assert.deepEqual(asked(), ids);
+  for (const mirror of mirrors) mirror.destroy();
+  connection.leave();
+});
+
+for (const [what, slowIds] of [
+  ['a place', Array.from({ length: 9 }, (_, index) => `SLOW-${index + 1}`)],
+  ['its own abandoned start', []],
+] as const) {
+  test(`a device that waits for ${what} stops waiting when the connection is lost`, async (context) => {
+    const { page, connection, answer, seconds, starts, reconnect, ...made } = await connectedPage(context);
+    const mirror = made.mirror();
+    const shown = mirror.show(device.id, device);
+    answer(1);
+    await shown;
+    mirror.setInView(false);
+    await seconds(HIDDEN_RELEASE_MS / 1000);
+    const others = slowIds.map((id) => {
+      const other = made.mirror();
+      void other.show(id, { ...device, id });
+      return other;
+    });
+    mirror.setInView(true);
+    if (!slowIds.length) {
+      mirror.setInView(false);
+      await seconds(HIDDEN_RELEASE_MS / 1000);
+      mirror.setInView(true);
+    }
+    await seconds(1);
+    const asked = starts().length;
+    assert.equal(asked, slowIds.length ? 1 : 2, 'the last return still waits');
+
+    await reconnect();
+    await seconds(5);
+    assert.equal(page.lost, 1);
+    assert.equal(mirror.status, 'ended');
+    assert.equal(mirror.endedByConnection, true);
+    assert.equal(starts().length, asked, 'neither the lost connection nor the next one is asked');
+
+    // The page shows the device again on the new connection, with nothing left to wait for.
+    const again = mirror.show(device.id, device);
+    assert.equal(starts().length, asked + 1);
+    answer(1);
+    await again;
+    assert.equal(mirror.streamId, 1);
+    for (const other of others) other.destroy();
+    mirror.destroy();
+    connection.leave();
+  });
+}
+
+test('a device that leaves and comes back twice while it starts asks for one stream at a time', async (context) => {
+  const { connection, answer, seconds, starts, ...made } = await connectedPage(context);
+  const mirror = made.mirror();
+  const shown = mirror.show(device.id, device);
+  answer(1);
+  await shown;
+  for (let visit = 0; visit < 2; visit++) {
+    mirror.setInView(false);
+    await seconds(HIDDEN_RELEASE_MS / 1000);
+    mirror.setInView(true);
+    await seconds(1);
+  }
+  assert.equal(starts().length, 2, 'the second return waits for the answer to the first');
+  answer(2);
+  await seconds(1);
+  assert.equal(starts().length, 3);
+  answer(3);
+  await seconds(1);
+  assert.equal(mirror.streamId, 3);
+  mirror.destroy();
+  connection.leave();
+});
 
 test('the area a device is watched in reaches past its edges', (context) => {
   type Report = (entries: { isIntersecting: boolean }[]) => void;

@@ -908,7 +908,7 @@ export class Mirror {
     return this.#previewOnly || (this.#connection.protocolVersion >= PREVIEW_VERSION && Boolean(this.#keepsEnded?.()));
   }
 
-  async show(deviceId: string, device: Device | null = null, previewOnly = false): Promise<void> {
+  async show(deviceId: string, device: Device | null = null, previewOnly = false, returning = false): Promise<void> {
     this.#previewOnly = previewOnly;
     const switching = deviceId !== this.deviceId;
     this.#switchingDevice = switching && this.status === 'live' && this.#stage.id === 'stage';
@@ -958,7 +958,7 @@ export class Mirror {
     try {
       await this.#connection.startStream(
         { deviceId, maxFps: this.#streamFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
-        start.signal, (info) => this.#started(info), foreground,
+        start.signal, (info) => this.#started(info), foreground, returning,
       );
     } catch (error) {
       if (!start.signal.aborted) this.#end(errorMessage(error));
@@ -1071,7 +1071,7 @@ export class Mirror {
     if (!this.#resting || !deviceId) return;
     if (!this.#canRestart(deviceId)) this.stop(true);
     else if (this.#stale) void this.#restartBehindPicture(deviceId);
-    else void this.show(deviceId, this.#device, this.#passiveRestart());
+    else void this.show(deviceId, this.#device, this.#passiveRestart(), true);
   }
 
   async #restartBehindPicture(deviceId: string): Promise<void> {
@@ -1086,7 +1086,7 @@ export class Mirror {
           deviceId, maxFps: this.#streamFps, maxLongSide: this.#requestedLongSide, codecs,
           ...(this.#passiveRestart() && { previewOnly: true }),
         },
-        start.signal, (info) => this.#restarted(info), this.#stage.id === 'stage',
+        start.signal, (info) => this.#restarted(info), false, true,
       );
     } catch (error) {
       if (!start.signal.aborted) this.#end(errorMessage(error));
