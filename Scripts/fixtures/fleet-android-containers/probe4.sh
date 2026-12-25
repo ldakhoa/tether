@@ -27,7 +27,7 @@ PY
 sh_() { timeout 40 "$adb" -s "$s" shell "$1" 2>&1; }
 A=com.example.lakeside
 snap() { sudo -n sysctl -a 2>/dev/null | grep -vE 'random|fs\.(inode|dentry|file|quota|aio)|ns_last_pid|net\.|sched_domain|perf_cpu|numa_bal' | sort > "$1.ctl"
-  sudo -n find /sys -xdev \( -type f -o -type d \) -not -path '/sys/devices/virtual/*' -not -path '/sys/fs/cgroup/*' -not -path '/sys/module/*' -not -path '/sys/fs/ext4/*' -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.sys"
+  sudo -n find /sys -xdev \( -type f -o -type d \) -not -path '/sys/devices/virtual/*' -not -path '/sys/fs/cgroup/*' -not -path '/sys/module/*/sections/*' -not -path '/sys/fs/ext4/*' -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.sys"
   sudo -n find /sys/devices/virtual /sys/kernel/tracing -maxdepth 4 -type f -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.more"; ls -l /dev | sort > "$1.dev"; }
 boot="androidboot.redroid_width=1080 androidboot.redroid_height=2340 androidboot.redroid_dpi=440 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true ro.adb.secure=1 ro.debuggable=0"
 A=com.example.lakeside
@@ -40,17 +40,18 @@ rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount 
 for way in all; do
   { echo "on early-init"; for d in kernel vm fs dev debug; do rule /proc/sys/$d; done; rule /proc/sysrq-trigger
     f=/proc/sys/vm/mmap_rnd_bits; echo "    mount none $f $f bind"; echo "    mount none none $f remount bind rw"
-    echo "    mount none none /sys remount bind ro"; echo; } > "$work/first.rc"; cat "$work/first.rc"
+    for d in /sys/power /sys/module /sys/firmware; do rule $d; done; echo; } > "$work/first.rc"; cat "$work/first.rc"
   sudo -n dmesg -C; echo "=== $way"
   if begin p1 "${base[@]}" "$image" $boot; then
     snap "$work/b"
-    for k in ctl sys; do echo "== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' | head -40; done
+    for k in ctl sys; do echo "== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/|xt_nat|nf_conn|/sys/module/[^/]*$|holders' | head -40; done
     root 'cat /proc/1/cmdline | tr "\0" " "; echo; grep -E " /(sys|proc)" /proc/mounts; [ -w /proc/sys/kernel/modprobe ] && echo OPEN; [ -w /sys/power/state ] && echo OPEN; find /sys -xdev -type f -perm -0002 | head'
     relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK" | tail -1; sh_ "am start -n $A/.MainActivity" >/dev/null; sleep 4
     sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
     root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
   fi
   sudo -n dmesg | grep -E 'init:.*(mount|early-init|/proc/sys|/sys/)' | cut -c1-200 | head -50
+  echo "loops $(losetup -a | wc -l)"
   docker rm -f -v p1 >/dev/null
-done
+done; sleep 2; echo "loops after $(losetup -a | wc -l)"
 exit 0
