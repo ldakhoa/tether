@@ -647,6 +647,9 @@ The unit gets only these variables, from the environment of the command that ins
 keeps its absolute folders and is left out when none is left. `install` names each other `TETHER_…`
 variable it leaves out.
 
+- For a Mac's service, the [network's own proxy](fleet-proxy.md#out-through-a-forward-proxy):
+  `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lowercase. One whose address holds a user name
+  or password is left out and named.
 - Locations: `PATH`, `LANG`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`,
   `XDG_CACHE_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `ANDROID_USER_HOME`,
   `ANDROID_EMULATOR_HOME`, `ANDROID_SDK_HOME`, `ANDROID_ADB_SERVER_PORT`, `JAVA_HOME`,
@@ -901,6 +904,7 @@ failed, and for `status` when the devices should be lent and are not; 2 for a wr
 | `TETHER_HUB_RUN_TOKEN` | none | A separate Build write token with which `flow run` records its results. Without it a run is not recorded. |
 | `TETHER_HUB_ADMIN_TOKEN`, `TETHER_HUB_ADMIN_TOKEN_FILE` | none | The [administrator token](fleet-hub.md#from-another-computer) of `tether-fleet admin`, or the private file (`chmod 600`, yours alone) that holds it. No other command uses them. |
 | `TETHER_FLEET_HEADERS_FILE` | none | A private JSON file (`chmod 600`) of at most 8 headers an access proxy in front of the hub asks for, sent with every request and WebSocket to the hub. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs). |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | none | The network's own HTTP proxy, through which the hub is reached, and what to reach without it. See [Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy). |
 | `TETHER_FLEET_SESSION` | set by `tether-fleet run` | The ID of the held device session, given to the test command that `run` starts. |
 | `--run <id>`, `TETHER_FLEET_RUN` | [from CI](fleet-cli.md#group-a-jobs-bookings), else none | The run that `bookings create`, `device connect` and the MCP server put their bookings into, so that `bookings close-run` ends them together. An ID from `bookings new-id`. `--run` wins over the variable, and the variable over CI. `--no-run` books without one. |
 | `--agent-label <text>`, `TETHER_FLEET_AGENT` | the MCP client's name, else none | Which agent or script this is, 1 to 80 printable characters. The hub shows it to you and to administrators beside the booking or hold. It grants nothing. |
