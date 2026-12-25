@@ -56,3 +56,43 @@ test('a command that has to wait says what it waits for', { skip: process.platfo
     assert.equal(await ended, 0)
     assert.equal(printed, 'ran\n')
 })
+
+
+test('a quick job runs beside a heavy one, within its time', { skip: process.platform !== 'darwin' }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'tether-heavy-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const wrapper = fileURLToPath(new URL('../heavy.sh', import.meta.url))
+    const env = {
+        HOME: dir, PATH: process.env.PATH, TETHER_HEAVY_LOCK: join(dir, 'lock'),
+        TETHER_HEAVY_WAIT_SECONDS: '0', TETHER_HEAVY_QUICK_LEVEL: '9',
+    }
+    const run = (args, more = {}) => spawnSync(wrapper, args,
+        { encoding: 'utf8', timeout: 20000, env: { ...env, ...more } })
+
+    const heavy = spawn(wrapper, ['sh', '-c', 'echo started; read line'], { env })
+    t.after(() => heavy.kill())
+    await new Promise(resolve => heavy.stdout.once('data', resolve))
+    assert.equal(run(['--try', 'echo', 'ran']).status, 75, 'the build lock is held')
+
+    const quick = run(['--quick', wrapper, 'sh', '-c', 'echo "$TETHER_HEAVY_HELD"; exit 23'])
+    assert.equal(quick.status, 23, quick.stderr)
+    assert.equal(quick.stdout, '1\n')
+
+    // Too long: it ends with what it started, and says so.
+    const late = run(['--quick', 'sh', '-c', 'sleep 60 & echo $!; wait'], { TETHER_HEAVY_QUICK_SECONDS: '1' })
+    assert.equal(late.status, 124)
+    assert.match(late.stderr, /run it again without --quick/)
+    assert.throws(() => process.kill(Number(late.stdout), 0), { code: 'ESRCH' })
+
+    // Short of memory, it joins the queue of the heavy commands.
+    const queued = spawn(wrapper, ['--quick', 'echo', 'ran'], { env: { ...env, TETHER_HEAVY_QUICK_LEVEL: '0' } })
+    let printed = ''
+    queued.stdout.on('data', data => { printed += data })
+    const ended = new Promise(resolve => queued.once('close', resolve))
+    await sleep(500)
+    assert.equal(printed, '')
+    heavy.stdin.end('\n')
+    assert.equal(await ended, 0)
+    assert.equal(printed, 'ran\n')
+    assert.equal(run(['--quick']).status, 64)
+})
