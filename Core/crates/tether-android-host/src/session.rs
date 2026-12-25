@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -100,6 +101,9 @@ pub struct AndroidSession {
     ui: tokio::sync::Mutex<()>,
     /// How old a key may get before Android drops it.
     stale_after: Duration,
+    /// How many characters the next `input text` is given. The first one types a single character,
+    /// because the keyboard app may only start with it, on a device that is still busy starting.
+    keys_at_once: AtomicUsize,
 }
 
 /// Android's own limit. `input` says nothing of a dropped key and succeeds.
@@ -176,6 +180,7 @@ impl AndroidSession {
                 ..State::default()
             })),
             stale_after: STALE_KEY,
+            keys_at_once: AtomicUsize::new(1),
         })
     }
 
@@ -217,12 +222,14 @@ impl AndroidSession {
     }
 
     /// Runs an `input` command that types. Its keys carry the time it started and are taken one
-    /// after the other, so one that ends within the limit had no key dropped for its age.
-    async fn check_keys(&self, command: &str, operation: &str) -> DeviceResult<()> {
+    /// after the other, so one that ends within the limit had no key dropped for its age. Returns
+    /// how long it took.
+    async fn check_keys(&self, command: &str, operation: &str) -> DeviceResult<Duration> {
         let started = Instant::now();
         self.check(command, operation).await?;
-        if started.elapsed() < self.stale_after {
-            return Ok(());
+        let took = started.elapsed();
+        if took < self.stale_after {
+            return Ok(took);
         }
         Err(DeviceError::TimedOut(format!(
             "Android to take the keys, which it drops when they are {} seconds old",
@@ -834,14 +841,19 @@ impl DeviceSession for AndroidSession {
                     .map_err(|error| not_arrived(typed, total, error))?;
                 typed += 1;
             }
-            for (command, piece) in parse::text_commands(line)
-                .into_iter()
-                .zip(text_pieces(line))
-            {
-                self.check_keys(&command, "typing")
+            let line: Vec<char> = line.chars().collect();
+            let mut rest = line.as_slice();
+            while !rest.is_empty() {
+                let (command, length) =
+                    parse::text_command(rest, self.keys_at_once.load(Ordering::Relaxed));
+                let took = self
+                    .check_keys(&command, "typing")
                     .await
                     .map_err(|error| not_arrived(typed, total, error))?;
-                typed += piece;
+                self.keys_at_once
+                    .store(keys_at_once(length, took), Ordering::Relaxed);
+                typed += length;
+                rest = &rest[length..];
             }
         }
         Ok(())
@@ -1756,24 +1768,12 @@ fn is_exact_package(package: &str) -> bool {
         })
 }
 
-/// How many characters each `input text` command of `line` types, in the order of
-/// [`parse::text_commands`].
-fn text_pieces(line: &str) -> Vec<usize> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut pieces = Vec::new();
-    for run in chars.chunks(parse::TEXT_COMMAND_LENGTH) {
-        let run: String = run.iter().collect();
-        let parts: Vec<&str> = run.split("%s").collect();
-        for (index, part) in parts.iter().enumerate() {
-            let length = usize::from(index > 0)
-                + part.chars().count()
-                + usize::from(index < parts.len() - 1);
-            if length > 0 {
-                pieces.push(length);
-            }
-        }
-    }
-    pieces
+/// How many characters the next `input text` is given after one that typed `keys` in `took`: as many
+/// as should take half the time after which Android drops them.
+fn keys_at_once(keys: usize, took: Duration) -> usize {
+    let each = took.as_secs_f64() / keys.max(1) as f64;
+    let fit = STALE_KEY.as_secs_f64() / 2.0 / each.max(0.001);
+    (fit as usize).clamp(1, parse::TEXT_COMMAND_LENGTH)
 }
 
 /// The verdict on text that did not all arrive.
@@ -2310,8 +2310,26 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             typed,
-            ["input text 'a%sb'", "input keyevent 66", "input text 'c'"]
+            [
+                "input text 'a'",
+                "input text '%sb'",
+                "input keyevent 66",
+                "input text 'c'"
+            ]
         );
+    }
+
+    #[test]
+    fn a_slow_device_is_given_fewer_characters_at_once() {
+        let after = |keys, millis| keys_at_once(keys, Duration::from_millis(millis));
+        assert_eq!(after(1, 0), 10);
+        assert_eq!(after(1, 300), 10);
+        // The keyboard app answers late: Android waits 2.5 seconds for each key.
+        assert_eq!(after(1, 2_500), 2);
+        assert_eq!(after(2, 5_000), 2);
+        assert_eq!(after(1, 9_000), 1);
+        // It has started.
+        assert_eq!(after(2, 400), 10);
     }
 
     #[tokio::test]
@@ -2333,8 +2351,9 @@ pub(crate) mod tests {
         let (session, adb) = session_with(|_| Reply::ok(""), Some(port), None).await;
         session.type_text("someone@example.com").await.unwrap();
         assert!(calls.lock().unwrap().is_empty());
-        assert!(adb.saw("input text 'someone@ex'"));
-        assert!(adb.saw("input text 'ample.com'"));
+        for piece in ["'s'", "'omeone@exa'", "'mple.com'"] {
+            assert!(adb.saw(&format!("input text {piece}")), "{piece}");
+        }
     }
 
     #[tokio::test]

@@ -4,14 +4,20 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { APP } from './fleet.mjs'
-import { until } from './steps.mjs'
+import { shownWords, until } from './steps.mjs'
 
 const REPOSITORY = new URL('../../../', import.meta.url).pathname
 const TYPED = 'someone@example.com'
+/// The button of Android's question about an app that does not respond.
+const WAIT = 'android:id/aerr_wait'
 
 const flow = (name, ...steps) => `version: 1\nname: ${name}\nsteps:\n${steps.map(step => `  - ${step}\n`).join('')}`
 export const SIGN_IN = flow('Fill in the form', `launch: ${APP}`, 'visible: {label: Sign in, within: 60}',
     'tap: {label: Email}', `type: ${TYPED}`)
+/// What Android says about its keyboard and about programs that do not answer.
+const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
+    'dumpsys input_method | grep -m6 -E "mCurFocusedWindow=|mInputShown=|mBoundToMethod|mCurMethodId=|mVisibleBound"; ' +
+    'logcat -d -t 6000 | grep -iE "Timeout waiting for IME|ANR in|not responding|am_kill|Killing|Force stopping|has died|installPackage|inputmethod.*(Start proc|died)|Fatal signal|FATAL" | cut -c1-200 | tail -n 14'
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
@@ -64,6 +70,8 @@ export async function flows(fleet, steps, { apk }) {
     })
 
     await steps.run('ci-fail', 'a second CI job whose expectation fails ends with 1 and says which', { needs: ['ready', 'login'] }, async () => {
+        // The job waits five minutes for a device at most, and a slow machine needs longer to start one.
+        await fleet.ready(1)
         const job = await action(fleet, 'ci-fail', {
             FLOWS: join(fleet.folder, 'missing.yaml'), ...fleet.build ? { BUILD: fleet.build } : { UPLOAD: apk },
         })
@@ -73,6 +81,34 @@ export async function flows(fleet, steps, { apk }) {
         assert.match(job.junit, /step 3 \(visible\)/)
         return 'exit 1, JUnit: 1 failure that names the step'
     })
+}
+
+/// Runs a flow on a leased device. When it fails, the error says what the device shows and what
+/// Android wrote about its keyboard, because the worker tells a customer only that a step failed.
+///
+/// On a slow machine Android asks whether to wait for one of its own apps, and that covers the app of
+/// the flow. A customer waits and goes on, so this does too. Returns what was asked.
+export async function runFlow(fleet, name, file) {
+    const notes = []
+    for (let left = 5; ; left--) {
+        try {
+            await fleet.device(name, ['flow', file])
+            return notes
+        } catch (error) {
+            const { text } = await fleet.device(name, ['elements'], { status: null })
+            await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
+            const words = shownWords(text)
+            if (left && words.includes(WAIT)) {
+                await fleet.device(name, ['tap', '--id', WAIT])
+                notes.push(`Android asked, and was told to wait: ${words.join(' | ').slice(0, 300)}`)
+                continue
+            }
+            const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
+                .catch(other => other.message)
+            const screen = (words.join(' | ') || text).slice(0, 700)
+            throw new Error(`${error.message.slice(0, 900)}\non the screen:\n${screen}\nin Android:\n${android.slice(-2200)}`)
+        }
+    }
 }
 
 /// A lease by hand: what the device holds, what it takes, and what it refuses.
@@ -90,13 +126,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
-        try {
-            await fleet.device(name, ['flow', file])
-        } catch (error) {
-            const { text } = await fleet.device(name, ['elements'], { status: null })
-            await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
-            throw new Error(`${error.message}\non the screen:\n${text.slice(0, 1500)}`)
-        }
+        const notes = await runFlow(fleet, name, file)
         const { text } = await fleet.device(name, ['elements'])
         assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
         const picture = join(fleet.logs, 'typed.png')
@@ -104,7 +134,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         const bytes = readFileSync(picture)
         assert.equal(bytes.subarray(1, 4).toString(), 'PNG')
         assert.ok(bytes.length > 10_000, 'the picture is empty')
-        return `picture of ${Math.round(bytes.length / 1024)} KB`
+        return [`picture of ${Math.round(bytes.length / 1024)} KB`, ...notes].join('\n')
     })
     // Not every check has such a build.
     if (foreignApk) await steps.run('wrong-abi', `a build for ${foreignAbi} alone is refused before the install`, { needs: ['clean'] }, async () => {
@@ -161,7 +191,7 @@ export async function revoked(fleet, steps) {
         const token = await fleet.createToken('Revoked', { write: false, devices: true })
         await fleet.ready(1)
         await fleet.connect('revoked', { token })
-        await fleet.device('revoked', ['elements'], { token })
+        await fleet.answers('revoked', { token })
         const { tokens } = await fleet.json(fleet.hub(['token', 'list', '--json']))
         const { id } = tokens.find(entry => entry.label === 'Revoked')
         await fleet.hub(['token', 'revoke', '--yes', '--', id])

@@ -2,12 +2,24 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlowCapture, STEP_LIMIT, canClearApp, flowFile, flowInput, flowSteps, inputNameError } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, Press } from '../../Web/src/lib/flowCapture.ts';
-import { finishPass, inputNames, matchPress, replayFlow } from '../../Web/src/lib/flowReplay.ts';
+import { finishPass, freshDeviceCommand, inputNames, matchPress, replayFlow } from '../../Web/src/lib/flowReplay.ts';
 import { repairIds } from '../../Web/src/lib/flowRepairs.ts';
 import { OfflineMonitor } from '../../Web/src/lib/offline.ts';
 import { holdStream, isStreamHeld, noteRestart } from '../../Web/src/lib/streamHold.ts';
 import type { Progress, ReplayStep } from '../../Web/src/lib/flowReplay.ts';
 import type { ElementTree, RemoteResult, TreeElement } from '../../Web/src/types.ts';
+
+test('Fresh-device verification uses only the selected build or platform and named inputs', () => {
+  const file = { name: 'test-01.yaml', secrets: ['ACCOUNT_PIN'] };
+  assert.equal(freshDeviceCommand(file, 42, 'ios', false),
+    'tether-fleet flow run test-01.yaml --hub "$TETHER_HUB_URL" --build 42 --parallel 1 --reset device --secret ACCOUNT_PIN');
+  assert.equal(freshDeviceCommand(file, undefined, 'android', true),
+    'tether-fleet flow run test-01.yaml --hub "$TETHER_HUB_URL" --platform android --parallel 1 --reset device --allow-clear-state --secret ACCOUNT_PIN');
+  assert.equal(freshDeviceCommand(file, null, 'ios', false), null);
+  assert.equal(freshDeviceCommand(file, undefined, undefined, false), null);
+  assert.equal(freshDeviceCommand({ ...file, name: 'a b.yaml' }, 42, 'ios', false), null);
+  assert.equal(freshDeviceCommand({ ...file, secrets: ['Field Name'] }, 42, 'ios', false), null);
+});
 
 const screen: CaptureScreen = { deviceId: 'phone', streamId: 1, pointWidth: 100, pointHeight: 200, orientation: 'portrait' };
 const button: TreeElement = { role: 'button', identifier: 'save', path: '0.1', frame: { x: 10, y: 10, width: 30, height: 30 }, children: [] };
@@ -41,6 +53,7 @@ function run(steps: ReplayStep[], respond?: (call: Call) => RemoteResult | Promi
 for (const [code, message] of [
   ['paste-unchanged', 'The focused field did not change after Paste. Check the field before trying again.'],
   ['typing-unchanged', 'The focused field did not change after typing. Check the field before trying again.'],
+  ['typing-unfocused', 'No field in the page took the typed text. Tap the field before typing into it.'],
   ['typing-focus', 'Focus a field in an app enabled for direct typing on this Mac.'],
   ['typing-unsupported', 'Direct typing requires a native text field or text view.'],
   ['typing-unavailable', 'Launch the app through Tether and focus an editable field for direct typing.'],

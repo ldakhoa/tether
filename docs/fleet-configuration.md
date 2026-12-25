@@ -759,7 +759,11 @@ users you trust. What a leased app reaches is another matter, below.
 
 `TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
 without it the tree comes from `uiautomator`. On Linux, emulators draw in software
-(`swiftshader`) unless a lease asks for the host's graphics.
+(`lavapipe`) unless a lease asks for the host's graphics. The emulator package brings Lavapipe
+with it, so the machine needs no graphics packages. Emulator 36.4.9 made it the default for
+software drawing, and the workers are checked with 37.3.10: update an older emulator. When an
+emulator crashes, the kernel writes no core dump of it, which would hold gigabytes of the guest's
+memory.
 
 ### What a leased app can reach
 

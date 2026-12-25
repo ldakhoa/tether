@@ -13,7 +13,7 @@ import { tapReasons, watchScroll } from '../lib/flowTaps.ts';
 import { holdStream } from '../lib/streamHold.ts';
 import type { ElementTree, Rect } from '../types.ts';
 import { copyText, saveBlob } from '../lib/saving.ts';
-import { readTree } from '../lib/flowReplay.ts';
+import { freshDeviceCommand, readTree } from '../lib/flowReplay.ts';
 import type { Pass, ReplayNetwork, Verification } from '../lib/flowReplay.ts';
 import { ReplayFlow } from './ReplayFlow.tsx';
 import { STEP_PAGE, StepImage, StepPages, StepRange, stepTitle } from './FlowPictures.tsx';
@@ -475,6 +475,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     const actions = additions ? selection.steps.map(step => isPress(step) ? withChecks(step, additions) : step) : selection.steps;
     return flowFile(name, tags, actions, launch, clear, selection.rotation, capture.fields);
   }, [reviewing, remaining, name, tags, selection, launch, clear, additions, capture]);
+  const canReset = useMemo(() => page === 'verify' && canClear && (clear || (remaining > 0
+    && !flowFile(name, tags, selection.steps, launch, true, selection.rotation, capture.fields).tooLarge)),
+  [page, canClear, clear, remaining, name, tags, selection, launch, capture]);
   const showExport = async () => {
     if (automatic && !await automatic.check()) return;
     setExportNotice(''); setIncludeChanges(false); setPage('export'); };
@@ -669,6 +672,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       {replay && canReplay && <Sheet title={page === 'match' ? 'Match Controls' : 'Verify Flow'}
         onCancel={() => running ? stopReplay.current?.abort() : setPage('edit')}>
         <ReplayFlow authorize={automatic?.check} mode={page} connection={connection} screen={screen} capture={capture} selection={selection} launch={launch} clear={clear}
+          canReset={canReset} installsBuild={!!build?.id}
+          onResetChange={next => changeStartup(launch, next)}
+          freshCommand={file && connection.config?.fleetHub ? freshDeviceCommand(file, build?.id, keyboardDevice, clear) : null}
           simulatorKeyboard={kept && keyboardDevice === 'ios'} frame={pictures ? frame : undefined}
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}
