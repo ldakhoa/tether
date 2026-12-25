@@ -621,6 +621,64 @@ In a checkout of Tether, `Scripts/fixtures/fleet-linux-worker/run.sh` tries all 
 can spare: a hub, two slots, a CI job, a killed worker and, with `system`, the hardened units and the
 firewall table. Its first lines say what it needs and what it changes.
 
+### Android in a container, without KVM
+
+Many rented Linux machines have no `/dev/kvm`, and Google has no emulator for an ARM Linux machine.
+Such a machine can lend Android as a container on its own Docker engine instead. The workers file,
+leases, `status`, `recover`, drains and limits stay as above; only the baseline names a container
+image where the others name a system image.
+
+> **Use a machine you can spare, and lend it to people you trust.** Android's own `init` starts only
+> in a privileged container, and it shares the machine's kernel. A leased app is held in as on any
+> phone, but an app that breaks out of that has the whole machine. An emulator has a kernel of its
+> own in between: where KVM works, use one. See
+> [What a leased app reaches from a container](fleet-configuration.md#from-android-in-a-container).
+
+The machine needs:
+
+- **An image of Android made for containers**, for its processor, that takes the settings
+  `androidboot.redroid_width`, `_height`, `_dpi` and `_gpu_mode` as arguments and has `nc`. Tether
+  has none of its own and downloads none: get the one you chose with `docker pull` and name it by its
+  digest, so that it cannot change under the same name.
+- **binder in its kernel.** `sudo modprobe binder_linux` loads it, and a file in
+  `/etc/modules-load.d` with the line `binder_linux` does so at each start. On Ubuntu it may be in
+  the package `linux-modules-extra-$(uname -r)`.
+- **Docker, reached from the account of the workers** (`sudo usermod -aG docker <account>`, then log
+  in again). Whoever may use the engine can become root on the machine, and so can this account. The
+  engine has to run on this machine and not be a rootless one.
+- **adb**, from the package `adb` or an Android SDK. Nothing else of the SDK, and no KVM.
+
+```sh
+sudo modprobe binder_linux
+docker pull example.com/android@sha256:<digest>
+tether-fleet worker setup ~/fleet/workers.json
+tether-fleet baseline create ~/fleet/pool box@1 \
+  --android phone@container/example.com/android@sha256:<digest>
+tether-fleet worker check ~/fleet/workers.json
+tether-fleet service install ~/fleet/workers.json
+```
+
+`worker check` says when the engine, binder, adb or the image is missing. Run the workers as a user
+unit, as here: the hardened system unit of `service print --system` keeps its account away from the
+engine.
+
+Each lease gets a new container with a network and a data volume of its own, and all three are
+deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an
+emulator:
+
+- A start takes 10 to 30 seconds with four processor threads. A container is given 3 GB of memory
+  unless the baseline says `--memory-mb`, and Android uses 1 to 1.5 GB of it.
+- An agent [never gets adb](fleet-files-and-ports.md#adb-on-a-held-emulator) on it. `worker check`
+  refuses `"offer": ["adb"]` for such a baseline.
+- Touches are made with one finger, through Android's `input`: a pinch is refused.
+- There is no console, so an agent cannot set a location or send a text message or a call.
+- The screen is drawn in software, and `traits.gpu` says so.
+- Its name in the list ends in "container)". An image without Google's translation runs native code
+  for the machine's own processor alone.
+
+In a checkout of Tether, `Scripts/fixtures/fleet-android-containers/run.sh` tries all of it with the
+image you name.
+
 ## Limit simultaneous disposable workers
 
 On one Mac, run participating workers under the same dedicated account.
