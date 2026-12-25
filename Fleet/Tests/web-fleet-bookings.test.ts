@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+<<<<<<< 85f6a7c4950b844335df47b8aba885619bb3e140
 import { canHandOver, handOver, reviewedBooking, canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed, sessionViews } from '../Web/src/bookingActions.ts';
+=======
+import { canHandOver, handOver, canRenew, changeBooking, closeBookingRun, closeRunRecovery, describeHold, releaseGroups, releaseReviewed, runBookings, sessionViews } from '../Web/src/bookingActions.ts';
+>>>>>>> 1c9da16c2
 import { HubRefusal, hubRequest } from '../Web/src/hubRequest.ts';
 
 test('only administrators get all holds and bookings, and viewers have no token actions', () => {
@@ -82,6 +86,61 @@ test('a hub refusal, a missing route and an unreadable proxy reply are distinct 
   await assert.rejects(read(), /does not have this page/);
   fetch.mock.mockImplementation(async () => new Response('<html>Sign in</html>'));
   await assert.rejects(read(), /unreadable/);
+});
+
+test('closing a run names both the current booking and its run under one token', async t => {
+  const row = { kind: 'booking', requestId: 'item 1', token: { id: 'mine' }, runId: 'same' };
+  const second = { ...row, requestId: 'item 2' };
+  const other = { ...row, token: { id: 'other' } };
+  assert.deepEqual(runBookings([row, other, { ...second, runId: 'else' }, second], row), [row, second]);
+  assert.deepEqual(runBookings([row], { ...row, runId: null }), []);
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/account/bookings/item%201/close-run');
+    assert.deepEqual(JSON.parse(init.body), { tokenId: 'mine', confirmRunId: 'same' });
+    return Response.json({ status: 'closed', matched: 2 });
+  });
+  assert.throws(() => closeBookingRun({ ...row, runId: null }));
+  assert.throws(() => closeBookingRun({ ...row, kind: 'direct' }));
+  assert.equal((await closeBookingRun(row)).matched, 2);
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'No such booking.' }, { status: 404 }));
+  await assert.rejects(closeBookingRun(row), /No such booking/);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('a partial closure offers a manual retry only for a valid run ID', () => {
+  const runId = '1900000000-01234567-0000-4000-8000-000000000123';
+  const partial = new HubRefusal(503, { error: 'Cancellation requested.' });
+  assert.deepEqual(closeRunRecovery({ ...mine, runId }, partial), {
+    message: 'Cancellation requested.', command: 'tether-fleet bookings close-run ' + runId,
+  });
+  for (const invalid of [null, '..', runId + ' extra', ' ' + runId]) {
+    assert.equal(closeRunRecovery({ ...mine, runId: invalid }, partial).command, undefined);
+  }
+  assert.equal(closeRunRecovery(mine, new HubRefusal(404, {})), undefined);
+  assert.equal(closeRunRecovery(mine, Error('Unanswered')), undefined);
+});
+
+test('a member hands over and revokes only through My bookings with the selected token ID', async t => {
+  const row = { requestId: 'job #1', token: { id: 'mine', name: 'Local' }, status: 'reserved' };
+  const calls = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, JSON.parse(init.body)]);
+    return Response.json({ status: 'reserved', secret: 'synthetic' });
+  });
+  assert.equal(canHandOver(row), true);
+  await assert.rejects(handOver({ ...row, token: { id: '', name: 'Missing' } }, 'issue'));
+  await assert.rejects(handOver(row, 'revoke'));
+  assert.equal((await handOver(row, 'issue')).secret, 'synthetic');
+  const connected = { ...row, status: 'attached', handover: 'attached' };
+  await assert.rejects(handOver(connected, 'issue'));
+  assert.equal((await handOver(connected, 'revoke')).secret, undefined);
+  assert.deepEqual(calls, [
+    ['/api/account/bookings/job%20%231/handover', { tokenId: 'mine' }],
+    ['/api/account/bookings/job%20%231/handover/revoke', { tokenId: 'mine' }],
+  ]);
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'No such booking.' }, { status: 404 }));
+  await assert.rejects(handOver(row, 'issue'), /No such booking/);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 test('handovers use the owner token ID and never retry or replace an attached handover', async t => {

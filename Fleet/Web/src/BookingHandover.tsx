@@ -3,7 +3,11 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { ConfirmChange } from './HubPanel.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
+<<<<<<< 85f6a7c4950b844335df47b8aba885619bb3e140
 import { canHandOver, handOver, reviewedBooking, type Booking, type Orders } from './bookingActions.ts';
+=======
+import { canHandOver, handOver, type Booking, type MyBooking } from './bookingActions.ts';
+>>>>>>> 1c9da16c2
 
 type Receipt = { secret: string; trigger: HTMLElement };
 
@@ -53,7 +57,7 @@ export function useHandover(reload: () => void, orders?: Orders, error?: Error) 
     window.addEventListener('pagehide', forget);
     return () => window.removeEventListener('pagehide', forget);
   }, [refused]);
-  async function submit(row: Booking, action: Action, trigger: HTMLElement) {
+  async function submit(row: Booking | MyBooking, action: Action, trigger: HTMLElement) {
     const request = ++generation.current;
     report(undefined);
     try {
@@ -82,9 +86,22 @@ export function useHandover(reload: () => void, orders?: Orders, error?: Error) 
   return { choose, feedback };
 }
 
+<<<<<<< 85f6a7c4950b844335df47b8aba885619bb3e140
 export function Handover({ row, choose }: { row: Booking; choose: (review: Review) => void }) {
   const name = row.label || row.booking;
   const issue = row.handover ? 'Replace handover…' : 'Hand over…';
+=======
+export function Handover({ row, submit }: {
+  row: Booking | MyBooking; submit: ReturnType<typeof useHandover>['submit'];
+}) {
+  const [review, choose] = useState<{ choice: Action; trigger: HTMLElement }>();
+  const choice = review?.choice;
+  const name = row.label || ('requestId' in row ? row.requestId : row.booking);
+  const issue = row.handover ? 'Replace handover…' : 'Hand over…';
+  const details = 'requestId' in row
+    ? [row.token.name, row.requestId, row.device?.name, row.device?.host]
+    : [row.memberName, row.tokenName ?? row.token, row.booking, row.model ?? row.device ?? 'Any device', row.macName ?? 'Any Mac'];
+>>>>>>> 1c9da16c2
   return <>
     {row.handover && <span className="text-xs">Handover · {row.handover}</span>}
     {canHandOver(row) && <Button variant="outline" hub aria-haspopup="dialog" aria-label={issue + ' ' + name}

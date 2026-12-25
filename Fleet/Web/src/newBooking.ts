@@ -17,8 +17,12 @@ export function bookingID(now = Date.now()) {
   return Math.floor(now / 1000) + '-' + hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, '$1-$2-$3-$4-$5');
 }
 
+export function validBookingID(id: string) {
+  return /^\d{10}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+}
+
 export function attachCommand(id: string) {
-  if (!/^\d{10}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) return null;
+  if (!validBookingID(id)) return null;
   return 'tether-fleet device connect phone --booking ' + id;
 }
 

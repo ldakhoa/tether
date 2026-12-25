@@ -15,7 +15,7 @@
 //! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
 //! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
-//! | `GET /api/account/bookings`, `GET …/booking-stats`, `GET` or `POST …/bookings/<id>`, `…/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
+//! | `GET /api/account/bookings`, `GET …/booking-stats`, `GET` or `POST …/bookings/<id>`, `…/cancel`, `/renew`, `/handover`, `/handover/revoke`, `/close-run` | a member | what their own device tokens hold and wait for |
 //! | `GET /api/account/devices/explain`, `/catalog`, `/baselines` | a developer | what their own device tokens may use |
 //! | `GET /api/account/delivery` | an administrator | mail availability and approved review destinations |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |

@@ -1423,6 +1423,20 @@ pub(super) fn receipt(shared: &Shared, hash: String, id: &str) -> Response<Body>
     json_response(shared, StatusCode::OK, entry.receipt(shared))
 }
 
+/// The member's page can hand over this booking, without extra lease channel permissions.
+pub(super) fn page_handover(shared: &Shared, key: Key, revoke: bool) -> Response<Body> {
+    if revoke {
+        handover::revoke(shared, &key)
+    } else {
+        handover::give(
+            shared,
+            &key,
+            handover::Asked::default(),
+            handover::By::Owner,
+        )
+    }
+}
+
 /// Ends booking `id` of token `hash`, as its own `cancel` does, and answers its receipt.
 pub(super) fn cancel(shared: &Shared, hash: &str, id: &str) -> Response<Body> {
     let mut entries = (shared.bookings.live)
@@ -2075,6 +2089,32 @@ pub(super) fn no_such_booking(shared: &Shared) -> Response<Body> {
 // after a restart. Never persist a raw run ID or use it across tokens.
 fn run_key(hash: &str, run: &str) -> String {
     secrets::hash(&format!("closed-run:{hash}:{run}"))
+}
+
+/// The page closes a run from one of its active bookings. The token and run
+/// identify the group, even when another token has the same run ID.
+pub(super) async fn page_close_run(
+    shared: Arc<Shared>,
+    booking: Key,
+    run: String,
+    created: i64,
+) -> Response<Body> {
+    let hub = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let matches = hub
+            .bookings
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&booking)
+            .is_some_and(|entry| !entry.finished && entry.selection.run_id.as_ref() == Some(&run));
+        if !matches {
+            return no_such_booking(&hub);
+        }
+        close_run(hub, (booking.0, run), created)
+    })
+    .await
+    .unwrap_or_else(|_| unavailable(&shared))
 }
 
 fn close_run(shared: Arc<Shared>, key: Key, created: i64) -> Response<Body> {
