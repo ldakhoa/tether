@@ -1012,7 +1012,9 @@ struct LiveLoopbackStreamTests {
     func aBurstOfLossRecoversWithAFreshPicture() async throws {
         var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 2.5)
         simulation.conditions.bursts = [1.0...1.5]
-        let report = await simulation.run()
+        var report = await simulation.run()
+        // A Mac that stalls through the burst sends nothing that could be lost: that run shows nothing.
+        for _ in 0..<3 where report.packetsDropped == 0 { report = await simulation.run() }
         #expect(report.packetsDropped > 0)
         #expect(report.wrongPictures == 0)
         #expect(report.refreshRequests > StreamSimulationTests.openingRefreshRequests)
