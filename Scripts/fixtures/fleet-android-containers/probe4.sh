@@ -37,20 +37,25 @@ docker network create --label $L p1 >/dev/null
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
 rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount bind ro"; echo "    mount none $1 $1 bind"; }
-for way in all; do
-  { echo "on early-init"; for d in /proc/sys/{kernel,vm,fs,dev,debug} /proc/sysrq-trigger /sys/power /sys/module /sys/firmware; do rule $d; done
+caps="CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID SETPCAP LINUX_IMMUTABLE NET_BIND_SERVICE NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER SYS_CHROOT SYS_PTRACE SYS_PACCT SYS_ADMIN SYS_BOOT SYS_NICE SYS_RESOURCE SYS_TTY_CONFIG MKNOD LEASE AUDIT_WRITE AUDIT_CONTROL SETFCAP MAC_OVERRIDE MAC_ADMIN SYSLOG WAKE_ALARM BLOCK_SUSPEND AUDIT_READ PERFMON BPF CHECKPOINT_RESTORE"
+rest=(--network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
+open=(--security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt label=disable --device-cgroup-rule 'a *:* rwm')
+for way in privileged notime few; do
+  { echo "on early-init"; [ $way = privileged ] || { echo "    mount none none /sys remount bind rw"; echo "    mount none none /sys/fs/cgroup remount bind rw"; }
+    for d in /proc/sys/{kernel,vm,fs,dev,debug} /proc/sysrq-trigger /sys/power /sys/module /sys/firmware; do rule $d; done
     for f in kernel/unprivileged_bpf_disabled vm/mmap_rnd_bits; do t=/dev/.${f##*/}; echo "    write $t 24"; echo "    mount none $t /proc/sys/$f bind"; done; echo; } > "$work/first.rc"
+  case $way in privileged) base=(--privileged "${rest[@]}");; notime) base=(--cap-add ALL --cap-drop SYS_TIME "${open[@]}" "${rest[@]}");;
+    few) base=(--cap-add ALL); for c in SYS_TIME SYS_MODULE SYS_RAWIO SYS_BOOT MAC_ADMIN MAC_OVERRIDE; do base+=(--cap-drop $c); done; base+=("${open[@]}" "${rest[@]}");; esac
   sudo -n dmesg -C; echo "=== $way"
   if begin p1 "${base[@]}" "$image" $boot; then
-    snap "$work/b"
-    for k in ctl sys; do echo "== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/|xt_nat|nf_conn|/sys/module/[^/]*$|holders' | head -40; done
-    root 'cat /proc/1/cmdline | tr "\0" " "; echo; grep -E " /(sys|proc)" /proc/mounts; [ -w /proc/sys/kernel/modprobe ] && echo OPEN; [ -w /sys/power/state ] && echo OPEN; find /sys -xdev -type f -perm -0002 | head'
+    snap "$work/b"; echo "== ctl"; diff "$work/a.ctl" "$work/b.ctl" | grep '^[<>]'
+    echo "== sys, files there before and after"; join -j 3 <(sort -k3,3 "$work/a.sys") <(sort -k3,3 "$work/b.sys") | awk '$2!=$4||$3!=$5' | grep -v /loop | head -30
+    root 'for p in 1 $(pidof zygote64 system_server ueventd); do grep -h -E "Name|CapBnd" /proc/$p/status; done; ls /dev | wc -l; ls /dev | tr "\n" " "; mount | grep -E "cgroup|binder"; getprop | grep restarting'
     relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK" | tail -1; sh_ "am start -n $A/.MainActivity" >/dev/null; sleep 4
     sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
-    root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
+    t0=$(date +%s); up0=$(cut -d. -f1 /proc/uptime); root "cmd alarm set-time $(( (t0+500)*1000 ))"; sleep 1; t1=$(date +%s); up1=$(cut -d. -f1 /proc/uptime)
+    echo "CLOCK of the machine moved by $(( t1-t0-(up1-up0) )) s"; sudo -n date -s "@$(( t0+$(cut -d. -f1 /proc/uptime)-up0 ))" >/dev/null
+    root 'logcat -d -b crash | head -20'
   fi
-  sudo -n dmesg | grep -E 'init:.*(mount|early-init|/proc/sys|/sys/)' | cut -c1-260 | grep -E 'failed|Read-only|processing' | head -90
-  echo "loops $(losetup -a | wc -l)"
   docker rm -f -v p1 >/dev/null
-done; sleep 2; echo "loops after $(losetup -a | wc -l)"
-exit 0
+done; exit 0
