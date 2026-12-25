@@ -9,7 +9,8 @@ and its five chapters. VitePress renders their Mermaid blocks as SVG at build ti
 The diagram viewer in `.vitepress/theme/FleetDiagram.vue` fits the preview to the article.
 Select **Show full** or the image to open it, use **+** and **−** to zoom, and choose
 **Fit** to see the whole diagram again. **Close** or Escape returns to the article.
-For a new chapter, add its include in `pages/` and its entry in `.vitepress/config.mjs`.
+For a new chapter, add its include in `pages/` and its entry in `.vitepress/config.mjs`,
+with the description search engines show.
 
 Run `npm run build` to generate `.vitepress/dist/`. To assemble the website locally with
 the Fleet guides, set `TETHER_FLEET_DOCS_DIST` to the absolute path of that directory:
