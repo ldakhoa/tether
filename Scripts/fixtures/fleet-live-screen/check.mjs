@@ -112,7 +112,7 @@ const resumed = async () => {
 /// What Android has in front and how it holds the screen, for the log of a failed step.
 const front = async () => {
     const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
-        "dumpsys window displays | grep -E 'mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
+        "dumpsys window displays | grep -E 'Display: |mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
     return (await command(program, ...args)).trim().replace(/\s+/g, ' ')
 }
 /// Seconds of processor time a process has used.
@@ -267,8 +267,7 @@ try {
         const over = new Promise(resolve => { watched.once('close', resolve) })
         await pause(1500)
         const before = await resumed()
-        // Along the list, not across it: a finger that stays on its row clicks it and opens a page,
-        // and some pages do not turn with the device.
+        // Along the list, not across it: a finger that stays on its row clicks it and opens a page.
         await screen.touch('begin', [0.4, 0.4], [0.6, 0.6])
         for (let moved = 1; moved <= 5; moved++) await screen.touch('move', [0.4, 0.4 - moved * 0.03], [0.6, 0.6 - moved * 0.03])
         await screen.touch('end', [0.4, 0.25], [0.6, 0.45])
@@ -300,7 +299,7 @@ try {
         assert.deepEqual([format.width, format.height], portrait)
         turned = shown(screen, 'turned')
         assert.ok(compare(turned, turned).spread > 3)
-        return `turned in ${(ms / 1000).toFixed(1)} s`
+        return `turned in ${(ms / 1000).toFixed(1)} s: ${await front()}`
     })
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []

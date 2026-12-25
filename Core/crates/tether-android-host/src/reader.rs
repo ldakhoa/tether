@@ -314,7 +314,8 @@ pub async fn dump(adb: &Adb, serial: &str) -> Result<(String, u8), DeviceError> 
             .shell(
                 serial,
                 &format!(
-                    "dumpsys window displays | grep mCurrentRotation; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}"
+                    "{}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
+                    crate::parse::ROTATIONS
                 ),
                 remaining,
             )

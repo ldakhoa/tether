@@ -44,9 +44,6 @@ const NO_CONSOLE: &str = "The emulator's console is not reachable.";
 /// How long a tree read waits after a finger lifts, so the app has answered the touch (the
 /// Swift session waits as long when it has no picture to watch).
 const TOUCH_RESPONSE: Duration = Duration::from_millis(120);
-/// How long the screen may take to turn. An emulator that draws in software on a busy machine takes
-/// more than four seconds now and then.
-const TURN_LIMIT: Duration = Duration::from_secs(10);
 /// The longest shell command a request carries, after `shell,v2,raw:`.
 const COMMAND_LIMIT: usize = REQUEST_LIMIT - 16;
 
@@ -133,7 +130,10 @@ impl AndroidSession {
         let probe = check(
             &parts.adb,
             &parts.serial,
-            "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk)",
+            &format!(
+                "wm size; wm density; {}; echo api=$(getprop ro.build.version.sdk)",
+                parse::ROTATIONS
+            ),
             Duration::from_secs(15),
             "reading the display",
         )
@@ -302,10 +302,7 @@ impl AndroidSession {
 
     async fn read_orientation(&self) -> DeviceResult<DeviceOrientation> {
         let report = self
-            .shell(
-                "dumpsys window displays | grep -m1 -E 'mCurrentRotation=|mRotation=[0-3]'",
-                Duration::from_secs(10),
-            )
+            .shell(parse::ROTATIONS, Duration::from_secs(10))
             .await?;
         let rotation = report
             .succeeded()
@@ -653,7 +650,7 @@ impl DeviceSession for AndroidSession {
             )
         };
         self.check(&command, "rotating the screen").await?;
-        let deadline = Instant::now() + TURN_LIMIT;
+        let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             if self.read_orientation().await? == orientation {
                 return Ok(());
