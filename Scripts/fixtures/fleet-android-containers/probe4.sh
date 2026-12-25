@@ -15,7 +15,7 @@ begin() { n=$1; shift
   docker cp -q "$work/keys/misc" "$n:/data/"; local t=$SECONDS; docker start "$n" || return 1
   until [[ $(root 'getprop sys.boot_completed') == 1 ]]; do
     if (( SECONDS - t > ${LIMIT:-60} )) || [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
-      echo "$n DID NOT START in $((SECONDS - t)) s: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$n")"; docker logs --tail 15 "$n"; sudo -n dmesg | grep -iE 'init|binder' | tail -12; return 1; fi
+      echo "$n DID NOT START in $((SECONDS - t)) s: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$n")"; docker logs --tail 15 "$n"; sudo -n dmesg | grep -E ' init: ' | grep -vE 'starting service|Parsing|Service .* (is|has)|processing action' | head -40; echo; sudo -n dmesg | grep -iE 'fatal|panic|abort' | tail; return 1; fi
     sleep 1; done; echo "$n STARTED in $((SECONDS - t)) s"; }
 relay() { rm -f "$work/port"; python3 - "$n" "$work/port" <<'PY' &
 import socket, subprocess, sys
@@ -33,24 +33,27 @@ boot="androidboot.redroid_width=1080 androidboot.redroid_height=2340 androidboot
 A=com.example.lakeside
 docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}'
 run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
-echo "--- plain sh"; run /system/bin/sh -c 'echo works; mount | head -3'
-echo "--- bootstrap linker"; run /system/bin/bootstrap/linker64 /system/bin/sh -c 'echo works'
-echo "--- files"; docker create --name files1 "$image" >/dev/null; docker export files1 | tar tv 2>/dev/null | grep -E ' (\./)?(system/bin/(sh|toybox|linker64|bootstrap.*|mount)|init|bin|system/lib64/bootstrap.*|apex/com.android.runtime.*)( |$)' | head -40; docker rm files1 >/dev/null
 docker network create --label $L p1 >/dev/null
-shut='for d in /proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger /sys; do [ -e $d ] || continue; /system/bin/bootstrap/linker64 /system/bin/toybox mount -o bind $d $d && /system/bin/bootstrap/linker64 /system/bin/toybox mount -o remount,bind,ro $d || exit 70; done; exec "$@"'
+m='/system/bin/bootstrap/linker64 /system/bin/toybox mount'
+tail_='exec "$@"'
+ro='for d in $D; do [ -e $d ] || continue; '"$m"' -o bind $d $d && '"$m"' -o remount,bind,ro $d || exit 70; done; '
+keep='k=/proc/sys/vm/mmap_rnd_bits; '
+P='/proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger'
+# A second mount of its own, on top of the closed folder, stays open.
+rnd="$m"' -t proc proc /mnt && '"$m"' -o bind /mnt/sys/vm/mmap_rnd_bits /proc/sys/vm/mmap_rnd_bits && /system/bin/bootstrap/linker64 /system/bin/toybox umount /mnt || exit 71; '
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
-for way in "/system/bin/bootstrap/linker64 /system/bin/sh"; do
-  read -r first rest <<<"$way"
+for way in sys proc proc+rnd all+rnd; do
+  first=/system/bin/bootstrap/linker64 rest=/system/bin/sh
+  case $way in sys) shut="D=/sys; $ro";; proc) shut="D='$P'; $ro";; proc+rnd) shut="D='$P'; $ro$rnd";; all+rnd) shut="D='$P /sys'; $ro$rnd";; esac; shut="$shut$tail_"; sudo -n dmesg -C
   echo "=== $way"
   if begin p1 "${base[@]}" -e LD_LIBRARY_PATH_=x --entrypoint "$first" "$image" $rest -c "$shut" sh /init qemu=1 androidboot.hardware=redroid $boot; then
     snap "$work/b"
-    for k in ctl sys; do echo "=== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' | head -40; done
+    for k in ctl sys; do echo "== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' | head -40; done
     root 'cat /proc/1/cmdline | tr "\0" " "; echo; grep -E " /(sys|proc)" /proc/mounts; [ -w /proc/sys/kernel/modprobe ] && echo OPEN; [ -w /sys/power/state ] && echo OPEN; find /sys -xdev -type f -perm -0002 | head'
     relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK" | tail -1; sh_ "am start -n $A/.MainActivity" >/dev/null; sleep 4
     sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
     root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
-    break
   fi
   docker rm -f -v p1 >/dev/null
 done
