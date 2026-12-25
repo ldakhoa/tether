@@ -32,7 +32,7 @@ fn camera_events(h: &Harness) -> Vec<FakeEvent> {
 
 /// An image file that exists (its contents do not matter to the fake device).
 fn image_file(name: &str) -> PathBuf {
-    let path = scratch_dir("camera").join(name);
+    let path = tether_scratch::folder("camera").join(name);
     std::fs::write(&path, b"not really a picture").unwrap();
     path
 }

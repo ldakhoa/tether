@@ -5,11 +5,11 @@ import { dirname, resolve } from 'node:path';
 const [manifest, distribution = 'standalone', target] = process.argv.slice(2);
 const products = {
   standalone: ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-fleet', 'tether-ffi', 'tether-remote-ffi']],
-  hub: ['x86_64-unknown-linux-gnu', ['tether-hub']],
+  hub: [target || 'x86_64-unknown-linux-gnu', ['tether-hub']],
   fleet: target && [target, ['tether-fleet']],
 }[distribution];
 if (!products) {
-  console.error('usage: node rust-notices.mjs <Cargo.toml> [hub | fleet <target>]');
+  console.error('usage: node rust-notices.mjs <Cargo.toml> [hub [<target>] | fleet <target>]');
   process.exit(64);
 }
 const distributions = [products];
