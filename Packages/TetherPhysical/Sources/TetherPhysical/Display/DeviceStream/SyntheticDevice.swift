@@ -412,6 +412,12 @@ struct SyntheticPacketizer {
         datagram.dropFirst(8).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 
+    /// Whether a datagram carries the parameter sets of a picture and nothing of the picture itself.
+    static func hasOnlyParameterSets(_ datagram: Data) -> Bool {
+        // The RTP header and its extension come first. Only parameter sets are sent several to a packet.
+        datagram.dropFirst(20).first.map { $0 >> 1 & 63 == 48 } ?? false
+    }
+
     /// Appends `raw` to a NAL unit, inserting emulation prevention bytes as the sender must.
     static func appendTrailer(to unit: Data, _ raw: [UInt8]) -> Data {
         var result = unit

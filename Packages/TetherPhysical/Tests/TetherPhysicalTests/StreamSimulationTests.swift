@@ -237,6 +237,20 @@ struct StreamSimulationTests {
         #expect(statistics.lossFraction > 0.02)
     }
 
+    /// Each strip of a fresh picture starts with a packet that repeats the parameter sets. When the first one
+    /// of a strip comes after the rest of the picture, the picture is whole without it.
+    @Test(arguments: 2...12)
+    func parameterSetsThatComeLateAreNotMissed(reorderEvery: Int) {
+        var source = SyntheticNoise(tiles: 4, keyBytes: 1500, frameBytes: 700, generator: SeededGenerator(seed: 5))
+        var conditions = NetworkConditions()
+        conditions.reorderEvery = reorderEvery
+        let simulation = StreamSimulation(profile: .remoteDesktop, screen: Self.small, conditions: conditions, seconds: 1, decode: false)
+        let result = simulation.run(&source, tiles: 4)
+        #expect(result.framesShown == result.framesSent)
+        #expect(result.shownFromBrokenChain == 0)
+        #expect(result.keyFramesSent == Self.openingKeyFrames)
+    }
+
     /// An iPhone sends only the strips that changed, often the first and the last. The others stay as they
     /// were, and a strip that got lost is not taken for one that was left out.
     @Test(.enabled(if: HEVC444.works, HEVC444.reason), arguments: [0, 0.02])

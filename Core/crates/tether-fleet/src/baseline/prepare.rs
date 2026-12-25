@@ -496,7 +496,11 @@ impl Preparation {
     }
 
     fn remove_files(&self) -> Result<(), String> {
-        for name in [SOCKET, LOG, ERRORS, RECORD] {
+        // A stopped daemon keeps its socket state and lock for the next start.
+        // This preparation has ended, so the socket will never be used again.
+        let state = format!("{SOCKET}.state");
+        let lock = format!("{SOCKET}.lock");
+        for name in [SOCKET, &state, &lock, LOG, ERRORS, RECORD] {
             match std::fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

@@ -1007,6 +1007,7 @@ function card(host, canOpen, now) {
 function connectFleetDashboard(draw, features) {
   dashboard = draw;
   dashboardFeatures = features ?? {};
+  if (dashboardFeatures.buildReview) buildLibrary?.connectReview();
   if (dashboardFeatures.search && location.hash === '#search') macsView.hidden = true;
   for (const view of [waitingList, sessionList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
   publishDashboard();
@@ -1073,6 +1074,8 @@ function publishDashboard() {
         model: device.model, state: device.state, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
         waiting: startText(device, host, me), favorite: !!device.favorite, hidden: !!device.hidden,
+        ...(device.preview === true && device.kind !== 'physical' && !host.browser_disabled
+          && (!device.session || device.session.holder === 'agent') && { preview: { host: host.id, device: device.id } }),
         browserDisabled: !!host.browser_disabled,
         open: () => open(host, device),
         toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,
@@ -1513,8 +1516,28 @@ for (const [field, key] of [[groupingField, 'group'], [availabilityField, 'avail
 }
 
 document.getElementById('leave').addEventListener('click', async () => {
-  await post('/api/leave', {});
-  await refresh();
+  const leave = document.getElementById('leave');
+  if (leave.disabled) return;
+  leave.disabled = true;
+  try {
+    let target;
+    if (lastFleet?.accounts) {
+      try {
+        const response = await fetch('/api/account', { mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+        const address = response.ok && (await response.json()).signOutUrl;
+        if (address) {
+          const url = new URL(address);
+          const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          if (!url.username && !url.password && (url.protocol === 'https:' || local)) target = url.href;
+        }
+      } catch { /* A missing proxy address must not prevent local sign-out. */ }
+    }
+    const result = await post('/api/leave', {});
+    if (!result.ok) { say(await errorText(result, 'Could not sign out.')); return; }
+    if (target) location.replace(target);
+    else await refresh();
+  } catch { say(NO_ANSWER_CHANGE); }
+  finally { leave.disabled = false; }
 });
 
 if (typeof addEventListener === 'function') {

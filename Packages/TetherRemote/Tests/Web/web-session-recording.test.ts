@@ -159,7 +159,7 @@ function browser(context: TestContext, mp4 = true) {
   const saving = context.mock.fn();
   const started = context.mock.fn();
   const cancelled = context.mock.fn();
-  const start = () => recordSession({ name: 'Test Phone', frame: () => source, input, finished, failed, saving });
+  const start = (maxBytes?: number) => recordSession({ maxBytes, name: 'Test Phone', frame: () => source, input, finished, failed, saving });
   const prepare = (prepareRecording: (signal: AbortSignal) => Promise<boolean>, frame = () => source) =>
     startSessionRecording({
       name: 'Test Phone', mirror: { prepareRecording }, frame, input, finished, failed, saving, started, cancelled,
@@ -192,6 +192,21 @@ test('large recordings save once at the cumulative threshold including the encod
   assert.equal(await file.text(), 'firstsecondmovie');
   assert.equal(limited, true);
 });
+
+for (const mib of [64, 1024]) {
+  test('the hub can set a ' + mib + ' MiB threshold and the last chunk still arrives', async context => {
+    const capture = browser(context);
+    capture.start(mib * 1024 * 1024);
+    capture.chunk('first', mib * 1024 * 1024 - 1);
+    assert.equal(capture.saving.mock.callCount(), 0);
+    capture.chunk('second', 2);
+    assert.equal(capture.saving.mock.callCount(), 1);
+    capture.flush();
+    const [file, limited] = capture.finished.mock.calls[0].arguments;
+    assert.equal(limited, true);
+    assert.equal(await file.text(), 'firstsecondmovie');
+  });
+}
 
 test('a manual stop stays manual if the final data crosses the limit', context => {
   const capture = browser(context);

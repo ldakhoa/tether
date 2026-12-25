@@ -61,7 +61,9 @@ wait for all of them.
   issue a token for a Mac. A device control token has no other access. A refused token says
   which kinds your role may create. Save a token when it appears; it won't be shown a second
   time. Revoking a Mac's token disconnects that Mac.
-- A person's picture is a PNG or JPEG up to 2 MB. The hub keeps one small copy without the original
+- Use **Settings → Profile → Add picture** to choose a PNG or JPEG up to 2 MiB.
+  You can also open your profile after accepting an invitation by selecting **Add a
+  profile picture after joining**. The hub keeps one small copy without the original
   metadata and deletes it with the account. Members of the workspace see it, and only its owner can
   change it ([the routes](fleet-api.md#put-apiv1profilepicture)).
 - In **Devices**, use the star to add a personal favorite. Choose **Select** to update
@@ -77,7 +79,10 @@ wait for all of them.
 
 ## Change an email address
 
-You can give your account another address. The hub asks for your password again, and the new
+In **Settings → Profile**, choose **Change email**. You can cancel a pending
+request here. Administrators review requests under **Settings → Team**. Verify the
+address with the member before approving it. Whoever can read that mailbox may
+receive a password reset for the account. The hub asks for your password again, and the new
 address counts only once it is confirmed:
 
 - **When the hub [sends mail](#email-invitations-and-password-resets)**, the new address gets a

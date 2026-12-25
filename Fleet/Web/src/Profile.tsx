@@ -1,3 +1,5 @@
+import { MemberPicture } from './MemberPicture.tsx';
+import { CompanyAccount } from './SignInLinks.tsx';
 import { KeyRound, LogOut, Monitor, Moon, Sun } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -6,7 +8,7 @@ import { Badge } from './components/ui/badge.tsx';
 import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
-import { displayNameError, passwordError, type ProfileChange, type ProfileSettings } from './profileSettings.ts';
+import { displayNameError, passwordError, pictureError, type ProfileChange, type ProfileSettings } from './profileSettings.ts';
 
 const themes = [
   ['system', 'System', Monitor],
@@ -34,14 +36,14 @@ function ThemeSetting() {
   </div>;
 }
 
-type Editor = 'profile' | 'password' | 'sign_out_others';
+type Editor = 'profile' | 'change_email' | 'password' | 'sign_out_others';
 
 function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFailure }: {
   settings: ProfileSettings; editor: Editor; saving: boolean; cancel: () => void; save: (change: ProfileChange) => void;
   failure: string; clearFailure: () => void;
 }) {
   const [error, setError] = useState('');
-  const title = editor === 'profile' ? 'Save name' : editor === 'password' ? 'Change password' : 'Sign out other sessions';
+  const title = editor === 'change_email' ? 'Request address change' : editor === 'profile' ? 'Save name' : editor === 'password' ? 'Change password' : 'Sign out other sessions';
   return <form aria-label={title} method="post" className="border-t border-border pt-3"
     onInput={() => { setError(''); clearFailure(); }} onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing && !saving) cancel();
@@ -59,6 +61,10 @@ function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFai
         save({ action: editor, name });
       } else {
         const current = value('current');
+        if (editor === 'change_email') {
+          save({ action: editor, current, email: value('email').trim() });
+          return;
+        }
         if (editor === 'sign_out_others') { save({ action: editor, current }); return; }
         const password = value('password');
         const confirm = value('confirm');
@@ -75,6 +81,9 @@ function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFai
       <Input autoFocus required name="name" autoComplete="nickname" defaultValue={settings.name} disabled={saving} />
     </label> : <>
       <input type="text" hidden readOnly autoComplete="username" value={settings.email} />
+      {editor === 'change_email' && <label>New email address
+        <Input name="email" type="email" autoComplete="email" maxLength={254} required disabled={saving} />
+      </label>}
       <label>Current password
         <Input autoFocus required name="current" type="password" autoComplete="current-password" disabled={saving} />
       </label>
@@ -87,7 +96,10 @@ function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFai
           <Input required name="confirm" type="password" autoComplete="new-password" disabled={saving} />
         </label>
       </>}
-      <p className="detail">Other browser sessions will end. You’ll stay signed in here and your API tokens will keep working.</p>
+      <p className="detail">{editor === 'change_email'
+        ? 'Keep using your current address until the new one is confirmed by email or by another administrator. This replaces any earlier request.'
+        : editor === 'password' ? 'Other sessions, administrator tokens and any pending email change will end. You stay signed in here.'
+        : 'Other browser sessions will end. You stay signed in here and your tokens keep working.'}</p>
     </>}
     {(error || failure) && <p className="text-xs text-error" role="alert">{error || failure}</p>}
     <div className="flex flex-wrap justify-end gap-2">
@@ -98,6 +110,7 @@ function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFai
 }
 
 export function Profile({ settings }: { settings: ProfileSettings }) {
+  const file = useRef<HTMLInputElement>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -145,7 +158,7 @@ export function Profile({ settings }: { settings: ProfileSettings }) {
     <section aria-labelledby="profile-heading">
       <h2 id="profile-heading">Profile</h2>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <span aria-hidden className="flex size-10 items-center justify-center rounded-full bg-muted text-base font-medium">{Array.from(name)[0]?.toUpperCase()}</span>
+        <MemberPicture name={name} picture={settings.picture} large />
         <div className="min-w-0 flex-1 basis-40 wrap-anywhere">
           <div className="flex flex-wrap items-center gap-2"><strong className="font-medium">{name}</strong><Badge>{role}</Badge></div>
           <div className="detail">{email} · Joined {joined}</div>
@@ -153,7 +166,39 @@ export function Profile({ settings }: { settings: ProfileSettings }) {
         {edit('profile', 'Edit name')}
       </div>
       {form('profile')}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input ref={file} type="file" hidden accept="image/png,image/jpeg" aria-label="Profile picture"
+          onChange={event => {
+            const selected = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (!selected || saving || editor) return;
+            setNotice('');
+            const failure = pictureError(selected);
+            if (failure) { setError(failure); return; }
+            void save({ action: 'picture', file: selected });
+          }} />
+        <Button variant="outline" size="sm" disabled={saving || !!editor} onClick={() => file.current?.click()}>
+          {settings.picture ? 'Replace picture…' : 'Add picture…'}
+        </Button>
+        {settings.picture && <Button variant="outline" size="sm" disabled={saving || !!editor}
+          onClick={() => save({ action: 'picture', file: null })}>Remove picture</Button>}
+        <span className="detail">Visible to your team · PNG or JPEG · Up to 2 MiB and 4096 px per side</span>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+        <div className="min-w-0 flex-1 basis-40 wrap-anywhere">
+          <p>Email address</p>
+          {settings.proxyLinked ? <p className="detail">Managed by your sign-in provider.</p>
+            : settings.pendingAddress ? <p className="detail">{settings.pendingAddress.email} · {settings.pendingAddress.confirm === 'email'
+              ? 'Check this mailbox' : 'Waiting for another administrator'} · Expires {new Date(settings.pendingAddress.expires * 1000).toLocaleString()}</p>
+            : <p className="detail">No change pending.</p>}
+        </div>
+        {settings.pendingAddress && <Button size="sm" variant="outline" disabled={saving || !!editor}
+          onClick={() => save({ action: 'cancel_email_change' })}>Cancel request</Button>}
+        {!settings.proxyLinked && edit('change_email', 'Change email…')}
+      </div>
+      {form('change_email')}
       <ThemeSetting />
+      {settings.company && <CompanyAccount company={settings.company} />}
     </section>
     <section aria-labelledby="security-heading">
       <h2 id="security-heading">Security</h2>
