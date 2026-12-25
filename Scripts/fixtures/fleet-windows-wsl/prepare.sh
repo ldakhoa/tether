@@ -12,7 +12,9 @@ chmod 0440 "/etc/sudoers.d/$account"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends attr ca-certificates curl unzip jq zip python3 \
-  openjdk-17-jre-headless > /tmp/apt.log 2>&1 || { tail -n 30 /tmp/apt.log; exit 1; }
+  libatomic1 openjdk-17-jre-headless > /tmp/apt.log 2>&1 || { tail -n 30 /tmp/apt.log; exit 1; }
+# The Node.js the check runs with, built elsewhere: libatomic1 above is for it.
+"$(dirname "$0")/../../../built/node" --version
 loginctl enable-linger "$account"
 # Where the logs go, there also when a step before the check fails.
 install -d -o "$account" -g "$account" "/home/$account/out"
