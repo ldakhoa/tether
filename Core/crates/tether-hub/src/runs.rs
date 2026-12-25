@@ -118,6 +118,9 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
     {
         return Err(invalid("Deferred cases require a single external command."));
     }
+    if deferred && !flows[0]["result"].is_null() {
+        return Err(invalid("Deferred cases have no result yet."));
+    }
     let build_id = fields
         .get("buildId")
         .filter(|value| !value.is_null())
@@ -158,12 +161,35 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
         )?;
         response["heartbeat"] = json!(true);
     }
+    if store_results(database, &run, flows)? {
+        response["resultsStored"] = json!(true);
+    }
     Ok(response)
+}
+
+/// Stores the results that came with a list of flows as if each had been posted on its own, with
+/// the same checks in the same order. Returns whether there were any.
+fn store_results(database: &Connection, run: &str, flows: &[Value]) -> Result<bool> {
+    let mut stored = false;
+    for (index, flow) in flows.iter().enumerate() {
+        let fields = &flow["result"];
+        if fields.is_null() {
+            continue;
+        }
+        if !fields.is_object() {
+            return Err(invalid("Expected a passed, failed or skipped result."));
+        }
+        crate::unkept::check_run(database, run, &["flows", &index.to_string()], fields)?;
+        result(database, run, index as i64, fields)?;
+        stored = true;
+    }
+    Ok(stored)
 }
 
 /// Expand the single running command only once. The HTTP handler wraps the entire
 /// request in a transaction, including validation of the final case.
-fn cases(database: &Connection, run: &str, fields: &Value) -> Result<()> {
+/// Returns whether results came with the list.
+fn cases(database: &Connection, run: &str, fields: &Value) -> Result<bool> {
     let flows = fields["flows"]
         .as_array()
         .filter(|rows| (1..=500).contains(&rows.len()))
@@ -184,7 +210,7 @@ fn cases(database: &Connection, run: &str, fields: &Value) -> Result<()> {
     for (index, flow) in flows.iter().enumerate().skip(1) {
         insert.execute(params![run, index as i64, required(flow, "name", 500)?])?;
     }
-    Ok(())
+    store_results(database, run, flows)
 }
 
 fn device(fields: &Value) -> Value {
@@ -602,6 +628,7 @@ pub fn update(
         ));
     }
     crate::unkept::check_run(database, run, path, fields)?;
+    let mut response = json!({"ok":true});
     match path {
         ["heartbeat"] if deadline.is_some() => {
             database.execute(
@@ -609,7 +636,11 @@ pub fn update(
                 params![run, now + REPORT_TTL],
             )?;
         }
-        ["cases"] => cases(database, run, fields)?,
+        ["cases"] => {
+            if cases(database, run, fields)? {
+                response["resultsStored"] = json!(true);
+            }
+        }
         ["device"] => {
             let mut data = device(fields);
             data["cold"] = json!(fields["cold"].as_bool());
@@ -660,7 +691,7 @@ pub fn update(
         "UPDATE flow_runs SET updated_at=?2 WHERE id=?1",
         params![run, now],
     )?;
-    Ok(json!({"ok":true}))
+    Ok(response)
 }
 
 const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_name,b.file_version) AS version,COALESCE(b.build_number,b.file_number) AS number,
@@ -966,6 +997,35 @@ mod reporting_tests {
         ] {
             let fields = json!({"screenshotMissed": sent});
             assert_eq!(screenshot_missed(&fields), kept, "{sent}");
+        }
+    }
+
+    #[test]
+    fn results_in_a_list_count_towards_the_limit_of_the_run() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let history = History::open(scratch.path(), now).unwrap();
+        let mut db = history.database();
+        let step =
+            json!({"name":"tap","status":"passed","durationMs":1,"message":"x".repeat(1000)});
+        let result = json!({"status":"passed","durationMs":1,"steps":vec![step; 5000]});
+        let flow = json!({"name":"Login","result":result});
+        for (flows, stored) in [(vec![flow.clone()], true), (vec![flow; 2], false)] {
+            let request = db.transaction().unwrap();
+            let body = json!({"client":"test","flows":flows});
+            match create(&request, &owner, &body, now) {
+                Ok(response) => assert!(stored && response["resultsStored"] == true),
+                Err(Error(status, _)) => {
+                    assert!(!stored);
+                    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+                }
+            }
         }
     }
 
