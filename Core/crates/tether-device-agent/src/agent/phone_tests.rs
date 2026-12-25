@@ -165,6 +165,7 @@ impl Lab {
             watch_size: FrameSize::negotiated(None),
             lab: Some(self.host.clone()),
             watching: true,
+            unattended: false,
             ports: None,
             adb: None,
             start_seconds: 360,

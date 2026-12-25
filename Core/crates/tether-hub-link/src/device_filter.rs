@@ -30,6 +30,17 @@ pub const ARM64_ONLY: &str = "abi_arm64";
 /// an x86_64 machine whose system image translates no ARM code.
 pub const X86_ONLY: &str = "abi_x86_64";
 
+/// The ABIs whose native code a virtual device runs. The capability for a single ABI comes before
+/// the measured list, because an older image also lists 32-bit code that its processor does not
+/// run.
+#[must_use]
+pub fn virtual_abis(has: impl Fn(&str) -> bool, measured: Vec<String>) -> Vec<String> {
+    [(ARM64_ONLY, "arm64-v8a"), (X86_ONLY, "x86_64")]
+        .into_iter()
+        .find(|(name, _)| has(name))
+        .map_or(measured, |(_, abi)| vec![abi.to_owned()])
+}
+
 /// Report only features the provider knows before claiming this exact device.
 /// This describes support, never permission or the success of a future call.
 pub const DEVICE_CAPABILITIES: &[&str] = &[

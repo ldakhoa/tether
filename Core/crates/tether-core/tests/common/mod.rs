@@ -156,13 +156,6 @@ impl RecordingService for FakeRecorder {
     }
 }
 
-pub fn scratch_dir(tag: &str) -> PathBuf {
-    let folder =
-        std::env::temp_dir().join(format!("tether-{tag}-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
 pub struct Harness {
     pub backend: Arc<FakeBackend>,
     pub approvals: Arc<ScriptedApprovals>,
@@ -179,7 +172,7 @@ pub fn host(
 ) -> (ToolHost, PathBuf) {
     let registry = DeviceRegistry::new(vec![backend]);
     let mut host = ToolHost::new(registry, approvals, feed);
-    let home = scratch_dir("home");
+    let home = tether_scratch::folder("home");
     host.paths = HostPaths::for_home(home.clone());
     host.reviews = Arc::new(tether_core::review::ReviewStore::new(home.join("reviews")));
     host.recording = Some(Arc::new(FakeRecorder::default()));

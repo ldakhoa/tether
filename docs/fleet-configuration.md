@@ -647,6 +647,9 @@ The unit gets only these variables, from the environment of the command that ins
 keeps its absolute folders and is left out when none is left. `install` names each other `TETHER_…`
 variable it leaves out.
 
+- For a Mac's service, the [network's own proxy](fleet-proxy.md#out-through-a-forward-proxy):
+  `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lowercase. One whose address holds a user name
+  or password is left out and named.
 - Locations: `PATH`, `LANG`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`,
   `XDG_CACHE_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `ANDROID_USER_HOME`,
   `ANDROID_EMULATOR_HOME`, `ANDROID_SDK_HOME`, `ANDROID_ADB_SERVER_PORT`, `JAVA_HOME`,
@@ -686,7 +689,10 @@ It checks what a worker needs: the SDK with adb and the emulator, the system ima
 newest for this processor, `google_apis` before the Play Store), hardware acceleration (`/dev/kvm`
 present and openable by this user on Linux, the hypervisor on a Mac), free disk in your home folder
 (it fails below 4 GiB, where no emulator starts, and warns below 8 GiB), 4 GiB of memory, and
-whether the machine is itself virtual. A worker needs no JDK and no command-line tools. With
+whether the machine is itself virtual. On Linux it also names the libraries the emulator lacks: a
+failure when the emulator without a window, which a worker starts, cannot run. In
+[WSL](fleet-disposable-workers.md#a-windows-pc) it checks the distribution: WSL 2, systemd, and an SDK
+that is not on a Windows drive. A worker needs no JDK and no command-line tools. With
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
 
@@ -721,10 +727,14 @@ hands-on control needs a Mac, though pictures of a lease and its
 [Files and ports](fleet-files-and-ports.md) (and with ports the `forward` and `reverse` of that adb),
 [commands in the emulator](fleet-device-control.md#run-a-command-in-an-emulator), videos of a flow,
 folding, the on-screen keyboard switch and shutting the device down while it starts are refused or
-missing from its capabilities, so `--capabilities` never picks this host for them. It names its
-processor's native code: `abi_x86_64` on an x86-64 machine, and a build that only holds `arm64-v8a`
-code is refused there before it is installed. Most
+missing from its capabilities, so `--capabilities` never picks this host for them. `traits.abi` names
+the native code the device runs. On an x86-64 machine that is `x86_64`, and `arm64-v8a` too where the
+image translates it; one that does not is marked `abi_x86_64`. A build with none of that code is
+refused before it is installed. Most
 [steps inside the held device](fleet-device-control.md#on-a-linux-worker) work.
+
+A step or an install that `--allow` does not name is refused too, because nobody is there to ask.
+The refusal names `limits.approve` of the workers file and ends the command with exit status 7.
 
 One worker process holds one emulator for one lease. It keeps everything in its own folder (mode
 0700): its own `ANDROID_AVD_HOME`, and its own adb server listening on a Unix socket in that folder,
@@ -747,7 +757,11 @@ users you trust. What a leased app reaches is another matter, below.
 
 `TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
 without it the tree comes from `uiautomator`. On Linux, emulators draw in software
-(`swiftshader`) unless a lease asks for the host's graphics.
+(`lavapipe`) unless a lease asks for the host's graphics. The emulator package brings Lavapipe
+with it, so the machine needs no graphics packages. Emulator 36.4.9 made it the default for
+software drawing, and the workers are checked with 37.3.10: update an older emulator. When an
+emulator crashes, the kernel writes no core dump of it, which would hold gigabytes of the guest's
+memory.
 
 ### What a leased app can reach
 
@@ -764,7 +778,9 @@ worker closes that way before it offers a device:
 
 On both, a rule in the guest also closes Android's own adb daemon, which would give an app a root
 shell on its own device. The worker's own adb connection does not come that way and keeps working,
-and so do [port rules](fleet-files-and-ports.md) where a host offers them.
+and so do [port rules](fleet-files-and-ports.md) where a host offers them. More rules keep the
+guest's own loopback (`127.0.0.0/8` and `::1`) inside it: such an address neither arrives nor leaves
+on any other interface.
 
 - A Metro bundler on the worker machine's `localhost:8081` is `10.0.2.2:8081` inside. An app reaches
   a server on another port there only through the machine's address on the network, on Linux, or
@@ -772,6 +788,9 @@ and so do [port rules](fleet-files-and-ports.md) where a host offers them.
 - A device whose rules cannot be set or read back is not offered, and the emulator is stopped when
   it loses them for good. If Android's network daemon crashes, its rules are gone until the next
   look, at most 30 seconds.
+- A device that does not say five times in a row whether it has its rules is stopped too, which
+  takes between two and a half and five minutes. A machine that is only slow, for example while
+  another emulator starts, answers in between and keeps its device.
 - On Linux, setting the rules needs an image that gives root: `google_apis` or `default`. A Play
   Store image is offered there only with the device's network blocked. On a Mac it is offered as it
   is, since its adb daemon asks for a key.
@@ -806,6 +825,10 @@ table inet tether_fleet {
   }
 }
 ```
+
+  When the hub runs on the same machine and the workers reach it on the loopback, add its port to
+  the line of `tcp dport` (`48640` unless you changed it). Without it, workers stay connected until
+  the hub restarts and cannot come back.
 
 - Where somebody holds a shell on the devices of a Linux machine and must not reach the next
   device, run one emulator on that machine, or one machine per tenant.
@@ -855,6 +878,7 @@ failed, and for `status` when the devices should be lent and are not; 2 for a wr
 | `TETHER_HUB_RUN_TOKEN` | none | A separate Build write token with which `flow run` records its results. Without it a run is not recorded. |
 | `TETHER_HUB_ADMIN_TOKEN`, `TETHER_HUB_ADMIN_TOKEN_FILE` | none | The [administrator token](fleet-hub.md#from-another-computer) of `tether-fleet admin`, or the private file (`chmod 600`, yours alone) that holds it. No other command uses them. |
 | `TETHER_FLEET_HEADERS_FILE` | none | A private JSON file (`chmod 600`) of at most 8 headers an access proxy in front of the hub asks for, sent with every request and WebSocket to the hub. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs). |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | none | The network's own HTTP proxy, through which the hub is reached, and what to reach without it. See [Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy). |
 | `TETHER_FLEET_SESSION` | set by `tether-fleet run` | The ID of the held device session, given to the test command that `run` starts. |
 | `--run <id>`, `TETHER_FLEET_RUN` | [from CI](fleet-cli.md#group-a-jobs-bookings), else none | The run that `bookings create`, `device connect` and the MCP server put their bookings into, so that `bookings close-run` ends them together. An ID from `bookings new-id`. `--run` wins over the variable, and the variable over CI. `--no-run` books without one. |
 | `--agent-label <text>`, `TETHER_FLEET_AGENT` | the MCP client's name, else none | Which agent or script this is, 1 to 80 printable characters. The hub shows it to you and to administrators beside the booking or hold. It grants nothing. |

@@ -1,11 +1,42 @@
+use std::sync::LazyLock;
+
 use http::header::{self, HeaderValue};
 use http::{Response, StatusCode};
 
 use crate::http::{Body, full};
+use crate::webpage::PageFile;
 
 const HTML: &str = include_str!("../web/fleet.html");
-const SCRIPT: &str = include_str!("../web/fleet.js");
-const STYLE: &str = include_str!("../web/fleet.css");
+
+pub static SCRIPT: LazyLock<PageFile> = LazyLock::new(|| script(include_str!("../web/fleet.js")));
+pub static ACCOUNT_SCRIPT: LazyLock<PageFile> =
+    LazyLock::new(|| script(include_str!("../web/account.js")));
+pub static LIBRARY_SCRIPT: LazyLock<PageFile> =
+    LazyLock::new(|| script(include_str!("../web/library.js")));
+pub static RUNS_SCRIPT: LazyLock<PageFile> = LazyLock::new(|| {
+    script(concat!(
+        include_str!("../web/flow-video.js"),
+        "\n",
+        include_str!("../web/runs.js")
+    ))
+});
+pub static WATCH_SCRIPT: LazyLock<PageFile> =
+    LazyLock::new(|| script(include_str!("../web/watch.js")));
+pub static STYLE: LazyLock<PageFile> = LazyLock::new(|| {
+    PageFile::built_in(
+        include_bytes!("../web/fleet.css"),
+        "text/css; charset=utf-8",
+        true,
+    )
+});
+/// A PNG is compressed already, so it has no gzip copy.
+pub static ICON: LazyLock<PageFile> = LazyLock::new(|| {
+    PageFile::built_in(include_bytes!("../web/fleet-icon.png"), "image/png", false)
+});
+
+fn script(text: &'static str) -> PageFile {
+    PageFile::built_in(text.as_bytes(), "text/javascript; charset=utf-8", true)
+}
 
 fn file(text: impl Into<bytes::Bytes>, content_type: &'static str) -> Response<Body> {
     let mut response = Response::new(full(text));
@@ -28,13 +59,6 @@ pub fn watch(page: Option<&crate::webpage::WebPage>) -> Response<Body> {
     dashboard(include_str!("../web/watch.html"), page)
 }
 
-pub fn watch_script() -> Response<Body> {
-    file(
-        include_str!("../web/watch.js"),
-        "text/javascript; charset=utf-8",
-    )
-}
-
 fn dashboard(template: &'static str, page: Option<&crate::webpage::WebPage>) -> Response<Body> {
     let content_type = "text/html; charset=utf-8";
     if let Some(page) = page.filter(|page| {
@@ -51,43 +75,6 @@ fn dashboard(template: &'static str, page: Option<&crate::webpage::WebPage>) -> 
         return file(html, content_type);
     }
     file(template, content_type)
-}
-
-pub fn account_script() -> Response<Body> {
-    file(
-        include_str!("../web/account.js"),
-        "text/javascript; charset=utf-8",
-    )
-}
-
-pub fn script() -> Response<Body> {
-    file(SCRIPT, "text/javascript; charset=utf-8")
-}
-
-pub fn library_script() -> Response<Body> {
-    file(
-        include_str!("../web/library.js"),
-        "text/javascript; charset=utf-8",
-    )
-}
-
-pub fn runs_script() -> Response<Body> {
-    file(
-        concat!(
-            include_str!("../web/flow-video.js"),
-            "\n",
-            include_str!("../web/runs.js")
-        ),
-        "text/javascript; charset=utf-8",
-    )
-}
-
-pub fn style() -> Response<Body> {
-    file(STYLE, "text/css; charset=utf-8")
-}
-
-pub fn icon() -> Response<Body> {
-    file(&include_bytes!("../web/fleet-icon.png")[..], "image/png")
 }
 
 /// What a Mac's page address shows a browser that is not a member: a sign-in page when the fleet

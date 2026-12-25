@@ -14,6 +14,18 @@ import { callToolMessage, parseJSON, parseTree } from './tools.ts';
 import type { ElementTree } from '../types.ts';
 
 export type Pass = 'match' | 'verify';
+
+// Fresh devices are booked by the Fleet runner. Never send a reset to the screen being viewed.
+export function freshDeviceCommand(file: { name: string; secrets: readonly string[] },
+  build: number | null | undefined, platform: 'ios' | 'android' | undefined, clear: boolean) {
+  if (!/^[a-z0-9][a-z0-9-]*\.yaml$/.test(file.name)
+    || file.secrets.some(key => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))) return null;
+  if (build !== undefined && (!build || !Number.isSafeInteger(build) || build < 1)) return null;
+  if (!build && platform !== 'ios' && platform !== 'android') return null;
+  const target = build ? '--build ' + build : '--platform ' + platform;
+  return ['tether-fleet flow run', file.name, '--hub "$TETHER_HUB_URL"', target, '--parallel 1 --reset device',
+    ...(clear ? ['--allow-clear-state'] : []), ...file.secrets.map(key => '--secret ' + key)].join(' ');
+}
 export type { ReplayStep } from './flowCapture.ts';
 type Transport = Pick<Connection, 'request'>;
 
@@ -258,7 +270,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         if (!active()) return 'stopped';
         if (find) id = matchPress(press, tree, screen());
         if (previousSwipe && 'tap' in press) {
-          const target = Array.isArray(press.tap) ? id : press.tap.id;
+          const target = Array.isArray(press.tap) ? id : 'id' in press.tap ? press.tap.id : undefined;
           if (target && matchTargets(tree, screen()).some(candidate => candidate.id === target)) {
             listScroll = previousSwipe(tree, target);
           }
@@ -305,6 +317,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         if (typeof step === 'object' && 'type' in step) {
           if (response.reason === 'paste-unchanged') result.message = 'The focused field did not change after Paste. Check the field before trying again.';
           if (response.reason === 'typing-unchanged') result.message = 'The focused field did not change after typing. Check the field before trying again.';
+          if (response.reason === 'typing-unfocused') result.message = 'No field in the page took the typed text. Tap the field before typing into it.';
           if (response.reason === 'typing-focus') result.message = 'Focus a field in an app enabled for direct typing on this Mac.';
           if (response.reason === 'typing-unsupported') result.message = 'Direct typing requires a native text field or text view.';
           if (response.reason === 'typing-unavailable') result.message = 'Launch the app through Tether and focus an editable field for direct typing.';
@@ -320,7 +333,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       } else if (mode === 'verify' && observe && press && !result.evidence.reach && !result.evidence.effect
         && result.message === 'no visible element matched' && active()) {
         const target = 'tap' in press ? press.tap : press.long_press.target;
-        if (!Array.isArray(target)) {
+        if ('id' in target) {
           const repairs = await timedTree(connection, deviceId, signal, 1500)
             .then(tree => tree && active() ? repairIds(target.id, tree, screen()) : []).catch(() => []);
           if (repairs.length) result.repairs = repairs;
