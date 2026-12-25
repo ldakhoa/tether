@@ -6,6 +6,7 @@
 //! | `GET /`, `GET /join` | anyone | the fleet page (the join link is `/join#<secret>`) |
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
+//! | `POST /api/account/check-link` | anyone | preview a personal invitation or check a password reset |
 //! | `POST /api/leave` | a member | ends the session |
 //! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
 //! | `POST /api/account/logo` | an administrator | replace the workspace logo with a PNG or JPEG |
@@ -711,6 +712,10 @@ async fn route(
             secure(&shared, response)
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
+        (Method::POST, "/api/account/check-link") => {
+            let client = peer.client(request.headers());
+            check_link(&shared, client, request).await
+        }
         (Method::GET, "/api/v1/invitations/verify") => {
             let client = peer.client(request.headers());
             let token = request
@@ -1003,6 +1008,47 @@ async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
         session_set_cookie(shared, &cookie, SESSION_LIFETIME.as_secs()),
     );
     response
+}
+
+/// The browser keeps the fragment out of the request URL. No account change,
+/// password check or cookie is needed to preview a personal link.
+async fn check_link(
+    shared: &Shared,
+    client: accounts::Client,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Check {
+        secret: String,
+        reset: bool,
+    }
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
+    }
+    let Some(Check { secret, reset }) = read_typed_json(request, 1024).await else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Check the link and its purpose.",
+        );
+    };
+    let Some(_turn) = shared.sign_ins.stranger_turn(client).await else {
+        return account_error(shared, accounts::Error::Busy(1));
+    };
+    let details = if reset {
+        shared
+            .valid_reset(&secret)
+            .then(|| json!({"valid":true,"role":null,"workspace":null}))
+    } else {
+        shared.invitation(&secret).and_then(|(role, workspace)| {
+            role.map(|role| json!({"valid":true,"role":role,"workspace":workspace}))
+        })
+    };
+    match details {
+        Some(info) => json_response(shared, StatusCode::OK, info),
+        None => account_error(shared, accounts::Error::Expired),
+    }
 }
 
 /// Says what an invitation is for before anyone uses it. One that never existed, was used,

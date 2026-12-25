@@ -1,0 +1,159 @@
+# The disposable Android workers of a Windows PC: Fleet's Linux worker inside WSL 2 of a hosted
+# Windows machine, with the check of a Linux machine (Scripts/fixtures/fleet-linux-worker/run.sh).
+# Nothing is compiled on Windows: a Linux job builds the programs.
+name: Fleet Windows worker
+
+# A machine inside a machine is slow, so a change to the workers waits for the Linux check alone, and
+# this one runs every week and for what only Windows has.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Core/crates/tether-fleet/src/wsl.rs"
+      - "Core/crates/tether-service/src/wsl.rs"
+      - "Scripts/fixtures/fleet-windows-wsl/**"
+      - ".github/workflows/fleet-windows-wsl.yml"
+  schedule:
+    - cron: '43 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-windows-wsl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  programs:
+    name: Build the programs on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      JOBS: "4"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - name: Build the hub, the workers, the client and the apps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq zip
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'platforms;android-35' 'build-tools;35.0.0' > "$RUNNER_TEMP/sdk.log" 2>&1 ||
+            { tail -n 20 "$RUNNER_TEMP/sdk.log"; exit 1; }
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          Scripts/fixtures/fleet-linux-worker/run.sh build "$RUNNER_TEMP/fleet/built"
+          install -m 0755 "$(command -v node)" "$RUNNER_TEMP/fleet/built/node"
+      - name: Pack them with the check, as Linux files
+        run: |
+          # From git, not from a checkout on Windows, which may change the ends of the lines.
+          git archive HEAD Scripts/fixtures .github/actions/fleet-flow docs | tar -x -C "$RUNNER_TEMP/fleet"
+          tar -czf "$RUNNER_TEMP/fleet.tar.gz" -C "$RUNNER_TEMP/fleet" .
+          ls -l "$RUNNER_TEMP/fleet/built" "$RUNNER_TEMP/fleet.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-windows-programs
+          path: ${{ runner.temp }}/fleet.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  worker:
+    name: User units and a CI job in WSL 2
+    needs: programs
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WSL_UTF8: "1"
+      DISTRIBUTION: Ubuntu-24.04
+    steps:
+      - name: Require a hosted runner
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          if ($env:FLEET_RUNNER -ne 'github-hosted') { throw 'This job changes the machine it runs on.' }
+          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, TotalPhysicalMemory
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          whoami
+          "session $((Get-Process -Id $PID).SessionId)"
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-windows-programs
+          path: ${{ runner.temp }}
+      - name: Install a distribution with the memory a slot needs
+        timeout-minutes: 15
+        run: |
+          # One slot counts 4 GB beside the 6 GB that the workers keep free; WSL takes half of the
+          # machine's memory by default, which is 8 GB here.
+          Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nmemory=12GB`nnestedVirtualization=true"
+          wsl --set-default-version 2
+          wsl --install --no-launch --distribution $env:DISTRIBUTION
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl --version
+          wsl --list --verbose
+          # A copy of the empty distribution, for the states that are tried at the end.
+          wsl --export $env:DISTRIBUTION "$env:RUNNER_TEMP\empty.tar"
+      - name: Make the account and install the packages
+        timeout-minutes: 15
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = '-d', $env:DISTRIBUTION, '-u', 'root', '--cd', $env:RUNNER_TEMP, '--exec'
+          wsl @root mkdir -p /opt/fleet-check
+          wsl @root tar -xzf fleet.tar.gz -C /opt/fleet-check --no-same-owner
+          wsl @root bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/prepare.sh keeper
+          wsl @root cp /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/idle.ps1 /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/states.ps1 .
+          # From here on it starts like a distribution that a person set up.
+          wsl --terminate $env:DISTRIBUTION
+      - name: Install the Android SDK in the distribution
+        timeout-minutes: 20
+        run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/sdk.sh
+      - name: What the distribution is
+        continue-on-error: true
+        run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/facts.sh
+      - name: Check the workers
+        timeout-minutes: 55
+        env:
+          CHECK_MINUTES: "45"
+          WSLENV: CHECK_MINUTES:GITHUB_ACTIONS
+        run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh
+      - name: Take the logs out of the distribution
+        if: always()
+        run: |
+          wsl -d $env:DISTRIBUTION --cd $env:RUNNER_TEMP --exec sh -c 'cp -r ~/out fleet-windows-wsl'
+          # A slow start shows up here also when every step passed.
+          wsl -d $env:DISTRIBUTION --exec sh -c 'grep -rhs "^warning: " ~/out | sort | uniq -c; true'
+          $summary = "$env:RUNNER_TEMP\fleet-windows-wsl\summary.md"
+          if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+          Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, TotalVisibleMemorySize
+          Get-PSDrive C | Format-Table Name, Used, Free
+      - name: Keep the logs, without tokens
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-windows-wsl
+          path: ${{ runner.temp }}/fleet-windows-wsl
+          if-no-files-found: warn
+          retention-days: 7
+      - name: What Windows does with an idle distribution and a scheduled task
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 12
+        run: '& "$env:RUNNER_TEMP\idle.ps1"'
+      - name: What a distribution looks like that is not set up right
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 12
+        run: '& "$env:RUNNER_TEMP\states.ps1"'

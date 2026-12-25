@@ -597,9 +597,11 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
 }
 
 /// Whether the booted guest shows its home screen. In the sandbox its Bluetooth is turned off
-/// with the same command, seconds before the crash that would open a dialog.
+/// with the same command, seconds before the crash that would open a dialog. Android's question
+/// whether to close an app that does not respond is answered here, as nobody holds the device yet:
+/// the app ends, and Android starts its own ones again.
 async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
-    match adb
+    let shows = match adb
         .shell(
             serial,
             &home_question(cfg!(target_os = "macos")),
@@ -609,8 +611,23 @@ async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
     {
         Ok(output) => crate::parse::home_shows(&output.output()),
         Err(_) => Err("Android does not say what it shows"),
+    };
+    if shows == Err(crate::parse::NOT_RESPONDING) {
+        let closed = adb
+            .shell(serial, CLOSE_DIALOGS, Duration::from_secs(15))
+            .await
+            .is_ok_and(|output| output.succeeded());
+        if closed {
+            eprintln!(
+                "warning: Closed Android's dialog about an app that does not respond while \
+                 {serial} starts. This machine is slow for an emulator."
+            );
+        }
     }
+    shows
 }
+
+const CLOSE_DIALOGS: &str = "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS";
 
 /// Why an emulator ended before Android ran. Without hardware acceleration none starts, so that
 /// comes first, in the words of `doctor android --serve`: an account can lose `/dev/kvm` after a
@@ -692,6 +709,39 @@ pub(crate) mod tests {
     fn only_a_sandboxed_guest_loses_its_bluetooth() {
         assert!(home_question(true).starts_with(isolation::TURN_BLUETOOTH_OFF));
         assert_eq!(home_question(false), crate::parse::HOME_QUESTION);
+    }
+
+    #[tokio::test]
+    async fn a_dialog_nobody_would_answer_is_closed_while_the_emulator_starts() {
+        use crate::fake_adb::{FakeAdb, Reply};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for (window, closes) in [
+            ("Application Not Responding: com.example.launcher", true),
+            ("com.example.app/.Main", false),
+        ] {
+            let closed = AtomicBool::new(false);
+            let fake = FakeAdb::start(move |command| {
+                if command == CLOSE_DIALOGS {
+                    closed.store(true, Ordering::SeqCst);
+                    return Reply::ok("Broadcast completed: result=0");
+                }
+                let window = if closed.load(Ordering::SeqCst) {
+                    "com.example.launcher/.Launcher"
+                } else {
+                    window
+                };
+                Reply::ok(format!(
+                    "set_up=1\nhome=com.example.launcher/.Launcher\n  \
+                     mCurrentFocus=Window{{1f u0 {window}}}\n"
+                ))
+            })
+            .await;
+            assert!(home_shows(&fake.adb(), "emulator-5600").await.is_err());
+            assert_eq!(fake.saw(CLOSE_DIALOGS), closes);
+            let then = home_shows(&fake.adb(), "emulator-5600").await;
+            assert_eq!(then.is_ok(), closes, "{then:?}");
+        }
     }
 
     /// An SDK whose `emulator/emulator` is a script: it fails unless the worker's marker for its
