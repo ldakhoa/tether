@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::doctor::{Check, Status};
 use crate::{probe, wsl};
+use tether_service::wsl::{Machine, Wsl};
 
 pub struct Sdk {
     pub root: Option<PathBuf>,
@@ -145,6 +146,11 @@ impl Sdk {
     /// The same for the machine described under `root`.
     fn serve_checks_of(&self, root: &Path, folder: &Path) -> Vec<Check> {
         use tether_android_host::check;
+        let distribution = wsl::checks(root, self.root.as_deref());
+        if Machine::read(root).wsl == Some(Wsl::One) {
+            // What follows would advise on a Linux machine, and nothing of it helps here.
+            return distribution;
+        }
         let mut inputs = check::CheckInputs::new(self.root.clone(), folder);
         inputs.kvm = root.join("dev/kvm");
         inputs.wsl = wsl::distribution(root);
@@ -162,7 +168,7 @@ impl Sdk {
             .filter(|check| matches!(check.id, "sdk" | "adb" | "emulator"));
         // A worker's emulator draws no window.
         let libraries = (self.root.as_ref()).and_then(|sdk| libraries(sdk, Status::Warning));
-        wsl::checks(root, self.root.as_deref())
+        distribution
             .into_iter()
             .chain(sdk)
             .chain(libraries)
@@ -424,6 +430,11 @@ mod tests {
         fs::write(kernel.join("osrelease"), "6.8.0-60-generic\n").unwrap();
         let found = sdk.serve_checks_of(root, root);
         assert!(found.iter().all(|check| check.id != "serve_wsl"));
+        fs::write(kernel.join("osrelease"), "4.4.0-26100-Microsoft\n").unwrap();
+        let found = sdk.serve_checks_of(root, root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "serve_wsl");
+        assert_eq!(found[0].status, Status::Fail);
     }
 
     #[test]

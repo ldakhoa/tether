@@ -656,8 +656,8 @@ It knows WSL and says what to change when the distribution is WSL 1, has no syst
 `/dev/kvm`, has its SDK on a Windows drive, or lacks a library of the emulator.
 
 **6. Describe the workers.** Make the folder with `mkdir -p ~/fleet/tokens`. On the hub, `tether-hub
-host add "Windows PC"` prints a token. Save it in Ubuntu as `~/fleet/tokens/1`, and this file as `~/fleet/workers.json`, with your account's name in
-place of `someone`:
+host add "Windows PC"` prints a token. Save it in Ubuntu as `~/fleet/tokens/1`, and this file as
+`~/fleet/workers.json`, with your account's name in place of `someone`:
 
 ```json
 {
@@ -711,9 +711,10 @@ Start-ScheduledTask -TaskName 'Tether Fleet'
 
 The task needs nobody to be logged in and stores no password. It runs one program that does nothing,
 and looks every minute whether it still runs, so the distribution also comes back after
-`wsl --shutdown`. To stop lending, run `tether-fleet service stop workers` in Ubuntu, which waits for
-the devices in use, and then `Unregister-ScheduledTask -TaskName 'Tether Fleet'`. A PC that sleeps
-lends nothing: turn off sleep in Windows' power settings.
+`wsl --shutdown`. To stop lending, run `tether-fleet service stop workers` in Ubuntu, and then
+`Unregister-ScheduledTask -TaskName 'Tether Fleet'` in PowerShell. The stop gives devices in use
+`drain_grace`, 10 minutes by default, and then ends their leases. A PC that sleeps lends nothing: turn
+off sleep in Windows' power settings.
 
 **8. Borrow the first device.** `tether-fleet worker status ~/fleet/workers.json` shows the slot as
 `ready` once the emulator has started. On any computer with a
