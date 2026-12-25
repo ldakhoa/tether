@@ -363,6 +363,11 @@ Use [fleet-flow](../.github/actions/fleet-flow/action.yml) in a **trusted** Linu
 after checkout and compilation of the app. The runner needs Bash and `jq`. By default the
 action installs `tether-fleet` from its own locked source, so provide Rust and a C compiler
 as well. Set `install: 'false'` to use a compatible, trusted `tether-fleet` already on `PATH`.
+On an Apple silicon runner with macOS 26 or later, `npm install -g @tether-cli/tether@0.8.0` puts
+a released client on `PATH` in seconds. Name an exact version, set `install: 'false'`, and keep
+the action pinned to a commit that goes with that release.
+On a Linux runner, [`install: release`](#install-the-client-from-a-release) downloads a
+release's program instead.
 In a different repository replace the local `uses:` value with the action's repository and
 path pinned to a reviewed full commit SHA. Do not use a local action checked out from an
 untrusted PR. Keep the origin and both credentials in protected environment secrets and
@@ -407,7 +412,7 @@ files from each other, invoke the action once per file. A retry on a worker
 can see state from the previous attempt. No policy verifies the host's
 integrity or grants additional permissions.
 
-`queue-seconds` accepts 1–3600 seconds to wait for eligible capacity, including
+`queue-seconds` accepts 1–300 seconds to wait for eligible capacity, including
 workers still being provisioned, up to what the hub allows. The default `0` disables the queue. The
 [queue budget](fleet-cli.md#run-and-inspect-tests) covers discovery and waiting for a
 grant. Boot and execution can take longer. The policy stays in effect during
@@ -445,6 +450,25 @@ A run with a failed flow keeps exit code 1, and the `exit-code` output keeps the
 own status in both cases. With `install: 'false'`, `require-report` needs a `tether-fleet` that
 writes the `reporting` field; an older one fails the step, because it cannot say whether the
 whole run was recorded.
+
+#### Install the client from a release
+
+On an x86_64 or arm64 Linux runner, choose a release after 0.8.0 with a Linux archive.
+The action can install it without a Rust toolchain.
+
+```yaml title="Inputs that use a release"
+    install: release
+    version: '0.9.0'
+    sha256: <the archive's line in the release's SHA256SUMS, without the file name>
+```
+
+`sha256` is that of the archive for the runner's processor,
+`tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` or
+`…-aarch64-unknown-linux-musl.tar.gz`. A matrix over both needs one value for each. Copy it when you
+choose the version, so that the job accepts that file and no other. If the download fails, the
+checksum differs or the program is not that version, the step fails. It never uses another client.
+The action and the client are versioned apart, so keep the action pinned to a commit that goes with
+the release. The runner needs `curl`, `tar` and `sha256sum`.
 
 #### Link the two reports
 
@@ -1159,6 +1183,15 @@ The tap numbers refer to the original draft, while replay progress counts only s
 including any startup actions. Verify again after changing the selection.
 
 ### Match and Verify
+
+At the top of **Verify Flow**, choose **Keep app data** or **Clear app data here**.
+Clearing requires a launch identifier, room for the step and approval on the Mac.
+Changing this choice also updates Match and the saved file. Review the confirmation again.
+
+On a hub, **New device in Fleet CLI…** prepares a [separate disposable run](#a-new-device-for-each-flow).
+Save the YAML, set TETHER_HUB_URL to this hub and run the displayed command in the folder
+where you saved the file. It uses your selected build or a device with the app already installed.
+The terminal reports the result. The browser keeps its current device and verification history.
 
 Both passes **send real input** to the running simulator or emulator you control. Browser tools
 must be enabled on the Mac. The page doesn't reinstall the build or restore a saved screen.
