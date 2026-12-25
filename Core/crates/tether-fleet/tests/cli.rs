@@ -134,7 +134,8 @@ fn android_doctor_with_serve_adds_the_lines_for_leased_emulators() {
             "serve_acceleration",
             "serve_disk",
             "serve_memory",
-            "serve_virtual"
+            "serve_virtual",
+            "serve_helper"
         ]
     );
     assert!(json["common"].is_null());

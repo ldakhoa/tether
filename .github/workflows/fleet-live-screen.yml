@@ -1,0 +1,105 @@
+# The live screen of an emulator that a Linux machine lends, on a real one: a hub, a worker and a
+# program that watches and touches the device. The check is Scripts/fixtures/fleet-live-screen,
+# which also runs on your own Linux machine.
+name: Fleet live screen
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Core/crates/tether-android-host/**"
+      - "Core/crates/tether-fleet/src/workers/serve/**"
+      - "Core/crates/tether-hub-link/src/lease/screen.rs"
+      - "Core/crates/tether-hub-link/src/lease/screen/**"
+      - "Core/crates/tether-hub/src/http/devices/screen.rs"
+      - "Packages/TetherAndroid/Agent/**"
+      - "Scripts/build-android-agent.sh"
+      - "Scripts/fixtures/fleet-live-screen/**"
+      - ".github/workflows/fleet-live-screen.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-live-screen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screen:
+    name: Live screen of a Linux emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # The worker encodes JPEG itself, so the speed of an unoptimized build says nothing.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+    steps:
+      - name: Require a hosted x64 runner with KVM
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          # A rule and not an access list: the kernel announces /dev/kvm again when the first
+          # virtual machine starts, and udev then resets what was set by hand.
+          printf 'KERNEL=="kvm", OWNER="%s", GROUP="kvm", MODE="0660"\n' "$(id -un)" |
+            sudo tee /etc/udev/rules.d/99-fleet-check-kvm.rules
+          sudo udevadm control --reload
+          for _ in 1 2; do
+            sudo udevadm trigger --action=change --name-match=kvm && sudo udevadm settle
+          done
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Test the check's own parts
+        run: node --test Scripts/fixtures/fleet-live-screen/screen.test.mjs
+      - name: Install the API 35 Google APIs emulator image and build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' \
+            'system-images;android-35;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Build Tether's on-device program
+        run: JAVA_HOME="${JAVA_HOME_17_X64:?}" Scripts/build-android-agent.sh --force
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Build the hub and the worker
+        working-directory: Core
+        run: cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+      - name: Watch and touch an emulator
+        timeout-minutes: 20
+        env:
+          CHECK_HUB: Core/target/debug/tether-hub
+          CHECK_FLEET: Core/target/debug/tether-fleet
+          CHECK_DEX: Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
+          CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
+        run: node Scripts/fixtures/fleet-live-screen/check.mjs
+      - name: Keep the logs and pictures, without tokens
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-live-screen
+          path: ${{ runner.temp }}/fleet-live-screen
+          if-no-files-found: warn
+          retention-days: 7

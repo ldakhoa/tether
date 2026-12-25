@@ -303,8 +303,9 @@ secrets of your other servers, so treat it like the file.
   runs the emulator, where other emulators and adb servers listen: adb is offered only where that way
   is closed outside of Android, as the next point says. See
   [Why only a disposable emulator](fleet-files-and-ports.md#why-only-a-disposable-emulator).
-- **The live screen of a held device.** With `--fleet-agent-screen`, the token that holds a simulator
-  or an emulator can watch its screen and touch it, through the hub and for the length of the hold.
+- **The live screen of a held device.** With `--fleet-agent-screen`, or `"screen"` in the
+  `limits.offer` of a workers file, the token that holds a simulator or an emulator can watch its
+  screen and touch it, through the hub and for the length of the hold.
   Whoever holds a device can already take screenshots and tap with the tools; this adds everything
   that shows in between, such as a notification or a password while it is typed. The hub looks up the
   hold and the token again each second, so a revoked token loses the picture too. Every finger is
