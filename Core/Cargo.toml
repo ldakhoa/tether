@@ -9,6 +9,7 @@ members = [
     "crates/tether-fleet",
     "crates/tether-fleet-client",
     "crates/tether-ffi",
+    "crates/tether-gateway",
     "crates/tether-h264-wasm",
     "crates/tether-hub",
     "crates/tether-hub-link",
