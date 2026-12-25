@@ -634,40 +634,47 @@ impl History {
         step: i64,
     ) -> rusqlite::Result<HashMap<String, Vec<Bucket>>> {
         let step_minutes = (step / 60).max(1);
-        let connection = lock(&self.connection);
-        let mut query = connection.prepare_cached(
-            "SELECT host_id, (minute / ?3) * ?3 AS bucket,
+        let connection = self.reader();
+        // One snapshot for all the Macs.
+        let snapshot = connection.unchecked_transaction()?;
+        let mut seen = snapshot.prepare_cached("SELECT host_id FROM hosts_seen")?;
+        // A Mac at a time, along the primary key: grouping all of them at once sorts every sample
+        // of the range, in temporary files once that outgrows the cache. Every Mac with samples
+        // is in `hosts_seen`: both are written in one transaction.
+        let mut query = snapshot.prepare_cached(
+            "SELECT (minute / ?3) * ?3 AS bucket,
                     sum(cpu * reports) / sum(reports), max(cpu_max),
                     sum(memory * reports) / sum(reports), max(memory_max),
                     max(memory_total), sum(starting) > 0, min(free), max(devices)
              FROM load_samples
-             WHERE minute >= ?1 AND minute < ?2
-             GROUP BY host_id, bucket
-             ORDER BY host_id, bucket",
-        )?;
-        let rows = query.query_map(
-            params![from.div_euclid(60), to.div_euclid(60), step_minutes],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    Bucket {
-                        start: row.get::<_, i64>(1)? * 60,
-                        cpu: row.get(2)?,
-                        cpu_max: row.get(3)?,
-                        memory: row.get(4)?,
-                        memory_max: row.get(5)?,
-                        memory_total_bytes: row.get::<_, i64>(6)?.max(0) as u64,
-                        starting: row.get(7)?,
-                        free: row.get(8)?,
-                        devices: row.get(9)?,
-                    },
-                ))
-            },
+             WHERE host_id = ?4 AND minute >= ?1 AND minute < ?2
+             GROUP BY bucket
+             ORDER BY bucket",
         )?;
         let mut hosts: HashMap<String, Vec<Bucket>> = HashMap::new();
-        for row in rows {
-            let (host, bucket) = row?;
-            hosts.entry(host).or_default().push(bucket);
+        for host in seen.query_map([], |row| row.get::<_, String>(0))? {
+            let host = host?;
+            let buckets = query
+                .query_map(
+                    params![from.div_euclid(60), to.div_euclid(60), step_minutes, host],
+                    |row| {
+                        Ok(Bucket {
+                            start: row.get::<_, i64>(0)? * 60,
+                            cpu: row.get(1)?,
+                            cpu_max: row.get(2)?,
+                            memory: row.get(3)?,
+                            memory_max: row.get(4)?,
+                            memory_total_bytes: row.get::<_, i64>(5)?.max(0) as u64,
+                            starting: row.get(6)?,
+                            free: row.get(7)?,
+                            devices: row.get(8)?,
+                        })
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !buckets.is_empty() {
+                hosts.insert(host, buckets);
+            }
         }
         Ok(hosts)
     }
@@ -679,9 +686,12 @@ impl History {
 
     /// The Macs with samples from `from` on.
     pub fn hosts_since(&self, from: i64) -> rusqlite::Result<HashSet<String>> {
-        let connection = lock(&self.connection);
-        let mut query = connection
-            .prepare_cached("SELECT DISTINCT host_id FROM load_samples WHERE minute >= ?1")?;
+        let connection = self.reader();
+        // One look into each Mac's samples, not a walk over all of them.
+        let mut query = connection.prepare_cached(
+            "SELECT host_id FROM hosts_seen AS h
+             WHERE EXISTS (SELECT 1 FROM load_samples WHERE host_id = h.host_id AND minute >= ?1)",
+        )?;
         query
             .query_map(params![from.div_euclid(60)], |row| row.get(0))?
             .collect()
@@ -983,17 +993,6 @@ mod tests {
         );
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "tether-hub-history-{name}-{}-{}",
-            std::process::id(),
-            &crate::secrets::random_secret()[..8]
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
-
     fn reading(cpu: f64, memory: f64, starting: bool) -> Reading {
         Reading {
             load: LoadReport {
@@ -1012,7 +1011,7 @@ mod tests {
 
     #[test]
     fn a_minute_collapses_to_one_sample() {
-        let folder = scratch("minute");
+        let folder = tether_scratch::folder("minute");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 50.0, false), T0 + 5);
         history.record("studio", reading(30.0, 70.0, true), T0 + 10);
@@ -1049,7 +1048,7 @@ mod tests {
 
     #[test]
     fn ranges_group_minutes_into_buckets() {
-        let folder = scratch("range");
+        let folder = tether_scratch::folder("range");
         let history = History::open(&folder, T0).unwrap();
         // Two hours of one report a minute; processor use goes up a point a minute.
         for minute in 0..120 {
@@ -1093,7 +1092,7 @@ mod tests {
 
     #[test]
     fn removes_samples_after_thirty_days() {
-        let folder = scratch("prune");
+        let folder = tether_scratch::folder("prune");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 10.0, false), T0);
         history.record("studio", reading(20.0, 20.0, false), T0 + 86_400);
@@ -1123,7 +1122,7 @@ mod tests {
 
     #[test]
     fn keeps_as_many_days_as_set_and_pruning_keeps_up_with_what_arrives() {
-        let folder = scratch("kept-days");
+        let folder = tether_scratch::folder("kept-days");
         let history = History::open_keeping(&folder, T0, 2).unwrap();
         assert_eq!(history.keep_seconds(), 2 * 86_400);
         let rows = |history: &History| {
@@ -1157,7 +1156,7 @@ mod tests {
 
     #[test]
     fn keeps_samples_across_a_restart_and_merges_a_minute_split_by_one() {
-        let folder = scratch("restart");
+        let folder = tether_scratch::folder("restart");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 40.0, false), T0 + 1);
         history.record("studio", reading(20.0, 40.0, false), T0 + 6);
@@ -1187,7 +1186,53 @@ mod tests {
         let reader = History::open_to_read(&folder).unwrap().unwrap();
         assert_eq!(reader.latest("studio").unwrap().unwrap().at, T0);
         assert!(reader.size_bytes() > 0);
-        assert!(History::open_to_read(&scratch("none")).unwrap().is_none());
+        assert!(
+            History::open_to_read(&tether_scratch::folder("none"))
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_mac_without_samples_since_the_start_is_left_out() {
+        let folder = tether_scratch::folder("since");
+        let history = History::open(&folder, T0).unwrap();
+        history.record("studio", reading(10.0, 10.0, false), T0 + 3600);
+        history.record("old", reading(10.0, 10.0, false), T0);
+        history.seen("idle", T0 + 3600);
+        history.flush_all().unwrap();
+        assert_eq!(history.last_seen().len(), 3);
+        let range = history.range(T0 + 3600, T0 + 3660, 60).unwrap();
+        assert_eq!(range.into_keys().collect::<Vec<_>>(), ["studio"]);
+        assert_eq!(
+            history.hosts_since(T0 + 3600).unwrap(),
+            HashSet::from(["studio".to_owned()])
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn reading_the_load_history_does_not_wait_for_the_main_connection() {
+        let folder = tether_scratch::folder("held");
+        let history = History::open(&folder, T0).unwrap();
+        history.record("studio", reading(10.0, 10.0, false), T0);
+        history.flush_all().unwrap();
+        let history = &history;
+        std::thread::scope(|scope| {
+            // Held in here, so that a failure lets go of it before the scope waits.
+            let _held = history.database();
+            let (done, finished) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let range = history.range(T0, T0 + 60, 60).unwrap();
+                let hosts = history.hosts_since(T0).unwrap();
+                done.send((range.len(), hosts.len())).unwrap();
+            });
+            let read = finished
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the read waited for the main connection");
+            assert_eq!(read, (1, 1));
+        });
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1195,7 +1240,7 @@ mod tests {
     #[test]
     #[ignore = "measures; run by hand"]
     fn measures_a_month() {
-        let folder = scratch("size");
+        let folder = tether_scratch::folder("size");
         let history = History::open(&folder, T0).unwrap();
         for minute in 0..30 * 24 * 60 {
             history.record("studio-mac", reading(42.5, 61.3, false), T0 + minute * 60);

@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use tether_core::app_actions::*;
 use tether_core::host::ApprovalDecision;
 use tether_core::server::AgentServer;
-use tether_core::server::socket::scratch_socket_path;
 use tether_core::testing::{FakeBackend, FakeEvent};
 use tether_core::tools::{ToolFailure, ToolOutput};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -399,7 +398,7 @@ async fn every_app_action_tool_works_over_the_wire() {
     let feed = Arc::new(Feed::default());
     let backend = Arc::new(FakeBackend::new());
     let (host, _home) = host(approvals.clone(), feed, backend.clone());
-    let path = scratch_socket_path("app-actions");
+    let path = tether_scratch::socket_path("app-actions");
     let server = AgentServer::new(host, path.clone(), "1.0.0");
     server.start().await.unwrap();
     let mut wire = Wire::connect(&path).await;

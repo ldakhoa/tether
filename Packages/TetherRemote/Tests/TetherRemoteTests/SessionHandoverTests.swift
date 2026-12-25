@@ -431,7 +431,7 @@ struct SessionHandoverTests {
         let ben: RemoteSession
 
         init(clock: any SessionClock = SystemSessionClock(), backend: (any DeviceBackend)? = nil) async throws {
-            let movie = FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4")
+            let movie = TestFiles.path("movie.mp4")
             runner = Runner(movie: movie)
             sessions = DeviceSessions(clock: clock) { _ in }
             loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions, backend: backend)
@@ -3574,7 +3574,7 @@ struct SessionHandoverTests {
             (runner, loop, page) = (pair.runner, pair.loop, pair.ana)
             pair.ben.close()
         } else {
-            runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+            runner = Runner(movie: TestFiles.path("movie.mp4"))
             loop = try await BrowserLoopback(toolRunner: runner)
             page = try await loop.pairedSession()
         }
@@ -3603,7 +3603,7 @@ struct SessionHandoverTests {
             (runner, loop, page) = (pair.runner, pair.loop, pair.ana)
             pair.ben.close()
         } else {
-            runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+            runner = Runner(movie: TestFiles.path("movie.mp4"))
             loop = try await BrowserLoopback(toolRunner: runner)
             page = try await loop.pairedSession()
         }
@@ -3676,7 +3676,7 @@ extension SessionHandoverTests {
     /// A call outlives the page that sent it, so the calls of a browser's closed pages count
     /// towards its limit until they return.
     @Test func reloadingAPageDoesNotLiftTheLimitOnCallsUnderWay() async throws {
-        let runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+        let runner = Runner(movie: TestFiles.path("movie.mp4"))
         let loop = try await BrowserLoopback(toolRunner: runner)
         defer {
             runner.release()

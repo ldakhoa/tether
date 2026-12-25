@@ -175,8 +175,7 @@ struct BrowserRecordingsTests {
         defer { loop.cleanUp() }
         let browser = try await loop.pairedSession()
         defer { browser.close() }
-        // The browser hears that it is paired a moment before the Mac lists it.
-        try await eventually("the Mac to list Test Browser") { loop.server.pairedClients.contains { $0.name == "Test Browser" } }
+        try await eventually("the Mac to list the browser") { loop.server.pairedClients.contains { $0.name == "Test Browser" } }
         let firstClient = try #require(loop.server.pairedClients.first { $0.name == "Test Browser" })
         let firstKey = SessionPerson.pairing(clientID: firstClient.id, name: firstClient.name).key
         browser.show([phone])
@@ -197,8 +196,7 @@ struct BrowserRecordingsTests {
         #expect(await sessions.cleanupRefusal(phone) == nil)
         let other = try await otherBrowser(loop)
         defer { other.close() }
-        // The browser hears that it is paired a moment before the Mac lists it.
-        try await eventually("the Mac to list Other Browser") { loop.server.pairedClients.contains { $0.name == "Other Browser" } }
+        try await eventually("the Mac to list the next browser") { loop.server.pairedClients.contains { $0.name == "Other Browser" } }
         let secondClient = try #require(loop.server.pairedClients.first { $0.name == "Other Browser" })
         let secondKey = SessionPerson.pairing(clientID: secondClient.id, name: secondClient.name).key
         #expect(secondKey != firstKey)

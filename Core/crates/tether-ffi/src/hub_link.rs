@@ -966,6 +966,7 @@ impl HostActions for Actions {
             watch_size: size,
             lab: self.3.as_ref().map(|lab| lab.host.clone()),
             watching: self.4,
+            unattended: false,
             ports: self.5.clone().map(swift::ports),
             adb: (self.8.clone())
                 .filter(|_| offers_adb)

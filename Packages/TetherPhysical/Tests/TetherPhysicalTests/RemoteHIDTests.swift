@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Synchronization
 import TetherCore
+import TetherCoreTesting
 import TetherPhysicalBridge
 import Testing
 import XPC
@@ -411,7 +412,7 @@ struct LiveInputSessionTests {
         locator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }), channel: FixtureChannel? = nil,
         driverStarted: @escaping @Sendable (DeviceID, PhysicalBackendOptions.DriverBackend) -> Void = { _, _ in }
     ) async throws -> Setup {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LiveInputTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let folder = TestFiles.folder()
         let consent = DeviceControlConsent(
             storage: DeviceControlFile(url: folder.appending(path: "DeviceControl.json")), setupHint: "run tether control on",
             runnerHint: "it needs Tether's test runner; run tether control on with a team"

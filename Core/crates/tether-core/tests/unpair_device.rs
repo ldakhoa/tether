@@ -94,7 +94,7 @@ fn setup(script: Vec<Option<ApprovalDecision>>) -> (Harness, Arc<FakeWindowHost>
     let feed = Arc::new(Feed::default());
     let registry = DeviceRegistry::new(vec![backend.clone()]);
     let mut host = ToolHost::new(registry, approvals.clone(), feed.clone());
-    let home = scratch_dir("unpair-home");
+    let home = tether_scratch::folder("unpair-home");
     host.paths = HostPaths::for_home(home.clone());
     host.window = Some(window.clone());
     let host = Arc::new(host);
@@ -275,7 +275,7 @@ async fn an_answer_for_another_tool_never_covers_it() {
         Some(ApprovalDecision::AllowForSession),
         Some(ApprovalDecision::Deny),
     ]);
-    let app = scratch_dir("unpair-apps").join("Notes.app");
+    let app = tether_scratch::folder("unpair-apps").join("Notes.app");
     std::fs::create_dir_all(&app).unwrap();
     h.text("install_app", json!({"device": "SIM", "path": app}))
         .await;

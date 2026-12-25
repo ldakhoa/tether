@@ -1,5 +1,6 @@
 //! Reaching the hub: its address, and opening an authenticated WebSocket to it over TCP, with TLS
-//! unless the hub is on this machine.
+//! unless the hub is on this machine, and through a forward proxy where the environment names one
+//! ([`crate::forward_proxy`]).
 
 use std::future::Future;
 use std::io;
@@ -21,6 +22,7 @@ use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
 use crate::agent_label::{self, AgentLabel};
+use crate::forward_proxy::{self, ForwardProxy};
 use crate::metadata;
 use crate::protocol::websocket_config;
 use crate::refusal::{Code, Refusal};
@@ -520,13 +522,50 @@ impl Dialer {
         .await
     }
 
+    fn unreachable(&self, error: io::Error) -> DialError {
+        DialError::Failed(format!(
+            "Could not reach the hub at {}: {error}.",
+            self.address.origin()
+        ))
+    }
+
     async fn transport(&self) -> Result<HubStream, DialError> {
-        let failed = |error: io::Error| {
-            DialError::Failed(format!(
-                "Could not reach the hub at {}: {error}.",
-                self.address.origin()
-            ))
+        let proxy =
+            forward_proxy::for_host(&self.address.host, self.address.port, self.address.secure)
+                .map_err(|error| self.unreachable(error))?;
+        self.transport_through(proxy).await
+    }
+
+    /// The connection to the hub, through `proxy` when there is one.
+    async fn transport_through(&self, proxy: Option<ForwardProxy>) -> Result<HubStream, DialError> {
+        let tcp = match proxy {
+            Some(proxy) => proxy
+                .connect(&self.address.host, self.address.port)
+                .await
+                .map_err(|error| self.unreachable(error))?,
+            None => self.direct().await?,
         };
+        let stream = match &self.tls {
+            None => HubStream::Plain(tcp),
+            Some(connector) => {
+                let name = ServerName::try_from(self.address.host.clone())
+                    .map_err(|_| DialError::Failed(AddressError::Host.to_string()))?;
+                HubStream::Tls(Box::new(connector.connect(name, tcp).await.map_err(
+                    |error| {
+                        DialError::Failed(format!(
+                            "Could not connect securely to the hub at {}: {}",
+                            self.address.origin(),
+                            crate::tls::describe_handshake_failure(&error, &self.address.host)
+                        ))
+                    },
+                )?))
+            }
+        };
+        Ok(stream)
+    }
+
+    async fn direct(&self) -> Result<TcpStream, DialError> {
+        let failed = |error: io::Error| self.unreachable(error);
         let addresses = resolve_within(
             LOOKUP_LIMIT,
             tokio::net::lookup_host((self.address.host.as_str(), self.address.port)),
@@ -549,23 +588,7 @@ impl Dialer {
         }
         let tcp = tcp.ok_or_else(|| failed(last_error))?;
         tcp.set_nodelay(true).map_err(failed)?;
-        let stream = match &self.tls {
-            None => HubStream::Plain(tcp),
-            Some(connector) => {
-                let name = ServerName::try_from(self.address.host.clone())
-                    .map_err(|_| DialError::Failed(AddressError::Host.to_string()))?;
-                HubStream::Tls(Box::new(connector.connect(name, tcp).await.map_err(
-                    |error| {
-                        DialError::Failed(format!(
-                            "Could not connect securely to the hub at {}: {}",
-                            self.address.origin(),
-                            crate::tls::describe_handshake_failure(&error, &self.address.host)
-                        ))
-                    },
-                )?))
-            }
-        };
-        Ok(stream)
+        Ok(tcp)
     }
 
     async fn connect(
@@ -754,6 +777,79 @@ mod tests {
         // Keep the peer open without answering the TLS handshake.
         assert!(connection.is_ok());
         assert!(matches!(reply, Err(DialError::QueueExpired)));
+    }
+
+    /// The whole way of a claim: the proxy's tunnel, TLS with the hub inside it, the WebSocket.
+    #[tokio::test]
+    async fn a_websocket_opens_through_a_proxys_tunnel() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let key = rcgen::KeyPair::generate().unwrap();
+        // A name that no resolver knows: only the proxy may look it up.
+        let name = "fleet.example.invalid";
+        let certificate = rcgen::CertificateParams::new(vec![name.into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let served = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate.der().clone()).unwrap();
+        let trusted = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ForwardProxy::at(listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            let tls = tokio_rustls::TlsAcceptor::from(Arc::new(served))
+                .accept(socket)
+                .await
+                .unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tls).await.unwrap();
+            let message = socket.next().await.unwrap().unwrap();
+            socket.send(message).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+
+        let mut dialer =
+            Dialer::new(HubAddress::parse(&format!("https://{name}")).unwrap()).unwrap();
+        dialer.tls = Some(TlsConnector::from(Arc::new(trusted)));
+        let stream = dialer.transport_through(Some(proxy)).await.unwrap();
+        let (mut socket, _) =
+            tokio_tungstenite::client_async(format!("wss://{name}/api/v1/devices/any"), stream)
+                .await
+                .unwrap();
+        socket.send(Message::text("both ways")).await.unwrap();
+        let answer = socket.next().await.unwrap().unwrap();
+        assert_eq!(answer, Message::text("both ways"));
+        let request = serving.await.unwrap();
+        assert!(
+            request.starts_with(&format!("CONNECT {name}:443 HTTP/1.1\r\n")),
+            "{request}"
+        );
+        assert!(!request.to_ascii_lowercase().contains("authorization"));
     }
 
     #[tokio::test(start_paused = true)]

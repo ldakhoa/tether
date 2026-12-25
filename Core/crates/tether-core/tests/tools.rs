@@ -686,7 +686,7 @@ async fn rejects_bad_calls() {
 
 #[tokio::test]
 async fn approval_decisions() {
-    let folder = scratch_dir("apps");
+    let folder = tether_scratch::folder("apps");
     let app = folder.join("Notes.app");
     std::fs::create_dir_all(&app).unwrap();
     let app = app.to_string_lossy().into_owned();
