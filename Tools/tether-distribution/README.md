@@ -34,7 +34,7 @@ and open the printed HTTPS link there. See the
 
 ## Fleet client only
 
-The Apple silicon package above already includes `tether-fleet`. Releases after 0.7.0 can include
+The Apple silicon package above already includes `tether-fleet`. Releases after 0.8.0 can include
 static Linux programs, `tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` and
 `tether-fleet-<version>-aarch64-unknown-linux-musl.tar.gz` with their `SHA256SUMS`; the
 [client guide](../../docs/fleet-cli.md#install) says how to install one. For an Intel Mac, or to
@@ -46,7 +46,7 @@ is linked into it. It does not include the standalone Mac host, hub, browser or 
 
 `hub/Dockerfile` builds a container image of the fleet hub, `tether-hub`, with the browser page
 it serves, for Linux servers. [docs/fleet-hub.md](../../docs/fleet-hub.md#in-a-container) says how to
-run it. For releases after 0.7.0, the maintainer can publish it for x86_64 and arm64 as
+run it. For releases after 0.8.0, the maintainer can publish it for x86_64 and arm64 as
 `ghcr.io/ldakhoa/tether-hub`.
 
 ## Linux programs and the hub's image
@@ -57,7 +57,7 @@ on clean Debian and Alpine containers against a hub of the same checkout, and pu
 registry that lasts as long as the job.
 
 To add them to a release that exists, run the workflow by hand (Actions ▸ Fleet Linux programs ▸
-Run workflow) with the release's tag, such as `v0.8.0`, and tick **publish**. Without the tick it
+Run workflow) with the release's tag, such as `v0.9.0`, and tick **publish**. Without the tick it
 does everything except publishing. The tag must match the version in `Core/Cargo.toml`.
 
 - The archives and `SHA256SUMS` are added to the release. Nothing there is replaced: a file with
