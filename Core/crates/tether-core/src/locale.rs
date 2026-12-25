@@ -163,17 +163,6 @@ pub fn parse_locale(text: &str) -> Result<DeviceLocale, String> {
     Ok(DeviceLocale::new(language, Some(region)))
 }
 
-/// Parses a device's own spelling: `fr-FR`, `fr_FR`, `fr`, `zh-Hans-CN`. Anything that is not a
-/// locale gives `None`, so a device that reports something odd is shown as it reported it.
-pub fn parse_reported(text: &str) -> Option<DeviceLocale> {
-    let text = text.trim();
-    parse_locale(text).ok().or_else(|| {
-        parse_language(text)
-            .ok()
-            .map(|l| DeviceLocale::new(l, None))
-    })
-}
-
 /// The English name of a language the tools see often; `None` for the rest, which are shown by
 /// their code alone.
 pub fn language_name(code: &str) -> Option<&'static str> {
@@ -308,16 +297,6 @@ mod tests {
         assert!(parse_locale("fr").is_err());
         assert!(parse_locale("fr_FR_x").is_err());
         assert!(parse_locale("fr_France").is_err());
-    }
-
-    #[test]
-    fn a_devices_own_spelling_is_read() {
-        assert_eq!(
-            parse_reported("en-VN"),
-            Some(DeviceLocale::new("en", Some("VN".into())))
-        );
-        assert_eq!(parse_reported("fr"), Some(DeviceLocale::new("fr", None)));
-        assert_eq!(parse_reported("???"), None);
     }
 
     #[test]

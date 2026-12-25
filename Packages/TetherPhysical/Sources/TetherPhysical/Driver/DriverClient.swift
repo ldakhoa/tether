@@ -268,6 +268,10 @@ final class Resumer<Value: Sendable>: Sendable {
 enum DriverAddresses {
     /// The device's addresses, with link-local IPv6 addresses tried once for each of this Mac's
     /// interfaces (the scope the device printed names its own interface, not ours).
+    ///
+    /// An iPhone on an IPv6-only carrier lists 192.0.0.2 or a neighbour first: its own end of the
+    /// carrier's IPv4 translation (RFC 7335). No other machine can reach it, and a connection to it
+    /// gets no answer until it times out, so it is left out.
     static func candidates(from addresses: [String], macInterfaces: [String] = localIPv6Interfaces()) -> [String] {
         var result: [String] = []
         var linkLocal: [String] = []
@@ -275,7 +279,7 @@ enum DriverAddresses {
             let bare = address.split(separator: "%", maxSplits: 1).first.map(String.init) ?? address
             if bare.lowercased().hasPrefix("fe80:") {
                 linkLocal.append(bare)
-            } else if bare != "::1" {
+            } else if bare != "::1", !bare.hasPrefix("192.0.0.") {
                 result.append(bare)
             }
         }

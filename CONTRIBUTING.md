@@ -122,14 +122,15 @@ Each check cleans up only the simulator or emulator it creates.
   window, over `TetherLookin`, `TetherViewProbe` or a device's accessibility elements),
   `TetherViewProbe` (the library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace (21 crates). `tether-core` (tools, approvals, flows, MCP logic),
+- `Core/`: the Rust workspace (22 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
   `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-android-host` (Android emulators on a
   Linux or macOS machine without the app), `tether-device-agent` (what a hub may do with a device
   it holds, shared by the Mac and a Linux machine), `tether-fleet` (standalone remote Fleet CLI),
   `tether-fleet-client` (HTTP client, Fleet API, Fleet MCP and flow runner shared by `tether` and
-  `tether-fleet`), `tether-service` (runs the hub, a Mac and its workers as services of the
-  logged-in user), `tether-update` (updates Tether and restarts those services),
+  `tether-fleet`), `tether-gateway` (lets a device tool with its own remote protocol use a fleet),
+  `tether-service` (runs the hub, a Mac and its workers as services of the logged-in user),
+  `tether-update` (updates Tether and restarts those services),
   `tether-components` (installs iOS runtimes and Android images), `tether-remote`,
   `tether-remote-ffi` (for the iOS app), `tether-remote-wasm` (for the browser client),
   `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
@@ -183,11 +184,23 @@ result is there within half an hour of getting them:
 - `Swift packages` tests every other package.
 
 An app-only change needs just the first, and a change to package tests runs those packages on one
-Mac. Changes confined to the fixtures, the middleware, the Fleet action or the Core workflow
-need only Linux. A change to Swift sources also tests dependent packages and the app. Changes to
-Rust sources follow both bindings into their Swift consumers. Shared build inputs select the full
-Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
+Mac. A change to Swift sources also tests dependent packages and the app. A change to a Rust crate
+tests the Swift packages that link it, and the app when it bundles the crate's command. A change
+that no Swift test reaches needs only Linux: the hub, the fleet client, the Fleet tests, the
+fixtures and most workflows. Such a change to Rust code is first built on a Mac after the merge.
+Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
+
+The Rules workflow runs [`Scripts/check-rules.mjs`](Scripts/check-rules.mjs), which you can run
+yourself with `node Scripts/check-rules.mjs --base origin/main`:
+
+- Home folders, email addresses, hardware identifiers of devices, team IDs and tailnet names in
+  tracked files have to be made-up ones. Names of people and identifiers written as UUIDs are not
+  checked: look for those yourself.
+- Commit messages do not credit AI tools (no `Co-Authored-By` line for one, no "Generated with").
+- A new line of a test that waits for real time gets a warning, which does not fail the check. Wait
+  for the event or use a test clock. When the wait is meant, say why in a comment on that line or
+  the one above: `real-time: <reason>`.
 
 Three checks run after the merge, on `main`, and not on the pull request: the standalone Release
 build with its first start, the Fleet host's demo integration tests, and the Rust workspace on a

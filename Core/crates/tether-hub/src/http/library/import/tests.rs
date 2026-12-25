@@ -5,6 +5,7 @@ use rawzip::{ZipArchiveWriter, path::EntryPath};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 use super::*;
+use crate::uploads::RATE_WINDOW;
 
 const LINK: &str = "https://builds.example.com/Notes.app?signature=a%2Bb&n=2";
 
@@ -108,6 +109,7 @@ async fn follows_a_redirect_and_validates_the_download_like_a_file() {
         temp.path(),
         1024 * 1024,
         0,
+        RATE_WINDOW,
         |host| {
             let (expected, stream) = servers.next().unwrap();
             assert_eq!(host, expected);
@@ -165,9 +167,14 @@ async fn rejects_bad_servers_and_removes_partial_files() {
     ] {
         let (socket, sent) = answer(&format!("HTTP/1.1 {head}"), body.as_bytes());
         let mut one = Some(socket);
-        let result = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
-            ready(Ok(one.take().unwrap()))
-        })
+        let result = fetch(
+            address(LINK).unwrap(),
+            temp.path(),
+            8,
+            0,
+            RATE_WINDOW,
+            |_| ready(Ok(one.take().unwrap())),
+        )
         .await;
         let err = result.err().expect("expected a rejection");
         assert_eq!(err.0.as_u16(), status, "{head}");
@@ -181,14 +188,21 @@ async fn rejects_bad_servers_and_removes_partial_files() {
 async fn limits_redirects_and_drops_the_connection_on_cancellation() {
     let temp = tempfile::tempdir().unwrap();
     let mut hops = 0;
-    let result = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
-        hops += 1;
-        ready(Ok(answer(
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /again",
-            &[],
-        )
-        .0))
-    })
+    let result = fetch(
+        address(LINK).unwrap(),
+        temp.path(),
+        8,
+        0,
+        RATE_WINDOW,
+        |_| {
+            hops += 1;
+            ready(Ok(answer(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /again",
+                &[],
+            )
+            .0))
+        },
+    )
     .await;
     assert!(result.is_err());
     assert_eq!(hops, MAX_REDIRECTS + 1);
@@ -196,9 +210,14 @@ async fn limits_redirects_and_drops_the_connection_on_cancellation() {
     let (client, mut server) = duplex(4096);
     let mut one = Some(client);
     {
-        let loading = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
-            ready(Ok(one.take().unwrap()))
-        });
+        let loading = fetch(
+            address(LINK).unwrap(),
+            temp.path(),
+            8,
+            0,
+            RATE_WINDOW,
+            |_| ready(Ok(one.take().unwrap())),
+        );
         tokio::pin!(loading);
         tokio::select! {
             result = &mut loading => panic!("incomplete transfer ended early: {:?}", result.err()),

@@ -1184,6 +1184,15 @@ including any startup actions. Verify again after changing the selection.
 
 ### Match and Verify
 
+At the top of **Verify Flow**, choose **Keep app data** or **Clear app data here**.
+Clearing requires a launch identifier, room for the step and approval on the Mac.
+Changing this choice also updates Match and the saved file. Review the confirmation again.
+
+On a hub, **New device in Fleet CLI…** prepares a [separate disposable run](#a-new-device-for-each-flow).
+Save the YAML, set TETHER_HUB_URL to this hub and run the displayed command in the folder
+where you saved the file. It uses your selected build or a device with the app already installed.
+The terminal reports the result. The browser keeps its current device and verification history.
+
 Both passes **send real input** to the running simulator or emulator you control. Browser tools
 must be enabled on the Mac. The page doesn't reinstall the build or restore a saved screen.
 If you chose [to clear app data](#clearing-one-app), **each pass** asks you to confirm deletion
@@ -2167,10 +2176,10 @@ public HTTPS job link without credentials, query or fragment. No CI metadata is 
 machine or environment. The CLI prints the run link to stderr, or just the run ID if `--summary` or CI metadata
 was supplied or any of `CI`, `JENKINS_URL` or `TF_BUILD` is set.
 
-After preflight, the CLI creates a run for up to 500 files. It reports each start and result as
-it happens, including skips for filtered files, then sends the final status and exit code. It sends
-simple flow names, file basenames, device ids, platform, action names, timings and outcomes. It
-does not send paths, step arguments, device error text or local artifact files. If **any**
+After preflight, the CLI creates a run for up to 500 files and reports the filtered files as skipped
+along with it. It reports each start and result as it happens, then sends the final status and exit
+code. It sends simple flow names, file basenames, device ids, platform, action names, timings and
+outcomes. It does not send paths, step arguments, device error text or local artifact files. If **any**
 file contains a secret step, the whole run uses numbered flow names and
 omits filenames and device ids. Keep public names and CI fields free of sensitive information.
 

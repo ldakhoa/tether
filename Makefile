@@ -22,6 +22,9 @@ PREFIX ?= $(HOME)/.local
 ARGS ?=
 
 HEAVY := Scripts/heavy.sh
+# Skips whole-program optimization of the Rust libraries (see Scripts/lib/rust-bindings.sh).
+# `make core RUST_FAST=` builds them the way a release does.
+RUST_FAST ?= 1
 DERIVED := Derived
 WORKSPACE := Tether.xcworkspace
 IOS_WORKSPACE := iOS/TetherMobile.xcworkspace
@@ -96,11 +99,11 @@ bindings: core remote-core ## Build both Rust libraries and their Swift bindings
 
 .PHONY: core
 core: ## Build the Rust core, tether-mcp, the tether command and their Swift bindings
-	$(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
+	TETHER_RUST_FAST=$(RUST_FAST) $(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
 
 .PHONY: remote-core
 remote-core: ## Build the remote protocol, Swift bindings and browser client
-	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
+	TETHER_RUST_FAST=$(RUST_FAST) $(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
 
 .PHONY: standalone standalone-cli standalone-web web-demo install-cli
 standalone: ## Build the standalone CLI and browser assets
@@ -240,10 +243,11 @@ test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
 		SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
-lint: ## Clippy with warnings as errors, the Rust formatting check, and the links in the guides
+lint: ## Clippy with warnings as errors, the Rust formatting check, the links in the guides and the repository's rules
 	cd Core && ../$(HEAVY) cargo clippy -j $(JOBS) --workspace --all-targets -- -D warnings
 	cd Core && cargo fmt --all --check
 	node Scripts/check-doc-links.mjs
+	node Scripts/check-rules.mjs
 
 .PHONY: fmt
 fmt: ## Format the Rust code
@@ -278,10 +282,10 @@ objc-probe: ## Dump private framework classes (ARGS="class SimDevice"; see Tools
 # What the commands above need but do not rebuild every time: made only when missing.
 
 $(CORE_FRAMEWORK):
-	$(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
+	TETHER_RUST_FAST=$(RUST_FAST) $(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
 
 $(REMOTE_FRAMEWORK):
-	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
+	TETHER_RUST_FAST=$(RUST_FAST) $(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
 
 $(WORKSPACE): | $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK)
 	$(HEAVY) tuist generate --no-open

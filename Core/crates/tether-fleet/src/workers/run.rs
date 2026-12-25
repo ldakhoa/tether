@@ -455,7 +455,6 @@ impl Supervisor {
             supervisor.readers.push(Reader {
                 offset: record.offset,
                 skipping: false,
-                truncated: false,
             });
             if record.reason.as_deref() == Some(RECORD_DAMAGED) {
                 supervisor.say(
@@ -1088,7 +1087,6 @@ impl Supervisor {
             self.readers[index] = Reader {
                 offset: record.offset,
                 skipping: false,
-                truncated: false,
             };
             self.slots[index] = record;
             self.slot_locks[index] = Some(lock);
@@ -1609,7 +1607,6 @@ impl Supervisor {
         self.readers[index] = Reader {
             offset: 0,
             skipping: false,
-            truncated: false,
         };
         let idle = self.timing.idle.as_secs();
         let arguments = child::arguments(

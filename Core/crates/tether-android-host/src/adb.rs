@@ -26,8 +26,6 @@ use crate::world::{Marker, MarkerKind, World, log_tail, stop_process};
 pub const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 /// How much an `exec:` reply may hold (a screenshot of a large tablet fits).
 pub const EXEC_LIMIT: usize = 96 * 1024 * 1024;
-/// How long a command runs when the caller gives no time.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest request adb accepts: four hex digits of length.
 pub const REQUEST_LIMIT: usize = 0xFFFF;
 

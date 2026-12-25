@@ -1237,7 +1237,6 @@ fn stop_unsupervised(file: &WorkersFile, busy: &[u8]) -> Result<bool, String> {
         let mut reader = Reader {
             offset: record.offset,
             skipping: false,
-            truncated: false,
         };
         let mut events = Vec::new();
         let _ = reader.read(&child::current_log(file, slot), |line| {

@@ -456,11 +456,6 @@ pub fn valid_booking(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Reads an entry a client or a hub sent back, which must be whole.
-pub fn read_entry(value: &Value) -> Option<Entry> {
-    Entry::deserialize(value).ok().filter(Entry::valid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

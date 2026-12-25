@@ -29,10 +29,19 @@ enum SimulatorCrashReports {
             let url = directory.appending(path: name)
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
-            guard let prefix = try? handle.read(upToCount: scanLength) else { return nil }
+            guard let prefix = try? handle.read(upToCount: scanLength), mentions(udid, in: prefix) else { return nil }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
             return report(name: name, url: url, prefix: prefix, udid: udid, modified: modified)
         }.sorted { $0.date > $1.date }
+    }
+
+    /// Whether the bytes hold `udid` at all. Both markers `belongs` looks for contain it, so a
+    /// report without it is someone else's and is not worth decoding.
+    static func mentions(_ udid: String, in data: Data) -> Bool {
+        var udid = udid
+        return udid.withUTF8 { needle in
+            data.withUnsafeBytes { memmem($0.baseAddress, $0.count, needle.baseAddress, needle.count) != nil }
+        }
     }
 
     /// The report described by the start of a `.ips` file, when it belongs to `udid`.
@@ -132,6 +141,29 @@ enum SimulatorLog {
         return arguments
     }
 
+    /// The window an unfiltered read tries first. `log show` costs far more for a long window
+    /// than for a short one, and a booted simulator usually writes a few hundred lines in far
+    /// less than this.
+    static let firstReadSeconds = 30
+
+    /// The newest `limit` lines of the last `seconds`, where `read` gives those of a window. An
+    /// unfiltered read asks for a short window first: when that already holds `limit` lines, they
+    /// are the newest of the long one too. A filtered read may have to reach far back, so it
+    /// reads the whole window at once.
+    static func newest(
+        matching filter: LogFilter, seconds: Int, limit: Int, read: (Int) async throws -> [LogEntry]
+    ) async throws -> [LogEntry] {
+        let unfiltered = (filter.process ?? "").isEmpty && (filter.subsystem ?? "").isEmpty
+            && (filter.messageContains ?? "").isEmpty && filter.minimumLevel <= .notice
+        guard unfiltered, seconds > firstReadSeconds else { return try await read(seconds) }
+        let start = ContinuousClock.now
+        let recent = try await read(firstReadSeconds)
+        if recent.count >= limit { return recent }
+        try Task.checkCancellation()
+        // A window ends when its read starts, so this one is longer by the time already spent.
+        return try await read(seconds + Int((ContinuousClock.now - start).components.seconds))
+    }
+
     /// One ndjson line, or nil for anything that is not a log message (the "Filtering the log
     /// data…" banner, activities, signposts).
     static func entry(fromLine line: Substring) -> LogEntry? {
@@ -166,6 +198,7 @@ enum SimulatorLog {
 
     /// "2026-12-03 21:57:15.642903+0800".
     static func parseTimestamp(_ text: String) -> Date? {
+        if let date = LogTimestamp.date(from: text) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"

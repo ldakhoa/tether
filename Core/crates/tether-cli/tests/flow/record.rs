@@ -467,7 +467,10 @@ fn streams_in_order_with_separate_mcp_auth_and_public_metadata() {
     assert_eq!(posts[0].0, "/api/v1/runs");
     assert_eq!(
         posts[0].1["flows"],
-        json!([{"name":"test.yml","file":"test.yml"},{"name":"Slow","file":"slow.yml"}])
+        json!([
+            {"name":"test.yml","file":"test.yml"},
+            {"name":"Slow","file":"slow.yml","result":posts[3].1},
+        ])
     );
     assert_eq!(posts[0].1["buildId"], 12);
     assert_eq!(
@@ -1077,6 +1080,43 @@ fn filtered_and_unavailable_flows_have_results_without_false_starts() {
     assert_eq!(ran.code, 2);
     assert!(posts.is_empty());
     assert!(world.events().is_empty());
+}
+
+#[test]
+fn skipped_flows_are_reported_with_the_run_when_the_hub_takes_them() {
+    let world = allow();
+    std::fs::write(world.folder().join("file.yml"), "steps: [{button: home}]").unwrap();
+    std::fs::write(
+        world.folder().join("slow.yml"),
+        "tags: [slow]\nsteps: [back]",
+    )
+    .unwrap();
+    let stores = |path: &str| {
+        (path == "/api/v1/runs").then(|| (201, json!({"id":RUN_ID,"resultsStored":true})))
+    };
+    let run = |files: &[&str]| {
+        let args = [files, &["--exclude-tags", "slow"][..]].concat();
+        let (ran, posts) = record(&world, &args, &[], stores);
+        let skipped = &posts[0].1["flows"][0];
+        assert_eq!(skipped["result"]["status"], "skipped");
+        assert_eq!(skipped["result"]["skipReason"], "tag-filter");
+        let paths: Vec<_> = (posts[1..].iter())
+            .map(|(path, _)| {
+                path.strip_prefix(&format!("/api/v1/runs/{RUN_ID}/"))
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        (ran.code, posts[0].1["flows"].clone(), paths)
+    };
+    // The flow that runs keeps its place in the list.
+    let (code, flows, paths) = run(&["slow.yml", "file.yml"]);
+    assert_eq!(code, 0);
+    assert_eq!(flows[1], json!({"name":"file.yml","file":"file.yml"}));
+    assert_eq!(paths, ["flows/1/start", "flows/1", "finish"]);
+    let (code, _, paths) = run(&["slow.yml"]);
+    assert_eq!(code, 2);
+    assert_eq!(paths, ["finish"]);
 }
 
 #[test]
