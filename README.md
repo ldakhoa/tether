@@ -7,7 +7,8 @@
 <p align="center">
   The all-in-one device app for your Mac and your browser.<br>
   Mirror and control iPhones, iPads, Android devices, simulators and emulators.<br>
-  Your coding agent tests on the same screen, and you can take over at any time.
+  Your coding agent tests on the same screen, and you can take over at any time.<br>
+  With Tether Fleet, your whole team shares the devices on your Macs.
 </p>
 
 <p align="center">
@@ -61,6 +62,38 @@ Tether mirrors at up to 60 frames per second, in the Mac app and in the browser.
 - **True color.** In Chrome, the browser page shows sRGB and Display P3 colors within one level of 255. Display P3 needs a screen that can show it.
 
 The tap time is a median, in Chrome on the same Mac as the simulator. The frame count comes from played-back frames, with no device connected. [See how each figure was measured](docs/benchmarks.md#the-live-mirror)
+
+## Tether Fleet
+
+**Turn your team's Macs into a shared device lab.** Fleet puts the simulators and emulators on all your Macs on one page. Teammates open them in a browser. Coding agents and CI jobs get the next free one. You host it yourself, starting with a single Mac. Fleet is in beta.
+
+[![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+
+**[Try the Fleet demo](https://fleet-demo.tethercli.space/)** · [How Fleet works](https://tethercli.space/fleet/) · [Fleet docs](https://tethercli.space/fleet/docs/)
+
+The demo uses sample data and needs no sign-in.
+
+- **Review a build without a Mac.** Upload it once. A teammate opens it on a simulator in their browser and leaves comments on the build.
+- **Give a cloud agent an iPhone.** An agent on Linux can tap through your app on an iOS simulator that runs on your Mac.
+- **Let tests wait their turn.** When every matching device is busy, a CI job can wait in line and start when one is free.
+- **See why a test failed.** Each run lists its steps and the check that failed. It can also keep a video.
+
+[![A Fleet run report for the Lakeside sample app: the tap on Reserve failed because the app showed Booking failed](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+
+### Borrow a device by name
+
+Run `tether lend` once on a Mac. Anyone you give access can then ask for a device.
+
+```sh
+tether borrow "iPhone 17 Pro"
+tether return
+```
+
+If none is free, a Mac with room makes one. If every Mac is full, you wait in line. A device made for you is deleted when you return it, and `tether lend` never lends the simulators you already have.
+
+`lend`, `borrow` and `return` come with the first release after 0.8.0. Until then, [build Tether from source](#building-from-source) to use them. [More about lending and borrowing](docs/fleet-lend-and-borrow.md)
+
+iOS simulators need a Mac. Android emulators can also run on [a Linux machine](docs/fleet-disposable-workers.md#workers-on-a-linux-machine). To host your own fleet, [set up a hub](docs/team-simulators.md) and [connect agents and CI](docs/fleet-agents.md).
 
 ## Slim simulators
 
@@ -135,16 +168,6 @@ For other MCP clients, add this entry to your configuration.
 </details>
 
 The first time an agent types on a simulator, Tether turns off AutoFill Passwords and Passkeys there. You can re-enable it in **Settings ▸ General ▸ AutoFill & Passwords** on the simulator.
-
-## Tether Fleet
-
-Share the iOS simulators and Android emulators on your team’s Macs. Open a build in your browser for review, or let Fleet find the next available device for a coding agent or CI job.
-
-[![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
-
-**[Try the Fleet demo](https://fleet-demo.tethercli.space/)** · [How Fleet works](https://tethercli.space/fleet/) · [Fleet docs](https://tethercli.space/fleet/docs/)
-
-The demo uses sample data and needs no sign-in. To host your own fleet, [set up a hub](docs/team-simulators.md) and [connect agents and CI](docs/fleet-agents.md).
 
 ## What works where
 

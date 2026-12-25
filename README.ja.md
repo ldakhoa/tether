@@ -7,7 +7,8 @@
 <p align="center">
   Mac とブラウザで使える、オールインワンのデバイスアプリ。<br>
   iPhone、iPad、Android 実機、シミュレータ、エミュレータの画面を映して操作できます。<br>
-  コーディングエージェントも同じ画面でテストし、いつでも操作を引き継げます。
+  コーディングエージェントも同じ画面でテストし、いつでも操作を引き継げます。<br>
+  Tether Fleet を使えば、Mac 上のデバイスをチーム全員で共有できます。
 </p>
 
 <p align="center">
@@ -61,6 +62,38 @@ Mac アプリでもブラウザでも、最大 60 fps で画面を映します�
 - **正確な色。** Chrome で表示した sRGB と Display P3 の色の誤差は、255 段階のうち 1 段階以内です。Display P3 の表示には対応ディスプレイが必要です。
 
 タップの時間は、シミュレータと同じ Mac の Chrome で測った中央値です。フレーム数は、デバイスを接続せずにフレームを再生して測りました。[各数値の測定方法を見る](docs/benchmarks.md#the-live-mirror)
+
+## Tether Fleet
+
+**チームの Mac を共有のデバイスラボに。** Fleet は、すべての Mac にあるシミュレータとエミュレータを 1 つのページにまとめます。チームメンバーはブラウザで開けます。コーディングエージェントや CI ジョブには、次に空いたデバイスが割り当てられます。セルフホスト型で、Mac 1 台から始められます。Fleet は現在ベータ版です。
+
+[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+
+**[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
+
+デモはサンプルデータを使用し、ログイン不要です。
+
+- **Mac がなくてもビルドをレビュー。** 一度アップロードすれば、チームメンバーがブラウザ上のシミュレータで開き、ビルドにコメントを残せます。
+- **クラウドのエージェントに iPhone を。** Linux 上のエージェントが、あなたの Mac で動く iOS シミュレータでアプリを操作できます。
+- **テストは順番待ちできます。** 条件に合うデバイスがすべて使用中なら、CI ジョブは列に並び、空きしだい始まります。
+- **テストが失敗した理由がわかる。** 実行ごとに各手順と失敗したチェックを確認でき、動画も残せます。
+
+[![サンプルアプリ Lakeside の Fleet 実行レポート。Reserve をタップすると Booking failed と表示され、手順が失敗した](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+
+### 名前を指定してデバイスを借りる
+
+Mac で `tether lend` を一度実行すると、アクセスを許可した人がデバイスを借りられます。
+
+```sh
+tether borrow "iPhone 17 Pro"
+tether return
+```
+
+空きがなければ、余裕のある Mac が新しく作ります。どの Mac もいっぱいなら順番待ちになります。新しく作られたデバイスは返却すると削除されます。`tether lend` が手持ちのシミュレータを貸し出すことはありません。
+
+`lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
+
+iOS シミュレータには Mac が必要です。Android エミュレータは [Linux マシン](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)でも動きます。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 
 ## スリムシミュレータ
 
@@ -135,16 +168,6 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 </details>
 
 エージェントがシミュレータで初めて文字を入力すると、Tether はそのシミュレータのパスワードとパスキーの自動入力をオフにします。「設定 ▸ 一般 ▸ 自動入力とパスワード」で再びオンにできます。
-
-## Tether Fleet
-
-チームの複数の Mac で動く iOS シミュレータと Android エミュレータを共有できます。ブラウザでビルドを試せます。エージェントや CI ジョブには Fleet が空きデバイスを割り当てます。
-
-[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
-
-**[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
-
-デモはサンプルデータを使用し、ログイン不要です。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 
 ## デバイス別の対応状況
 
