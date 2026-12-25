@@ -15,14 +15,41 @@
 # TETHER_HEAVY_WAIT_LEVEL (2 is warning, 4 is critical; the default is 4), for at most
 # TETHER_HEAVY_WAIT_SECONDS (default 600), then runs the command anyway.
 #
+# A command that has to wait says which command it waits for, from which checkout, for how long
+# that has been running and how many others wait, so that whoever started it can do something
+# else in the meantime.
+#
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/cargo-target.sh
 source "$here/lib/cargo-target.sh"
 
+lock="${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}"
+# Who holds the lock: process, start time, checkout and command, a line each. The arguments stay
+# out of it, because they can hold anything.
+holder="${TETHER_HEAVY_LOCK:-$HOME/Library/Caches/tether/heavy}.holder"
+
+# Says on standard error what this command is about to wait for, if the lock is taken.
+announce_wait() {
+    local pid="" started="" checkout="" command="" others
+    if /usr/bin/lockf -k -s -t 0 "$lock" true 2>/dev/null; then return; fi
+    { read -r pid && read -r started && read -r checkout && read -r command; } 2>/dev/null <"$holder" || true
+    others=$(($(pgrep -f "^/usr/bin/lockf -k $lock " | wc -l) - 1))
+    # A checkout with an older copy of this script does not say that it holds the lock.
+    if [[ -n $command && $pid =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "heavy.sh: waiting for \`$command\` in $checkout, running for $((($(date +%s) - started) / 60)) min." >&2
+    else
+        echo "heavy.sh: waiting for another build or test run." >&2
+    fi
+    if [ "$others" -gt 0 ]; then echo "heavy.sh: $others more in line." >&2; fi
+}
+
 if [ "${1:-}" = "--inside-lock" ]; then
     shift
+    # This process becomes the command, so its number stays right until the lock is free again.
+    { mkdir -p "$(dirname "$holder")" && printf '%s\n' "$$" "$(date +%s)" "$(basename "$(dirname "$here")")" \
+        "${1##*/}$([[ ${2:-} =~ ^[a-z][a-z-]*$ ]] && echo " $2")" >"$holder"; } 2>/dev/null || true
     level="${TETHER_HEAVY_WAIT_LEVEL:-4}"
     limit="${TETHER_HEAVY_WAIT_SECONDS:-600}"
     waited=0
@@ -65,5 +92,6 @@ if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
     exec "$@"
 fi
 
+if [ "${#options[@]}" -eq 1 ]; then announce_wait; fi
 export TETHER_HEAVY_HELD=1
-exec /usr/bin/lockf "${options[@]}" "${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}" "$here/heavy.sh" --inside-lock "$@"
+exec /usr/bin/lockf "${options[@]}" "$lock" "$here/heavy.sh" --inside-lock "$@"
