@@ -52,15 +52,6 @@ pub enum NavigationCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_navigation(self) -> bool {
-        matches!(
-            self,
-            Self::Rotate | Self::GoBack | Self::HideKeyboard | Self::ToggleKeyboard
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::Rotate => "rotate",

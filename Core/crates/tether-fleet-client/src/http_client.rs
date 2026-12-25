@@ -52,6 +52,8 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const EVENT_STREAM: &str = "text/event-stream";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+/// The largest JSON request the hub takes, except for one flow's result.
+const REQUEST_LIMIT: usize = 1024 * 1024;
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 /// How long a screenshot, a video chunk or another small upload to the hub may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -381,7 +383,7 @@ impl HttpClient {
         body: Vec<u8>,
         expected: StatusCode,
     ) -> Result<Bytes, Problem> {
-        if body.len() > 1_048_576 {
+        if body.len() > REQUEST_LIMIT {
             return Err("request exceeds 1 MiB".into());
         }
         self.request_hub(

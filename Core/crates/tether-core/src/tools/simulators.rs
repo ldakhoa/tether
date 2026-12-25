@@ -144,26 +144,6 @@ pub enum SimulatorsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_simulators(self) -> bool {
-        matches!(
-            self,
-            Self::CreateSimulator
-                | Self::RenameSimulator
-                | Self::CloneSimulator
-                | Self::EraseSimulator
-                | Self::DeleteSimulator
-                | Self::ListSimulatorModels
-                | Self::WipeEmulatorData
-                | Self::EditEmulator
-                | Self::DuplicateEmulator
-                | Self::ListSimulatorRuntimes
-                | Self::DescribeSimulator
-                | Self::BuildSharedCache
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "create_simulator",

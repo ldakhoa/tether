@@ -1642,12 +1642,14 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
             let create = request("", "201 Created", &format!(r#"{{"id":"{id}"}}"#));
             assert_eq!(create["buildId"], 42);
             assert_eq!(create["flows"][0]["name"], "login");
+            // This hub does not say that it stored the result, so it is posted again.
+            assert_eq!(create["flows"][0]["result"]["status"], "failed");
             let result = request(
                 &format!("/{id}/flows/0"),
                 "200 OK",
                 if abort { "{}" } else { r#"{"ok":true}"# },
             );
-            assert_eq!(result["status"], "failed");
+            assert_eq!(result, create["flows"][0]["result"]);
             let finish = request(&format!("/{id}/finish"), "200 OK", r#"{"ok":true}"#);
             assert_eq!(finish["status"], if abort { "aborted" } else { "failed" });
         });
@@ -1667,6 +1669,113 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
         server.join().unwrap();
         assert!(output.contains(if abort { "aborted" } else { "failed" }));
     }
+}
+
+const RUN: &str = "/api/v1/runs/00000000-0000-4000-8000-00000000a001";
+
+/// Imports `report` with its messages into a hub that gives `answers` first and then takes every
+/// request. Returns the path and body of each request, up to the one that ends the run.
+fn import(report: &str, answers: Vec<(u16, Value)>, expected: i32) -> Vec<(String, Value)> {
+    let home = tempdir().unwrap();
+    fs::write(home.path().join("report.xml"), report).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        let mut requests = Vec::new();
+        loop {
+            let (status, body) = answers.next().unwrap_or((200, json!({"ok":true})));
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let request = exchange(&listener, &reply);
+            let path = request.headers.split(' ').nth(1).unwrap().to_owned();
+            let ended = path.ends_with("/finish");
+            requests.push((path, serde_json::from_slice(&request.body).unwrap()));
+            if ended {
+                return requests;
+            }
+        }
+    });
+    invoke(
+        cli(home.path()).args([
+            "runs",
+            "import",
+            "report.xml",
+            "--hub",
+            &origin,
+            "--share-messages",
+        ]),
+        expected,
+    );
+    server.join().unwrap()
+}
+
+fn created(stored: bool) -> (u16, Value) {
+    let mut answer = json!({"id":RUN.rsplit('/').next()});
+    if stored {
+        answer["resultsStored"] = json!(true);
+    }
+    (201, answer)
+}
+
+#[test]
+fn junit_import_sends_the_results_with_the_run_unless_the_hub_cannot_take_them() {
+    let suite = |cases: String| format!("<testsuite>{cases}</testsuite>");
+    let report = suite(
+        "<testcase name='ok'/>".repeat(498)
+            + "<testcase name='bad'><failure message='No reply'/></testcase><testcase name='later'><skipped/></testcase>",
+    );
+    let one_by_one = |requests: &[(String, Value)], count: usize| {
+        assert_eq!(requests.len(), count + 1);
+        for (index, (path, _)) in requests[..count].iter().enumerate() {
+            assert_eq!(*path, format!("{RUN}/flows/{index}"));
+        }
+        assert_eq!(requests[count].0, format!("{RUN}/finish"));
+    };
+
+    let together = import(&report, vec![created(true)], 1);
+    let paths: Vec<_> = together.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["/api/v1/runs", &format!("{RUN}/finish")]);
+    let flows = together[0].1["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 500);
+    assert_eq!(flows[498]["result"]["failureMessage"], "No reply");
+    assert_eq!(flows[499]["result"]["status"], "skipped");
+    assert_eq!(together[1].1, json!({"status":"failed","exitCode":1}));
+
+    // An older hub does not say that it stored them.
+    let apart = import(&report, vec![created(false)], 1);
+    assert_eq!(apart[0], together[0]);
+    one_by_one(&apart[1..], 500);
+    for ((_, sent), flow) in apart[1..].iter().zip(flows) {
+        assert_eq!(*sent, flow["result"]);
+    }
+    println!(
+        "MEASURE requests for an import of 500 cases: {} one by one, {} together",
+        apart.len(),
+        together.len()
+    );
+
+    // The hub cannot tell which device the results are about, and takes the run without them.
+    let refusal = json!({"error":"Name the device.","code":"nothing_kept","retryable":false});
+    let single = suite("<testcase name='ok'/>".into());
+    let refused = import(&single, vec![(409, refusal), created(false)], 0);
+    assert_eq!(refused[0].1["flows"][0]["result"]["status"], "passed");
+    assert_eq!(refused[1].0, "/api/v1/runs");
+    assert_eq!(refused[1].1["flows"], json!([{"name":"ok"}]));
+    one_by_one(&refused[2..], 1);
+
+    // Together these are larger than one request may be.
+    let message = "x".repeat(4000);
+    let long =
+        format!("<testcase name='bad'><failure message='{message}'/></testcase>").repeat(300);
+    let large = import(&suite(long), vec![created(false)], 1);
+    assert_eq!(large[0].1["flows"], json!(vec![json!({"name":"bad"}); 300]));
+    one_by_one(&large[1..], 300);
+    assert_eq!(large[300].1["failureMessage"], message);
 }
 
 /// Starts `mcp --allow-devices` against a hub that answers the device list with `status`, waits

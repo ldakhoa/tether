@@ -335,6 +335,9 @@ async fn execute(
             upload: None,
         }
     };
+    if method == Method::GET && route == "runs" {
+        return list_runs(&shared, headers, query).await;
+    }
     // Files go out only to GET requests; each ends when its reader loses access.
     let revoked = if method == Method::GET {
         Some(revoked(&shared, &headers)?)
@@ -508,6 +511,29 @@ async fn execute(
     }
 }
 
+/// The list of runs. A filter that few runs match reads the whole history, and the page asks again
+/// every few seconds, so this reads beside the connection that bookings and results are written
+/// through.
+async fn list_runs(
+    shared: &Arc<Shared>,
+    headers: HeaderMap,
+    query: Value,
+) -> Result<Response<Body>> {
+    let turn = shared.history.turn().await;
+    let worker = shared.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        let database = worker.history.reader();
+        // The wait for the turn can outlive a membership or a token. Authorize again with the
+        // connection in hand, so that nothing waits between this and the query.
+        authenticate(&worker, &Method::GET, "runs", &headers)?;
+        runs::list(&database, &query)
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    Ok(json_response(shared, StatusCode::OK, page))
+}
+
 enum Reply {
     Build(Value, String),
     Json(StatusCode, Value),
@@ -557,7 +583,6 @@ impl Operation {
                 crate::webhooks::save(database, Some(item()?), fields, *now)?
             }
             ("DELETE", ["webhooks", _]) => crate::webhooks::remove(database, item()?)?,
-            ("GET", ["runs"]) => crate::runs::list(database, query)?,
             ("GET", ["runs", run]) => crate::runs::detail(database, run)?,
             ("GET", ["runs", run, "flows", index, "screenshot"]) => {
                 return Ok(Reply::File(runs::screenshot(database, run, index)?));
@@ -1089,6 +1114,22 @@ mod tests {
     /// Sends `GET` for `route` with `token` through the hub's own handler, over a real HTTP/1
     /// connection, and returns the answer and its body.
     async fn get(shared: &Arc<Shared>, route: &str, token: &str) -> (Response<()>, Bytes) {
+        get_as(
+            shared,
+            route,
+            header::AUTHORIZATION,
+            format!("Bearer {token}"),
+        )
+        .await
+    }
+
+    /// [`get`] for whoever the header `name` identifies: a token, or the cookie of a session.
+    async fn get_as(
+        shared: &Arc<Shared>,
+        route: &str,
+        name: header::HeaderName,
+        value: String,
+    ) -> (Response<()>, Bytes) {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let shared = shared.clone();
         let route = route.to_owned();
@@ -1108,7 +1149,7 @@ mod tests {
         tokio::spawn(connection);
         let request = Request::get("/")
             .header(header::HOST, "hub.example.com")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(name, value)
             .body(http_body_util::Empty::<Bytes>::new())
             .unwrap();
         let (head, body) = sender.send_request(request).await.unwrap().into_parts();
@@ -1251,5 +1292,106 @@ mod tests {
                 .collect::<String>();
             assert_eq!(digest(), Some(expected));
         });
+    }
+
+    fn add_run(shared: &Shared) {
+        (shared.history.database())
+            .execute_batch(
+                "INSERT INTO flow_runs(id,owner,author,client,reset_requested,created_at,updated_at)
+                 VALUES('run-1','qa','QA','test',0,1,1);",
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_list_of_runs_answers_while_the_main_connection_is_in_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let (shared, token, _) = stored_build(folder.path());
+        add_run(&shared);
+        let (locked, in_use) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn({
+            let shared = shared.clone();
+            move || {
+                let _database = shared.history.database();
+                locked.send(()).unwrap();
+                let _ = released.recv();
+            }
+        });
+        in_use.await.unwrap();
+        let answer =
+            tokio::time::timeout(Duration::from_secs(5), get(&shared, "runs", &token)).await;
+        drop(release);
+        writer.join().unwrap();
+        let (answer, body) = answer.expect("the list waited for the main connection");
+        assert_eq!(answer.status(), StatusCode::OK);
+        let page: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(page["items"][0]["id"], "run-1");
+    }
+
+    /// The clock is paused, so it moves on only once the request has gone as far as it can.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_runs_waiting_for_its_turn_ends_with_the_token_or_member_that_asked() {
+        let folder = tempfile::tempdir().unwrap();
+        let (shared, token, _) = stored_build(folder.path());
+        add_run(&shared);
+        let mut team = serde_json::to_value(&shared.fleet().team).unwrap();
+        let admin = team["people"][0]["key"].as_str().unwrap().to_owned();
+        let id = team["people"][0]["tokens"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // A second member, who is removed below.
+        let mut second = team["people"][0].clone();
+        for (field, value) in [
+            ("id", "second"),
+            ("key", "second-key"),
+            ("name", "Bea"),
+            ("email", "bea@example.com"),
+        ] {
+            second[field] = value.into();
+        }
+        second["tokens"] = json!([]);
+        team["people"].as_array_mut().unwrap().push(second);
+        shared
+            .state
+            .update(|fleet| {
+                fleet.team = serde_json::from_value(team).unwrap();
+                Ok::<_, accounts::Error>(())
+            })
+            .unwrap();
+        shared.refresh();
+        let admin = shared.open_session(admin, accounts::LIFETIME, 4);
+        let member = shared.open_session("second-key".into(), accounts::LIFETIME, 4);
+        let cookie = format!("{}={member}", shared.policy.cookie_name());
+        for (name, value, removal) in [
+            (
+                header::AUTHORIZATION,
+                format!("Bearer {token}"),
+                Action::Revoke { id },
+            ),
+            (
+                header::COOKIE,
+                cookie,
+                Action::Remove {
+                    id: "second".into(),
+                },
+            ),
+        ] {
+            let (answer, _) = get_as(&shared, "runs", name.clone(), value.clone()).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            let held = shared.history.turn().await;
+            let waiting = tokio::spawn({
+                let shared = shared.clone();
+                async move { get_as(&shared, "runs", name, value).await }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!waiting.is_finished(), "the list did not wait for its turn");
+            change(&shared, &admin, removal);
+            drop(held);
+            let (answer, body) = waiting.await.unwrap();
+            assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+            assert!(!String::from_utf8_lossy(&body).contains("run-1"));
+        }
     }
 }

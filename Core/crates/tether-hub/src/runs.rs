@@ -118,6 +118,9 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
     {
         return Err(invalid("Deferred cases require a single external command."));
     }
+    if deferred && !flows[0]["result"].is_null() {
+        return Err(invalid("Deferred cases have no result yet."));
+    }
     let build_id = fields
         .get("buildId")
         .filter(|value| !value.is_null())
@@ -158,12 +161,35 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
         )?;
         response["heartbeat"] = json!(true);
     }
+    if store_results(database, &run, flows)? {
+        response["resultsStored"] = json!(true);
+    }
     Ok(response)
+}
+
+/// Stores the results that came with a list of flows as if each had been posted on its own, with
+/// the same checks in the same order. Returns whether there were any.
+fn store_results(database: &Connection, run: &str, flows: &[Value]) -> Result<bool> {
+    let mut stored = false;
+    for (index, flow) in flows.iter().enumerate() {
+        let fields = &flow["result"];
+        if fields.is_null() {
+            continue;
+        }
+        if !fields.is_object() {
+            return Err(invalid("Expected a passed, failed or skipped result."));
+        }
+        crate::unkept::check_run(database, run, &["flows", &index.to_string()], fields)?;
+        result(database, run, index as i64, fields)?;
+        stored = true;
+    }
+    Ok(stored)
 }
 
 /// Expand the single running command only once. The HTTP handler wraps the entire
 /// request in a transaction, including validation of the final case.
-fn cases(database: &Connection, run: &str, fields: &Value) -> Result<()> {
+/// Returns whether results came with the list.
+fn cases(database: &Connection, run: &str, fields: &Value) -> Result<bool> {
     let flows = fields["flows"]
         .as_array()
         .filter(|rows| (1..=500).contains(&rows.len()))
@@ -184,7 +210,7 @@ fn cases(database: &Connection, run: &str, fields: &Value) -> Result<()> {
     for (index, flow) in flows.iter().enumerate().skip(1) {
         insert.execute(params![run, index as i64, required(flow, "name", 500)?])?;
     }
-    Ok(())
+    store_results(database, run, flows)
 }
 
 fn device(fields: &Value) -> Value {
@@ -602,6 +628,7 @@ pub fn update(
         ));
     }
     crate::unkept::check_run(database, run, path, fields)?;
+    let mut response = json!({"ok":true});
     match path {
         ["heartbeat"] if deadline.is_some() => {
             database.execute(
@@ -609,7 +636,11 @@ pub fn update(
                 params![run, now + REPORT_TTL],
             )?;
         }
-        ["cases"] => cases(database, run, fields)?,
+        ["cases"] => {
+            if cases(database, run, fields)? {
+                response["resultsStored"] = json!(true);
+            }
+        }
         ["device"] => {
             let mut data = device(fields);
             data["cold"] = json!(fields["cold"].as_bool());
@@ -660,7 +691,7 @@ pub fn update(
         "UPDATE flow_runs SET updated_at=?2 WHERE id=?1",
         params![run, now],
     )?;
-    Ok(json!({"ok":true}))
+    Ok(response)
 }
 
 const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_name,b.file_version) AS version,COALESCE(b.build_number,b.file_number) AS number,
@@ -693,6 +724,52 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
         "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":counts[0],"passed":counts[1],
         "failed":counts[2],"flakyCount":flaky,"failureGroups":groups,"skipped":counts[3],"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
     )
+}
+
+/// The query of [`list`]. It holds no text from the request, only the numbers of the parameters,
+/// and names all of them whatever the filters.
+fn list_sql(by_build: bool, by_status: bool, after: bool) -> String {
+    // Only the hub can add a patch, on the last failed step. Inspect the stored
+    // suggestions so older reports work without indexing selector text or returning it.
+    // Two positive filters must match one flow. A negative excludes any match in scope.
+    let order = if after { "ASC" } else { "DESC" };
+    // SQLite uses an index for a plain comparison only. With both filters the unary plus leaves
+    // the status out of that choice: one build usually has fewer runs than one status.
+    let build = if by_build {
+        "r.build_id=?4"
+    } else {
+        "(?4 IS NULL OR r.build_id=?4)"
+    };
+    let status = match (by_status, by_build) {
+        (false, _) => "(?5 IS NULL OR r.status=?5)",
+        (true, false) => "r.status=?5",
+        (true, true) => "+r.status=?5",
+    };
+    format!("{SELECT},
+        CASE WHEN ?12 IS NOT NULL THEN (
+            SELECT json_object('flow',idx,'step',json_array_length(result,'$.steps')-1)
+            FROM flow_cases WHERE run_id=r.id
+            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
+            AND (?12=0 OR ?8 IS NOT 1 OR json_extract(result,'$.flaky')=1)
+            AND EXISTS(SELECT 1 FROM json_each(result,'$.steps[#-1].suggestions')
+                WHERE json_extract(value,'$.patch[0].op')='replace')
+            ORDER BY idx LIMIT 1) END AS patch_target
+        {FROM} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
+        AND {build} AND {status}
+        AND ((?6 IS NULL AND ?11 IS NULL) OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
+            AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR (status='failed' AND json_extract(result,'$.failureKind')=?11))))
+        AND (?7 IS NULL OR r.failure_kind=?7)
+        AND (?8 IS NULL OR ?8=EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
+            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
+            AND json_extract(result,'$.flaky')=1))
+        AND (?12 IS NULL OR ?12=(patch_target IS NOT NULL))
+        AND (?9 IS NULL OR instr(lower(r.id),lower(?9))>0 OR instr(lower(r.author),lower(?9))>0
+            OR instr(lower(a.name),lower(?9))>0 OR instr(lower(json_extract(r.ci,'$.branch')),lower(?9))>0
+            OR instr(lower(json_extract(r.ci,'$.commit')),lower(?9))>0)
+        ORDER BY r.seq {order} LIMIT ?10")
 }
 
 pub fn list(database: &Connection, query: &Value) -> Result<Value> {
@@ -740,35 +817,8 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
     if context.is_some_and(|value| value.contains('\0') || value.chars().count() > 500) {
         return Err(invalid("Enter up to 500 characters to find a run."));
     }
-    // Only the hub can add a patch, on the last failed step. Inspect the stored
-    // suggestions so older reports work without indexing selector text or returning it.
-    // Two positive filters must match one flow. A negative excludes any match in scope.
-    let order = if after.is_some() { "ASC" } else { "DESC" };
-    let sql = format!("{SELECT},
-        CASE WHEN ?12 IS NOT NULL THEN (
-            SELECT json_object('flow',idx,'step',json_array_length(result,'$.steps')-1)
-            FROM flow_cases WHERE run_id=r.id
-            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
-            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
-            AND (?12=0 OR ?8 IS NOT 1 OR json_extract(result,'$.flaky')=1)
-            AND EXISTS(SELECT 1 FROM json_each(result,'$.steps[#-1].suggestions')
-                WHERE json_extract(value,'$.patch[0].op')='replace')
-            ORDER BY idx LIMIT 1) END AS patch_target
-        {FROM} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
-        AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
-        AND ((?6 IS NULL AND ?11 IS NULL) OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
-            AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
-            AND (?11 IS NULL OR (status='failed' AND json_extract(result,'$.failureKind')=?11))))
-        AND (?7 IS NULL OR r.failure_kind=?7)
-        AND (?8 IS NULL OR ?8=EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
-            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
-            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
-            AND json_extract(result,'$.flaky')=1))
-        AND (?12 IS NULL OR ?12=(patch_target IS NOT NULL))
-        AND (?9 IS NULL OR instr(lower(r.id),lower(?9))>0 OR instr(lower(r.author),lower(?9))>0
-            OR instr(lower(a.name),lower(?9))>0 OR instr(lower(json_extract(r.ci,'$.branch')),lower(?9))>0
-            OR instr(lower(json_extract(r.ci,'$.commit')),lower(?9))>0)
-        ORDER BY r.seq {order} LIMIT ?10");
+    let status = text(query, "status", 50);
+    let sql = list_sql(build_id.is_some(), status.is_some(), after.is_some());
     let mut results = database
         .prepare(&sql)?
         .query_map(
@@ -777,7 +827,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
                 after,
                 ci,
                 build_id,
-                text(query, "status", 50),
+                status,
                 text(query, "flow", 500),
                 failure,
                 flaky,
@@ -951,6 +1001,35 @@ mod reporting_tests {
     }
 
     #[test]
+    fn results_in_a_list_count_towards_the_limit_of_the_run() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let history = History::open(scratch.path(), now).unwrap();
+        let mut db = history.database();
+        let step =
+            json!({"name":"tap","status":"passed","durationMs":1,"message":"x".repeat(1000)});
+        let result = json!({"status":"passed","durationMs":1,"steps":vec![step; 5000]});
+        let flow = json!({"name":"Login","result":result});
+        for (flows, stored) in [(vec![flow.clone()], true), (vec![flow; 2], false)] {
+            let request = db.transaction().unwrap();
+            let body = json!({"client":"test","flows":flows});
+            match create(&request, &owner, &body, now) {
+                Ok(response) => assert!(stored && response["resultsStored"] == true),
+                Err(Error(status, _)) => {
+                    assert!(!stored);
+                    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_list_and_a_run_count_its_flows_by_status() {
         let scratch = tempfile::tempdir().unwrap();
         let now = 1_800_000_000;
@@ -1002,6 +1081,121 @@ mod reporting_tests {
             for data in [listed, &detail(&db, id).unwrap()] {
                 let counts = ["total", "passed", "failed", "skipped"].map(|key| data[key].as_i64());
                 assert_eq!(counts, expected.map(Some), "{data}");
+            }
+        }
+    }
+
+    /// Thirty runs, numbered from 1, that alternate between two builds and take three statuses in
+    /// turn.
+    fn runs_of_two_builds(db: &Connection) {
+        db.execute_batch(
+            "INSERT INTO apps(id,name,created_at) VALUES(1,'Lakeside',0);
+             INSERT INTO builds(id,app_id,platform,uploader,uploaded_at,file,bytes)
+             VALUES(1,1,'ios','QA',0,'one',1),(2,1,'ios','QA',0,'two',1);",
+        )
+        .unwrap();
+        for seq in 1..=30_i64 {
+            let status = ["passed", "failed", "aborted"][(seq % 3) as usize];
+            db.execute(
+                "INSERT INTO flow_runs(seq,id,build_id,owner,author,client,reset_requested,status,
+                 created_at,updated_at) VALUES(?1,?2,?3,'qa','QA','test',0,?4,1,1)",
+                params![seq, format!("run-{seq}"), seq % 2 + 1, status],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn runs_of_a_build_or_status_keep_their_order_and_cursors_in_both_directions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let history = History::open(scratch.path(), 1_800_000_000).unwrap();
+        let db = history.database();
+        runs_of_two_builds(&db);
+        // Build 1 has the even runs, and every third run passed.
+        type Matches = fn(i64) -> bool;
+        let filters: [(Value, Matches, usize); 3] = [
+            (json!({"build":"1"}), |seq| seq % 2 == 0, 15),
+            (json!({"status":"passed"}), |seq| seq % 3 == 0, 10),
+            (
+                json!({"build":"1","status":"passed"}),
+                |seq| seq % 6 == 0,
+                5,
+            ),
+        ];
+        for (filter, matches, amount) in filters {
+            let expected: Vec<i64> = (1..=30).rev().filter(|seq| matches(*seq)).collect();
+            assert_eq!(expected.len(), amount);
+            let pages: Vec<&[i64]> = expected.chunks(2).collect();
+            let read = |direction: &str, cursor: &Value| {
+                let mut query = filter.clone();
+                query["limit"] = json!("2");
+                if !cursor.is_null() {
+                    query[direction] = json!(cursor.to_string());
+                }
+                list(&db, &query).unwrap()
+            };
+            let ids = |page: &[i64]| -> Vec<String> {
+                page.iter().map(|seq| format!("run-{seq}")).collect()
+            };
+            let listed = |page: &Value| -> Vec<String> {
+                let items = page["items"].as_array().unwrap().iter();
+                items
+                    .map(|item| item["id"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let mut cursor = Value::Null;
+            for (index, page) in pages.iter().enumerate() {
+                let answer = read("before", &cursor);
+                assert_eq!(listed(&answer), ids(page), "{filter}");
+                let next = (index + 1 < pages.len()).then_some(page[page.len() - 1]);
+                let previous = (index > 0).then_some(page[0]);
+                assert_eq!(answer["nextCursor"], json!(next), "{filter}");
+                assert_eq!(answer["prevCursor"], json!(previous), "{filter}");
+                cursor = answer["nextCursor"].clone();
+            }
+            let mut cursor = json!(pages[pages.len() - 1][0]);
+            for (index, page) in pages.iter().enumerate().rev().skip(1) {
+                let answer = read("after", &cursor);
+                assert_eq!(listed(&answer), ids(page), "{filter}");
+                let previous = (index > 0).then_some(page[0]);
+                assert_eq!(
+                    answer["nextCursor"],
+                    json!(page[page.len() - 1]),
+                    "{filter}"
+                );
+                assert_eq!(answer["prevCursor"], json!(previous), "{filter}");
+                cursor = answer["prevCursor"].clone();
+            }
+        }
+    }
+
+    #[test]
+    fn a_build_or_status_filter_reads_its_index_in_the_order_of_the_list() {
+        let scratch = tempfile::tempdir().unwrap();
+        let history = History::open(scratch.path(), 1_800_000_000).unwrap();
+        let db = history.database();
+        for (by_build, by_status, index) in [
+            (true, false, "flow_runs_by_build (build_id=?)"),
+            (true, true, "flow_runs_by_build (build_id=?)"),
+            (false, true, "flow_runs_by_status (status=?)"),
+        ] {
+            for after in [false, true] {
+                let sql = list_sql(by_build, by_status, after);
+                let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                // The steps of the list itself: those of the queries inside it have a parent.
+                let steps: Vec<String> = statement
+                    .raw_query()
+                    .mapped(|row| Ok((row.get::<_, i64>("parent")?, row.get("detail")?)))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|(parent, detail)| (parent == 0).then_some(detail))
+                    .collect();
+                assert_eq!(steps[0], format!("SEARCH r USING INDEX {index}"));
+                assert!(
+                    steps.iter().all(|step| !step.contains("TEMP B-TREE")),
+                    "{steps:?}"
+                );
             }
         }
     }

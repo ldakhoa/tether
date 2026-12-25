@@ -18,7 +18,7 @@
 //! (`tools::device_control`); the app does that from its window.
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// The values a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,14 +460,6 @@ pub trait AppHost: Send + Sync {
     }
 }
 
-/// The sections as the tool reports them: `System (collected, 3 files)`.
-pub fn describe_sections(sections: &[DiagnosticsSection]) -> Vec<Value> {
-    sections
-        .iter()
-        .map(|s| json!({"section": s.title, "status": s.status, "files": s.files}))
-        .collect()
-}
-
 #[cfg(any(test, feature = "testing"))]
 pub mod fake {
     //! An [`AppHost`] with settings in memory, that records what it was asked.
@@ -656,6 +648,8 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
