@@ -5,8 +5,9 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  Mac やブラウザで iOS・Android デバイスの画面を見ながら操作できます。<br>
-  同じデバイスでコーディングエージェントがアプリをテストする様子を確認し、必要なときに操作を引き継げます。
+  Mac とブラウザで使える、オールインワンのデバイスアプリ。<br>
+  iPhone、iPad、Android 実機、シミュレータ、エミュレータの画面を映して操作できます。<br>
+  コーディングエージェントも同じ画面でテストし、いつでも操作を引き継げます。
 </p>
 
 <p align="center">
@@ -33,7 +34,7 @@
 
 ## インストール
 
-**macOS 26 以降を搭載した Apple シリコン Mac** で、[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
+**macOS 26 以降を搭載した Apple シリコン Mac** が必要です。[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
 
 ```sh
 brew install --cask ldakhoa/tether/tether
@@ -41,9 +42,42 @@ brew install --cask ldakhoa/tether/tether
 
 Tether を開き、サイドバーでシミュレータ、エミュレータ、または接続した実機を選びます。ミラー画面で直接クリック、スワイプ、文字入力ができます。
 
-リモートの Mac や CI では、[Mac アプリなしで CLI、MCP サーバー、ブラウザ UI を使えます](docs/standalone.md)。
+ブラウザ版だけを使う場合は、コマンドラインツールをインストールします。Mac アプリは不要なので、リモートの Mac や CI にも向いています。[Mac アプリなしで Tether を使う方法](docs/standalone.md)
 
-## Tether でできること
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
+## Mac でもブラウザでもなめらか
+
+![Tether のブラウザ画面。中央に Lakeside を開いた iPhone Duo シミュレータ、左にデバイス一覧、右にデバイスの設定が並ぶ](App/Screenshots/browser-dark.webp)
+
+Mac アプリでもブラウザでも、最大 60 fps で画面を映します。`tether serve` が表示するペアリング用リンクを開けば、ページ上でタップ、ドラッグ、文字入力、録画、デバッグができます。1 つのキャンバスに最大 9 台のデバイスを並べられます。
+
+- **すばやい応答。** 静止した iPhone シミュレータの画面をタップすると、**28 ms** でページに結果が表示されます。バージョン 0.7.0 の頃は 44 ms でした。
+- **安定した動き。** 60 Hz のディスプレイで Mac アプリが落とすフレームは、1,200 フレームあたり 0.2 です。バージョン 0.7.0 までは 21 でした。
+- **正確な色。** ブラウザに表示される sRGB と Display P3 の色の誤差は、255 段階のうち 1 段階以内です。
+
+タップの時間は、シミュレータと同じ Mac の Chrome で測った中央値です。フレーム数は、デバイスを接続せずにフレームを再生して測りました。[各数値の測定方法を見る](docs/benchmarks.md#the-live-mirror)
+
+## スリムシミュレータ
+
+シミュレータでは、アプリが使わないかもしれないバックグラウンドサービスが数多く動いています。Tether は iOS 18.5 以降の iPhone と iPad のシミュレータを、必須ではないサービスを省いて起動します。1 台あたりのメモリ使用量は 40% 近く減ります。24 GB の Mac で測ったところ、同時に動かせる台数は 2 倍になりました。
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="Tools/SimulatorCapacity/slim-ja-light.svg">
+  <img src="Tools/SimulatorCapacity/slim-ja-dark.svg" width="900" alt="macOS がメモリ不足を警告するまでに動いた iPhone 17 シミュレータ。iOS 26.3：フル 2 台、スリム 4 台。iOS 27.0：フル 1 台、スリム 2 台。">
+</picture>
+
+24 GB の Mac で各 1 回測定。色付きのブロック 1 つがシミュレータ 1 台で、幅は増えたメモリの中央値です。
+
+プッシュ通知、StoreKit、ウィジェット、共有シート、音声入力、UI テストはそのまま使えます。Siri、iCloud、HealthKit、HomeKit はオフになります。アプリに必要な場合は、Info タブで **Restart as Full Simulator** を選びます。Tether はその選択をシミュレータごとに記憶します。
+
+スリムは初期設定でオンです。**Settings ▸ Simulators** でオフにできます。[測定条件とメモリの数値を見る](docs/benchmarks.md#slim-simulators)
+
+## コーディングエージェントのために
 
 決済時の不具合の再現をエージェントに頼んでみましょう。ミラー画面でタップを追いながら、Agent タブでツールの呼び出しを確認できます。Face ID が必要になったら、エージェントは操作を止めてログインを待てます。
 
@@ -68,19 +102,9 @@ iPhone 17 シミュレータでウォームアップ後に 20 回測定した中
 
 </details>
 
-## Tether Fleet
-
-チームの複数の Mac で動く iOS シミュレータと Android エミュレータを共有できます。ブラウザでビルドを試せます。エージェントや CI ジョブには Fleet が空きデバイスを割り当てます。
-
-[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
-
-**[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
-
-デモはサンプルデータを使用し、ログイン不要です。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
-
 ## エージェントの接続
 
-`main` ブランチの Tether では、MCP サーバーが 150 種類以上のツールを提供します。エージェントは画面を読み取り、ラベルを指定してタップし、ビューの表示を待ってから通信内容を確認できます。
+Tether の MCP サーバーは 150 種類以上のツールを提供します。エージェントは画面を読み取り、ラベルを指定してタップし、ビューの表示を待ってから通信内容を確認できます。
 
 1. **Settings ▸ Agents** で **Enable MCP Server** をオンにします。
 2. Claude Code、Codex、Cursor など、使いたいクライアントの横にある **Connect** をクリックします。
@@ -111,6 +135,16 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 </details>
 
 エージェントがシミュレータで初めて文字を入力すると、Tether はそのシミュレータのパスワードとパスキーの自動入力をオフにします。「設定 ▸ 一般 ▸ 自動入力とパスワード」で再びオンにできます。
+
+## Tether Fleet
+
+チームの複数の Mac で動く iOS シミュレータと Android エミュレータを共有できます。ブラウザでビルドを試せます。エージェントや CI ジョブには Fleet が空きデバイスを割り当てます。
+
+[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+
+**[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
+
+デモはサンプルデータを使用し、ログイン不要です。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 
 ## デバイス別の対応状況
 

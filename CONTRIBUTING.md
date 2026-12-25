@@ -104,7 +104,8 @@ Each check cleans up only the simulator or emulator it creates.
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
   demo app to a PNG, `screenshots.sh` retakes the whole set), `DemoScreens/` (pictures of the
   Lakeside sample app, `Tools/LakesideDemo`, that the demo's devices show, and the accessibility
-  elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
+  elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside,
+  `browser-dark.webp`, which shows the browser page's own demo, and
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
