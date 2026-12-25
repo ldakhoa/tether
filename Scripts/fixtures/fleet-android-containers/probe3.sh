@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-image=$PROBE_IMAGE; work=$(mktemp -d); export HOME=$work ANDROID_USER_HOME=$work/.android ANDROID_ADB_SERVER_PORT=1 ADB_MDNS=0
+image=$PROBE_IMAGE; work=$(mktemp -d); export HOME=$work ANDROID_USER_HOME=$work/.android ADB_SERVER_SOCKET=localfilesystem:$work/adb.sock ADB_MDNS=0
 mkdir -p "$work/.android" "$work/keys/misc/adb"; L=dev.tether.fleet.probe=1
 adb=$(command -v adb || echo "$ANDROID_HOME/platform-tools/adb")
 trap 'docker ps -aq --filter label=$L | xargs -r docker rm -f -v >/dev/null 2>&1; kill $(jobs -p) 2>/dev/null' EXIT
@@ -30,9 +30,6 @@ docker network create --label $L p1 >/dev/null; begin p1 --privileged --network 
 relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK"
 A=com.example.lakeside
 echo "=== network"
-root 'ip addr show; ip rule; ip route show table all | head -30; getprop | grep -iE "dns|net\.|redroid"'
-root 'dumpsys connectivity | head -60'
-root 'dumpsys ethernet | head -30; settings get global captive_portal_mode; ls -l /system/bin/run-as'
 uid=$(root "stat -c %u /data/data/$A"); echo "app $uid"
 for to in "1.1.1.1 443" "github.com 443"; do
   echo "root $to"; root "nc -w 4 $to </dev/null; echo \$?"
@@ -43,7 +40,9 @@ done
 root "nc -z -w 4 1.1.1.1 443; echo z \$?"
 echo "run-as in exec"; docker exec -u 2000 "$n" /system/bin/run-as $A id
 g=$(docker network inspect p1 --format '{{(index .IPAM.Config 0).Gateway}}')
-root "dumpsys netpolicy | head -20; dumpsys netd 2>/dev/null | grep -iE 'uid|perm' | head -20; dumpsys connectivity trafficcontroller | head -60"
+echo "=== the app on the screen"; sh_ "am start -n $A/.MainActivity"; sleep 4
+for to in "1.1.1.1 443" "github.com 443"; do sh_ "run-as $A sh -c 'nc -w 4 $to </dev/null; echo run-as \$?'"; docker exec -u 2000 "$n" /system/bin/sh -c "run-as $A sh -c 'nc -w 4 $to </dev/null; echo exec \$?'"; done
+root "dumpsys connectivity | grep -A4 'known UIDs'"
 echo "=== touch"
 sh_ "am start -n $A/.MainActivity"; sleep 3
 f() { root 'dumpsys window | grep mCurrentFocus; dumpsys window displays | grep -m2 -E "mCurrentRotation|init="'; }
