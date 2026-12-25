@@ -1306,7 +1306,7 @@ measures a real simulator instead (`tether-remote-host --only <udid>` serves jus
 
 ```sh
 Scripts/bench-web.sh --build-only        # build first; the run itself never builds
-Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
+Scripts/with-simulator.sh <udid> Scripts/heavy.sh --alone Scripts/bench-web.sh --simulator <udid>
 ```
 
 The simulator must be named `TetherTest-...` and booted by `Scripts/with-simulator.sh`, which holds
@@ -1369,7 +1369,7 @@ In that shell, set `TETHER_BENCH_AGENT_DEVICE` to the agent-device executable bo
 export UDID="$TETHER_SIM_UDIDS"
 xcrun simctl install "$UDID" Packages/TetherViewProbe/Fixture/.build/Bench/ViewProbeFixture.app
 "$TETHER_BENCH_AGENT_DEVICE" open dev.tether.ViewProbeFixture --relaunch --launch-args crypto
-Scripts/heavy.sh Scripts/bench-web.sh touch --simulator "$UDID" --seconds 600 --warmup 3 \
+Scripts/heavy.sh --alone Scripts/bench-web.sh touch --simulator "$UDID" --seconds 600 --warmup 3 \
   --drag-rate 90 --out .reference/bench/touch.json --trace .reference/bench/touch
 exit
 ```

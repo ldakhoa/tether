@@ -26,7 +26,8 @@
 #
 # --quick is for a job of a few seconds, such as one filtered test of code that is already built.
 # It does not wait behind the long builds: one quick job at a time may run beside the heavy
-# command, with at most 4 parallel jobs (cargo gets 4 by default, swift needs -j 4). It is stopped
+# command, with at most 4 parallel jobs (cargo gets 4 by default, swift needs
+# -j 4 and node --test-concurrency=4). It is stopped
 # with exit status 124 after TETHER_HEAVY_QUICK_SECONDS (default 120); run it again without --quick
 # then. It has no terminal to read from. When macOS reports any memory pressure at the start, a
 # quick job waits its turn like every other command.
@@ -36,7 +37,7 @@
 # test that starts a built program (cargo test without --lib) could find another checkout's there.
 # While the same checkout builds its Rust bindings, a quick swift job can miss them and fail.
 #
-# --alone keeps quick jobs out too, for measuring time.
+# --alone keeps quick jobs out too, for measuring time. It has to be on the outermost heavy.sh.
 #
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
@@ -109,9 +110,14 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
     exec nice -n 10 /usr/bin/perl -e '
         use POSIX ();
         my $limit = shift;
+        # The command starts only once its guard (below) runs, and never if this process ends first.
+        pipe(my $gate, my $opener) or die "heavy.sh: $!\n";
         my $child = fork() // die "heavy.sh: cannot start the command: $!\n";
         if (!$child) {
             setpgrp(0, 0);
+            close $opener;
+            sysread($gate, my $word, 1) or POSIX::_exit(1);
+            close $gate;
             # In a process group of its own, a job that reads the terminal would hang.
             open STDIN, "<", "/dev/null" if -t STDIN;
             exec { $ARGV[0] } @ARGV or do { print STDERR "heavy.sh: $ARGV[0]: $!\n"; POSIX::_exit(127) };
@@ -132,12 +138,13 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
         my $guard = fork() // die "heavy.sh: $!\n";
         if (!$guard) {
             setpgrp(0, 0);
-            close $mouth;
+            close $_ for $mouth, $gate, $opener;
             open $_, "+<", "/dev/null" for *STDIN, *STDOUT, *STDERR;
             $stop->() unless sysread($ear, my $word, 1);
             POSIX::_exit(0);
         }
-        close $ear;
+        close $_ for $ear, $gate;
+        $SIG{PIPE} = "IGNORE";
         my $leave = sub { syswrite($mouth, "."); waitpid($guard, 0); exit $_[0] };
         for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { $stop->(); $leave->(130) } }
         $SIG{ALRM} = sub {
@@ -146,6 +153,8 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
             $leave->(124);
         };
         alarm $limit;
+        syswrite($opener, ".");
+        close $opener;
         waitpid($child, 0);
         my $status = $?;
         alarm 0;
@@ -172,21 +181,32 @@ may_be_quick() {
     [ "$lib" = 1 ]
 }
 
-# Ends the script when a quick job asks for more than 4 parallel jobs, or leaves swift to choose.
+# Ends the script when a quick job asks for more than 4 parallel jobs, or leaves the number to swift
+# or node, which take one for each core.
 check_quick_jobs() {
-    local argument previous="" jobs=""
-    for argument in "$@"; do
-        if [[ $argument == -- ]]; then break; fi
-        if [[ $argument == --parallel && ${1##*/} == swift ]]; then jobs=all; break; fi
-        if [[ $previous == -j || $previous == --jobs ]]; then
-            jobs="$argument"
-        elif [[ $argument =~ ^(-j|--jobs)=?([0-9]+)$ ]]; then
-            jobs="${BASH_REMATCH[2]}"
+    local tool="${1##*/}" argument value given=0 next=0 fine=1
+    for argument in "${@:2}"; do
+        if [ "$next" = 1 ]; then
+            value="$argument"
+        elif [[ $argument == -- ]]; then
+            break
+        elif [[ $argument == --parallel && $tool == swift ]]; then
+            value=all
+        elif [[ $argument =~ ^(--jobs|--test-concurrency|-[vq]*j)$ ]]; then
+            next=1
+            continue
+        elif [[ $argument =~ ^(--jobs=|--test-concurrency=|-[vq]*j=?)(.+)$ ]]; then
+            value="${BASH_REMATCH[2]}"
+        else
+            continue
         fi
-        previous="$argument"
+        next=0
+        given=1
+        if [[ ! $value =~ ^[1-4]$ ]]; then fine=0; fi
     done
-    if [[ -z $jobs && ${1##*/} != swift ]] || [[ $jobs =~ ^[1-4]$ ]]; then return; fi
-    echo "heavy.sh: a quick job runs beside another build, with at most 4 parallel jobs: use -j 4." >&2
+    if [[ $fine == 1 && ( $given == 1 || $tool == cargo ) ]]; then return; fi
+    echo "heavy.sh: a quick job runs beside another build, with at most 4 parallel jobs: use" \
+        "$([[ $tool == node ]] && echo --test-concurrency=4 || echo "-j 4")." >&2
     exit 64
 }
 
@@ -215,14 +235,18 @@ fi
 
 if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
     # A quick job does not hold the build lock, and must not wait for it either.
-    if [ "${TETHER_HEAVY_QUICK:-}" = 1 ] && ! may_be_quick "$@"; then
-        echo "heavy.sh: a quick job cannot start this command. Run the whole job without --quick." >&2
-        exit 64
+    if [ "${TETHER_HEAVY_QUICK:-}" = 1 ]; then
+        if ! may_be_quick "$@"; then
+            echo "heavy.sh: a quick job cannot start this command. Run the whole job without --quick." >&2
+            exit 64
+        fi
+        check_quick_jobs "$@"
     fi
     exec "$@"
 fi
 
 export TETHER_HEAVY_HELD=1 TETHER_SHARED_TARGET
+unset TETHER_HEAVY_QUICK
 if [ "$quick" = 1 ]; then
     seconds="${TETHER_HEAVY_QUICK_SECONDS:-120}"
     if [[ ! $seconds =~ ^[1-9][0-9]*$ ]]; then
@@ -236,7 +260,7 @@ if [ "$quick" = 1 ]; then
     else
         check_quick_jobs "$@"
         if ! /usr/bin/lockf -k -s -t 0 "$lock.quick" true 2>/dev/null; then
-            echo "heavy.sh: waiting for another quick job." >&2
+            echo "heavy.sh: waiting for another quick job, or a command that runs alone." >&2
         fi
         export TETHER_HEAVY_QUICK=1 CARGO_BUILD_JOBS=4
         exec /usr/bin/lockf -k "$lock.quick" "$here/heavy.sh" --inside-quick-lock "$seconds" "$@"

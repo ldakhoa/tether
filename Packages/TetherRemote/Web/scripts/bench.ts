@@ -123,7 +123,7 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --simulator <udid>   measure this simulator instead of the demo host: the host serves only it,
                        and moving content is opened in its browser. It must be named TetherTest-...
                        and booted, so start the run as
-                         Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
+                         Scripts/with-simulator.sh <udid> Scripts/heavy.sh --alone Scripts/bench-web.sh --simulator <udid>
                        after building with --build-only. Implies --no-build and --no-30fps-check
   --standalone         measure the standalone daemon (tether-daemon --demo) instead of the demo
                        host: the one scenario ${STANDALONE_SCENARIOS.join(', ')} drags on its demo iPhone.
@@ -673,7 +673,7 @@ export function simulatorRefusal(info: SimulatorInfo | null, udid: string, envir
   }
   const held = (environment.TETHER_SIM_UDIDS ?? '').split(',').map((entry) => entry.trim().toUpperCase());
   if (!held.includes(udid.toUpperCase())) {
-    return `the run does not hold the simulator slot: start it as Scripts/with-simulator.sh ${udid} Scripts/heavy.sh Scripts/bench-web.sh --simulator ${udid} ...`;
+    return `the run does not hold the simulator slot: start it as Scripts/with-simulator.sh ${udid} Scripts/heavy.sh --alone Scripts/bench-web.sh --simulator ${udid} ...`;
   }
   if (info.state !== 'Booted') return `${info.name} is ${info.state}: Scripts/with-simulator.sh boots it before the command runs`;
   return null;

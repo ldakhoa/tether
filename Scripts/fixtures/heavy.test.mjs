@@ -90,7 +90,7 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const wrapper = fileURLToPath(new URL('../heavy.sh', import.meta.url))
     // Stand-ins for the tools, which run the shell command in $JOB.
-    for (const tool of ['cargo', 'swift']) {
+    for (const tool of ['cargo', 'swift', 'node']) {
         writeFileSync(join(dir, tool), '#!/bin/sh\neval "$JOB"\n', { mode: 0o755 })
     }
     const env = {
@@ -110,8 +110,14 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     assert.equal(quick.status, 23, quick.stderr)
     assert.equal(quick.stdout, '1 4\n')
     assert.equal(run(['--quick', 'cargo', 'test', '-p', 'one', '--lib', 'name', '--', '--test']).stdout, 'ran\n')
-    for (const args of [['swift', 'test', '-j', '4', '--parallel'], ['swift', 'test'], ['cargo', 'check', '-j8']]) {
-        assert.equal(run(['--quick', ...args]).status, 64, args.join(' '))
+    for (const line of [
+        'swift test -j 4 --parallel', 'swift test', 'swift build -j 32', 'cargo check -j8', 'cargo check -vj8',
+        'cargo check --jobs=default', 'cargo check -j -1', 'node --test', 'node --test --test-concurrency=16',
+    ]) {
+        assert.equal(run(['--quick', ...line.split(' ')]).status, 64, line)
+    }
+    for (const line of ['swift build --jobs 4', 'cargo check -vj4', 'cargo check -j=2', 'node --test --test-concurrency=4']) {
+        assert.equal(run(['--quick', ...line.split(' ')]).stdout, 'ran\n', line)
     }
     assert.equal(run(['--quick', '--try', 'cargo', 'check']).status, 64)
     assert.equal(run(['--quick', 'cargo', 'check'], { TETHER_HEAVY_QUICK_SECONDS: '2m' }).status, 64)
@@ -120,6 +126,7 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     const nested = run(['--quick', 'cargo', 'check'], { JOB: `JOB='echo ran' ${wrapper} cargo check; ${wrapper} sh -c 'echo no'` })
     assert.equal(nested.stdout, 'ran\n')
     assert.equal(nested.status, 64)
+    assert.equal(run(['--quick', 'cargo', 'check'], { JOB: `${wrapper} swift build -j 32` }).status, 64)
 
     // Too long: it ends with what it started, also in a process group of its own.
     const late = run(['--quick', 'cargo', 'check'], {
