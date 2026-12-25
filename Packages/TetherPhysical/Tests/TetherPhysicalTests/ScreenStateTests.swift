@@ -46,6 +46,7 @@ struct ScreenStateTests {
         let backend = PhysicalDeviceBackend(deviceCtl: runner, captureOpener: { _, _ in video })
         _ = try await backend.devices()
         let session = try await backend.openSession(for: DeviceID(Fixture.phoneID))
+        try #require(session as? PhysicalDeviceSession).setCaptureUnlockCheck(.milliseconds(300))
         let states = Mutex<[DeviceScreenState]>([])
         let observer = Task {
             for await update in session.screenStateUpdates() { states.withLock { $0.append(update) } }
@@ -57,9 +58,15 @@ struct ScreenStateTests {
         unlocked.withLock { $0 = true }
         for _ in 0..<200 where states.withLock({ $0.last != .available }) { try await Task.sleep(for: .milliseconds(10)) }
         try #require(states.withLock { $0 } == [.asleep(locked: true), .available])
-        for _ in 0..<24 where session.display === video {
-            try await Task.sleep(for: .milliseconds(100))
-            if videoResumes { _ = try await video.refresh() }
+        if videoResumes {
+            // New pictures until well past the check.
+            let end = ContinuousClock.now + .milliseconds(700)
+            while session.display === video, ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(10))
+                _ = try await video.refresh()
+            }
+        } else {
+            for _ in 0..<500 where session.display === video { try await Task.sleep(for: .milliseconds(10)) }
         }
         #expect((session.display === video) == videoResumes)
         #expect(session.display != nil)

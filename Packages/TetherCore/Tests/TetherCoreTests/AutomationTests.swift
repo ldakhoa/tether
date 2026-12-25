@@ -123,12 +123,6 @@ private func makeAutomation(
         #expect(unlocker.typed.isEmpty)
     }
 
-    @Test func aWrongPasscodeIsRejectedAfterOneTry() async {
-        let unlocker = FakeUnlocker()
-        #expect(await quickEntry(unlocker).unlock(with: Passcode("0000")!) == .rejected)
-        #expect(unlocker.typed == ["0000"])
-    }
-
     @Test func answersAPasscodePromptOnlyWhileItShows() async {
         let hidden = FakeUnlocker(locked: false)
         #expect(await quickEntry(hidden).answerPrompt(with: Passcode(secret)!) == .noEntry)

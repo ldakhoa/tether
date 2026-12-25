@@ -261,7 +261,10 @@ struct DisplayMappingTests {
 
     @Test func lateScreenshotCannotOverwriteVideo() async throws {
         let info = DisplayInfo(pixelSize: CGSize(width: 20, height: 40), scale: 1)
-        let display = PollingDisplay(info: info) { throw CancellationError() }
+        let start = ContinuousClock.now
+        let elapsed = Mutex(Duration.zero)
+        let display = PollingDisplay(info: info, interval: .milliseconds(100), now: { start + elapsed.withLock { $0 } },
+                                     orientedSource: { throw CancellationError() })
         let image = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
         let video = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
         display.publish(video, video: true)
@@ -269,7 +272,7 @@ struct DisplayMappingTests {
         #expect(display.latestFrame?.surface === video)
         #expect(display.latestFrame?.sequence == 1)
         display.setLiveStream(true)
-        try await Task.sleep(for: .milliseconds(1100))
+        elapsed.withLock { $0 = .milliseconds(1100) }
         display.publish(image, video: false)
         #expect(display.latestFrame?.surface === video)
         #expect(display.latestFrame?.sequence == 1)

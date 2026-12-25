@@ -113,12 +113,16 @@ import TetherLookinTesting
                 let label = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Release checklist" })
                 model.select(label.id)
                 let window = window(for: model, size: size, dark: dark)
-                try await settle()
+                await waitUntil {
+                    model.canvasSize.width > 0
+                        && canvases(in: window.contentView!.superview!).first?.content.items.count == model.scene.count
+                }
                 // The canvas was laid out and fitted.
                 #expect(model.canvasSize.width > 0)
                 let canvas = try #require(canvases(in: window.contentView!.superview!).first)
                 #expect(canvas.content.items.count == model.scene.count)
                 guard let folder else { continue }
+                try await settle()
                 let data = try #require(png(of: window))
                 let name = "view-inspector-\(mode == .threeD ? "3d" : "2d")-\(Int(size.width))x\(Int(size.height))-\(dark ? "dark" : "light")"
                 try data.write(to: folder.appending(path: "\(name).png"))
@@ -151,14 +155,17 @@ import TetherLookinTesting
             model.select(label.id)
             model.expandedIDs.formUnion(model.snapshot?.ancestors(of: label.id).map(\.id) ?? [])
             let window = window(for: model, size: NSSize(width: 1100, height: 700), dark: true)
-            try await settle()
+            await waitUntil {
+                model.canvasSize.width > 0 && !canvases(in: window.contentView!.superview!).isEmpty
+            }
             let canvas = try #require(canvases(in: window.contentView!.superview!).first)
             model.hoveredID = cell.id
-            try await settle()
+            await waitUntil { canvas.hoveredID == cell.id }
             canvas.setOptionHeld(true)
             #expect(canvas.measurement != nil)
             #expect(!canvas.measurementLabels.isEmpty)
             guard let folder else { continue }
+            try await settle()
             let data = try #require(png(of: window))
             try data.write(to: folder.appending(path: "view-inspector-measure-\(mode == .threeD ? "3d" : "2d")-dark.png"))
         }
@@ -187,10 +194,11 @@ import TetherLookinTesting
             let button = try #require(model.snapshot?.nodes.first { $0.subtitle == "Open" })
             model.select(button.id)
             let window = window(for: model, size: size, dark: dark)
-            try await settle()
+            await waitUntil { model.canvasSize.width > 0 }
             #expect(model.note != nil)
             #expect(model.canvasSize.width > 0)
             guard let folder else { continue }
+            try await settle()
             let data = try #require(png(of: window))
             try data.write(to: folder.appending(path: "view-inspector-elements-\(name).png"))
         }
@@ -213,10 +221,17 @@ import TetherLookinTesting
             model.toggleConstraint(row.id)
             // Tall enough for the inspector to reach the Constraints sections.
             let window = window(for: model, size: NSSize(width: 1100, height: 1000), dark: dark)
-            try await settle()
+            await waitUntil {
+                if let canvas = canvases(in: window.contentView!.superview!).first {
+                    canvas.constraint == row.constraint
+                } else {
+                    false
+                }
+            }
             let canvas = try #require(canvases(in: window.contentView!.superview!).first)
             #expect(canvas.constraint == row.constraint)
             guard let folder else { continue }
+            try await settle()
             let data = try #require(png(of: window))
             try data.write(to: folder.appending(path: "view-inspector-constraints-\(name).png"))
         }
@@ -235,9 +250,13 @@ import TetherLookinTesting
             let source = LookinSnapshotSource(service: service, device: simulator, deviceName: "iPhone 17 Pro")
             let model = ViewInspectorModel(source: source, deviceName: "iPhone 17 Pro")
             await model.load()
+            switch (name, model.state) {
+            case ("no-app", .noTarget), ("background", .inBackground), ("error", .failed): break
+            default: Issue.record("unexpected state for \(name): \(model.state)")
+            }
             let window = window(for: model, size: NSSize(width: 1100, height: 640), dark: name == "background")
-            try await settle()
             guard let folder else { continue }
+            try await settle()
             let data = try #require(png(of: window))
             try data.write(to: folder.appending(path: "view-inspector-\(name)-\(name == "background" ? "dark" : "light").png"))
         }

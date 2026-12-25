@@ -38,7 +38,7 @@ extension EncoderHookTests {
             let decoder = VideoDecoder()
             for frame in frames { #expect(try decoder.decode(frame) != nil) }
 
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(300))
             #expect(watched.frames.count == expected)
             // A change of the screen starts again.
             try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
@@ -115,7 +115,7 @@ extension EncoderHookTests {
             let watched = EncoderLossTests.Watched(stream)
             // The first picture and every try but the dropped one.
             _ = try await watched.frames(StreamPipeline.sharpenTimes)
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(300))
             #expect(given.value == 1 + StreamPipeline.sharpenTimes)
             #expect(watched.frames.count == StreamPipeline.sharpenTimes)
         }
@@ -129,7 +129,9 @@ extension EncoderHookTests {
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
             _ = try await watched.frames(1)
-            try await Task.sleep(for: .milliseconds(1800))
+            // Short enough that tries spaced out with a growing delay would not all fit.
+            try await eventually("every try", timeout: .seconds(2)) { given.value >= 1 + StreamPipeline.sharpenTimes }
+            try await Task.sleep(for: .milliseconds(300))
             // The viewer has the picture, so nothing is owed to it after the tries.
             #expect(given.value == 1 + StreamPipeline.sharpenTimes)
             #expect(watched.frames.count == 1)

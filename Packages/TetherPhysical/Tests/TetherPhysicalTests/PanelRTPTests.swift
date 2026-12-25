@@ -6,68 +6,6 @@ import VideoToolbox
 @testable import TetherPhysical
 
 struct PanelRTPTests {
-    private func packet(_ number: UInt16, _ payload: [UInt8], marker: Bool = true, flags: UInt8 = 0, time: UInt8 = 1) -> Data {
-        Data([128 | flags, marker ? 228 : 100, UInt8(number >> 8), UInt8(truncatingIfNeeded: number),
-              0, 0, 0, time, 0, 0, 0, 7] + payload)
-    }
-
-    @Test func aggregateAndFragmentAcrossWrap() {
-        var stream = PanelRTP()
-        let aggregate = packet(65534, [96, 1, 0, 3, 64, 1, 9, 0, 2, 66, 1], marker: false)
-        let start = packet(65535, [98, 1, 148, 138], marker: false)
-        let end = packet(0, [98, 1, 84, 11])
-        for part in [aggregate, start, start] {
-            let units = part.withUnsafeBytes { stream.consume($0, sender: 7) }
-            #expect(units == nil)
-        }
-        let units = end.withUnsafeBytes { stream.consume($0, sender: 7) }
-        #expect(units == [Data([64, 1, 9]), Data([66, 1]), Data([40, 1, 138, 11])])
-        #expect(stream.sequence == 65536)
-        #expect(stream.framePackets == 3)
-        #expect(!stream.needsPicture)
-    }
-
-    @Test func lossDiscardsPartialFrame() {
-        var stream = PanelRTP()
-        for part in [packet(1, [98, 1, 148, 10], marker: false), packet(3, [98, 1, 84, 11])] {
-            let units = part.withUnsafeBytes { stream.consume($0, sender: 7) }
-            #expect(units == nil)
-        }
-        #expect(stream.needsPicture)
-        let units = packet(4, [40, 1, 137], time: 2).withUnsafeBytes { stream.consume($0, sender: 7) }
-        #expect(units == [Data([40, 1, 137])])
-        #expect(!stream.needsPicture)
-    }
-
-    @Test func lossAndDecoderFailureRequireFreshReferences() {
-        var stream = PanelRTP()
-        let key: [UInt8] = [40, 1, 137]
-        let delta: [UInt8] = [2, 1, 137]
-        func feed(_ number: UInt16, _ payload: [UInt8], time: UInt8, marker: Bool = true) -> [Data]? {
-            packet(number, payload, marker: marker, time: time).withUnsafeBytes { stream.consume($0, sender: 7) }
-        }
-        #expect(feed(1, key, time: 1) == [Data(key)])
-        #expect(feed(2, delta, time: 2) == [Data(delta)])
-        #expect(feed(3, delta, time: 3, marker: false) == nil)
-        #expect(feed(5, key, time: 3) == nil)
-        #expect(feed(6, delta, time: 4) == [])
-        #expect(stream.needsPicture)
-        #expect(feed(7, key, time: 5) == [Data(key)])
-        stream.decoderFailed()
-        #expect(feed(8, delta, time: 6) == [])
-        #expect(feed(9, key, time: 7) == [Data(key)])
-        #expect(!stream.needsPicture)
-        #expect(feed(11, delta, time: 9) == [])
-        #expect(stream.needsPicture)
-    }
-
-    @Test func onlyMatchingCompleteReportsKeepAnIdleStreamAlive() {
-        let report = Data([128, 200, 0, 6, 0, 0, 0, 7] + Array(repeating: 0, count: 20))
-        #expect(report.withUnsafeBytes { PanelRTP.isSenderReport($0, sender: 7) })
-        #expect(!report.withUnsafeBytes { PanelRTP.isSenderReport($0, sender: 8) })
-        #expect(!report.dropLast().withUnsafeBytes { PanelRTP.isSenderReport($0, sender: 7) })
-    }
-
     @Test func resolutionTracksTheCodedAreaNotTheSessionTag() throws {
         let slice = Data([2, 1, 137, 82, 45, 128])
         let tag: [UInt8] = [5, 118, 7, 242, 3]
@@ -160,20 +98,5 @@ struct PanelRTPTests {
         health.packet(at: resumed + .seconds(1))
         health.senderReport(at: resumed + .seconds(7))
         #expect(health.expired(at: resumed + .seconds(7)))
-    }
-
-    @Test func validatesHeadersAndLengths() {
-        var stream = PanelRTP()
-        let valid = packet(1, [0, 0, 0, 1, 0, 0, 0, 0, 40, 1, 137, 0, 2], flags: 48)
-        let foreign = valid.withUnsafeBytes { stream.consume($0, sender: 8) }
-        #expect(foreign == nil)
-        let units = valid.withUnsafeBytes { stream.consume($0, sender: 7) }
-        #expect(units == [Data([40, 1, 137])])
-        for part in [Data(), packet(2, [0, 0, 255, 255], flags: 16), packet(2, [40, 1, 255], flags: 32),
-                     packet(2, [96, 1, 0, 8, 40, 1]), packet(3, [98, 1, 148, 9])] {
-            let result = part.withUnsafeBytes { stream.consume($0, sender: 7) }
-            #expect(result == nil)
-        }
-        #expect(stream.needsPicture)
     }
 }

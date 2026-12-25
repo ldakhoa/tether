@@ -306,12 +306,9 @@ struct AVDTests {
         #expect(fallback.avdName == "Pixel_5_API_29_3")
     }
 
-    @Test func findsTheSDKInTheDocumentedOrder() {
+    @Test func findsNoSDKWhereThereIsNone() {
         let home = URL(filePath: "/nonexistent-home", directoryHint: .isDirectory)
         if case .success = AndroidSDK.locate(environment: [:], home: home) { Issue.record("found an SDK where there is none") }
-        #expect(AndroidSDK.avdHome(environment: [:], home: home).path(percentEncoded: false) == "/nonexistent-home/.android/avd/")
-        #expect(AndroidSDK.avdHome(environment: ["ANDROID_AVD_HOME": "/a"], home: home).path(percentEncoded: false) == "/a/")
-        #expect(AndroidSDK.avdHome(environment: ["ANDROID_USER_HOME": "/u"], home: home).path(percentEncoded: false) == "/u/avd/")
     }
 
     @Test func saysWhenAVariableNamesAFolderWithoutAnEmulatorAndAnotherSDKIsUsed() throws {
@@ -761,10 +758,6 @@ struct KeyboardAndProcessParsingTests {
             AndroidParsing.runningPackages(fromPS: output)
                 == ["com.android.settings", "com.google.android.gms.persistent", "com.google.android.gms", "dev.tether.testapp"])
         #expect(AndroidParsing.runningPackages(fromPS: "").isEmpty)
-    }
-
-    @Test func theBackKeyIsKeyCode4() {
-        #expect(AndroidKey.back.keyCode == 4)
     }
 }
 

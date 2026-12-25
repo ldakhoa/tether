@@ -215,7 +215,7 @@ actor FleetSimulatorSlot: DeviceBackend {
         try await retire(removalTimeout: .seconds(120))
     }
 
-    func retire(removalTimeout: Duration) async throws {
+    func retire(removalTimeout: Duration, pollDelay: Duration = .milliseconds(100)) async throws {
         retirementStarted.withLock { $0 = true }
         guard deletion != .confirmed else { return }
         guard operations == 0, !deleting else {
@@ -255,7 +255,7 @@ actor FleetSimulatorSlot: DeviceBackend {
                 guard attempt < 3, inventory.count == 1, matches(inventory[0]) else {
                     throw DeviceError.operationFailed("The Fleet device set is still populated after deletion.")
                 }
-                try await Task.sleep(for: .milliseconds(100 << attempt))
+                try await Task.sleep(for: pollDelay * (1 << attempt))
             }
             try deviceSet.confirmRetirement()
         }

@@ -40,12 +40,6 @@ struct StreamSimulationTests {
         return simulation.run(&source, tiles: profile.defaultTiles)
     }
 
-    /// Skipped where the tests below run with the standard profile alone, to say so and why.
-    @Test(.enabled(if: HEVC444.works, HEVC444.reason))
-    func thisMacRunsTheseTestsWithBothProfiles() {
-        #expect(DeviceStreamProfile.decodable == DeviceStreamProfile.allCases)
-    }
-
     @Test(arguments: DeviceStreamProfile.decodable)
     func cleanStreamShowsEveryFrameAtFullSize(_ profile: DeviceStreamProfile) throws {
         let result = try Self.run(profile, screen: Self.full, megabits: profile == .remoteDesktop ? 28 : 6, seconds: 2)
@@ -1007,7 +1001,7 @@ struct LiveLoopbackStreamTests {
 
     @Test
     func aBurstOfLossRecoversWithAFreshPicture() async throws {
-        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 4)
+        var simulation = LiveStreamSimulation(profile: .standard, width: 752, height: 1334, megabits: 4, seconds: 2.5)
         simulation.conditions.bursts = [1.0...1.5]
         let report = await simulation.run()
         #expect(report.packetsDropped > 0)

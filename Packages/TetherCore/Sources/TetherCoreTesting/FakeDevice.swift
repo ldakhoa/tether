@@ -66,19 +66,22 @@ public final class FakeBackend: DeviceBackend {
     private let makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)?
     private let deviceCatalog: DeviceCatalog
     private let useSimulatorUUIDs: Bool
+    private let foldDuration: Duration
 
     /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
     /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do. `catalog` is
     /// what it can create (`sampleCatalogWithAndroid` adds Android profiles and system images).
+    /// `foldDuration` is how long a fold of its iPhone Duo takes to return.
     public init(
         id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
         simulatorAppActions: AppActionKinds = [], catalog: DeviceCatalog = FakeBackend.sampleCatalog,
-        useSimulatorUUIDs: Bool = false,
+        useSimulatorUUIDs: Bool = false, foldDuration: Duration = .milliseconds(600),
         makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil
     ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
         self.deviceCatalog = catalog
         self.useSimulatorUUIDs = useSimulatorUUIDs
+        self.foldDuration = foldDuration
         self.id = id
         self.displayName = displayName
         self.simulatorAppActions = simulatorAppActions
@@ -458,7 +461,7 @@ public final class FakeBackend: DeviceBackend {
                 } else if device.platform == .iPadOS {
                     FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
                 } else if device.modelIdentifier == Self.duoModelIdentifier {
-                    FakeSession.iPhoneDuo(device: device)
+                    FakeSession.iPhoneDuo(device: device, foldDuration: foldDuration)
                 } else {
                     FakeSession(device: device)
                 }
@@ -752,9 +755,11 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     /// A closed iPhone Duo with the simulator's two screens: the cover, and the inner screen, a
     /// portrait panel that draws its two-pane picture sideways. It folds as a simulator does (see
     /// `makeTwoScreenFoldable`).
-    public static func iPhoneDuo(device: DeviceDescriptor) -> FakeSession {
+    public static func iPhoneDuo(device: DeviceDescriptor, foldDuration: Duration = .milliseconds(600)) -> FakeSession {
         let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
-        session.makeTwoScreenFoldable(inner: FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways))
+        session.makeTwoScreenFoldable(
+            inner: FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways),
+            foldDuration: foldDuration)
         return session
     }
 

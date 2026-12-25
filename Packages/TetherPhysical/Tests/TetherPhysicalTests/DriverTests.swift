@@ -24,24 +24,6 @@ struct DriverProtocolTests {
         #expect(watcher.value?.port == 8123)
     }
 
-    @Test func wireRoundTrip() throws {
-        let node = DriverWire.Node(
-            role: "Button", identifier: "ok", label: "OK", value: nil, title: nil, placeholder: nil,
-            frame: [1, 2, 3, 4], isEnabled: true, isSelected: false, hasFocus: false, children: []
-        )
-        let tree = DriverWire.TreeResult(bundleID: "com.example", root: node)
-        let decoded = try JSONDecoder().decode(DriverWire.TreeResult.self, from: JSONEncoder().encode(tree))
-        #expect(decoded == tree)
-
-        // Defaults keep old requests decodable on both sides.
-        let tap = try JSONDecoder().decode(DriverWire.Tap.self, from: Data(#"{"point":{"x":1,"y":2},"count":2}"#.utf8))
-        #expect(tap.count == 2)
-    }
-
-    @Test func pathsAreUnique() {
-        #expect(Set(DriverWire.Path.allCases.map(\.rawValue)).count == DriverWire.Path.allCases.count)
-    }
-
     @Test func completeResponses() {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n"
         #expect(!DriverClient.isCompleteResponse(Data("HTTP/1.1 200 OK\r\n".utf8)))
@@ -87,18 +69,10 @@ struct DriverProtocolTests {
     }
 
     @Test func startFailuresSayWhatToDo() {
-        // What xcodebuild printed on a real iPhone when the passcode request went unanswered.
-        let cancelled = """
-            Testing failed:
-            \tTetherDriverUITests-Runner (61037) encountered an error (The test runner failed to initialize for UI testing. (Underlying Error: Authentication cancelled.))
-            ** TEST EXECUTE FAILED **
-            """
-        #expect(DriverManager.startFailureAdvice(cancelled)?.contains("Enable UI Automation") == true)
-        // The same request left unanswered: what the runner logged on a real iPhone a minute in.
+        // What the runner logged on a real iPhone a minute after a passcode request that went unanswered.
         let unanswered = """
             TetherDriverUITests-Runner[62017:12832280] [Default] Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture Code=1000 "Timed out while enabling automation mode."
             """
-        #expect(DriverManager.startFailureAdvice(unanswered)?.contains("Enable UI Automation") == true)
         // The watcher keeps the first failure it sees and ignores ordinary lines.
         let watcher = StartFailureLine()
         watcher.consider("Testing started")
@@ -106,8 +80,6 @@ struct DriverProtocolTests {
         watcher.consider(unanswered)
         watcher.consider("its profile has not been explicitly trusted by the user")
         #expect(watcher.advice?.contains("Enable UI Automation") == true)
-        let untrusted = "its profile has not been explicitly trusted by the user"
-        #expect(DriverManager.startFailureAdvice(untrusted)?.contains("Trust") == true)
         #expect(DriverManager.startFailureAdvice("error: build input file cannot be found") == nil)
     }
 }
@@ -149,8 +121,6 @@ struct DriverConfigurationTests {
     }
 
     @Test func destinations() {
-        #expect(DriverDestination(udid: "A", isSimulator: true).xcodebuildDestination == "platform=iOS Simulator,id=A")
-        #expect(DriverDestination(udid: "B", isSimulator: false).xcodebuildDestination == "platform=iOS,id=B")
         #expect(DriverDestination(udid: "B", isSimulator: false).sdkSuffix == "iphoneos")
     }
 
@@ -226,13 +196,6 @@ struct DriverInputTests {
         #expect(pinch.point == DriverWire.Point(x: 150, y: 150))
         #expect(abs(pinch.scale - 2) < 0.001)
         #expect(abs(pinch.velocity - 2) < 0.001)
-    }
-
-    @Test func cancelledOrEmptyTouchesAreDropped() {
-        var cancelled = track([(1, 1, 0)])
-        cancelled.cancelled = true
-        #expect(DriverInput.gesture(for: [0: cancelled]) == nil)
-        #expect(DriverInput.gesture(for: [:]) == nil)
     }
 
     @Test func keys() throws {

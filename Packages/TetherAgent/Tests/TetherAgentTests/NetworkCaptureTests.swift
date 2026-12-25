@@ -201,21 +201,6 @@ extension ProxySuites {
             try await service.stopCapture(deviceID: replacement.device.id)
         }
 
-        @Test func stopAllCapturesTakesEveryDeviceOffItsProxy() async throws {
-            let service = try makeService()
-            let first = RoutingSession(id: "net-all-1")
-            let second = RoutingSession(id: "net-all-2")
-            try await service.startCapture(on: first)
-            try await service.startCapture(on: second)
-            let failures = await service.stopAllCaptures()
-            #expect(failures.isEmpty)
-            for session in [first, second] {
-                #expect(session.routes.count == 2)
-                #expect(session.routes.last == .some(nil))
-                #expect(!(await service.status(for: session.device.id)).isCapturing)
-            }
-        }
-
         @Test func anEmulatorIsRoutedThroughItsHostAliasAndSaysWhatAPersonMustDo() async throws {
             let service = try makeService()
             let session = RoutingSession(

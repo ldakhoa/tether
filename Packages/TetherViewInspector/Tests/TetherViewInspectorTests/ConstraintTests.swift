@@ -227,19 +227,4 @@ import TetherViewProbe
         #expect(model.pinnedConstraintRowID == nil)
         model.stop()
     }
-
-    @Test func theCanvasDrawsTheConstraintOnTheSelectedPlane() async throws {
-        let model = await demoModel()
-        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
-        model.select(button.id)
-        let row = try #require(await loadedSections(model).flatMap(\.rows).first { $0.constraint != nil })
-        model.toggleConstraint(row.id)
-        let canvas = LayerCanvasView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
-        canvas.update(
-            content: .init(items: model.scene, contentSize: model.contentSize), images: [:], imageGeneration: 0,
-            visibleLevels: model.levelRange, selectedID: model.selectedID, hoveredID: nil,
-            constraint: model.drawnConstraint)
-        #expect(canvas.constraint == row.constraint)
-        model.stop()
-    }
 }

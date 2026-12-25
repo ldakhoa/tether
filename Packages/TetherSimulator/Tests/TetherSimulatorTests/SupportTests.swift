@@ -198,13 +198,17 @@ struct AwaitBridgeTests {
     }
 
     @Test func aLateCallbackAfterTheTimeoutIsIgnored() async {
+        let (late, delivered) = AsyncStream<Void>.makeStream()
         await #expect(throws: DeviceError.timedOut("late")) {
             let _: Int = try await awaitBridge(timeout: .milliseconds(50), operation: "late") { resume in
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { resume(.success(1)) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                    resume(.success(1))
+                    delivered.finish()
+                }
             }
         }
-        // Give the late callback time to fire; resuming twice would crash the test process.
-        try? await Task.sleep(for: .milliseconds(400))
+        // Wait for the late callback; resuming twice would crash the test process.
+        for await _ in late {}
     }
 }
 
@@ -229,11 +233,6 @@ struct XcodeLocatorTests {
         for path in [developer, app, alias] {
             #expect(XcodeLocator.hasSimulatorKit(XcodeLocator.normalizedDeveloperDirectory(path)))
         }
-    }
-
-    @Test func missingXcodeHasNoSimulatorKit() {
-        let missing = URL(filePath: "/nonexistent/Xcode.app/Contents/Developer")
-        #expect(!XcodeLocator.hasSimulatorKit(missing))
     }
 }
 

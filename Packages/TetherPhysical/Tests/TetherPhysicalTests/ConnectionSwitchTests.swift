@@ -831,20 +831,24 @@ struct ConnectionSwitchTests {
 
     @Test func listingStopsWhenNothingChangesWithinTheWindow() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        // Long enough for a few listings, which take a busy Mac a good part of a second each.
-        let window = Duration.seconds(3)
-        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: window)
+        let backend = backend(deviceCtl, capture: FakeCaptureSource())
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
 
         backend.requestRefresh()
-        #expect(try await Self.reaches { deviceCtl.listCount > 3 })
-        // The window began before now, and a listing it still allowed is over a second after it.
-        try await Task.sleep(for: window + .seconds(1))
-        let afterWindow = deviceCtl.listCount
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(deviceCtl.listCount == afterWindow)
+        #expect(try await Self.reaches { deviceCtl.listCount >= 2 })
+        // Listings within the window follow each other closely, so a count that holds still means they stopped.
+        var count = deviceCtl.listCount
+        var changed = ContinuousClock.now
+        let stopped = try await Self.reaches {
+            if deviceCtl.listCount != count {
+                count = deviceCtl.listCount
+                changed = .now
+            }
+            return ContinuousClock.now - changed >= .milliseconds(300)
+        }
+        #expect(stopped)
     }
 
     /// The cable went in as Tether opened, and the first list there is still has the phone on Wi-Fi.
@@ -1184,7 +1188,7 @@ struct ConnectionSwitchTests {
         try await Task.sleep(for: .milliseconds(1200))
         #expect(phone.capture === capture)
         capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1))
-        try await Task.sleep(for: .milliseconds(2500))
+        try await Task.sleep(for: .milliseconds(1500))
         #expect(phone.capture === capture)
         #expect(capture.previewsAudio)
         await phone.close()
@@ -1272,7 +1276,7 @@ struct ConnectionSwitchTests {
         phone.session.setAudioPreviewEnabled(true, preferred: true)
         #expect(try await phone.reaches { captures.last?.previewsAudio == true })
         let capture = try #require(captures.last)
-        try await Task.sleep(for: .milliseconds(1500))
+        try await Task.sleep(for: .milliseconds(700))
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
 
@@ -1355,7 +1359,7 @@ struct ConnectionSwitchTests {
         // One that was under way for the display before the capture.
         try await Task.sleep(for: .milliseconds(300))
         let before = phone.deviceCtl.captures.withLock { $0.count }
-        try await Task.sleep(for: .milliseconds(2500))
+        try await Task.sleep(for: .milliseconds(1500))
         #expect(phone.deviceCtl.captures.withLock { $0.count } == before)
         #expect(phone.capture === capture)
 
@@ -1515,13 +1519,13 @@ struct ConnectionSwitchTests {
     @Test func theSharperProfileComesBackAtAStillMoment() async throws {
         let stream = FakeStreamSource([.loses(0.2)])
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) {
-            $0.streamRetry = .seconds(3)
-            $0.streamSteady = .seconds(1)
+            $0.streamRetry = .seconds(1)
+            $0.streamSteady = .milliseconds(500)
         }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("of packets lost") && stream.startCount == 2 && phone.streams })
         #expect(stream.profiles == [.remoteDesktop, .standard])
         // After this the pause is over, and the picture still moves: changing over would be seen.
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .milliseconds(2500))
         #expect(stream.profiles == [.remoteDesktop, .standard])
         #expect(phone.streams)
 

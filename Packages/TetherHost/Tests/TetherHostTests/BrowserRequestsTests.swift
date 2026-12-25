@@ -165,14 +165,14 @@ struct BrowserRequestsTests {
     }
 
     @Test func aPageWatchesFromItsWaitUntilAWhileAfterIt() async throws {
-        let watch = RequestWatch(grace: .milliseconds(300))
+        let watch = RequestWatch(grace: .milliseconds(150))
         let list = List()
-        let requests = Self.requests(list, longestWait: .milliseconds(500), watch: watch)
+        let requests = Self.requests(list, longestWait: .milliseconds(400), watch: watch)
         #expect(!requests.isWatched)
         let seen = try Self.revision(try await requests.run(Self.call(#"{"action":"wait"}"#)))
         #expect(requests.isWatched)
         let wait = Task { try await requests.run(Self.call(#"{"action":"wait","seen":"\#(seen)"}"#)) }
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(200))
         // Longer than the grace, but the page is still waiting.
         #expect(requests.isWatched)
         _ = try await wait.value

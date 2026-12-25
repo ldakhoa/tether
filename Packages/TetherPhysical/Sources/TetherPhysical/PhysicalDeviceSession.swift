@@ -98,6 +98,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         var driverPreparationFailure: String?
         /// When Home was last pressed to bring up the lock screen's keypad.
         var lockScreenKeypadAsked: ContinuousClock.Instant?
+        /// How long the device takes to bring up its keypad after Home; keys before that are lost.
+        var lockScreenKeypadDelay = Duration.milliseconds(1500)
+        /// How long the screen capture has after an unlock to show a new picture before it is left.
+        var captureUnlockCheck = Duration.seconds(2)
         var lockScreenDigits: LockScreenDigits?
         /// How long after somebody's last digit nobody else may empty the passcode field.
         var lockScreenTypistPause = Duration.seconds(10)
@@ -1044,9 +1048,12 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
+    /// For tests, which do not wait two seconds.
+    func setCaptureUnlockCheck(_ wait: Duration) { state.withLock { $0.captureUnlockCheck = wait } }
+
     private func checkCaptureAfterUnlock(_ capture: any DeviceDisplay) async {
         let sequence = capture.latestFrame?.sequence
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        do { try await Task.sleep(for: state.withLock { $0.captureUnlockCheck }) } catch { return }
         guard capabilities.contains(.display), state.withLock({ $0.screenStateSubscribers > 0 }) else { return }
         let switched = mirror.withLock { mirror in
             guard !mirror.invalidated, mirror.wanted == .usb, mirror.capture === capture,
@@ -1476,6 +1483,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// For tests, which do not wait ten seconds.
     func setLockScreenTypistPause(_ pause: Duration) { state.withLock { $0.lockScreenTypistPause = pause } }
 
+    /// For tests, which do not wait for a real keypad.
+    func setLockScreenKeypadDelay(_ delay: Duration) { state.withLock { $0.lockScreenKeypadDelay = delay } }
+
     private func sendInTurn(_ inputs: [LockScreenInput], onFirstKey: @Sendable () -> Void) async throws {
         guard supportsLockScreenKeypad, let remoteHID, screenStates.latest == .locked else {
             throw DeviceError.unsupported("lock screen input")
@@ -1501,8 +1511,6 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
 
     /// How long a lock screen key stays down, and the pause before the next one.
     private static let lockScreenKeyHold = Duration.milliseconds(60)
-    /// How long the device takes to bring up its keypad after Home; keys before that are lost.
-    private static let lockScreenKeypadDelay = Duration.milliseconds(1500)
 
     /// `keys` are digits and editing keys, and nil for Home.
     private func pressOnLockScreen(_ keys: [HIDKey?], on remoteHID: RemoteHIDInput) async throws {
@@ -1512,8 +1520,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 state.withLock { $0.lockScreenKeypadAsked = .now }
                 continue
             }
-            if let asked = state.withLock({ $0.lockScreenKeypadAsked }) {
-                try await Task.sleep(until: asked + Self.lockScreenKeypadDelay, clock: .continuous)
+            if let ready = state.withLock({ state in state.lockScreenKeypadAsked.map { $0 + state.lockScreenKeypadDelay } }) {
+                try await Task.sleep(until: ready, clock: .continuous)
             }
             // Unlocked meanwhile, for example by Face ID: the rest would go to an app.
             guard screenStates.latest != .available, state.withLock({ !$0.invalidated }) else {

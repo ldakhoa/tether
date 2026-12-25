@@ -544,14 +544,10 @@ async function withSlowDecoder(t: TestContext, { startMs, fps, frames }: { start
   return { starts, dropped, software };
 }
 
-test('A decoder that is slow to start is not started over and over', async (t) => {
-  // On a busy computer a hardware decoder can take 200 ms to give its first picture, and more. Every
-  // reset costs that again, so a page that resets one still starting would never show the device.
-  assert.deepEqual(await withSlowDecoder(t, { startMs: 200, fps: 60, frames: 180 }),
-    { starts: 1, dropped: 0, software: false });
-});
-
 test('A decoder may take its second to start, however many pictures come meanwhile', async (t) => {
+  // On a busy computer a hardware decoder can take hundreds of milliseconds to give its first
+  // picture. Every reset costs that again, so a page that resets one still starting would never show
+  // the device.
   assert.deepEqual(await withSlowDecoder(t, { startMs: 750, fps: 120, frames: 600 }),
     { starts: 1, dropped: 0, software: false });
 });

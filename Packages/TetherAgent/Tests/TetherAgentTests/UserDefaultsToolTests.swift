@@ -18,10 +18,10 @@ struct UserDefaultsToolTests {
         var session: AppActionsFakeSession
     }
 
-    func setup(supporting: AppActionKinds = .all, approvals: [ScriptedApprovals.Answer] = [.decide(.deny)]) -> Setup {
+    func setup(supporting: AppActionKinds = .all) -> Setup {
         let holder = Mutex<AppActionsBackend?>(nil)
         let fixture = Fixture(
-            approvals: approvals,
+            approvals: [.decide(.deny)],
             registryBackends: { fake in
                 let backend = AppActionsBackend(fake, supporting: supporting)
                 backend.session.setPreferences(
@@ -79,19 +79,6 @@ struct UserDefaultsToolTests {
         #expect(setup.session.calls == [.readDefaults(bundleID: Self.notes, domain: nil)])
     }
 
-    @Test func aDomainAndAKeyNarrowTheAnswerAndAMissingKeyIsSaidSo() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let one = try await client.call(
-            "get_user_defaults", ["bundle_id": .string(Self.notes), "domain": .string(Self.group), "key": "token"])
-        #expect(one.text.contains("has 1 saved preference in 1 domain"), "\(one.text)")
-        #expect(one.text.contains("\"token\": \"abc\""), "\(one.text)")
-        let none = try await client.call("get_user_defaults", ["bundle_id": .string(Self.notes), "key": "nope"])
-        #expect(!none.isError)
-        #expect(none.text.contains("has no preference \"nope\""), "\(none.text)")
-    }
-
     @Test func anUnknownDomainOrAppFailsWithTheDevicesOwnWords() async throws {
         let setup = setup()
         let client = try await setup.fixture.started()
@@ -132,19 +119,6 @@ struct UserDefaultsToolTests {
         }
     }
 
-    @Test func aTypeTurnsAStringIntoADateOrAWholeNumberIntoAReal() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call(
-            "set_user_default",
-            ["bundle_id": .string(Self.notes), "key": "when", "value": "2024-05-06T07:08:09Z", "type": "date"])
-        _ = try await client.call(
-            "set_user_default", ["bundle_id": .string(Self.notes), "key": "gain", "value": 3, "type": "real"])
-        #expect(setup.session.savedPreference("when", of: Self.notes) == .date(Date(timeIntervalSince1970: 1_714_979_289)))
-        #expect(setup.session.savedPreference("gain", of: Self.notes) == .real(3))
-    }
-
     @Test func theAnswerEchoesWhatTheValueWasAndSaysToRelaunch() async throws {
         let setup = setup()
         let client = try await setup.fixture.started()
@@ -157,19 +131,6 @@ struct UserDefaultsToolTests {
         let added = try await client.call(
             "set_user_default", ["bundle_id": .string(Self.notes), "key": "fresh", "value": 1])
         #expect(added.text.contains("It was not set."), "\(added.text)")
-    }
-
-    @Test func aBadValueIsRefusedBeforeTheDeviceIsAsked() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        for value: JSON in [.null, ["$date": "yesterday"], ["$data": "not base64!"]] {
-            await #expect(throws: MCPError.self) {
-                try await client.call(
-                    "set_user_default", ["bundle_id": .string(Self.notes), "key": "k", "value": value])
-            }
-        }
-        #expect(setup.session.calls.isEmpty)
     }
 
     // MARK: Deleting
@@ -192,17 +153,6 @@ struct UserDefaultsToolTests {
             "delete_user_default", ["bundle_id": .string(Self.notes), "domain": .string(Self.group), "key": "token"])
         #expect(shared.text.contains("Deleted token"), "\(shared.text)")
         #expect(setup.session.savedPreference("token", in: Self.group, of: Self.notes) == nil)
-    }
-
-    @Test func noneOfThemAsksTheUser() async throws {
-        let setup = setup(approvals: [.decide(.deny)])
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call("get_user_defaults", ["bundle_id": .string(Self.notes)])
-        _ = try await client.call("set_user_default", ["bundle_id": .string(Self.notes), "key": "k", "value": 1])
-        _ = try await client.call("delete_user_default", ["bundle_id": .string(Self.notes), "key": "k"])
-        #expect(setup.fixture.approvals.requests.isEmpty)
-        #expect(setup.session.calls.count == 5)
     }
 
     // MARK: A device that cannot

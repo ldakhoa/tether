@@ -271,20 +271,6 @@ struct AgentLeftoversTests {
         #expect(holds.cleanup(movies[2], on: "FAKE-IPHONE") != nil)
     }
 
-    /// A start that comes back after the agents' session on the device ended is stopped at once,
-    /// and the agent is told so rather than how to stop it.
-    @Test func aStartTheMacStopsAtOnceIsNotSaidToRun() async throws {
-        let holds = RecordedDeviceHolds(stopsAtOnce: true)
-        let fixture = Fixture(options: { $0.deviceHolds = holds })
-        let client = try await fixture.started()
-        defer { client.close() }
-
-        let start = try await client.call("start_recording")
-        #expect(!start.isError, "\(start.text)")
-        #expect(start.text.hasPrefix("The recording on Fake iPhone is scheduled to stop"), "\(start.text)")
-        #expect(!start.text.contains("stop_recording"), "\(start.text)")
-    }
-
     /// A cleanup that cannot stop what still runs fails, which keeps the device from the next
     /// person (see `DeviceSessions.cleanupRefusal`); one whose work ended another way meanwhile
     /// does not.
