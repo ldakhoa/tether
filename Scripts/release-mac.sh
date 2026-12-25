@@ -172,6 +172,11 @@ fi
 # --- Build ------------------------------------------------------------------------------------
 
 mkdir -p "$OUT"
+# Xcode links the Rust libraries that exist when its build starts, and those may come from a
+# development build without whole-program optimization.
+echo "==> Rust libraries"
+env -u TETHER_RUST_FAST "$ROOT/Scripts/heavy.sh" "$ROOT/Scripts/build-core.sh"
+env -u TETHER_RUST_FAST "$ROOT/Scripts/heavy.sh" "$ROOT/Scripts/build-remote-core.sh" --native-only
 echo "==> xcodebuild (Release, arm64)"
 if ! "$ROOT/Scripts/heavy.sh" xcodebuild -jobs 8 \
     -workspace "$ROOT/Tether.xcworkspace" -scheme Tether -configuration Release \

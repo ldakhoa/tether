@@ -97,7 +97,11 @@ so rustup uses [Rust 1.100.0](../rust-toolchain.toml) with the native Mac target
 rustup toolchain install --no-self-update
 Scripts/build-core.sh          # release: what the app ships
 Scripts/build-core.sh --debug  # faster to compile
+TETHER_RUST_FAST=1 Scripts/build-core.sh  # optimized, but without the slow whole-program step
 ```
+
+`make core` and Debug builds of the apps use `TETHER_RUST_FAST=1`. `Scripts/release-mac.sh` builds
+the libraries again without it.
 
 The script rewrites these files only when its inputs change.
 
