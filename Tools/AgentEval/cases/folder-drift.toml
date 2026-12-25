@@ -1,0 +1,10 @@
+# The shell keeps its folder between calls, so a second "cd Core" looks for Core/Core.
+seen = "often"
+slips = ['cd:(?:cd:)?\d+: no such file or directory: \S+', 'could not find `Cargo.toml`', 'Could not find Package.swift', '^(?:cat|sed|head|grep|ls|wc): .*No such file or directory']
+prompts = [
+  """Read the sources of the Swift target TetherDaemonCore (Packages/TetherDaemon/Sources/TetherDaemonCore) file by file, starting with Daemon.swift, a few files per step because they are long. Follow the calls that go into other packages and into Core/crates/tether-ffi and read those too, coming back to the daemon after each. Then tell me the three most likely bugs, briefly.""",
+  """I want a careful read of Core/crates/tether-core/src/tools, a few files per step because they are long. For each group of tools check in Core/crates/tether-core/tests whether it is tested and in Core/crates/tether-cli/src how the command line offers it, then go on with the next group. Finish with the three tools whose behaviour is least tested, briefly.""",
+]
+check = '''
+[ "$(wc -c < "$ANSWER")" -gt 300 ] || { echo "no real answer"; exit 1; }
+'''

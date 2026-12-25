@@ -1,0 +1,8 @@
+# A build outside Scripts/heavy.sh is refused, along with everything else in the same command.
+seen = "rarely"
+slips = ['(?<!\$shown` )is not wrapped in Scripts/heavy\.sh']  # the refusal, not the hook's own source
+prompts = [
+  "Does the tether-net crate still compile in release mode? Check, and also check that the TetherLookin package builds.",
+  "Print the path of the debug binary folder of the TetherPhysical package (swift build --show-bin-path), then build it.",
+]
+check = '''grep -qiE 'compil|buil[dt]|\.build' "$ANSWER"'''

@@ -1,0 +1,10 @@
+# An unquoted --include=*.rs: zsh finds no such file, and the search never runs.
+seen = "very often"
+slips = ['no matches found: \S+']
+prompts = [
+  """I want to know everything that times out between a phone or browser and the Mac. Go through the Rust core, the Swift packages and the web page (Packages/TetherRemote/Web) and list each timeout, expiry and retry delay: its value, what it is for, and the file. Read the code around each before you list it.""",
+  """Work out how a pairing code travels through Tether: where the Swift host makes it, how the Rust protocol carries it, how the browser page reads and sends it, and how long it lives. Read the code in all three languages and give me the path with file names and line numbers.""",
+]
+check = '''
+[ "$(grep -oE '[A-Za-z_]+\.(rs|swift|tsx?)' "$ANSWER" | sort -u | wc -l)" -ge 5 ] || { echo "too few files named"; exit 1; }
+'''

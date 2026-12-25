@@ -146,6 +146,8 @@ Each check cleans up only the simulator or emulator it creates.
   and Tether Fleet (`team-simulators.md`, `fleet.md`, and `fleet-*.md`).
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `LakesideDemo` is the sample app used in screenshots and the tour;
+  `AgentEval` replays mistakes that coding agents make in this repository and scores a change to
+  `CLAUDE.md`, a skill or a setting by how many still happen;
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
   `MirrorBench` measures how evenly and how soon a mirror's frames reach the display;
