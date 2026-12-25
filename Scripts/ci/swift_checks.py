@@ -1,4 +1,4 @@
-"""Select Mac checks for a PR's merge commit. Pushes and manual runs verify everything."""
+"""Select the Mac checks: what a PR changed, or everything after a merge and on request."""
 
 import json
 import os
@@ -9,6 +9,13 @@ import sys
 import tempfile
 
 import fleet_checks
+
+# Tested on the Mac that also tests the app, so that a pull request's two Macs finish at about the
+# same time. Every other package, a new one included, is tested on the other Mac.
+BESIDE_APP = {
+    "TetherCore", "TetherInspector", "TetherSimulator", "TetherViewInspector", "TetherViewProbe",
+    "TetherWebInspector",
+}
 
 
 def changed_files():
@@ -68,52 +75,23 @@ def select(files):
     return app, sources, tests
 
 
-def standalone(files):
-    """Preserve the standalone PR paths when scheduling it beside the Swift consumers."""
-    if not files:
-        return True
-    for path in files:
-        if fleet_checks.fixture_test(path):
-            continue
-        if re.fullmatch(r"(Packages/[^/]+/Tests|Core/crates/[^/]+/tests)/.+", path):
-            continue
-        if path.startswith((
-            "Core/", "Packages/", "Tools/panel-preview/", ".github/actions/mac-build/",
-            "Fleet/Web/", "Scripts/", "Tools/tether-distribution/",
-        )) or path in ("Makefile", ".github/workflows/standalone.yml", ".github/workflows/swift.yml"):
-            return True
-    return False
-
-
-def matrix(app, sources, tests, release=False):
-    jobs = []
-    if app:
-        jobs.append({"name": "macOS app", "target": "test-app"})
-    if sources or tests:
-        jobs.append({"name": "Swift packages", "target": "test-packages"})
-    if release:
-        jobs.append({"name": "Release build and first start", "target": "standalone"})
-    return jobs
-
-
-def plan(event, files):
+def mac_jobs(event, files):
+    """A pull request gets at most two Macs. Release and Fleet host checks follow the merge."""
     app, sources, tests = select(files if event == "pull_request" else [])
-    jobs = matrix(app, sources, tests, event == "pull_request" and standalone(files))
-    return jobs, sources, tests
+    jobs = []
 
+    def add(name, app=False, packages="none", standalone=False, fleet="none"):
+        jobs.append(dict(name=name, app=app, packages=packages, standalone=standalone, fleet=fleet))
 
-def mac_jobs(event, files, checks):
-    """Share one Mac per PR. Keep the separate package and app jobs for main and dispatch."""
+    if app:
+        add("macOS app", app=True, packages="beside-app" if sources else "none")
+    if sources or tests:
+        add("Swift packages", packages="others" if app and sources else "all")
     if event != "pull_request":
-        return [dict(name=check["name"], app=check["target"] == "test-app",
-                     packages=check["target"] == "test-packages", standalone=False, fleet="none")
-                for check in checks]
-    fleet = fleet_checks.mac_checks(event, files)
-    if not checks and fleet == "none":
-        return []
-    targets = {check["target"] for check in checks}
-    return [dict(name="macOS checks", app="test-app" in targets, standalone="standalone" in targets,
-                 packages="test-packages" in targets, fleet=fleet)]
+        add("Release build and first start", standalone=True)
+        # After a merge the Core workflow runs the native Rust checks on a Mac of its own.
+        add("Fleet host", fleet="both" if event == "workflow_dispatch" else "demo")
+    return jobs, sources, tests
 
 
 def manifest(directory):
@@ -182,6 +160,16 @@ def affected(sources, tests):
     return sorted(sources | tests)
 
 
+def shard(packages, which):
+    """Limit the affected packages, or all when there are none, to one Mac's part."""
+    if which == "all":
+        return packages
+    if which not in ("beside-app", "others"):
+        raise ValueError("unexpected part of the packages")
+    names = packages or sorted(path.parent.name for path in Path("Packages").glob("*/Tests"))
+    return [name for name in names if (name in BESIDE_APP) == (which == "beside-app")]
+
+
 def run_packages(packages):
     # Share compiler outputs only within this checkout and this serial invocation.
     # Each manifest still runs its own test bundle and Makefile watchdog.
@@ -200,7 +188,13 @@ def run_packages(packages):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["test-packages"]:
-        run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
+        packages = affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split()))
+        part = shard(packages, os.environ["PART"])
+        # An empty list asks run_packages for every package.
+        if part or os.environ["PART"] == "all":
+            run_packages(part)
+        else:
+            print("None of the affected packages is tested on this Mac.")
     elif sys.argv[1:] == ["check-bindings"]:
         required = tests_need_bindings(os.environ["TESTS"].split())
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -209,12 +203,10 @@ if __name__ == "__main__":
         event = os.environ["GITHUB_EVENT_NAME"]
         files = changed_files() if event == "pull_request" else []
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            checks, sources, tests = plan(event, files)
-            jobs = mac_jobs(event, files, checks)
+            jobs, sources, tests = mac_jobs(event, files)
             fixtures = event == "pull_request" and fleet_checks.host_required(files)
             print(f"fixtures={str(fixtures).lower()}", file=output)
             print(f"run={'true' if jobs else 'false'}", file=output)
-            print(f"share={'true' if len(jobs) > 1 else 'false'}", file=output)
             print("matrix=" + json.dumps({"include": jobs}), file=output)
             print("sources=" + " ".join(sorted(sources)), file=output)
             print("tests=" + " ".join(sorted(tests)), file=output)
