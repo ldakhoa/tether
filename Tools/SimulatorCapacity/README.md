@@ -157,3 +157,9 @@ python3 -I Tools/SimulatorCapacity/devices.py delete capacity-27.txt
 
 It deletes exactly the devices in the list, refuses any whose name does not start with
 `TetherTest-`, and removes the list.
+
+## Draw the README's chart
+
+`chart.py` draws the chart in the repository's READMEs from the figures in
+[docs/benchmarks.md](../../docs/benchmarks.md#slim-simulators). Change its numbers with that table and run
+`python3 Tools/SimulatorCapacity/chart.py`.

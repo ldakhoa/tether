@@ -40,6 +40,7 @@ let package = Package(
             dependencies: [
                 "TetherAndroid",
                 .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherCoreTesting", package: "TetherCore"),
             ],
             resources: [.copy("Fixtures")]
         ),
