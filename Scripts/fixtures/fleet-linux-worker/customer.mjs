@@ -25,11 +25,11 @@ async function action(fleet, name, inputs) {
     const [output, summary] = ['output', 'summary.md'].map(file => join(folder, file))
     for (const file of [output, summary]) writeFileSync(file, '')
     const done = await fleet.run(['bash', join(REPOSITORY, '.github/actions/fleet-flow/run.sh')], {
-        status: null, seconds: 1500, cwd: folder,
+        status: null, seconds: 900, cwd: folder,
         env: {
             ...fleet.clientEnv, CLIENT: fleet.programs.fleet, FLEET_ORIGIN: fleet.origin,
             CONTROL_TOKEN: fleet.control, WRITER_TOKEN: fleet.writer, UPLOAD: '', BUILD: '', APP_ID: '',
-            PLATFORM: '', LABEL: '', PARALLEL: '1', WORKER_POLICY: 'single_use', QUEUE_SECONDS: '900',
+            PLATFORM: '', LABEL: '', PARALLEL: '1', WORKER_POLICY: 'single_use', QUEUE_SECONDS: '300',
             RETRIES: '0', DASHBOARD_ORIGIN: '', LINK_WORKFLOW: 'false', REQUIRE_REPORT: 'true',
             RUNNER_TEMP: folder, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
             GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567', ...inputs,
@@ -66,6 +66,8 @@ export async function flows(fleet, steps, { apk }) {
     })
 
     await steps.run('ci-fail', 'a second CI job whose expectation fails ends with 1 and says which', { needs: ['ready', 'login'] }, async () => {
+        // The job waits five minutes for a device at most, and a slow machine needs longer to start one.
+        await fleet.ready(1)
         const job = await action(fleet, 'ci-fail', {
             FLOWS: join(fleet.folder, 'missing.yaml'), ...fleet.build ? { BUILD: fleet.build } : { UPLOAD: apk },
         })
