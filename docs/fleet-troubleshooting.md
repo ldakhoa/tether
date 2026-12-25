@@ -425,7 +425,7 @@ stages. Unless the answer says otherwise, the version from before still runs.
 | `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
 | `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |
 | `lookup_failed` | The package manager did not answer. | Check that the machine reaches the internet. |
-| `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or the copy did not succeed. | Name a folder with enough space with `--backup`. |
+| `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or its state cannot be copied there. | Name a folder with enough space, one you may write to, with `--backup`. The lines below the message say more. |
 | `unit_edited`, `service_down`, `restart_due` | A service is not as Tether installed it, does not run, or runs another version than the installed one. | Put it right first; see [A service does not run](#a-service-does-not-run). |
 | `cannot_pause` | The Mac's Tether or its hub is too old to keep devices back during the update. | Run `tether hub host drain-agents` for the Mac, wait until its slots are free, and update with `--now`. |
 | `holds_remain`, `workers_remain` | Agents or workers did not finish in time. | Try later, or with `--now`, which ends the agents' holds. |
