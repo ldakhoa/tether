@@ -124,7 +124,8 @@ const processor = pid => {
 const [WIDE, HIGH] = [90, 200]
 /// A small grey copy of the last picture in `data`, however it is encoded.
 function small(data, codec, name) {
-    const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', codec === 'jpeg' ? 'mjpeg' : 'h264', '-i', '-', ...args],
+    const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
+    const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', format, '-i', '-', ...args],
         { input: data, maxBuffer: 1 << 28 })
     if (name) writeFileSync(join(out, `${name}.${codec === 'jpeg' ? 'jpg' : 'h264'}`), data)
     const grey = ffmpeg('-vf', `scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-')
@@ -136,6 +137,11 @@ function shown(screen, name) {
     if (last.codec === 'jpeg') return small(last.data, 'jpeg', name)
     const key = screen.pictures.findLastIndex(one => one.key)
     return small(Buffer.concat(screen.pictures.slice(key).map(one => one.data)), 'h264', name)
+}
+/// What the device itself shows, whatever this socket sends.
+function captured() {
+    const [program, ...args] = adb('exec-out', 'screencap -p')
+    return small(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }), 'png')
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -303,14 +309,21 @@ try {
     })
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []
+        const itself = []
+        const came = []
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8]]) {
-            const before = shown(screen)
+            const [before, own, count] = [shown(screen), captured(), screen.pictures.length]
             await screen.drag([from, 0.5], [to, 0.5])
             await still(screen)
             moved.push(compare(shown(screen), before).apart)
+            itself.push(compare(captured(), own).apart)
+            came.push(screen.pictures.length - count)
         }
-        assert.ok(Math.max(...moved) > 2, `nothing moved (${moved.map(one => one.toFixed(1))})`)
+        const numbers = `the pictures moved by ${moved.map(one => one.toFixed(1))}, ` +
+            `the device's own screen by ${itself.map(one => one.toFixed(1))}, ${came} pictures came`
+        assert.ok(Math.max(...moved) > 2, numbers)
         turned = shown(screen, 'turned-scrolled')
+        return numbers
     })
 
     // --- JPEG ---
