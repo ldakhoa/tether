@@ -2,52 +2,87 @@ import { defineConfig } from 'vitepress'
 import { renderMermaidSVG } from 'beautiful-mermaid'
 
 // The guides under `docs/`, grouped by what the reader is doing. Each file has a page in `pages/`
-// that includes it; `team-simulators.md` is the home page.
+// that includes it; `team-simulators.md` is the home page. The last text of each entry is the
+// description search engines show under the page's title: at most 155 characters.
 const groups = [
   ['Set up', [
-    ['fleet-lend-and-borrow.md', 'Lend and borrow devices'],
-    ['fleet-hub.md', 'Run the hub'],
-    ['fleet-macs.md', 'Add and watch Macs'],
-    ['fleet-people.md', 'Add people'],
-    ['fleet-proxy.md', 'Reverse proxies'],
+    ['fleet-lend-and-borrow.md', 'Lend and borrow devices',
+      'Lend the iOS simulators and Android emulators on a Mac, borrow one by name from a script or coding agent, and return it when done.'],
+    ['fleet-hub.md', 'Run the hub',
+      'Start, configure and secure the hub of a self-hosted device farm, on a Mac or in a Linux container.'],
+    ['fleet-macs.md', 'Add and watch Macs',
+      'Connect Macs to a Tether Fleet hub, share their simulators, emulators and real devices, and watch the load on each Mac.'],
+    ['fleet-people.md', 'Add people',
+      'Invite people to a Tether Fleet hub with their own accounts or a shared invitation, and choose what each role can do.'],
+    ['fleet-proxy.md', 'Reverse proxies',
+      'Run a Tether Fleet hub behind a reverse proxy and trust its forwarded addresses, so sign-in limits apply to each person.'],
   ]],
   ['Use', [
-    ['fleet-builds.md', 'Builds and reviews'],
-    ['fleet-sessions.md', 'Use a device in the browser'],
-    ['simulator-network.md', 'Offline simulator tests'],
-    ['fleet-runs.md', 'Flow runs and reports'],
+    ['fleet-builds.md', 'Builds and reviews',
+      'Upload iOS and Android builds to your fleet, test them on simulators and emulators in the browser, and review the results.'],
+    ['fleet-sessions.md', 'Use a device in the browser',
+      'Open an iOS simulator or Android emulator from your browser, book a device, and see who is using each one.'],
+    ['simulator-network.md', 'Offline simulator tests',
+      'Test how an app behaves offline: block new network connections on one iOS simulator without disconnecting the Mac.'],
+    ['fleet-runs.md', 'Flow runs and reports',
+      'Read reports from automated iOS and Android test runs, find the step that failed, and start runs from an agent or the CLI.'],
   ]],
   ['Automate', [
-    ['fleet-agents.md', 'Connect agents and CI'],
-    ['fleet-device-control.md', 'Device control'],
-    ['fleet-admission.md', 'Admission rules'],
-    ['fleet-disposable-workers.md', 'Disposable workers'],
-    ['fleet-cli.md', 'Fleet CLI'],
-    ['flows.md', 'Test flows'],
-    ['run-videos.md', 'Run videos'],
-    ['review-hooks.md', 'Review webhooks'],
+    ['fleet-agents.md', 'Connect agents and CI',
+      'Give Claude Code, Codex, Cursor and CI jobs an iOS simulator or Android emulator on your own Macs, step by step.'],
+    ['fleet-device-control.md', 'Device control',
+      'Let AI agents and CI jobs control virtual iOS and Android devices on your Macs, and limit which tokens may.'],
+    ['fleet-admission.md', 'Admission rules',
+      'Decide who gets a device next: run your own program for each claim to a shared simulator or emulator, or set simple limits.'],
+    ['fleet-disposable-workers.md', 'Disposable workers',
+      'Give each test a fresh iOS simulator or Android emulator that is deleted after use, on a Mac or, for Android, on Linux.'],
+    ['fleet-cli.md', 'Fleet CLI',
+      'Use the tether-fleet command on Linux or macOS to upload builds, run tests and control shared simulators without Xcode.'],
+    ['flows.md', 'Test flows',
+      'Write iOS and Android UI tests as YAML flows, check them locally, and run them on a simulator, an emulator or a fleet.'],
+    ['run-videos.md', 'Run videos',
+      'Attach a screen recording to each flow in a Tether Fleet test report, and know who can watch it.'],
+    ['review-hooks.md', 'Review webhooks',
+      'Send a webhook when a build review in Tether Fleet changes to Done or Rejected.'],
   ]],
   ['Operate', [
-    ['fleet-operations.md', 'Operate a fleet'],
-    ['fleet-troubleshooting.md', 'Troubleshooting'],
+    ['fleet-operations.md', 'Operate a fleet',
+      'Keep a self-hosted device farm running: services on the hub and its Macs, HTTPS, backups, upgrades and removal.'],
+    ['fleet-troubleshooting.md', 'Troubleshooting',
+      'Fix a Tether Fleet hub that does not start, a Mac that does not connect, or a simulator that is busy or shows no picture.'],
   ]],
   ['Reference', [
-    ['fleet.md', 'How a fleet works'],
-    ['fleet-configuration.md', 'Configuration reference'],
-    ['fleet-security.md', 'Security'],
-    ['remote.md', 'Remote control'],
+    ['fleet.md', 'How a fleet works',
+      'How Tether Fleet works: one web address for your team, with iOS simulators and Android emulators on many Macs behind it.'],
+    ['fleet-configuration.md', 'Configuration reference',
+      'Every option, variable and fixed limit of the Tether Fleet hub, its Macs and the tether-fleet command, with the defaults.'],
+    ['fleet-security.md', 'Security',
+      'What a Tether Fleet trusts, how long credentials last, what the hub can see and store, and how sessions are kept apart.'],
+    ['remote.md', 'Remote control',
+      'Mirror and control iPhones, iOS simulators and Android devices on your Mac from any browser, with nothing to install there.'],
   ]],
   ['Architecture', [
-    ['fleet-architecture.md', 'Engineering handbook'],
-    ['fleet-architecture-c4.md', 'C4 architecture views'],
-    ['fleet-architecture-runtime.md', 'Device Router and runtime'],
-    ['fleet-architecture-data.md', 'Data model and persistence'],
-    ['fleet-architecture-operations.md', 'Deployment and capacity'],
-    ['fleet-architecture-decisions.md', 'Decision records'],
+    ['fleet-architecture.md', 'Engineering handbook',
+      'How Tether Fleet is built: the hub, the Macs that run the devices, and the runners that carry out tests.'],
+    ['fleet-architecture-c4.md', 'C4 architecture views',
+      'Tether Fleet in four C4 diagrams, from the system context down to the code.'],
+    ['fleet-architecture-runtime.md', 'Device Router and runtime',
+      'Sequence and state diagrams of Tether Fleet: how Macs join, devices are assigned, and sessions reconnect.'],
+    ['fleet-architecture-data.md', 'Data model and persistence',
+      'The data model of the Tether Fleet hub: its database tables, its files, and which record to trust for each question.'],
+    ['fleet-architecture-operations.md', 'Deployment and capacity',
+      'Choose a topology for Tether Fleet and size it: one hub, its state, and as many Macs as your team needs.'],
+    ['fleet-architecture-decisions.md', 'Decision records',
+      'The decisions behind Tether Fleet, such as one active hub and outbound connections from Macs, and when to revisit them.'],
   ]],
 ]
-const guides = [['team-simulators.md', 'Get started'], ...groups.flatMap(([, items]) => items)]
+const guides = [
+  ['team-simulators.md', 'Get started',
+    'Set up a self-hosted device farm on your own Macs. Your team tests builds on iOS simulators and Android emulators in a browser.'],
+  ...groups.flatMap(([, items]) => items),
+]
 const pages = new Set(guides.map(([file]) => file))
+const descriptions = new Map(guides.map(([file, , description]) => [file, description]))
 const source = 'https://github.com/ldakhoa/tether/blob/main/'
 const docs = source + 'docs/'
 
@@ -57,6 +92,11 @@ export default defineConfig({
   base: '/fleet/docs/',
   srcDir: 'pages',
   cleanUrls: true,
+  transformPageData(page) {
+    const file = page.relativePath === 'index.md' ? 'team-simulators.md' : page.relativePath
+    const description = descriptions.get(file)
+    if (description) return { description }
+  },
   sitemap: { hostname: 'https://tethercli.space/fleet/docs/' },
   markdown: {
     anchor: { slugify: title => title.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s+/g, '-') },
