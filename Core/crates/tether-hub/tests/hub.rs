@@ -2383,6 +2383,13 @@ async fn gzips_only_the_two_polled_answers_for_a_request_that_takes_it() {
                 rusqlite::params![format!("studio-mac-{number}"), minute as i64 - 5],
             )
             .unwrap();
+        // The hub writes both in one transaction and reads only the samples of the Macs listed here.
+        database
+            .execute(
+                "INSERT OR REPLACE INTO hosts_seen (host_id, last_seen) VALUES (?1, ?2)",
+                rusqlite::params![format!("studio-mac-{number}"), (minute as i64 - 5) * 60],
+            )
+            .unwrap();
     }
     drop(database);
     fleet.restart().await;
