@@ -187,6 +187,16 @@ Rust sources follow both bindings into their Swift consumers. Shared build input
 Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
 
+The Rules workflow runs [`Scripts/check-rules.mjs`](Scripts/check-rules.mjs), which you can run
+yourself with `node Scripts/check-rules.mjs --base origin/main`:
+
+- Home folders, email addresses, device identifiers, team IDs and tailnet names in tracked files
+  have to be made-up ones.
+- Commit messages do not credit AI tools (no `Co-Authored-By` line for one, no "Generated with").
+- A new line of a test that waits for real time gets a warning, which does not fail the check. Wait
+  for the event or use a test clock. When the wait is meant, say why in a comment on that line or
+  the one above: `real-time: <reason>`.
+
 Three checks run after the merge, on `main`, and not on the pull request: the standalone Release
 build with its first start, the Fleet host's demo integration tests, and the Rust workspace on a
 Mac. When a change touches those parts, run the Swift workflow by hand on its branch

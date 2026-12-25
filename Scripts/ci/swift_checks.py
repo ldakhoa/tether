@@ -52,6 +52,8 @@ def select(files):
             ".github/actions/fleet-flow/", "Tools/tether-middleware/",
         )):
             continue  # The Core workflow checks these without building Swift.
+        elif path in (".github/workflows/rules.yml", "Scripts/check-rules.mjs"):
+            continue  # The Rules workflow runs on Linux alone.
         elif re.fullmatch(r"Core/crates/[^/]+/tests/.+", path):
             continue  # Rust integration tests run in Core and, for the Fleet CLI, on its Mac.
         elif path.startswith("Core/crates/tether-cli/skill/"):

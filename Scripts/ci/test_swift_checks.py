@@ -142,7 +142,8 @@ class Selection(unittest.TestCase):
     def test_linux_checks_need_no_mac(self):
         files = [".github/workflows/core.yml", ".github/actions/fleet-flow/run.sh",
                  "Tools/tether-middleware/src/index.mjs", "Scripts/fixtures/test_flow_simulator.py",
-                 "Scripts/fixtures/fleet-listening.test.mjs"]
+                 "Scripts/fixtures/fleet-listening.test.mjs", ".github/workflows/rules.yml",
+                 "Scripts/check-rules.mjs", "Scripts/fixtures/check-rules.test.mjs"]
         self.assertEqual(self.targets(*files), [])
         self.assertEqual(self.targets(*files, "App/Sources/Pane.swift"), ["app"])
         self.assertEqual(self.targets(*files, "Packages/TetherCore/Tests/A.swift"), ["packages"])
