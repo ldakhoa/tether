@@ -232,6 +232,35 @@ pub fn command_for_tool(tool: &str) -> String {
     }
 }
 
+/// What to say about a word that is no command: agents often type a tool's name, or part of it
+/// (`handle-alert`, `describe`), so the commands of the tools it could mean are named.
+pub fn unknown_command(word: &str) -> String {
+    let wanted = word.to_lowercase().replace('-', "_");
+    let parts: Vec<&str> = wanted.split('_').filter(|part| part.len() > 1).collect();
+    let named = |matches: &dyn Fn(&str) -> bool| -> Vec<String> {
+        let mut found = Vec::new();
+        for (tool, command) in TOOL_COMMANDS.iter().filter(|(tool, _)| matches(tool)) {
+            let hint = format!("`tether {command}` ({tool})");
+            if !found.contains(&hint) {
+                found.push(hint);
+            }
+        }
+        found
+    };
+    let mut hints = named(&|tool| tool == wanted);
+    if hints.is_empty() && !parts.is_empty() {
+        hints = named(&|tool| parts.iter().all(|part| tool.split('_').any(|w| w == *part)));
+    }
+    // A word as common as "get" matches too much to say what was meant.
+    if hints.is_empty() || hints.len() > 4 {
+        return format!("unknown command \"{word}\"");
+    }
+    format!(
+        "unknown command \"{word}\"; did you mean {}?",
+        hints.join(" or ")
+    )
+}
+
 // MARK: Reading arguments
 
 /// A path as the tool wants it: absolute. `~` is left for the app to expand.

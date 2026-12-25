@@ -119,10 +119,10 @@ fn read_invocation(args: &[String]) -> Result<Invocation, String> {
             None => Ok(Invocation::Help(None)),
             Some(name) => commands::find(name)
                 .map(|c| Invocation::Help(Some(c)))
-                .ok_or_else(|| format!("unknown command \"{name}\"")),
+                .ok_or_else(|| commands::unknown_command(name)),
         };
     }
-    let command = commands::find(word).ok_or_else(|| format!("unknown command \"{word}\""))?;
+    let command = commands::find(word).ok_or_else(|| commands::unknown_command(word))?;
     let mut words = leading;
     words.extend_from_slice(&args[index + 1..]);
     let options: Vec<&Opt> = command.options.iter().chain(COMMON.iter()).collect();
@@ -658,6 +658,20 @@ fn run_invocation(args: &[String], hub_token: &Given, run_token: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_name_typed_as_a_command_is_answered_with_its_command() {
+        let hint = commands::unknown_command;
+        assert_eq!(
+            hint("handle-alert"),
+            "unknown command \"handle-alert\"; did you mean `tether alert` (handle_alert)?"
+        );
+        assert!(hint("describe_ui").ends_with("did you mean `tether elements` (describe_ui)?"));
+        assert!(hint("describe").contains("`tether elements` (describe_ui)"));
+        assert!(hint("button").contains("`tether press` (press_button)"));
+        assert_eq!(hint("frobnicate"), "unknown command \"frobnicate\"");
+        assert_eq!(hint("get"), "unknown command \"get\"");
+    }
 
     fn words(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_owned()).collect()
