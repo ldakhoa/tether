@@ -5,12 +5,6 @@ import TetherCore
 @testable import TetherSimulator
 
 struct SimulatorSlimBootTests {
-    private func temporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appending(path: "slim-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     @Test func iPhonesAndIPadsFrom18_5BootSlim() {
         for version in ["18.5", "18.5.1", "18.6", "26.3", "26.3.1", "27.0", "27.1"] {
             #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "iOS \(version)")
@@ -49,7 +43,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func restoreBringsBackTheExactBytes() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         let original = Data("<plist><dict/></plist>".utf8)
@@ -62,7 +56,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func restoreRemovesAStoreThatDidNotExist() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
         #expect(FileManager.default.fileExists(atPath: store.path))
@@ -71,7 +65,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func recoveryRestoresWhatADeadProcessLeftSlim() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         let original = Data("<plist><dict/></plist>".utf8)
@@ -85,7 +79,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func aSecondPrepareKeepsTheFirstBackup() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         let original = Data("<plist><dict/></plist>".utf8)
@@ -176,7 +170,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func preparingAnotherProfileAfterInterruptionUsesTheOriginalStore() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -201,7 +195,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func failedRestorationKeepsTheBackupForRecovery() throws {
-        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        let root = temporaryDirectory(), pending = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
         let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
         let backup = pending.appending(path: "U.plist")
@@ -220,7 +214,7 @@ struct SimulatorSlimBootTests {
     }
 
     @Test func bootIdentityForgetsPreviousExemptions() throws {
-        let root = try temporaryDirectory()
+        let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SimulatorBootState(directory: root)
         let profile = SimulatorServiceTier(.slim, keep: [.push, .photos])

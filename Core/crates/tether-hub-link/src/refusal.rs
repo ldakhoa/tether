@@ -494,8 +494,10 @@ impl Code {
             | agent::guest::NOBODY_AT_A_WORKER
             | agent::guest::UNANSWERED => Self::NobodyHere,
             agent::INSTALL_NEEDS_APPROVAL
+            | agent::INSTALL_NOT_ALLOWED
             | agent::APP_CONTROL_NOBODY
             | agent::APP_REMOVAL_NOBODY
+            | agent::APP_CONTROL_NOT_ALLOWED
             | agent::RESTART_NEEDS_APPROVAL
             | agent::RESTART_UNANSWERED => Self::NobodyHere,
             agent::APP_CONTROL_HOLD_ENDED => Self::HoldEnded,

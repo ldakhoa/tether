@@ -98,10 +98,6 @@ impl Store {
         &self.path
     }
 
-    pub fn is_writable(&self) -> bool {
-        self.writable
-    }
-
     /// Appends `records`, writing the header first when the file is new.
     pub fn append(&self, records: &[BuildRecord]) -> std::io::Result<()> {
         if records.is_empty() || !self.writable {
@@ -246,7 +242,6 @@ mod tests {
         let (store, loaded) = Store::open(&path).unwrap();
         assert_eq!(loaded.version, 99);
         assert_eq!(loaded.records.len(), 1, "unknown fields are ignored");
-        assert!(!store.is_writable());
         store.append(&[record("B", "Notes", 20.0)]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

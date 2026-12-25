@@ -51,6 +51,7 @@ let package = Package(
                 "TetherSimulatorBridge",
                 "TetherCameraFeed",
                 .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherCoreTesting", package: "TetherCore"),
             ]
         ),
     ],

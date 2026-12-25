@@ -6,7 +6,7 @@ use tether_hub_link::agent::build::{Platform, Target};
 use tether_hub_link::agent::{
     ABI_REFUSED, BUILD_FOR_DEVICES, BUILD_FOR_OTHER_PLATFORM, BUILD_FOR_SIMULATORS, OS_REFUSED,
 };
-use tether_hub_link::device_filter::{ARM64_ONLY, X86_ONLY, older_system};
+use tether_hub_link::device_filter::{older_system, virtual_abis};
 use tether_hub_link::refusal::Code;
 
 use super::LibraryFile;
@@ -30,16 +30,13 @@ impl Runs {
         let kind = summary["kind"].as_str()?;
         let platform = summary["platform"].as_str()?;
         if kind != "physical" {
-            let has = |name| {
+            let has = |name: &str| {
                 (summary["capabilities"].as_array())
                     .is_some_and(|all| all.iter().any(|one| one == name))
             };
-            let only = [(ARM64_ONLY, "arm64-v8a"), (X86_ONLY, "x86_64")]
-                .into_iter()
-                .find_map(|(name, abi)| has(name).then_some(abi));
             return Some(Self::virtual_device(
                 Platform::for_device(kind, platform)?,
-                only,
+                virtual_abis(has, measured(summary)),
             ));
         }
         if !summary["lab"].is_object() {
@@ -52,28 +49,25 @@ impl Runs {
                 _ => return None,
             },
             target: Target::Device,
-            abis: (summary["traits"]["abi"].as_array().into_iter().flatten())
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
+            abis: measured(summary),
             system: summary["osVersion"].as_str().map(str::to_owned),
         })
     }
 
-    /// For a simulator or emulator, with the one ABI it runs when its host says so.
-    pub(crate) fn virtual_device(platform: Platform, only: Option<&str>) -> Self {
-        // An x86_64 device may run 32-bit x86 code too.
-        let abis = match only {
-            Some("x86_64") => vec!["x86_64".to_owned(), "x86".to_owned()],
-            Some(abi) => vec![abi.to_owned()],
-            None => Vec::new(),
-        };
+    /// For a simulator or emulator, with the ABIs it runs, none when its host does not say.
+    pub(crate) fn virtual_device(platform: Platform, abis: Vec<String>) -> Self {
         Self {
             platform,
             target: Target::Virtual,
             abis,
             system: None,
         }
+    }
+
+    /// Whether native code for `abi` runs. An x86_64 device may run 32-bit x86 code without naming
+    /// it.
+    fn takes(&self, abi: &str) -> bool {
+        (self.abis.iter()).any(|own| own == abi || (own == "x86_64" && abi == "x86"))
     }
 
     pub(super) fn is_phone(&self) -> bool {
@@ -112,17 +106,9 @@ impl LibraryFile {
         let abis = self.abis.as_deref().filter(|list| !list.is_empty());
         if let Some(abis) = abis
             && !runs.abis.is_empty()
-            && !abis
-                .split(',')
-                .any(|abi| runs.abis.iter().any(|runs| runs == abi))
+            && !abis.split(',').any(|abi| runs.takes(abi))
         {
-            // The first is the device's own; it only translates the others, or runs them as an
-            // older kind of the same.
-            let needs = if runs.is_phone() {
-                runs.abis.join(" or ")
-            } else {
-                runs.abis[0].clone()
-            };
+            let needs = runs.abis.join(" or ");
             let reason = format!("{ABI_REFUSED}{abis} only, and this device needs {needs}.");
             return Some((Code::WrongAbi, reason));
         }
@@ -146,9 +132,18 @@ impl LibraryFile {
     }
 }
 
+/// The ABIs the host measured on a listed device, the device's own first.
+fn measured(summary: &Value) -> Vec<String> {
+    (summary["traits"]["abi"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tether_hub_link::device_filter::X86_ONLY;
 
     use super::*;
 
@@ -200,8 +195,8 @@ mod tests {
 
     #[test]
     fn a_build_goes_only_to_the_kind_of_device_it_was_made_for() {
-        let simulator = Runs::virtual_device(Platform::Ios, None);
-        let emulator = Runs::virtual_device(Platform::Android, None);
+        let simulator = Runs::virtual_device(Platform::Ios, Vec::new());
+        let emulator = Runs::virtual_device(Platform::Android, Vec::new());
         let (iphone, android) = (phone("iOS"), phone("Android"));
         let for_simulators = build(Platform::Ios, false);
         let for_devices = build(Platform::Ios, true);
@@ -247,7 +242,7 @@ mod tests {
             };
             file.refusal(runs)
         };
-        let arm = Runs::virtual_device(Platform::Android, Some("arm64-v8a"));
+        let arm = Runs::virtual_device(Platform::Android, vec!["arm64-v8a".into()]);
         assert_eq!(
             refusal(Some("armeabi-v7a,x86_64"), &arm).as_deref(),
             Some(
@@ -257,10 +252,10 @@ mod tests {
         for runs in [None, Some(""), Some("arm64-v8a"), Some("arm64-v8a,x86_64")] {
             assert_eq!(refusal(runs, &arm), None, "{runs:?}");
         }
-        let unknown = Runs::virtual_device(Platform::Android, None);
+        let unknown = Runs::virtual_device(Platform::Android, Vec::new());
         assert_eq!(refusal(Some("x86_64"), &unknown), None);
         // An emulator of an x86_64 image.
-        let intel = Runs::virtual_device(Platform::Android, Some("x86_64"));
+        let intel = Runs::virtual_device(Platform::Android, vec!["x86_64".into()]);
         assert_eq!(
             refusal(Some("arm64-v8a"), &intel).as_deref(),
             Some("This APK has native code for arm64-v8a only, and this device needs x86_64.")
@@ -268,6 +263,25 @@ mod tests {
         for runs in [None, Some(""), Some("x86"), Some("arm64-v8a,x86_64")] {
             assert_eq!(refusal(runs, &intel), None, "{runs:?}");
         }
+        // One whose image also translates ARM code, as its host measured it.
+        let listed = |capabilities: Value| {
+            Runs::of(&json!({
+                "kind": "emulator", "platform": "android", "capabilities": capabilities,
+                "traits": {"abi": ["x86_64", "arm64-v8a"]},
+            }))
+            .unwrap()
+        };
+        let both = listed(json!([]));
+        assert_eq!(refusal(Some("arm64-v8a"), &both), None);
+        assert_eq!(refusal(Some("x86"), &both), None);
+        assert_eq!(
+            refusal(Some("armeabi-v7a"), &both).as_deref(),
+            Some(
+                "This APK has native code for armeabi-v7a only, and this device needs x86_64 or arm64-v8a."
+            )
+        );
+        // The capability for a single ABI comes before the measured list.
+        assert!(refusal(Some("arm64-v8a"), &listed(json!([X86_ONLY]))).is_some());
         // A phone runs every ABI its Mac measured.
         let phone = phone("android");
         assert_eq!(refusal(Some("armeabi-v7a"), &phone), None);
@@ -300,7 +314,7 @@ mod tests {
             assert_eq!(file(needs).refusal(&phone), None, "{needs:?}");
         }
         // The Mac answers for its simulators.
-        let simulator = Runs::virtual_device(Platform::Ios, None);
+        let simulator = Runs::virtual_device(Platform::Ios, Vec::new());
         let old = LibraryFile {
             for_devices: false,
             ..file(Some("99.0"))

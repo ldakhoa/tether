@@ -29,18 +29,6 @@ pub enum SnapshotsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_snapshots(self) -> bool {
-        matches!(
-            self,
-            Self::ListEmulatorSnapshots
-                | Self::SaveEmulatorSnapshot
-                | Self::LoadEmulatorSnapshot
-                | Self::DeleteEmulatorSnapshot
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::ListEmulatorSnapshots => "list_emulator_snapshots",

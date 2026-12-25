@@ -13,11 +13,12 @@ import { tapReasons, watchScroll } from '../lib/flowTaps.ts';
 import { holdStream } from '../lib/streamHold.ts';
 import type { ElementTree, Rect } from '../types.ts';
 import { copyText, saveBlob } from '../lib/saving.ts';
-import { readTree } from '../lib/flowReplay.ts';
+import { freshDeviceCommand, readTree } from '../lib/flowReplay.ts';
 import type { Pass, ReplayNetwork, Verification } from '../lib/flowReplay.ts';
 import { ReplayFlow } from './ReplayFlow.tsx';
 import { STEP_PAGE, StepImage, StepPages, StepRange, stepTitle } from './FlowPictures.tsx';
 import { ExpectedChanges, ObservedChanges } from './ExpectedChanges.tsx';
+import { checkLabel } from '../lib/flowLabels.ts';
 import { AfterTap, ExpectedLabels } from './AfterTap.tsx';
 
 interface CaptureProps {
@@ -64,15 +65,20 @@ export function FlowCaptureLayer(props: CaptureProps) {
   const [pictures, setPictures] = useState(false);
   const [detect, setDetect] = useState(false);
   const [remember, setRemember] = useState(false);
+  const [matchLabels, setMatchLabels] = useState(false);
   const canDetect = props.canMatch && !!props.keyboardDevice;
   if (props.automatic) return <CaptureBar {...props} capture={props.automatic.draft.capture}
     suggest={false} pictures={false} detect={false} stopDetecting={() => {}} remember={false} />;
   if (capture) return <CaptureBar {...props} capture={capture} suggest={suggest} pictures={pictures && props.canMatch}
-    detect={detect} stopDetecting={() => setDetect(false)} remember={remember && canDetect} />;
+    matchLabels={matchLabels} detect={detect} stopDetecting={() => setDetect(false)} remember={remember && canDetect} />;
   return (
     <Sheet title="Capture Flow" onCancel={props.onClose}>
       <p>Turn actions you send to this device into a test you can run with <code>tether flow</code>. Steps stay in this tab until you save them. Leaving this device or losing the connection discards them.</p>
       {props.canMatch && <p>Choose <strong>Match Next</strong> before a tap to look up the control’s accessibility identifier. Without a match, touches are omitted unless you include positions.</p>}
+      {props.canMatch && <label className="flex items-start gap-2">
+        <input className="mt-0.5" type="checkbox" checked={matchLabels} onChange={event => setMatchLabels(event.target.checked)} />
+        <span><strong className="text-primary">Match by label when an ID is missing</strong><br />Match Next can save a unique label verbatim in the flow. Use test screens only. Review labels before sharing.</span>
+      </label>}
       {props.canMatch && <label className="flex items-start gap-2">
         <input className="mt-0.5" type="checkbox" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} />
         <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Match also checks for swipes that can scroll to an ID. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
@@ -165,8 +171,8 @@ function FieldValue({ capture, steps, index, connection, deviceId, canRead }: {
 }
 
 function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, kept, keyboardDevice, build,
-  onClose, automatic, capture, suggest, pictures, detect, stopDetecting, remember }: CaptureProps & {
-  capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void; remember: boolean;
+  onClose, automatic, capture, suggest, pictures, detect, stopDetecting, remember, matchLabels = false }: CaptureProps & {
+  capture: FlowCapture; matchLabels?: boolean; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void; remember: boolean;
 }) {
   const { steps, paused, grouping, matching, omitted, dropped, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
   const [page, setPage] = useState<'capture' | 'edit' | 'range' | 'after' | 'changes' | 'export' | 'discard' | Pass>('capture');
@@ -389,12 +395,12 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     try {
       const tree = await readTree(connection, deviceId);
       if (current !== request.current) return;
-      const targets = matchTargets(tree, screen);
+      const targets = matchTargets(tree, screen, matchLabels && capture.canObserve);
       preparePicture(tree);
-      const available = targets.some((target) => target.id);
+      const available = targets.some(target => target.id || target.label);
       before.current = suggest && available && capture.canObserve ? effectSample(tree) : null;
       capture.matchNext(targets, performance.now());
-      if (!available) setNotice('No unique identifiers on this screen.');
+      if (!available) setNotice(matchLabels && capture.canObserve ? 'No unique identifiers or safe labels on this screen.' : 'No unique identifiers on this screen.');
       else if (capture.canObserve && !steps.length && targets.some(target => target.focused)) setNotice('Type within 3 seconds to include a tap on the focused field.');
       else if (suggest && !capture.canObserve) setNotice('Suggestions off after private or refused input');
     } catch {
@@ -425,7 +431,8 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const candidates = observations && isPress(selected) ? capture.candidates(selected) : undefined;
   const selectedFrame = capture.picture(index);
   const result = capture.afterTap(index);
-  const labels = result?.checks.map(check => check.visible.label) ?? [];
+  const labels = result?.checks.map(checkLabel) ?? [];
+  const missing = new Set(result?.checks.flatMap(check => 'absent' in check ? [check.absent.label] : []));
   const tap = capture.tapDecision(index);
   const selection = useMemo(() => paused ? capture.selection() : { steps: [], positions: [], excluded: [], rotation: undefined }, [capture, paused, steps]);
   const startup = (clear ? 2 : launch.trim() ? 1 : 0) + Number(Boolean(selection.rotation));
@@ -468,6 +475,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     const actions = additions ? selection.steps.map(step => isPress(step) ? withChecks(step, additions) : step) : selection.steps;
     return flowFile(name, tags, actions, launch, clear, selection.rotation, capture.fields);
   }, [reviewing, remaining, name, tags, selection, launch, clear, additions, capture]);
+  const canReset = useMemo(() => page === 'verify' && canClear && (clear || (remaining > 0
+    && !flowFile(name, tags, selection.steps, launch, true, selection.rotation, capture.fields).tooLarge)),
+  [page, canClear, clear, remaining, name, tags, selection, launch, capture]);
   const showExport = async () => {
     if (automatic && !await automatic.check()) return;
     setExportNotice(''); setIncludeChanges(false); setPage('export'); };
@@ -571,7 +581,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             <span className="flex-1">{tapReasons[tap.reason]} <strong>{tap.kept ? 'Included.' : 'Not in the flow.'}</strong></span>
             <button type="button" className="push-button" onClick={() => capture.chooseTaps(new Map([[index, !tap.kept]]))}>{tap.kept ? 'Leave Out' : 'Put Back'}</button>
           </div>}
-          {labels.length > 0 && <ExpectedLabels labels={labels} onSelect={openResult}
+          {labels.length > 0 && <ExpectedLabels labels={labels} missing={missing} onSelect={openResult}
             onRemove={label => capture.setLabelChecks(index, labels.filter(item => item !== label), startup)} />}
           {candidates && isPress(selected) && tap?.kept !== false && <ObservedChanges candidates={candidates}
             confirmed={verifiedChanges ? verifiedChanges.additions.get(selected) ?? [] : undefined}
@@ -662,6 +672,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       {replay && canReplay && <Sheet title={page === 'match' ? 'Match Controls' : 'Verify Flow'}
         onCancel={() => running ? stopReplay.current?.abort() : setPage('edit')}>
         <ReplayFlow authorize={automatic?.check} mode={page} connection={connection} screen={screen} capture={capture} selection={selection} launch={launch} clear={clear}
+          canReset={canReset} installsBuild={!!build?.id}
+          onResetChange={next => changeStartup(launch, next)}
+          freshCommand={file && connection.config?.fleetHub ? freshDeviceCommand(file, build?.id, keyboardDevice, clear) : null}
           simulatorKeyboard={kept && keyboardDevice === 'ios'} frame={pictures ? frame : undefined}
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}

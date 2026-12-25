@@ -54,7 +54,9 @@ pub const ROUTES: &[(&str, Decision)] = &[
     // Test runs.
     (
         "POST /api/v1/runs",
-        Taken("Names the client, the build and the flows, no device."),
+        Taken(
+            "Names the client, the build and the flows. A result sent with a flow is checked as one posted alone, see `runs::store_results`.",
+        ),
     ),
     (
         "POST /api/v1/runs/:id/heartbeat",
@@ -62,7 +64,9 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ),
     (
         "POST /api/v1/runs/:id/cases",
-        Taken("Names the test cases, no device."),
+        Taken(
+            "Names the test cases. A result sent with one is checked as one posted alone, see `runs::store_results`.",
+        ),
     ),
     ("POST /api/v1/runs/:id/device", Refused),
     ("POST /api/v1/runs/:id/flows/:idx/start", Refused),
@@ -102,8 +106,12 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("POST /api/v1/bookings/:id/handover", BOOKING),
     ("POST /api/v1/bookings/:id/handover/revoke", BOOKING),
     ("POST /api/v1/bookings/:id/close-run", BOOKING),
+    ("POST /api/account/bookings/:id", BOOKING),
     ("POST /api/account/bookings/:id/cancel", BOOKING),
     ("POST /api/account/bookings/:id/renew", BOOKING),
+    ("POST /api/account/bookings/:id/handover", BOOKING),
+    ("POST /api/account/bookings/:id/handover/revoke", BOOKING),
+    ("POST /api/account/bookings/:id/close-run", BOOKING),
     ("POST /api/operations/bookings/:id/handover", BOOKING),
     ("POST /api/operations/bookings/:id/handover/revoke", BOOKING),
     // The library.
@@ -129,6 +137,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("PATCH /api/v1/settings", ACCOUNT),
     // Accounts and the hub.
     ("POST /api/account", ACCOUNT),
+    ("POST /api/account/check-link", CALLER),
     ("POST /api/account/logo", ACCOUNT),
     ("POST /api/account/sign-in-proxy", ACCOUNT),
     ("POST /api/account/cli-logins", ACCOUNT),

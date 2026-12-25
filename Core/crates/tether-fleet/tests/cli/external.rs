@@ -246,7 +246,8 @@ esac
 
 #[test]
 fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish() {
-    for mismatch in [true, false] {
+    // `stored`: the hub takes the results together with the list of test cases.
+    for (mismatch, stored) in [(true, false), (false, false), (false, true)] {
         let root = tempdir().unwrap();
         fake_adb(root.path());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -274,24 +275,39 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
                     "disconnect_device"
                 ]
             );
-            let create = http(&listener, &format!("/api/v1/runs/{ID}/cases"), "200 OK", OK);
-            let body: Value = serde_json::from_slice(&create).unwrap();
-            assert_eq!(
-                body["flows"],
-                json!([{"name":"before"},{"name":"ready"},{"name":"login"}])
+            let answer = if stored {
+                r#"{"ok":true,"resultsStored":true}"#
+            } else {
+                OK
+            };
+            let cases = http(
+                &listener,
+                &format!("/api/v1/runs/{ID}/cases"),
+                "200 OK",
+                answer,
             );
+            let body: Value = serde_json::from_slice(&cases).unwrap();
+            let flows = body["flows"].as_array().unwrap();
+            let names: Vec<_> = flows.iter().map(|flow| &flow["name"]).collect();
+            assert_eq!(names, ["before", "ready", "login"]);
             let base = format!("/api/v1/runs/{ID}");
             let item = |suffix: &str| -> Value {
                 serde_json::from_slice(&http(&listener, &format!("{base}/{suffix}"), "200 OK", OK))
                     .unwrap()
             };
-            assert_eq!(item("flows/0")["status"], "skipped");
-            let passed = item("flows/1");
+            if !stored {
+                for (index, flow) in flows.iter().enumerate() {
+                    assert_eq!(item(&format!("flows/{index}")), flow["result"]);
+                }
+            }
+            assert_eq!(flows[0]["result"]["status"], "skipped");
+            let passed = &flows[1]["result"];
             assert_eq!(passed["status"], "passed");
             assert!(passed.get("videoPending").is_none());
-            let result = item("flows/2");
+            let result = &flows[2]["result"];
             assert_eq!(result["status"], "failed");
             assert_eq!(result["deviceName"], "Test Phone");
+            assert_eq!(result["deviceId"], "a".repeat(43));
             assert_eq!(result["platform"], "android");
             assert_eq!(result["videoPending"], true);
             assert_eq!(result["suiteRecording"], true);

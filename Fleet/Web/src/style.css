@@ -651,7 +651,7 @@ main #entry button { width: 100%; margin-top: 4px; }
 @media (pointer: coarse) {
   .fleet-button, .push-button, :is(main, dialog) button:not([hidden]), .fleet-link, summary, [role="menuitem"] { min-height: var(--touch-target); }
   .fleet-button, .push-button, :is(main, dialog) button:not([hidden]) { min-width: var(--touch-target); }
-  label:has(> [data-slot="switch"]) { min-height: var(--touch-target); }
+  label:has(> [data-slot="switch"]), label:has(> input[type="checkbox"]) { min-height: var(--touch-target); }
   :is(main, dialog) :is(select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [readonly])) { min-height: 44px; }
 }
 

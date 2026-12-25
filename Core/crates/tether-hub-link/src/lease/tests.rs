@@ -395,7 +395,7 @@ async fn the_lease_folder_is_private() {
             .code,
         Code::Ok
     );
-    let (_, path) = fixture.store.find("a").unwrap();
+    let (_, path, _hold) = fixture.store.read("a").unwrap();
     let folder = path.parent().unwrap();
     assert_eq!(
         std::fs::metadata(folder).unwrap().permissions().mode() & 0o777,
@@ -489,7 +489,7 @@ async fn folders_unpack_safely_and_come_back_whole() {
     .await;
     assert_eq!(answer.code, Code::Ok, "{answer:?}");
     assert_eq!(answer.size, Some(6 + 5 + 4));
-    let (_, root) = fixture.store.find("Lakeside.app").unwrap();
+    let (_, root, _hold) = fixture.store.read("Lakeside.app").unwrap();
     let binary = root.join("Lakeside.app/Lakeside");
     assert_eq!(std::fs::read(&binary).unwrap(), b"binary");
     assert_eq!(
@@ -673,14 +673,6 @@ fn archives_are_bounded() {
     );
     assert!(matches!(result, Err(archive::ArchiveError::TooManyMembers)));
     let deep = vec!["d"; archive::MAX_DEPTH + 1].join("/");
-    let mut archive = Vec::new();
-    member(
-        &mut archive,
-        &deep[..deep.len().min(99)],
-        T::Regular,
-        "",
-        b"",
-    );
     // A ustar name holds 100 bytes; a deeper path needs a long name the crate reads the same way.
     let mut long = Vec::new();
     let mut builder = tar::Builder::new(&mut long);
@@ -1805,12 +1797,12 @@ fn a_new_entry_survives_the_slow_delete_of_the_old_one() {
             tokio::spawn(async move { store.delete("a").await })
         };
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(store.find("a").is_err());
+        assert!(store.read("a").is_err());
         write(b"new").await;
         go.send(()).unwrap();
         busy.await.unwrap().unwrap();
         deleting.await.unwrap().unwrap();
-        let (_, path) = store.find("a").unwrap();
+        let (_, path, _hold) = store.read("a").unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"new");
     });
 }

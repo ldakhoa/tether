@@ -127,4 +127,18 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
         assert.equal(job.printed, 'ran\n')
     }
     assert.equal(run(['--quick']).status, 64)
+
+    // The Cargo cache is not trimmed while a quick job uses it.
+    const quickJob = spawn(wrapper, ['--quick', 'swift', 'test'], { env: { ...env, JOB: 'echo started; read line' } })
+    t.after(() => quickJob.kill())
+    await new Promise(resolve => quickJob.stdout.once('data', resolve))
+    const trimming = spawn(wrapper, ['echo', 'ran'], { env: { ...env, TETHER_HEAVY_FREE_GB: '999999' } })
+    let after = ''
+    trimming.stdout.on('data', data => { after += data })
+    const over = new Promise(resolve => trimming.once('close', resolve))
+    await sleep(1000)
+    assert.equal(after, '')
+    quickJob.stdin.end('\n')
+    assert.equal(await over, 0)
+    assert.equal(after, 'ran\n')
 })

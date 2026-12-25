@@ -28,7 +28,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the self-hosted image from a clean checkout
-        run: docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub:test .
+        # Whole-program optimization takes most of the hub's build, and this image is thrown away.
+        run: >-
+          docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub:test
+          --build-arg CARGO_PROFILE_RELEASE_LTO=off --build-arg CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 .
       - name: Check the nonroot hub and packaged browser assets
         run: |
           set -euo pipefail

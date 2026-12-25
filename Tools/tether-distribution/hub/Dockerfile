@@ -28,7 +28,10 @@ FROM node:${NODE_VERSION}-slim AS node
 # Each build stage has a separate Cargo package lock outside the mounted registry.
 # Serialize registry writers so two stages cannot unpack the same crate concurrently.
 # The hub, and its state folder for the user the image runs as (distroless's `nonroot`).
+# The two arguments let a check that throws the image away build it with less work.
 FROM rust AS hub
+ARG CARGO_PROFILE_RELEASE_LTO=thin
+ARG CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4
 COPY Core Core
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/Core/target,id=tether-hub-target \
@@ -44,7 +47,8 @@ COPY Core Core
 COPY Tools/tether-distribution/rust-notices.mjs /tmp/rust-notices.mjs
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir /out \
- && node /tmp/rust-notices.mjs Core/Cargo.toml hub > /out/RUST-NOTICES.txt
+ && node /tmp/rust-notices.mjs Core/Cargo.toml hub "$(rustc -vV | sed -n 's/^host: //p')" \
+      > /out/RUST-NOTICES.txt
 
 # The browser client's WebAssembly, made with the wasm-bindgen tool at the exact version the
 # tether-remote-wasm crate pins (as Scripts/build-remote-core.sh does).

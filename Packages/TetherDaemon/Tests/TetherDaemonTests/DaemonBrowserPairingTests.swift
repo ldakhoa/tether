@@ -24,7 +24,11 @@ struct DaemonBrowserPairingTests {
         let tag = UUID().uuidString.prefix(8).lowercased()
         let state = URL(filePath: NSTemporaryDirectory()).appending(path: "tether-daemon-pairing-\(tag)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: state) }
+        // Not in `state`: a path in the temporary directory can be too long for a socket.
+        let sockets = URL(filePath: "/tmp/tether-dbp-\(tag)", directoryHint: .isDirectory)
+        defer {
+            for folder in [state, sockets] { try? FileManager.default.removeItem(at: folder) }
+        }
         let options = try DaemonOptions.parse(
             ["--demo", "--state-dir", state.path, "--web-api-only", "--web-port", "0"], environment: [:]
         )
@@ -38,7 +42,7 @@ struct DaemonBrowserPairingTests {
         )
         // Never started: the browser only needs it to run the tools a paired browser calls.
         let agent = TetherAgentServer(
-            registry: registry, approvals: approvals, socketURL: URL(filePath: "/tmp/tether-dbp-\(tag).sock"),
+            registry: registry, approvals: approvals, socketURL: sockets.appending(path: "mcp.sock"),
             serverVersion: "test"
         )
         browser.attach(agent)

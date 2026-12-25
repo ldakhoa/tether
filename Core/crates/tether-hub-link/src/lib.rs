@@ -29,6 +29,7 @@ pub mod device_events;
 pub mod device_filter;
 pub mod device_traits;
 pub mod dial;
+pub mod forward_proxy;
 pub mod health;
 pub mod lab;
 pub mod launch_defaults;

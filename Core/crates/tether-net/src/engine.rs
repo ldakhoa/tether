@@ -137,11 +137,6 @@ impl StatusUpdates {
         self.rx.changed().await.ok()?;
         Some(self.rx.borrow_and_update().clone())
     }
-
-    /// The status now, without waiting.
-    pub fn current(&self) -> CaptureStatus {
-        self.rx.borrow().clone()
-    }
 }
 
 /// Tether's network capture engine: an intercepting HTTP/HTTPS proxy per device and the record
@@ -325,6 +320,20 @@ impl Engine {
     /// Everything recorded for the device, oldest first.
     pub fn requests(&self, device_id: &str) -> Vec<Request> {
         self.inner.store.snapshot(device_id)
+    }
+
+    /// Shows `read` everything recorded for the device, oldest first, without copying it.
+    /// Nothing can be recorded, for any device, until `read` returns, so it should only pick
+    /// what it needs.
+    pub fn read_requests<T>(&self, device_id: &str, read: impl FnOnce(&[&Request]) -> T) -> T {
+        self.inner.store.read(device_id, read)
+    }
+
+    /// Puts a request on record as if it had come through the device's proxy, and returns its
+    /// id. `request.id` is ignored.
+    #[cfg(feature = "testing")]
+    pub fn record(&self, request: Request) -> u64 {
+        self.inner.store.insert(request)
     }
 
     /// One recorded request.

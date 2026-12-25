@@ -3,24 +3,27 @@
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use http::header::{ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
-use hyper::body::Frame;
+use hyper::body::{Frame, Incoming};
+use hyper::client::conn::http1::{SendRequest, handshake};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::runtime::{Builder, Runtime};
+use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use tokio_util::io::ReaderStream;
 
 use tether_hub_link::agent_label::{self, AgentLabel};
 use tether_hub_link::client::{CLIENT_HEADER, THIS_CLIENT};
+use tether_hub_link::forward_proxy;
 use tether_hub_link::refusal::{Code, Refusal};
 use tether_hub_link::service_headers::{self, HeaderFile, ServiceHeaders};
 use tether_hub_link::tls;
@@ -49,6 +52,8 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const EVENT_STREAM: &str = "text/event-stream";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+/// The largest JSON request the hub takes, except for one flow's result.
+const REQUEST_LIMIT: usize = 1024 * 1024;
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 /// How long a screenshot, a video chunk or another small upload to the hub may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,6 +81,9 @@ const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
 const BUSY_RETRIES: u32 = 5;
 /// The longest wait between those tries, whatever the hub asks for.
 const LONGEST_RETRY: Duration = Duration::from_secs(10);
+/// How long after an answer the next MCP request may use the same connection. Well under the 10
+/// seconds after which Tether's own server closes an idle one, so that the two rarely cross.
+const KEEP_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VideoUploadError {
@@ -154,9 +162,17 @@ pub fn probe_hub_health(
             .header(CONNECTION, "close")
             .body(full(Bytes::new()))
             .map_err(|_| "Invalid hub origin.")?;
-        let stream = TcpStream::connect((url.host(), url.port()))
-            .await
-            .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?;
+        let proxy = forward_proxy::for_host(url.host(), url.port(), url.tls())
+            .map_err(|error| format!("Cannot reach the hub: {error}."))?;
+        let stream = match proxy {
+            Some(proxy) => proxy
+                .connect(url.host(), url.port())
+                .await
+                .map_err(|error| format!("Cannot reach the hub: {error}."))?,
+            None => direct(url.host(), url.port())
+                .await
+                .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?,
+        };
         let reply = if address.is_secure() {
             let name =
                 ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
@@ -212,6 +228,10 @@ pub struct HttpClient {
     tls: Option<TlsConnector>,
     session: Option<HeaderValue>,
     protocol: Option<HeaderValue>,
+    /// The connection of the last MCP request, for the next one. Requests to a hub never use it.
+    kept: Option<Kept>,
+    /// [`KEEP_FOR`], except in tests.
+    keep_for: Duration,
     /// Headers for an access proxy in front of the hub ([`ServiceHeaders::fleet`]); empty for
     /// anything but a hub.
     headers: Arc<HeaderFile>,
@@ -283,6 +303,8 @@ impl HttpClient {
             tls,
             session: None,
             protocol: None,
+            kept: None,
+            keep_for: KEEP_FOR,
             headers: HeaderFile::none(),
             real_devices: false,
             agent: AgentLabel::default(),
@@ -335,7 +357,7 @@ impl HttpClient {
     }
 
     pub fn post(&mut self, body: Vec<u8>, timeout: Duration) -> Result<Bytes, RpcError> {
-        let reply = self.send(Method::POST, full(Bytes::from(body)), timeout, None)?;
+        let reply = self.send_mcp(Method::POST, Bytes::from(body), timeout)?;
         if !reply.status.is_success() {
             let detail = match reply.status {
                 StatusCode::UNAUTHORIZED => " (check --auth-token or TETHER_AUTH_TOKEN)",
@@ -361,7 +383,7 @@ impl HttpClient {
         body: Vec<u8>,
         expected: StatusCode,
     ) -> Result<Bytes, Problem> {
-        if body.len() > 1_048_576 {
+        if body.len() > REQUEST_LIMIT {
             return Err("request exceeds 1 MiB".into());
         }
         self.request_hub(
@@ -796,6 +818,75 @@ impl HttpClient {
         Ok(reply)
     }
 
+    /// Sends one request to a remote MCP server, on the connection of the one before it if that
+    /// is still good.
+    fn send_mcp(
+        &mut self,
+        method: Method,
+        body: Bytes,
+        timeout: Duration,
+    ) -> Result<Reply, RpcError> {
+        let kept = self
+            .kept
+            .take()
+            .filter(|kept| kept.last_used.elapsed() < self.keep_for);
+        let (reply, kept) =
+            self.runtime
+                .block_on(self.send_mcp_async(method, full(body), timeout, kept))?;
+        self.kept = kept;
+        Ok(reply)
+    }
+
+    /// The answer, with the connection when another request may follow on it. After anything but
+    /// a success the connection is closed before this returns: that is what cancels the call.
+    async fn send_mcp_async(
+        &self,
+        method: Method,
+        body: Payload,
+        timeout: Duration,
+        kept: Option<Kept>,
+    ) -> Result<(Reply, Option<Kept>), RpcError> {
+        let (sender, mut driver) = match kept {
+            Some(kept) => (Some(kept.sender), kept.driver),
+            None => (None, JoinSet::new()),
+        };
+        let exchange = async {
+            let request = self.prepared(method, body, None)?;
+            let (sender, response) = match send_on_kept(sender, request).await? {
+                Ok(answered) => answered,
+                Err(request) => {
+                    let stream = self.connected(false).await?;
+                    let (mut sender, connection) =
+                        handshake(TokioIo::new(stream)).await.map_err(io)?;
+                    driver = JoinSet::new();
+                    driver.spawn(connection);
+                    let response = sender.send_request(request).await.map_err(io)?;
+                    (sender, response)
+                }
+            };
+            let closes = says_close(&response);
+            let (secure, authority) = (self.url.tls(), self.url.authority());
+            let asked = self.url.mcp_path();
+            let reply = read_reply(response, MAX_RESPONSE, secure, authority, asked).await?;
+            let keeps = reply.status.is_success() && !closes;
+            Ok::<_, RpcError>((reply, keeps.then_some(sender)))
+        };
+        let outcome = tokio::time::timeout(timeout, exchange)
+            .await
+            .unwrap_or(Err(RpcError::TimedOut));
+        if !matches!(outcome, Ok((_, Some(_)))) {
+            driver.shutdown().await;
+        }
+        outcome.map(|(reply, sender)| {
+            let kept = sender.map(|sender| Kept {
+                sender,
+                driver,
+                last_used: Instant::now(),
+            });
+            (reply, kept)
+        })
+    }
+
     /// Where an access proxy asked for a sign-in, says which file has the headers for it.
     fn name_headers(&self, reply: &mut Reply) {
         if reply.sign_in.is_some() {
@@ -818,7 +909,6 @@ impl HttpClient {
             .method(method)
             .uri(hub.map_or_else(|| self.url.mcp_path(), |request| request.path))
             .header(HOST, self.url.authority())
-            .header(CONNECTION, "close")
             .header(
                 CONTENT_TYPE,
                 hub.map_or("application/json", |request| request.mime),
@@ -828,6 +918,7 @@ impl HttpClient {
         }
         if let Some(hub) = hub {
             request = request
+                .header(CONNECTION, "close")
                 .header(ACCEPT, hub.accept)
                 .header(CLIENT_HEADER, THIS_CLIENT);
             if self.real_devices && hub.path.starts_with("/api/v1/devices") {
@@ -866,14 +957,20 @@ impl HttpClient {
     /// A connection to the address of this client. A hub is spoken to without TLS on this
     /// computer only.
     async fn connected(&self, hub: bool) -> Result<Box<dyn Connection>, RpcError> {
-        let stream = TcpStream::connect((self.url.host(), self.url.port()))
-            .await
-            .map_err(|error| {
+        let (host, port) = (self.url.host(), self.url.port());
+        let through = |error: std::io::Error| {
+            RpcError::Unreachable(format!("Cannot reach {}: {error}.", self.url.authority()))
+        };
+        let proxy = forward_proxy::for_host(host, port, self.url.tls()).map_err(through)?;
+        let stream = match proxy {
+            Some(proxy) => proxy.connect(host, port).await.map_err(through)?,
+            None => direct(host, port).await.map_err(|error| {
                 RpcError::Unreachable(format!(
                     "Cannot reach {}: {error}. Check the address, the port and the network.",
                     self.url.authority()
                 ))
-            })?;
+            })?,
+        };
         if let Some(tls) = &self.tls {
             let name = ServerName::try_from(self.url.host().to_owned()).map_err(io)?;
             let stream = tls.connect(name, stream).await.map_err(|error| {
@@ -888,17 +985,72 @@ impl HttpClient {
     }
 }
 
+/// A connection to the server itself, without a proxy. Small writes go out at once: with TLS the
+/// end of the handshake and the request are two of them, and Nagle's algorithm would hold the
+/// second until the first is acknowledged.
+async fn direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect((host, port)).await?;
+    // It affects speed only, so a socket that refuses it is still used.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
 impl Drop for HttpClient {
     fn drop(&mut self) {
         if self.session.is_some() {
-            let _ = self.send(
-                Method::DELETE,
-                full(Bytes::new()),
-                Duration::from_secs(1),
-                None,
-            );
+            let _ = self.send_mcp(Method::DELETE, Bytes::new(), Duration::from_secs(1));
         }
     }
+}
+
+/// A connection to a remote MCP server whose last answer was read to its end.
+struct Kept {
+    sender: SendRequest<Payload>,
+    /// Runs the connection. Dropping it closes the connection.
+    driver: JoinSet<hyper::Result<()>>,
+    last_used: Instant,
+}
+
+/// An answer whose body has not been read, with what sends the next request after it.
+type Answered = (SendRequest<Payload>, http::Response<Incoming>);
+
+/// Sends `request` on a kept connection. Gives it back when there is no such connection or the
+/// server closed it, and only if nothing of it was sent. Any other failure is an error, because
+/// the server may have acted on the request: sent again, one tap could become two.
+async fn send_on_kept(
+    sender: Option<SendRequest<Payload>>,
+    request: Request<Payload>,
+) -> Result<Result<Answered, Request<Payload>>, RpcError> {
+    let Some(mut sender) = sender else {
+        return Ok(Err(request));
+    };
+    // The runtime stands still between requests, so nobody has noticed yet if the server closed
+    // the connection meanwhile. The first turn hears of it, the second lets the connection end.
+    for _ in 0..2 {
+        tokio::task::yield_now().await;
+    }
+    if sender.ready().await.is_err() {
+        return Ok(Err(request));
+    }
+    let sent = sender.try_send_request(request).await;
+    match sent {
+        Ok(response) => Ok(Ok((sender, response))),
+        Err(mut error) => match error.take_message() {
+            Some(unsent) => Ok(Err(unsent)),
+            None => Err(io(error.into_error())),
+        },
+    }
+}
+
+/// Whether the server closes the connection after this answer.
+fn says_close(response: &http::Response<Incoming>) -> bool {
+    response
+        .headers()
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|option| option.trim().eq_ignore_ascii_case("close"))
 }
 
 async fn exchange(
@@ -955,6 +1107,17 @@ async fn finish(
         _sender,
         _connection,
     } = open;
+    read_reply(response, limit, secure, authority, asked).await
+}
+
+/// Reads an answer to its end. The caller keeps the connection alive meanwhile.
+async fn read_reply(
+    response: http::Response<Incoming>,
+    limit: usize,
+    secure: bool,
+    authority: &str,
+    asked: &str,
+) -> Result<Reply, RpcError> {
     let status = response.status();
     let sign_in =
         service_headers::asks_for_sign_in(status, response.headers(), secure, authority, asked)
@@ -1223,6 +1386,14 @@ mod tests {
         ] {
             assert_eq!(decision(body), None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_sends_small_writes_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = direct("127.0.0.1", port).await.unwrap();
+        assert!(stream.nodelay().unwrap());
     }
 
     const TOKEN: &str = "test-only-private-token";
@@ -1561,5 +1732,240 @@ mod proxy_tests {
             "{request}"
         );
         assert!(!request.contains("authorization"), "{request}");
+    }
+}
+
+#[cfg(test)]
+mod kept_connection_tests {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::channel;
+    use std::thread::{self, sleep};
+
+    use super::*;
+
+    const ANSWER: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+    const LAST_ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const WITH_SESSION: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: example\r\nContent-Length: 2\r\n\r\n{}";
+    const REFUSED: &str = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    const LONG: Duration = Duration::from_secs(5);
+
+    type Peer = BufReader<std::net::TcpStream>;
+
+    /// A client of an MCP server on loopback, and the socket that server listens on.
+    fn remote() -> (HttpClient, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let url = RemoteUrl::parse(&origin).unwrap();
+        let client = HttpClient::new(url, HeaderValue::from_static("Bearer example")).unwrap();
+        (client, listener)
+    }
+
+    fn accept(listener: &TcpListener) -> Peer {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        BufReader::new(stream)
+    }
+
+    /// The next whole request on a connection, or `None` once the client closed it.
+    fn next(peer: &mut Peer) -> Option<String> {
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            match peer.read_line(&mut request) {
+                Ok(0) => return None,
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => return None,
+                read => read.unwrap(),
+            };
+        }
+        let length = request
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; length];
+        peer.read_exact(&mut body).unwrap();
+        Some(request + std::str::from_utf8(&body).unwrap())
+    }
+
+    fn answer(peer: &mut Peer, answer: &str) {
+        peer.get_mut().write_all(answer.as_bytes()).unwrap();
+    }
+
+    fn no_other_connection(listener: &TcpListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the client connected again");
+    }
+
+    #[test]
+    fn a_whole_command_uses_one_connection() {
+        let (mut client, listener) = remote();
+        let server = thread::spawn(move || {
+            let mut peer = accept(&listener);
+            let mut seen = Vec::new();
+            while let Some(request) = next(&mut peer) {
+                answer(&mut peer, WITH_SESSION);
+                seen.push(request);
+            }
+            (seen, listener)
+        });
+        let messages = [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+        ];
+        for message in messages {
+            assert_eq!(client.post(message.into(), LONG).unwrap().as_ref(), b"{}");
+        }
+        drop(client);
+        let (seen, listener) = server.join().unwrap();
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        for (request, message) in seen.iter().zip(messages) {
+            assert!(request.starts_with("POST /mcp ") && request.ends_with(message));
+        }
+        assert!(seen[4].starts_with("DELETE /mcp "), "{}", seen[4]);
+        assert!(!seen.concat().contains("connection: close"), "{seen:?}");
+        no_other_connection(&listener);
+    }
+
+    #[test]
+    fn an_answer_that_closes_or_refuses_leads_to_a_new_connection() {
+        for (first_answer, accepted) in [(LAST_ANSWER, true), (REFUSED, false)] {
+            let (mut client, listener) = remote();
+            let server = thread::spawn(move || {
+                let mut first = accept(&listener);
+                next(&mut first).unwrap();
+                answer(&mut first, first_answer);
+                // The client closes it, without waiting for the server to.
+                assert_eq!(next(&mut first), None);
+                let mut second = accept(&listener);
+                let request = next(&mut second).unwrap();
+                answer(&mut second, ANSWER);
+                request
+            });
+            assert_eq!(client.post(b"one".to_vec(), LONG).is_ok(), accepted);
+            client.post(b"two".to_vec(), LONG).unwrap();
+            assert!(server.join().unwrap().ends_with("two"));
+        }
+    }
+
+    #[test]
+    fn a_call_whose_answer_never_came_is_not_sent_again() {
+        for on_a_kept_connection in [false, true] {
+            let (mut client, listener) = remote();
+            let server = thread::spawn(move || {
+                let mut peer = accept(&listener);
+                if on_a_kept_connection {
+                    next(&mut peer).unwrap();
+                    answer(&mut peer, ANSWER);
+                }
+                let call = next(&mut peer).unwrap();
+                drop(peer);
+                (call, listener)
+            });
+            if on_a_kept_connection {
+                client.post(b"tools/list".to_vec(), LONG).unwrap();
+            }
+            let error = client.post(b"tools/call".to_vec(), LONG).unwrap_err();
+            assert!(matches!(error, RpcError::Io(_)), "{error:?}");
+            let (call, listener) = server.join().unwrap();
+            assert!(call.ends_with("tools/call"), "{call}");
+            no_other_connection(&listener);
+        }
+    }
+
+    #[test]
+    fn a_connection_the_server_closed_between_requests_does_not_fail_the_next() {
+        let (mut client, listener) = remote();
+        let (close, told_to_close) = channel();
+        let (closed, was_closed) = channel();
+        let server = thread::spawn(move || {
+            let mut idle = accept(&listener);
+            next(&mut idle).unwrap();
+            answer(&mut idle, ANSWER);
+            told_to_close.recv().unwrap();
+            drop(idle);
+            closed.send(()).unwrap();
+            let mut peer = accept(&listener);
+            let request = next(&mut peer).unwrap();
+            answer(&mut peer, ANSWER);
+            request
+        });
+        client.post(b"one".to_vec(), LONG).unwrap();
+        assert!(client.kept.is_some());
+        close.send(()).unwrap();
+        was_closed.recv().unwrap();
+        // Until the close has crossed the loopback interface.
+        sleep(Duration::from_millis(20));
+        client.post(b"two".to_vec(), LONG).unwrap();
+        assert!(server.join().unwrap().ends_with("two"));
+    }
+
+    #[test]
+    fn a_timeout_closes_the_connection() {
+        for on_a_kept_connection in [false, true] {
+            let (mut client, listener) = remote();
+            let server = thread::spawn(move || {
+                let mut peer = accept(&listener);
+                if on_a_kept_connection {
+                    next(&mut peer).unwrap();
+                    answer(&mut peer, ANSWER);
+                }
+                next(&mut peer).unwrap();
+                next(&mut peer)
+            });
+            if on_a_kept_connection {
+                client.post(b"tools/list".to_vec(), LONG).unwrap();
+            }
+            let error = client
+                .post(b"tools/call".to_vec(), Duration::from_millis(100))
+                .unwrap_err();
+            assert!(matches!(error, RpcError::TimedOut), "{error:?}");
+            // The client still exists, so only the timeout can have closed the connection.
+            assert_eq!(server.join().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_connection_past_its_limit_is_not_used_again() {
+        let (mut client, listener) = remote();
+        client.keep_for = Duration::ZERO;
+        let server = thread::spawn(move || {
+            let mut first = accept(&listener);
+            next(&mut first).unwrap();
+            answer(&mut first, ANSWER);
+            let mut second = accept(&listener);
+            let request = next(&mut second).unwrap();
+            answer(&mut second, ANSWER);
+            assert_eq!(next(&mut first), None);
+            request
+        });
+        client.post(b"one".to_vec(), LONG).unwrap();
+        client.post(b"two".to_vec(), LONG).unwrap();
+        assert!(server.join().unwrap().ends_with("two"));
+    }
+
+    #[test]
+    fn requests_to_a_hub_still_ask_to_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        let server = thread::spawn(move || {
+            [(); 2].map(|()| {
+                let mut peer = accept(&listener);
+                let request = next(&mut peer).unwrap();
+                answer(&mut peer, ANSWER);
+                request
+            })
+        });
+        client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap();
+        client
+            .post_hub_bytes("/api/v1/runs/1", vec![1], "image/png", StatusCode::OK)
+            .unwrap();
+        for request in server.join().unwrap() {
+            assert!(request.contains("connection: close\r\n"), "{request}");
+        }
     }
 }

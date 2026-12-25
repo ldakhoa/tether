@@ -289,7 +289,6 @@ fn hand_written_steps_from_stdin_use_the_normal_video_tools() {
 
 #[test]
 fn streaming_replay_flushes_before_eof_and_never_runs_an_unfinished_line() {
-    use std::io::{BufRead, BufReader};
     use std::sync::mpsc;
     let world = allow();
     let mut child = cli(&world.socket, &["replay", "-", "--stream"])

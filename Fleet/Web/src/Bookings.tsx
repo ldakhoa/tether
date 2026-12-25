@@ -1,3 +1,6 @@
+import { CopyCommand } from './EmptyDevices.tsx';
+import { NewBooking } from './NewBooking.tsx';
+import { attachCommand, awaitingTerminal, preparation } from './newBooking.ts';
 import { Handover, useHandover } from './BookingHandover.tsx';
 import { DeviceAvailability } from './DeviceAvailability.tsx';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -5,9 +8,9 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { Choice, FilterTabs, SearchField } from './Filters.tsx';
 import { ConfirmChange, HubPanel, useHubRead } from './HubPanel.tsx';
-import { segment } from './hubRequest.ts';
+import { message, segment } from './hubRequest.ts';
 import {
-  canRenew, changeBooking, describeHold, releaseGroups, releaseReviewed,
+  canRenew, changeBooking, closeBookingRun, closeRunRecovery, describeHold, releaseGroups, releaseReviewed, runBookings,
   type Hold, type MyBooking, type MyBookings, type Orders, type Release,
 } from './bookingActions.ts';
 
@@ -151,7 +154,7 @@ export function AllBookings({ refresh }: { refresh: number }) {
 }
 
 function BookingDialog({ row, change, close, done }: {
-  row: MyBooking; change: 'renew' | 'cancel'; close: () => void; done: (notice: string) => void;
+  row: MyBooking; change: 'renew' | 'cancel'; close: () => void; done: (notice: ReactNode) => void;
 }) {
   const renew = change === 'renew';
   const minimum = (row.leaseSeconds ?? 0) + 1;
@@ -161,8 +164,12 @@ function BookingDialog({ row, change, close, done }: {
     action={renew ? 'Renew' : 'Cancel booking'} destructive={!renew} close={close}
     disabled={renew && (!Number.isInteger(total) || total < minimum || total > row.maxLeaseSeconds)}
     confirm={async () => {
-      const result = await changeBooking(row, change, total);
-      done([row.requestId, result.status, result.reason, result.expiresAt && 'Until ' + time(result.expiresAt)].filter(Boolean).join(' · '));
+      try {
+        const result = await changeBooking(row, change, total);
+        done([row.requestId, result.status, result.reason, result.expiresAt && 'Until ' + time(result.expiresAt)].filter(Boolean).join(' · '));
+      } catch (error) {
+        done(<p role="alert">{row.requestId} · {message(error)}</p>);
+      }
     }}>
     <p className="text-xs text-secondary">{[row.token.name, row.requestId, row.device?.name, row.device?.host].filter(Boolean).join(' · ')}</p>
     {renew ? <label className="grid gap-1">New total time in seconds ({minimum}–{row.maxLeaseSeconds})
@@ -172,19 +179,72 @@ function BookingDialog({ row, change, close, done }: {
   </ConfirmChange>;
 }
 
-export function PersonalBookings({ refresh }: { refresh: number }) {
+type Retry = NonNullable<ReturnType<typeof closeRunRecovery>> & { key: string; token: string; run: string };
+
+function CloseRun({ row, items, close, done, remember }: {
+  row: MyBooking; items: MyBooking[]; close: () => void; done: (notice: ReactNode) => void;
+  remember: (key: string, retry?: Retry) => void;
+}) {
+  const group = runBookings(items, row);
+  const key = JSON.stringify([row.token.id, row.runId]);
+  const current = group.some(item => item.requestId === row.requestId);
+  return <ConfirmChange title="Close this run’s bookings?" action="Close run" close={close} disabled={!current}
+    confirm={async () => {
+      try {
+        await closeBookingRun(row);
+        remember(key);
+        done('Bookings closed for ' + row.token.name + ' · ' + row.runId);
+      } catch (error) {
+        const recovery = closeRunRecovery(row, error);
+        if (recovery && row.runId) {
+          done(null);
+          remember(key, { ...recovery, key, token: row.token.name, run: row.runId });
+        } else done(<p role="alert">{row.runId} · {message(error)}</p>);
+      }
+    }}>
+    <p>{row.token.name} · {row.runId}</p>
+    <p>This ends all bookings for this run and token, including any that arrive during review.
+      Agents lose their devices and disposable devices are deleted. The hub refuses future bookings for this run and token.</p>
+    {!current && <p role="alert">The selected booking ended. Review the current list.</p>}
+    <ul className="max-h-48 overflow-auto" tabIndex={0} aria-label="Affected bookings">{group.map(item =>
+      <li key={item.requestId}>{[item.label, item.requestId, item.device?.name, item.status].filter(Boolean).join(' · ')}</li>
+    )}</ul>
+  </ConfirmChange>;
+}
+
+export function PersonalBookings({ refresh, owner }: { refresh: number; owner: string }) {
   const read = useHubRead<MyBookings>('/api/account/bookings', refresh, 10000);
   const overview = useHubRead<{ waiting: { mine: unknown[]; total: number }; sessions: { mine: number; live: number } }>(
     '/api/account/overview', refresh, 10000);
-  const [choice, choose] = useState<{ row: MyBooking; change: 'cancel' | 'renew' }>();
-  const [notice, done] = useState('');
+  const [changes, changed] = useState(0);
+  const [choice, choose] = useState<{ row: MyBooking; change: 'cancel' | 'renew' } | { row: MyBooking; change: 'close' }>();
+  const [notice, done] = useState<ReactNode>();
+  const [retries, keep] = useState<Retry[]>([]);
+  function remember(key: string, retry?: Retry) {
+    keep(previous => previous.filter(item => item.key !== key).concat(retry ?? []));
+  }
+  const handover = useHandover(read.reload, read.result?.value, read.result?.error);
   useEffect(() => { if (read.result?.error) choose(undefined); }, [read.result?.error]);
+  function close() {
+    choose(undefined);
+    changed(n => n + 1);
+    read.reload();
+    overview.reload();
+  }
   return <>
     <DeviceAvailability refresh={refresh} />
+    <NewBooking owner={owner} refresh={refresh + changes} reload={read.reload} />
     <HubPanel read={overview} label="session counts">{({ sessions, waiting }) =>
       <p className="px-2 py-3 text-xs text-secondary">Your sessions · {sessions.mine} of {sessions.live} live · {waiting.mine.length === 200 && waiting.total > 200 && 'at least '}{waiting.mine.length} of {waiting.total} waiting</p>}
     </HubPanel>
-    {notice && <p role="status" className="px-2 py-2 wrap-anywhere">{notice}</p>}
+    {notice && <div role={typeof notice === 'string' ? 'status' : undefined} className="px-2 py-2 wrap-anywhere">{notice}</div>}
+    {retries.map(item => <div key={item.key} role="alert" className="grid gap-2 p-2 wrap-anywhere">
+      <p>{item.message} Run {item.run} may still accept bookings. Retry with the same device token ({item.token}).</p>
+      {item.command && <CopyCommand command={item.command} />}
+      <Button className="justify-self-start" variant="outline" aria-label={'Dismiss retry for ' + item.run}
+        onClick={() => remember(item.key)}>Dismiss</Button>
+    </div>)}
+    {handover.feedback}
     <HubPanel read={read} label="your bookings">{({ items, direct }) =>
       <Rows count={items.length + direct.length} empty="You have no active bookings or direct connections.">
         {[...items, ...direct].map(row => {
@@ -193,17 +253,24 @@ export function PersonalBookings({ refresh }: { refresh: number }) {
           return <Row key={JSON.stringify([row.token.id, row.kind, booked ? row.requestId : row.sessionId])}
             title={name} detail={[row.token.name, row.agentLabel, booked && row.requestId, booked && row.runId].filter(Boolean).join(' · ')}
             state={[booked ? row.status : 'Direct connection', row.device?.name, row.device?.host, booked && row.queuePosition != null && 'Queue position ' + row.queuePosition].filter(Boolean).join(' · ')}
-            extra={[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + time(row.attachBy),
-              booked && row.handover && 'Handover ' + row.handover, booked && (row.reason || row.code)].filter(Boolean).join(' · ')}
+            extra={<>{[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + new Date(row.attachBy * 1000).toLocaleTimeString(),
+              booked && (row.reason || row.code),
+              booked && preparation(row)].filter(Boolean).join(' · ')}
+              {booked && !row.handover && awaitingTerminal(row.status) && attachCommand(row.requestId) &&
+                <CopyCommand command={attachCommand(row.requestId)!} />}
+            </>}
             actions={booked && <>
+              <Handover row={row} choose={handover.choose} />
               {canRenew(row) && <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Renew ' + name} onClick={() => choose({ row, change: 'renew' })}>Renew…</Button>}
               <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Cancel ' + name} onClick={() => choose({ row, change: 'cancel' })}>Cancel…</Button>
+              {row.runId && <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Close run for ' + name}
+                onClick={() => choose({ row, change: 'close' })}>Close run…</Button>}
             </>} />;
         })}
       </Rows>}
     </HubPanel>
-    {choice && !read.result?.error && <BookingDialog {...choice} done={done} close={() => {
-      choose(undefined); read.reload(); overview.reload();
-    }} />}
+    {choice && read.result?.value && (choice.change === 'close'
+      ? <CloseRun row={choice.row} items={read.result.value.items} done={done} remember={remember} close={close} />
+      : <BookingDialog {...choice} done={done} close={close} />)}
   </>;
 }

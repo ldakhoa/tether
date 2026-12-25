@@ -122,8 +122,6 @@ pub struct Recovery {
     /// Markers it kept for the next attempt: a process it could not stop, a process it cannot
     /// prove that uses the device, or files it could not delete.
     pub kept: Vec<String>,
-    /// Markers whose process is gone or was never proven; nothing else was touched for them.
-    pub forgotten: Vec<String>,
 }
 
 /// What [`World::retire`] did with one virtual device.
@@ -208,10 +206,6 @@ impl World {
         }
         let recovery = world.recover();
         Ok((world, recovery))
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn home(&self) -> PathBuf {
@@ -370,7 +364,6 @@ impl World {
                 let _ = fs::remove_file(self.adb_socket());
             }
             let _ = self.remove_marker(&marker);
-            recovery.forgotten.push(marker.name.clone());
         }
         // With the devices that have no marker: a worker that ended between making the device
         // and writing the marker, or a marker that could not be read.
@@ -426,14 +419,19 @@ impl World {
                 "A process still uses the virtual device {name}."
             )))
         } else {
-            self.delete_avd(name).and_then(|()| match &marker {
-                Some(marker) => self.remove_marker(marker),
-                None => {
-                    // One that could not be read.
-                    let _ = fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
-                    Ok(())
-                }
-            })
+            let folder = self.avd_home().join(format!("{name}.avd"));
+            let removed = crate::container::remove_left(&folder, name);
+            removed
+                .and_then(|()| self.delete_avd(name))
+                .and_then(|()| match &marker {
+                    Some(marker) => self.remove_marker(marker),
+                    None => {
+                        // One that could not be read.
+                        let _ =
+                            fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
+                        Ok(())
+                    }
+                })
         };
         Retired { stopped, result }
     }
@@ -559,8 +557,10 @@ pub const SOCKET_PATH_LIMIT: usize = if cfg!(target_os = "linux") { 108 } else {
 /// How many older logs of each kind stay.
 pub const KEPT_LOGS: usize = 3;
 
-/// The last lines of a log for an error message, with every absolute path cut to its last part
-/// so the message names nothing of the machine.
+/// What a log says went wrong, for an error message: the program's own last errors, each with the
+/// line that explains it, else its last lines. An emulator ends its errors with links to general
+/// advice, which would hide them. Every absolute path outside `/dev` is cut to its last part, so
+/// the message names nothing of the machine.
 pub fn log_tail(path: &Path) -> String {
     let text = fs::read(path)
         .map(|data| {
@@ -572,14 +572,30 @@ pub fn log_tail(path: &Path) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    let tail = lines[lines.len().saturating_sub(3)..].join(" ");
+    let errors: Vec<usize> = (0..lines.len()).filter(|at| is_error(lines[*at])).collect();
+    let tail = if errors.is_empty() {
+        lines[lines.len().saturating_sub(3)..].join(" ")
+    } else {
+        errors[errors.len().saturating_sub(2)..]
+            .iter()
+            .flat_map(|at| {
+                let explained = lines.get(at + 1).filter(|line| !has_level(line));
+                [Some(&lines[*at]), explained]
+            })
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     if tail.is_empty() {
         return "it wrote nothing.".into();
     }
     tail.split(' ')
         .map(|word| match word.find('/') {
             Some(start)
-                if word[start..].len() > 1 && (start == 0 || !word[..start].contains(':')) =>
+                if word[start..].len() > 1
+                    && !word[start..].starts_with("/dev/")
+                    && (start == 0 || !word[..start].contains(':')) =>
             {
                 let (head, path) = word.split_at(start);
                 let last = path.trim_end_matches(['\'', '"', ',', '.', ')']);
@@ -591,6 +607,24 @@ pub fn log_tail(path: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether a program wrote this line as an error. Every emulator complains that it finds no adb
+/// server on port 1, where a worker points it on purpose, so that line explains nothing.
+fn is_error(line: &str) -> bool {
+    ["ERROR", "FATAL", "PANIC"]
+        .iter()
+        .any(|level| line.starts_with(level))
+        && !line.ends_with("Unable to connect to adb daemon on port: 1")
+}
+
+/// Whether the line starts with a level of its own, and so does not continue the one before it.
+fn has_level(line: &str) -> bool {
+    [
+        "VERBOSE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL", "PANIC",
+    ]
+    .iter()
+    .any(|level| line.starts_with(level))
 }
 
 /// Asks the process to end, then ends it, as long as it is still the recorded one. Says whether
@@ -690,7 +724,7 @@ mod tests {
         let (_dir, root) = root();
         let (world, recovery) = World::open(&root).unwrap();
         assert_eq!(recovery, Recovery::default());
-        for folder in [world.root().to_owned(), world.avd_home(), world.user_home()] {
+        for folder in [root.clone(), world.avd_home(), world.user_home()] {
             let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", folder.display());
         }
@@ -825,7 +859,24 @@ mod tests {
         let tail = log_tail(&path);
         assert!(!tail.contains("someone"), "{tail}");
         assert!(tail.contains("…/x.avd."), "{tail}");
-        assert!(tail.starts_with("two "), "{tail}");
+        assert!(tail.starts_with("ERROR "), "{tail}");
+        let (mut file, path) = world.new_log("emulator").unwrap();
+        writeln!(file, "one\ntwo\nthree\nfour").unwrap();
+        assert_eq!(log_tail(&path), "two three four");
+    }
+
+    #[test]
+    fn an_emulators_own_error_is_told_instead_of_the_links_after_it() {
+        let (_dir, root) = root();
+        let (world, _) = World::open(&root).unwrap();
+        let (mut file, path) = world.new_log("emulator").unwrap();
+        file.write_all(include_bytes!("../tests/fixtures/emulator-no-kvm.log"))
+            .unwrap();
+        assert_eq!(
+            log_tail(&path),
+            "ERROR        | x86_64 emulation currently requires hardware acceleration! \
+             CPU acceleration status: This user doesn't have permissions to use KVM (/dev/kvm)."
+        );
     }
 
     #[test]
