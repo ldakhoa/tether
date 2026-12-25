@@ -11,7 +11,6 @@ use common::*;
 use serde_json::{Value, json};
 use tether_core::device::RunningDevice;
 use tether_core::host::{ActivityOutcome, ApprovalDecision, ServerStatus};
-use tether_core::server::socket::scratch_socket_path;
 use tether_core::server::{AgentServer, CAPACITY_METHOD, RUNNING_METHOD, STOP_METHOD, SocketError};
 use tether_core::statefile::{HostState, ServerSwitch, host_state, read_state};
 use tether_core::testing::FakeBackend;
@@ -140,7 +139,7 @@ fn setup(script: Vec<Option<ApprovalDecision>>) -> Setup {
         feed.clone(),
         Arc::new(FakeBackend::new()),
     );
-    let path = scratch_socket_path("srv");
+    let path = tether_scratch::socket_path("srv");
     let server = AgentServer::new(host, path.clone(), "1.2.3");
     Setup {
         server,
@@ -169,7 +168,7 @@ async fn the_mac_s_capacity_is_a_method_and_not_a_tool() {
         feed.clone(),
         backend.clone(),
     );
-    let path = scratch_socket_path("cap");
+    let path = tether_scratch::socket_path("cap");
     let server = AgentServer::new(host, path.clone(), "1.2.3");
     server.start().await.unwrap();
     let (mut client, _) = Client::handshake(&path).await;
@@ -197,7 +196,7 @@ async fn running_devices_are_listed_and_stopped_by_the_start_that_was_listed() {
     let backend = Arc::new(FakeBackend::new());
     let feed = Arc::new(Feed::default());
     let (host, _home) = host(ScriptedApprovals::new(vec![]), feed, backend.clone());
-    let path = scratch_socket_path("stop");
+    let path = tether_scratch::socket_path("stop");
     let server = AgentServer::new(host, path.clone(), "1.2.3");
     server.start().await.unwrap();
     let (mut client, _) = Client::handshake(&path).await;

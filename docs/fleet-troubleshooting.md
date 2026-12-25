@@ -16,6 +16,7 @@ hub's own refusals; this page gathers them with the rest.
 - [Builds and uploads](#builds-and-uploads)
 - [Agents](#agents)
 - [CI and flow runs](#ci-and-flow-runs)
+- [A Windows PC lends nothing](#a-windows-pc-lends-nothing)
 - [A service does not run](#a-service-does-not-run)
 - [An update does not go through](#an-update-does-not-go-through)
 - [Collect diagnostics](#collect-diagnostics)
@@ -240,10 +241,12 @@ one token.
 | `cmdline_tools` | `android` | `sdkmanager` or `avdmanager` is missing | Install the command-line tools (latest) |
 | `adb` | `android` | `adb` is missing | Install Platform-Tools |
 | `emulator` | `android` | The emulator is missing | Install the Android Emulator in SDK Manager |
+| `emulator_libraries` | `android` | The machine lacks a library an emulator program is linked to | Install the packages the message names. With `--serve` it is a warning when only the emulator with a window needs it |
 | `aapt` | `android` | `aapt` is missing | Install Build-Tools |
 | `image` | `android` | No phone image for this processor | Install a system image that matches the processor |
 | `avd` | `android` | No virtual device is configured | Create one in Device Manager or with `avdmanager` |
 | `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
+| `serve_wsl` | `android --serve`, `workers` | This WSL distribution cannot keep workers running | See [A Windows PC lends nothing](#a-windows-pc-lends-nothing) |
 | `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
 | `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine) | Check for a running worker and confirm the guest exited before recovery |
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
@@ -356,6 +359,21 @@ from before.
 | "Device ownership check timed out." (the run is reported as interrupted) | While a run holds a device, the CLI asks the Mac about once a second, and again before and after the command, to prove the run still holds it, and waits up to five seconds for each answer. When the Mac, the hub or the computer running the CLI is too busy to answer in time, the CLI stops the command, or does not start it, rather than go on with a device the run may no longer hold. | Run it again. If it happens again, run fewer suites or devices on that Mac at once, or give the Mac and the hub more CPU and memory. See [Run an external test suite on a Fleet device](fleet-cli.md#run-an-external-test-suite-on-a-fleet-device). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
 
+## A Windows PC lends nothing
+
+The workers of [a Windows PC](fleet-disposable-workers.md#a-windows-pc) run in WSL 2. In the
+distribution, run `tether-fleet doctor workers <workers.json>`.
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| "This is WSL 1, where no emulator can start." | The distribution was made for the first generation of WSL. | `wsl --set-version <distribution> 2` in PowerShell. |
+| "/dev/kvm is missing: nested virtualisation is off." | Windows 10, virtualization turned off in the firmware, or `nestedVirtualization=false` in `.wslconfig`. | Do what the message says, then `wsl --shutdown`. |
+| "/dev/kvm is missing, as it is without systemd …" or "systemd does not run in this WSL distribution …" | `/etc/wsl.conf` does not turn systemd on. | Add the lines `[boot]` and `systemd=true`, then `wsl --shutdown`. |
+| "/dev/kvm is present but this user cannot open it." | The account is not in the group `kvm`, or its services started before it was. | `sudo usermod -aG kvm "$USER"`, then `wsl --shutdown`. |
+| "The Android SDK is on a Windows drive." or "The workers file puts … on a Windows drive …" | Folders under `/mnt/c` belong to Windows: they are slow and open to all. | Use folders of the distribution, such as in your home folder. |
+| "This distribution has … GB of memory, enough for … device(s) …" | WSL gets half of the PC's memory by default. | Set `memory=` in `.wslconfig`, or lower `limits.reserve_gb` or `limits.total`. |
+| The PC leaves the fleet seconds after you close the terminal, or after Windows restarts | Windows ended the distribution, or did not start it. | Add the scheduled task of [step 7](fleet-disposable-workers.md#a-windows-pc). |
+
 ## A service does not run
 
 Start with `tether service status` and `tether-fleet doctor service`; `tether service logs <kind>`
@@ -366,6 +384,7 @@ shows what the service printed. See [Start at login](fleet-operations.md#start-a
 | "… did not start: …" then "Nothing was installed." | The service did not answer within 20 seconds. The message shows the lines this attempt wrote. | Fix what the lines say and run `install` again. Run the same command in a terminal (`tether hub serve …`) to watch it start. |
 | "… did not start: …" then "The service as it was before is in place and started again." | An update did not come up, so the previous unit was put back. | As above; the old service keeps running meanwhile. |
 | "Nobody is logged in to this Mac's desktop, so there is no session to run the service in …" | An SSH login has no desktop session to run a LaunchAgent in. | Log in at the Mac or with Screen Sharing, then run `install` again. |
+| "systemd does not run in this WSL distribution …" or "systemd does not run this machine …" | A service needs systemd. | In WSL, do what the message says. Elsewhere start the program from the service manager the machine has. |
 | "There is no systemd user manager for this login …" | Linux has no user manager for this login. | Log in on the machine, or have an administrator run `loginctl enable-linger <user>`. |
 | "Run tether service as the user the service is for, without sudo …" | A service runs as the logged-in user, never as root. | Run it without `sudo`. |
 | "… did not start: it was refused. It said: “The fleet hub at … refused this Mac: …”" then "Nothing was installed." | The Mac answered, but the hub refused it: the token is wrong or the Mac was removed. Waiting does not fix that. | Fix what the hub's sentence says (a new token from `tether hub host add`, saved with `chmod 600`) and run `install` again. |

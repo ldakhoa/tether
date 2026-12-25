@@ -468,14 +468,6 @@ fn script_of(text: &str) -> &str {
     after.split_once("\n\n").map_or(after, |(script, _)| script)
 }
 
-/// An empty folder of this test's own; the test removes it.
-fn scratch(name: &str) -> std::path::PathBuf {
-    let folder =
-        std::env::temp_dir().join(format!("tether-run-goal-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    folder
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_finished_goal_returns_its_commands_for_run_steps_to_repeat() {
     let (h, _) = harness(vec![
@@ -488,7 +480,7 @@ async fn a_finished_goal_returns_its_commands_for_run_steps_to_repeat() {
     let pages = || vec![first_page(), second_page(), second_page()];
     phone.set_ui_tree(first_page());
     phone.set_trees_after_touches(pages());
-    let folder = scratch("repeat");
+    let folder = tether_scratch::path("repeat");
     let file = folder.join("flows/pay.steps");
     let output = goal(
         &h,
@@ -601,7 +593,7 @@ async fn a_ref_is_returned_as_the_name_of_its_element_or_not_at_all() {
         Reply::Pieces(vec!["done \"Chosen\""]),
     ]);
     h.phone().set_ui_tree(page());
-    let file = scratch("ref").join("plan.steps");
+    let file = tether_scratch::path("ref").join("plan.steps");
     let output = goal(
         &h,
         json!({"goal": "Choose monthly and go on", "save": file.to_str().unwrap()}),
@@ -631,7 +623,7 @@ async fn a_goal_that_does_not_finish_returns_and_saves_no_commands() {
         "tap \"Monthly\"\nhandoff \"A person must choose\"\n",
     ])]);
     h.phone().set_ui_tree(first_page());
-    let file = scratch("unfinished").join("pay.steps");
+    let file = tether_scratch::path("unfinished").join("pay.steps");
     let output = goal(
         &h,
         json!({"goal": "Choose monthly", "save": file.to_str().unwrap()}),
@@ -653,7 +645,7 @@ async fn a_goal_that_does_not_finish_returns_and_saves_no_commands() {
 #[tokio::test(start_paused = true)]
 async fn a_save_file_others_could_read_is_refused_before_the_model_starts() {
     use std::os::unix::fs::PermissionsExt;
-    let folder = scratch("not-private");
+    let folder = tether_scratch::path("not-private");
     std::fs::create_dir_all(&folder).unwrap();
     let shared = folder.join("shared.steps");
     std::fs::write(&shared, "kept\n").unwrap();
@@ -855,7 +847,7 @@ async fn an_agent_whose_program_cannot_be_found_is_not_offered_it() {
     h.host.goals.set_search_folders(Some(vec![]));
     h.session.identify_software("antigravity-client");
     let missing = std::env::temp_dir().join("tether-no-such-program");
-    let folder = common::scratch_dir("goal-config");
+    let folder = tether_scratch::folder("goal-config");
     let config = folder.join("run-goal.json");
     std::fs::write(
         &config,

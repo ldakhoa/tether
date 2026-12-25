@@ -32,16 +32,7 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
-pub fn scratch(name: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "tether-hub-test-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
+pub use tether_scratch::path as scratch;
 
 // MARK: A Mac's page server
 
@@ -923,6 +914,16 @@ impl View {
             port: self.0.port(),
             sender,
         }
+    }
+
+    /// The same, and waits until the hub has taken the connection: an answer shows that. A test that
+    /// opens hundreds in a row can otherwise get ahead of a busy hub. The connections it has not
+    /// taken yet then fill the listen queue, and macOS resets the next one.
+    pub async fn connect_and_wait(&self) -> KeptConnection {
+        let mut connection = self.connect().await;
+        let answer = connection.send("GET", "/healthz", &[], Bytes::new()).await;
+        assert!(answer.is_some(), "the hub closed a new connection");
+        connection
     }
 }
 

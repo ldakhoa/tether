@@ -1285,7 +1285,7 @@ fn explain_devices_only_reads_the_filtered_inventory() {
     let address = listener.local_addr().unwrap();
     let origin = format!("http://{address}");
     let hub = std::thread::spawn(move || reports(listener, false));
-    let socket = scratch_socket_path("fleet-explain");
+    let socket = tether_scratch::socket_path("fleet-explain");
     let mut command = cli(&socket, &["mcp", "fleet", &origin, "--allow-devices"]);
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
     let (_child, mut agent) = Agent::start(command, "tether-fleet");
@@ -1352,7 +1352,7 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
         let address = listener.local_addr().unwrap();
         let origin = format!("http://{address}");
         let hub = std::thread::spawn(move || reports(listener, large));
-        let socket = scratch_socket_path("fleet-reader");
+        let socket = tether_scratch::socket_path("fleet-reader");
         let mut command = cli(&socket, &["mcp", "fleet", &origin]);
         if screenshots {
             command.arg("--allow-screenshots");
@@ -1467,7 +1467,7 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
 
 #[test]
 fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
-    let socket = scratch_socket_path("fleet-invalid");
+    let socket = tether_scratch::socket_path("fleet-invalid");
     let origin = "https://hub.example.com";
     let refused = run(
         &socket,
@@ -1568,7 +1568,7 @@ fn slow_fleet_calls_report_progress_only_on_request_and_stop_at_completion() {
             .unwrap();
         }
     });
-    let socket = scratch_socket_path("fleet-progress");
+    let socket = tether_scratch::socket_path("fleet-progress");
     let mut command = cli(&socket, &["mcp", "fleet", &origin]);
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
     let (_child, mut agent) = Agent::start(command, "tether-fleet");

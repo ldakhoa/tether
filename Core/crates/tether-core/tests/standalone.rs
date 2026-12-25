@@ -60,7 +60,7 @@ fn standalone() -> Harness {
         // `tether serve --run-goal`.
         host.goals.set_enabled(true);
         host.build_history = Some(Arc::new(BuildHistory::new(HistoryConfig {
-            store: scratch_dir("standalone").join("builds.jsonl"),
+            store: tether_scratch::folder("standalone").join("builds.jsonl"),
             roots: LogRoots::Fixed(Vec::new()),
         })));
     })

@@ -17,7 +17,6 @@ use tether_core::device::{DeviceRegistry, RunningDevice};
 use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver, RecordingService};
 use tether_core::model::{HardwareButton, Recording, Rect, UiElement};
 use tether_core::server::AgentServer;
-use tether_core::server::socket::scratch_socket_path;
 use tether_core::statefile::{ServerState, ServerSwitch, write_local_use_off, write_state};
 use tether_core::testing::{FakeBackend, FakeEvent, TINY_PNG};
 use tether_core::tools::{HostPaths, ToolHost};
@@ -106,7 +105,7 @@ impl World {
 
     /// `adjust` may change the host before the server starts, for example to offer more tools.
     fn start_with(decision: ApprovalDecision, adjust: impl FnOnce(&mut ToolHost)) -> Self {
-        let socket = scratch_socket_path("cli");
+        let socket = tether_scratch::socket_path("cli");
         let backend = Arc::new(FakeBackend::new());
         let registry = DeviceRegistry::new(vec![backend.clone()]);
         let mut host = ToolHost::new(
@@ -300,7 +299,7 @@ fn a_filtered_clear_never_runs_or_forces_an_unrelated_flow_to_clear() {
 
 #[test]
 fn flow_check_is_offline_and_run_preflights_every_file() {
-    let socket = scratch_socket_path("flow");
+    let socket = tether_scratch::socket_path("flow");
     let folder = socket.parent().unwrap();
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join("one.yml"), "steps: [{tap: Save}]").unwrap();
@@ -858,7 +857,7 @@ fn status_with_the_server_on() {
 
 #[test]
 fn status_with_the_server_off() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     // This test process plays the app: alive, server off.
     write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
     let ran = run(&socket, &["status"], &[]);
@@ -873,7 +872,7 @@ fn status_with_the_server_off() {
 
 #[test]
 fn status_with_no_tether() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     let ran = run(&socket, &["status"], &[]);
     assert_eq!(ran.code, 3);
     assert!(
@@ -889,7 +888,7 @@ fn status_with_no_tether() {
 
 #[test]
 fn a_mac_that_lends_its_devices_says_so_and_exits_as_for_a_refusal() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     // This test process plays the Mac's `tether serve --fleet-agents-only`: alive, no socket,
     // and its server recorded as off, as that host records it.
     write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
@@ -911,7 +910,7 @@ fn a_mac_that_lends_its_devices_says_so_and_exits_as_for_a_refusal() {
 
 #[test]
 fn a_command_with_no_tether_says_so_and_exits_3() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     let ran = run(&socket, &["devices"], &[]);
     assert_eq!(ran.code, 3);
     assert!(ran.stdout.is_empty());
@@ -947,7 +946,7 @@ fn a_command_with_no_tether_says_so_and_exits_3() {
 
 #[test]
 fn starts_tether_when_it_is_not_running() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let marker = socket.parent().unwrap().join("open-args");
     let stub = socket.parent().unwrap().join("open");
@@ -1764,7 +1763,7 @@ fn build_commands_name_their_tools() {
 #[test]
 fn watch_needs_a_terminal() {
     // No server needed: it looks at its output before it connects.
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     for args in [
         &["watch"][..],
         &["watch", "--force", "--device", "Test iPhone"],
@@ -1829,7 +1828,7 @@ fn help_lists_the_commands_in_groups_and_the_exit_codes() {
 #[test]
 fn every_command_has_help_with_an_example() {
     // No server needed: help never connects.
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     for command in tether_cli::commands::COMMANDS {
         let ran = run(&socket, &[command.name, "--help"], &[]);
         assert_eq!(ran.code, 0, "{}", command.name);
@@ -2978,7 +2977,7 @@ fn open_stub(folder: &Path) -> (PathBuf, PathBuf) {
 
 #[test]
 fn logs_and_mcp_never_start_tether_even_when_launching_is_allowed() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     let folder = socket.parent().unwrap().to_path_buf();
     let (stub, marker) = open_stub(&folder);
     let allow = [
@@ -3235,7 +3234,7 @@ fn remote_browser_declined_failed_missing_or_unreachable_says_why() {
     );
 
     // No Tether at all: exit 3 and what to start, even with launching allowed.
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     let ran = run(
         &socket,
         &["remote", "browser"],
@@ -4120,7 +4119,7 @@ fn remote_browser_tunnel_reaps_cloudflared_when_declined() {
 fn offline_recording_inspection_forwards_args_and_exit_without_a_server() {
     use std::os::unix::fs::PermissionsExt;
 
-    let socket = scratch_socket_path("inspect-test");
+    let socket = tether_scratch::socket_path("inspect-test");
     let scratch = socket.parent().unwrap();
     std::fs::create_dir(scratch).unwrap();
     let helper = scratch.join("mock inspect");
@@ -4214,7 +4213,7 @@ fn rolling_buffer_cli_forwards_options_and_uses_no_approval() {
 fn serve_launches_standalone_daemon_without_mac_app() {
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = scratch_socket_path("serve");
+    let scratch = tether_scratch::socket_path("serve");
     let dir = scratch.parent().unwrap();
     std::fs::create_dir_all(dir).unwrap();
     let fake_daemon = dir.join("tether-daemon");
@@ -4365,7 +4364,7 @@ fn next_event(lines: &std::sync::mpsc::Receiver<String>, event: &str) -> Value {
 
 #[test]
 fn hub_serve_join_runs_a_hub_with_this_mac_and_stops_the_mac_first() {
-    let socket = scratch_socket_path("hub");
+    let socket = tether_scratch::socket_path("hub");
     let dir = socket.parent().unwrap().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("hub state");

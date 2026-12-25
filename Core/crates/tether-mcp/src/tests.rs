@@ -3,11 +3,6 @@ use std::rc::Rc;
 
 use super::*;
 
-fn scratch_socket() -> PathBuf {
-    let id = uuid_like();
-    PathBuf::from(format!("/tmp/tether-mcp-{id}/mcp.sock"))
-}
-
 fn uuid_like() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -35,7 +30,7 @@ struct Fixture {
 }
 
 fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
-    let socket_path = scratch_socket();
+    let socket_path = tether_scratch::socket_path("mcp");
     let launches = Rc::new(RefCell::new(Vec::new()));
     let state = Rc::new(Cell::new(state));
     let (recorded, current, socket) = (launches.clone(), state.clone(), socket_path.clone());

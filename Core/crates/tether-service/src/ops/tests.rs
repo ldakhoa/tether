@@ -4,6 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use super::*;
 use crate::environment::Environment;
 use crate::manager::fake::Fake;
+use crate::wsl::{Machine, Wsl};
 
 const AWKWARD: &str = "/Users/some one/it's \"quoted\" 100% $HOME & <x> \\back;";
 
@@ -812,6 +813,42 @@ fn with_nobody_logged_in_install_writes_nothing() {
         assert!(error.ends_with("Nothing was written."), "{error}");
         assert!(!bench.home().home.exists());
     }
+}
+
+#[test]
+fn without_systemd_install_says_so_and_how_a_distribution_in_windows_gets_it() {
+    let bench = Bench::new();
+    for (wsl, repair) in [
+        (None, "service manager this machine has"),
+        (Some(Wsl::One), "wsl --set-version"),
+        (Some(Wsl::Two), "systemd=true to /etc/wsl.conf"),
+    ] {
+        let mut fake = Fake::new().without_session();
+        fake.machine = Machine {
+            wsl,
+            systemd: false,
+        };
+        let context = bench.context(Platform::Systemd, &fake);
+        let mut ready = || Ok(());
+        let error = run(|out| install(&context, hub_install(&bench, None, &mut ready), out))
+            .0
+            .unwrap_err();
+        assert!(error.contains(repair), "{error}");
+        assert!(error.ends_with("Nothing was written."), "{error}");
+        assert!(!error.contains("enable-linger"), "{error}");
+    }
+}
+
+#[test]
+fn install_says_what_keeps_a_distribution_in_windows_running() {
+    let bench = Bench::new();
+    let mut fake = Fake::new();
+    fake.machine.wsl = Some(Wsl::Two);
+    let context = bench.context(Platform::Systemd, &fake);
+    let mut ready = || Ok(());
+    let (result, text) = run(|out| install(&context, hub_install(&bench, None, &mut ready), out));
+    result.unwrap();
+    assert!(text.contains("A scheduled task in Windows"), "{text}");
 }
 
 #[test]

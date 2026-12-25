@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use common::{Harness, scratch_dir};
+use common::Harness;
 use serde_json::{Value, json};
 use tether_core::build::XcodeBuilder;
 use tether_core::device_holds::DeviceHolds;
@@ -1304,7 +1304,7 @@ async fn a_quick_call_asks_nothing_more_before_its_screen() {
 /// a `hold` file beside the project: then it leaves a `building` file there and waits, for a while at
 /// most, for a `taken` file.
 fn slow_build() -> (std::path::PathBuf, XcodeBuilder) {
-    let folder = scratch_dir("taken-build");
+    let folder = tether_scratch::folder("taken-build");
     let project = folder.join("Notes");
     std::fs::create_dir_all(project.join("Notes.xcodeproj")).unwrap();
     let products = folder.join("Products");

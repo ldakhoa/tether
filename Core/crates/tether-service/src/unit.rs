@@ -447,6 +447,7 @@ pub fn render_system(
         "# A hardened system unit for the Tether fleet hub on a Linux server. Tether never installs\n\
          # it. As root:\n\
          #   useradd --system --home-dir /var/lib/tether-hub --shell /usr/sbin/nologin tether-hub\n\
+         #   install -d -m 0700 -o tether-hub -g tether-hub /var/lib/tether-hub\n\
          #   save this as /etc/systemd/system/tether-hub.service\n\
          #   systemctl daemon-reload && systemctl enable --now tether-hub\n\
          # Create the first administrator before the first start:\n\
@@ -717,6 +718,12 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}");
         }
+        // The account is made without its folder, and the hub makes no folder in /var/lib itself.
+        let folder = text
+            .find("install -d -m 0700 -o tether-hub -g tether-hub /var/lib/tether-hub\n")
+            .expect("the comment makes the state folder");
+        assert!(text.find("useradd").unwrap() < folder);
+        assert!(folder < text.find("tether-hub admin init").unwrap());
         let https = render_system(
             "/usr/local/bin/tether-hub",
             &["serve".into(), "--https".into(), "192.0.2.4".into()],
