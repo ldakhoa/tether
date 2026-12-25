@@ -16,7 +16,7 @@ use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
 
 use super::config::WorkersFile;
 use super::slots::SlotRecord;
-use super::{host, recover, store, tell};
+use super::{host, recover, sandbox, store, tell};
 use crate::baseline::seal::{self, Machine, Stopped};
 
 /// The reason of a slot whose device is being sealed.
@@ -224,7 +224,7 @@ impl Job {
         let like = record
             .recipe
             .as_deref()
-            .and_then(|recipe| Baseline::load(&file.pool, recipe).ok())
+            .and_then(|recipe| Baseline::load(&file.pool, sandbox::baseline(recipe)).ok())
             .ok_or(reason::NOT_SEALED)?;
         let room = || {
             host::read(&file.pool)

@@ -193,6 +193,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   reads go through CoreSimulator. `TETHER_SIM_AX_READER=0` in the host process turns it off.
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
+  - **[`TetherSimSandbox.dylib`](../Packages/TetherSimulator/SimSandbox/README.md)**: A boot loads this library into the device's `launchd_sim` when a Fleet worker keeps its simulators in a sandbox. It applies a profile that `SimulatorSandbox` compiled, and `SimulatorSandboxCheck` looks at the device from outside before it is offered.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.
   - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it, on iOS and iPadOS simulators from 18.5 on. A backup file recovers from interrupted boots.
   - **[`SimulatorSharedCache.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCache.swift)**: Tells from the file system whether a runtime has a dyld shared cache (inside the runtime, or built on this Mac for the running macOS build), and whether a running simulator started before it was built. [`SimulatorSharedCacheBuilds.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCacheBuilds.swift) runs one `simctl runtime dyld_shared_cache update` per runtime at a time.
@@ -498,6 +499,7 @@ Tether Fleet puts one or more Macs behind a single self-hosted web address for a
 3. **Fleet dashboard & client**: `make fleet-web` builds [`Fleet/Web`](../Fleet/README.md) into `Fleet/Web/dist/`; `make fleet-cli` and `make package-fleet-cli` build the standalone `tether-fleet` binary for macOS or Linux.
 4. **Helpers**:
    - `Scripts/build-sim-camera.sh` → `TetherSimCamera.dylib` (universal iOS Simulator)
+   - `Scripts/build-sim-sandbox.sh` → `TetherSimSandbox.dylib` (universal iOS Simulator)
    - `Scripts/build-duo-angle-watcher.sh` → `TetherDuoAngleWatcher` (universal iOS Simulator)
    - `Scripts/build-view-probe.sh` → `TetherViewProbe.dylib` (universal iOS Simulator)
    - `Scripts/build-android-agent.sh` → `TetherAndroidAgent.dex` (`javac` + `d8`)

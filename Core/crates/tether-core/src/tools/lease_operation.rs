@@ -23,6 +23,8 @@ pub struct LeaseFile {
     pub limit: Option<u64>,
 }
 
+/// Photos refuses imports from a simulator in a sandbox, before it reads any media.
+pub const SANDBOX_MEDIA: &str = "Media import is unavailable in the simulator sandbox.";
 /// What a pull hears when the app has no such file.
 pub const NO_APP_FILE: &str = "The app has no file at that path.";
 /// What a copy into or out of an app hears when the device does not list the app.

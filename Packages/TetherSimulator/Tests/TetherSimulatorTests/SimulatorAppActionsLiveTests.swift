@@ -44,7 +44,7 @@ private actor LiveFixtures {
     .enabled(if: LiveSimulator.enabled && LiveSimulator.udid != nil, "set TETHER_SIM_TESTS=1 and TETHER_SIM_UDID to a booted simulator"))
 struct SimulatorAppActionsLiveTests {
     private func openSession() async throws -> SimulatorSession {
-        try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
     }
 
     /// Installs the fixture, runs `body`, and removes the fixture and any status bar override.

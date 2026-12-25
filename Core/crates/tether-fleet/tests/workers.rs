@@ -139,6 +139,12 @@ while (1) {
   last if $term;
   exit 0 unless -d $me;
   if ($usr1 && !$claimed) { emit('worker_released', worker_generation => $gen); last; }
+  if ($b eq 'sandbox' && order()) {
+    my ($result, $when) = split /:/, order(); unlink $order;
+    my @time = defined $when ? (reported_uptime_ns => $when) : ();
+    if ($result eq 'fail') { emit('simulator_sandbox_failed', problem => 'sandbox_test_not_run', @time); }
+    if ($result eq 'pass') { emit('simulator_sandbox_passed', device => $dev, @time); }
+  }
   if ($b eq 'crash' && time - $t0 >= 1) { emit('worker_crashed', worker_generation => $gen); last; }
   select(undef, undef, undef, 0.1);
 }
@@ -589,6 +595,46 @@ fn supervisor_fills_within_limits_and_drains_without_tokens_in_arguments_files_o
 }
 
 type W = World;
+
+#[test]
+fn retiring_a_failed_worker_does_not_undo_another_slots_checked_boot() {
+    let mut world = World::new(
+        3,
+        json!({}),
+        json!([{"baseline": "phone@1", "ready": 3, "started": 3}]),
+    );
+    world.behave(1, "sandbox");
+    world.behave(2, "sandbox");
+    world.behave(3, "sandbox");
+    world.start();
+    world.wait("three workers", |s| {
+        W::states(s) == ["ready", "ready", "ready"]
+    });
+    world.order(1, "fail:10");
+    world.wait("a warning before the worker exits", |s| {
+        s["targets"][0]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    world.order(2, "pass:30");
+    world.wait("a checked boot on the second slot", |s| {
+        s["targets"][0]["sandbox_problem"] == Value::Null
+            && s["slots"][0]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    // The third worker reported before the pass, but its line was read last.
+    world.order(3, "fail:20");
+    let status = world.wait("the late report on the third slot", |s| {
+        s["slots"][2]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    assert_eq!(status["targets"][0]["sandbox_problem"], Value::Null);
+    world.signal(0, "-TERM");
+    assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
+    let events = world.told();
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .filter(|kind| kind.starts_with("simulator_"))
+        .collect();
+    assert_eq!(notices, ["simulator_problem", "simulator_recovered"]);
+}
 
 #[test]
 fn a_drain_lets_a_held_device_finish_first_and_a_second_signal_skips_nothing() {

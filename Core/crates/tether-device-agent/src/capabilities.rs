@@ -27,6 +27,7 @@ pub fn device_capabilities(supported: Capabilities) -> DeviceCapabilities {
         (C::DIGITAL_CROWN, "digital_crown"),
         (C::ACTION_BUTTON, "action_button"),
         (C::EMULATOR_EVENTS, "emulator_events"),
+        (C::SANDBOXED, "sandboxed"),
     ]
     .into_iter()
     .filter(|(bit, _)| supported.contains(*bit))

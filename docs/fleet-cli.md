@@ -98,7 +98,7 @@ directory fails. The command reports `worker_state`, `emulator_cleanup`,
 `simulator_cleanup` and `shared_cleanup` in the JSON `common` group when the directory
 can be inspected. It exits 1 if `FleetAVDs` exists, the private
 `FleetDevices` set contains a pending marker or UUID entry, `FleetSeed` exists
-(a worker was killed while it copied a saved device), or inspection
+(a worker is copying a saved device, registering its apps or left a copy behind), or inspection
 fails. With `--pool-slot` it also reports `baselines`, a warning when a baseline of
 that pool no longer fits this Mac. The shared check also exits 1 if `FleetShutdown` contains any entry
 or cannot be verified as a directory owned by this user with mode `0700`.
@@ -167,6 +167,7 @@ may run meanwhile. Each finding says what is there and what to do next, with the
 | `pool_record_damaged` | fail | A pool slot is marked occupied without a record Tether can read. |
 | `pool_record_foreign` | warning | A worker of none of this file's slots occupies a pool slot. That is right when several share the pool. |
 | `pool_entries` | warning | The pool folder holds things that are not Tether's. They are counted, not named. |
+| `simulator_sandbox` | ok, warning or fail | Only for a file with [simulators in a sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox). Fail: this Mac lacks the library or cannot compile the profile. Warning: the slot's last simulator was not in its sandbox, and why. |
 | `workers_file`, `pool`, `pool_records` | fail | The workers file, the pool or its records cannot be read. |
 
 `supervisor` says whether one runs, and `slots` lists the slots that fit their records. The check
@@ -596,6 +597,9 @@ Apple silicon, which runs `arm64-v8a` native code only, and `abi_x86_64` one on 
 with an Intel or AMD processor whose image runs no ARM code. Both come from the same measurement as
 the `abi` trait. Android requires a
 configured hinge and a second display or display region for `foldable`.
+`sandboxed` requires a [sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) on every
+boot. A running simulator has passed this boot's check. A simulator that is off or still to be
+created must pass before use. Apps can still reach the network.
 See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 
 Use `--capabilities agents_only` to restrict a job to automation hosts that

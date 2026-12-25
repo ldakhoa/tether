@@ -64,19 +64,23 @@ final class FleetSimulatorSeed: Sendable {
         }
     }
 
-    /// The new simulator, made from the copy. The copy is gone afterwards, also after an error.
-    func create(name: String) async throws -> DeviceDescriptor {
+    /// Retain the offline set only if its apps are needed for first boot.
+    func create(name: String) async throws -> (DeviceDescriptor, FleetSavedApps?) {
+        let device: DeviceDescriptor
+        let apps: FleetSavedApps?
         do {
-            let device = try await importing(source, directory, name)
+            let folder = directory.appending(path: source.rawValue, directoryHint: .isDirectory)
+            apps = try FleetSavedApps(device: folder)
+            device = try await importing(source, directory, name)
             guard device.id != source else {
                 throw DeviceError.operationFailed("The new Fleet simulator has the ID of the saved one. Inspect the device set.")
             }
-            try await discard()
-            return device
         } catch {
-            try? await discard()
+            try await discard()
             throw error
         }
+        if apps == nil { try await discard() }
+        return (device, apps)
     }
 
     /// Removes the copy, which no process has started. Does nothing when there is none.
@@ -102,6 +106,42 @@ final class FleetSimulatorSeed: Sendable {
 }
 
 extension FleetSimulatorSeed {
+    /// Drops the app registry that came with the saved device.
+    ///
+    /// LaunchServices keeps the absolute data folder of every app and extension, the system's own
+    /// included. A copy that boots with that registry starts Safari and the widgets on the folder
+    /// of the simulator the version was saved from, which every copy would then share. Without the
+    /// files, iOS builds the registry again on the first boot, from the copy's own containers.
+    /// Only for the shutdown clone, through its bound data directory.
+    /// - Returns: How many files there were. None means that this iOS keeps the registry elsewhere.
+    @discardableResult static func forgetAppRegistry(in data: Int32) throws -> Int {
+        let fd = openat(data, "var/db/lsd", O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        if fd < 0, errno == ENOENT { return 0 }
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        guard let stream = fdopendir(fd) else {
+            close(fd)
+            throw POSIXError(.EIO)
+        }
+        defer { closedir(stream) }
+        var stores: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw POSIXError(.EIO) }
+                break
+            }
+            let count = Int(entry.pointee.d_namlen)
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(bytes: $0.prefix(count), encoding: .utf8) }
+            if let name, name.hasSuffix(".csstore") { stores.append(name) }
+        }
+        for name in stores {
+            var info = stat()
+            guard fstatat(dirfd(stream), name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == geteuid(), unlinkat(dirfd(stream), name, 0) == 0 else { throw POSIXError(.EIO) }
+        }
+        return stores.count
+    }
+
     // CoreSimulator clones the system's Managed Settings index with absolute URLs.
     // On first boot it can recreate the original simulator's deleted data folder.
     // Only edit the shutdown clone, through its bound data directory. Never open

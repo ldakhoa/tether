@@ -64,6 +64,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) NSUInteger integratedScreenCount;
 /// The device's data folder on the Mac (…/CoreSimulator/Devices/<UDID>/data), when known.
 @property (nonatomic, readonly, copy, nullable) NSString *dataPath;
+/// Where the device's system log goes on the Mac (…/Logs/CoreSimulator/<UDID>), when known.
+@property (nonatomic, readonly, copy, nullable) NSString *logPath;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -95,6 +97,10 @@ NS_SWIFT_SENDABLE
 /// Boots headless and outliving this process. `completion` runs when CoreSimulator reports the
 /// device booted, which is earlier than "ready to use".
 - (void)bootWithCompletion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// The same, with variables for the device's `launchd_sim`, which hands them on to every program
+/// it starts.
+- (void)bootWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment
+                 completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion NS_SWIFT_NAME(boot(environment:completion:));
 - (void)shutdownWithCompletion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 
 /// Bundle identifier to the installed app's info dictionary. Blocks while CoreSimulator answers.
@@ -468,5 +474,14 @@ NS_SWIFT_SENDABLE
 /// and `TSBTraceEnd` then does nothing.
 FOUNDATION_EXPORT uint64_t TSBTraceBegin(void);
 FOUNDATION_EXPORT void TSBTraceEnd(const char *stage, uint64_t begun);
+
+/// The profile as this Mac's kernel takes it. macOS has the compiler, but documents neither it nor
+/// the language of profiles; the error says what is wrong with the profile, or that this macOS
+/// has no such compiler.
+FOUNDATION_EXPORT NSData *_Nullable TSBCompileSandboxProfile(NSString *profile, NSError **error);
+
+/// Whether the kernel has the process in a sandbox: 1 yes, 0 no, -1 when it cannot be told
+/// (the process is gone, or this macOS lacks the function).
+FOUNDATION_EXPORT int TSBProcessIsSandboxed(pid_t pid);
 
 NS_ASSUME_NONNULL_END

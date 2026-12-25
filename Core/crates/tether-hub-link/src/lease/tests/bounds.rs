@@ -157,11 +157,12 @@ async fn one_hold_copies_only_so_much_to_its_device() {
     let store = Store::new(folder.path().join("lease"), plenty());
     entry(&store, "a.mov", 2 * GIB).await;
     // A copy the Mac declined, or never asked about, does not count.
-    let declined = device(Code::Declined);
-    let fixture = fixture_with(store.clone(), Some(declined), files(), STALL).await;
-    for _ in 0..6 {
-        let (_, answer) = ask(&fixture.opener, add("a.mov")).await;
-        assert_eq!(answer.code, Code::Declined);
+    for refusal in [Code::Declined, Code::SandboxMedia] {
+        let fixture = fixture_with(store.clone(), Some(device(refusal)), files(), STALL).await;
+        for _ in 0..6 {
+            let (_, answer) = ask(&fixture.opener, add("a.mov")).await;
+            assert_eq!(answer.code, refusal);
+        }
     }
     let copies = device(Code::Ok);
     let fixture = fixture_with(store, Some(copies.clone()), files(), STALL).await;

@@ -75,6 +75,7 @@ final class FleetOpenSlot: FleetWorkerSlot {
     func guestStopped() async -> Bool { await offered?.guestStopped() ?? false }
     func guestProcesses() async -> [pid_t] { await offered?.guestProcesses() ?? [] }
     func flushGuest() async throws { try await made?.flushGuest() }
+    func checkSandbox() async { await made?.checkSandbox() }
 
     func devices() async throws -> [DeviceDescriptor] {
         try await offered?.devices().map { Self.row($0, of: id) } ?? []

@@ -35,6 +35,278 @@ struct FleetSimulatorSlotTests {
         #expect(try await source.devices().allSatisfy { $0.id != id })
     }
 
+    /// What the sandbox of a slot's simulator says, and what the slot reported.
+    private final class Sandbox: Sendable {
+        let failure = Mutex<SimulatorSandboxFailure?>(nil)
+        let passed = Mutex<[DeviceID]>([])
+        let reports = Mutex<[(DeviceID, SimulatorSandboxFailure, Bool)]>([])
+        var slot: FleetSlotSandbox {
+            FleetSlotSandbox(
+                failure: { [self] _ in failure.withLock { $0 } },
+                passed: { [self] id in passed.withLock { $0.append(id) } },
+                report: { [self] id, failure, wasRunning in reports.withLock { $0.append((id, failure, wasRunning)) } }
+            )
+        }
+    }
+
+    @Test func refusingAConcurrentSessionDuringBootDoesNotLoseTheSimulator() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        let id = provider.created.id
+        await source.beforeReturningBoot {
+            sandbox.failure.withLock { $0 = .testNotRun }
+            await provider.checkSandbox()
+            await #expect(throws: DeviceError.self) { try await provider.openSession(for: id) }
+            await #expect(throws: DeviceError.self) { try await provider.boot(id) }
+            #expect(await source.opened == nil)
+            #expect(sandbox.passed.withLock { $0.isEmpty })
+            sandbox.failure.withLock { $0 = nil }
+        }
+        try await provider.boot(id)
+        #expect(sandbox.passed.withLock { $0 } == [id])
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        let session = try await provider.openSession(for: id)
+        await session.invalidate()
+        try await provider.retire()
+    }
+
+    @Test func aColdLeaseKeepsItsOfferedCapabilitiesUntilTheBootIsChecked() async throws {
+        let source = DelayedInventory(loseReply: false)
+        await source.offerSandbox()
+        let sandbox = Sandbox()
+        let slot = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        let id = slot.created.id
+        let offered = try #require(try await slot.devices().first)
+        #expect(offered.state == .shutdown)
+        #expect(offered.inventoryCapabilities == [.sandboxed, .display])
+        await source.beforeReturningBoot {
+            for phase in [DeviceState.booting, .booted] {
+                await source.report(phase)
+                let starting = try #require(try await slot.devices().first)
+                #expect(starting.state == .booting)
+                #expect(starting.inventoryCapabilities == offered.inventoryCapabilities)
+                await #expect(throws: DeviceError.self) { try await slot.openSession(for: id) }
+            }
+            await source.report(nil)
+        }
+        try await slot.boot(id)
+        let checked = try #require(try await slot.devices().first)
+        #expect(checked.state == .booted)
+        #expect(checked.inventoryCapabilities == offered.inventoryCapabilities)
+        await source.report(.shuttingDown)
+        let stopping = try #require(try await slot.devices().first)
+        #expect(stopping.state == .shuttingDown)
+        #expect(stopping.inventoryCapabilities == offered.inventoryCapabilities)
+        // A running simulator outside the slot's boot must supply its own evidence.
+        await source.report(.booted)
+        #expect(try await slot.devices().first?.inventoryCapabilities == [.logs, .display])
+        await source.report(nil)
+        try await slot.retire()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func completingTheCheckPublishesReadinessWithoutAnotherSourceReport() async throws {
+        let source = DelayedInventory(loseReply: false, silent: true)
+        await source.offerSandbox()
+        let slot = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: Sandbox().slot, syncs: { false }
+        )
+        var changes = slot.deviceChanges().makeAsyncIterator()
+        try await slot.boot(slot.created.id)
+        let ready = try #require(await changes.next()?.first)
+        #expect(ready.id == slot.created.id)
+        #expect(ready.state == .booted)
+        #expect(ready.inventoryCapabilities == [.sandboxed, .display])
+        try await slot.retire()
+    }
+
+    @Test func checkingAnAlreadyBootedSimulatorDoesNotReportAnotherStart() async throws {
+        let source = DelayedInventory(loseReply: false)
+        await source.offerSandbox()
+        let slot = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: Sandbox().slot, syncs: { false }
+        )
+        let id = slot.created.id
+        try await slot.boot(id)
+        await source.beforeReturningBoot {
+            let running = try #require(try await slot.devices().first)
+            #expect(running.state == .booted)
+            #expect(running.inventoryCapabilities == [.sandboxed, .display])
+        }
+        try await slot.boot(id)
+        try await slot.retire()
+    }
+
+    @Test func aCancelledBootWithdrawsTheDeviceAndRetriesAFailedShutdown() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        await source.failNextShutdown()
+        await source.beforeReturningBoot {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let boot = Task { try await provider.boot(provider.created.id) }
+        await #expect(throws: CancellationError.self) { try await boot.value }
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .booted)
+        #expect(sandbox.passed.withLock { $0.isEmpty })
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        await provider.checkSandbox()
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        try await provider.retire()
+    }
+
+    @Test func cancellingDuringStartCleansUpWithoutReportingASandboxProblem() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        await source.failBoot(with: CancellationError(), afterPowerOn: true)
+        await #expect(throws: CancellationError.self) { try await provider.boot(provider.created.id) }
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(sandbox.passed.withLock { $0.isEmpty })
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        try await provider.retire()
+    }
+
+    @Test func aBootErrorAfterCancellationShutsDownWithoutASandboxAlert() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        await source.beforeReturningBoot {
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw DeviceError.operationFailed("Boot interrupted")
+        }
+        let boot = Task { try await provider.boot(provider.created.id) }
+        await #expect(throws: DeviceError.self) { try await boot.value }
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(sandbox.passed.withLock { $0.isEmpty })
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        try await provider.retire()
+    }
+
+    @Test func aLateClaimRefusalWithdrawsTheSimulatorWithoutASandboxAlert() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let syncs = Mutex(false)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot,
+            syncs: { syncs.withLock { $0 } }
+        )
+        await source.beforeReturningBoot { syncs.withLock { $0 = true } }
+        await #expect(throws: DeviceError.self) { try await provider.boot(provider.created.id) }
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(sandbox.passed.withLock { $0.isEmpty })
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+        try await provider.retire()
+    }
+
+    @Test func aSimulatorThatLeavesItsSandboxIsTakenFromItsHolderAndShutDown() async throws {
+        let source = FakeBackend(devices: [])
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        let id = provider.created.id
+        try await provider.warmUp()
+        await provider.checkSandbox()
+        #expect(try await provider.devices().first?.state == .booted)
+        #expect(await provider.guestStopped() == false)
+
+        var changes = provider.deviceChanges().makeAsyncIterator()
+        #expect(await changes.next()?.count == 1)
+        sandbox.failure.withLock { $0 = .processOutside }
+        await provider.checkSandbox()
+        while let rows = await changes.next(), !rows.isEmpty {}
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(throws: DeviceError.self) { try provider.verifyForClaim(warm: true) }
+        await #expect(throws: DeviceError.self) { try await provider.openSession(for: id) }
+        await #expect(throws: DeviceError.self) { try await provider.boot(id) }
+        // The worker retires it as one that stopped by itself.
+        #expect(await provider.guestStopped())
+        // It is told once, and nothing brings it back.
+        sandbox.failure.withLock { $0 = nil }
+        await provider.checkSandbox()
+        #expect(try await provider.devices().isEmpty)
+        let reports = sandbox.reports.withLock { $0 }
+        #expect(reports.count == 1)
+        #expect(reports.first?.0 == id && reports.first?.1 == .processOutside && reports.first?.2 == true)
+        try await provider.retire()
+        #expect(try await source.devices().isEmpty)
+    }
+
+    @Test func aSimulatorThatFailsTheCheckOfItsStartIsNeverOffered() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        await source.failBoot(with: SimulatorSandboxFailure.testReached)
+        await #expect(throws: SimulatorSandboxFailure.testReached) { try await provider.warmUp() }
+        #expect(sandbox.passed.withLock { $0.isEmpty })
+        #expect(try await provider.devices().isEmpty)
+        await #expect(throws: DeviceError.self) { try await provider.boot(provider.created.id) }
+        let reports = sandbox.reports.withLock { $0 }
+        #expect(reports.count == 1 && reports.first?.1 == .testReached && reports.first?.2 == false)
+        try await provider.retire()
+        #expect(await source.deletions == 1)
+    }
+
+    @Test func aTimeoutAfterPowerOnWithdrawsTheUncheckedSimulator() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        // A failure before power on leaves the slot available for the usual repair.
+        await source.failBoot(with: DeviceError.operationFailed("No device data"))
+        await #expect(throws: DeviceError.self) { try await provider.boot(provider.created.id) }
+        #expect(try await provider.devices().first?.state == .shutdown)
+        #expect(sandbox.reports.withLock { $0.isEmpty })
+
+        await source.failBoot(with: DeviceError.operationFailed("Home screen timed out"), afterPowerOn: true)
+        await #expect(throws: DeviceError.self) { try await provider.boot(provider.created.id) }
+        #expect(try await source.devices().first?.state == .shutdown)
+        #expect(try await provider.devices().isEmpty)
+        #expect(throws: DeviceError.self) { try provider.verifyForClaim(warm: true) }
+        await provider.checkSandbox()
+        let reports = sandbox.reports.withLock { $0 }
+        #expect(reports.count == 1 && reports.first?.1 == .testNotRun && reports.first?.2 == false)
+        try await provider.retire()
+        #expect(await source.deletions == 1)
+    }
+
+    @Test func aFailedSandboxCheckWhenOpeningImmediatelyTakesTheSimulatorOutOfService() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let sandbox = Sandbox()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", sandbox: sandbox.slot, syncs: { false }
+        )
+        try await provider.warmUp()
+        await source.failSession(with: SimulatorSandboxFailure.testNotRun)
+        await #expect(throws: SimulatorSandboxFailure.testNotRun) { try await provider.openSession(for: provider.created.id) }
+        #expect(try await provider.devices().isEmpty)
+        #expect(try await source.devices().first?.state == .shutdown)
+        await provider.checkSandbox()
+        let reports = sandbox.reports.withLock { $0 }
+        #expect(reports.count == 1 && reports.first?.1 == .testNotRun && reports.first?.2 == true)
+        try await provider.retire()
+    }
+
     @Test func lateSessionCannotSurviveRetirement() async throws {
         let source = DelayedInventory(loseReply: false)
         let provider = try await FleetSimulatorSlot.create(
@@ -616,11 +888,30 @@ private actor DelayedInventory: DeviceBackend {
     private var stale: [DeviceDescriptor]?
     private(set) var deletions = 0
 
-    init(loseReply: Bool) { self.loseReply = loseReply }
+    private let silent: Bool
+
+    init(loseReply: Bool, silent: Bool = false) {
+        self.loseReply = loseReply
+        self.silent = silent
+    }
 
     func catalog() async throws -> DeviceCatalog { try await backend.catalog() }
+    private var hasSandbox = false
+    private var phase: DeviceState?
+
+    func offerSandbox() { hasSandbox = true }
+    func report(_ phase: DeviceState?) { self.phase = phase }
+
+    private func inventory(_ device: DeviceDescriptor) -> DeviceDescriptor {
+        guard hasSandbox else { return device }
+        var row = device
+        row.state = phase ?? device.state
+        row.inventoryCapabilities = phase == nil ? [.sandboxed, .display] : [.logs, .display]
+        return row
+    }
+
     func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
-        try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        inventory(try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID))
     }
 
     func devices() async throws -> [DeviceDescriptor] {
@@ -628,7 +919,7 @@ private actor DelayedInventory: DeviceBackend {
             self.stale = nil
             return stale
         }
-        return try await backend.devices()
+        return try await backend.devices().map(inventory)
     }
 
     func deleteDevice(_ id: DeviceID) async throws {
@@ -638,21 +929,38 @@ private actor DelayedInventory: DeviceBackend {
         if loseReply { throw DeviceError.operationFailed("Lost delete acknowledgement") }
     }
 
-    nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { backend.deviceChanges() }
-    private var interruptBoot: (@Sendable () async -> Void)?
+    nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
+        silent ? AsyncStream { _ in } : backend.deviceChanges()
+    }
+    private var interruptBoot: (@Sendable () async throws -> Void)?
 
-    func beforeReturningBoot(_ body: @escaping @Sendable () async -> Void) {
+    func beforeReturningBoot(_ body: @escaping @Sendable () async throws -> Void) {
         interruptBoot = body
     }
 
+    private var bootFailure: (error: any Error, afterPowerOn: Bool)?
+    func failBoot(with error: any Error, afterPowerOn: Bool = false) { bootFailure = (error, afterPowerOn) }
+    private var sessionFailure: (any Error)?
+    func failSession(with error: any Error) { sessionFailure = error }
+
     func boot(_ id: DeviceID) async throws {
+        if let bootFailure, !bootFailure.afterPowerOn { throw bootFailure.error }
         try await backend.boot(id)
+        if let bootFailure { throw bootFailure.error }
         let callback = interruptBoot
         interruptBoot = nil
-        await callback?()
+        try await callback?()
     }
 
-    func shutdown(_ id: DeviceID) async throws { try await backend.shutdown(id) }
+    private var shutdownFails = false
+    func failNextShutdown() { shutdownFails = true }
+    func shutdown(_ id: DeviceID) async throws {
+        if shutdownFails {
+            shutdownFails = false
+            throw DeviceError.operationFailed("Shutdown not acknowledged")
+        }
+        try await backend.shutdown(id)
+    }
     private(set) var opened: FakeSession?
     private var interrupt: (@Sendable (FakeSession) async -> Void)?
 
@@ -661,6 +969,7 @@ private actor DelayedInventory: DeviceBackend {
     }
 
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        if let sessionFailure { throw sessionFailure }
         let session = try #require(try await backend.openSession(for: id) as? FakeSession)
         opened = session
         let callback = interrupt

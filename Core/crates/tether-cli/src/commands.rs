@@ -866,6 +866,8 @@ struct FleetWorker {
     baseline_pin: Option<String>,
     /// The rules for a device that is made once a booking asks for one.
     create: Option<String>,
+    /// The ports of `--fleet-simulator-sandbox`, empty for none; `None` without a sandbox.
+    sandbox: Option<String>,
 }
 
 /// What a Mac offers for a device an agent holds means nothing while agents are kept out, and
@@ -901,6 +903,33 @@ fn check_hold_extras(p: &Parsed, worker: &FleetWorker) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// `--fleet-simulator-sandbox` with its ports, checked: an empty text for none.
+fn simulator_sandbox(p: &Parsed) -> Result<Option<String>, String> {
+    let ports = p.value("fleet-simulator-sandbox-ports");
+    if !p.has("fleet-simulator-sandbox") {
+        return match ports {
+            Some(_) => {
+                Err("--fleet-simulator-sandbox-ports needs --fleet-simulator-sandbox".into())
+            }
+            None => Ok(None),
+        };
+    }
+    // A baseline's platform is known once it is read.
+    let creates = (p.value("fleet-create"))
+        .and_then(|rules| tether_hub_link::creation::Rules::parse(rules).ok())
+        .is_some_and(|rules| rules.ios());
+    if p.has("fleet-prepare")
+        || !(creates || p.value("fleet-simulator").is_some() || p.value("fleet-baseline").is_some())
+    {
+        return Err("--fleet-simulator-sandbox needs a worker that makes a simulator: --fleet-simulator, --fleet-baseline or a --fleet-create that allows iOS, without --fleet-prepare".into());
+    }
+    if let Some(list) = ports {
+        tether_hub_link::lease::port_list::PortList::parse(list)
+            .map_err(|problem| format!("--fleet-simulator-sandbox-ports: {problem}"))?;
+    }
+    Ok(Some(ports.unwrap_or_default().to_owned()))
 }
 
 fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
@@ -950,6 +979,7 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
             return Err("--fleet-create starts without a device: omit --fleet-prepare, --fleet-worker-warm and --fleet-worker-idle".into());
         }
     }
+    let sandbox = simulator_sandbox(p)?;
     if let Some(path) = p.value("fleet-worker-pool") {
         if count == 0 {
             return Err(
@@ -1074,6 +1104,7 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
         emulator_hardware: None,
         baseline_pin: None,
         create: create.map(str::to_owned),
+        sandbox,
     };
     if let (Some(id), Some(pool)) = (baseline, p.value("fleet-worker-pool")) {
         let selected = Baseline::load(Path::new(pool), id)?;
@@ -1082,6 +1113,9 @@ fn check_agents_only(p: &Parsed) -> Result<FleetWorker, String> {
                 return Err("An iOS baseline cannot be used with --android-only.".into());
             }
             Platform::Ios => worker.simulator = Some(selected.spec().to_owned()),
+            Platform::Android if worker.sandbox.is_some() => {
+                return Err("--fleet-simulator-sandbox is for iOS simulators, and this is an Android baseline.".into());
+            }
             Platform::Android => {
                 worker.emulator = Some(selected.spec().to_owned());
                 worker.emulator_hardware = selected.hardware().argument();
@@ -1331,6 +1365,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_emulator_hardware: worker.emulator_hardware,
         fleet_baseline_pin: worker.baseline_pin,
         fleet_create: worker.create,
+        fleet_simulator_sandbox: worker.sandbox,
         fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
         fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
         fleet_prepare: p.has("fleet-prepare"),
@@ -1585,6 +1620,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_emulator_hardware: worker.emulator_hardware,
             fleet_baseline_pin: worker.baseline_pin,
             fleet_create: worker.create,
+            fleet_simulator_sandbox: worker.sandbox,
             fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
             fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
             fleet_worker_warm: p.has("fleet-worker-warm"),
@@ -1675,6 +1711,8 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-emulator",
     "fleet-baseline",
     "fleet-create",
+    "fleet-simulator-sandbox",
+    "fleet-simulator-sandbox-ports",
     "fleet-worker-idle",
     "recover-simulators",
     "real-devices",
@@ -4111,6 +4149,15 @@ pub static COMMANDS: &[Cmd] = &[
                 "rules",
                 "Start without a device and make one these rules allow when a booking asks for it. tether-fleet passes the rules of a create target. Requires --fleet-worker-pool and --fleet-agents-only.",
             ),
+            Opt::flag(
+                "fleet-simulator-sandbox",
+                "Run the simulator this worker makes in a sandbox of macOS, which keeps its apps from this account's files and other programs; it is not offered when it is not inside. tether-fleet passes it for a target with a sandbox.",
+            ),
+            Opt::value(
+                "fleet-simulator-sandbox-ports",
+                "list",
+                "The ports of this Mac's localhost that apps in the sandbox reach, such as 8081,3000-3010. None without it.",
+            ),
             Opt::value(
                 "fleet-baseline",
                 "name@version[#digest]",
@@ -4967,6 +5014,15 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "fleet-create",
                 "rules",
                 "Start without a device and make one these rules allow when a booking asks for it. tether-fleet passes the rules of a create target. Requires --fleet-worker-pool and --fleet-agents-only.",
+            ),
+            Opt::flag(
+                "fleet-simulator-sandbox",
+                "Run the simulator this worker makes in a sandbox of macOS, which keeps its apps from this account's files and other programs; it is not offered when it is not inside. tether-fleet passes it for a target with a sandbox.",
+            ),
+            Opt::value(
+                "fleet-simulator-sandbox-ports",
+                "list",
+                "The ports of this Mac's localhost that apps in the sandbox reach, such as 8081,3000-3010. None without it.",
             ),
             Opt::value(
                 "fleet-baseline",
@@ -7673,8 +7729,26 @@ mod tests {
         };
         assert_eq!(host.fleet_create.as_deref(), Some(rules));
         assert!(host.fleet_simulator.is_none() && host.fleet_baseline_pin.is_none());
+        assert_eq!(host.fleet_simulator_sandbox, None);
+        let (sandbox, ports) = (
+            "--fleet-simulator-sandbox",
+            "--fleet-simulator-sandbox-ports",
+        );
+        for (extra, wanted) in [(&[sandbox][..], ""), (&[sandbox, ports, "8081"], "8081")] {
+            let args = [&waiting[..], extra].concat();
+            let Action::Serve(host) = built("serve", &args).unwrap().action else {
+                panic!()
+            };
+            assert_eq!(host.fleet_simulator_sandbox.as_deref(), Some(wanted));
+        }
+        let pixels = r#"{"platform":"android","models":["*"],"os":["*"]}"#;
+        let pixels = [&waiting[..waiting.len() - 1], &[pixels, sandbox]].concat();
+        assert!(built("serve", &pixels).is_err());
+        assert!(built("serve", &[sandbox]).is_err());
         for extra in [
-            &["--fleet-baseline", "test@1"][..],
+            &[ports, "8081"][..],
+            &[sandbox, ports, "80"],
+            &["--fleet-baseline", "test@1"],
             &["--fleet-worker-warm", "--fleet-worker-idle", "1m"],
             &["--fleet-worker-idle", "1m"],
             &["--android-only"],
@@ -8584,6 +8658,7 @@ mod tests {
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
                 fleet_create: None,
+                fleet_simulator_sandbox: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -9161,6 +9236,7 @@ mod tests {
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
                 fleet_create: None,
+                fleet_simulator_sandbox: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -9238,6 +9314,7 @@ mod tests {
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
                 fleet_create: None,
+                fleet_simulator_sandbox: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,

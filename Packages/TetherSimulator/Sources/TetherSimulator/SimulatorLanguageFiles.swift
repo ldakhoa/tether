@@ -93,13 +93,16 @@ extension SimulatorSession: LocaleSession {
                 throw DeviceError.operationFailed("Could not change the language of \(device.name): \(output.failureMessage)")
             }
         }
-        try await restartSpringBoard()
+        do {
+            try await restartSpringBoard()
+        } catch DeviceError.operationFailed(let reason) {
+            throw DeviceError.operationFailed("The language was saved. " + reason)
+        }
         return LocaleChange(restarted: ["the home screen"], runningAppsFollow: false)
     }
 
-    /// Restarts SpringBoard and waits until a new one is running, so the home screen and Settings
-    /// show the language when the call returns.
-    private func restartSpringBoard() async throws {
+    /// Restarts the home screen on this simulator so it picks up a language or app change.
+    func restartSpringBoard() async throws {
         let udid = device.id.rawValue
         let service = SimulatorLocales.springBoardService
         func currentPID() async -> Int? {
@@ -107,9 +110,11 @@ extension SimulatorSession: LocaleSession {
             return SimulatorLocales.processID(fromPrint: output.standardOutput)
         }
         let before = await currentPID()
+        try Task.checkCancellation()
+        try checkOpen()
         let output = try await simctl.run(["spawn", udid, "launchctl", "kickstart", "-k", service], timeout: .seconds(30))
         guard output.succeeded else {
-            throw DeviceError.operationFailed("The language was saved, but the home screen of \(device.name) did not restart: \(output.failureMessage)")
+            throw DeviceError.operationFailed("The home screen of \(device.name) did not restart: \(output.failureMessage)")
         }
         guard before != nil else {
             try await Task.sleep(for: .seconds(8))
@@ -167,6 +172,7 @@ extension SimulatorSession: AppFilesSession {
         guard data.succeeded, dataPath.hasPrefix("/") else {
             throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name), so it has no files to show. Install it first.")
         }
+        try refuseLinks(dataPath)
         guard let group = SimulatorAppActions.trimmed(group) else { return LocalAppContainer(root: URL(filePath: dataPath)) }
         let listing = try await simctl.run(["get_app_container", udid, bundleID, "groups"], timeout: .seconds(30))
         let groups = listing.succeeded ? SimulatorUserDefaults.groups(inListing: listing.standardOutput) : []
@@ -177,6 +183,7 @@ extension SimulatorSession: AppFilesSession {
                     + (known.isEmpty ? " It belongs to no app group." : " Its app groups: \(known.joined(separator: ", ")).")
             )
         }
+        try refuseLinks(found.path)
         return LocalAppContainer(root: URL(filePath: found.path))
     }
 

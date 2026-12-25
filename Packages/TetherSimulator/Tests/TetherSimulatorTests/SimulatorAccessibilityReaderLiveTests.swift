@@ -69,7 +69,7 @@ struct SimulatorAccessibilityReaderLiveTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let app = try await AccessibilityFixtureApp.build(in: directory)
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         let result: Result<Void, any Error>
         do {
             try await session.installApp(at: app)

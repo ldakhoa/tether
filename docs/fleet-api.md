@@ -4656,10 +4656,13 @@ ask, from the conditions behind the [alerts](fleet-alerts.md#alerts), and works 
 (`device.lost` after an hour). `pool.below-target` and `device.foreign` stay until the pool's
 supervisor says that they are over.
 
-`kind` is the name of an alert, or one of four that raise none: `mac.drained` (`count` bookings wait
+`kind` is the name of an alert, or one of five that raise none: `mac.drained` (`count` bookings wait
 on the paused Mac), `device.unavailable`, `alert.failed` (`label` is the destination's name) and
 `host.refused`, [something a Mac does not trust](fleet-troubleshooting.md#what-a-host-refuses-to-trust)
-(`reason` is `adb-server`, `folder-open` or `device-set`).
+(`reason` is `adb-server`, `folder-open` or `device-set`), and `simulator.sandbox-failed`, a
+simulator that was not [in its sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) and is
+not offered. The `reason` field explains the failure. A successful check clears the warning for
+that pool target or for the individual worker that reported it. Both expire after a day.
 
 **Callers:** admin, operations token.
 
@@ -4684,7 +4687,7 @@ on the paused Mac), `device.unavailable`, `alert.failed` (`label` is the destina
 | items[].file | string\|null | The settings file that was refused. |
 | items[].pool | string\|null | The random id of the worker pool it is about. `host_id` is then the worker that said so. |
 | items[].slot | integer\|null | The slot in that pool. |
-| items[].baseline | string\|null | The baseline whose started devices are missing, or the `create` target whose open slots are, for `pool.below-target`. |
+| items[].baseline | string\|null | The baseline whose started devices are missing, or the `create` target whose open slots are, for `pool.below-target`; the target whose simulator failed for `simulator.sandbox-failed`. |
 | items[].count | integer\|null | Bookings, GiB free, days left or missing devices, by `kind`. |
 | items[].reason | string\|null | Why, as the Mac or the hub says it. |
 | items[].since | integer\|null | Since when, in seconds since 1970; `null` when the hub does not know. |

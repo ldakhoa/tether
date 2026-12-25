@@ -321,6 +321,66 @@ struct SimulatorBootStateTests {
         #expect(SimulatorBootState.bootTime(dataPath: data.path) == "1796305843")
         #expect(SimulatorBootState.bootTime(dataPath: data.appending(path: "missing").path) == nil)
     }
+
+    @Test func aLinkedDeviceSetKeepsTheBootTimeButLinksInsideItAreRefused() throws {
+        let folder = temporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: folder) }
+        let actual = folder.appending(path: "storage/Devices", directoryHint: .isDirectory)
+        let link = folder.appending(path: "CoreSimulator")
+        let id = UUID().uuidString
+        let device = actual.appending(path: id, directoryHint: .isDirectory)
+        let run = device.appending(path: "data/var/run", directoryHint: .isDirectory)
+        try manager.createDirectory(at: run, withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: link, withDestinationURL: actual.deletingLastPathComponent())
+        let plist = ["SIMULATOR_BOOT_TIME": "1796305843"]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: run.appending(path: "launchd_bootstrap.plist"))
+        let data = link.appending(path: "Devices/\(id)/data")
+        #expect(SimulatorBootState.bootTime(dataPath: data.path) == "1796305843")
+        #expect(SimulatorSharedCache.bootDate(dataPath: data.path) != nil)
+        let audio = run.appending(path: "simulatoraudio/audiosettings.plist")
+        try manager.createDirectory(at: audio.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["sim_volume": 60], format: .binary, options: 0).write(to: audio)
+        let settings = SimulatorVolume.settingsFile(dataPath: data.path)
+        #expect(SimulatorVolume.level(settingsFile: settings) == 0.6)
+
+        let other = actual.appending(path: UUID().uuidString)
+        try manager.createSymbolicLink(at: other, withDestinationURL: device)
+        #expect(SimulatorBootState.bootTime(dataPath: other.appending(path: "data").path) == nil)
+        let original = device.appending(path: "original")
+        try manager.moveItem(at: device.appending(path: "data"), to: original)
+        try manager.createSymbolicLink(at: device.appending(path: "data"), withDestinationURL: original)
+        #expect(SimulatorBootState.bootTime(dataPath: data.path) == nil)
+        #expect(SimulatorSharedCache.bootDate(dataPath: data.path) == nil)
+        #expect(SimulatorVolume.level(settingsFile: settings) == nil)
+        #expect(SimulatorVolume.level(settingsFile: SimulatorVolume.settingsFile(dataPath: data.path)) == nil)
+    }
+
+    @Test func onlyBoundedRegularFilesCanDescribeABoot() throws {
+        let folder = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let run = folder.appending(path: "var/run", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let file = run.appending(path: "launchd_bootstrap.plist")
+        let original = folder.appending(path: "source.plist")
+        let plist = ["SIMULATOR_BOOT_TIME": "1796305843"]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: original)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: original)
+        #expect(SimulatorBootState.bootTime(dataPath: folder.path) == nil)
+        #expect(SimulatorSharedCache.bootDate(dataPath: folder.path) == nil)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.copyItem(at: original, to: file)
+        let link = folder.appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: run)
+        #expect(SimulatorStateFile.contents(of: link.appending(path: file.lastPathComponent)) == nil)
+        #expect(SimulatorStateFile.contents(of: run) == nil)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: UInt64(SimulatorStateFile.maximumSize + 1))
+        try handle.close()
+        #expect(SimulatorStateFile.contents(of: file) == nil)
+        #expect(SimulatorSharedCache.bootDate(dataPath: folder.path) == nil)
+    }
 }
 
 func temporaryDirectory() -> URL {

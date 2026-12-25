@@ -65,6 +65,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)simulateMemoryWarning;
 /// NSString or NSURL, depending on the CoreSimulator version.
 - (nullable id)dataPath;
+- (nullable id)logPath;
 - (void)sendAccessibilityRequestAsync:(id)request completionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(id _Nullable response))handler;
 /// A send right to a Mach service in the simulator's bootstrap namespace.
 - (mach_port_t)lookup:(NSString *)serviceName error:(NSError **)error;

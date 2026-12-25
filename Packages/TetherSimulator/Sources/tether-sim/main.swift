@@ -28,7 +28,11 @@ private final class FrameSamples: Sendable {
 }
 
 let usage = """
-    usage: tether-sim <command> [arguments]
+    usage: tether-sim [--sandbox[=<ports>]] <command> [arguments]
+
+      --sandbox boots the simulator in a sandbox and refuses one that is not in it; <ports> are the
+      ports of this Mac's loopback address that apps on it may open, such as 8081,3000-3010. Give it
+      with every command for that simulator.
 
       list                                     every available simulator
       watch-devices [seconds]                  print the device list whenever it changes
@@ -112,7 +116,15 @@ func number(_ index: Int, _ arguments: [String]) throws -> Double {
     return value
 }
 
-let backend = SimulatorBackend()
+var words = Array(CommandLine.arguments.dropFirst())
+let sandbox: SimulatorSandbox? = {
+    guard let option = words.first, option == "--sandbox" || option.hasPrefix("--sandbox=") else { return nil }
+    words.removeFirst()
+    guard let ports = option == "--sandbox" ? [] : SimulatorSandbox.ports(from: String(option.dropFirst("--sandbox=".count))) else { fail(usage) }
+    let directory = Tether.applicationSupportDirectory.appending(path: "SimulatorSandbox", directoryHint: .isDirectory)
+    return SimulatorSandbox(ports: ports, directory: directory)
+}()
+let backend = SimulatorBackend(sandbox: sandbox)
 let registry = DeviceRegistry(backends: [backend])
 
 func resolve(_ query: String) async throws -> DeviceDescriptor {
@@ -900,7 +912,7 @@ func parseSetting(_ name: String, _ value: String) throws -> DeviceSetting {
 }
 
 do {
-    try await run(Array(CommandLine.arguments.dropFirst()))
+    try await run(words)
 } catch is UsageError {
     fail(usage)
 } catch {

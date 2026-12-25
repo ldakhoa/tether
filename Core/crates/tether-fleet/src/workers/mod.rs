@@ -15,6 +15,7 @@ mod plan;
 pub(crate) mod recover;
 mod removing;
 mod run;
+pub(crate) mod sandbox;
 mod saving;
 pub(crate) mod serve;
 mod slots;
@@ -215,6 +216,17 @@ fn warm_boot_slots(pool: &Path) -> Option<usize> {
     )
 }
 
+/// The end of a target's line, for a target whose simulators run in a sandbox.
+fn sandbox_words(sandbox: &serde_json::Value) -> String {
+    match sandbox::read(sandbox.clone()) {
+        Ok(Some(sandbox)) => format!(
+            ", each simulator in a sandbox (ports of this Mac it reaches: {})",
+            sandbox.ports
+        ),
+        _ => String::new(),
+    }
+}
+
 fn check(path: &Path, json: bool) -> Result<i32, String> {
     let mut file = WorkersFile::load(path)?;
     let mut problems = Vec::new();
@@ -249,6 +261,13 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     }
     if let Err(refusal) = file.learns() {
         problems.push(refusal.into());
+    }
+    if let Err(refusal) = file.sandboxes() {
+        problems.push(refusal.into());
+    } else if file.targets.iter().any(|target| target.sandbox.is_some())
+        && let Some(reason) = sandbox::missing(&file.daemon_program())
+    {
+        problems.push(sandbox::sentence(reason).into());
     }
     let learn_kinds = (file.learn_kinds.iter())
         .map(|platform| match platform {
@@ -286,7 +305,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             }
             problems.extend(not_allowed(&file, target.id(), platform));
             targets.push(json!({"baseline": target.id(), "platform": platform,
-                "create": create.rules, "slots": target.slots}));
+                "create": create.rules, "slots": target.slots, "sandbox": target.sandbox}));
             continue;
         }
         if let Some(name) = target.automatic() {
@@ -305,6 +324,9 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         match Baseline::load(&file.pool, &target.baseline) {
             Ok(baseline) => {
                 if let Err(refusal) = file.serves(baseline.platform()) {
+                    problems.push(format!("{} {refusal}", target.id()));
+                }
+                if let Err(refusal) = target.sandboxes(baseline.platform()) {
                     problems.push(format!("{} {refusal}", target.id()));
                 }
                 let stale = installed.stale(&baseline, max_age, now);
@@ -342,6 +364,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                     Started::Learn { most } => json!({"learn": true, "most": most}),
                 };
                 targets.push(json!({"baseline": target.id(), "platform": platform, "ready": target.ready, "started": started,
+                    "sandbox": target.sandbox,
                     "kind": baseline.kind().as_str(), "stale": stale.map(|stale| stale.as_str())}));
             }
             Err(error) => problems.push(format!("Baseline {}: {error}", target.id())),
@@ -402,7 +425,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     let arguments = child::arguments(
         &file,
         1,
-        file.targets[0].source(),
+        &file.targets[0],
         platform,
         file.targets[0].create.is_none(),
         file.timing()?.idle.as_secs(),
@@ -431,9 +454,10 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             println!("Problem: {problem}");
         }
         for target in &targets {
+            let sandbox = sandbox_words(&target["sandbox"]);
             if target["create"].is_object() {
                 println!(
-                    "{} ({}): keep {} slot(s) open to make a device for a booking.",
+                    "{} ({}): keep {} slot(s) open to make a device for a booking{sandbox}.",
                     target["baseline"].as_str().unwrap_or(""),
                     target["platform"].as_str().unwrap_or(""),
                     target["slots"]
@@ -441,7 +465,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                 continue;
             }
             println!(
-                "{} ({}): keep {} ready, started {}.",
+                "{} ({}): keep {} ready, started {}{sandbox}.",
                 target["baseline"].as_str().unwrap_or(""),
                 target["platform"].as_str().unwrap_or(""),
                 target["ready"],

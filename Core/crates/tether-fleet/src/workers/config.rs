@@ -9,10 +9,13 @@ use std::time::Duration;
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use tether_fleet_client::worker::installed::Installed;
 use tether_fleet_client::worker::{Platform, auto, save};
 use tether_hub_link::creation::Rules;
 use tether_hub_link::lease::Feature;
+
+use super::sandbox::{self, Sandbox};
 
 pub const MAX_FILE: u64 = 64 * 1024;
 pub const MAX_SLOTS: u8 = 16;
@@ -198,6 +201,13 @@ pub struct Target {
     pub started: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most: Option<u8>,
+    /// Its simulators run in a sandbox of macOS: `true`, or with the ports they reach.
+    #[serde(
+        default,
+        deserialize_with = "sandbox::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandbox: Option<Sandbox>,
     /// Alone in its target: learn which kinds of device to keep, of these platforms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learn_kinds: Vec<Platform>,
@@ -280,6 +290,7 @@ impl Target {
             ready: 1,
             started: 1.into(),
             most: None,
+            sandbox: None,
             learn_kinds: Vec::new(),
             learned: true,
         }
@@ -318,11 +329,29 @@ impl Target {
         }
     }
 
-    /// The baseline exactly as named, digest included, or the name of the `create` rules.
-    pub fn recipe(&self) -> &str {
-        match &self.create {
+    /// The baseline exactly as named, digest included, or the name of the `create` rules. A
+    /// sandbox is part of it: a device that runs without it, or reaches other ports, is not what
+    /// the target wants.
+    pub fn recipe(&self) -> Cow<'_, str> {
+        let name = match &self.create {
             Some(create) => &create.name,
             None => &self.baseline,
+        };
+        match &self.sandbox {
+            Some(sandbox) => sandbox::recipe(name, sandbox).into(),
+            None => name.into(),
+        }
+    }
+
+    /// Whether the sandbox fits a target of `platform`, or the rest of a sentence about it that
+    /// says why not.
+    pub fn sandboxes(&self, platform: Platform) -> Result<(), &'static str> {
+        if self.sandbox.is_some() && platform == Platform::Android {
+            Err(
+                "has a sandbox, which is for iOS simulators. An Android emulator has its own rules.",
+            )
+        } else {
+            Ok(())
         }
     }
 
@@ -606,7 +635,8 @@ impl WorkersFile {
                     && target.slots.is_none()
                     && target.ready == 0
                     && target.started.is_null()
-                    && target.most.is_none();
+                    && target.most.is_none()
+                    && target.sandbox.is_none();
                 if !alone {
                     return Err(format!(
                         "{at} has learn_kinds, so it takes nothing else: a learned kind keeps one \
@@ -619,6 +649,20 @@ impl WorkersFile {
                     return Err(format!("{at}.learn_kinds repeats a platform."));
                 }
                 continue;
+            }
+            if let Some(sandbox) = &target.sandbox {
+                if sandbox.ports.count() > sandbox::MOST_PORTS {
+                    return Err(format!(
+                        "{at}.sandbox names more than {} ports together.",
+                        sandbox::MOST_PORTS
+                    ));
+                }
+                // The platform of a named baseline is known once the baseline is read.
+                let platform =
+                    (target.create.as_ref()).map_or(target.platform, |create| create.platform());
+                if let Some(platform) = platform {
+                    (target.sandboxes(platform)).map_err(|refusal| format!("{at} {refusal}"))?;
+                }
             }
             let kind = [
                 target.platform.is_some(),
@@ -820,6 +864,15 @@ impl WorkersFile {
     pub fn creates(&self) -> Result<(), &'static str> {
         if self.own_worker() {
             Err("has create, which needs the tether command of a Mac to make devices.")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether these workers can put a simulator into a sandbox, when a target asks for it.
+    pub fn sandboxes(&self) -> Result<(), &'static str> {
+        if self.own_worker() && self.targets.iter().any(|target| target.sandbox.is_some()) {
+            Err("sandbox is for iOS simulators, which need the tether command of a Mac.")
         } else {
             Ok(())
         }
@@ -1035,6 +1088,82 @@ mod tests {
         ] {
             assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_target_of_simulators_can_ask_for_a_sandbox_and_name_its_ports() {
+        let with = |sandbox: Value| {
+            file(
+                json!([{"baseline":"phone@1","ready":1,"sandbox":sandbox}]),
+                json!({}),
+            )
+        };
+        let plain = with(json!(false)).unwrap();
+        assert_eq!(plain.targets[0].sandbox, None);
+        assert_eq!(plain.targets[0].recipe(), "phone@1");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("sandbox"));
+        let on = with(json!(true)).unwrap();
+        assert_eq!(on.targets[0].sandbox, Some(Sandbox::default()));
+        assert_eq!(on.targets[0].id(), "phone@1");
+        assert_eq!(
+            serde_json::to_value(&on).unwrap()["targets"][0]["sandbox"],
+            true
+        );
+        let ports = json!({"ports":[8081,"3000-3010"]});
+        let open = with(ports.clone()).unwrap();
+        let sandbox = open.targets[0].sandbox.as_ref().unwrap();
+        assert!(sandbox.ports.contains(3005) && !sandbox.ports.contains(3011));
+        assert_eq!(sandbox.list(), "8081,3000-3010");
+        assert_eq!(
+            serde_json::to_value(&open).unwrap()["targets"][0]["sandbox"],
+            ports
+        );
+        // Each is another device, so a worker with the setting of before is not kept.
+        let names = [&plain, &on, &open].map(|file| file.targets[0].recipe().into_owned());
+        assert!(names[0] != names[1] && names[1] != names[2]);
+
+        for bad in [
+            json!("yes"),
+            json!(8081),
+            json!([8081]),
+            json!({}),
+            json!({"ports":[80]}),
+            json!({"ports":["3000-2000"]}),
+            json!({"ports":[8081],"files":true}),
+            json!({"ports": vec![8081; 33]}),
+            json!({"ports":["3000-4100"]}),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        let target = |more: Value| {
+            let mut target = json!({"ready":1,"sandbox":true});
+            (target.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            file(json!([target]), json!({}))
+        };
+        assert!(target(json!({"platform":"ios","model":"iPhone 17","os":"27.0"})).is_ok());
+        let said = target(json!({"platform":"android","model":"pixel-9","os":"36"})).unwrap_err();
+        assert!(said.contains("for iOS simulators"), "{said}");
+        let makes = |platform: &str| {
+            let rules = json!({"platform":platform,"models":["*"],"os":["*"]});
+            file(
+                json!([{"create":rules,"slots":3,"sandbox":true}]),
+                json!({"total":3}),
+            )
+        };
+        assert!(makes("ios").is_ok() && makes("any").is_ok() && makes("android").is_err());
+        assert!(
+            file(
+                json!([{"baseline":"phone@1","ready":1},{"learn_kinds":["ios"],"sandbox":true}]),
+                json!({})
+            )
+            .is_err()
+        );
+        // The platform of a named baseline shows later, and so does who starts the workers.
+        assert!(on.targets[0].sandboxes(Platform::Android).is_err());
+        assert!(plain.targets[0].sandboxes(Platform::Android).is_ok());
+        let mut foreign = on.clone();
+        foreign.daemon = Some("/usr/local/bin/tether-fleet".into());
+        assert!(foreign.sandboxes().is_err());
     }
 
     #[test]

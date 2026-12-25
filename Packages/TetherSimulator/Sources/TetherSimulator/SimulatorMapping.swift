@@ -27,6 +27,8 @@ struct SimulatorRecord: Hashable, Sendable {
     /// This boot was started slim (recorded by Tether; CoreSimulator does not say).
     var isSlim: Bool = false
     var serviceTier: SimulatorServiceTier?
+    /// This boot is in a sandbox and was checked from outside (`SimulatorSandboxCheck`).
+    var isSandboxed: Bool = false
     /// An agent made this simulator for its own session (recorded by Tether).
     var isTemporary: Bool = false
     /// Whether its runtime has a shared cache, or `.restartNeeded` (`SimulatorSharedCache`).
@@ -102,6 +104,9 @@ enum SimulatorMapping {
             isTemporary: record.isTemporary,
             inventoryCapabilities: inventoryCapabilities(for: platform)
         )
+        if record.isSandboxed, state == .booted {
+            descriptor.inventoryCapabilities = SimulatorSandbox.capabilities(descriptor.inventoryCapabilities ?? [])
+        }
         descriptor.facts = facts(for: record)
         return descriptor
     }

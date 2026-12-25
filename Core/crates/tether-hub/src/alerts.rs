@@ -571,6 +571,8 @@ pub(crate) fn uses(event: Event, detail: &Detail) -> bool {
         | Event::DeviceForeign
         | Event::DeviceForeignState
         | Event::DeviceForeignEnded
+        | Event::SimulatorProblem
+        | Event::SimulatorRecovered
         | Event::HostRefused
         | Event::HostRefusalEnded
         | Event::MemoryPressure => detail.mac.is_some(),

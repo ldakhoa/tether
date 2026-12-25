@@ -135,6 +135,7 @@ extension SimulatorSession: OfflineNoticeSimulation {
         guard read.succeeded else {
             throw DeviceError.operationFailed("The simulator's own app libraries could not be read, so the app was not restarted.")
         }
+        try refuseLinks(notice.folder.path)
         offlineNoticeState.forget()
         try notice.reset()
         var options = AppLaunchOptions(arguments: arguments)
@@ -151,7 +152,10 @@ extension SimulatorSession: OfflineNoticeSimulation {
 
     public func setOfflineNotice(offline: Bool, timeout: Duration) async -> OfflineNoticeConfirmation? {
         guard let notice = offlineNotice, let (generation, pid) = offlineNoticeState.next() else { return nil }
-        do { try notice.write(offline: offline, generation: generation) } catch { return nil }
+        do {
+            try refuseLinks(notice.folder.path)
+            try notice.write(offline: offline, generation: generation)
+        } catch { return nil }
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if let ack = notice.acknowledged(), ack.processID == pid, ack.generation == generation, ack.offline == offline {

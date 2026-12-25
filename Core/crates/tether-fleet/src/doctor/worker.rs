@@ -119,7 +119,7 @@ fn simulator(state: &OwnedFd) -> Check {
         return Check::new(
             id,
             Status::Fail,
-            "FleetSeed holds an unfinished copy of a saved device. Check for an active worker, then use tether-fleet worker recover.",
+            "FleetSeed holds a copy used for cloning or first boot. If the worker has stopped, use tether-fleet worker recover.",
         );
     }
     let set = match private_dir(state, Path::new("FleetDevices")) {

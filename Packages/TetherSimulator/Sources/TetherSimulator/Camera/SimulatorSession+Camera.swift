@@ -38,6 +38,7 @@ extension SimulatorSession: CameraFeedSession {
     public func setCameraFeedSource(_ source: CameraFeedSource?) async throws {
         try checkOpen()
         if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try refuseLinks(SimulatorCameraFeeds.folder + "/frames.tcf")
         try await cameraFeed.setShared(source)
     }
 
@@ -45,6 +46,7 @@ extension SimulatorSession: CameraFeedSession {
     public func setCameraFeedPlaceholder() async throws {
         try checkOpen()
         if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try refuseLinks(SimulatorCameraFeeds.folder + "/frames.tcf")
         try await cameraFeed.setShared(nil, placeholder: true)
     }
 
@@ -54,6 +56,7 @@ extension SimulatorSession: CameraFeedSession {
     public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) async throws {
         try checkOpen()
         if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try refuseLinks(SimulatorCameraFeeds.folder + "/frames.tcf")
         try cameraFeed.setMirrorMode(mode)
     }
 
@@ -63,6 +66,7 @@ extension SimulatorSession: CameraFeedSession {
         let library = SimulatorCameraLibrary.locate()
         if let reason = Self.cameraFeedUnsupportedReason(platform: device.platform, library: library) { throw DeviceError.operationFailed(reason) }
         guard let library else { return nil }
+        try refuseLinks(SimulatorCameraFeeds.folder + "/frames.tcf")
         let feed = cameraFeed
         var options = options
         options.environment = SimulatorCameraLibrary.launchEnvironment(options.environment, library: library, feed: feed.shared.fileURL)
@@ -85,6 +89,7 @@ extension SimulatorSession: MediaSimulation {
     public func simulateMedia(back: String?, front: String?, audio: String?, bundleID: String?, stop: Bool) async throws -> String {
         try checkOpen()
         if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try refuseLinks(SimulatorCameraFeeds.folder + "/frames.tcf")
         if let bundleID, stop || bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw DeviceError.operationFailed("Supply an app bundle ID only when starting media simulation.")
         }

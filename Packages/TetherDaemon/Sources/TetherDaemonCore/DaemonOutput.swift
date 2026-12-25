@@ -1,7 +1,9 @@
+import Dispatch
 import Foundation
 import Synchronization
 import TetherCore
 import TetherHost
+import TetherSimulator
 
 public struct DaemonOutput: Sendable {
     private static let outputLock = Mutex(())
@@ -24,11 +26,7 @@ public struct DaemonOutput: Sendable {
         Self.outputLock.withLock { _ in
             _ = Self.quietBrokenPipes
             if json {
-                var record = fields
-                record["event"] = event
-                record["message"] = message
-                guard var line = try? JSONEncoder().encode(record) else { return }
-                line.append(0x0A)
+                guard let line = try? Self.jsonLine(event, message, fields: fields) else { return }
                 try? FileHandle.standardOutput.write(contentsOf: line)
             } else {
                 let handle = event == "started" || event == "stopped"
@@ -37,6 +35,20 @@ public struct DaemonOutput: Sendable {
             }
         }
         hub.forward(event, fields: fields)
+    }
+
+    static func jsonLine(_ event: String, _ message: String, fields: [String: String]) throws -> Data {
+        var record = fields
+        record["event"] = event
+        record["message"] = message
+        // Slots report independently. Order their reports on the Mac's monotonic clock.
+        // A boot failure may be reported after shutdown. The hub never receives this time.
+        if event == "simulator_sandbox_failed" || event == "simulator_sandbox_passed" {
+            record["reported_uptime_ns"] = String(DispatchTime.now().uptimeNanoseconds)
+        }
+        var line = try JSONEncoder().encode(record)
+        line.append(0x0A)
+        return line
     }
 
     /// Text for a terminal, where a caller may have chosen part of it: whatever would move the
@@ -75,6 +87,19 @@ extension DaemonOutput {
     func bootStalled(_ device: DeviceID, stage: String = "booting") {
         emit("boot_stalled", "The device takes longer to start than usual.",
              fields: ["device": device.rawValue, "stage": stage])
+    }
+
+    /// A simulator that is not offered, or not any more, because it is not in its sandbox. The hub
+    /// takes it as a problem of the simulators, with a code that says it is about the sandbox.
+    func sandboxFailed(_ failure: SimulatorSandboxFailure, device: DeviceID?, wasRunning: Bool = false) {
+        var fields = ["problem": "sandbox_\(failure.word)"]
+        fields["device"] = device?.rawValue
+        let message = if let device, wasRunning, failure == .processOutside {
+            "\(device.rawValue) has a process outside its sandbox; stopping it."
+        } else {
+            failure.sentence
+        }
+        emit("simulator_sandbox_failed", message, fields: fields)
     }
 
     /// A device that is not made after `BootWatch.usualCreation`, and how it is made.

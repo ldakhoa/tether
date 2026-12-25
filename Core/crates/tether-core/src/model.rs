@@ -366,6 +366,9 @@ impl Capabilities {
     pub const ACTION_BUTTON: Self = Self(1 << 17);
     /// An Android emulator with a reachable console.
     pub const EMULATOR_EVENTS: Self = Self(1 << 18);
+    /// A running simulator passed the macOS sandbox check for this boot. A powered-off
+    /// simulator or a blueprint requires the check before use. Network access remains.
+    pub const SANDBOXED: Self = Self(1 << 19);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)

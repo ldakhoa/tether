@@ -671,6 +671,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   `\ [ ] { } ^ ~ |`, a euro sign or an emoji.
 - `add_media`: `paths`* (a nonempty array of absolute image or video paths on the Mac). On
   Android the files go to the shared Pictures and Movies folders and into the media library.
+  A sandboxed Fleet simulator refuses media import before copying any files to Photos.
 - `paste_text`: `text`*, `insert` (defaults to true). Requests approval every time before writing
   UTF-8 to the device's pasteboard or clipboard. Xcode pasteboard sync may copy a simulator's to
   the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
@@ -996,7 +997,8 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   inside that folder, `replace`; `get` takes `offset` and `length`), `delete`,
   `push_app`/`pull_app` (`name`, `app`, `path` in the app's data folder), `add_media` and
   `install` (`name`; installs need Mac approval; `push_app` asks too). `push_app`, `add_media`
-  and `install` are refused while a flow capture is open. Android copies stop at 64 MiB, an
+  and `install` are refused while a flow capture is open. A sandboxed simulator refuses
+  `add_media` with `sandbox_media`. The file stays in the hold. Android copies stop at 64 MiB, an
   `.apk` at 512 MiB, and one hold copies at most 8 GiB to its device. `app` is a plain bundle
   identifier or package name. The files are deleted when the hold ends. Never retry a call whose outcome is unknown, including a
   cancelled change: `list` first. A cancelled `list` or `get` changed nothing. After `install`,

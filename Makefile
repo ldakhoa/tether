@@ -146,7 +146,8 @@ package-fleet-cli: fleet-cli ## Package the Fleet client for this host or FLEET_
 .PHONY: clean
 clean: ## Delete local build products and keep Cargo's cache
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
-		Packages/TetherSimulator/SimCamera/build Packages/TetherViewProbe/Probe/build \
+		Packages/TetherSimulator/SimCamera/build Packages/TetherSimulator/SimSandbox/build \
+		Packages/TetherViewProbe/Probe/build \
 		Packages/TetherAndroid/Agent/build
 
 ##@ Check

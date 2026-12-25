@@ -260,6 +260,15 @@ public enum Daemon {
             guard !SimulatorPasteboardSync.isOn() else {
                 throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
             }
+            let sandbox = options.fleetSimulatorSandbox ? SimulatorSandbox(
+                ports: options.fleetSimulatorSandboxPorts.flatMap(SimulatorSandbox.ports(from:)) ?? [],
+                directory: state.appending(path: "Sandbox", directoryHint: .isDirectory)
+            ) : nil
+            // Before anything is made: without it no simulator would pass its check.
+            if let problem = sandbox?.problem() {
+                output.sandboxFailed(problem, device: nil)
+                throw DaemonOptionError(message: problem.sentence)
+            }
             let isolated = try FleetDeviceSet(state: state) { stage in
                 if options.json {
                     output.emit("simulator_boot", "Dedicated simulator boot progress.", fields: ["stage": stage.rawValue])
@@ -269,8 +278,15 @@ public enum Daemon {
             let source = SimulatorBackend(
                 networkRouteDirectory: state.appending(path: "NetworkRouting"), dedicatedSet: isolated,
                 bootStalled: { output.bootStalled($0, stage: $1.rawValue) },
-                serviceRecovery: simulatorServiceRecovery(options, output: output)
+                serviceRecovery: simulatorServiceRecovery(options, output: output), sandbox: sandbox
             )
+            let slotSandbox = sandbox.map { _ in
+                FleetSlotSandbox(
+                    failure: { await source.sandboxFailure(of: $0) },
+                    passed: { output.emit("simulator_sandbox_passed", "The simulator passed its sandbox check.", fields: ["device": $0.rawValue]) },
+                    report: { output.sandboxFailed($1, device: $0, wasRunning: $2) }
+                )
+            }
             guard try await source.devices().isEmpty else {
                 throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")
             }
@@ -287,7 +303,7 @@ public enum Daemon {
                 let simulator = try await BootWatch.run(limit: BootWatch.usualCreation, stalled: { output.creationStalled(.create) }) {
                     try await FleetSimulatorSlot.create(
                         on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated, seed: seed,
-                        limits: options.protection, beforeProvisioning: { try place.reserve(simulator: true) }
+                        limits: options.protection, sandbox: slotSandbox, beforeProvisioning: { try place.reserve(simulator: true) }
                     )
                 }
                 try isolated.bindDevice(simulator.created.id.rawValue, fromSavedDevice: seed != nil)
@@ -309,7 +325,7 @@ public enum Daemon {
                     }
                     let simulator = try await FleetSimulatorSlot.create(
                         on: source, templateID: template, runtimeID: runtime, deviceSet: isolated,
-                        limits: options.protection, beforeProvisioning: reserve
+                        limits: options.protection, sandbox: slotSandbox, beforeProvisioning: reserve
                     )
                     try isolated.bindDevice(simulator.created.id.rawValue)
                     return simulator
@@ -619,7 +635,8 @@ public enum Daemon {
                     server: try await browser.remoteServer(), hub: hub, token: token.value,
                     agents: options.fleetAgentAccess
                         ? .init(
-                            server: server, state: state, devicePorts: HostPorts(), portList: options.fleetAgentPortList
+                            server: server, state: state, devicePorts: HostPorts(), portList: options.fleetAgentPortList,
+                            sandboxPorts: options.fleetSimulatorSandbox ? options.fleetSimulatorSandboxPorts ?? "" : nil
                         ) : nil,
                     labPhones: options.labDevices
                         ? .init(stateDirectory: state.path, autoEnroll: options.autoEnroll) : nil,
@@ -748,6 +765,15 @@ public enum Daemon {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             }
         } : nil
+        // As long as the slot has a device, held or not: an app that got out would have the Mac.
+        let sandboxMonitor: Task<Void, Never>? = options.fleetSimulatorSandbox ? slot.map { slot in
+            Task {
+                while !Task.isCancelled {
+                    await slot.checkSandbox()
+                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                }
+            }
+        } : nil
         let pasteboardMonitor = !options.makesSimulator ? nil : shutdown.monitorPasteboard(stop: stop)
         let claimNotice = slot == nil ? nil : sessions.map {
             FleetWorkerRelease.announceClaim($0, output: output, place: place)
@@ -874,6 +900,8 @@ public enum Daemon {
         await browser.stop()
         // Nobody can reach the devices now: end every session, shutting down what one started.
         await sessions?.endAll(reason: .stopped)
+        sandboxMonitor?.cancel()
+        await sandboxMonitor?.value
         // The hub hears of the devices that stopped just now when this Mac connects again.
         if !reportsRetirement { await hubLink?.keepEvents() }
         for (device, error) in await host.stopCaptures() {

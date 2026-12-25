@@ -33,9 +33,35 @@ pub struct TargetState {
     /// Started devices that went unused until `idle`. Each makes the next replacement unstarted,
     /// until a grant on this target.
     pub idle_cooled: u8,
+    /// Why a simulator was not offered, until one passes the check for this target.
+    pub sandbox: Option<String>,
+    #[serde(skip)]
+    reported_pass: bool,
+    #[serde(skip)]
+    last_report: Option<u64>,
 }
 
 impl TargetState {
+    /// Two slots may both report before the supervisor reads either file. Keep the later
+    /// report, preferring a failure on a tie. Older workers only supply the order of arrival.
+    pub fn accept_check(&mut self, reported: Option<u64>, failed: bool) -> bool {
+        if let (Some(last), Some(at)) = (self.last_report, reported)
+            && (at < last || (at == last && !failed))
+        {
+            return false;
+        }
+        self.last_report = reported;
+        true
+    }
+
+    /// The hub can remember a problem across a supervisor restart. Tell it about the
+    /// first checked boot of this run as well as the first after a reported problem.
+    pub fn sandbox_passed(&mut self) -> bool {
+        let changed = self.sandbox.take().is_some() || !self.reported_pass;
+        self.reported_pass = true;
+        changed
+    }
+
     /// A worker of this target failed: crashed, failed to start or parked its slot. Returns true
     /// when this failure stopped the target.
     pub fn failed(&mut self, now: u64) -> bool {
@@ -990,6 +1016,35 @@ mod tests {
                 until: None
             }
         );
+    }
+
+    #[test]
+    fn sandbox_checks_from_two_slots_follow_the_mac_clock_in_either_read_order() {
+        for failed in [true, false] {
+            let mut target = TargetState::default();
+            assert!(target.accept_check(Some(30), failed));
+            assert!(!target.accept_check(Some(20), !failed));
+            assert!(target.accept_check(Some(40), failed));
+            assert!(!target.accept_check(Some(35), !failed));
+            assert!(target.accept_check(Some(40), true));
+            assert!(!target.accept_check(Some(40), false));
+            assert!(target.accept_check(None, false));
+            assert!(target.accept_check(None, true));
+        }
+    }
+
+    #[test]
+    fn a_checked_boot_is_reported_after_a_restart_or_a_sandbox_failure() {
+        let mut state = TargetState::default();
+        assert!(state.sandbox_passed());
+        assert!(!state.sandbox_passed());
+        state.sandbox = Some("sandbox_test_not_run".into());
+        state.succeeded();
+        assert!(state.sandbox.is_some());
+        assert!(state.sandbox_passed());
+        assert!(state.sandbox.is_none());
+        assert!(!state.sandbox_passed());
+        assert!(TargetState::default().sandbox_passed());
     }
 
     #[test]
