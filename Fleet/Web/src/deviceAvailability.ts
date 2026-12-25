@@ -15,9 +15,10 @@ export const requirements = {
   require: 'Traits (e.g. abi=arm64,form=phone)', buildId: 'Build ID', sessionId: 'Session ID', revision: 'Revision',
 };
 
-export function availabilityPath(view: View, form: FormData) {
+export function availabilityPath(view: View, form: FormData, tokenID = '') {
   if (view === 'saved') return '/api/account/baselines';
   const query = new URLSearchParams();
+  if (view === 'devices' && tokenID) query.set('tokenId', tokenID);
   for (const key of ['platform', ...Object.keys(filters), ...(view === 'devices' ? Object.keys(requirements) : [])]) {
     const field = form.get(key);
     if (typeof field === 'string' && field.trim()) query.set(key, field.trim());
@@ -46,13 +47,21 @@ export interface DeviceMatch {
   conflicts?: string[]; requirements?: Record<string, { actual: string | string[] | null; source: string; declared?: string }>;
   saveBaseline?: boolean; madeForBooking?: boolean;
 }
+interface Slots {
+  held: number; waiting: number; left: number | null;
+}
 export interface Availability {
   status: string; advice: string; items: DeviceMatch[];
-  slots: { account: { held: number; waiting: number; left: number | null } };
+  slots: { account: Slots; token?: Slots };
   hosts: { host: string; state: string; capacity: string; system?: string; platforms: { platform: string; reason: string | null }[] }[];
   creatable?: (Model & { open: boolean })[];
   downloadable?: { platform: string; version: string; tag?: string; macs: number; missing: string | null };
   available?: { platform: string | null; model: string | null; osVersion: string | null }[];
+}
+
+export function slotSummary(slots: Slots) {
+  return slots.held + ' held · ' + slots.waiting + ' waiting'
+    + (slots.left == null ? '' : ' · ' + slots.left + ' more allowed');
 }
 
 export function deviceEvidence(row: Pick<DeviceMatch, 'traits' | 'conflicts' | 'requirements' | 'tags' | 'tagSources'>) {

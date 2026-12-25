@@ -15,7 +15,7 @@
 //! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
 //! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
-//! | `GET /api/account/bookings`, `POST …/<id>/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
+//! | `GET /api/account/bookings`, `GET …/booking-stats`, `GET` or `POST …/bookings/<id>`, `…/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
 //! | `GET /api/account/devices/explain`, `/catalog`, `/baselines` | a developer | what their own device tokens may use |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
@@ -736,6 +736,12 @@ async fn route(
             Method::GET,
             "/api/account/devices/explain" | "/api/account/catalog" | "/api/account/baselines",
         ) => devices::own_devices(&shared, &request).await,
+        (Method::GET, path)
+            if path == "/api/account/booking-stats"
+                || path.starts_with("/api/account/bookings/") =>
+        {
+            devices::own_report(&shared, &request)
+        }
         (Method::GET, "/api/account/bookings") => devices::own_bookings(&shared, request.headers()),
         (Method::POST, path) if path.starts_with("/api/account/bookings/") => {
             devices::own_booking(&shared, request).await

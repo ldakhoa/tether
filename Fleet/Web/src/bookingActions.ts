@@ -1,4 +1,5 @@
 import { hubRequest, segment } from './hubRequest.ts';
+import type { Preparation } from './newBooking.ts';
 
 export interface Hold {
   id: string;
@@ -64,7 +65,7 @@ interface Connection {
   agentLabel?: string;
 }
 
-export interface MyBooking extends Connection {
+export interface MyBooking extends Connection, Preparation {
   handover?: 'open' | 'attached' | null;
   kind: 'booking';
   requestId: string;
