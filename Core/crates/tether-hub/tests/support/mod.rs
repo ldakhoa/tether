@@ -1133,3 +1133,20 @@ impl Wire {
         self.lines.lock().await.shutdown().await;
     }
 }
+
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
+pub fn write_program(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u32) {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    std::fs::write(&draft, text).unwrap();
+    std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_file(draft).unwrap();
+}

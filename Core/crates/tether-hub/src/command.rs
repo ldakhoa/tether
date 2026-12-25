@@ -1584,8 +1584,7 @@ mod tests {
         std::fs::create_dir_all(&folder.0).unwrap();
         std::fs::set_permissions(&folder.0, PermissionsExt::from_mode(0o700)).unwrap();
         let path = folder.0.canonicalize().unwrap().join("admit");
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
+        crate::access::fake::write_program(&path, text, 0o700);
         path
     }
 

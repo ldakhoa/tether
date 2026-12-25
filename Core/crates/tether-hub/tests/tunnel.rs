@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use support::write_program;
+
+mod support;
 
 const ORIGIN: &str = "https://127.0.0.1:9";
 
@@ -29,20 +32,8 @@ impl Setup {
             fs::write(&path, text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         };
-        // Made by `cp`, because Linux refuses to run a file that is open for writing, and a program
-        // another test starts meanwhile would inherit it open from this process.
-        let script = |name: &str, text: String| {
-            let draft = bin.join(format!("{name}.draft"));
-            write(draft.clone(), text, 0o755);
-            let copied = Command::new("cp")
-                .arg("-p")
-                .args([&draft, &bin.join(name)])
-                .status()
-                .unwrap();
-            assert!(copied.success());
-        };
-        script(
-            "ssh",
+        write_program(
+            &bin.join("ssh"),
             format!(
                 r#"#!/bin/sh
 if [ "$1" = "-G" ]; then
@@ -53,8 +44,9 @@ echo $$ >> '{root}/pids'
 exec sleep 600
 "#
             ),
+            0o755,
         );
-        script("ssh-keygen", "#!/bin/sh\nexit 0\n".into());
+        write_program(&bin.join("ssh-keygen"), "#!/bin/sh\nexit 0\n", 0o755);
         write(dir.path().join("id"), "key\n".into(), 0o600);
         write(
             dir.path().join("known"),

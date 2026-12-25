@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
 use tokio_rustls::TlsAcceptor;
 
+use crate::access::fake::write_program;
 use crate::{Hub, HubConfig};
 
 const HOST: &str = "fleet.example.test";
@@ -17,19 +18,6 @@ fn write(dir: &Path, name: &str, bytes: impl AsRef<[u8]>, mode: u32) -> PathBuf 
     fs::write(&file, bytes).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
     file
-}
-
-/// Writes a script that can be started at once. `cp` makes the file, because Linux refuses to run
-/// one that is open for writing, and a program another test starts meanwhile would inherit it open
-/// from this process.
-fn script(dir: &Path, name: &str, text: String) {
-    let draft = write(dir, &format!("{name}.draft"), text, 0o755);
-    let copied = std::process::Command::new("cp")
-        .arg("-p")
-        .args([&draft, &dir.join(name)])
-        .status()
-        .unwrap();
-    assert!(copied.success());
 }
 
 /// A private folder with a short path, for the hub's sockets.
@@ -48,9 +36,8 @@ fn fake_ssh(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let root = dir.display();
-    script(
-        &bin,
-        "ssh",
+    write_program(
+        &bin.join("ssh"),
         format!(
             r#"#!/bin/sh
 root='{root}'
@@ -71,11 +58,12 @@ case "$(cat "$root/mode")" in
 esac
 "#
         ),
+        0o755,
     );
-    script(
-        &bin,
-        "ssh-keygen",
+    write_program(
+        &bin.join("ssh-keygen"),
         format!("#!/bin/sh\nexit \"$(cat '{root}/keygen' 2>/dev/null || echo 0)\"\n"),
+        0o755,
     );
     fs::write(dir.join("mode"), "run").unwrap();
     bin.join("ssh")
