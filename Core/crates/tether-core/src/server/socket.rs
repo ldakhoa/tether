@@ -129,12 +129,6 @@ pub(super) fn claim_and_listen(
     Ok((ownership, bind(path)?))
 }
 
-/// Binds and listens. Must run inside a Tokio runtime.
-pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
-    prepare(path)?;
-    bind(path)
-}
-
 fn bind(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
     clear_stale(path)?;
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)
@@ -215,7 +209,7 @@ mod tests {
         assert_eq!(folder_mode & 0o777, 0o700);
 
         // A live socket is not stolen.
-        assert!(matches!(listen(&path), Err(SocketError::AlreadyRunning(_))));
+        assert!(matches!(bind(&path), Err(SocketError::AlreadyRunning(_))));
 
         // Stop drops the listener before the last connections have drained. The
         // socket looks stale, but the host still owns it and its state file.
@@ -234,7 +228,7 @@ mod tests {
         // A regular file is left alone.
         remove(&path);
         std::fs::write(&path, b"not a socket").unwrap();
-        assert!(matches!(listen(&path), Err(SocketError::NotASocket(_))));
+        assert!(matches!(bind(&path), Err(SocketError::NotASocket(_))));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

@@ -115,11 +115,6 @@ impl FrameDecoder {
         self.start += HEADER_LEN + length;
         Ok(Some(Frame { kind, body }))
     }
-
-    /// Bytes received but not yet returned as frames.
-    pub fn pending(&self) -> usize {
-        self.buffer.len() - self.start
-    }
 }
 
 /// Splits a message into chunk plaintexts, each at most [`MAX_CHUNK`] + 1 bytes.
@@ -194,7 +189,6 @@ mod tests {
             );
             assert_eq!(frames[1].body.len(), 300);
             assert_eq!(frames[2].kind, FrameKind::Reject);
-            assert_eq!(decoder.pending(), 0);
         }
     }
 

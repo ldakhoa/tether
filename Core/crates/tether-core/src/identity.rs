@@ -57,10 +57,6 @@ impl AppIdentity {
             .and_then(|rest| rest.strip_prefix('.'))
     }
 
-    pub fn is_release(&self) -> bool {
-        self.variant().is_none()
-    }
-
     /// "Tether", or "Tether Debug".
     pub fn display_name(&self) -> String {
         match self.variant() {
@@ -155,7 +151,6 @@ mod tests {
         let release = AppIdentity::release();
         let home = Path::new("/Users/a");
         assert_eq!(release.bundle_identifier(), "dev.tether.Tether");
-        assert!(release.is_release());
         assert_eq!(release.display_name(), "Tether");
         assert_eq!(
             release.socket_path(home),

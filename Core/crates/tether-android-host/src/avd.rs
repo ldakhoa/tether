@@ -21,7 +21,6 @@ pub struct Profile {
     pub width: u32,
     pub height: u32,
     pub density: u32,
-    pub tablet: bool,
 }
 
 pub const PROFILES: [Profile; 4] = [
@@ -32,7 +31,6 @@ pub const PROFILES: [Profile; 4] = [
         width: 1080,
         height: 2340,
         density: 440,
-        tablet: false,
     },
     Profile {
         name: "pixel-9",
@@ -41,7 +39,6 @@ pub const PROFILES: [Profile; 4] = [
         width: 1080,
         height: 2424,
         density: 420,
-        tablet: false,
     },
     Profile {
         name: "small-phone",
@@ -50,7 +47,6 @@ pub const PROFILES: [Profile; 4] = [
         width: 720,
         height: 1280,
         density: 320,
-        tablet: false,
     },
     Profile {
         name: "tablet",
@@ -59,7 +55,6 @@ pub const PROFILES: [Profile; 4] = [
         width: 1600,
         height: 2560,
         density: 320,
-        tablet: true,
     },
 ];
 
@@ -92,27 +87,11 @@ pub enum GpuMode {
 }
 
 impl GpuMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Hardware => "hardware",
-            Self::Software => "software",
-        }
-    }
-
     pub fn emulator_value(self) -> &'static str {
         match self {
             Self::Hardware => "host",
             Self::Software if cfg!(target_os = "linux") => "lavapipe",
             Self::Software => "swiftshader",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Option<Self>> {
-        match value {
-            "auto" => Some(None),
-            "hardware" => Some(Some(Self::Hardware)),
-            "software" => Some(Some(Self::Software)),
-            _ => None,
         }
     }
 

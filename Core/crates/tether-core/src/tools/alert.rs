@@ -25,15 +25,6 @@ pub enum AlertCall {
     Handle { action: String },
 }
 
-impl AlertCall {
-    pub fn tool(&self) -> Tool {
-        match self {
-            Self::Get => Tool::GetAlert,
-            Self::Handle { .. } => Tool::HandleAlert,
-        }
-    }
-}
-
 // MARK: Catalog entries
 
 impl Tool {

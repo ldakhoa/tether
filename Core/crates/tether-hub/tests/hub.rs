@@ -1560,7 +1560,6 @@ fn busy_mac() -> std::sync::Arc<StandIn> {
         ],
         code: "123456".into(),
         requesters: std::sync::Mutex::new(Vec::new()),
-        members: std::sync::Mutex::new(Vec::new()),
     })
 }
 

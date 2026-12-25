@@ -587,14 +587,6 @@ fn execute(
 }
 
 /// Runs the command line (without the program name) and returns the exit status.
-pub fn run(args: &[String]) -> i32 {
-    run_with_hub_token(args, &Given::default())
-}
-
-pub fn run_with_hub_token(args: &[String], hub_token: &Given) -> i32 {
-    run_with_hub_tokens(args, hub_token, None)
-}
-
 pub fn run_with_hub_tokens(args: &[String], hub_token: &Given, run_token: Option<&str>) -> i32 {
     if let Some(code) = recording_inspect::run(args) {
         return code;

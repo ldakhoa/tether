@@ -1216,6 +1216,11 @@ fn bookings() -> Vec<Route> {
             .call(Admin, "/api/operations/bookings?format=xml", 400)
             .loose(),
     );
+    routes.push(
+        Route::new("GET /api/account/delivery")
+            .member_refusal(403)
+            .call(Admin, "/api/account/delivery", 200),
+    );
     routes.push(Route::new("GET /api/account/overview").calls(
         &PEOPLE,
         "/api/account/overview",
