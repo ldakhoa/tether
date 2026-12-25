@@ -27,6 +27,8 @@ uniffi.workspace = true
 [dev-dependencies]
 tempfile = "=3.27.0"
 tether-core = { workspace = true, features = ["testing"] }
+tether-net = { workspace = true, features = ["testing"] }
+tether-scratch = { path = "../tether-scratch" }
 
 [lints]
 workspace = true

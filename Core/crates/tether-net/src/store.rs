@@ -336,6 +336,20 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Shows `read` the device's requests, oldest first, without copying them. Everything that
+    /// is recorded waits meanwhile, so `read` picks what it needs and returns.
+    pub fn read<T>(&self, device: &str, read: impl FnOnce(&[&Request]) -> T) -> T {
+        let state = self.lock();
+        let requests: Vec<&Request> = state
+            .devices
+            .get(device)
+            .into_iter()
+            .flat_map(|log| log.order.iter().filter_map(|id| log.entries.get(id)))
+            .map(|entry| &entry.request)
+            .collect();
+        read(&requests)
+    }
+
     /// A snapshot and every later change, taken together so nothing falls between them.
     pub fn subscribe(&self, device: &str) -> EventStream {
         let mut state = self.lock();
@@ -399,6 +413,19 @@ mod tests {
         assert!(a < b && b < c);
         assert_eq!(store.snapshot("a").len(), 2);
         assert_eq!(store.snapshot("b").len(), 1);
+    }
+
+    #[test]
+    fn a_read_sees_what_a_snapshot_copies() {
+        let store = Store::new(3, 100, usize::MAX);
+        for device in ["a", "b", "a", "a", "b", "a"] {
+            store.insert(request(device));
+        }
+        for (device, kept) in [("a", vec![3, 4, 6]), ("b", vec![2, 5]), ("c", vec![])] {
+            let copied = store.snapshot(device);
+            assert_eq!(copied.iter().map(|r| r.id).collect::<Vec<_>>(), kept);
+            assert!(store.read(device, |requests| requests.iter().copied().eq(&copied)));
+        }
     }
 
     #[test]

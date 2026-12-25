@@ -2550,6 +2550,37 @@ that records addresses records it. The hub writes it nowhere.
 | role | "admin"\|"developer"\|"qa"\|"viewer"\|null | The role the account will have; `null` for a shared invitation. |
 | workspace | string | The workspace's name, empty on a hub without accounts. |
 
+### `POST /api/account/check-link`
+
+Checks a personal invitation or a password reset without using it or starting a session.
+The browser sends the fragment in a same-origin JSON request body to keep it out of access logs.
+The hub limits concurrent checks in the same way as sign-in requests.
+
+**Callers:** anyone.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The link is valid for this purpose. |
+| 400 | The body is missing a field or has the wrong shape. |
+| 403 | The link is invalid, expired, used, withdrawn or for a different purpose. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| secret | string | The part after `#` in the personal link. |
+| reset | boolean | True for a password reset, false for a personal invitation. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| valid | boolean | Always true. |
+| role | "admin"\|"developer"\|"qa"\|"viewer"\|null | The invited role, or `null` for a reset. |
+| workspace | string\|null | The workspace name for an invitation, or `null` for a reset. |
+
 ### `POST /api/leave`
 
 Signs this browser out and clears the cookie. Without a session it does nothing. Behind a
@@ -3372,7 +3403,9 @@ filters and `require` of `explain`. `tokenId` is the token's `id` from
 What [`GET /api/v1/devices/explain`](#get-apiv1devicesexplain) answers a device token, for the person
 signed in: whether they could have a device now, and why not. It counts the devices that any of their
 device tokens may use. Whoever has no device token sees what a new one of theirs could use. It takes
-the same queries and claims nothing.
+the same queries and claims nothing. The optional `tokenId` filter limits the result to one of the
+member's active device tokens. Supply only its public ID. The answer includes that token's own
+remaining slots alongside the account total.
 
 **Callers:** admin, developer, qa.
 
@@ -3381,8 +3414,8 @@ the same queries and claims nothing.
 | Status | Meaning |
 | --- | --- |
 | 200 | The answer. |
-| 400 | A bad id, label or filter, or `revision` without `sessionId`. |
-| 404 | The library has no build `buildId`. |
+| 400 | A bad id, label or filter, a repeated filter, or `revision` without `sessionId`. |
+| 404 | The library has no build `buildId`, or `tokenId` does not name an active device token of this member. |
 
 **Reply `200`**
 
@@ -4315,6 +4348,127 @@ What other people hold is not here, for an administrator either: they have
 | direct[].device.model | string\|null | Its model. |
 | direct[].startedAt | integer | Since when, in seconds since 1970. |
 | direct[].expiresAt | integer\|null | When the hold ends, in seconds since 1970; `null` for one without an end. |
+
+### `POST /api/account/bookings/:id`
+
+Reserve a simulator or emulator for one of your own active device tokens. Use a fresh
+[booking id](#bookings). Retrying the same request with that id returns its receipt.
+The page can follow or cancel the request. Once accepted, run
+`tether-fleet device connect phone --booking ID` with the selected token. It waits for the
+device. Once the device is reserved, there are 15 seconds to attach.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The receipt. |
+| 400 | Invalid id, description, duration or wait. |
+| 403 | The hub's admission program refused the request. |
+| 404 | No such active device token on your account. |
+| 409 | This id has another request, the device is unavailable or no permitted model fits. |
+| 503 | The admission program did not answer or the Mac is offline. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+| platform | string | `ios` or `android`. |
+| device | string? | Model name, model key or family, as in `match.device`. Required unless you give a saved device. |
+| baseline | string? | Saved device name or `name@version`. Requires `create` and `allowDownload` to be false. |
+| capabilities | string? | Required capabilities separated by commas. Grants no permissions. |
+| require | string? | Traits and tags as in `match.require`. |
+| imageTag | string? | Android system image tag, such as `google_apis`. |
+| serviceTier | object? | Services required on the device. |
+| serviceTier.name | "stock"\|"lean"\|"slim" | The service tier. |
+| serviceTier.keep | [string]? | Features to keep enabled for lean or slim. |
+| serviceTier.except | [string]? | Additional features to turn off for lean or slim. Omit when using `keep`. |
+| retention | string? | `none` requires a disposable device and disables saving and sharing session content. |
+| os | string? | A version or range as in `match.os`. |
+| pool | string? | Name of a group of Macs. |
+| label | string? | Up to 80 printable characters describing the work. |
+| leaseSeconds | integer | How long to hold the device. |
+| maxLeaseSeconds | integer? | Longest total time after renewal. Defaults to the requested duration. |
+| waitSeconds | integer | How long to queue, or zero for an immediate answer. |
+| create | boolean | Allow a Mac to make a disposable device if no free one fits. |
+| allowDownload | boolean | Allow the Mac to install the requested system first. Requires `create` and an exact version. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | Booking | The receipt. |
+
+### `GET /api/account/bookings/:id`
+
+A receipt for your own device token. You can still read the result after it leaves the active
+list, until the hub forgets the receipt. This does not keep a terminal's place in the queue.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The receipt. |
+| 400 | Missing token id. |
+| 404 | No such active device token or no record of this booking. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | Booking | The receipt. |
+
+### `GET /api/account/booking-stats`
+
+The last hour of booking outcomes and timings in memory for one of your own active device tokens.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Booking figures by device. |
+| 400 | Missing token id. |
+| 404 | No such active device token on your account. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| tokenId | string | Your device token's public id. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| minimumSamples | integer | Samples a percentile needs. |
+| windowSeconds | integer | How far back the figures reach. |
+| items | [object] | One entry per device and revision. |
+| items[].sessionId | string | The device. |
+| items[].revision | string | Its revision. |
+| items[].attempts | integer | Bookings made. |
+| items[].statuses | map | How many ended in each status. |
+| items[].grants | map | How many the Mac answered in each way. |
+| items[].grantPercent | integer\|null | How many of those answers were `ready`, from five. |
+| items[].totalGrantedMs | integer\|null | Time devices were held, in all. |
+| items[].grantedMs | Timing | Time a device was held. |
+| items[].queueMs | Timing | Time in the queue. |
+| items[].attachMs | Timing | Time to attach. |
+| items[].readyMs | Timing | Time until the Mac was ready. |
+| items[].firstReplyMs | Timing | Time to the first reply. |
+| items[].bootReplyMs | Timing | Time to the first boot reply. |
+| items[].firstFrameMs | Timing | Time to the first picture. |
 
 ### `POST /api/account/bookings/:id/renew`
 
