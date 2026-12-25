@@ -1592,10 +1592,10 @@ pub(super) async fn run(
             let new_folders = NewFolders::create(&folder).map_err(|e| {
                 ToolFailure::Failed(format!("Could not create {}: {e}.", folder.display()))
             })?;
-            // A generated name is chosen once the file is ready, when it is still free.
+            let default_name = || default_har_name(&device.name, Local::now());
             let destination = || match explicit_file {
                 Some(file) => file.to_path_buf(),
-                None => unused_name(&folder, &default_har_name(&device.name, Local::now())),
+                None => unused_name(&folder, &default_name()),
             };
             let not_written = |destination: &Path, reason: &dyn std::fmt::Display| {
                 ToolFailure::Failed(format!(
@@ -1612,10 +1612,12 @@ pub(super) async fn run(
                 }
             })
             .await?;
-            let destination = destination();
-            let count = written.map_err(|reason| not_written(&destination, &reason))?;
-            file.finish(&destination)
-                .map_err(|e| not_written(&destination, &e))?;
+            let count = written.map_err(|reason| not_written(&destination(), &reason))?;
+            let destination = match explicit_file {
+                Some(path) => file.finish(path).map(|()| path.to_path_buf()),
+                None => file.finish_unused(&folder, &default_name()),
+            }
+            .map_err(|e| not_written(&destination(), &e))?;
             new_folders.keep();
             let what = plural(count, "request", "requests");
             Ok(ToolOutput::text(format!(

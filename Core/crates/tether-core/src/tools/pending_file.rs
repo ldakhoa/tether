@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
+use super::exec::numbered_names;
+
 /// A file being written beside its destination. Until [`finish`](Self::finish) moves it there,
 /// what the destination held stays as it was; dropped before that, the file is removed.
 pub(super) struct PendingFile {
@@ -81,6 +83,29 @@ impl PendingFile {
             self.temporary = false;
         }
         Ok(())
+    }
+
+    /// Gives the complete file `name` in `folder`, or a numbered one when that is taken, and
+    /// returns where it is. Files that finish at the same time each get their own name.
+    pub fn finish_unused(self, folder: &Path, name: &str) -> io::Result<PathBuf> {
+        for destination in numbered_names(folder, name) {
+            // Whoever creates the file has the name.
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+            {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+            if let Err(e) = self.finish(&destination) {
+                let _ = fs::remove_file(&destination);
+                return Err(e);
+            }
+            return Ok(destination);
+        }
+        Err(ErrorKind::AlreadyExists.into())
     }
 }
 
@@ -158,6 +183,38 @@ mod tests {
         write(folder.path(), &to, "new").unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert_eq!(names(folder.path()), ["a.har"]);
+    }
+
+    #[test]
+    fn files_that_finish_together_each_get_a_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        symlink(folder.join("nothing"), folder.join("a.har")).unwrap();
+        let mut taken = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..8)
+                    .map(|n| {
+                        let start = &start;
+                        scope.spawn(move || {
+                            let file = PendingFile::new(folder, None).unwrap();
+                            fs::write(file.path(), n.to_string()).unwrap();
+                            start.wait();
+                            let path = file.finish_unused(folder, "a.har").unwrap();
+                            assert_eq!(fs::read_to_string(&path).unwrap(), n.to_string());
+                            path
+                        })
+                    })
+                    .collect();
+                for thread in threads {
+                    assert!(taken.insert(thread.join().unwrap()), "a name given twice");
+                }
+            });
+        }
+        // The link keeps its name.
+        assert_eq!(names(folder).len(), 161);
+        assert!(!folder.join("a.har").exists());
     }
 
     #[test]

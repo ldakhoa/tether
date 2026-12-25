@@ -2299,10 +2299,13 @@ pub fn default_screenshot_name(device_name: &str, now: DateTime<Local>) -> Strin
 
 /// `folder/name`, or `folder/name (2)` and so on when that exists.
 pub fn unused_name(folder: &Path, name: &str) -> PathBuf {
-    let candidate = folder.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
+    numbered_names(folder, name)
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+/// `name` in `folder`, then the same with " (2)", " (3)" and so on before the extension.
+pub(super) fn numbered_names(folder: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
     let path = Path::new(name);
     let stem = path
         .file_stem()
@@ -2312,10 +2315,10 @@ pub fn unused_name(folder: &Path, name: &str) -> PathBuf {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    (2..)
-        .map(|n| folder.join(format!("{stem} ({n}){extension}")))
-        .find(|p| !p.exists())
-        .expect("some number is free")
+    let numbered = (2..).map(move |n| format!("{stem} ({n}){extension}"));
+    std::iter::once(name.to_owned())
+        .chain(numbered)
+        .map(|name| folder.join(name))
 }
 
 pub(super) async fn screen_size(session: &dyn DeviceSession) -> Result<Size, ToolFailure> {
