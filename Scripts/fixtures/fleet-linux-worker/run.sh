@@ -164,4 +164,14 @@ if [[ $part == build ]]; then
 fi
 export CHECK_HUB CHECK_FLEET CHECK_LIVE_TEST=${CHECK_LIVE_TEST:-} CHECK_APK CHECK_FOREIGN_APK CHECK_DEX
 
-node "$here/check.mjs" "$part"
+status=0
+node "$here/check.mjs" "$part" || status=$?
+if [[ $status != 0 && ${GITHUB_ACTIONS:-} == true ]]; then
+  # What the workers and the emulators said when a step failed, already without tokens.
+  while IFS= read -r file; do
+    echo "::group::${file#"$CHECK_OUT/"}"
+    tail -n 60 "$file" | cut -c1-600
+    echo '::endgroup::'
+  done < <(find "$CHECK_OUT/$part" -path '*/failed-*' -type f -size +0 ! -name '*.png' | sort)
+fi
+exit "$status"
