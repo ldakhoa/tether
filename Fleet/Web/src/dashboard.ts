@@ -5,6 +5,7 @@ export interface SelectOption {
 }
 
 export interface DeviceRow {
+  preview?: { host: string; device: string };
   browserDisabled?: boolean;
   key: string;
   name: string;
@@ -191,6 +192,8 @@ export interface FleetView {
 }
 
 export interface BuildRow {
+  deviceOnly?: boolean;
+  unavailable: string | null;
   id: number;
   title: string;
   version: string;
@@ -210,7 +213,7 @@ export interface BuildPreview extends Pick<BuildRow, 'title' | 'status' | 'detai
   bundle: string | null;
   recordings: number;
   total: number;
-  comments: { id: number; author: string; posted: string; body: string; image: boolean; truncated: boolean }[];
+  comments: { id: number; author: string; authorPicture?: string; posted: string; body: string; image: boolean; truncated: boolean }[];
 }
 
 export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {
@@ -294,7 +297,7 @@ export interface RunFlow extends Outcome {
   movie?: { note?: string; play?: (target?: { attempt: number; step: number }, shortcuts?: boolean) => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
-    message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[];
+    message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[]; checkNotes?: string[];
   }>;
 }
 
@@ -483,6 +486,7 @@ export function elapsed(milliseconds: number | null | undefined): string {
 export type MemberAction = 'role' | 'remove' | 'reset';
 
 export interface TeamMember {
+  picture?: string | null;
   id: string;
   name: string;
   email: string;
@@ -514,7 +518,14 @@ export interface SettingsView {
   profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
   hub?: string | null;
+  hubEmail?: string;
+  picture?: string | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
+  addressReview?: {
+    owner: string;
+    items: { id: string; name: string; person: string; from: string; email: string; expires: number }[];
+    save: import('./profileSettings.ts').ProfileSettings['save'];
+  } | null;
   members?: TeamMember[];
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];

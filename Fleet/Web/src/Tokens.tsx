@@ -27,6 +27,8 @@ function CreateToken({ settings, close }: { settings: TokenSettings; close: (sav
   const [custom, setCustom] = useState('30');
   const [saving, setSaving] = useState(false);
   const options = allowedAccess(settings.role);
+  const admin = access === 'administrator';
+  const limit = admin ? 90 : 365;
   const fields = tokenRequest(settings.role, name, access, lifetime, custom);
   useLayoutEffect(() => input.current?.focus(), []);
   return <form className="border-y border-border py-4" aria-label="New token" onKeyDown={event => {
@@ -44,13 +46,16 @@ function CreateToken({ settings, close }: { settings: TokenSettings; close: (sav
     </label>
     <div className="flex flex-wrap gap-3">
       <label className="flex-1 basis-44">Access
-        <Choice ariaLabel="Access" value={access} options={options} disabled={saving} onValueChange={setAccess} />
+        <Choice ariaLabel="Access" value={access} options={options} disabled={saving} onValueChange={value => {
+          if (value === 'administrator' && lifetime === 'never') setLifetime('30');
+          setAccess(value);
+        }} />
       </label>
       <label className="flex-1 basis-36">Expires after
-        <Choice ariaLabel="Expires after" value={lifetime} options={lifetimes} disabled={saving} onValueChange={setLifetime} />
+        <Choice ariaLabel="Expires after" value={lifetime} options={admin ? lifetimes.filter(item => item.value !== 'never') : lifetimes} disabled={saving} onValueChange={setLifetime} />
       </label>
-      {lifetime === 'custom' && <label className="basis-28">Days (1–365)
-        <Input type="number" min={1} max={365} step={1} required disabled={saving} value={custom} onChange={event => setCustom(event.target.value)} />
+      {lifetime === 'custom' && <label className="basis-28">Days (1–{limit})
+        <Input type="number" min={1} max={limit} step={1} required disabled={saving} value={custom} onChange={event => setCustom(event.target.value)} />
       </label>}
     </div>
     <div className="text-xs text-secondary" role="status">
@@ -129,7 +134,7 @@ function DeviceReadiness({ id }: { id: string }) {
 
 function TokenDetails({ token, now, role }: { token: TokenInfo; now: number; role: string }) {
   const state = tokenStatus(token, now);
-  const access = token.host ? 'Mac' : token.devices ? 'Device control' : token.write && role !== 'viewer' ? 'Build write' : 'Read only';
+  const access = token.admin ? 'Administrator' : token.operations ? 'Operations' : token.host ? 'Mac' : token.devices ? 'Device control' : token.write && role !== 'viewer' ? 'Build write' : 'Read only';
   const expiry = token.expires === null ? 'No expiration' : `${state === 'expired' ? 'Expired' : 'Expires'} ${date.format(token.expires * 1000)}`;
   return <div className="min-w-0 flex-1 basis-48">
     <div className="flex flex-wrap items-center gap-2"><strong className="font-medium">{token.name}</strong><Badge>{access}</Badge></div>
@@ -139,6 +144,9 @@ function TokenDetails({ token, now, role }: { token: TokenInfo; now: number; rol
     {(token.host || token.devices) && <details className="detail">
       <summary className="cursor-pointer">Token ID for device pools</summary>
       <code className="select-all break-all">{token.id}</code>
+      {token.devices && !token.host && <p>{role === 'admin'
+        ? <>In <a href="#hub" className="underline">Hub → Pools</a>, choose the Macs for this ID. Review the changes before sharing the token.</>
+        : 'An administrator can add this ID to a device pool. Keep the token itself private.'}</p>}
     </details>}
     {token.devices && !token.host && state !== 'expired' && role !== 'viewer' && <DeviceReadiness id={token.id} />}
     {token.write && role === 'viewer' && <p className="detail">Build writes are suspended while you’re a Viewer.</p>}
@@ -172,6 +180,7 @@ export function Tokens({ settings }: { settings: TokenSettings }) {
         setCreating(!creating);
       }}><Plus size={14} aria-hidden />New token</Button>
     </div>
+    <p className="detail"><a className="underline" href="/cli-login">Sign in a command line</a> with the code in your terminal.</p>
     {full && <p role="status" className="detail">Revoke an old token before creating another.</p>}
     {creating && <CreateToken settings={settings} close={saved => {
       setCreating(false);

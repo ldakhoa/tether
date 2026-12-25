@@ -465,9 +465,18 @@ pub fn require_build(database: &Connection, build_id: i64) -> Result<()> {
 }
 
 pub fn build(database: &Connection, build_id: i64, names: &Contributors<'_>) -> Result<Value> {
+    Ok(build_and_file(database, build_id, names)?.0)
+}
+
+/// Keep the storage name separate from the public review.
+pub fn build_and_file(
+    database: &Connection,
+    build_id: i64,
+    names: &Contributors<'_>,
+) -> Result<(Value, String)> {
     Ok(
         database.query_row(&format!("{BUILD} WHERE b.id=?1"), [build_id], |row| {
-            build_row(row, names)
+            Ok((build_row(row, names)?, row.get("file")?))
         })?,
     )
 }

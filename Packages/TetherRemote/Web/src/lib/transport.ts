@@ -20,6 +20,7 @@ export interface HostConfig {
   /** Per-member actions supported by the hub serving this page. */
   fleetQA?: boolean;
   fleetCapture?: boolean;
+  fleetMaxRecordingBytes?: number;
   fleetVideoLink?: 'local' | 'lan' | 'external';
   streamSizes?: StreamSizes;
   /**
@@ -103,6 +104,7 @@ export async function loadConfig(page: string = pageAddress(), signal?: AbortSig
   }
   const fleetHub = config.fleetHub === true;
   const member = fleetHub && typeof config.fleetMember === 'string' ? config.fleetMember : undefined;
+  const recordingBytes = config.fleetMaxRecordingBytes;
   const link = config.fleetVideoLink;
   const sizes = streamSizes(config.streamSizes);
   return {
@@ -112,6 +114,8 @@ export async function loadConfig(page: string = pageAddress(), signal?: AbortSig
     fleetHub,
     ...(member ? { fleetMember: member } : {}),
     ...(member && config.fleetQA === true ? { fleetQA: true } : {}),
+    ...(fleetHub && typeof recordingBytes === 'number' && Number.isSafeInteger(recordingBytes)
+      && recordingBytes > 0 && recordingBytes <= 2048 * 1024 * 1024 ? { fleetMaxRecordingBytes: recordingBytes } : {}),
     ...(member && config.fleetCapture === true ? { fleetCapture: true } : {}),
     ...(fleetHub && (link === 'local' || link === 'lan' || link === 'external') ? { fleetVideoLink: link } : {}),
     ...(sizes ? { streamSizes: sizes } : {}),

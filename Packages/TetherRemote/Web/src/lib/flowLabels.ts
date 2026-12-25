@@ -8,12 +8,18 @@ export interface PickLabel {
   frame: Rect;
 }
 
-export type LabelCheck = { visible: { label: string; exact: true } };
+type Exact = { label: string; exact: true };
+export type LabelCheck = { visible: Exact } | { absent: Exact };
+
+export function checkLabel(check: LabelCheck) {
+  return 'visible' in check ? check.visible.label : check.absent.label;
+}
 
 export interface TapResult {
   picture?: Picture;
   labels: readonly (PickLabel & { previous?: boolean })[];
   checks: readonly LabelCheck[];
+  missing?: readonly PickLabel[];
 }
 
 export function labelKey(label: string) {
@@ -52,6 +58,18 @@ export function pickLabels(tree: ElementTree, size: [number, number], picture: P
   return choices.sort((first, second) => first.frame.y - second.frame.y || first.frame.x - second.frame.x);
 }
 
+// An absent selector checks the whole tree, including titles behind the status strip,
+// clipped descendants and labels beyond the picture picker's limit.
+export function missingLabels(before: readonly PickLabel[], tree: ElementTree) {
+  const missing = new Set(before.map(item => labelKey(item.label)));
+  function visit({ label, children }: TreeElement) {
+    if (label) missing.delete(labelKey(label));
+    if (missing.size) children.forEach(visit);
+  }
+  visit(tree.root);
+  return before.filter(item => missing.has(labelKey(item.label)));
+}
+
 export function labelAt(labels: readonly PickLabel[], horizontal: number, vertical: number) {
   let best = -1, area = Infinity;
   labels.forEach(({ frame }, index) => {
@@ -71,8 +89,21 @@ export function picturePoint(picture: Picture, bounds: Rect, horizontal: number,
 }
 
 export function labelChecks(result: TapResult, selected: readonly string[], allowNew: boolean): LabelCheck[] | null {
-  const available = new Set(allowNew ? result.labels.map(item => item.label) : result.checks.map(check => check.visible.label));
+  const missing = new Set(allowNew ? result.missing?.map(item => item.label)
+    : result.checks.flatMap(check => 'absent' in check ? [check.absent.label] : []));
+  const available = new Set(allowNew ? [...result.labels.map(item => item.label), ...missing] : result.checks.map(checkLabel));
   if (selected.length > available.size || new Set(selected.map(labelKey)).size !== selected.length
     || selected.some(label => !available.has(label) || !safeLabel(label))) return null;
-  return selected.map(label => ({ visible: { label, exact: true } }));
+  return selected.map((label): LabelCheck => missing.has(label)
+    ? { absent: { label, exact: true } } : { visible: { label, exact: true } });
+}
+
+/** Draw the selection outside a checked label so it never covers the check. */
+export function labelOutlines(expected: readonly Rect[], selected?: Rect) {
+  const rings = expected.map(frame => ({ frame, color: '#30b65d', width: 1.5 }));
+  if (selected) {
+    const frame = { x: selected.x - 2, y: selected.y - 2, width: selected.width + 4, height: selected.height + 4 };
+    rings.push({ frame, color: '#fff', width: 2 }, { frame, color: '#007aff', width: 1 });
+  }
+  return rings;
 }

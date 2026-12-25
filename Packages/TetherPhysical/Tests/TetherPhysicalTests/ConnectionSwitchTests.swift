@@ -417,12 +417,23 @@ struct ConnectionSwitchTests {
         firstListingDelay: .milliseconds(10), settleInterval: .milliseconds(30), settleWindow: .milliseconds(600), tick: .milliseconds(10)
     )
 
+    /// Whether `condition` came true; only one that never would takes the whole half minute.
+    private static func reaches(_ condition: () -> Bool) async throws -> Bool {
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .seconds(30) {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     private func backend(
         _ deviceCtl: FakeDeviceCtl, capture: FakeCaptureSource, pollInterval: Duration = .seconds(3600),
-        captureRetry: Duration = .seconds(3600)
+        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow
     ) -> PhysicalDeviceBackend {
         var timing = Self.fastTiming
         timing.captureRetry = captureRetry
+        timing.settleWindow = settleWindow
         return PhysicalDeviceBackend(
             options: PhysicalBackendOptions(pollInterval: pollInterval),
             deviceCtl: DeviceCtl(runner: deviceCtl.runner),
@@ -589,9 +600,7 @@ struct ConnectionSwitchTests {
         let closed = try #require(session.display as? PollingDisplay)
         let first = Task { for await _ in closed.frames() {} }
         defer { first.cancel() }
-        let start = ContinuousClock.now
-        while !closed.receivingVideo, ContinuousClock.now - start < .seconds(2) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(closed.latestFrame?.surface === cover)
+        #expect(try await shows(cover, on: closed, from: capture))
         deviceCtl.activePanel.withLock { $0 = "inner" }
         _ = try await session.screenshot()
         let opened = try #require(session.display as? PollingDisplay)
@@ -600,12 +609,23 @@ struct ConnectionSwitchTests {
         capture.video.send(DisplayFrame(surface: cover, sequence: 2))
         try await Task.sleep(for: .milliseconds(50))
         #expect(!opened.receivingVideo)
-        capture.video.send(DisplayFrame(surface: inner, sequence: 3))
-        let resumed = ContinuousClock.now
-        while !opened.receivingVideo, ContinuousClock.now - resumed < .seconds(2) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(opened.latestFrame?.surface === inner)
+        #expect(try await shows(inner, on: opened, from: capture))
         #expect(opens.withLock { $0 } == 1)
         await session.invalidate()
+    }
+
+    /// Whether `display` comes to show `picture` while `capture` keeps sending it, as a real one does.
+    ///
+    /// A second after the last video picture the display goes back to screenshots. Of a picture sent only
+    /// once, a busy Mac may see nothing: by the time the test looks, a screenshot has taken its place.
+    private func shows(_ picture: IOSurface, on display: PollingDisplay, from capture: FakeCapture) async throws -> Bool {
+        let start = ContinuousClock.now
+        while display.latestFrame?.surface !== picture {
+            guard ContinuousClock.now - start < .seconds(30) else { return false }
+            capture.video.send(DisplayFrame(surface: picture, sequence: (capture.latestFrame?.sequence ?? 0) + 1))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return true
     }
 
     @Test func panelRecoversFromMissingSourceAndWrongPanelWithoutReconnecting() async throws {
@@ -777,7 +797,7 @@ struct ConnectionSwitchTests {
 
     @Test func aUSBNotificationKeepsListingUntilTheTransportChanges() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         let first = try #require(await iterator.next())
@@ -785,8 +805,7 @@ struct ConnectionSwitchTests {
 
         // CoreDevice still lists the phone on Wi-Fi for a while after the cable goes in.
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(deviceCtl.listCount >= 3)
+        try #require(try await Self.reaches { deviceCtl.listCount >= 3 })
         deviceCtl.setTransport("wired")
 
         let next = try #require(await iterator.next())
@@ -812,15 +831,19 @@ struct ConnectionSwitchTests {
 
     @Test func listingStopsWhenNothingChangesWithinTheWindow() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let window = Duration.seconds(1)
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: window)
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
 
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(900))
+        // The notification always brings one more listing. How many follow within the window depends on
+        // how busy the Mac is.
+        try #require(try await Self.reaches { deviceCtl.listCount >= 2 })
+        // The window began before now. The rest is for a busy Mac to finish the last listing it allowed.
+        try await Task.sleep(for: window + .seconds(3))
         let afterWindow = deviceCtl.listCount
-        #expect(afterWindow > 3)
         try await Task.sleep(for: .milliseconds(200))
         #expect(deviceCtl.listCount == afterWindow)
     }
@@ -828,12 +851,13 @@ struct ConnectionSwitchTests {
     /// The cable went in as Tether opened, and the first list there is still has the phone on Wi-Fi.
     @Test func aCableIsWaitedForFromTheFirstList() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         backend.requestRefresh()
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         #expect(try #require(await iterator.next()).first?.connection == .wifi)
-        try await Task.sleep(for: .milliseconds(150))
+        // Without a listing after these, nothing would ever tell of the cable.
+        try #require(try await Self.reaches { deviceCtl.listCount >= 3 })
 
         deviceCtl.setTransport("wired")
         #expect(try #require(await iterator.next()).first?.connection == .usb)
@@ -947,14 +971,15 @@ struct ConnectionSwitchTests {
         var streams: Bool { (session.display as? PollingDisplay)?.receivingVideo == true }
         var capture: FakeCapture? { session.display as? FakeCapture }
 
-        /// Whether `condition` came true; only one that never would takes the whole half minute.
         func reaches(_ condition: () -> Bool) async throws -> Bool {
-            let start = ContinuousClock.now
-            while ContinuousClock.now - start < .seconds(30) {
-                if condition() { return true }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            return condition()
+            try await ConnectionSwitchTests.reaches(condition)
+        }
+
+        /// Ends the pauses of the refused streams once so many of them wait. With pauses too long to end by
+        /// themselves, no Mac is too slow to notice that all of them wait at the same time.
+        func endStreamPauses(of refused: Int) async throws {
+            #expect(try await reaches { session.mirror.withLock { $0.displayStream.policy.failures.count } == refused })
+            session.mirror.withLock { $0.displayStream.policy.forgetFailures() }
         }
 
         func close() async {
@@ -1210,8 +1235,13 @@ struct ConnectionSwitchTests {
         let phone = try await StreamingPhone(capture: captures, stream: stream) {
             $0.captureFirstPicture = .milliseconds(200)
             $0.captureRetry = .zero
-            $0.streamRetry = .milliseconds(500)
+            $0.streamRetry = .seconds(3600)
         }
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        try await phone.endStreamPauses(of: 2)
+        // Refused again, they wait without the capture.
+        #expect(try await phone.reaches { stream.startCount == 4 })
+        try await phone.endStreamPauses(of: 2)
         #expect(try await phone.reaches { phone.streams })
         #expect(stream.startCount == 5)
         #expect(captures.openCount == 1)
@@ -1459,7 +1489,11 @@ struct ConnectionSwitchTests {
         let captures = FakeCaptureSource(available: false)
         // Each profile this Mac decodes is refused once.
         let stream = FakeStreamSource(decodes444 ? [.refuses, .refuses] : [.refuses])
-        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444)
+        let phone = try await StreamingPhone(capture: captures, stream: stream, decodes444: decodes444) {
+            $0.streamRetry = .seconds(3600)
+        }
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        try await phone.endStreamPauses(of: decodes444 ? 2 : 1)
         #expect(try await phone.reaches { phone.streams })
         #expect(stream.profiles == (decodes444 ? [.remoteDesktop, .standard, .remoteDesktop] : [.standard, .standard]))
         #expect(captures.openCount == 1)
@@ -1809,7 +1843,7 @@ struct ConnectionSwitchTests {
 
     @Test func theWatchLoopMovesAnOpenSessionAfterAUSBNotification() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let backend = backend(deviceCtl, capture: FakeCaptureSource())
+        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: .seconds(60))
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
@@ -1817,8 +1851,9 @@ struct ConnectionSwitchTests {
         var updates = session.activeDisplayUpdates().makeAsyncIterator()
         _ = await updates.next()
 
+        let listed = deviceCtl.listCount
         backend.requestRefresh()
-        try await Task.sleep(for: .milliseconds(60))
+        try #require(try await Self.reaches { deviceCtl.listCount > listed + 1 })
         deviceCtl.setTransport("wired")
 
         let moved = try #require(await updates.next())

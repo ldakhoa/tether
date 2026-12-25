@@ -1362,12 +1362,13 @@ fn capture_off(device_name: &str) -> ToolFailure {
 /// requests that started after it (see `ToolSession::show_session_since`). `holds`, for an
 /// agent's call, is told about a capture the call leaves on or stops, so the end of the agents'
 /// session stops a capture they left running.
-pub async fn run(
+pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &NetworkCall,
     since: Option<SystemTime>,
     remote_work: Option<&super::remote::RemoteWork>,
+    report: &super::exec::CallReport,
     holds: Option<&Arc<dyn WorkPermit>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let Some(shared) = host.network.as_ref() else {
@@ -1419,10 +1420,11 @@ pub async fn run(
                     let (started, runs_on) = start_for_agents(host, shared, holds, id).await?;
                     let status = started?;
                     if !runs_on {
-                        return Ok(ToolOutput::text(super::left_running::cleanup_pending(
+                        return Ok(super::left_running::cleanup_pending(
+                            report,
                             "Network capture",
                             &device.name,
-                        )));
+                        ));
                     }
                     (status, false)
                 }

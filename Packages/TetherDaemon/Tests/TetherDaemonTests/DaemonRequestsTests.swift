@@ -12,9 +12,9 @@ import TetherPhysical
 @Suite(.timeLimit(.minutes(1)))
 struct DaemonRequestsTests {
     private static func handoff(
-        interactive: Bool, watch: RequestWatch? = nil, unlock: DaemonHandoff.Unlock? = nil, pause: Duration = .zero
+        interactive: Bool, watch: RequestWatch? = nil, unlock: DaemonHandoff.Unlock? = nil
     ) -> DaemonHandoff {
-        DaemonHandoff(interactive: interactive, output: DaemonOutput(json: true), unlock: unlock, watch: watch, pause: pause) { _ in
+        DaemonHandoff(interactive: interactive, output: DaemonOutput(json: true), unlock: unlock, watch: watch, pause: .zero) { _ in
             "Test iPhone"
         }
     }
@@ -41,7 +41,10 @@ struct DaemonRequestsTests {
 
     /// Return, typed as a page answers the request on the terminal, does not answer the next one.
     @Test func aLineTypedForARequestThatWentDoesNotAnswerTheNext() async throws {
-        let handoff = Self.handoff(interactive: true, pause: .milliseconds(300))
+        let time = Mutex(ContinuousClock.now)
+        let handoff = DaemonHandoff(
+            interactive: true, output: DaemonOutput(json: true),
+            now: { time.withLock { $0 } }, pause: .milliseconds(300))
         let first = HandoffRequest(message: "Sign in"), second = HandoffRequest(message: "Pay")
         let signIn = Task { await handoff.requestUserIfAttended(first) }
         while handoff.openRequests.count < 1 { await Task.yield() }
@@ -49,11 +52,12 @@ struct DaemonRequestsTests {
         while handoff.openRequests.count < 2 { await Task.yield() }
         handoff.answer(first.id, with: .done)
         #expect(await signIn.value == .done)
+        time.withLock { $0 += .milliseconds(299) }
         #expect(await handoff.answer(""))
         #expect(await handoff.answer("decline"))
         #expect(await handoff.answer("y") == false)
         #expect(handoff.openRequests.map(\.request.id) == [second.id])
-        try await Task.sleep(for: .milliseconds(350))
+        time.withLock { $0 += .milliseconds(1) }
         #expect(await handoff.answer(""))
         #expect(await pay.value == .done)
     }
@@ -188,9 +192,11 @@ struct DaemonRequestsTests {
         return phone
     }()
 
-    private static func passcodes(_ saved: Saved?, _ unlocker: FakeUnlocker) -> KeypadPasscodes {
+    private static func passcodes(
+        _ saved: Saved?, _ unlocker: FakeUnlocker, settleTimeout: Duration = .milliseconds(30)
+    ) -> KeypadPasscodes {
         KeypadPasscodes(store: saved, unlockers: { _ in unlocker }) {
-            var entry = PasscodeEntry(unlocker: $0, settleTimeout: .milliseconds(30), checkInterval: .milliseconds(5)) { _ in }
+            var entry = PasscodeEntry(unlocker: $0, settleTimeout: settleTimeout, checkInterval: .milliseconds(5)) { _ in }
             entry.closingTime = .zero
             return entry
         }
@@ -250,7 +256,9 @@ struct DaemonRequestsTests {
     /// Someone cancels the prompt on the device: it goes, but it never took the passcode.
     @Test func aCancelledPromptNeitherSavesNorConfirmsAPasscode() async throws {
         let saved = Saved(), unlocker = FakeUnlocker(locked: false, showingEntry: true)
-        let passcodes = Self.passcodes(saved, unlocker)
+        // The fake dismisses the prompt on a fixed reading. Give those readings the normal
+        // settling window even when the runner suspends the test between them.
+        let passcodes = Self.passcodes(saved, unlocker, settleTimeout: .seconds(5))
         unlocker.cancelPrompt(afterReadings: 2)
         let typed = await passcodes.enter(try #require(Passcode("9999")), for: .passcodePrompt, on: Self.phone, remembering: true)
         #expect(typed == .doneNotSaved)
@@ -264,6 +272,8 @@ struct DaemonRequestsTests {
         unlocker.cancelPrompt(afterReadings: 2)
         #expect(await Self.useSaved(passcodes) == .done)
         #expect(saved.state.withLock { $0.tries } == [.unconfirmed])
+        #expect(saved.state.withLock { $0.saves.isEmpty })
+        #expect(unlocker.typed == ["9999", "9999"])
     }
 
     @Test func aSavedPasscodeThatNeverLeftCountsAsNoTry() async {

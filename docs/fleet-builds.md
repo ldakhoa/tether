@@ -16,7 +16,13 @@ unconfirmed. Check **Builds** before trying again.
 
 An iOS download link ending in `.zip` or `.app` must return a ZIP with one `.app` at its root. If
 the link shows the contents of a folder, zip that folder first. You can also link directly to a
-`.tar.gz`, `.tgz` or `.apk` file. The form takes a signed `.ipa` only as a file.
+`.tar.gz`, `.tgz`, signed `.ipa` or `.apk` file.
+
+The build list shows the iOS target and minimum OS when known. **Test** in the browser
+uses virtual devices. Device builds remain available for lab use. Open a review and
+choose **Download build** to get the stored file. Reopen a **Done** review first. If
+the file is missing, you can still read the review. The author or an administrator can
+choose **Delete** beside a comment and confirm removal of the comment and its image.
 
 For iOS, put one simulator `.app` at the root of a `.app.zip`, `.tar.gz` or `.tgz` archive. For
 Android choose an `.apk`, not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the iOS app for transfer to
@@ -27,8 +33,9 @@ an untrusted app safe to run. A build for real iPhones and iPads is a kind of it
 An APK is accepted whatever native code it holds, and the build's answer lists its ABIs in `abis`.
 An emulator on a Mac with Apple silicon runs `arm64-v8a` only, so installing an APK whose native
 libraries lack it is refused before anything is sent: "This APK has native code for x86_64 only,
-and this device needs arm64-v8a." Include `arm64-v8a` in the build. A Mac running an earlier
-version does not say what its emulators run, and the install is then left to the emulator.
+and this device needs arm64-v8a." Include `arm64-v8a` in the build. The same holds for a device that
+runs several, and the sentence then names them all. A Mac running an earlier version does not say
+what its emulators run, and the install is then left to the emulator.
 
 The hub finds an app by its identifier for that platform, or adds it. An app can have different
 identifiers for iOS and Android. Choose **Manage App** to move a platform to another app, separate

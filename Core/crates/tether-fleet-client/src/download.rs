@@ -4,7 +4,8 @@
 //!
 //! An address is `https` only and carries no user name or password, and so is every address it
 //! redirects to. Its name is resolved here, every address it resolves to is checked, and the
-//! connection goes to one of the checked addresses, again after each redirect. No sentence this
+//! connection goes to one of the checked addresses, again after each redirect. So a download never
+//! goes through a forward proxy, which would resolve the name itself. No sentence this
 //! module answers with repeats the address, which may hold a secret in its query.
 
 use std::io::{self, Write};

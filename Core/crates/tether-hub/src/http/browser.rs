@@ -124,7 +124,7 @@ pub(super) async fn qa(
         return conflict();
     };
     // People share simulators and emulators only, so a build for real devices is refused here.
-    let runs = super::devices::Runs::virtual_device(platform, shared.only_abi(host, &input.device));
+    let runs = super::devices::Runs::virtual_device(platform, shared.abis(host, &input.device));
     let file = match super::devices::library_file(shared, input.build, &runs).await {
         Ok(file) => file,
         Err(reason) if reason == tether_hub_link::agent::BUILD_FOR_DEVICES => {

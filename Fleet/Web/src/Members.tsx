@@ -1,3 +1,4 @@
+import { MemberPicture } from './MemberPicture.tsx';
 import { Ellipsis, KeyRound, UserMinus } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -108,6 +109,7 @@ export function Members({ members }: { members: TeamMember[] }) {
     {createPortal(<>
       {failure && !visible.some(member => member.id === failure.id) && <li>{alert}</li>}
       {visible.map(member => <li key={member.id} data-member={member.id}>
+        <MemberPicture name={member.name} picture={member.picture} />
         <div className="min-w-0 flex-1 basis-52">
           <div className="font-medium">{member.name}</div>
           <div className="detail">{member.email} · Joined {member.joined}</div>

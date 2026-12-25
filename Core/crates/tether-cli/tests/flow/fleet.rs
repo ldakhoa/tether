@@ -355,7 +355,12 @@ impl Hub {
         let mut buffer = [0; 8192];
         let header = loop {
             let size = socket.peek(&mut buffer).await.unwrap();
-            assert!(size > 0 && size < buffer.len());
+            if size == 0 {
+                // A worker that no file is left for gives up its request at once, sometimes
+                // between connecting and sending it. That asked the hub for nothing.
+                return;
+            }
+            assert!(size < buffer.len());
             if let Some(end) = buffer[..size]
                 .windows(4)
                 .position(|part| part == b"\r\n\r\n")

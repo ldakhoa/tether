@@ -1,0 +1,205 @@
+// The publishing scripts of the Linux programs and the hub's image, run against stand-ins for `gh`
+// and `docker`: nothing is replaced, an upload that stopped halfway can be run again, and the
+// image's moving tags only move forward. The real commands are rehearsed by
+// .github/workflows/fleet-linux-programs.yml.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const scripts = fileURLToPath(new URL('../../Tools/tether-distribution/', import.meta.url))
+const archives = ['aarch64', 'x86_64'].map(arch => `tether-fleet-1.2.3-${arch}-unknown-linux-musl.tar.gz`)
+
+// A release is a folder with a file per asset. FAIL_UPLOAD names an upload that stops halfway.
+const gh = `#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$STAND/calls"
+[[ $1 == release && -d $STAND/release ]] || exit 1
+case $2 in
+  view)
+    [[ $3 == v1.2.3 ]] || exit 1
+    for file in "$STAND"/release/*; do
+      [[ -e $file ]] || continue
+      name=\${file##*/}
+      state=uploaded
+      [[ ! -e $STAND/starter/$name ]] || state=starter
+      printf '%s\\t%s\\n' "$name" "$state"
+    done ;;
+  download) cp "$STAND/release/$5" "$7/" ;;
+  upload)
+    name=\${4##*/}
+    [[ ! -e $STAND/release/$name ]] || { echo already_exists >&2; exit 1; }
+    [[ \${FAIL_UPLOAD-} != "$name" ]] || exit 1
+    cp "$4" "$STAND/release/" ;;
+esac
+`
+
+// A registry is a folder with a file per tag, holding the digests the tag stands for.
+const docker = `#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$STAND/calls"
+tag_file() { printf '%s/registry/%s' "$STAND" "\${1##*:}"; }
+case "$1 $2 \${3-}" in
+  'buildx imagetools inspect')
+    if [[ $4 == --raw ]]; then
+      printf '{"manifests":['
+      sep=
+      for arch in $(cat "$(tag_file "$5")"); do
+        printf '%s{"platform":{"os":"linux","architecture":"%s"}}' "$sep" "$arch"; sep=,
+      done
+      printf ']}\\n'
+    elif [[ -n \${REGISTRY_ERROR-} ]]; then echo "$REGISTRY_ERROR" >&2; exit 1
+    elif [[ ! -e $(tag_file "$4") ]]; then echo "ERROR: $4: not found" >&2; exit 1
+    fi ;;
+  'buildx imagetools create')
+    shift 3
+    tags=()
+    content=
+    while (($#)); do
+      case $1 in
+        -t) tags+=("$2"); shift 2 ;;
+        *@sha256:a*) content="$content amd64"; shift ;;
+        *@sha256:b*) content="$content arm64"; shift ;;
+        *) content=$(cat "$(tag_file "$1")"); shift ;;
+      esac
+    done
+    for tag in "\${tags[@]}"; do echo $content > "$(tag_file "$tag")"; done ;;
+  'load -i '*) echo "$3" > "$STAND/loaded"; echo 'Loaded image: tether-hub:proof' ;;
+  'image inspect --format') sed 's/.*hub-\\(.*\\)\\.tar/\\1/' "$STAND/loaded" ;;
+  'tag '*) ;;
+  'push '*)
+    letter=a; [[ $2 != *-arm64 ]] || letter=b
+    printf 'digest: sha256:%s size: 1\\n' "$(printf "%064d" 0 | tr 0 $letter)" ;;
+esac
+`
+
+function stand(t) {
+    const folder = mkdtempSync(join(tmpdir(), 'tether-linux-release-'))
+    t.after(() => rmSync(folder, { recursive: true, force: true }))
+    for (const name of ['bin', 'release', 'starter', 'registry', 'dist']) mkdirSync(join(folder, name))
+    for (const [name, text] of [['gh', gh], ['docker', docker]]) {
+        writeFileSync(join(folder, 'bin', name), text)
+        chmodSync(join(folder, 'bin', name), 0o755)
+    }
+    for (const name of archives) writeFileSync(join(folder, 'dist', name), 'built ' + name)
+    const run = (script, args, env = {}) => spawnSync('bash', [join(scripts, script), ...args], {
+        cwd: folder, encoding: 'utf8', timeout: 20_000,
+        env: { PATH: `${join(folder, 'bin')}:${process.env.PATH}`, STAND: folder, HOME: folder, ...env },
+    })
+    const release = () => Object.fromEntries(readdirSync(join(folder, 'release')).sort()
+        .map(name => [name, readFileSync(join(folder, 'release', name), 'utf8')]))
+    const calls = () => existsSync(join(folder, 'calls')) ? readFileSync(join(folder, 'calls'), 'utf8') : ''
+    return { folder, run, release, calls, upload: env => run('publish-release.sh', ['v1.2.3', 'dist'], env) }
+}
+
+test('the archives and their SHA256SUMS are added to a release, once', t => {
+    const s = stand(t)
+    const first = s.upload()
+    assert.equal(first.status, 0, first.stderr)
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', ...archives])
+    assert.match(s.release().SHA256SUMS, new RegExp(`^[0-9a-f]{64}  ${archives[0]}\n[0-9a-f]{64}  ${archives[1]}\n$`))
+    const uploads = s.calls().match(/release upload \S+ \S+/g)
+    assert.equal(uploads.length, 3)
+    assert.ok(uploads.at(-1).endsWith('SHA256SUMS'), 'the list of checksums goes last')
+    assert.ok(!s.calls().includes('--clobber'))
+
+    const again = s.upload()
+    assert.equal(again.status, 0, again.stderr)
+    assert.equal(s.calls().match(/release upload/g).length, 3)
+})
+
+test('an upload that stopped halfway is finished by running it again', t => {
+    const s = stand(t)
+    assert.notEqual(s.upload({ FAIL_UPLOAD: archives[1] }).status, 0)
+    assert.deepEqual(Object.keys(s.release()), [archives[0]])
+    const again = s.upload()
+    assert.equal(again.status, 0, again.stderr)
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', ...archives])
+})
+
+test('a file with other content, or half a file, stops the upload before it adds anything', t => {
+    for (const name of [archives[1], 'SHA256SUMS']) {
+        const s = stand(t)
+        writeFileSync(join(s.folder, 'release', name), 'something else')
+        const result = s.upload()
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, new RegExp(`has another ${name} already`))
+        assert.deepEqual(s.release(), { [name]: 'something else' })
+    }
+    const s = stand(t)
+    writeFileSync(join(s.folder, 'release', archives[0]), '')
+    writeFileSync(join(s.folder, 'starter', archives[0]), '')
+    const result = s.upload()
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /unfinished upload/)
+    assert.ok(!s.calls().includes('release upload'))
+})
+
+test('no release, a tag that is no version and a missing archive upload nothing', t => {
+    const s = stand(t)
+    for (const tag of ['v1.2.3-rc1', 'v1.2', '1.2.3', 'v1.2.3\nv1.2.4', 'v1.2.3;id']) {
+        assert.equal(s.run('publish-release.sh', [tag, 'dist']).status, 64, tag)
+    }
+    rmSync(join(s.folder, 'release'), { recursive: true })
+    const none = s.upload()
+    assert.equal(none.status, 1)
+    assert.match(none.stderr, /there is no release v1\.2\.3/)
+    rmSync(join(s.folder, 'dist', archives[0]))
+    assert.match(s.upload().stderr, /is missing/)
+    assert.ok(!s.calls().includes('release upload'))
+})
+
+function image(t, version, releases, env) {
+    const s = stand(t)
+    writeFileSync(join(s.folder, 'releases.txt'), releases.join('\n') + '\n')
+    for (const arch of ['amd64', 'arm64']) writeFileSync(join(s.folder, `hub-${arch}.tar`), arch)
+    const publish = extra => s.run('publish-image.sh',
+        ['registry.example.com/owner/tether-hub', version, 'releases.txt', 'hub-amd64.tar', 'hub-arm64.tar'],
+        { ...env, ...extra })
+    const tags = () => readdirSync(join(s.folder, 'registry')).sort()
+    return { ...s, publish, tags }
+}
+
+test('the image takes latest and its line only when it is the newest of them', t => {
+    for (const [version, releases, tags] of [
+        ['1.2.3', ['v1.2.3', 'v1.2.2', 'v0.9.0', 'cli-v9.0.0'], ['1.2', '1.2.3', 'latest']],
+        ['1.2.3', ['v1.10.0', 'v1.2.3'], ['1.2', '1.2.3']],
+        ['1.2.3', ['v1.2.10', 'v1.2.3'], ['1.2.3']],
+        // A pre-release is not in the list of releases.
+        ['2.0.0', ['v1.2.3'], ['2.0.0']],
+        ['1.2.3', [], ['1.2.3']],
+    ]) {
+        const s = image(t, version, releases)
+        const result = s.publish()
+        assert.equal(result.status, 0, result.stderr)
+        assert.deepEqual(s.tags(), tags, `${version} among ${releases}`)
+    }
+})
+
+test('a published version is never pushed again, and a second run completes its tags', t => {
+    const s = image(t, '1.2.3', ['v1.2.3'])
+    writeFileSync(join(s.folder, 'registry', '1.2.3'), 'amd64 arm64\n')
+    const result = s.publish()
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /published already/)
+    assert.deepEqual(s.tags(), ['1.2', '1.2.3', 'latest'])
+    assert.doesNotMatch(s.calls(), /^(push|load) /m)
+})
+
+test('an image that cannot be asked about, or lacks a processor type, is left alone', t => {
+    const unknown = image(t, '1.2.3', ['v1.2.3'], { REGISTRY_ERROR: 'ERROR: unexpected status: 500 Internal Server Error' })
+    const failed = unknown.publish()
+    assert.equal(failed.status, 1)
+    assert.match(failed.stderr, /cannot tell whether/)
+    assert.doesNotMatch(unknown.calls(), /^(push|load) |imagetools create/m)
+
+    const half = image(t, '1.2.3', ['v1.2.3'])
+    writeFileSync(join(half.folder, 'registry', '1.2.3'), 'amd64\n')
+    const refused = half.publish()
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /without both processor types/)
+    assert.doesNotMatch(half.calls(), /^(push|load) |imagetools create/m)
+})

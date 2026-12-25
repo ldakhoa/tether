@@ -382,7 +382,12 @@ tether hub config set admin-tokens on
 tether hub token create --admin --name "Night shift" --days 30
 ```
 
-The token is shown once and works for at most 90 days. With several administrators, add `--person`
+With this setting on, administrators can also use **Settings → Tokens → New token**
+and choose **Administrator**. For read access to events, bookings and usage alone,
+choose **Operations**. To limit a device token, review its ID under **Hub → Pools**
+before giving the token to a client.
+
+The administrator token is shown once and works for at most 90 days. With several administrators, add `--person`
 with an ID or an address. Put the token in a file that only you can read (`chmod 600`), then on the
 other computer:
 
@@ -552,6 +557,15 @@ serves, from the root of a checkout:
 
 ```sh
 docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
+```
+
+For releases after 0.7.0, check whether the maintainer has published the image for x86_64 and
+arm64 at `ghcr.io/ldakhoa/tether-hub`. If available, pull your version and give it the short
+name the commands below use.
+
+```sh
+docker pull ghcr.io/ldakhoa/tether-hub:0.8.0   # the release
+docker tag ghcr.io/ldakhoa/tether-hub:0.8.0 tether-hub
 ```
 
 The image has the hub, the page, their licenses and the C runtime, and no shell or package

@@ -21,6 +21,7 @@ use tokio_util::io::ReaderStream;
 
 use tether_hub_link::agent_label::{self, AgentLabel};
 use tether_hub_link::client::{CLIENT_HEADER, THIS_CLIENT};
+use tether_hub_link::forward_proxy;
 use tether_hub_link::refusal::{Code, Refusal};
 use tether_hub_link::service_headers::{self, HeaderFile, ServiceHeaders};
 use tether_hub_link::tls;
@@ -154,9 +155,17 @@ pub fn probe_hub_health(
             .header(CONNECTION, "close")
             .body(full(Bytes::new()))
             .map_err(|_| "Invalid hub origin.")?;
-        let stream = TcpStream::connect((url.host(), url.port()))
-            .await
-            .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?;
+        let proxy = forward_proxy::for_host(url.host(), url.port(), url.tls())
+            .map_err(|error| format!("Cannot reach the hub: {error}."))?;
+        let stream = match proxy {
+            Some(proxy) => proxy
+                .connect(url.host(), url.port())
+                .await
+                .map_err(|error| format!("Cannot reach the hub: {error}."))?,
+            None => TcpStream::connect((url.host(), url.port()))
+                .await
+                .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?,
+        };
         let reply = if address.is_secure() {
             let name =
                 ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
@@ -866,14 +875,20 @@ impl HttpClient {
     /// A connection to the address of this client. A hub is spoken to without TLS on this
     /// computer only.
     async fn connected(&self, hub: bool) -> Result<Box<dyn Connection>, RpcError> {
-        let stream = TcpStream::connect((self.url.host(), self.url.port()))
-            .await
-            .map_err(|error| {
+        let (host, port) = (self.url.host(), self.url.port());
+        let through = |error: std::io::Error| {
+            RpcError::Unreachable(format!("Cannot reach {}: {error}.", self.url.authority()))
+        };
+        let proxy = forward_proxy::for_host(host, port, self.url.tls()).map_err(through)?;
+        let stream = match proxy {
+            Some(proxy) => proxy.connect(host, port).await.map_err(through)?,
+            None => TcpStream::connect((host, port)).await.map_err(|error| {
                 RpcError::Unreachable(format!(
                     "Cannot reach {}: {error}. Check the address, the port and the network.",
                     self.url.authority()
                 ))
-            })?;
+            })?,
+        };
         if let Some(tls) = &self.tls {
             let name = ServerName::try_from(self.url.host().to_owned()).map_err(io)?;
             let stream = tls.connect(name, stream).await.map_err(|error| {
