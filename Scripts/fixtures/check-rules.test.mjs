@@ -27,6 +27,11 @@ test('private data is found', () => {
         join('jane', '@example.com.evil.io'),
         join('00008120-', '001A2B3C4D5E6F70'),
         join('DEVELOPMENT_TEAM = ', 'A1B2C3D4E5'),
+        join('TETHER_DEVELOPMENT_TEAM=', 'A1B2C3D4E5'),
+        join('-I/Users/', 'jsmith/x'),
+        join('-I/home/', 'jsmith/x'),
+        join('a\\n/home/', 'jsmith/x'),
+        join('/System/Volumes/Data/Users/', 'jsmith/x'),
         join('https://my-mac.tail0ab1.', 'ts.net'),
     ]) assert.equal(privateData(line).length, 1, line)
 })

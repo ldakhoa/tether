@@ -12,7 +12,8 @@
 //   node Scripts/check-rules.mjs --base origin/main   # also 2 and 3, for what HEAD adds to main
 //
 // Exits 1 when rule 1 or 2 is broken. It has no dependencies. What it finds is a slip, not every
-// way of writing the same thing: a person's name, for one, looks like any other word.
+// way of writing the same thing. A person's name looks like any other word, and a UUID that names a
+// simulator or a device looks like the many that name something else, so neither is checked.
 import { execFileSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -32,11 +33,13 @@ const MADE_UP_DOMAINS = new Set(['b.org', 'y.org', 'fake.trycloudflare.com'])
 // A picture such as `icon@2x.png` or an Apple identifier has the shape of an address and is none.
 const NOT_A_DOMAIN = /^com\.apple(\.|$)|\.(apk|avif|dat|gif|heic|ipa|jpe?g|js|json|mjs|mov|mp4|pdf|png|svg|ts|tsx|webp|zip)$/i
 
-const HOME = /(?<![\w.~$}-])\/(?:Users|home)\/([A-Za-z0-9][\w.-]*)/g
+// `/home` inside another path, such as `/test/home/Library`, is an ordinary folder. A flag or an escape
+// may stand right before a real one: `-I/Users/…`, `\n/home/…`.
+const HOME = /(?:\/Users|(?<![/~$}.][\w.-]*)\/home)\/([A-Za-z0-9][\w.-]*)/g
 const WINDOWS_HOME = /\b[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9][\w.-]*)/g
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b/g
 const DEVICE = /\b0000[0-9A-F]{4}-([0-9A-F]{16})\b/gi
-const TEAM = /\b(?:DEVELOPMENT_TEAM|TEAM_?ID|teamID|teamIdentifier)["']?\s*[:=]+\s*["']?([A-Z0-9]{10})\b/g
+const TEAM = /(?<![A-Za-z0-9])(?:DEVELOPMENT_TEAM|TEAM_?ID|teamID|teamIdentifier)["']?\s*[:=]+\s*["']?([A-Z0-9]{10})\b/g
 const TAILNET = /\b([\w-]+)\.ts\.net\b/gi
 
 // Made-up serials and teams in use. A new test takes the ones that the messages below suggest.
