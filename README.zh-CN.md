@@ -7,7 +7,8 @@
 <p align="center">
   Mac 和浏览器上的一站式设备应用。<br>
   镜像并操控 iPhone、iPad、Android 设备以及各类模拟器。<br>
-  编程智能体在同一块屏幕上测试，你可以随时接手操作。
+  编程智能体在同一块屏幕上测试，你可以随时接手操作。<br>
+  借助 Tether Fleet，整个团队都能共用你们 Mac 上的设备。
 </p>
 
 <p align="center">
@@ -61,6 +62,38 @@ tether serve
 - **颜色准。** 在 Chrome 中，浏览器页面显示的 sRGB 和 Display P3 颜色误差不超过 1 级（共 255 级）。Display P3 需要支持该色域的屏幕。
 
 点击耗时为中位数，在模拟器所在的同一台 Mac 上用 Chrome 测得。丢帧数通过回放画面测得，没有连接设备。[查看各项数据的测量方法](docs/benchmarks.md#the-live-mirror)
+
+## Tether Fleet
+
+**把团队的 Mac 变成共享的设备实验室。** Fleet 把所有 Mac 上的 iOS 和 Android 模拟器集中到一个页面。同事在浏览器中就能打开，编程智能体和 CI 任务会分到下一台空闲设备。Fleet 由你自行部署，一台 Mac 就能开始。Fleet 目前为测试版。
+
+[![Fleet 控制台按 Mac 分组显示设备及其空闲或占用状态](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+
+**[体验 Fleet 演示](https://fleet-demo.tethercli.space/)** · [了解 Fleet](https://tethercli.space/fleet/) · [Fleet 文档](https://tethercli.space/fleet/docs/)
+
+演示使用示例数据，无需登录。
+
+- **没有 Mac 也能评审构建。** 构建只需上传一次，同事就能在浏览器里的模拟器上打开它，并在该构建下留言。
+- **让云端智能体用上 iPhone。** 运行在 Linux 上的智能体，可以在你 Mac 的 iOS 模拟器中操作你的应用。
+- **测试可以排队。** 匹配的设备都被占用时，CI 任务可以排队等候，有设备空闲就开始。
+- **看清测试为何失败。** 每次运行都会列出各个步骤和未通过的检查，还可以保留视频。
+
+[![Lakeside 示例应用的 Fleet 运行报告：点按 Reserve 后应用显示 Booking failed，因此该步骤失败](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+
+### 按名称借用设备
+
+在一台 Mac 上运行一次 `tether lend`，获得你授权的人就可以借用设备。
+
+```sh
+tether borrow "iPhone 17 Pro"
+tether return
+```
+
+如果没有空闲设备，有余量的 Mac 会新建一台。如果所有 Mac 都已满载，你会进入排队。为你新建的设备在归还后会被删除，`tether lend` 也不会借出你已有的模拟器。
+
+`lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
+
+iOS 模拟器需要 Mac，Android 模拟器也可以运行在 [Linux 机器](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)上。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
 
 ## 精简模拟器
 
@@ -135,16 +168,6 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 </details>
 
 智能体首次在模拟器中输入文字时，Tether 会关闭该模拟器上的密码和通行密钥自动填充。你可以在模拟器的「设置 ▸ 通用 ▸ 自动填充与密码」中重新开启。
-
-## Tether Fleet
-
-通过 Fleet，团队可以共享多台 Mac 上的 iOS 和 Android 模拟器。你可以直接在浏览器中试用新构建的应用，也可以让 Fleet 为编程智能体或 CI 任务分配下一台空闲设备。
-
-[![Fleet 控制台按 Mac 分组显示设备及其空闲或占用状态](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
-
-**[体验 Fleet 演示](https://fleet-demo.tethercli.space/)** · [了解 Fleet](https://tethercli.space/fleet/) · [Fleet 文档](https://tethercli.space/fleet/docs/)
-
-演示使用示例数据，无需登录。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
 
 ## 设备支持情况
 
