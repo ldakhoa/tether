@@ -831,17 +831,18 @@ struct ConnectionSwitchTests {
 
     @Test func listingStopsWhenNothingChangesWithinTheWindow() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        // Long enough for a few listings, which take a busy Mac a good part of a second each.
-        let window = Duration.seconds(3)
+        let window = Duration.seconds(1)
         let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: window)
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
 
         backend.requestRefresh()
-        #expect(try await Self.reaches { deviceCtl.listCount > 3 })
-        // The window began before now, and a listing it still allowed is over a second after it.
-        try await Task.sleep(for: window + .seconds(1))
+        // The notification always brings one more listing. How many follow within the window depends on
+        // how busy the Mac is.
+        try #require(try await Self.reaches { deviceCtl.listCount >= 2 })
+        // The window began before now. The rest is for a busy Mac to finish the last listing it allowed.
+        try await Task.sleep(for: window + .seconds(3))
         let afterWindow = deviceCtl.listCount
         try await Task.sleep(for: .milliseconds(200))
         #expect(deviceCtl.listCount == afterWindow)

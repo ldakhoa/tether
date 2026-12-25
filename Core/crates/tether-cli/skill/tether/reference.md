@@ -902,6 +902,7 @@ Never enable it without explicit permission to share the full screen.
 
 `tether mcp fleet <origin>` starts a separate stdio server, read-only by default. Use a view-only token in
 `TETHER_HUB_API_TOKEN`, and `TETHER_FLEET_HEADERS_FILE` when an access proxy needs service headers.
+Where the network has a proxy of its own, it is used as `HTTPS_PROXY` and `NO_PROXY` say.
 Its tools are separate from the Mac's device tools:
 
 - `get_testing_guide`: optional `topic` of `testing` (default), `migration`, `flows` (how to write or repair a flow someone else can replay) or `ci`. Read before testing, converting a suite or writing a flow. Without this server, `tether-fleet instructions [topic]` prints the same text; it needs no hub and no token.

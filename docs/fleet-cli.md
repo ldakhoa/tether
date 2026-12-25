@@ -189,8 +189,9 @@ the filter for offline tests. On Linux the iOS section only warns that a Mac is 
 `tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
 emulator, aapt, system image and virtual device configuration. It does not run SDK tools,
 start adb or boot anything. A missing image or device is a warning, not a failure. On Linux
-this checks the SDK only; the Fleet device host still runs on a Mac. With `--serve` it says
-instead whether this machine, Linux included, could serve emulators itself: see
+this checks the SDK, and asks the system's loader whether the machine lacks a library the
+emulator needs (`emulator_libraries`); hosting devices for people still takes a Mac. With
+`--serve` it says instead whether this machine, Linux included, could serve emulators itself: see
 [An Android worker without a Mac](fleet-configuration.md#an-android-worker-without-a-mac).
 
 The common checks use `--listen`, then `TETHER_HUB_LISTEN`, then `127.0.0.1:48640`.
@@ -232,6 +233,9 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 - a Mac service whose socket the Tether app serves, or a socket file left by a process that is
   gone;
 - a service that is stopped, or broken because its program is gone.
+
+On a Linux machine that systemd does not run, such as a WSL distribution without it, no service can
+run. The check says so with what turns systemd on, as a failure when a service is installed.
 
 It warns about a program path that changes with the next upgrade (a `Cellar` or `/nix/store`
 folder), a unit edited since Tether wrote it, a service that runs an older program than the one
@@ -462,6 +466,20 @@ tether-fleet doctor hub --hub https://fleet.example.com
 `tether-fleet`, its MCP server and `flow run` send them with every request and WebSocket to the
 hub, and to nothing else. `doctor hub` sends them with its health check and names them, never
 their values. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs).
+
+### Through a network's own proxy
+
+On a computer that reaches the internet only through an HTTP proxy, as in many company networks and
+cloud containers, `tether-fleet` uses the proxy that `HTTPS_PROXY` names:
+
+```sh
+export HTTPS_PROXY=http://proxy.example.com:3128
+tether-fleet doctor hub --hub https://fleet.example.com
+```
+
+`tether`'s commands for a hub or another host and a Mac's link to its hub do the same. See
+[Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy) for the other variables
+and what the proxy has to allow.
 
 ## Sign-in proxy commands
 

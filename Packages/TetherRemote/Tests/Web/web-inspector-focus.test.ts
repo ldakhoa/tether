@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inspectorFocus, restoreInspectorFocus } from '../../Web/src/lib/inspectorFocus.ts';
+import { inspectorFocus, popoverReturnFocus, restoreInspectorFocus } from '../../Web/src/lib/inspectorFocus.ts';
 
 function fixture() {
   const targets = new Map<string, unknown>();
@@ -77,4 +77,17 @@ test('updates never take focus from a surviving control, an outside target or a 
   targets.set('dialog[open], [aria-modal="true"]', {});
   restore();
   assert.equal(page.activeElement, page.body);
+});
+
+test('closing the Standard video explanation with Escape can return to the earlier control or the info button', () => {
+  const { logs, toggle } = fixture();
+  const previous = logs as unknown as HTMLElement;
+  const button = toggle as unknown as HTMLElement;
+  assert.equal(popoverReturnFocus('keyboard', previous, button), previous);
+  assert.equal(popoverReturnFocus('keyboard', null, button), button);
+  logs.isConnected = false;
+  assert.equal(popoverReturnFocus('keyboard', previous, button), button);
+  assert.equal(popoverReturnFocus('mouse', previous, button), false);
+  toggle.hidden = true;
+  assert.equal(popoverReturnFocus('keyboard', previous, button), false);
 });
