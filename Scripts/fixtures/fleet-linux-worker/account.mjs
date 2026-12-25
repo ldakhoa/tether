@@ -220,7 +220,10 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         const left = stdout.split('\n').filter(line => line.includes(fleet.state) && !line.includes('check.mjs'))
         assert.deepEqual(left.map(line => line.trim().slice(0, 200)), [], 'a process of the workers is left')
         for (let slot = 1; slot <= slots; slot++) {
-            assert.ok(!await fleet.exists(join(fleet.state, `slots/${slot}/daemon/FleetWorld`)), `slot ${slot} left its FleetWorld`)
+            const world = join(fleet.state, `slots/${slot}/daemon/FleetWorld`)
+            if (!await fleet.exists(world)) continue
+            const { stdout: files } = await fleet.run(['find', world, '-printf', '%P %TT\\n'], { status: null })
+            assert.fail(`slot ${slot} left its FleetWorld:\n${files.slice(0, 2000)}`)
         }
         assert.ok(await fleet.exists(fleet.pool) && await fleet.exists(fleet.file), 'the pool and the workers file stay')
     })
