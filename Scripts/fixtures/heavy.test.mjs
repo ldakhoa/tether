@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -55,6 +55,20 @@ test('a command that has to wait says what it waits for', { skip: process.platfo
     holder.stdin.end('\n')
     assert.equal(await ended, 0)
     assert.equal(printed, 'ran\n')
+
+    // With the holder started by --try and nobody else in line, there is little to say.
+    const optional = spawn(wrapper, ['--try', 'sh', '-c', 'echo started; read line'], { env })
+    t.after(() => optional.kill())
+    await new Promise(resolve => optional.stdout.once('data', resolve))
+    const second = spawn(wrapper, ['echo', 'secret'], { env })
+    let after = ''
+    second.stdout.on('data', data => { after += data })
+    const over = new Promise(resolve => second.once('close', resolve))
+    await sleep(500)
+    assert.equal(second.exitCode, null, 'it waits instead of giving up')
+    optional.stdin.end('\n')
+    assert.equal(await over, 0)
+    assert.equal(after, 'secret\n')
 })
 
 
@@ -62,8 +76,12 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     const dir = mkdtempSync(join(tmpdir(), 'tether-heavy-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const wrapper = fileURLToPath(new URL('../heavy.sh', import.meta.url))
+    // Stand-ins for the tools, which run the shell command in $JOB.
+    for (const tool of ['cargo', 'swift']) {
+        writeFileSync(join(dir, tool), '#!/bin/sh\neval "$JOB"\n', { mode: 0o755 })
+    }
     const env = {
-        HOME: dir, PATH: process.env.PATH, TETHER_HEAVY_LOCK: join(dir, 'lock'),
+        HOME: dir, PATH: `${dir}:${process.env.PATH}`, TETHER_HEAVY_LOCK: join(dir, 'lock'), JOB: 'echo ran',
         TETHER_HEAVY_WAIT_SECONDS: '0', TETHER_HEAVY_QUICK_LEVEL: '9',
     }
     const run = (args, more = {}) => spawnSync(wrapper, args,
@@ -74,25 +92,39 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     await new Promise(resolve => heavy.stdout.once('data', resolve))
     assert.equal(run(['--try', 'echo', 'ran']).status, 75, 'the build lock is held')
 
-    const quick = run(['--quick', wrapper, 'sh', '-c', 'echo "$TETHER_HEAVY_HELD"; exit 23'])
+    const quick = run(['--quick', 'swift', 'test', '--filter', 'name'], { JOB: 'echo "$TETHER_HEAVY_HELD"; exit 23' })
     assert.equal(quick.status, 23, quick.stderr)
     assert.equal(quick.stdout, '1\n')
+    assert.equal(run(['--quick', 'cargo', 'test', '-p', 'one', '--lib', 'name', '--', '--test']).stdout, 'ran\n')
+    assert.equal(run(['--quick', 'swift', 'test', '--parallel']).status, 64)
 
-    // Too long: it ends with what it started, and says so.
-    const late = run(['--quick', 'sh', '-c', 'sleep 60 & echo $!; wait'], { TETHER_HEAVY_QUICK_SECONDS: '1' })
+    // Too long: it ends with what it started, also in a process group of its own.
+    const late = run(['--quick', 'swift', 'test'], {
+        TETHER_HEAVY_QUICK_SECONDS: '1',
+        JOB: 'sleep 60 & echo $!; /usr/bin/perl -e \'setpgrp(0, 0); $| = 1; print "$$\\n"; sleep 60\' & wait',
+    })
     assert.equal(late.status, 124)
     assert.match(late.stderr, /run it again without --quick/)
-    assert.throws(() => process.kill(Number(late.stdout), 0), { code: 'ESRCH' })
+    const started = late.stdout.trim().split('\n').map(Number)
+    assert.equal(started.length, 2)
+    for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
 
-    // Short of memory, it joins the queue of the heavy commands.
-    const queued = spawn(wrapper, ['--quick', 'echo', 'ran'], { env: { ...env, TETHER_HEAVY_QUICK_LEVEL: '0' } })
-    let printed = ''
-    queued.stdout.on('data', data => { printed += data })
-    const ended = new Promise(resolve => queued.once('close', resolve))
-    await sleep(500)
-    assert.equal(printed, '')
+    // A test that may start a built program, any other command, and a Mac short of memory: all wait.
+    const queued = [
+        [['cargo', 'test', 'name']], [['cargo', 'test', '--lib', '--test', 'cli']], [['cargo', 'build']],
+        [['sh', '-c', 'echo ran']], [['swift', 'test'], { TETHER_HEAVY_QUICK_LEVEL: '0' }],
+    ].map(([args, more = {}]) => {
+        const child = spawn(wrapper, ['--quick', ...args], { env: { ...env, ...more } })
+        const job = { args, printed: '', ended: new Promise(resolve => child.once('close', resolve)) }
+        child.stdout.on('data', data => { job.printed += data })
+        return job
+    })
+    await sleep(1000)
+    for (const job of queued) assert.equal(job.printed, '', job.args.join(' '))
     heavy.stdin.end('\n')
-    assert.equal(await ended, 0)
-    assert.equal(printed, 'ran\n')
+    for (const job of queued) {
+        assert.equal(await job.ended, 0, job.args.join(' '))
+        assert.equal(job.printed, 'ran\n')
+    }
     assert.equal(run(['--quick']).status, 64)
 })

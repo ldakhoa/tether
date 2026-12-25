@@ -26,6 +26,10 @@
 # TETHER_HEAVY_QUICK_SECONDS (default 120); run it again without --quick then. While macOS reports
 # any memory pressure, a quick job waits its turn like every other command.
 #
+# Only these run as quick jobs: cargo check, cargo clippy, cargo test --lib, swift build, swift test
+# and node --test. Everything else waits its turn. Checkouts share one Cargo target folder, and a
+# test that starts a built program (cargo test without --lib) could find another checkout's there.
+#
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -33,8 +37,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/lib/cargo-target.sh"
 
 lock="${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}"
-# Who holds the lock: process, start time, checkout and command, a line each. The arguments stay
-# out of it, because they can hold anything.
+# Who holds the lock: process, start time, checkout and command, a line each. Of the
+# arguments only the subcommand of cargo, swift and make is kept, because the rest can hold anything.
 holder="${TETHER_HEAVY_LOCK:-$HOME/Library/Caches/tether/heavy}.holder"
 
 # Says on standard error what this command is about to wait for, if the lock is taken.
@@ -42,7 +46,8 @@ announce_wait() {
     local pid="" started="" checkout="" command="" others
     if /usr/bin/lockf -k -s -t 0 "$lock" true 2>/dev/null; then return; fi
     { read -r pid && read -r started && read -r checkout && read -r command; } 2>/dev/null <"$holder" || true
-    others=$(($(pgrep -f "^/usr/bin/lockf -k $lock " | wc -l) - 1))
+    # The holder is one of them. It may be gone by now, and then there may be none.
+    others=$(($({ pgrep -f "^/usr/bin/lockf -k (-t 0 )?$lock " || true; } | wc -l) - 1))
     # A checkout with an older copy of this script does not say that it holds the lock.
     if [[ -n $command && $pid =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
         echo "heavy.sh: waiting for \`$command\` in $checkout, running for $((($(date +%s) - started) / 60)) min." >&2
@@ -56,7 +61,7 @@ if [ "${1:-}" = "--inside-lock" ]; then
     shift
     # This process becomes the command, so its number stays right until the lock is free again.
     { mkdir -p "$(dirname "$holder")" && printf '%s\n' "$$" "$(date +%s)" "$(basename "$(dirname "$here")")" \
-        "${1##*/}$([[ ${2:-} =~ ^[a-z][a-z-]*$ ]] && echo " $2")" >"$holder"; } 2>/dev/null || true
+        "${1##*/}$([[ ${1##*/} =~ ^(cargo|swift|make)$ && ${2:-} =~ ^[a-z][a-z-]*$ ]] && echo " $2")" >"$holder"; } 2>/dev/null || true
     level="${TETHER_HEAVY_WAIT_LEVEL:-4}"
     limit="${TETHER_HEAVY_WAIT_SECONDS:-600}"
     waited=0
@@ -79,7 +84,8 @@ if [ "${1:-}" = "--inside-lock" ]; then
     exec nice -n 10 "$@"
 fi
 
-# Runs a quick job for at most $1 seconds, then ends it with everything it started.
+# Runs a quick job for at most $1 seconds, then ends it with its process group and descendants. A
+# process that has cut itself loose from both, as a daemon does, goes on, as after any command.
 if [ "${1:-}" = "--inside-quick-lock" ]; then
     shift
     # shellcheck disable=SC2016
@@ -93,9 +99,13 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
         }
         setpgrp($child, $child);
         my $stop = sub {
-            kill TERM => -$child;
-            for (1 .. 50) { last unless kill 0 => -$child; waitpid($child, POSIX::WNOHANG()); select(undef, undef, undef, 0.1) }
-            kill KILL => -$child;
+            my (%children, @all);
+            for (`/bin/ps -axo pid=,ppid=`) { push @{ $children{$2} }, $1 if /(\d+)\s+(\d+)/ }
+            my @next = ($child);
+            while (defined(my $pid = shift @next)) { push @all, $pid; push @next, @{ $children{$pid} || [] } }
+            kill TERM => -$child, @all;
+            for (1 .. 50) { waitpid($child, POSIX::WNOHANG()); last unless kill 0 => -$child, @all; select(undef, undef, undef, 0.1) }
+            kill KILL => -$child, @all;
         };
         for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { $stop->(); exit 130 } }
         $SIG{ALRM} = sub {
@@ -108,6 +118,25 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
         exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     ' "$@"
 fi
+
+# Whether a command may run beside the heavy one (see --quick at the top).
+may_be_quick() {
+    local tool="${1##*/}" job="${2:-}" argument lib=0
+    case "$tool $job" in
+        "cargo check" | "cargo clippy" | "swift build" | "swift test" | "node --test") return 0 ;;
+        "cargo test") ;;
+        *) return 1 ;;
+    esac
+    for argument in "${@:3}"; do
+        case "$argument" in
+            --) break ;;
+            --lib) lib=1 ;;
+            --test | --test=* | --tests | --bin | --bin=* | --bins | --bench | --bench=* | --benches | \
+                --example | --example=* | --examples | --all-targets) return 1 ;;
+        esac
+    done
+    [ "$lib" = 1 ]
+}
 
 options=(-k)
 quick=0
@@ -135,11 +164,18 @@ fi
 
 export TETHER_HEAVY_HELD=1
 if [ "$quick" = 1 ]; then
-    if [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)" -lt "${TETHER_HEAVY_QUICK_LEVEL:-2}" ]; then
+    if [[ ${1##*/} == swift && " $* " == *" --parallel "* ]]; then
+        echo "heavy.sh: swift test --parallel starts one process per core; use -j 4 instead." >&2
+        exit 64
+    fi
+    if ! may_be_quick "$@"; then
+        echo "heavy.sh: this command cannot be a quick job; it waits its turn (see the top of heavy.sh)." >&2
+    elif [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)" -lt "${TETHER_HEAVY_QUICK_LEVEL:-2}" ]; then
         exec /usr/bin/lockf -k "$lock.quick" "$here/heavy.sh" \
             --inside-quick-lock "${TETHER_HEAVY_QUICK_SECONDS:-120}" "$@"
+    else
+        echo "heavy.sh: the Mac is short of memory; this quick job waits its turn." >&2
     fi
-    echo "heavy.sh: the Mac is short of memory; this quick job waits its turn." >&2
 fi
 if [ "${#options[@]}" -eq 1 ]; then announce_wait; fi
 exec /usr/bin/lockf "${options[@]}" "$lock" "$here/heavy.sh" --inside-lock "$@"
