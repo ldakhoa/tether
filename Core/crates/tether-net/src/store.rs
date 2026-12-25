@@ -29,10 +29,11 @@ impl EventStream {
     }
 }
 
-/// A body captured as it streamed past.
+/// A body captured as it streamed past. A clone shares the bytes, and what arrives later does not
+/// reach it.
 #[derive(Clone, Default)]
 pub(crate) struct Capture {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     pub truncated: bool,
     /// True when the body was dropped to keep the device within its total body budget; `data`
     /// is then empty and stays so.
@@ -43,7 +44,7 @@ impl Capture {
     /// Gives up the kept bytes and keeps no more. Returns how many bytes were freed.
     fn drop_data(&mut self) -> usize {
         let freed = self.data.len();
-        self.data = Vec::new();
+        self.data = Arc::default();
         self.dropped = true;
         freed
     }
@@ -123,7 +124,7 @@ pub(crate) struct Store {
     max_total_body: usize,
 }
 
-/// A recorded request with copies of its bodies, for exports.
+/// A recorded request with its bodies as they were when it was read, for exports.
 pub(crate) struct Recorded {
     pub request: Request,
     pub request_body: Capture,
@@ -236,7 +237,7 @@ impl Store {
                 capture.truncated = true;
             }
             kept = chunk.len().min(room);
-            capture.data.extend_from_slice(&chunk[..kept]);
+            Arc::make_mut(&mut capture.data).extend_from_slice(&chunk[..kept]);
         }
         if kept > 0 {
             log.body_bytes += kept;
@@ -297,7 +298,7 @@ impl Store {
         Some(state.devices.get(device)?.entries.get(&id)?.request.clone())
     }
 
-    /// A request with copies of its captured bodies.
+    /// A request with its captured bodies.
     pub fn recorded(&self, id: u64) -> Option<Recorded> {
         let state = self.lock();
         let device = state.owners.get(&id)?;
@@ -309,7 +310,8 @@ impl Store {
         })
     }
 
-    /// The device's requests with their bodies, oldest first; with `ids`, only those.
+    /// The device's requests with their bodies, oldest first; with `ids`, only those. The bytes
+    /// are shared with the store, and later changes to the record do not show in the result.
     pub fn recorded_for_device(&self, device: &str, ids: Option<&[u64]>) -> Vec<Recorded> {
         let state = self.lock();
         let Some(log) = state.devices.get(device) else {
@@ -456,7 +458,7 @@ mod tests {
         store.append_body(id, BodyPart::Response, b"abc");
         store.append_body(id, BodyPart::Response, b"defg");
         let recorded = store.recorded(id).unwrap();
-        assert_eq!(recorded.response_body.data, b"abcd");
+        assert_eq!(*recorded.response_body.data, b"abcd");
         assert!(recorded.response_body.truncated);
         assert_eq!(recorded.request.response_body_size, 7);
     }
@@ -528,6 +530,35 @@ mod tests {
         let d = store.insert(request("d"));
         store.append_body(d, BodyPart::Response, b"dddddddddd");
         assert_eq!(kept(&store, d), (0, 10, false));
+    }
+
+    #[test]
+    fn what_an_export_reads_shares_the_bytes_and_stays_as_it_was() {
+        let store = Arc::new(Store::new(10, 100, 10));
+        let a = store.insert(request("d"));
+        let b = store.insert(request("d"));
+        store.append_body(a, BodyPart::Response, b"aaaa");
+        store.append_body(b, BodyPart::Response, b"bbbb");
+        let read = store.recorded_for_device("d", None);
+        assert!(
+            read.iter()
+                .all(|r| Arc::strong_count(&r.response_body.data) == 2)
+        );
+        // One body grows, which drops the other to keep within the budget; then all are cleared.
+        store.append_body(b, BodyPart::Response, b"BBBB");
+        store.update(a, |r| r.status = Some(500));
+        assert_eq!(kept(&store, a), (0, 0, true));
+        assert_eq!(kept(&store, b), (0, 8, false));
+        store.clear("d");
+        store.insert(request("d"));
+        assert_eq!(
+            read.iter().map(|r| r.request.id).collect::<Vec<_>>(),
+            [a, b]
+        );
+        assert_eq!(*read[0].response_body.data, b"aaaa");
+        assert!(!read[0].response_body.dropped);
+        assert_eq!(read[0].request.status, None);
+        assert_eq!(*read[1].response_body.data, b"bbbb");
     }
 
     #[test]

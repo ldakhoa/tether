@@ -20,6 +20,7 @@ use super::args::{Args, expand_tilde};
 use super::catalog::Tool;
 use super::exec::unused_name;
 use super::left_running::NETWORK_CAPTURE;
+use super::pending_file::{NewFolders, PendingFile};
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
 use crate::device_holds::{LeftRunning, WorkChange, WorkPermit};
@@ -1581,31 +1582,42 @@ pub(super) async fn run(
                 ),
                 None => None,
             };
-            let data = guarded(network.export_har(id, only)).await?;
             let explicit_file = path
                 .as_deref()
                 .filter(|p| p.extension().is_some() && !p.is_dir());
-            let destination = match explicit_file {
-                Some(file) => file.to_path_buf(),
-                None => {
-                    let folder = path.clone().unwrap_or_else(|| host.paths.downloads.clone());
-                    unused_name(&folder, &default_har_name(&device.name, Local::now()))
-                }
+            let folder = match explicit_file {
+                Some(file) => file.parent().unwrap_or(file).to_path_buf(),
+                None => path.clone().unwrap_or_else(|| host.paths.downloads.clone()),
             };
-            if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    ToolFailure::Failed(format!("Could not create {}: {e}.", parent.display()))
-                })?;
-            }
-            std::fs::write(&destination, &data).map_err(|e| {
-                ToolFailure::Failed(format!("Could not write {}: {e}.", destination.display()))
+            let new_folders = NewFolders::create(&folder).map_err(|e| {
+                ToolFailure::Failed(format!("Could not create {}: {e}.", folder.display()))
             })?;
-            let entries = serde_json::from_slice::<Value>(&data)
-                .ok()
-                .and_then(|har| har.pointer("/log/entries")?.as_array().map(Vec::len));
-            let what = entries.map_or("the recorded requests".to_owned(), |count| {
-                plural(count, "request", "requests")
-            });
+            // A generated name is chosen once the file is ready, when it is still free.
+            let destination = || match explicit_file {
+                Some(file) => file.to_path_buf(),
+                None => unused_name(&folder, &default_har_name(&device.name, Local::now())),
+            };
+            let not_written = |destination: &Path, reason: &dyn std::fmt::Display| {
+                ToolFailure::Failed(format!(
+                    "Could not write {}: {reason}.",
+                    destination.display()
+                ))
+            };
+            let file = PendingFile::new(&folder, explicit_file)
+                .map_err(|e| not_written(&destination(), &e))?;
+            let written = guarded(async {
+                match network.export_har(id, only, file.path()).await {
+                    Err(NetworkError::NotWritten(reason)) => Ok(Err(reason)),
+                    other => other.map(Ok),
+                }
+            })
+            .await?;
+            let destination = destination();
+            let count = written.map_err(|reason| not_written(&destination, &reason))?;
+            file.finish(&destination)
+                .map_err(|e| not_written(&destination, &e))?;
+            new_folders.keep();
+            let what = plural(count, "request", "requests");
             Ok(ToolOutput::text(format!(
                 "Saved {what} of {} as a HAR 1.2 file to {}. It holds everything as recorded, credentials included.",
                 device.name,

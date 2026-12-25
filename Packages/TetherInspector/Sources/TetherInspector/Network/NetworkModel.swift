@@ -356,24 +356,68 @@ public final class NetworkModel {
         }
     }
 
-    /// The shown requests as a HAR file: all of them, or only those the filter lets through.
-    public func harData() async -> Data? {
+    /// Saves the shown requests as a HAR file: all of them, or only those the filter lets through.
+    /// A file at `url` stays as it was until the new one is complete, unless its folder takes no
+    /// new file: then it is written in place.
+    public func exportHAR(to url: URL) async {
+        let ids = isFiltering ? visibleRequests.map(\.id) : nil
+        let target = url.resolvingSymlinksInPath()
         do {
-            let ids = isFiltering ? visibleRequests.map(\.id) : nil
-            return try await service.exportHAR(deviceID: deviceID, requestIDs: ids)
+            guard let partial = try Self.partialFile(beside: target) else {
+                try await service.exportHAR(deviceID: deviceID, requestIDs: ids, to: target)
+                return
+            }
+            defer { try? FileManager.default.removeItem(at: partial) }
+            try await service.exportHAR(deviceID: deviceID, requestIDs: ids, to: partial)
+            let (from, to) = (partial.path(percentEncoded: false), target.path(percentEncoded: false))
+            if let mode = Self.permissions(of: target) { chmod(from, mode) }
+            guard rename(from, to) == 0 else { throw Self.lastError }
+        } catch let error as POSIXError {
+            errorMessage = describe(Self.savingError(error, url))
         } catch {
             errorMessage = describe(error)
-            return nil
         }
     }
 
-    public func exportHAR(to url: URL) async {
-        guard let data = await harData() else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            errorMessage = describe(error)
+    /// Creates an empty file to fill before it replaces `target`; nil when Tether may not create
+    /// one there, which can be so although it may write `target` itself.
+    private static func partialFile(beside target: URL) throws -> URL? {
+        let partial = target.deletingLastPathComponent().appending(path: ".tether-\(UUID().uuidString).partial")
+        // No more open to others than the file it replaces, and writable until it is complete.
+        let mode = permissions(of: target).map { $0 | S_IWUSR } ?? 0o666
+        let descriptor = open(partial.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
+        guard descriptor >= 0 else {
+            let error = lastError
+            if error.code == .EACCES || error.code == .EPERM { return nil }
+            throw error
         }
+        close(descriptor)
+        return partial
+    }
+
+    private static func permissions(of file: URL) -> mode_t? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false))
+        return (attributes?[.posixPermissions] as? NSNumber)?.uint16Value
+    }
+
+    private static var lastError: POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+
+    /// The error Foundation gives when it cannot save a file, whose text names the file.
+    private static func savingError(_ error: POSIXError, _ url: URL) -> CocoaError {
+        let code: CocoaError.Code =
+            switch error.code {
+            case .EACCES, .EPERM: .fileWriteNoPermission
+            case .ENOSPC, .EDQUOT: .fileWriteOutOfSpace
+            case .EROFS: .fileWriteVolumeReadOnly
+            case .ENOENT: .fileNoSuchFile
+            default: .fileWriteUnknown
+            }
+        var details: [String: Any] = [
+            NSFilePathErrorKey: url.path(percentEncoded: false), NSUnderlyingErrorKey: error,
+        ]
+        // As Foundation words it when the folder to save in is missing.
+        if code == .fileNoSuchFile { details["NSUserStringVariant"] = ["Folder"] }
+        return CocoaError(code, userInfo: details)
     }
 
     /// Writes a body to `url`, fetching it when it is not loaded yet.

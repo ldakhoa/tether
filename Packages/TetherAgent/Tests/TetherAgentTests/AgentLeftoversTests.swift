@@ -139,7 +139,7 @@ final class StuckCapture: NetworkCaptureService {
 
     func clear(deviceID: DeviceID) async {}
 
-    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data { Data() }
+    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?, to file: URL) async throws -> Int { 0 }
 
     func curlCommand(for requestID: NetworkRequest.ID) async throws -> String { "" }
 

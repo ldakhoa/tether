@@ -1,7 +1,7 @@
 //! The engine: one object owning the root certificate, the store and each device's proxy.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io;
+use std::io::{self, BufWriter, Write as _};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,7 +19,7 @@ use crate::ca::Authority;
 use crate::conditions::Conditions;
 use crate::decode::decode;
 use crate::device::DeviceState;
-use crate::export;
+use crate::export::{self, WhileNamed};
 use crate::model::{Bind, Body, BodyPart, CaptureStatus, Request, RequestKind, find_header};
 use crate::proxy;
 use crate::store::{EventStream, Store};
@@ -400,10 +400,22 @@ impl Engine {
         self.inner.store.clear(device_id);
     }
 
-    /// The device's requests as a HAR 1.2 document (JSON); with `ids`, only those.
-    pub fn export_har(&self, device_id: &str, ids: Option<&[u64]>) -> Vec<u8> {
+    /// Writes the device's requests to `file` as a HAR 1.2 document (JSON), replacing what the
+    /// file holds, and returns how many it wrote; with `ids`, only those. The requests are the
+    /// ones recorded when the call starts, as they are then. On an error the file is left
+    /// incomplete, so write to a temporary one and move it into place. Removing the file stops
+    /// the export.
+    pub fn export_har(
+        &self,
+        device_id: &str,
+        ids: Option<&[u64]>,
+        file: &Path,
+    ) -> io::Result<usize> {
         let recorded = self.inner.store.recorded_for_device(device_id, ids);
-        export::har(&recorded, self.decode_limit())
+        let mut out = BufWriter::with_capacity(64 * 1024, WhileNamed::create(file)?);
+        let count = export::write_har(recorded, self.decode_limit(), &mut out)?;
+        out.flush()?;
+        Ok(count)
     }
 
     /// A `curl` command that repeats the request.

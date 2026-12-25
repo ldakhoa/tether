@@ -408,8 +408,12 @@ public protocol NetworkCaptureService: AnyObject, Sendable {
     func body(_ part: NetworkBodyPart, of requestID: NetworkRequest.ID) async throws -> NetworkBody?
     func clear(deviceID: DeviceID) async
 
-    /// The device's requests as a HAR 1.2 file. With `requestIDs`, only those.
-    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data
+    /// Writes the device's requests to `file` as a HAR 1.2 document, replacing what the file holds,
+    /// and returns how many it wrote. With `requestIDs`, only those. The file is incomplete until
+    /// this returns, so give it a temporary one and move that into place; removing the file stops
+    /// the export. Throws a `POSIXError` when the file cannot be written.
+    @discardableResult
+    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?, to file: URL) async throws -> Int
     /// A `curl` command that repeats the request.
     func curlCommand(for requestID: NetworkRequest.ID) async throws -> String
     /// Tether's root certificate on this Mac, as a PEM file. Created on first use.

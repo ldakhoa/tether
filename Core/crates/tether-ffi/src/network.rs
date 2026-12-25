@@ -5,6 +5,8 @@
 //! proxy engine object also uses; this module only adds the status and the conversions to the
 //! `tether-core` types.
 
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -65,6 +67,9 @@ pub enum FfiNetworkHostError {
     NotFound { message: String },
     #[error("{message}")]
     Failed { message: String },
+    /// A file could not be written; `code` is the system's error number.
+    #[error("{}", io::Error::from_raw_os_error(*code))]
+    NotWritten { code: i32 },
     #[error("Cancelled.")]
     Cancelled,
 }
@@ -150,7 +155,8 @@ pub trait FfiNetworkHost: Send + Sync {
         &self,
         device_id: String,
         request_ids: Option<Vec<u64>>,
-    ) -> Result<Vec<u8>, FfiNetworkHostError>;
+        file: String,
+    ) -> Result<u64, FfiNetworkHostError>;
     async fn curl_command(&self, request_id: u64) -> Result<String, FfiNetworkHostError>;
     /// Applies network conditions (None lifts them) and returns the status afterwards.
     async fn set_conditions(
@@ -176,6 +182,7 @@ impl From<FfiNetworkHostError> for NetworkError {
             FfiNetworkHostError::Unsupported { message } => Self::Unsupported(message),
             FfiNetworkHostError::NotFound { message } => Self::NotFound(message),
             FfiNetworkHostError::Failed { message } => Self::Failed(message),
+            FfiNetworkHostError::NotWritten { .. } => Self::NotWritten(e.to_string()),
             FfiNetworkHostError::Cancelled => Self::Cancelled,
         }
     }
@@ -399,8 +406,14 @@ impl NetworkHost for NetworkHostAdapter {
         &self,
         device_id: &str,
         request_ids: Option<Vec<u64>>,
-    ) -> NetworkResult<Vec<u8>> {
-        Ok(self.0.export_har(device_id.into(), request_ids).await?)
+        file: &Path,
+    ) -> NetworkResult<usize> {
+        let file = file.to_string_lossy().into_owned();
+        let count = self
+            .0
+            .export_har(device_id.into(), request_ids, file)
+            .await?;
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 
     async fn curl_command(&self, request_id: u64) -> NetworkResult<String> {
@@ -449,6 +462,10 @@ mod tests {
         assert_eq!(
             NetworkError::from(FfiNetworkHostError::Cancelled),
             NetworkError::Cancelled
+        );
+        assert_eq!(
+            NetworkError::from(FfiNetworkHostError::NotWritten { code: 28 }),
+            NetworkError::NotWritten("No space left on device (os error 28)".into())
         );
     }
 
@@ -601,7 +618,8 @@ mod selection_tests {
             &self,
             _: String,
             _: Option<Vec<u64>>,
-        ) -> Result<Vec<u8>, FfiNetworkHostError> {
+            _: String,
+        ) -> Result<u64, FfiNetworkHostError> {
             unreachable!()
         }
         async fn curl_command(&self, _: u64) -> Result<String, FfiNetworkHostError> {

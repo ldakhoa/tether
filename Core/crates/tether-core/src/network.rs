@@ -12,6 +12,7 @@
 //! phones a person does ([`NetworkRouting::Manual`]).
 
 use std::fmt;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -457,6 +458,8 @@ pub enum NetworkError {
     /// The request is no longer recorded.
     NotFound(String),
     Failed(String),
+    /// A file could not be written. The text is the system's reason alone.
+    NotWritten(String),
     /// The Start operation itself confirmed the exact capture it left live
     /// before failing. A subsequent status read cannot furnish this receipt.
     CaptureLeftRunning {
@@ -472,6 +475,7 @@ impl fmt::Display for NetworkError {
             Self::Unsupported(message) | Self::NotFound(message) | Self::Failed(message) => {
                 f.write_str(message)
             }
+            Self::NotWritten(reason) => write!(f, "Could not write the file: {reason}."),
             Self::CaptureLeftRunning { message, .. } => f.write_str(message),
             Self::Cancelled => f.write_str("Cancelled."),
         }
@@ -525,12 +529,16 @@ pub trait NetworkHost: Send + Sync {
         part: NetworkBodyPart,
     ) -> NetworkResult<Option<NetworkBody>>;
     async fn clear(&self, device_id: &str) -> NetworkResult<()>;
-    /// The device's requests as a HAR 1.2 file. With `request_ids`, only those.
+    /// Writes the device's requests to `file` as a HAR 1.2 document, replacing what the file
+    /// holds, and returns how many it wrote. With `request_ids`, only those. The file is
+    /// incomplete until this returns, and removing it stops the export. Fails with
+    /// [`NetworkError::NotWritten`] when the file cannot be written.
     async fn export_har(
         &self,
         device_id: &str,
         request_ids: Option<Vec<u64>>,
-    ) -> NetworkResult<Vec<u8>>;
+        file: &Path,
+    ) -> NetworkResult<usize>;
     /// A `curl` command that repeats the request.
     async fn curl_command(&self, request_id: u64) -> NetworkResult<String>;
     /// Applies network conditions to the device's traffic through its proxy, replacing any
@@ -585,6 +593,7 @@ pub mod fake {
         failure: Option<NetworkError>,
         calls: Vec<String>,
         exports: Vec<(String, Option<Vec<u64>>)>,
+        full_disk: bool,
         /// The last capture id handed out.
         captures: u64,
     }
@@ -618,6 +627,11 @@ pub mod fake {
         /// Every call fails with `error` until cleared with `None`.
         pub fn fail(&self, error: Option<NetworkError>) {
             self.state().failure = error;
+        }
+
+        /// Whether `export_har` runs out of space partway through its file.
+        pub fn set_full_disk(&self, full: bool) {
+            self.state().full_disk = full;
         }
 
         /// Every call made, oldest first: "status DEVICE", "start DEVICE", "stop DEVICE",
@@ -727,7 +741,8 @@ pub mod fake {
             &self,
             device_id: &str,
             request_ids: Option<Vec<u64>>,
-        ) -> NetworkResult<Vec<u8>> {
+            file: &Path,
+        ) -> NetworkResult<usize> {
             self.enter(format!("export {device_id}"))?;
             let mut state = self.state();
             state
@@ -740,11 +755,19 @@ pub mod fake {
                 .filter(|r| request_ids.as_ref().is_none_or(|ids| ids.contains(&r.id)))
                 .map(|r| format!("{{\"id\":{}}}", r.id))
                 .collect();
-            Ok(format!(
+            let document = format!(
                 "{{\"log\":{{\"version\":\"1.2\",\"entries\":[{}]}}}}",
                 entries.join(",")
-            )
-            .into_bytes())
+            );
+            // What was written before the disk filled up stays, as it would.
+            let full = state.full_disk;
+            let end = if full { 10 } else { document.len() };
+            std::fs::write(file, &document[..end])
+                .map_err(|e| NetworkError::NotWritten(e.to_string()))?;
+            if full {
+                return Err(NetworkError::NotWritten("No space left on device".into()));
+            }
+            Ok(entries.len())
         }
 
         async fn curl_command(&self, request_id: u64) -> NetworkResult<String> {

@@ -876,8 +876,9 @@ impl tether_core::network::NetworkHost for OddStarts {
         &self,
         device_id: &str,
         request_ids: Option<Vec<u64>>,
-    ) -> tether_core::network::NetworkResult<Vec<u8>> {
-        self.inner.export_har(device_id, request_ids).await
+        file: &std::path::Path,
+    ) -> tether_core::network::NetworkResult<usize> {
+        self.inner.export_har(device_id, request_ids, file).await
     }
     async fn curl_command(&self, request_id: u64) -> tether_core::network::NetworkResult<String> {
         self.inner.curl_command(request_id).await

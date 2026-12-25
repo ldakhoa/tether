@@ -29,6 +29,7 @@ mod look;
 pub mod lookin;
 pub mod navigation;
 pub mod network;
+mod pending_file;
 mod picker;
 pub mod reach;
 pub mod remote;

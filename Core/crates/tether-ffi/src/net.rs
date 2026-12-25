@@ -10,6 +10,7 @@
 //! The records for requests, headers and bodies are named plainly (`FfiNetworkRequest`, …) so
 //! other bindings can reuse them; things only the engine has carry `Engine` in their names.
 
+use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
@@ -401,6 +402,25 @@ impl From<tether_net::Error> for FfiNetworkEngineError {
     }
 }
 
+/// Why the engine could not write an export.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiNetworkExportError {
+    /// The system's error number.
+    #[error("{}", io::Error::from_raw_os_error(*code))]
+    NotWritten { code: i32 },
+}
+
+/// The system's "Input/output error", for a failure it gave no number for.
+const EIO: i32 = 5;
+
+impl From<io::Error> for FfiNetworkExportError {
+    fn from(e: io::Error) -> Self {
+        Self::NotWritten {
+            code: e.raw_os_error().unwrap_or(EIO),
+        }
+    }
+}
+
 // MARK: Observers
 
 /// Gets a device's events in order: a snapshot first, then every change. Called on a Rust
@@ -551,10 +571,19 @@ impl FfiNetworkEngine {
         self.engine.clear(&device_id);
     }
 
-    /// The device's requests as a HAR 1.2 document (JSON); with `ids`, only those.
-    pub async fn export_har(&self, device_id: String, ids: Option<Vec<u64>>) -> Vec<u8> {
+    /// Writes the device's requests to `file` as a HAR 1.2 document (JSON) and returns how many
+    /// it wrote; with `ids`, only those. The file is incomplete until this returns, and
+    /// removing it stops the export.
+    pub async fn export_har(
+        &self,
+        device_id: String,
+        ids: Option<Vec<u64>>,
+        file: String,
+    ) -> Result<u64, FfiNetworkExportError> {
         let engine = self.engine.clone();
-        blocking(move || engine.export_har(&device_id, ids.as_deref())).await
+        let count =
+            blocking(move || engine.export_har(&device_id, ids.as_deref(), file.as_ref())).await?;
+        Ok(count as u64)
     }
 
     /// A `curl` command that repeats the request.

@@ -1087,6 +1087,60 @@ async fn export_writes_a_har_named_after_the_device_and_time() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_export_leaves_the_file_that_was_there() {
+    let s = setup();
+    let folder = s.h.home.join("out");
+    let file = folder.join("mine.har");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&file, "an earlier export").unwrap();
+    s.network.set_full_disk(true);
+    assert_eq!(
+        failure(
+            s.h.call(
+                "network_export_har",
+                json!({"path": file.to_str().unwrap()})
+            )
+            .await
+        ),
+        format!(
+            "Could not write {}: No space left on device.",
+            file.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "an earlier export");
+    let text = failure(
+        s.h.call(
+            "network_export_har",
+            json!({"path": folder.to_str().unwrap()}),
+        )
+        .await,
+    );
+    assert!(
+        text.starts_with(&format!(
+            "Could not write {}/Fake iPhone network 20",
+            folder.display()
+        )) && text.ends_with(".har: No space left on device."),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn exports_at_the_same_time_each_get_their_file() {
+    let s = setup();
+    let folder = s.h.home.join("both");
+    let export = || {
+        s.h.text(
+            "network_export_har",
+            json!({"path": folder.to_str().unwrap()}),
+        )
+    };
+    let (one, two) = tokio::join!(export(), export());
+    assert_ne!(one, two);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+}
+
 // MARK: Errors, devices, cancellation
 
 #[tokio::test]
@@ -1291,7 +1345,13 @@ impl NetworkHost for Silent {
     async fn clear(&self, _: &str) -> NetworkResult<()> {
         std::future::pending().await
     }
-    async fn export_har(&self, _: &str, _: Option<Vec<u64>>) -> NetworkResult<Vec<u8>> {
+    async fn export_har(
+        &self,
+        _: &str,
+        _: Option<Vec<u64>>,
+        file: &std::path::Path,
+    ) -> NetworkResult<usize> {
+        std::fs::write(file, "{").unwrap();
         std::future::pending().await
     }
     async fn curl_command(&self, _: u64) -> NetworkResult<String> {
@@ -1322,6 +1382,8 @@ async fn calls_stop_when_cancelled() {
         .expect("the call returns once cancelled");
         assert_eq!(result, Err(ToolFailure::Cancelled), "{tool}");
     }
+    // The export had begun its file; nothing of it stays.
+    assert!(!h.host.paths.downloads.exists());
 }
 
 #[tokio::test]
@@ -1397,8 +1459,13 @@ impl NetworkHost for InPlace {
     async fn clear(&self, device: &str) -> NetworkResult<()> {
         self.inner.clear(device).await
     }
-    async fn export_har(&self, device: &str, ids: Option<Vec<u64>>) -> NetworkResult<Vec<u8>> {
-        self.inner.export_har(device, ids).await
+    async fn export_har(
+        &self,
+        device: &str,
+        ids: Option<Vec<u64>>,
+        file: &std::path::Path,
+    ) -> NetworkResult<usize> {
+        self.inner.export_har(device, ids, file).await
     }
     async fn curl_command(&self, id: u64) -> NetworkResult<String> {
         self.inner.curl_command(id).await

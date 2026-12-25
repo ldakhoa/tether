@@ -189,6 +189,13 @@ extension ProxySuites {
             let object = try JSONSerialization.jsonObject(with: Data(contentsOf: har)) as? [String: Any]
             let entries = (object?["log"] as? [String: Any])?["entries"] as? [[String: Any]]
             #expect(entries?.count == 1)
+            #expect(exported.text.contains("Saved 1 request of"), "\(exported.text)")
+
+            // The system's reason reaches the agent, and a file that may not change stays.
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: har.path(percentEncoded: false))
+            let refused = try await client.call("network_export_har", ["device": device, "path": .string(har.path(percentEncoded: false))])
+            #expect(refused.isError)
+            #expect(refused.text.contains("capture.har: Permission denied (os error 13)."), "\(refused.text)")
 
             let stopped = try await client.call("network_stop", ["device": device])
             #expect(!stopped.isError, "\(stopped.text)")
@@ -599,8 +606,8 @@ extension ForwardingCapture {
         try await proxy.body(part, of: id)
     }
     func clear(deviceID: DeviceID) async { await proxy.clear(deviceID: deviceID) }
-    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data {
-        try await proxy.exportHAR(deviceID: deviceID, requestIDs: requestIDs)
+    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?, to file: URL) async throws -> Int {
+        try await proxy.exportHAR(deviceID: deviceID, requestIDs: requestIDs, to: file)
     }
     func curlCommand(for id: NetworkRequest.ID) async throws -> String { try await proxy.curlCommand(for: id) }
     func rootCertificateURL() async throws -> URL { try await proxy.rootCertificateURL() }

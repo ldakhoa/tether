@@ -63,8 +63,16 @@ final class NetworkAdapter: FfiNetworkHost {
         await service.clear(deviceID: DeviceID(deviceId))
     }
 
-    func exportHar(deviceId: String, requestIds: [UInt64]?) async throws -> Data {
-        try await network { try await service.exportHAR(deviceID: DeviceID(deviceId), requestIDs: requestIds) }
+    func exportHar(deviceId: String, requestIds: [UInt64]?, file: String) async throws -> UInt64 {
+        try await network {
+            do {
+                return UInt64(
+                    try await service.exportHAR(
+                        deviceID: DeviceID(deviceId), requestIDs: requestIds, to: URL(filePath: file)))
+            } catch let error as POSIXError {
+                throw FfiNetworkHostError.NotWritten(code: error.code.rawValue)
+            }
+        }
     }
 
     func curlCommand(requestId: UInt64) async throws -> String {

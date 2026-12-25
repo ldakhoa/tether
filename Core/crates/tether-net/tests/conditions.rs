@@ -39,8 +39,7 @@ fn recorded(r: &tether_net::Request) -> Duration {
 
 /// The HAR entry's `time` and `timings.receive`, in milliseconds.
 fn har_times(h: &Harness, id: u64) -> (f64, f64) {
-    let har: serde_json::Value =
-        serde_json::from_slice(&h.engine.export_har(&h.device, Some(&[id]))).unwrap();
+    let har = h.har(Some(&[id]));
     let entry = &har["log"]["entries"][0];
     (
         entry["time"].as_f64().unwrap(),
