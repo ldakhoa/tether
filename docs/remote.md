@@ -448,6 +448,10 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 - Each canvas device streams at up to 60 frames a second, sized for how large it is drawn.
   Selecting another device keeps the streams running. Leaving the canvas or removing a device
   stops its stream. Several moving screens can use more bandwidth and encoding capacity.
+- A device that has been out of view for ten seconds, or in a hidden tab, stops streaming until it
+  comes back. It keeps its last picture meanwhile, and nothing else changes: you still hold it.
+  The Grid does the same. The selected device goes on while the page shows, and so does one with a
+  recording, a flow, a shared microphone or a touch in progress.
 - The host handles browser input in order on each device. A slow fold or screenshot on
   one device no longer holds up touches or keystrokes on the other devices. The host can
   process input for up to nine devices at once per browser connection.

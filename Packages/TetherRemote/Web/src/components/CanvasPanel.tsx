@@ -21,6 +21,7 @@ import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canva
 import { deviceMetalProperties, foldableDisplayKind } from '../lib/frame.ts';
 import type { Connection } from '../lib/connection.ts';
 import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
+import { watchInView } from '../lib/inView.ts';
 import { InputController } from '../lib/input.ts';
 import { TouchStore } from '../lib/liveStore.ts';
 import { Mirror } from '../lib/mirror.ts';
@@ -710,6 +711,7 @@ const CanvasDevice = memo(function CanvasDevice({
   const [outlineShape, setOutlineShape] = useState<DeviceShapeHint | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const inViewRef = useRef(true);
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const callbacks = useRef({ onShape, onSelectedMirrorChange });
@@ -801,8 +803,13 @@ const CanvasDevice = memo(function CanvasDevice({
     };
     engineRef.current = engine;
     onEngine(id, engine);
+    const stopWatching = watchInView(stage, stage.closest('.canvas-surface'), (shows) => {
+      inViewRef.current = shows;
+      mirror.setInView(shows || selectedRef.current);
+    });
     return () => {
       mounted = false;
+      stopWatching();
       engineRef.current = null;
       onEngine(id, null);
       controller.destroy();
@@ -843,6 +850,11 @@ const CanvasDevice = memo(function CanvasDevice({
   }, [streamable, hold, takingOver, id, connection, protocol, codecPreference, intent]);
 
   useEffect(() => engineRef.current?.mirror.updateDevice(device), [device]);
+
+  // The toolbar, the keyboard and the inspector use the selected device's picture wherever it is.
+  useEffect(() => {
+    engineRef.current?.mirror.setInView(inViewRef.current || selected);
+  }, [selected]);
 
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
