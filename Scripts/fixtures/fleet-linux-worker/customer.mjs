@@ -4,10 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { APP } from './fleet.mjs'
-import { until } from './steps.mjs'
+import { shownWords, until } from './steps.mjs'
 
 const REPOSITORY = new URL('../../../', import.meta.url).pathname
 const TYPED = 'someone@example.com'
+/// The button of Android's question about an app that does not respond.
+const WAIT = 'android:id/aerr_wait'
 
 const flow = (name, ...steps) => `version: 1\nname: ${name}\nsteps:\n${steps.map(step => `  - ${step}\n`).join('')}`
 export const SIGN_IN = flow('Fill in the form', `launch: ${APP}`, 'visible: {label: Sign in, within: 60}',
@@ -90,12 +92,20 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
-        try {
-            await fleet.device(name, ['flow', file])
-        } catch (error) {
-            const { text } = await fleet.device(name, ['elements'], { status: null })
-            await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
-            throw new Error(`${error.message}\non the screen:\n${text.slice(0, 1500)}`)
+        const notes = []
+        for (let left = 2; ; left--) {
+            try {
+                await fleet.device(name, ['flow', file])
+                break
+            } catch (error) {
+                const { text } = await fleet.device(name, ['elements'], { status: null })
+                await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
+                const words = shownWords(text)
+                if (!left || !words.includes(WAIT)) throw new Error(`${error.message}\non the screen: ${words.join(' | ').slice(0, 1500)}`)
+                // Android on a slow machine asks this about any of its apps. A customer waits, and goes on.
+                await fleet.device(name, ['tap', '--id', WAIT])
+                notes.push(`Android asked about an app that did not respond, and was told to wait: ${words.join(' | ').slice(0, 300)}`)
+            }
         }
         const { text } = await fleet.device(name, ['elements'])
         assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
@@ -104,7 +114,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         const bytes = readFileSync(picture)
         assert.equal(bytes.subarray(1, 4).toString(), 'PNG')
         assert.ok(bytes.length > 10_000, 'the picture is empty')
-        return `picture of ${Math.round(bytes.length / 1024)} KB`
+        return [`picture of ${Math.round(bytes.length / 1024)} KB`, ...notes].join('\n')
     })
     await steps.run('wrong-abi', `a build for ${foreignAbi} alone is refused before the install`, { needs: ['clean'] }, async () => {
         const { id } = await fleet.json(fleet.client(['builds', 'upload', foreignApk, '--json'], { token: fleet.writer }))

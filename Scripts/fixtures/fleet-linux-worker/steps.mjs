@@ -110,6 +110,11 @@ export function emulatorHelper(args) {
         /<defunct>$/.test(args) || /^\[[^\]/]+\]$/.test(args)
 }
 
+/// The words and names on a screen, from what `device elements` prints.
+export function shownWords(text) {
+    return [...text.matchAll(/"(?:label|value|identifier)":"((?:[^"\\]|\\.)+)"/g)].map(match => match[1])
+}
+
 export function final(message) {
     return Object.assign(new Error(message), { final: true })
 }

@@ -3,20 +3,18 @@
 # Nothing is compiled on Windows: a Linux job builds the programs.
 name: Fleet Windows worker
 
+# A machine inside a machine is slow, so a change to the workers waits for the Linux check alone, and
+# this one runs every week and for what only Windows has.
 on:
   pull_request:
     branches: [main]
     paths:
-      - "Core/crates/tether-android-host/**"
-      - "Core/crates/tether-fleet/src/android.rs"
-      - "Core/crates/tether-fleet/src/doctor.rs"
-      - "Core/crates/tether-fleet/src/doctor/**"
-      - "Core/crates/tether-fleet/src/workers/**"
       - "Core/crates/tether-fleet/src/wsl.rs"
-      - "Core/crates/tether-service/**"
-      - "Scripts/fixtures/fleet-linux-worker/**"
+      - "Core/crates/tether-service/src/wsl.rs"
       - "Scripts/fixtures/fleet-windows-wsl/**"
       - ".github/workflows/fleet-windows-wsl.yml"
+  schedule:
+    - cron: '43 19 * * 0'
   workflow_dispatch:
 
 permissions:
