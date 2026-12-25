@@ -26,7 +26,8 @@ class MacScheduling(unittest.TestCase):
         for paths, expected in ((["docs/cli.md", "Core/crates/x/tests/a.rs"], []),
                                 (["App/Sources/Pane.swift"], [("macOS app", "none")]),
                                 (["Core/crates/tether-cli/skill/tether/SKILL.md"], [("macOS app", "none")]),
-                                (["Core/crates/tether-hub/src/http.rs", "Core/crates/tether-cli/src/watch.rs"], []),
+                                (["Core/crates/tether-cli/src/watch.rs"], [("macOS app", "none")]),
+                                (["Core/crates/tether-hub/src/http.rs"], []),
                                 (["Fleet/Web/src/page.tsx"], [("Swift packages", "all")]),
                                 (["Packages/TetherCore/Tests/A.swift"], [("Swift packages", "all")])):
             jobs, _, _ = ci.mac_jobs("pull_request", paths)
@@ -163,9 +164,9 @@ class Selection(unittest.TestCase):
 
     def test_unknown_or_missing_inputs_run_everything(self):
         for files in ([], ["Makefile"], ["Packages/Removed/Sources/A.swift"],
-                      ["Packages/TetherCore/Package.swift"], ["Core/Cargo.toml"], ["Tools/new/tool.py"],
-                      ["Core/crates/tether-new/src/lib.rs"], [".github/workflows/swift.yml"],
-                      ["Scripts/build-core.sh"]):
+                      ["Packages/TetherCore/Package.swift"], ["Core/Cargo.toml"],
+                      ["Core/crates/tether-new/src/lib.rs"], ["Core/crates/tether-hub/build.rs"],
+                      ["Tools/new/tool.py"], [".github/workflows/swift.yml"], ["Scripts/build-core.sh"]):
             self.assertEqual(self.targets(*files), ["app", "packages"])
             self.assertEqual(ci.select(files)[1], {"*"})
 
@@ -178,18 +179,31 @@ class Selection(unittest.TestCase):
         with patch.object(ci, "dependencies", return_value=graph):
             self.assertEqual(ci.affected(sources, tests), ["TetherAgent", "TetherCore", "TetherRemote"])
 
-    def test_rust_changes_reach_the_packages_that_link_the_crate(self):
-        for crate, expected in (("tether-core", {"TetherAgent"}), ("tether-hub-link", {"TetherAgent"}),
-                                ("tether-remote", {"TetherRemote"}), ("tether-h264-wasm", {"TetherRemote"}),
-                                ("uniffi-bindgen-swift", {"TetherAgent", "TetherRemote"}),
-                                ("tether-hub", set()), ("tether-fleet", set()), ("tether-mcp", set())):
+    def test_rust_changes_reach_what_links_or_bundles_the_crate(self):
+        both = {"TetherAgent", "TetherRemote"}
+        for crate, app, packages in (("tether-core", True, {"TetherAgent"}), ("tether-hub-link", True, {"TetherAgent"}),
+                                     ("tether-remote", True, {"TetherRemote"}),
+                                     ("tether-h264-wasm", True, {"TetherRemote"}),
+                                     ("uniffi-bindgen-swift", True, both),
+                                     ("tether-cli", True, set()), ("tether-mcp", True, set()),
+                                     ("tether-hub", False, set()), ("tether-fleet", False, set()),
+                                     ("tether-android-host", False, set())):
             for file in ("src/lib.rs", "Cargo.toml"):
-                app, sources, _ = ci.select([f"Core/crates/{crate}/{file}"])
-                self.assertEqual((app, sources), (bool(expected), expected), crate)
+                self.assertEqual(ci.select([f"Core/crates/{crate}/{file}"]), (app, packages, set()), crate)
 
     def test_the_bundled_page_is_tested_by_the_package_that_serves_it(self):
         for path in ("Fleet/Web/page.js", "Packages/TetherRemote/Web/src/app.ts", "Packages/TetherWebShared/a.ts"):
             self.assertEqual(ci.select([path]), (False, set(), {"TetherRemote"}))
+
+    def test_a_file_that_another_package_reads_selects_its_tests_too(self):
+        self.assertEqual(ci.select(["Core/crates/tether-hub-link/src/agent.rs"]),
+                         (True, {"TetherAgent"}, {"TetherCore"}))
+        self.assertEqual(ci.select(["Packages/TetherRemote/Web/src/lib/themes.generated.ts"]),
+                         (False, set(), {"TetherRemote", "TetherTheme"}))
+        for path, package in ci.READ_BY_TESTS.items():
+            self.assertTrue(Path(path).is_file(), path)
+            suites = Path("Packages", package, "Tests").rglob("*.swift")
+            self.assertTrue(any(Path(path).name in suite.read_text() for suite in suites), path)
 
     @patch("sys.stdout", new_callable=io.StringIO)
     def test_missing_or_broken_graph_falls_back_to_the_full_suite(self, output):

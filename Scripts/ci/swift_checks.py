@@ -17,21 +17,26 @@ BESIDE_APP = {
     "TetherWebInspector",
 }
 
-
 # The Rust crates each Swift package links, or runs as WebAssembly in the page it serves.
 RUST_ROOTS = {
     "TetherAgent": ("tether-ffi", "uniffi-bindgen-swift"),
     "TetherRemote": ("tether-remote-ffi", "tether-remote-wasm", "tether-h264-wasm", "uniffi-bindgen-swift"),
 }
-# Checked by workflows on Linux, by a workflow someone starts, or by nobody's Swift tests.
+# The commands the Mac app bundles. No Swift package links them.
+APP_COMMANDS = {"tether-cli", "tether-mcp"}
+# Package tests that read a file from outside the packages.
+READ_BY_TESTS = {
+    "Core/crates/tether-hub-link/src/agent.rs": "TetherCore",
+    "Packages/TetherRemote/Web/src/lib/themes.generated.ts": "TetherTheme",
+}
+# What no Swift test reaches: other workflows check it, most of them on Linux.
 NO_SWIFT = re.compile(r"""
-    docs/ | \.claude/ | \.agents/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/fleet-flow/
+    docs/ | \.claude/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/fleet-flow/
     | \.github/workflows/(?!swift\.yml$|fleet-host\.yml$)
-    | Fleet/(?!Web/) | Scripts/fixtures/ | Scripts/(test-flow-|check-doc-links|trim-cargo-cache)
-    | Tools/(tether-middleware|tether-distribution|fleet-docs|AutomationBench|TapTiming|LakesideDemo)/
-    | Packages/TetherAndroid/Agent/ | Packages/TetherRemote/Tests/Web/
-    | Core/(crates/[^/]+/(tests|web)/|README\.md$)
-    | [^/]+\.md$ | (?:Packages|Core/crates|Tools)/[^/]+/README\.md$
+    | Fleet/(?!Web/) | Scripts/fixtures/ | Tools/(tether-middleware|tether-distribution|fleet-docs)/
+    | Packages/TetherRemote/Tests/Web/
+    | Core/crates/[^/]+/(tests|web)/
+    | [^/]+\.md$ | (Core|Fleet|Packages/[^/]+|Core/crates/[^/]+|Tools/[^/]+)/README\.md$
 """, re.VERBOSE)
 
 
@@ -41,24 +46,21 @@ def rust_consumers():
 
     links = {}
     for path in Path("Core/crates").glob("*/Cargo.toml"):
-        with path.open("rb") as f:
-            data = tomllib.load(f)
+        with path.open("rb") as file:
+            data = tomllib.load(file)
         tables = [data, *data.get("target", {}).values()]
         links[path.parent.name] = {name for table in tables for kind in ("dependencies", "build-dependencies")
                                    for name in table.get(kind, {})}
-    reached = {}
+    reached = {crate: set() for crate in links}
     for package, roots in RUST_ROOTS.items():
-        pending = list(roots)
+        pending = set(roots)
         seen = set()
         while pending:
             crate = pending.pop()
-            if crate in seen or crate not in links:
-                continue
             seen.add(crate)
-            pending.extend(links[crate])
-        for crate in seen:
-            reached.setdefault(crate, set()).add(package)
-    return {crate: reached.get(crate, set()) for crate in links}
+            reached[crate].add(package)
+            pending |= (links[crate] & links.keys()) - seen
+    return reached
 
 
 def changed_files():
@@ -81,6 +83,8 @@ def select(files):
     if not files:
         return full
     for path in files:
+        if path in READ_BY_TESTS:
+            tests.add(READ_BY_TESTS[path])
         if path.startswith(("App/", "Design/", "Tools/panel-preview/")) or path in (
             "Project.swift", "Tuist.swift", "mise.toml", ".package.resolved"
         ):
@@ -90,13 +94,13 @@ def select(files):
         elif NO_SWIFT.match(path):
             continue
         elif path.startswith(("Fleet/Web/", "Packages/TetherWebShared/", "Packages/TetherRemote/Web/")):
-            tests.add("TetherRemote")  # It bundles and serves the built page. The app only links it.
+            tests.add("TetherRemote")  # It bundles and serves the built pages. The app only links it.
         elif match := re.fullmatch(r"Core/crates/([^/]+)/(?:src/.+|Cargo\.toml)", path):
-            # The hub, the fleet client and the commands reach no Swift code. The merge builds them.
+            # A crate that reaches no Swift code, such as the hub, is built on a Mac after the merge.
             packages = rust_consumers().get(match[1])
             if packages is None:
                 return full
-            app = app or bool(packages)
+            app = app or bool(packages) or match[1] in APP_COMMANDS
             sources.update(packages)
         elif match := re.fullmatch(r"Packages/(Tether[A-Za-z0-9]+)/(Sources|Tests)/.+", path):
             name, kind = match.groups()
