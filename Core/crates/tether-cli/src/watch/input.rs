@@ -78,11 +78,10 @@ pub enum MouseKind {
     Wheel(i8, i8),
 }
 
-/// The keys held during a mouse report. Terminals report Shift, Alt (Option, when it is set to
-/// act as Meta) and Control; many keep Shift for their own selection.
+/// The keys held during a mouse report. Shift is not kept: many terminals use it for their own
+/// selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
-    pub shift: bool,
     pub alt: bool,
     pub control: bool,
 }
@@ -344,7 +343,6 @@ fn mouse(parameters: &[u8], release: bool) -> Option<Mouse> {
         x: x.saturating_sub(1),
         y: y.saturating_sub(1),
         held: Held {
-            shift: code & 4 != 0,
             alt: code & 8 != 0,
             control: code & 16 != 0,
         },
@@ -436,7 +434,7 @@ mod tests {
                 held: control,
             })]
         );
-        // Alt with a drag (8 + 32), Control with the wheel (16 + 64), Shift with a release.
+        // Alt with a drag (8 + 32), Control with the wheel (16 + 64).
         let held = |bytes: &[u8]| match keys(bytes).as_slice() {
             [Input::Mouse(mouse)] => (mouse.kind, mouse.held),
             other => panic!("{other:?}"),
@@ -452,16 +450,6 @@ mod tests {
             )
         );
         assert_eq!(held(b"\x1b[<80;3;3M"), (MouseKind::Wheel(0, -1), control));
-        assert_eq!(
-            held(b"\x1b[<4;3;3m"),
-            (
-                MouseKind::Release,
-                Held {
-                    shift: true,
-                    ..Held::default()
-                }
-            )
-        );
         assert_eq!(keys(b"\x1b[Z"), [Input::Key(Key::BackTab)]);
     }
 

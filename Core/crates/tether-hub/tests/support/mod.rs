@@ -354,8 +354,6 @@ pub struct StandIn {
     pub devices: Vec<DeviceSummary>,
     pub code: String,
     pub requesters: Mutex<Vec<String>>,
-    /// The member the hub named with each pairing request.
-    pub members: Mutex<Vec<Option<MemberRef>>>,
 }
 
 impl StandIn {
@@ -382,7 +380,6 @@ impl StandIn {
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
-            members: Mutex::new(Vec::new()),
         })
     }
 }
@@ -435,13 +432,8 @@ impl HostActions for StandIn {
         self.runtimes.clone()
     }
 
-    async fn start_pairing(
-        &self,
-        requester: &str,
-        member: Option<MemberRef>,
-    ) -> Result<String, String> {
+    async fn start_pairing(&self, requester: &str, _: Option<MemberRef>) -> Result<String, String> {
         self.requesters.lock().unwrap().push(requester.to_owned());
-        self.members.lock().unwrap().push(member);
         Ok(self.code.clone())
     }
 

@@ -44,11 +44,8 @@ use crate::store::StateDir;
 pub use crate::updates::{OPTIONS as UPDATE_OPTIONS, UpdateCommand};
 use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root};
 
-/// The environment variable of each setting.
+/// The environment variable of the state folder.
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
-pub const EVENT_DAYS_VARIABLE: &str = "TETHER_HUB_EVENT_DAYS";
-pub const USAGE_DAYS_VARIABLE: &str = "TETHER_HUB_USAGE_DAYS";
-pub const LOG_LEVEL_VARIABLE: &str = "TETHER_HUB_LOG_LEVEL";
 
 /// How long `health` waits for the hub's answer.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);

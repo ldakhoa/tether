@@ -1053,11 +1053,6 @@ impl PinchPath {
         }
     }
 
-    /// The scale the clamped path actually produces.
-    pub fn effective_scale(&self) -> f64 {
-        self.end_radius / self.start_radius
-    }
-
     pub fn radius_at(&self, progress: f64) -> f64 {
         self.start_radius + (self.end_radius - self.start_radius) * progress
     }
@@ -1995,7 +1990,7 @@ mod tests {
         let screen = Some(Size::new(402.0, 874.0));
         let zoom_in = PinchPath::new(Point::new(201.0, 437.0), 2.0, screen);
         assert!(zoom_in.end_radius > zoom_in.start_radius);
-        assert!((zoom_in.effective_scale() - 2.0).abs() < 1e-9);
+        assert!((zoom_in.end_radius / zoom_in.start_radius - 2.0).abs() < 1e-9);
         let zoom_out = PinchPath::new(Point::new(201.0, 437.0), 0.5, screen);
         assert!(zoom_out.end_radius < zoom_out.start_radius);
         assert!(
@@ -2014,9 +2009,7 @@ mod tests {
             }
         }
         // A nonsense scale does not move the fingers.
-        assert_eq!(
-            PinchPath::new(Point::new(100.0, 100.0), f64::NAN, screen).effective_scale(),
-            1.0
-        );
+        let still = PinchPath::new(Point::new(100.0, 100.0), f64::NAN, screen);
+        assert_eq!(still.end_radius, still.start_radius);
     }
 }

@@ -319,14 +319,6 @@ pub fn run(request: &Request) -> i32 {
     code
 }
 
-/// The text of one of the skill's files, for tests and `tether skill show`.
-pub fn file(name: &str) -> Option<&'static str> {
-    FILES
-        .iter()
-        .find(|(file_name, _)| *file_name == name)
-        .map(|(_, content)| *content)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,8 +343,6 @@ mod tests {
     #[test]
     fn the_skill_is_embedded() {
         assert!(FILES[0].1.starts_with("---\nname: tether\n"));
-        assert_eq!(file("reference.md"), Some(FILES[1].1));
-        assert_eq!(file("nope"), None);
     }
 
     #[test]
