@@ -132,6 +132,29 @@ enum SimulatorLog {
         return arguments
     }
 
+    /// The window an unfiltered read tries first. `log show` costs far more for a long window
+    /// than for a short one, and a booted simulator usually writes a few hundred lines in far
+    /// less than this.
+    static let firstReadSeconds = 30
+
+    /// The newest `limit` lines of the last `seconds`, where `read` gives those of a window. An
+    /// unfiltered read asks for a short window first: when that already holds `limit` lines, they
+    /// are the newest of the long one too. A filtered read may have to reach far back, so it
+    /// reads the whole window at once.
+    static func newest(
+        matching filter: LogFilter, seconds: Int, limit: Int, read: (Int) async throws -> [LogEntry]
+    ) async throws -> [LogEntry] {
+        let unfiltered = (filter.process ?? "").isEmpty && (filter.subsystem ?? "").isEmpty
+            && (filter.messageContains ?? "").isEmpty && filter.minimumLevel <= .notice
+        guard unfiltered, seconds > firstReadSeconds else { return try await read(seconds) }
+        let start = ContinuousClock.now
+        let recent = try await read(firstReadSeconds)
+        if recent.count >= limit { return recent }
+        try Task.checkCancellation()
+        // A window ends when its read starts, so this one is longer by the time already spent.
+        return try await read(seconds + Int((ContinuousClock.now - start).components.seconds))
+    }
+
     /// One ndjson line, or nil for anything that is not a log message (the "Filtering the log
     /// data…" banner, activities, signposts).
     static func entry(fromLine line: Substring) -> LogEntry? {
