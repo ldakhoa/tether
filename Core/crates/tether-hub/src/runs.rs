@@ -465,7 +465,11 @@ fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Resul
         }
     }
     let result = result.to_string();
-    let existing: i64 = database.query_row("SELECT COALESCE(sum(length(CAST(result AS BLOB))),0) FROM flow_cases WHERE run_id=?1 AND idx<>?2",params![run,index], |row|row.get(0))?;
+    let existing: i64 = database.query_row(
+        "SELECT COALESCE(sum(octet_length(result)),0) FROM flow_cases WHERE run_id=?1 AND idx<>?2",
+        params![run, index],
+        |row| row.get(0),
+    )?;
     if existing + result.len() as i64 > 8 * 1024 * 1024 {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -687,15 +691,13 @@ pub fn update(
 }
 
 const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_name,b.file_version) AS version,COALESCE(b.build_number,b.file_number) AS number,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id) AS total,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='passed') AS passed,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed') AS failed,
+    (SELECT json_array(COUNT(*),COUNT(*) FILTER (WHERE status='passed'),COUNT(*) FILTER (WHERE status='failed'),
+        COUNT(*) FILTER (WHERE status='skipped')) FROM flow_cases WHERE run_id=r.id) AS counts,
     (SELECT json_group_object(cause,json_object('count',amount,'first',first_idx)) FROM
         (SELECT CASE WHEN json_extract(result,'$.flaky')=1 THEN 'flaky'
                 WHEN json_extract(result,'$.failureKind') IN ('product','environment') THEN json_extract(result,'$.failureKind')
                 ELSE 'unknown' END AS cause,COUNT(*) AS amount,MIN(idx) AS first_idx
-         FROM flow_cases WHERE run_id=r.id AND status='failed' GROUP BY cause)) AS failure_groups,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped";
+         FROM flow_cases WHERE run_id=r.id AND status='failed' GROUP BY cause)) AS failure_groups";
 const FROM: &str =
     "FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
 
@@ -703,6 +705,8 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
     let string = |key: &str| row.get::<_, Option<String>>(key);
     let number = |key: &str| row.get::<_, Option<i64>>(key);
     let ci = json_column(row, "ci")?;
+    // Total, passed, failed and skipped flows.
+    let counts = json_column(row, "counts")?;
     let groups = json_column(row, "failure_groups")?;
     let flaky = groups["flaky"]["count"].as_i64().unwrap_or_default();
     let build = if let Some(build_id) = number("build_id")? {
@@ -713,8 +717,8 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
     Ok(
         json!({"id":string("id")?,"status":string("status")?,"failureKind":string("failure_kind")?,"errorMessage":string("message")?,
         "createdAt":number("created_at")?,"finishedAt":number("finished_at")?,"createdBy":string("author")?,"finishedBy":string("finished_by")?,"client":string("client")?,
-        "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":number("total")?,"passed":number("passed")?,
-        "failed":number("failed")?,"flakyCount":flaky,"failureGroups":groups,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
+        "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":counts[0],"passed":counts[1],
+        "failed":counts[2],"flakyCount":flaky,"failureGroups":groups,"skipped":counts[3],"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
     )
 }
 
@@ -1000,6 +1004,93 @@ mod reporting_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_list_and_a_run_count_its_flows_by_status() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let actor = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let flows: Vec<_> = (0..7)
+            .map(|n| json!({"name":format!("Flow {n}")}))
+            .collect();
+        let body = json!({"client":"test","flows":flows});
+        let empty = create(&db, &actor, &body, now).unwrap()["id"].clone();
+        let empty = empty.as_str().unwrap();
+        db.execute("DELETE FROM flow_cases WHERE run_id=?1", [empty])
+            .unwrap();
+        let run = create(&db, &actor, &body, now).unwrap()["id"].clone();
+        let run = run.as_str().unwrap();
+        // Three passed, two failed, one skipped and, below, one running.
+        for (index, status) in ["passed", "passed", "passed", "failed", "failed", "skipped"]
+            .iter()
+            .enumerate()
+        {
+            let fields = json!({"status":status,"durationMs":1,"steps":[]});
+            let path = ["flows", &index.to_string()];
+            update(&db, &actor, run, &path, &fields, now).unwrap();
+        }
+        let start = json!({"sessionId":"session"});
+        update(&db, &actor, run, &["flows", "6", "start"], &start, now).unwrap();
+        let more = json!({"client":"test","flows":[{"name":"Waiting"}]});
+        let waiting = create(&db, &actor, &more, now).unwrap()["id"].clone();
+        let waiting = waiting.as_str().unwrap();
+
+        let page = list(&db, &json!({})).unwrap();
+        for (id, expected) in [
+            (run, [7, 3, 2, 1]),
+            (waiting, [1, 0, 0, 0]),
+            (empty, [0, 0, 0, 0]),
+        ] {
+            let listed = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap();
+            for data in [listed, &detail(&db, id).unwrap()] {
+                let counts = ["total", "passed", "failed", "skipped"].map(|key| data[key].as_i64());
+                assert_eq!(counts, expected.map(Some), "{data}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_step_report_limit_counts_bytes_rather_than_characters() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let actor = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let body = json!({"client":"test","flows":[{"name":"Large"},{"name":"Next"}]});
+        let run = create(&db, &actor, &body, now).unwrap()["id"].clone();
+        let run = run.as_str().unwrap();
+        let report = json!({"status":"passed","durationMs":1,"steps":[]});
+        let store = |text: String| {
+            db.execute(
+                "UPDATE flow_cases SET result=?2 WHERE run_id=?1 AND idx=0",
+                params![run, text],
+            )
+            .unwrap();
+        };
+        // Half as many characters as the limit, and more bytes than it.
+        store("é".repeat(4 * 1024 * 1024 + 1));
+        let error = update(&db, &actor, run, &["flows", "1"], &report, now).unwrap_err();
+        assert_eq!(error.0, StatusCode::PAYLOAD_TOO_LARGE);
+        store("é".repeat(4 * 1024 * 1024 - 1024));
+        update(&db, &actor, run, &["flows", "1"], &report, now).unwrap();
     }
 
     #[test]

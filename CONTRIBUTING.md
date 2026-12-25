@@ -104,7 +104,8 @@ Each check cleans up only the simulator or emulator it creates.
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
   demo app to a PNG, `screenshots.sh` retakes the whole set), `DemoScreens/` (pictures of the
   Lakeside sample app, `Tools/LakesideDemo`, that the demo's devices show, and the accessibility
-  elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
+  elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside,
+  `browser-dark.webp`, which shows the browser page's own demo, and
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
@@ -199,6 +200,11 @@ build them again. Only the standalone check uses the profile people install.
 If GitHub assigned a job no Mac and nothing else failed, a workflow on the default branch runs
 the missing jobs again, up to four times. It skips closed or superseded pull requests, commits
 that are no longer the head of `main`, manual cancellations and build or test failures.
+
+When a workflow fails on `main`, **Alert about main** sends the commit, its pull request and the
+failed jobs to the Claude threads listed in the repository secret `MAIN_CI_ALERT_HOOKS`. Each line
+holds the address of a scheduled task's API trigger, a space and its token. Jobs that a newer merge
+replaced or that got no Mac are not reported. Without the secret nobody is told.
 
 Fleet builds its Debug host in a separate checkout. It checks locks, process reports and XML
 reports, and runs the demo integration tests. Fleet host and standalone also support manual runs
