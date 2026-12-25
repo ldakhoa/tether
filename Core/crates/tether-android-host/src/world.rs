@@ -976,7 +976,16 @@ mod tests {
         let mut other = start(&root);
         drop(world);
         let (_world, _) = World::open(&root).unwrap();
-        let (left_ended, other_ended) = (left.try_wait().unwrap(), other.try_wait().unwrap());
+        // A process that ends has no arguments any more a moment before its parent is told.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let left_ended = loop {
+            let ended = left.try_wait().unwrap();
+            if ended.is_some() || std::time::Instant::now() >= deadline {
+                break ended;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let other_ended = other.try_wait().unwrap();
         other.kill().unwrap();
         other.wait().unwrap();
         assert!(left_ended.is_some(), "what the emulator left still runs");
