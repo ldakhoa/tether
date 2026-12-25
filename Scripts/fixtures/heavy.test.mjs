@@ -56,17 +56,30 @@ test('a command that has to wait says what it waits for', { skip: process.platfo
     assert.equal(await ended, 0)
     assert.equal(printed, 'ran\n')
 
-    // With the holder started by --try and nobody else in line, there is little to say.
+    // With the holder started by --try and nobody else in line, a waiter used to give up.
     const optional = spawn(wrapper, ['--try', 'sh', '-c', 'echo started; read line'], { env })
     t.after(() => optional.kill())
     await new Promise(resolve => optional.stdout.once('data', resolve))
     const second = spawn(wrapper, ['echo', 'secret'], { env })
     let after = ''
+    let heard = ''
+    second.stderr.on('data', data => { heard += data })
     second.stdout.on('data', data => { after += data })
     const over = new Promise(resolve => second.once('close', resolve))
+    for (let tries = 0; !heard && tries < 100; tries++) await sleep(50)
+    assert.match(heard, /^heavy\.sh: waiting for `sh` in \S+, running for 0 min\.\n$/)
     await sleep(500)
     assert.equal(second.exitCode, null, 'it waits instead of giving up')
+
+    // The next one hears of the one before it.
+    const third = spawn(wrapper, ['true'], { env })
+    let line = ''
+    third.stderr.on('data', data => { line += data })
+    const last = new Promise(resolve => third.once('close', resolve))
+    for (let tries = 0; !line.includes('in line') && tries < 100; tries++) await sleep(50)
+    assert.match(line, /^heavy\.sh: 1 more in line\.$/m)
     optional.stdin.end('\n')
     assert.equal(await over, 0)
     assert.equal(after, 'secret\n')
+    assert.equal(await last, 0)
 })
