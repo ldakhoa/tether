@@ -34,6 +34,8 @@ A=com.example.lakeside
 docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}'
 run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
 docker network create --label $L p1 >/dev/null
+docker create --name files1 "$image" >/dev/null; mkdir "$work/fs"; docker export files1 | tar x -C "$work/fs" --wildcards '*.rc' '*.sh' 'system/bin/netbpfload' 'system/bin/bpfloader' 2>/dev/null; docker rm files1 >/dev/null
+echo "=== who opens"; grep -rnE 'remount|mount .*(proc|sys)|perf_event_paranoid|bpf_disabled|overcommit|proc/sys/(kernel|vm|fs)' "$work/fs" | sed "s#$work/fs##" | cut -c1-200 | head -90; ls -la "$work/fs"; cat "$work/fs"/*.redroid*.rc "$work"/fs/vendor/etc/init/hw/*.rc 2>/dev/null | head -150
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
 rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount bind ro"; }
@@ -50,7 +52,7 @@ for way in all; do
     sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
     root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
   fi
-  sudo -n dmesg | grep -E 'init:.*(mount|early-init|/proc/sys|/sys/)' | cut -c1-200 | head -50
+  sudo -n dmesg | grep -E 'init:.*(mount|early-init|/proc/sys|/sys/)' | cut -c1-260 | grep -E 'failed|Read-only|processing' | head -90
   echo "loops $(losetup -a | wc -l)"
   docker rm -f -v p1 >/dev/null
 done; sleep 2; echo "loops after $(losetup -a | wc -l)"
