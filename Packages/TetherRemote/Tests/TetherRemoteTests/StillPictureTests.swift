@@ -45,6 +45,28 @@ extension EncoderHookTests {
             _ = try await watched.frames(2 * expected)
         }
 
+        @Test func aStillPictureIsSharpenedOnceALinkThatStalledGoesOn() async throws {
+            let loop = try await Loopback()
+            defer { loop.server.stop() }
+            let client = try await HoldingClient(loop, newestVersion: 18)
+            defer { client.channel.close() }
+            try client.send(.startStream(requestId: 1, request: StreamRequest(
+                deviceId: "FAKE-IPHONE", maxFps: 60, maxLongSide: SilentEncoderTests.widerMaxLongSide, codecs: [.h264]
+            )))
+            let expected = 1 + StreamPipeline.sharpenTimes
+            try await eventually("the first picture and its tries") { client.frames.count == expected }
+
+            // Nothing is known to have come for longer than the encoder is given.
+            client.holding.withLock { $0 = true }
+            try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
+            try await Task.sleep(for: StreamPipeline.sharpenWait + .milliseconds(700))
+            #expect((expected + 1 ..< 2 * expected).contains(client.frames.count), "\(client.frames.count) pictures")
+
+            client.holding.withLock { $0 = false }
+            client.answer()
+            try await eventually("the tries that waited") { client.frames.count == 2 * expected }
+        }
+
         @Test func aKeyframeAskedForOnAStillScreenIsSharpenedAgain() async throws {
             let loop = try await Loopback()
             defer { loop.server.stop() }

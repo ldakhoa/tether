@@ -914,8 +914,9 @@ actor StreamPipeline {
     static let sharpenEvery: Duration = .milliseconds(100)
     static let sharpenTimes = 8
 
-    /// How long the encoder and the link may take to have room for it. An encoder can drop every
-    /// picture for two seconds, and a slow link takes as long to send what waits.
+    /// How long the encoder may take to have room for it, which can drop every picture for two
+    /// seconds. The link may take as long as it needs: what the viewer has when it stalls would stay
+    /// blurred for good.
     static let sharpenWait: Duration = .seconds(5)
 
     /// For tests that count the pictures given to an encoder: false leaves still pictures as they are.
@@ -955,7 +956,10 @@ actor StreamPipeline {
         let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
         guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, !linkIsBehind,
               !foldable || session.display === display,
-              let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
+              let latest = display.latestFrame, latest.pixelSize == sourceSize else {
+            if linkIsBehind { sharpenUntil = now + Self.sharpenWait }
+            return sharpenAt
+        }
         sharpeningsLeft -= 1
         encode(latest, times: .now, heldSeed: nil, sharpening: true)
         return sharpenAt

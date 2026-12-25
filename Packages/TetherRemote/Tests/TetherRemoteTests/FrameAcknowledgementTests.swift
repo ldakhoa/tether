@@ -9,7 +9,7 @@ import Testing
 @testable import TetherRemoteHost
 
 /// A client whose answers, acknowledgements among them, leave only when a test says so.
-private final class HoldingClient: Sendable {
+final class HoldingClient: Sendable {
     let connection: Mutex<RemoteClientConnection>
     let channel: RemoteChannel
     let holding = Mutex(false)
