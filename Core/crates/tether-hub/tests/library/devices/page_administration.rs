@@ -632,6 +632,164 @@ async fn reserving_on_the_page_matches_a_saved_version_and_requires_deletion() {
     fleet.stop().await;
 }
 
+async fn requires_page_session(client: &Client<'_>, cookie: &str, path: &str, body: &Value) {
+    let fleet = client.fleet;
+    let mut headers = vec![("cookie", cookie), ("content-type", "application/json")];
+    let answer = fleet.send("POST", path, &headers, body.to_string()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "no origin");
+    assert!(!client.post(path, body.clone()).await.status.is_success());
+    let origin = fleet.origin();
+    headers.push(("origin", &origin));
+    headers.push(("authorization", &client.bearer));
+    let answer = fleet.send("POST", path, &headers, body.to_string()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(answer.text().contains("Authorization header"));
+}
+
+#[tokio::test]
+async fn closing_a_run_on_the_page_needs_an_active_booking_of_the_selected_token_and_run() {
+    let mut fleet = Fleet::start("page-close-run").await;
+    let admin = admin(&fleet).await;
+    let developer = colleague(&fleet, &admin, "developer").await;
+    let viewer = colleague(&fleet, &admin, "viewer").await;
+    let (key, mine) = token(&fleet, &developer, "Work", false).await;
+    let (other_key, _) = token(&fleet, &developer, "Other", false).await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Desk"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let (holder, waiter) = (client(&fleet, &other_key), client(&fleet, &key));
+    let row = holder.row("simulator").await;
+    let run = id(0, 30);
+    let mut data = select(&row);
+    data["runId"] = json!(run);
+    let first = id(0, 31);
+    let second = id(0, 32);
+    ok(holder.post(&booking(&first), data.clone()).await);
+    holder.until(&first, "reserved").await;
+    let stream = attach(&fleet, &other_key, &first, &row).await;
+    holder.until(&first, "attached").await;
+    for request in [&first, &second] {
+        ok(waiter.post(&booking(request), data.clone()).await);
+        waiter.until(request, "pending").await;
+    }
+    let path = format!("{OWN}/{first}/close-run");
+    let body = json!({"tokenId":mine, "confirmRunId":run});
+    requires_page_session(&waiter, &developer, &path, &body).await;
+    for (who, request, status) in [
+        (&admin, body.clone(), StatusCode::NOT_FOUND),
+        (&viewer, body.clone(), StatusCode::NOT_FOUND),
+        (
+            &developer,
+            json!({"tokenId":mine, "confirmRunId":id(-3600,35)}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (&developer, json!({"tokenId":mine}), StatusCode::BAD_REQUEST),
+        (
+            &developer,
+            json!({"confirmRunId":run}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &developer,
+            json!({"tokenId":mine,"confirmRunId":id(0,33)}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            send(&fleet, who, "POST", &path, request).await.status,
+            status
+        );
+    }
+    let result = ok(send(&fleet, &developer, "POST", &path, body.clone()).await);
+    assert_eq!(result, json!({"status":"closed","matched":2}));
+    waiter.until(&first, "cancelled").await;
+    waiter.until(&second, "cancelled").await;
+    assert_eq!(
+        send(&fleet, &developer, "POST", &path, body).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let late = waiter.post(&booking(&id(0, 34)), data).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+    holder.until(&first, "attached").await;
+
+    // A partial close cancels the selected work but must not promise a durable marker.
+    let third = id(0, 36);
+    let another = id(0, 37);
+    let mut data = select(&row);
+    data["runId"] = json!(another);
+    ok(waiter.post(&booking(&third), data).await);
+    waiter.until(&third, "pending").await;
+    let db = rusqlite::Connection::open(fleet.state_dir.join("hub.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_close BEFORE INSERT ON booking_requests
+         BEGIN SELECT RAISE(ABORT, 'simulated close failure'); END;",
+    )
+    .unwrap();
+    let partial = send(
+        &fleet,
+        &developer,
+        "POST",
+        &format!("{OWN}/{third}/close-run"),
+        json!({"tokenId":mine, "confirmRunId":another}),
+    )
+    .await;
+    db.execute_batch("DROP TRIGGER fail_close").unwrap();
+    drop(db);
+    assert_eq!(partial.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(partial.text().contains("Cancellation requested"));
+    waiter.until(&third, "cancelled").await;
+    let retry = format!("{}/close-run", booking(&another));
+    assert_eq!(ok(waiter.post(&retry, json!({})).await)["status"], "closed");
+    drop(stream);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn revoking_a_connected_handover_on_the_page_ends_the_booking() {
+    let mut fleet = Fleet::start("page-end-handover").await;
+    let owner = admin(&fleet).await;
+    let (key, mine) = token(&fleet, &owner, "Work", false).await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Desk"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let holder = client(&fleet, &key);
+    let row = holder.row("simulator").await;
+    let request = id(0, 1);
+    ok(holder.post(&booking(&request), select(&row)).await);
+    holder.until(&request, "reserved").await;
+    let path = format!("{OWN}/{request}/handover");
+    let body = json!({"tokenId":mine});
+    let receipt = ok(send(&fleet, &owner, "POST", &path, body.clone()).await);
+    let secret = receipt["secret"].as_str().unwrap();
+    let stream = attach(&fleet, secret, &request, &row).await;
+    assert_eq!(
+        holder.until(&request, "attached").await["handover"],
+        "attached"
+    );
+    ok(send(&fleet, &owner, "POST", &format!("{path}/revoke"), body).await);
+    holder.until(&request, "cancelled").await;
+    assert_eq!(
+        client(&fleet, secret).get(&booking(&request)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    drop(stream);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
 #[tokio::test]
 async fn a_member_ends_and_renews_the_bookings_of_their_own_tokens_only() {
     let mut fleet = Fleet::start("page-own-bookings").await;
@@ -677,6 +835,53 @@ async fn a_member_ends_and_renews_the_bookings_of_their_own_tokens_only() {
 
     let cancel = format!("{OWN}/{same}/cancel");
     let renew = format!("{OWN}/{same}/renew");
+    let give = format!("{OWN}/{same}/handover");
+    let revoke = format!("{give}/revoke");
+    let selected = json!({"tokenId": second});
+    for path in [&give, &revoke] {
+        requires_page_session(&waiter, &developer, path, &selected).await;
+        for other in [&admin, &viewer] {
+            let answer = send(&fleet, other, "POST", path, selected.clone()).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        }
+        for body in [
+            json!({}),
+            json!({"tokenId": second, "allow": ["files"]}),
+            json!({"tokenId": second, "leaseSeconds": 60}),
+        ] {
+            let answer = send(&fleet, &developer, "POST", path, body).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        }
+    }
+    let attached = send(&fleet, &developer, "POST", &give, json!({"tokenId": first})).await;
+    assert_eq!(attached.status, StatusCode::CONFLICT);
+    let handover = ok(send(&fleet, &developer, "POST", &give, selected.clone()).await);
+    assert_eq!(handover["allow"], json!([]));
+    let secret = handover["secret"].as_str().unwrap();
+    assert!(!secret.is_empty());
+    let bookings = ok(fleet.get(OWN, &developer).await);
+    assert!(!bookings.to_string().contains(secret));
+    assert_eq!(waiter.until(&same, "pending").await["handover"], "open");
+    let replacement = ok(send(&fleet, &developer, "POST", &give, selected.clone()).await);
+    let next = replacement["secret"].as_str().unwrap();
+    assert_ne!(secret, next);
+    let route = booking(&same);
+    assert_eq!(
+        client(&fleet, secret).get(&route).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client(&fleet, next).get(&route).await.status,
+        StatusCode::OK
+    );
+    let answer = ok(send(&fleet, &developer, "POST", &revoke, selected).await);
+    assert_eq!(
+        client(&fleet, next).get(&route).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(answer["handover"].is_null());
+    assert_eq!(answer["status"], "pending");
+    assert_eq!(holder.until(&same, "attached").await["status"], "attached");
     let longer = |token: &str| json!({"leaseSeconds": 900, "tokenId": token});
     // To everybody else, administrators too, it does not exist.
     for other in [&admin, &viewer] {
