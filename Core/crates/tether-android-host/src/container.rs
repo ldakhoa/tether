@@ -72,7 +72,7 @@ const KEYS: &str = "/data/misc/adb/adb_keys";
 /// Where an image keeps what Android's init does, since Android 11.
 const INIT: &str = "/system/etc/init/hw";
 /// The settings and controls of the machine that Android's init writes to or gives to others.
-const SETTINGS: [&str; 9] = [
+const SETTINGS: [&str; 14] = [
     "/proc/sys/kernel",
     "/proc/sys/vm",
     "/proc/sys/fs",
@@ -82,7 +82,15 @@ const SETTINGS: [&str; 9] = [
     "/sys/power",
     "/sys/module",
     "/sys/firmware",
+    "/sys/devices",
+    "/sys/class",
+    "/sys/bus",
+    "/sys/fs/ext4",
+    "/sys/fs/f2fs",
 ];
+/// Where the kernel keeps the block devices it makes up. Android needs to write here to those it
+/// mounts its packages from, the loop devices.
+const BLOCKS: &str = "/sys/devices/virtual/block";
 /// Two settings without which Android does not start when it cannot write them, each with what it
 /// reads there first. It gets a file of its own in their place.
 const PRETENDED: [(&str, &str); 2] = [
@@ -879,18 +887,28 @@ fn unknown_init() -> HostError {
 }
 
 /// What Android's init does before anything of its own. `files` are the files the engine put into
-/// the container, which it gives the owner they have on this machine.
-fn first_steps(files: &[String]) -> String {
+/// the container, which it gives the owner they have on this machine. `blocks` are the block devices
+/// in [`BLOCKS`] that are none of Android's business.
+fn first_steps(files: &[String], blocks: &[String]) -> String {
     let mut steps = vec!["on early-init".to_owned()];
     for file in files {
         steps.push(format!("chown root root {file}"));
     }
-    for place in SETTINGS {
+    let closed = |steps: &mut Vec<String>, place: &str| {
         // Android's services see other mounts than its init. Theirs get a mount as it is made, but
         // not that it becomes read-only later, so it is mounted again once it is.
         steps.push(format!("mount none {place} {place} bind"));
         steps.push(format!("mount none none {place} remount bind ro"));
         steps.push(format!("mount none {place} {place} bind"));
+    };
+    steps.push("mkdir /dev/.blocks".into());
+    steps.push(format!("mount none {BLOCKS} /dev/.blocks bind"));
+    for place in SETTINGS {
+        closed(&mut steps, place);
+    }
+    steps.push(format!("mount none /dev/.blocks {BLOCKS} bind"));
+    for block in blocks {
+        closed(&mut steps, &format!("{BLOCKS}/{block}"));
     }
     for (place, value) in PRETENDED {
         let own = format!("/dev/.{}", place.rsplit('/').next().unwrap_or_default());
@@ -902,6 +920,18 @@ fn first_steps(files: &[String]) -> String {
         steps.push(format!("mount tmpfs tmpfs {place} ro mode=755,size=4k"));
     }
     steps.join("\n    ") + "\n\n"
+}
+
+/// The block devices of this machine in [`BLOCKS`], such as the memory it swaps to, without the loop
+/// devices.
+fn blocks() -> Vec<String> {
+    fs::read_dir(BLOCKS)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("loop") && !name.contains(char::is_whitespace))
+        .collect()
 }
 
 /// `service`, one of the files that start Android's services and apps, with [`RIGHTS`] for them.
@@ -943,7 +973,7 @@ fn changed_init(image: &Path, own: &Path) -> Result<(), HostError> {
         .lines()
         .filter(|line| !line.trim_start().starts_with("mount pstore "))
         .fold(String::new(), |rest, line| rest + line + "\n");
-    changed.push(("init.rc".into(), first_steps(&files) + &rest));
+    changed.push(("init.rc".into(), first_steps(&files, &blocks()) + &rest));
     fs::create_dir_all(own)?;
     fs::set_permissions(own, fs::Permissions::from_mode(0o755))?;
     for (name, text) in changed {
@@ -1289,6 +1319,21 @@ mod tests {
         ] {
             assert!(init.contains(&format!("    {step}\n")), "{step}: {init}");
         }
+    }
+
+    #[test]
+    fn of_the_block_devices_android_writes_to_its_own_alone() {
+        let steps = first_steps(&[], &["zram0".into()]);
+        let at = |step: &str| {
+            let found = steps.find(&format!("    {step}\n"));
+            found.unwrap_or_else(|| panic!("{step}: {steps}"))
+        };
+        let kept = at("mount none /sys/devices/virtual/block /dev/.blocks bind");
+        let closed = at("mount none none /sys/devices remount bind ro");
+        let back = at("mount none /dev/.blocks /sys/devices/virtual/block bind");
+        let zram = at("mount none none /sys/devices/virtual/block/zram0 remount bind ro");
+        assert!(kept < closed && closed < back && back < zram, "{steps}");
+        assert!(!blocks().iter().any(|name| name.starts_with("loop")));
     }
 
     #[tokio::test]

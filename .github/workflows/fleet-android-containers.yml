@@ -79,6 +79,10 @@ jobs:
           modinfo -F filename binder_linux ||
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" | tail -n 1
           sudo modprobe binder_linux
+          # Android would change who may use this one.
+          modinfo -F filename zram ||
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" | tail -n 1
+          sudo modprobe zram
           sudo loginctl enable-linger "$(id -un)"
           docker pull --quiet "$CHECK_IMAGE"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
