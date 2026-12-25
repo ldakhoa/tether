@@ -198,6 +198,10 @@ pub const HOME_QUESTION: &str = "echo set_up=$(settings get global device_provis
      echo home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
      -c android.intent.category.HOME | tail -n 1); dumpsys window | grep mCurrentFocus";
 
+/// What [`home_shows`] says of a slow machine: Android asks whether to close an app that has not
+/// answered for some seconds, and the question stays until somebody answers.
+pub const NOT_RESPONDING: &str = "Android's dialog about an app that does not respond is in front";
+
 /// Whether a booted device shows its home screen, from the answer to [`HOME_QUESTION`]; what is
 /// missing otherwise. `sys.boot_completed` comes seconds earlier: Android then still unlocks the
 /// user behind a stand-in home screen, sets the device up and starts the real one. Until that is
@@ -221,11 +225,10 @@ pub fn home_shows(text: &str) -> Result<(), &'static str> {
     let focused = text.lines().any(|line| {
         line.contains("mCurrentFocus=") && foreground_package(line).as_deref() == Some(package)
     });
-    // On a slow machine Android may ask whether to close an app, and nobody is there to answer.
     if focused {
         Ok(())
     } else if text.contains(" Application Not Responding: ") {
-        Err("Android's dialog about an app that does not respond is in front")
+        Err(NOT_RESPONDING)
     } else if text.contains(" Application Error: ") {
         Err("Android's dialog about an app that crashed is in front")
     } else if text.contains("mCurrentFocus=null") {
@@ -1238,8 +1241,7 @@ mod tests {
         }
         assert!(home_shows("").is_err());
         let dialog = "Window{2f u0 Application Not Responding: com.android.systemui}";
-        let why = answer("1", launcher, dialog).unwrap_err();
-        assert!(why.contains("does not respond"), "{why}");
+        assert_eq!(answer("1", launcher, dialog), Err(NOT_RESPONDING));
     }
 
     #[test]

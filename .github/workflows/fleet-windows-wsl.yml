@@ -145,6 +145,8 @@ jobs:
         if: always()
         run: |
           wsl -d $env:DISTRIBUTION --cd $env:RUNNER_TEMP --exec sh -c 'cp -r ~/out fleet-windows-wsl'
+          # A slow start shows up here also when every step passed.
+          wsl -d $env:DISTRIBUTION --exec sh -c 'grep -rhs "^warning: " ~/out | sort | uniq -c; true'
           $summary = "$env:RUNNER_TEMP\fleet-windows-wsl\summary.md"
           if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
           Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, TotalVisibleMemorySize
