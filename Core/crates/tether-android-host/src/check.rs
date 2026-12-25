@@ -27,13 +27,19 @@ pub struct CheckLine {
 }
 
 impl CheckLine {
-    fn new(id: &'static str, status: Status, message: impl Into<String>) -> Self {
+    pub(crate) fn new(id: &'static str, status: Status, message: impl Into<String>) -> Self {
         Self {
             id,
             status,
             message: message.into(),
         }
     }
+}
+
+/// A distribution of WSL 2, where Windows' settings decide what the machine has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Distribution {
+    pub systemd: bool,
 }
 
 /// What the check looks at. Tests point it at fakes.
@@ -45,6 +51,8 @@ pub struct CheckInputs {
     pub folder: PathBuf,
     /// `/dev/kvm` on Linux.
     pub kvm: PathBuf,
+    /// Set when this machine is a distribution inside Windows.
+    pub wsl: Option<Distribution>,
     /// The image a lease asks for, or `None` for the newest installed.
     pub image: Option<String>,
 }
@@ -55,6 +63,7 @@ impl CheckInputs {
             sdk,
             folder: folder.into(),
             kvm: PathBuf::from("/dev/kvm"),
+            wsl: None,
             image: None,
         }
     }
@@ -64,10 +73,10 @@ impl CheckInputs {
 pub fn run(inputs: &CheckInputs) -> Vec<CheckLine> {
     vec![
         image_line(inputs.sdk.as_deref(), inputs.image.as_deref()),
-        acceleration_line(&inputs.kvm),
+        acceleration_line(&inputs.kvm, inputs.wsl),
         disk_line(&inputs.folder),
-        memory_line(),
-        virtual_line(),
+        memory_verdict(total_memory(), inputs.wsl.is_some()),
+        virtual_line(inputs.wsl.is_some()),
     ]
 }
 
@@ -106,7 +115,7 @@ fn image_line(root: Option<&Path>, request: Option<&str>) -> CheckLine {
 
 /// Hardware acceleration: `/dev/kvm` opened for reading and writing on Linux, the hypervisor on
 /// macOS.
-fn acceleration_line(kvm: &Path) -> CheckLine {
+pub(crate) fn acceleration_line(kvm: &Path, wsl: Option<Distribution>) -> CheckLine {
     let line = |status, message: &str| CheckLine::new("serve_acceleration", status, message);
     if cfg!(target_os = "macos") {
         return match sysctl_u64("kern.hv_support") {
@@ -117,6 +126,21 @@ fn acceleration_line(kvm: &Path) -> CheckLine {
             ),
         };
     }
+    if !kvm.exists()
+        && let Some(distribution) = wsl
+    {
+        // Nothing loads the kvm module in a distribution without systemd.
+        if !distribution.systemd {
+            return line(
+                Status::Fail,
+                "/dev/kvm is missing, as it is without systemd: turn systemd on as said above and run this again.",
+            );
+        }
+        return line(
+            Status::Fail,
+            "/dev/kvm is missing: nested virtualisation is off. It needs Windows 11, VT-x or AMD-V turned on in the firmware, and no nestedVirtualization=false under [wsl2] in %UserProfile%\\.wslconfig. Then run wsl --shutdown in Windows and open the distribution again.",
+        );
+    }
     if !kvm.exists() {
         return line(
             Status::Fail,
@@ -125,6 +149,11 @@ fn acceleration_line(kvm: &Path) -> CheckLine {
     }
     match std::fs::OpenOptions::new().read(true).write(true).open(kvm) {
         Ok(_) => line(Status::Ok, "/dev/kvm is present and this user can open it."),
+        // Closing the window does not end the services of this user, which keep their old groups.
+        Err(_) if wsl.is_some() => line(
+            Status::Fail,
+            "/dev/kvm is present but this user cannot open it. Add the user to the kvm group (sudo usermod -aG kvm \"$USER\"), run wsl --shutdown in Windows and open the distribution again.",
+        ),
         Err(_) => line(
             Status::Fail,
             "/dev/kvm is present but this user cannot open it. Add the user to the kvm group (sudo usermod -aG kvm \"$USER\") and log in again.",
@@ -163,12 +192,20 @@ fn disk_verdict(free: Option<u64>) -> CheckLine {
     }
 }
 
-fn memory_line() -> CheckLine {
+fn memory_verdict(total: Option<u64>, wsl: bool) -> CheckLine {
     let line = |status, message: String| CheckLine::new("serve_memory", status, message);
-    match total_memory() {
+    match total {
         Some(total) if total >= MINIMUM_MEMORY => {
             line(Status::Ok, format!("{} GiB of memory.", total >> 30))
         }
+        Some(total) if wsl => line(
+            Status::Fail,
+            format!(
+                "{} GiB of memory; one emulator and the worker need {} GiB. WSL gets half of the PC's memory unless memory= under [wsl2] in %UserProfile%\\.wslconfig says more; run wsl --shutdown in Windows after a change.",
+                total >> 30,
+                MINIMUM_MEMORY >> 30
+            ),
+        ),
         Some(total) => line(
             Status::Fail,
             format!(
@@ -181,9 +218,14 @@ fn memory_line() -> CheckLine {
     }
 }
 
-fn virtual_line() -> CheckLine {
+fn virtual_line(wsl: bool) -> CheckLine {
     let line = |status, message: &str| CheckLine::new("serve_virtual", status, message);
     match is_virtual() {
+        // How this is meant to run: there is nothing to turn on beyond what `/dev/kvm` shows.
+        _ if wsl => line(
+            Status::Ok,
+            "This machine is WSL 2, a virtual machine of Windows: emulators run in nested virtualisation.",
+        ),
         Some(true) => line(
             Status::Warning,
             "This machine is itself virtual: emulators need nested virtualisation and run slower. Turn on nested virtualisation, or serve from a physical machine.",
@@ -309,22 +351,50 @@ mod tests {
         assert_eq!(disk_verdict(None).status, Status::Warning);
     }
 
+    #[test]
+    fn in_wsl_too_little_memory_names_the_setting_and_being_virtual_is_expected() {
+        assert_eq!(
+            memory_verdict(Some(MINIMUM_MEMORY), true).status,
+            Status::Ok
+        );
+        let little = memory_verdict(Some(MINIMUM_MEMORY - 1), true);
+        assert_eq!(little.status, Status::Fail);
+        assert!(little.message.contains(".wslconfig"));
+        let elsewhere = memory_verdict(Some(MINIMUM_MEMORY - 1), false);
+        assert!(elsewhere.message.contains("Serve from a machine"));
+        assert_eq!(virtual_line(true).status, Status::Ok);
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn kvm_must_be_present_and_open_for_this_user() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
-        let missing = acceleration_line(&folder.path().join("kvm"));
+        let missing = acceleration_line(&folder.path().join("kvm"), None);
         assert_eq!(missing.status, Status::Fail);
+        assert!(!missing.message.contains("Windows"));
+        let in_windows = acceleration_line(
+            &folder.path().join("kvm"),
+            Some(Distribution { systemd: true }),
+        );
+        assert_eq!(in_windows.status, Status::Fail);
+        assert!(in_windows.message.contains("nestedVirtualization"));
+        let without = Some(Distribution { systemd: false });
+        let without = acceleration_line(&folder.path().join("kvm"), without);
+        assert_eq!(without.status, Status::Fail);
+        assert!(without.message.contains("turn systemd on"));
         let device = folder.path().join("kvm");
         std::fs::write(&device, "").unwrap();
-        assert_eq!(acceleration_line(&device).status, Status::Ok);
+        assert_eq!(acceleration_line(&device, None).status, Status::Ok);
         std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o400)).unwrap();
         // Root opens anything; the refusal is only testable for other users.
         if unsafe { libc::geteuid() } != 0 {
-            let refused = acceleration_line(&device);
+            let refused = acceleration_line(&device, None);
             assert_eq!(refused.status, Status::Fail);
             assert!(refused.message.contains("usermod -aG kvm"));
+            let in_windows =
+                acceleration_line(&device, Some(Distribution { systemd: true })).message;
+            assert!(in_windows.contains("usermod -aG kvm") && in_windows.contains("--shutdown"));
         }
     }
 

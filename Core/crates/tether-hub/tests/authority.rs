@@ -249,7 +249,7 @@ async fn wrong_sign_ins_do_not_keep_a_member_out() {
     let mut attacks = Vec::new();
     for stranger in &strangers {
         for lane in 0..2 {
-            let mut connection = Fleet::view(address).connect().await;
+            let mut connection = Fleet::view(address).connect_and_wait().await;
             let (origin, stranger) = (origin.clone(), stranger.clone());
             attacks.push(tokio::spawn(async move {
                 for attempt in 0.. {

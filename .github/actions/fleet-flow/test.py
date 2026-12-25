@@ -1,12 +1,17 @@
+import functools
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
+import textwrap
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -90,7 +95,7 @@ class Action(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def invoke(self, expected=2, **inputs):
+    def invoke(self, expected=2, check=False, **inputs):
         origin = f'http://127.0.0.1:{self.server.server_port}'
         output = self.root / 'output'
         output.write_text('')
@@ -104,7 +109,9 @@ class Action(unittest.TestCase):
                    BUILD='', LABEL='', PLATFORM='', APP_ID='', UPLOAD='', FLOWS='-suite.yml',
                    PARALLEL='1', RETRIES='0', DASHBOARD_ORIGIN='')
         env.update(inputs)
-        result = subprocess.run(['bash', SCRIPT], cwd=self.root, env=env, capture_output=True,
+        if check:
+            del env['CLIENT']  # the action checks its inputs before there is a client
+        result = subprocess.run(['bash', SCRIPT, *(['check'] if check else [])], cwd=self.root, env=env, capture_output=True,
                                 text=True, timeout=15)
         public = result.stdout + result.stderr + summary.read_text() + output.read_text()
         self.public = public
@@ -268,6 +275,43 @@ exit 1
             self.assertEqual(self.invoke(**inputs), {})
             self.assertEqual(self.server.calls, [])
 
+    def test_the_check_refuses_bad_inputs_without_a_client_or_a_request(self):
+        before = {'-suite.yml', 'App.app.zip', 'output', 'summary'}
+        for inputs, words in [
+            (dict(BUILD='42', CONTROL_TOKEN=WRITER), 'separate control and writer tokens'),
+            (dict(BUILD='42', PARALLEL='17'), 'parallel must be'),
+            (dict(BUILD='42', WORKER_POLICY='shared'), 'worker-policy must be'),
+            (dict(BUILD='42', QUEUE_SECONDS='301'), 'queue-seconds must be'),
+            (dict(BUILD='42', RETRIES='4'), 'retries must be'),
+            (dict(BUILD='42', REQUIRE_REPORT='yes'), 'require-report must be'),
+            (dict(BUILD='latest', APP_ID='x', PLATFORM='ios'), 'Invalid app-id'),
+            (dict(BUILD='42', FLOWS='missing.yml'), 'Choose a flow file'),
+            (dict(BUILD='42', DASHBOARD_ORIGIN='http://example.org'), 'requires an HTTPS origin'),
+            (dict(BUILD='42', LINK_WORKFLOW='yes'), 'link-workflow must be'),
+            (dict(UPLOAD='App.app.zip', BUILD='42'), 'Do not combine upload'),
+            (dict(UPLOAD='App.app.zip', PLATFORM='ios'), 'Do not combine upload'),
+            (dict(UPLOAD='Missing.app.zip'), 'regular build archive'),
+            (dict(BUILD='latest'), 'latest needs app-id and platform'),
+            (dict(BUILD='42', LABEL='branch'), 'cannot be combined with selection filters'),
+            (dict(), 'a positive build ID'),
+            (dict(BUILD='42\nother=1'), 'a positive build ID'),
+        ]:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.invoke(check=True, **inputs), {})
+                self.assertIn(words, self.public)
+                self.assertEqual(self.server.calls, [])
+                self.assertEqual(set(os.listdir(self.root)), before)
+
+    def test_the_check_passes_good_inputs_and_writes_nothing(self):
+        before = {'-suite.yml', 'App.app.zip', 'output', 'summary'}
+        for inputs in [dict(BUILD='42'), dict(BUILD='latest', APP_ID='7', PLATFORM='android', LABEL='release/main'),
+                       dict(UPLOAD='App.app.zip', APP_ID='7', LABEL='release/main')]:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.invoke(expected=0, check=True, **inputs), {})
+                self.assertEqual(self.public, '')
+                self.assertEqual(self.server.calls, [])
+                self.assertEqual(set(os.listdir(self.root)), before)
+
     def test_upload_failure_never_retries_or_runs(self):
         self.assertEqual(self.invoke(UPLOAD='App.app.zip', LABEL='$(touch injected)'), {})
         self.assertFalse((self.root / 'injected').exists())
@@ -368,6 +412,139 @@ exit 0
                 for word in words:
                     self.assertIn(word, self.public)
                 self.assertNotIn('no hub run was created', self.public)
+
+
+class Files(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def action_steps():
+    """The action's steps in order, as the text of each."""
+    return SCRIPT.with_name('action.yml').read_text().split('\n  steps:\n', 1)[1].split('    - name: ')[1:]
+
+
+def step_environment(step):
+    return step.split('      env:\n', 1)[1].split('      run:', 1)[0].splitlines()
+
+
+class Steps(unittest.TestCase):
+    def test_the_inputs_are_checked_before_the_client_is_built(self):
+        check, prepare, run = action_steps()
+        self.assertTrue(check.startswith('Check the inputs\n'))
+        self.assertIn('run: bash "$GITHUB_ACTION_PATH/run.sh" check\n', check)
+        self.assertEqual(step_environment(check), [line for line in step_environment(run) if 'CLIENT:' not in line])
+        self.assertIn('cargo install', prepare)
+
+    def test_the_step_that_compiles_is_given_no_token(self):
+        compiles = [step for step in action_steps() if 'cargo install' in step]
+        self.assertEqual(len(compiles), 1)
+        for line in step_environment(compiles[0]):
+            self.assertNotRegex(line, '(?i)token')
+
+
+def prepare_step():
+    """The script of the step that prepares the client, as the runner would run it."""
+    text = SCRIPT.with_name('action.yml').read_text()
+    step = text.split('- name: Prepare Fleet client', 1)[1].split('- name: Run flows', 1)[0]
+    return textwrap.dedent(step.split('      run: |\n', 1)[1])
+
+
+class ReleaseClient(unittest.TestCase):
+    """install: release, against a folder served like a release's downloads."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / 'releases' / 'v9.9.9').mkdir(parents=True)
+        (self.root / 'bin').mkdir()
+        (self.root / 'temp').mkdir()
+        # A client on PATH that a failed download must never fall back to.
+        self.program(self.root / 'bin' / 'tether-fleet', '#!/bin/sh\necho tether-fleet 0.0.1\n')
+        self.program(self.root / 'bin' / 'jq', '#!/bin/sh\nexit 0\n')
+        self.program(self.root / 'bin' / 'uname',
+                     '#!/bin/sh\nif [ "$1" = -s ]; then echo "$SYSTEM"; else echo "$MACHINE"; fi\n')
+        handler = functools.partial(Files, directory=str(self.root / 'releases'))
+        self.server = HTTPServer(('127.0.0.1', 0), handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.digests = {arch: self.archive(arch, f'echo tether-fleet 9.9.9 {arch} >&2; echo tether-fleet 9.9.9')
+                        for arch in ('x86_64', 'aarch64')}
+
+    def program(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def archive(self, arch, script, member='bin/tether-fleet'):
+        data = ('#!/bin/sh\n' + script + '\n').encode()
+        path = self.root / 'releases' / 'v9.9.9' / f'tether-fleet-9.9.9-{arch}-unknown-linux-musl.tar.gz'
+        with tarfile.open(path, 'w:gz') as archive:
+            entry = tarfile.TarInfo(member)
+            entry.size, entry.mode = len(data), 0o755
+            archive.addfile(entry, io.BytesIO(data))
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def prepare(self, **given):
+        output = self.root / 'output'
+        output.write_text('')
+        env = dict(PATH=f'{self.root / "bin"}:{os.environ["PATH"]}', HOME=self.root,
+                   RUNNER_TEMP=self.root / 'temp', GITHUB_OUTPUT=output, GITHUB_ACTION_PATH=SCRIPT.parent,
+                   INSTALL_CLIENT='release', RELEASE_VERSION='9.9.9', RELEASE_SHA256=self.digests['x86_64'],
+                   RELEASE_BASE=f'http://127.0.0.1:{self.server.server_port}', SYSTEM='Linux', MACHINE='x86_64')
+        env.update(given)
+        result = subprocess.run(['bash', '-c', prepare_step()], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=30)
+        return result, output.read_text()
+
+    def test_the_archive_of_the_runners_processor_is_downloaded_and_used(self):
+        for machine, arch, version in [('x86_64', 'x86_64', '9.9.9'), ('aarch64', 'aarch64', 'v9.9.9'),
+                                       ('arm64', 'aarch64', '9.9.9')]:
+            with self.subTest(machine=machine):
+                result, output = self.prepare(MACHINE=machine, RELEASE_VERSION=version,
+                                              RELEASE_SHA256=self.digests[arch].upper())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                client = Path(output.removeprefix('client=').strip())
+                self.assertTrue(client.is_relative_to(self.root / 'temp'), output)
+                self.assertIn(f'tether-fleet 9.9.9 {arch}', result.stderr)
+
+    def refused(self, words, **given):
+        result, output = self.prepare(**given)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output, '')
+        self.assertIn(words, result.stderr)
+
+    def test_an_archive_that_is_not_the_one_named_is_never_unpacked(self):
+        self.refused('does not have the SHA-256', RELEASE_SHA256=self.digests['aarch64'])
+        path = next((self.root / 'releases' / 'v9.9.9').glob('*x86_64*'))
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 1
+        path.write_bytes(data)
+        self.refused('does not have the SHA-256')
+        self.assertEqual(list((self.root / 'temp').glob('*/bin')), [])
+
+    def test_a_missing_release_or_a_wrong_archive_fails_without_another_client(self):
+        self.refused('Could not download', RELEASE_VERSION='9.9.8')
+        self.refused('is not tether-fleet 9.9.9', RELEASE_SHA256=self.archive('x86_64', 'echo tether-fleet 9.9.8'))
+        self.refused('holds no bin/tether-fleet', RELEASE_SHA256=self.archive('x86_64', ':', member='tether-fleet'))
+
+    def test_inputs_and_runners_it_cannot_serve_are_refused(self):
+        for version in ['', 'latest', '9.9', '9.9.9-rc1', '9.9.9/../..', '9.9.9\n', '$(touch injected)']:
+            self.refused('version must name a release', RELEASE_VERSION=version)
+        for digest in ['', 'abc', 'g' * 64, self.digests['x86_64'] + '  -']:
+            self.refused('sha256 must be', RELEASE_SHA256=digest)
+        self.refused('Linux runners only', SYSTEM='Darwin')
+        self.refused('x86_64 and arm64', MACHINE='riscv64')
+        self.assertFalse((self.root / 'injected').exists())
+
+    def test_the_other_values_of_install_stay_and_take_no_release(self):
+        result, output = self.prepare(INSTALL_CLIENT='false', RELEASE_VERSION='', RELEASE_SHA256='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, f'client={self.root / "bin" / "tether-fleet"}\n')
+        self.refused('go with install: release', INSTALL_CLIENT='false')
+        self.refused('install must be true, false or release', INSTALL_CLIENT='yes',
+                     RELEASE_VERSION='', RELEASE_SHA256='')
 
 
 if __name__ == '__main__':

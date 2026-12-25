@@ -1276,15 +1276,6 @@ mod tests {
         ReviewScreenDraft,
     };
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tether-review-{tag}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn png(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
         let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
         for _ in 0..(w as usize * h as usize) {
@@ -1300,7 +1291,7 @@ mod tests {
 
     #[test]
     fn saves_renders_lists_resolves_and_reopens_reviews() {
-        let root = scratch("lifecycle");
+        let root = tether_scratch::folder("lifecycle");
         let store = ReviewStore::new(root.clone());
 
         let draft = ReviewDraft {
@@ -1429,7 +1420,7 @@ mod tests {
 
     #[test]
     fn updates_existing_review_in_place_and_populates_summary_preview() {
-        let root = scratch("update");
+        let root = tether_scratch::folder("update");
         let store = ReviewStore::new(root.clone());
 
         let screen = |bytes: Vec<u8>| ReviewScreenDraft {
@@ -1591,7 +1582,7 @@ mod tests {
 
     #[test]
     fn a_slow_answer_does_not_block_the_list_of_pending_requests() {
-        let store = Arc::new(ReviewStore::new(scratch("pending-lock")));
+        let store = Arc::new(ReviewStore::new(tether_scratch::folder("pending-lock")));
         let _reply = store.register_pending(&ReviewRequest {
             id: "ask".into(),
             client: None,
@@ -1649,7 +1640,7 @@ mod tests {
 
     #[test]
     fn a_review_saved_without_a_screenshot_can_still_be_edited() {
-        let root = scratch("no-screen");
+        let root = tether_scratch::folder("no-screen");
         let store = ReviewStore::new(root.clone());
         let mut draft = approved_draft(
             "SIM-1".into(),
@@ -1691,7 +1682,7 @@ mod tests {
 
     #[test]
     fn a_failed_edit_or_resolution_preserves_the_saved_images() {
-        let root = scratch("failed-edit");
+        let root = tether_scratch::folder("failed-edit");
         let store = ReviewStore::new(root.clone());
         let mut draft = approved_draft(
             "SIM-1".into(),
@@ -1776,7 +1767,7 @@ mod tests {
 
     #[test]
     fn a_competing_answer_distinguishes_a_busy_request_only_on_its_device() {
-        let store = ReviewStore::new(scratch("pending-competition"));
+        let store = ReviewStore::new(tether_scratch::folder("pending-competition"));
         let _reply = store.register_pending(&ReviewRequest {
             id: "ask".into(),
             client: None,
@@ -1803,7 +1794,7 @@ mod tests {
 
     #[test]
     fn a_failed_save_leaves_the_request_open_for_a_retry() {
-        let store = ReviewStore::new(scratch("pending-retry"));
+        let store = ReviewStore::new(tether_scratch::folder("pending-retry"));
         let _reply = store.register_pending(&ReviewRequest {
             id: "ask".into(),
             client: None,
@@ -1825,7 +1816,7 @@ mod tests {
 
     #[test]
     fn a_save_that_panics_leaves_the_request_open_for_a_retry() {
-        let store = ReviewStore::new(scratch("pending-panic"));
+        let store = ReviewStore::new(tether_scratch::folder("pending-panic"));
         let _reply = store.register_pending(&ReviewRequest {
             id: "ask".into(),
             client: None,
