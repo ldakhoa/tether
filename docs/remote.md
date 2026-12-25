@@ -842,10 +842,14 @@ backend](devices.md#android-emulator-streaming). This changes the connection bet
 and the Mac, separately from the browser's codec.
 
 If an established connection drops, the page tries to reconnect immediately. Repeated failures
-space out the retries, and coming back online prompts another attempt. A visible page also
-reconnects after eight unanswered one-second pings. During video streaming this drops to four
-if the page has received at least five pongs, the round trip is under 100 ms, no request
-is pending and no data arrives during those probes. Suspended timers do not count.
+space out the retries: a page in view waits at most 3 seconds between tries, so it is back soon
+after Tether or the Mac is, and 10 seconds after 10 minutes without an answer. A hidden page waits
+up to 30 seconds and tries at once when you return to it. The waits also grow to 30 seconds while
+the host answers but each new session is lost again. Coming back online prompts another attempt too.
+
+A visible page also reconnects after eight unanswered one-second pings. During video streaming this
+drops to four if the page has received at least five pongs, the round trip is under 100 ms, no
+request is pending and no data arrives during those probes. Suspended timers do not count.
 
 ## Reaching the page from another machine
 
