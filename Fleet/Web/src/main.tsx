@@ -566,7 +566,7 @@ function DashboardApp() {
     {model.view === 'settings' && !!model.members?.length && <Members members={model.members} />}
     {model.view === 'settings' && model.tokens && <Tokens key={`${model.tokens.owner}:${model.tokens.role}`} settings={model.tokens} />}
     {model.view === 'settings' && model.hub && createPortal(<HubAdministration key={model.hub} email={model.hubEmail} />, document.getElementById('hub')!)}
-    {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} request={model.hooks.request} />}
+    {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} admin={model.role === 'Admin'} request={model.hooks.request} />}
     {model.view !== 'settings' && <FilterShortcuts value={enabled}><Workspace key={model.memberId} fleet={model} /></FilterShortcuts>}
   </TooltipProvider>;
 }
