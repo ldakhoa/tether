@@ -66,6 +66,8 @@ actor StreamPipeline {
     private let maxLongSide: Int
     private let jpegQuality: Double?
     private let bitrate: RemoteBitrateController
+    /// Whether the client says which frames it has. `bitrate` then knows what is on its way.
+    private let acknowledgesFrames: Bool
     private let allowsMjpeg: Bool
     private var codec: VideoCodec
 
@@ -155,7 +157,7 @@ actor StreamPipeline {
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: any StreamOutput, maxFPS: Int, maxLongSide: Int,
         preferredCodec: VideoCodec, allowsMjpeg: Bool,
-        reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
+        reportsPosture: Bool = false, acknowledgesFrames: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
         videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
         liveCounts: HostLiveCounts = .unowned,
@@ -190,6 +192,8 @@ actor StreamPipeline {
         self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(sourceRate.fps))
         if let ceiling = videoSettings?.bitrate(on: platform) { bitrate.setCeiling(bitrateBps: ceiling) }
         if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
+        self.acknowledgesFrames = acknowledgesFrames
+        if acknowledgesFrames { bitrate.followAcknowledgements() }
         liveCounts.add(.pipelines)
         liveCounts.add(.runningPipelines)
     }
@@ -585,6 +589,19 @@ actor StreamPipeline {
         adaptBitrate()
     }
 
+    /// The client has the frame numbered `sequence` and all before it.
+    nonisolated func acknowledged(_ sequence: UInt64) {
+        guard bitrate.acknowledged(sequence: sequence, nowUs: RemoteClock.nowMicros()) != nil else { return }
+        Task { await self.linkIsFull() }
+    }
+
+    /// The link carries less than the encoder gives: goes on at the rate found.
+    private func linkIsFull() {
+        guard !stopped else { return }
+        encoder?.setBitrate(Int(bitrate.bitrateBps()))
+        mjpegEncoder?.adjustQuality(congested: true)
+    }
+
     func stop(allowQueuedTouches: Bool = false) {
         guard !stopped else { return }
         stopped = true
@@ -936,7 +953,7 @@ actor StreamPipeline {
         // An encoder that is dropping pictures has no bits to spare, and `encoderLost` sees to the
         // last picture; a link that is behind needs none added. Waiting for either costs no try.
         let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
-        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.queuedBytes <= congestionLimit,
+        guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, !linkIsBehind,
               !foldable || session.display === display,
               let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
         sharpeningsLeft -= 1
@@ -971,9 +988,11 @@ actor StreamPipeline {
                     if frame.keyframe { counts.keyframes += 1 }
                     counts.encodeLatencies.append(latency)
                 }
+                let sequence = sequence.next()
+                bitrate.sent(sequence: sequence, bytes: UInt64(size), nowUs: RemoteClock.nowMicros())
                 link.send(.videoFrame(VideoFrame(
                     streamId: streamID,
-                    sequence: sequence.next(),
+                    sequence: sequence,
                     captureTimeUs: frame.captureMicros,
                     keyframe: frame.keyframe,
                     parameterSets: frame.parameterSets,
@@ -994,8 +1013,9 @@ actor StreamPipeline {
         lastInput.withLock { $0 = .now }
     }
 
-    private var congestionLimit: Int {
-        Int(bitrate.queueLimitBytes())
+    /// Whether a picture sent now would only wait behind others.
+    private var linkIsBehind: Bool {
+        link.queuedBytes > Int(bitrate.queueLimitBytes()) || bitrate.holdsFrames(nowUs: RemoteClock.nowMicros())
     }
 
     /// A new picture from the display.
@@ -1043,10 +1063,11 @@ actor StreamPipeline {
         var congested = false
         if let delay = pacer.delay(at: now) {
             wait = delay
-        } else if link.queuedBytes > congestionLimit {
+        } else if linkIsBehind {
             wait = .milliseconds(8)
             congested = true
-            adaptBitrate()
+            // Acknowledgements say themselves when the link is full, and at what rate.
+            if !acknowledgesFrames { adaptBitrate() }
         }
         if let wait {
             let replacing = pending != nil

@@ -12,6 +12,7 @@
 //!
 //! Both hellos are hashed into the Noise prologue, so the handshake fails if anyone changed them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -303,7 +304,31 @@ impl ClientConnection {
                 break;
             }
         }
+        if let Err(error) = self.acknowledge_frames(&events) {
+            return self.fail(error);
+        }
         Ok(events)
+    }
+
+    /// Tells a host that wants to know (version 18) which video frames are here, with the last of
+    /// each stream. The bytes are there to take after `receive`, like any reply's.
+    fn acknowledge_frames(&mut self, events: &[ClientEvent]) -> Result<(), ProtocolError> {
+        if self.version().is_none_or(|version| version < 18) {
+            return Ok(());
+        }
+        let mut newest = BTreeMap::new();
+        for event in events {
+            if let ClientEvent::Message(HostMessage::VideoFrame(frame)) = event {
+                newest.insert(frame.stream_id, frame.sequence);
+            }
+        }
+        for (stream_id, sequence) in newest {
+            self.send(&ClientMessage::VideoAck {
+                stream_id,
+                sequence,
+            })?;
+        }
+        Ok(())
     }
 
     fn fail<T>(&mut self, error: ProtocolError) -> Result<T, ProtocolError> {
@@ -1082,7 +1107,15 @@ mod tests {
             pair.client_events.last(),
             Some(&ClientEvent::Message(frame))
         );
-        assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(touches)));
+        // The client acknowledges the frame by itself.
+        let ack = ClientMessage::VideoAck {
+            stream_id: 3,
+            sequence: 1,
+        };
+        assert!(
+            pair.host_events
+                .ends_with(&[HostEvent::Message(touches), HostEvent::Message(ack)])
+        );
     }
 
     #[test]
@@ -1691,7 +1724,7 @@ mod tests {
         for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
             .into_iter()
             .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
-            .chain((14..=17).flat_map(|host| (14..=17).map(move |client| (host, client))))
+            .chain((14..=18).flat_map(|host| (14..=18).map(move |client| (host, client))))
         {
             let mut host_config = host_config(&host_key);
             host_config.versions.max = host_max;
@@ -1803,6 +1836,39 @@ mod tests {
                 assert_eq!(
                     pair.client_events.last(),
                     Some(&ClientEvent::Message(appearances))
+                );
+            }
+
+            // Frames of two streams that come together are acknowledged with the last of each, and
+            // only to a host that knows the message.
+            let frame = |stream_id, sequence| {
+                HostMessage::VideoFrame(crate::VideoFrame {
+                    stream_id,
+                    sequence,
+                    capture_time_us: 1,
+                    keyframe: false,
+                    parameter_sets: vec![],
+                    data: vec![0; 8],
+                })
+            };
+            for (stream_id, sequence) in [(1, 7), (2, 300), (1, 8)] {
+                pair.host.send(frame(stream_id, sequence)).unwrap();
+            }
+            let frames = pair.host.take_outgoing();
+            assert_eq!(pair.client.receive(&frames).unwrap().len(), 3);
+            let answer = pair.client.take_outgoing();
+            if version < 18 {
+                assert!(answer.is_empty());
+            } else {
+                let acks =
+                    [(1, 8), (2, 300)].map(|(stream_id, sequence)| ClientMessage::VideoAck {
+                        stream_id,
+                        sequence,
+                    });
+                assert_eq!(postcard::to_allocvec(&acks[0]).unwrap(), [35, 1, 8]);
+                assert_eq!(
+                    pair.host.receive(&answer).unwrap(),
+                    acks.map(HostEvent::Message)
                 );
             }
             let show = ClientMessage::TakeOver {

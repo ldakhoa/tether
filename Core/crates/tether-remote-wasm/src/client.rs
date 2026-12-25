@@ -712,13 +712,19 @@ mod tests {
         link.pump();
         assert_eq!(
             link.host_messages(),
-            vec![ClientMessage::Feedback(StreamFeedback {
-                stream_id: 7,
-                frames_received: 1,
-                frames_dropped: 1,
-                latency_ms: 0.0,
-                backlog_bytes: 0,
-            })]
+            vec![
+                ClientMessage::VideoAck {
+                    stream_id: 7,
+                    sequence: 1,
+                },
+                ClientMessage::Feedback(StreamFeedback {
+                    stream_id: 7,
+                    frames_received: 1,
+                    frames_dropped: 1,
+                    latency_ms: 0.0,
+                    backlog_bytes: 0,
+                })
+            ]
         );
     }
 

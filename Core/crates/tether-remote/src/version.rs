@@ -44,7 +44,10 @@ use serde::{Deserialize, Serialize};
 ///   replacement with the same device ID cannot inherit a review in progress.
 /// - 17: adds what a device looks like (`DeviceAppearances`): its exact model and the finish of its
 ///   housing, so a page draws the frame around the picture as the Mac app does.
-pub const PROTOCOL_VERSION: u16 = 17;
+/// - 18: a client acknowledges video frames as they come (`VideoAck`), so the host knows what is
+///   still on its way and what the link carries. An older client's link is judged by its
+///   reports alone.
+pub const PROTOCOL_VERSION: u16 = 18;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 
