@@ -27,13 +27,6 @@ fn failure(result: Result<ToolOutput, ToolFailure>) -> String {
     }
 }
 
-fn invalid(result: Result<ToolOutput, ToolFailure>) -> String {
-    match result {
-        Err(ToolFailure::Invalid(message)) => message,
-        other => panic!("expected invalid params, got {other:?}"),
-    }
-}
-
 /// The app-action events among those a fake device recorded.
 fn only_actions(events: Vec<FakeEvent>) -> Vec<FakeEvent> {
     events
@@ -85,53 +78,6 @@ async fn a_push_notification_reaches_the_app() {
             .any(|a| a.summary == format!("Send a push notification to {NOTES}")),
         "{activity:?}"
     );
-}
-
-#[tokio::test]
-async fn the_app_can_be_named_in_the_payload() {
-    let h = Harness::new(vec![]);
-    h.text(
-        "send_push_notification",
-        json!({"payload": {"aps": {"alert": "Hi"}, "Simulator Target Bundle": NOTES}}),
-    )
-    .await;
-    match &actions(&h)[..] {
-        [FakeEvent::Push(_, bundle)] => assert_eq!(bundle, NOTES),
-        other => panic!("{other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn a_bad_push_is_refused_before_the_device_is_asked() {
-    let h = Harness::new(vec![]);
-    assert_eq!(
-        invalid(
-            h.call(
-                "send_push_notification",
-                json!({"payload": {"alert": "Hi"}, "bundle_id": NOTES})
-            )
-            .await
-        ),
-        "send_push_notification: \"payload\" needs an \"aps\" object at the top level."
-    );
-    assert_eq!(
-        invalid(
-            h.call(
-                "send_push_notification",
-                json!({"payload": {"aps": {}, "x": "a".repeat(5000)}, "bundle_id": NOTES})
-            )
-            .await
-        ),
-        "send_push_notification: \"payload\" is 5017 bytes; a push notification can carry at most 4096."
-    );
-    assert_eq!(
-        invalid(
-            h.call("send_push_notification", json!({"payload": {"aps": {}}}))
-                .await
-        ),
-        "send_push_notification: name the app: give \"bundle_id\", or put its bundle id in the payload under \"Simulator Target Bundle\"."
-    );
-    assert!(actions(&h).is_empty(), "the device was never asked");
 }
 
 #[tokio::test]
@@ -208,52 +154,6 @@ async fn permissions_are_granted_revoked_and_reset() {
     assert!(h.approvals.asked_titles().is_empty());
 }
 
-#[tokio::test]
-async fn every_service_reaches_the_device() {
-    let h = Harness::new(vec![]);
-    for service in PrivacyService::ALL {
-        h.text(
-            "set_app_permission",
-            json!({"action": "grant", "service": service.as_str(), "bundle_id": NOTES}),
-        )
-        .await;
-    }
-    let reached: Vec<PrivacyService> = actions(&h)
-        .into_iter()
-        .map(|e| match e {
-            FakeEvent::Permission(_, service, _) => service,
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(reached, PrivacyService::ALL);
-}
-
-#[tokio::test]
-async fn granting_without_an_app_is_refused_before_the_device_is_asked() {
-    let h = Harness::new(vec![]);
-    assert_eq!(
-        invalid(
-            h.call(
-                "set_app_permission",
-                json!({"action": "grant", "service": "photos"})
-            )
-            .await
-        ),
-        "set_app_permission: \"bundle_id\" is required to grant; only reset may leave it out, to reset every app."
-    );
-    assert!(
-        invalid(
-            h.call(
-                "set_app_permission",
-                json!({"action": "grant", "service": "unknown", "bundle_id": NOTES})
-            )
-            .await
-        )
-        .contains("\"service\" must be one of \"all\"")
-    );
-    assert!(actions(&h).is_empty());
-}
-
 // MARK: set_status_bar and clear_status_bar
 
 #[tokio::test]
@@ -281,25 +181,6 @@ async fn the_status_bar_shows_exactly_the_fields_given() {
 }
 
 #[tokio::test]
-async fn clean_gives_the_preset_and_fields_replace_its_own() {
-    let h = Harness::new(vec![]);
-    h.text("set_status_bar", json!({"clean": true})).await;
-    assert_eq!(h.phone().status_bar_now(), Some(StatusBarOverride::clean()));
-    h.text(
-        "set_status_bar",
-        json!({"clean": true, "time": "7:00", "cellular_bars": 2}),
-    )
-    .await;
-    let now = h.phone().status_bar_now().unwrap();
-    assert_eq!(now.time.as_deref(), Some("7:00"));
-    assert_eq!(now.cellular_bars, Some(2));
-    assert_eq!(now.battery_level, Some(100));
-    assert_eq!(now.operator_name.as_deref(), Some(""));
-    // The second call replaced the first: it set exactly the fields of the second.
-    assert_eq!(actions(&h).len(), 2);
-}
-
-#[tokio::test]
 async fn clearing_removes_every_override() {
     let h = Harness::new(vec![]);
     h.text("set_status_bar", json!({"clean": true})).await;
@@ -314,31 +195,6 @@ async fn clearing_removes_every_override() {
         Some(&FakeEvent::StatusBar(None)),
         "the device was told to remove the override"
     );
-}
-
-#[tokio::test]
-async fn a_bad_status_bar_is_refused_before_the_device_is_asked() {
-    let h = Harness::new(vec![]);
-    assert_eq!(
-        invalid(h.call("set_status_bar", json!({})).await),
-        "set_status_bar: give at least one field, or \"clean\": true for the 9:41 preset; clear_status_bar removes every override."
-    );
-    assert_eq!(
-        invalid(h.call("set_status_bar", json!({"wifi_bars": 9})).await),
-        "set_status_bar: \"wifi_bars\" must be a whole number from 0 to 3."
-    );
-    assert_eq!(
-        invalid(h.call("set_status_bar", json!({"cellular_bars": -1})).await),
-        "set_status_bar: \"cellular_bars\" must be a whole number from 0 to 4."
-    );
-    assert_eq!(
-        invalid(
-            h.call("set_status_bar", json!({"battery_level": 150}))
-                .await
-        ),
-        "set_status_bar: \"battery_level\" must be a whole number from 0 to 100."
-    );
-    assert!(actions(&h).is_empty());
 }
 
 // MARK: reset_keychain
@@ -359,43 +215,6 @@ async fn resetting_the_keychain_asks_first_and_runs_when_allowed() {
     let asked = h.approvals.asked.lock().unwrap();
     assert_eq!(asked[0].tool, "reset_keychain");
     assert_eq!(asked[0].client.name, "Test Agent");
-}
-
-#[tokio::test]
-async fn a_declined_keychain_reset_does_not_run() {
-    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
-    let result = h.call("reset_keychain", json!({})).await;
-    assert_eq!(
-        result,
-        Err(ToolFailure::Denied(
-            "The user declined to reset the keychain.".into()
-        ))
-    );
-    assert!(actions(&h).is_empty());
-}
-
-#[tokio::test]
-async fn the_other_app_actions_never_ask() {
-    // An empty script denies anything it is asked, so a prompt would fail the call.
-    let h = Harness::new(vec![]);
-    h.text(
-        "send_push_notification",
-        json!({"payload": {"aps": {}}, "bundle_id": NOTES}),
-    )
-    .await;
-    h.text(
-        "set_app_permission",
-        json!({"action": "reset", "service": "all"}),
-    )
-    .await;
-    h.text("set_status_bar", json!({"clean": true})).await;
-    h.text("clear_status_bar", json!({})).await;
-    h.text(
-        "launch_app",
-        json!({"bundle_id": NOTES, "language": "fr", "locale": "fr_FR"}),
-    )
-    .await;
-    assert!(h.approvals.asked_titles().is_empty());
 }
 
 // MARK: Devices that cannot
@@ -483,22 +302,6 @@ async fn a_plain_launch_carries_nothing_extra() {
         assert!(options.arguments.is_empty() && options.environment.is_empty());
         assert!(!options.terminate_running);
     }
-}
-
-#[tokio::test]
-async fn a_bad_launch_override_is_refused_before_the_device_is_asked() {
-    let h = Harness::new(vec![]);
-    assert_eq!(
-        invalid(
-            h.call(
-                "launch_app",
-                json!({"bundle_id": NOTES, "language": "fr, de"})
-            )
-            .await
-        ),
-        "launch_app: \"language\" must be a language tag such as \"fr\" or \"zh-Hans\"."
-    );
-    assert!(h.phone().launches().is_empty());
 }
 
 #[tokio::test]

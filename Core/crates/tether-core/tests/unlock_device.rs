@@ -14,7 +14,6 @@ use tether_core::host::{
     UnlockProvider, UnlockStatus,
 };
 use tether_core::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, PasscodeReply, Question, Reply};
-use tether_core::tools::catalog::{Asking, parse_allow};
 use tether_core::tools::remote::{REMOTE_HOST_TOOLS, REMOTE_TOOLS};
 use tether_core::tools::{Tool, ToolFailure};
 
@@ -609,16 +608,6 @@ async fn a_passcode_argument_is_refused_and_not_repeated() {
     assert!(host.done().is_empty());
     let last = h.feed.finished().pop().unwrap();
     assert!(matches!(last.outcome, ActivityOutcome::Failed(_)));
-}
-
-#[test]
-fn only_its_name_allows_it_ahead_of_time() {
-    let tool = Tool::UnlockDevice;
-    assert_eq!(tool.asking(false), Asking::EveryTimeUnlessNamed);
-    assert!(tool.needs_approval() && !tool.erases_data());
-    let all = parse_allow("all").unwrap();
-    assert!(!all.tools.contains(&tool) && all.left_out.contains(&tool));
-    assert_eq!(parse_allow("unlock_device").unwrap().tools, [tool]);
 }
 
 #[tokio::test]

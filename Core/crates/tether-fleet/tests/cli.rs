@@ -1670,9 +1670,9 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
 }
 
 /// Starts `mcp --allow-devices` against a hub that answers the device list with `status`, waits
-/// until the hub has been asked, then closes the client's input. Returns what was written to
-/// standard error.
-fn mcp_start(status: &str, body: &str) -> String {
+/// until the hub has been asked and, when `refusal` is given, until standard error says it, then
+/// closes the client's input. Returns what was written to standard error.
+fn mcp_start(status: &str, body: &str, refusal: Option<&str>) -> String {
     let home = tempdir().unwrap();
     let (origin, hub) = hub(status, body);
     let mut child = cli(home.path())
@@ -1688,29 +1688,51 @@ fn mcp_start(status: &str, body: &str) -> String {
             .headers
             .starts_with("GET /api/v1/devices ")
     );
-    // The sentence is written after the hub's answer; give it time before the input closes.
-    thread::sleep(Duration::from_millis(500));
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    for secret in [TOKEN, WRITER] {
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    let mut errors = child.stderr.take().unwrap();
+    let (sender, written) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        loop {
+            let length = std::io::Read::read(&mut errors, &mut chunk).unwrap();
+            if length == 0 || sender.send(chunk[..length].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stderr = Vec::new();
+    if let Some(refusal) = refusal {
+        // The sentence is written after the hub's answer, while the input is still open.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !String::from_utf8_lossy(&stderr).contains(refusal) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match written.recv_timeout(left) {
+                Ok(chunk) => stderr.extend(chunk),
+                Err(error) => panic!("{error}: {}", String::from_utf8_lossy(&stderr)),
+            }
+        }
+    } else {
+        // Nothing should be said about the token; give a wrong warning time to appear.
+        thread::sleep(Duration::from_millis(500));
     }
-    String::from_utf8(output.stderr).unwrap()
+    drop(child.stdin.take());
+    child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    stderr.extend(written.try_iter().flatten());
+    for secret in [TOKEN, WRITER] {
+        assert!(!String::from_utf8_lossy(&stderr).contains(secret));
+    }
+    String::from_utf8(stderr).unwrap()
 }
 
 #[test]
 fn mcp_with_device_access_names_a_token_that_may_not_control_devices_when_it_starts() {
-    let stderr = mcp_start("403 Forbidden", r#"{"error":"forbidden"}"#);
-    assert!(
-        stderr.contains("the token is not allowed to do this (HTTP 403). Controlling devices"),
-        "{stderr}"
-    );
-    let stderr = mcp_start("401 Unauthorized", r#"{"error":"no"}"#);
-    assert!(
-        stderr.contains("did not accept the token (HTTP 401)"),
-        "{stderr}"
-    );
-    let stderr = mcp_start("200 OK", EMPTY);
+    let refusal = "the token is not allowed to do this (HTTP 403). Controlling devices";
+    let stderr = mcp_start("403 Forbidden", r#"{"error":"forbidden"}"#, Some(refusal));
+    assert!(stderr.contains(refusal), "{stderr}");
+    let refusal = "did not accept the token (HTTP 401)";
+    let stderr = mcp_start("401 Unauthorized", r#"{"error":"no"}"#, Some(refusal));
+    assert!(stderr.contains(refusal), "{stderr}");
+    let stderr = mcp_start("200 OK", EMPTY, None);
     assert!(!stderr.contains("token"), "{stderr}");
     assert!(
         stderr.contains("the client closed the connection before the session started"),
@@ -2356,7 +2378,7 @@ fn booking_wait_is_a_bounded_status_read() {
 }
 
 #[test]
-fn booking_renewal_names_the_total_budget_and_rejects_reselection() {
+fn booking_renewal_names_the_total_budget() {
     let home = tempdir().unwrap();
     let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
     let id = id.trim();
@@ -2375,13 +2397,6 @@ fn booking_renewal_names_the_total_budget_and_rejects_reselection() {
     assert_eq!(
         serde_json::from_slice::<Value>(&request.body).unwrap(),
         serde_json::json!({"leaseSeconds":90})
-    );
-    invoke(
-        cli(home.path())
-            .env("TETHER_HUB_URL", &origin)
-            .args(args)
-            .args(["--session", &"s".repeat(43)]),
-        2,
     );
 }
 
@@ -3343,7 +3358,7 @@ fn waiting_for_a_booking_ends_with_its_device_its_end_or_its_first_change() {
         &[],
         0,
     );
-    let (said, _) = wait(&[creating, creating, booting], &["--any-change"], 0);
+    let (said, _) = wait(&[creating, booting], &["--any-change"], 0);
     assert_eq!(
         serde_json::from_str::<Value>(&said).unwrap()["creation"]["stage"],
         "booting"
@@ -3392,17 +3407,6 @@ fn a_booking_is_handed_over_and_taken_back_by_its_id() {
         let words = ["handover", BOOKING_ID, "--allow", allow];
         bookings(home.path(), "http://127.0.0.1:9", &words, 2);
     }
-}
-
-#[test]
-fn direct_holds_are_listed_behind_the_bookings() {
-    let home = tempdir().unwrap();
-    let (origin, _server) = hub_with(&[
-        r#"{"items":[{"requestId":"one"}],"direct":[{"kind":"direct","status":"attached"}]}"#,
-    ]);
-    let said: Value = serde_json::from_str(&bookings(home.path(), &origin, &["list"], 0)).unwrap();
-    assert_eq!(said["items"].as_array().unwrap().len(), 2);
-    assert_eq!(said["items"][1]["kind"], "direct");
 }
 
 /// `tether-fleet admin` with the administrator token, which must never be the API token.

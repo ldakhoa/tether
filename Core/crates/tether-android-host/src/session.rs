@@ -1983,11 +1983,17 @@ pub(crate) mod tests {
         let end = GeoLocation::new(59.0001, 18.0);
         session.play_route(&[start, end], 1000.0).await.unwrap();
         assert_eq!(session.state().simulated_location, Some(start));
-        for _ in 0..50 {
+        // Skip the second between steps. The clock runs again before the step's call, whose
+        // socket a paused clock would not wait for.
+        tokio::time::pause();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        for _ in 0..500 {
             if session.state().simulated_location == Some(end) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(session.state().simulated_location, Some(end));
         assert_eq!(calls.lock().unwrap().len(), 2);

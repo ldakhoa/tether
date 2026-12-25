@@ -484,7 +484,7 @@ async fn an_agents_buffer_stop_and_start_sent_at_once_after_a_cancelled_start_ke
 
 /// The agent stops a buffer whose start it gave up on before that start is over, and the stop's
 /// report is slow: the stop waits for the start, so the buffer is off and not the session's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_agents_buffer_stop_waits_for_the_cancelled_start_before_it() {
     let (fake, holds) = holds(0, 300);
     let buffers = SlowBuffers::new(&[300]);

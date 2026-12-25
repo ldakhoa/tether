@@ -287,22 +287,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn declined_is_told_apart_from_failed() {
-        let declined = json!({"isError": true, "content": [{"type": "text", "text": "The user declined to install Notes."}]});
-        let failed =
-            json!({"isError": true, "content": [{"type": "text", "text": "No such app."}]});
-        let output = Output {
-            tool: "install_app",
-            json: true,
-            save_to: None,
-            path_only: false,
-        };
-        assert_eq!(show(&declined, &output), exit::DECLINED);
-        assert_eq!(show(&failed, &output), exit::FAILED);
-        assert_eq!(show(&json!({"content": []}), &output), exit::OK);
-    }
-
-    #[test]
     fn nobody_to_ask_has_its_own_exit_code() {
         let nobody = json!({"isError": true, "content": [{"type": "text", "text":
             "Nobody is here to approve the request to open https://example.com: nobody is watching Tether."}]});

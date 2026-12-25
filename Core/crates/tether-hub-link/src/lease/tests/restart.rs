@@ -208,7 +208,7 @@ async fn an_operation_without_a_known_end_keeps_the_device_after_the_hold() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stopping_tether_waits_until_its_holds_are_cleaned_up() {
     let folder = tempfile::tempdir().unwrap();
     let (registry, inner, device, agent, _opener) =

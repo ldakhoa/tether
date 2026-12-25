@@ -100,7 +100,12 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
             }
         }));
     }
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Time for the flood to fill the viewer's queue: until most of it has been refused, or three
+    // seconds.
+    let settled = Instant::now() + Duration::from_secs(3);
+    while refused.load(Ordering::Relaxed) < 900 && Instant::now() < settled {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     let started = Instant::now();
     let removal = account(&fleet, &admin, json!({"action":"remove","id":viewer_id})).await;

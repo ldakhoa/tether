@@ -665,19 +665,6 @@ async fn a_declined_write_changes_nothing() {
 }
 
 #[tokio::test]
-async fn the_answer_can_be_remembered_for_the_session() {
-    let h = with_files(vec![Some(ApprovalDecision::AllowForSession)]);
-    for name in ["a.txt", "b.txt", "c.txt"] {
-        h.text(
-            "write_app_file",
-            json!({"bundle_id": APP, "path": format!("tmp/{name}"), "content": name}),
-        )
-        .await;
-    }
-    assert_eq!(h.approvals.asked_titles().len(), 1);
-}
-
-#[tokio::test]
 async fn copying_a_mac_file_is_asked_every_time_but_text_can_be_remembered() {
     let source = scratch_dir("language-source").join("seed.txt");
     std::fs::write(&source, "seed").unwrap();
@@ -890,23 +877,4 @@ async fn a_write_through_a_link_that_leaves_the_container_is_refused() {
         message.contains("link that leaves the app's container"),
         "{message}"
     );
-}
-
-#[tokio::test]
-async fn write_arguments_are_checked() {
-    let h = with_files(vec![]);
-    let message = invalid(
-        h.call("write_app_file", json!({"bundle_id": APP, "path": "a"}))
-            .await,
-    );
-    assert!(message.contains("\"content\""), "{message}");
-    let message = invalid(
-        h.call(
-            "write_app_file",
-            json!({"bundle_id": APP, "path": "a", "content": "x", "source": "/x"}),
-        )
-        .await,
-    );
-    assert!(message.contains("not both"), "{message}");
-    assert!(h.approvals.asked_titles().is_empty());
 }

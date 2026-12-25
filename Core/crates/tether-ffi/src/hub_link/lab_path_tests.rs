@@ -391,7 +391,9 @@ async fn a_hold_goes_through_the_lab_check_the_device_sessions_and_the_cleanup()
     );
     assert_eq!(path.phase(), Some(Phase::Cleaning));
     assert_eq!(path.state(), PhoneState::Cleaning);
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    // The release's own cleanup and the periodic check both meet the unsettled device sessions.
+    tokio::task::yield_now().await;
+    path.lab.tick().await;
     assert!(
         path.probe.state().uninstalled.is_empty(),
         "no cleanup while the device sessions still run a call"
@@ -424,7 +426,8 @@ async fn the_cleanup_waits_for_an_install_the_hold_left_behind() {
     std::fs::write(&running, "shutdown").unwrap();
 
     agent.release().await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::task::yield_now().await;
+    path.lab.tick().await;
     assert_eq!(path.phase(), Some(Phase::Cleaning));
     assert_eq!(path.state(), PhoneState::Cleaning);
     // The app lands after the hold, and is removed before the phone is offered again.

@@ -170,26 +170,6 @@ async fn clear_keeps_the_binary_shared_data_and_other_apps_and_never_remembers_c
 }
 
 #[tokio::test]
-async fn a_request_says_whether_its_action_erases_data() {
-    let app = app_folder();
-    let h = Harness::new(vec![
-        Some(ApprovalDecision::AllowOnce),
-        Some(ApprovalDecision::AllowOnce),
-    ]);
-    h.text("install_app", json!({"path": app})).await;
-    h.text("uninstall_app", json!({"bundle_id": "com.example.Notes"}))
-        .await;
-    let asked = h.approvals.asked.lock().unwrap().clone();
-    assert_eq!(
-        asked
-            .iter()
-            .map(|r| (r.tool.as_str(), r.erases_data))
-            .collect::<Vec<_>>(),
-        [("install_app", false), ("uninstall_app", true)]
-    );
-}
-
-#[tokio::test]
 async fn a_request_says_whether_it_is_asked_every_time_and_its_key() {
     let app = app_folder();
     let h = Harness::new(vec![

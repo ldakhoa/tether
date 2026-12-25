@@ -471,8 +471,9 @@ impl Life {
         };
         let mut second = tokio::time::interval(Duration::from_secs(1));
         second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut looked = Instant::now();
-        let mut starting = None::<Instant>;
+        // Tokio's clock, which the tick above runs on.
+        let mut looked = tokio::time::Instant::now();
+        let mut starting = None::<tokio::time::Instant>;
         let mut told_slow = false;
         let mut claimed = false;
         let mut stops = self.worker.stops.clone();
@@ -497,8 +498,8 @@ impl Life {
                     }
                 }
                 _ = second.tick() => {
-                    let now = Instant::now();
-                    holds.tick(now);
+                    let now = tokio::time::Instant::now();
+                    holds.tick(now.into_std());
                     // A device that starts for its agent has no other clock.
                     if holds.starting() {
                         let since = *starting.get_or_insert(now);

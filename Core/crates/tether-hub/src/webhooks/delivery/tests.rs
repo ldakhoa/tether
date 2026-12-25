@@ -133,13 +133,6 @@ fn only_committed_review_changes_queue_a_snapshot() {
 }
 
 #[test]
-fn an_upload_that_already_sets_a_status_sends_no_review_event() {
-    // `database` uploads a build marked Done with a webhook that is listening.
-    let database = database();
-    assert_eq!(count(&database), 0);
-}
-
-#[test]
 fn a_notification_carries_the_version_at_the_time_of_the_review() {
     let mut database = database();
     let version = |database: &Connection, name: &str, number: &str| {

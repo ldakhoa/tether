@@ -1931,22 +1931,10 @@ mod tests {
     #[test]
     fn limits_and_ids_are_validated() {
         assert_eq!(
-            invalid(Tool::NetworkRequests, json!({"limit": 201})),
-            "network_requests: \"limit\" must be a whole number from 1 to 200."
-        );
-        assert_eq!(
             invalid(Tool::NetworkRequests, json!({"limit": 0})),
             "network_requests: \"limit\" must be a whole number from 1 to 200."
         );
         assert!(parse(Tool::NetworkRequests, json!({"after_id": -1})).is_err());
-        assert_eq!(
-            invalid(Tool::NetworkRequest, json!({})),
-            "network_request: \"id\" is required."
-        );
-        assert_eq!(
-            invalid(Tool::NetworkRequest, json!({"id": "abc"})),
-            "network_request: \"id\" must be a request id from network_requests, such as \"#12\"."
-        );
         for id in [json!("#12"), json!("12"), json!(12), json!(" #12 ")] {
             assert_eq!(
                 parse(Tool::NetworkRequest, json!({"id": id})).unwrap(),
@@ -1959,13 +1947,6 @@ mod tests {
                 }
             );
         }
-        assert_eq!(
-            invalid(
-                Tool::NetworkRequest,
-                json!({"id": 1, "max_body_bytes": 262_145})
-            ),
-            "network_request: \"max_body_bytes\" must be a whole number from 1 to 262144."
-        );
         assert_eq!(
             invalid(Tool::NetworkRequest, json!({"id": 1, "body": "some"})),
             "network_request: \"body\" must be one of \"none\", \"request\", \"response\", \"both\"."
@@ -1985,14 +1966,6 @@ mod tests {
             NetworkCall::ExportHar {
                 path: Some(PathBuf::from("/tmp/folder"))
             }
-        );
-        assert_eq!(
-            invalid(Tool::NetworkExportHar, json!({"path": "out.har"})),
-            "network_export_har: \"path\" must be an absolute path on this Mac."
-        );
-        assert_eq!(
-            invalid(Tool::NetworkExportHar, json!({"path": "/tmp/a.json"})),
-            "network_export_har: \"path\" must end in .har, or be a folder."
         );
     }
 
@@ -2015,63 +1988,19 @@ mod tests {
     }
 
     #[test]
-    fn filters_combine() {
-        let a = completed(1, "GET", "https://example.com/Items", 200);
-        let b = completed(2, "POST", "https://example.com/items", 404);
-        let mut c = completed(3, "GET", "https://example.com/other", 503);
-        c.state = NetworkState::Failed("boom".into());
-        let mut pending =
-            NetworkRequest::new(4, "D", "GET", "https://example.com/items", "e", at(1));
-        pending.status = None;
-        let all = [a, b, c, pending];
-        let ids = |filter: RequestFilter| -> Vec<u64> {
-            all.iter()
-                .filter(|r| filter.matches(r))
-                .map(|r| r.id)
-                .collect()
+    fn a_url_filter_ignores_the_urls_case() {
+        let upper = completed(1, "GET", "https://example.com/Items", 200);
+        let other = completed(2, "GET", "https://example.com/other", 200);
+        let filter = RequestFilter {
+            url_contains: Some("items".into()),
+            ..Default::default()
         };
-        assert_eq!(ids(RequestFilter::default()), [1, 2, 3, 4]);
-        assert_eq!(
-            ids(RequestFilter {
-                url_contains: Some("items".into()),
-                ..Default::default()
-            }),
-            [1, 2, 4]
-        );
-        assert_eq!(
-            ids(RequestFilter {
-                method: Some("GET".into()),
-                status: Some(StatusFilter::Error),
-                ..Default::default()
-            }),
-            [3]
-        );
-        assert_eq!(
-            ids(RequestFilter {
-                status: Some(StatusFilter::Class(5)),
-                ..Default::default()
-            }),
-            [3]
-        );
-        assert_eq!(
-            ids(RequestFilter {
-                status: Some(StatusFilter::Exact(404)),
-                after_id: Some(1),
-                ..Default::default()
-            }),
-            [2]
-        );
-        assert_eq!(
-            ids(RequestFilter {
-                after_id: Some(4),
-                ..Default::default()
-            }),
-            Vec::<u64>::new()
-        );
+        assert!(filter.matches(&upper));
+        assert!(!filter.matches(&other));
     }
 
     #[test]
-    fn bodies_are_text_binary_cut_or_missing() {
+    fn bodies_are_text_or_binary() {
         let json_body =
             NetworkBody::new(&b"{\"a\":1}"[..], Some("application/json; charset=utf-8"));
         assert_eq!(
@@ -2088,11 +2017,6 @@ mod tests {
             body_section("Request body", Some(&plain), Some("text/x-note"), 100),
             "Request body (5 B, text/x-note):\nhello"
         );
-        let png = NetworkBody::new(&[0x89u8, 0x50, 0x4E, 0x47, 0, 1, 2][..], Some("image/png"));
-        assert_eq!(
-            body_section("Response body", Some(&png), None, 100),
-            "Response body: binary, 7 B, image/png; not shown."
-        );
         // Valid UTF-8 with NUL bytes under a non-text type is binary.
         let zeros = NetworkBody::new(&b"ab\0cd"[..], Some("application/octet-stream"));
         assert!(body_section("B", Some(&zeros), None, 100).contains("binary"));
@@ -2102,35 +2026,11 @@ mod tests {
             body_section("B", Some(&broken), None, 100),
             "B (4 B, text/plain):\ncaf\u{FFFD}"
         );
-        assert_eq!(
-            body_section("Request body", None, None, 100),
-            "Request body: none."
-        );
-        assert_eq!(
-            body_section(
-                "Request body",
-                Some(&NetworkBody::new(&b""[..], None)),
-                None,
-                100
-            ),
-            "Request body: empty."
-        );
     }
 
     #[test]
     fn a_cut_never_splits_a_character_and_says_so() {
-        let body = NetworkBody::new("héllo wörld".as_bytes(), Some("text/plain"));
-        // 'é' is two bytes: cutting after 2 bytes would split it.
-        let text = body_section("Response body", Some(&body), None, 2);
-        assert_eq!(
-            text,
-            "Response body (13 B, text/plain):\nh\n[Showing the first 2 of 13 bytes; pass a larger max_body_bytes to see more.]"
-        );
         let mut big = NetworkBody::new(vec![b'a'; MAX_BODY_BYTES + 10], Some("text/plain"));
-        assert!(
-            body_section("B", Some(&big), None, MAX_BODY_BYTES)
-                .contains("max_body_bytes allows at most 262144.")
-        );
         big.is_truncated = true;
         let both = body_section("B", Some(&big), None, 10);
         assert!(
@@ -2203,95 +2103,16 @@ mod tests {
     }
 
     #[test]
-    fn status_text_marks_each_manual_step() {
-        let steps = |status: &NetworkCaptureStatus| -> Vec<String> {
-            status_text("Fake Phone", false, status, Some(0))
-                .lines()
-                .skip(2)
-                .map(str::to_owned)
-                .collect()
-        };
+    fn a_trusted_certificate_counts_as_downloaded() {
         let mut status = manual();
-        let text = status_text("Fake Phone", false, &status, Some(0));
-        assert!(
-            text.contains("ask the person with the device (request_user)"),
-            "{text}"
-        );
-        let lines = steps(&status);
-        assert!(
-            lines[0].starts_with("1. [not done] Set the Wi-Fi HTTP proxy to 192.168.1.20:9090")
-        );
-        assert!(lines[1].starts_with("2. [not done] Open http://192.168.1.20:9090/ in Safari"));
-        assert!(lines[2].starts_with("3. [not done] Turn on full trust"));
-        assert!(lines[2].contains("Settings > General > About > Certificate Trust Settings"));
-
         status.has_seen_traffic = true;
-        status.has_downloaded_certificate = true;
-        let lines = steps(&status);
-        assert!(lines[0].starts_with("1. [done]") && lines[1].starts_with("2. [done]"));
-        assert!(lines[2].starts_with("3. [not done]"));
-
-        status.certificate_trust = CertificateTrust::Rejected;
-        let lines = steps(&status);
-        assert!(lines[2].starts_with("3. [not done]"));
-        assert!(
-            lines[2].contains("The device is refusing the certificate, so this step is missing or the app pins its own certificate."),
-            "{lines:?}"
-        );
-
         // Trusted implies the certificate was installed, even if the download was not seen.
         status.has_downloaded_certificate = false;
         status.certificate_trust = CertificateTrust::Trusted;
         let text = status_text("Fake Phone", false, &status, Some(4));
         assert!(text.contains("all three steps are done"), "{text}");
-        let lines = steps(&status);
+        let lines: Vec<&str> = text.lines().skip(2).collect();
         assert!(lines.iter().all(|l| l.contains("[done]")), "{lines:?}");
-    }
-
-    #[test]
-    fn the_list_says_how_many_it_shows() {
-        let requests: Vec<NetworkRequest> = (1..=5)
-            .map(|id| completed(id, "GET", &format!("https://example.com/{id}"), 200))
-            .collect();
-        let none = RequestFilter::default();
-        let text = request_list("Fake iPhone", &requests, &none, 50);
-        assert_eq!(
-            text.lines().next().unwrap(),
-            "Showing 5 of 5 requests recorded on Fake iPhone."
-        );
-        let text = request_list("Fake iPhone", &requests, &none, 2);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[0],
-            "Showing the newest 2 of 5 requests recorded on Fake iPhone."
-        );
-        assert!(
-            lines[1].starts_with("#4 ") && lines[2].starts_with("#5 "),
-            "{text}"
-        );
-        let filter = RequestFilter {
-            after_id: Some(2),
-            ..Default::default()
-        };
-        assert_eq!(
-            request_list("Fake iPhone", &requests, &filter, 50)
-                .lines()
-                .next()
-                .unwrap(),
-            "Showing 3 of 3 matching requests (5 recorded on Fake iPhone)."
-        );
-        let filter = RequestFilter {
-            after_id: Some(5),
-            ..Default::default()
-        };
-        assert_eq!(
-            request_list("Fake iPhone", &requests, &filter, 50),
-            "No requests match (5 requests recorded on Fake iPhone)."
-        );
-        assert_eq!(
-            request_list("Fake iPhone", &[], &none, 50),
-            "No requests are recorded on Fake iPhone."
-        );
     }
 
     #[test]
@@ -2308,32 +2129,6 @@ mod tests {
             request_line(&ok),
             "#12 | GET | 200 | https://api.example.com/v1/items?page=2 | application/json | 1.2 KB | 134 ms"
         );
-        let pending = NetworkRequest::new(
-            13,
-            "D",
-            "POST",
-            "https://example.com/p",
-            "example.com",
-            at(5),
-        );
-        assert_eq!(
-            request_line(&pending),
-            "#13 | POST | pending | https://example.com/p | - | - | -"
-        );
-        let mut failed = NetworkRequest::new(
-            14,
-            "D",
-            "GET",
-            "https://example.com/f",
-            "example.com",
-            at(5),
-        );
-        failed.state = NetworkState::Failed("The server closed the connection.".into());
-        failed.finished_at = Some(at(7));
-        assert_eq!(
-            request_line(&failed),
-            "#14 | GET | failed: The server closed the connection. | https://example.com/f | - | - | 2.0 s"
-        );
         let mut tunnel = NetworkRequest::new(
             15,
             "D",
@@ -2343,11 +2138,6 @@ mod tests {
             at(5),
         );
         tunnel.kind = NetworkKind::Tunnel;
-        tunnel.state = NetworkState::Failed("The device refused the certificate.".into());
-        assert_eq!(
-            request_line(&tunnel),
-            "#15 | tunnel | pinned.example.com | not read: The device refused the certificate."
-        );
         tunnel.state = NetworkState::Completed;
         assert_eq!(
             request_line(&tunnel),

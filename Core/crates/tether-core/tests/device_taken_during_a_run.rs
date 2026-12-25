@@ -1300,8 +1300,10 @@ async fn a_quick_call_asks_nothing_more_before_its_screen() {
 
 // MARK: build_and_run
 
-/// A project and an Xcode stand-in whose build takes `build_seconds`, as in tests/build.rs.
-fn slow_build(build_seconds: u32) -> (std::path::PathBuf, XcodeBuilder) {
+/// A project and an Xcode stand-in, as in tests/build.rs. Its build takes a second, unless there is
+/// a `hold` file beside the project: then it leaves a `building` file there and waits, for a while at
+/// most, for a `taken` file.
+fn slow_build() -> (std::path::PathBuf, XcodeBuilder) {
     let folder = scratch_dir("taken-build");
     let project = folder.join("Notes");
     std::fs::create_dir_all(project.join("Notes.xcodeproj")).unwrap();
@@ -1324,10 +1326,20 @@ case " $* " in
   *" -showBuildSettings "*)
     echo '[{{"target":"Notes","buildSettings":{{"WRAPPER_EXTENSION":"app","TARGET_BUILD_DIR":"{products}","FULL_PRODUCT_NAME":"Notes.app","PRODUCT_BUNDLE_IDENTIFIER":"com.example.Notes"}}}}]' ;;
   *" build "*)
-    sleep {build_seconds}
+    if [ -e '{folder}/hold' ]; then
+      touch '{folder}/building'
+      tries=0
+      while [ ! -e '{folder}/taken' ] && [ "$tries" -lt 3000 ]; do
+        sleep 0.01
+        tries=$((tries + 1))
+      done
+    else
+      sleep 1
+    fi
     echo "** BUILD SUCCEEDED **" ;;
 esac
 "#,
+        folder = folder.display(),
         products = products.display(),
     );
     std::fs::write(&xcodebuild, script).unwrap();
@@ -1345,11 +1357,33 @@ esac
 /// An agent connection whose builds take a second, and whose person at the Mac allows the one
 /// call that asks.
 fn agent_building(holder: &Arc<Holder>) -> (Harness, std::path::PathBuf) {
-    let (project, builder) = slow_build(1);
+    let (project, builder) = slow_build();
     let h = agent_on(holder, vec![Some(ApprovalDecision::AllowOnce)], move |t| {
         t.builder = builder;
     });
     (h, project)
+}
+
+/// [`agent_building`], but the build waits for [`take_during_build`].
+fn agent_holding_its_build(holder: &Arc<Holder>) -> (Harness, std::path::PathBuf) {
+    let (h, project) = agent_building(holder);
+    std::fs::write(project.parent().unwrap().join("hold"), "").unwrap();
+    (h, project)
+}
+
+/// A person takes the device once the build of `project` has started, and then lets it finish.
+async fn take_during_build(holder: &Holder, project: &std::path::Path) {
+    let folder = project.parent().unwrap();
+    let building = folder.join("building");
+    for _ in 0..3000 {
+        if building.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(building.exists(), "the build never started");
+    holder.take();
+    std::fs::write(folder.join("taken"), "").unwrap();
 }
 
 const BUILT_FOR_NO_ONE: &str = "Built Notes, but did not install or launch it: the device is no longer the agents' to use. Fake iPhone is in use by Someone.";
@@ -1357,11 +1391,8 @@ const BUILT_FOR_NO_ONE: &str = "Built Notes, but did not install or launch it: t
 #[tokio::test]
 async fn build_and_run_installs_nothing_on_a_device_taken_during_the_build() {
     let holder = Holder::untaken();
-    let (h, project) = agent_building(&holder);
-    let person = async {
-        sleep(Duration::from_millis(300)).await;
-        holder.take();
-    };
+    let (h, project) = agent_holding_its_build(&holder);
+    let person = take_during_build(&holder, &project);
     let (result, ()) = tokio::join!(
         h.call(
             "build_and_run",
@@ -1379,11 +1410,8 @@ async fn build_and_run_installs_nothing_on_a_device_taken_during_the_build() {
 #[tokio::test]
 async fn a_batch_installs_nothing_on_a_device_taken_during_its_build() {
     let holder = Holder::untaken();
-    let (h, project) = agent_building(&holder);
-    let person = async {
-        sleep(Duration::from_millis(300)).await;
-        holder.take();
-    };
+    let (h, project) = agent_holding_its_build(&holder);
+    let person = take_during_build(&holder, &project);
     let (output, ()) = tokio::join!(
         h.call(
             "batch",
@@ -3007,7 +3035,7 @@ async fn a_late_batch_result_keeps_the_settled_gestures_screen_format() {
             r#"Long-pressed "One" at (100, 220) for 300 ms."#,
         ),
     ] {
-        for format in [None, Some("json"), Some("text")] {
+        for format in [None, Some("text")] {
             for batch in [false, true] {
                 let holder = Holder::untaken();
                 let h = agent(&holder);

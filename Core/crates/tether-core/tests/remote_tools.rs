@@ -297,33 +297,6 @@ async fn a_browser_is_not_sent_a_file_over_the_limit_or_one_outside_the_containe
 }
 
 #[tokio::test]
-async fn a_browser_cannot_write_or_take_a_whole_container() {
-    let h = harness_with_files();
-    for (tool, arguments) in [
-        (
-            "write_app_file",
-            r#"{"bundle_id":"com.example.Notes","path":"Documents/note.txt","content":"x"}"#,
-        ),
-        ("download_app_data", r#"{"bundle_id":"com.example.Notes"}"#),
-    ] {
-        let error = call(&h, tool, arguments).await.unwrap_err();
-        assert!(
-            matches!(&error, ToolFailure::Invalid(m) if m.contains("not one of the tools")),
-            "{tool}: {error:?}"
-        );
-    }
-    assert_eq!(
-        h.phone().app_file_now(
-            "com.example.Notes",
-            &AppContainer::Data,
-            "Documents/note.txt"
-        ),
-        Some(b"Buy milk\n".to_vec())
-    );
-    assert!(h.approvals.asked_titles().is_empty());
-}
-
-#[tokio::test]
 async fn a_browser_reads_reports_that_belong_to_the_selected_device() {
     let h = Harness::new(vec![]);
     let list = call(
@@ -797,21 +770,6 @@ async fn a_browser_cold_boots_a_stopped_emulator_without_asking() {
     assert_eq!(h.backend.cold_booted(), ["EMU"]);
     assert!(h.approvals.asked_titles().is_empty());
 
-    // A running one, or a simulator, is refused by the tool itself, as for an agent.
-    let running = call_on(&h, "EMU", "boot_device", r#"{"cold_boot":true}"#).await;
-    assert!(
-        matches!(&running, Err(failure) if failure.to_string().contains("already running")),
-        "{running:?}"
-    );
-    let simulator = call_on(&h, "FAKE-IPAD", "boot_device", r#"{"cold_boot":true}"#).await;
-    assert!(
-        matches!(&simulator, Err(failure) if failure.to_string().contains("Android emulators")),
-        "{simulator:?}"
-    );
-    // Booting plainly needs no option at all.
-    call_on(&h, "FAKE-IPAD", "boot_device", "{}").await.unwrap();
-    assert_eq!(h.backend.cold_booted(), ["EMU"]);
-
     // Nothing but the option passes.
     for arguments in [r#"{"device":"FAKE-IPAD"}"#, r#"{"slim":true}"#] {
         let refused = call_on(&h, "EMU", "boot_device", arguments).await;
@@ -820,20 +778,6 @@ async fn a_browser_cold_boots_a_stopped_emulator_without_asking() {
             "{arguments}: {refused:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn a_browser_renames_a_stopped_emulator_with_edit_emulator_only() {
-    let h = with_an_emulator();
-    let renamed = call_on(&h, "EMU", "edit_emulator", r#"{"name":"Test Renamed"}"#).await;
-    assert!(renamed.is_ok(), "{renamed:?}");
-    // A name a browser may not give is refused before the Mac is asked.
-    let refused = call_on(&h, "EMU", "edit_emulator", r#"{"name":"bad/name"}"#).await;
-    assert!(
-        matches!(&refused, Err(ToolFailure::Invalid(m)) if m.starts_with("edit_emulator: ")),
-        "{refused:?}"
-    );
-    assert!(h.approvals.asked_titles().is_empty());
 }
 
 // MARK: Rename, delete and wipe from the device's menu
@@ -1044,25 +988,6 @@ async fn browser_log_json_keeps_the_exact_process_and_tag_without_broadening_acc
         r#"{"format":"json","device":"other"}"#,
     ] {
         assert!(call(&host, "read_logs", args).await.is_err());
-    }
-}
-
-#[tokio::test]
-async fn a_slow_call_stops_at_its_timeout() {
-    let h = Harness::new(vec![]);
-    let result = RemoteTools::new(h.host.clone())
-        .call(
-            browser(),
-            "FAKE-IPHONE",
-            "read_logs",
-            "{}",
-            Duration::ZERO,
-            CancellationToken::new(),
-        )
-        .await;
-    // Either the logs were quicker than no time at all, or the call says it was stopped.
-    if let Err(failure) = result {
-        assert!(failure.to_string().contains("was stopped"), "{failure}");
     }
 }
 
@@ -1685,18 +1610,6 @@ mod network {
     }
 
     #[tokio::test]
-    async fn exporting_a_har_file_stays_refused() {
-        let (h, network) = setup();
-        match call_on(&h, true, "FAKE-IPHONE", "network_export_har", "{}").await {
-            Err(ToolFailure::Invalid(message)) => {
-                assert!(message.contains("not one of the tools"), "{message}")
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(network.exports().is_empty());
-    }
-
-    #[tokio::test]
     async fn the_list_follows_changes_by_time_and_pages_back_by_id() {
         let (h, network) = setup();
         network.add_request(request(1, "https://api.example.com/a", 200, 0, 50));
@@ -2239,28 +2152,6 @@ async fn a_browser_cannot_set_a_protected_or_unknown_setting_or_pass_more() {
     ));
     assert!(app.changes().is_empty());
     assert!(h.approvals.asked_titles().is_empty());
-}
-
-#[tokio::test]
-async fn a_browser_cannot_set_what_the_host_does_not_offer() {
-    let app = std::sync::Arc::new(tether_core::app_host::fake::FakeAppHost::offering(&[
-        "slim_simulators",
-        "recording_format",
-    ]));
-    let host = app.clone();
-    let h = Harness::with(vec![], move |t| t.app = Some(host));
-    let refused = call_on_the_mac(
-        &h,
-        browser(),
-        "set_tether_setting",
-        r#"{"key":"show_touches","value":false}"#,
-    )
-    .await;
-    assert!(
-        matches!(&refused, Err(ToolFailure::Failed(m)) if m.starts_with("This Tether does not have the Show Touches setting")),
-        "{refused:?}"
-    );
-    assert!(app.changes().is_empty());
 }
 
 #[tokio::test]

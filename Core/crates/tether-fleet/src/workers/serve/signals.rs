@@ -133,7 +133,7 @@ mod tests {
         assert!(stops.requested());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_worker_whose_starter_is_gone_stops() {
         // Not the parent of this process.
         let mut stops = listen(Some(i32::MAX)).unwrap();

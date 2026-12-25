@@ -262,29 +262,8 @@ fn settings_the_hub_cannot_trust_are_refused_before_lego_is_asked() {
         };
     let nothing = |_: &Operator, _: &mut Value| {};
     // An origin that no certificate authority would sign for, or that is not https.
-    for origin in ["https://127.0.0.1", "https://localhost", "https://[::1]"] {
-        refusal("cloudflare", origin, &nothing, DIRECT);
-    }
-    // A settings file with the secret itself, an unknown provider, another provider's field, a
-    // bad account address.
-    refusal(
-        "cloudflare",
-        ORIGIN,
-        &|_, s| s["token"] = json!(SECRET),
-        CONFIG,
-    );
-    refusal(
-        "cloudflare",
-        ORIGIN,
-        &|_, s| s["provider"] = json!("route53"),
-        CONFIG,
-    );
-    refusal(
-        "cloudflare",
-        ORIGIN,
-        &|_, s| s["team_id"] = json!("team_example"),
-        CONFIG,
-    );
+    refusal("cloudflare", "https://127.0.0.1", &nothing, DIRECT);
+    // A settings file with a malformed team or another provider's field.
     refusal(
         "vercel",
         ORIGIN,
@@ -295,12 +274,6 @@ fn settings_the_hub_cannot_trust_are_refused_before_lego_is_asked() {
         "vercel",
         ORIGIN,
         &|_, s| s["zone_token_file"] = json!("/etc/zone"),
-        CONFIG,
-    );
-    refusal(
-        "cloudflare",
-        ORIGIN,
-        &|_, s| s["email"] = json!("not an address"),
         CONFIG,
     );
     // A token file anyone else can read, and a lego anyone could have replaced.

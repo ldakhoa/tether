@@ -193,7 +193,7 @@ async fn a_hold_cut_off_during_a_build_keeps_the_device_from_the_next() {
         (RESTART_WITH_BUILD, QUARANTINED_RESTART),
     ] {
         let folder = tempfile::tempdir().unwrap();
-        let registry = registry(folder.path());
+        let registry = hasty_registry(folder.path());
         let builder = Builder::new(None);
         let mut hub = hold(&registry, &builder).await;
         let mut works = 1;
@@ -411,7 +411,7 @@ async fn a_save_waits_for_no_operation_and_lets_none_start_after_it() {
     assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lab_phone_stays_closed_while_an_install_of_its_last_hold_may_go_on() {
     let folder = tempfile::tempdir().unwrap();
     let registry = registry(folder.path());

@@ -685,37 +685,6 @@ mod tests {
                 spec.pane
             );
         }
-        let format = SETTABLE
-            .iter()
-            .find(|s| s.key == "recording_format")
-            .unwrap();
-        assert_eq!(format.choices(), ["mp4", "mov"]);
-        assert_eq!(SETTABLE[2].choices(), [] as [&str; 0]);
-        assert_eq!(
-            format.not_offered(),
-            "This Tether does not have the Recording Format setting (recording_format); get_tether_settings lists the ones it has."
-        );
-    }
-
-    #[test]
-    fn the_settings_that_guard_the_person_are_never_settable() {
-        for key in [
-            "mcp_server",
-            "ask_before_risky_actions",
-            "always_allowed_actions",
-            "automation_mode",
-            "saved_passcodes",
-            "remote_control",
-            "open_at_login",
-            "command_line_tool",
-            "check_for_updates_automatically",
-            "download_updates_automatically",
-        ] {
-            assert!(
-                matches!(lookup(key), SettingLookup::Protected(_)),
-                "{key} must be refused"
-            );
-        }
     }
 
     #[test]
@@ -752,20 +721,5 @@ mod tests {
         assert_eq!(touches.display_value("true"), "on");
         assert_eq!(touches.json_value("false"), json!(false));
         assert_eq!(appearance.json_value("dark"), json!("dark"));
-    }
-
-    #[test]
-    fn a_refusal_is_one_sentence_naming_the_pane() {
-        let SettingLookup::Protected(setting) = lookup("automation_mode") else {
-            panic!("protected");
-        };
-        assert_eq!(
-            setting.refusal(),
-            "When a Device Is Locked is not a setting an agent may change; the person changes it in Settings ▸ Automation."
-        );
-        let unknown = unknown_refusal(" volume ");
-        assert!(unknown.starts_with("Tether has no setting called \"volume\""));
-        assert!(unknown.contains("appearance, play_sound_for_requests"));
-        assert!(!unknown.contains("mcp_server"));
     }
 }

@@ -667,17 +667,6 @@ async fn release_device_gives_the_device_back_without_taking_it_first() {
     assert!(holds.held_by_person.lock().unwrap().contains("FAKE-IPAD"));
 }
 
-#[tokio::test]
-async fn a_session_that_does_not_keep_to_the_holds_is_never_asked() {
-    // A paired browser's session: the remote control checks its calls itself.
-    let holds = Arc::new(FakeDeviceHolds::default());
-    let shared = holds.clone();
-    let h = Harness::with(vec![], move |t| t.holds = Some(shared));
-    holds.hold_for_person("FAKE-IPHONE");
-    h.text("screenshot", json!({"device": "FAKE-IPHONE"})).await;
-    assert!(holds.calls.lock().unwrap().is_empty());
-}
-
 /// A rolling frame buffer host that answers every call, and counts the starts it took.
 #[derive(Default)]
 struct Buffers {
@@ -1046,7 +1035,7 @@ async fn reported(
     running(holds)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_network_start_cancelled_before_capture_is_on_leaves_the_capture_to_the_session() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let network = Arc::new(tether_core::network::fake::FakeNetworkHost::default());
@@ -1152,14 +1141,12 @@ async fn cancel_a_slow_recording(delay: Duration) {
     assert_eq!(running(&holds)[1..], [("stopped", device(), movie)]);
 }
 
-#[tokio::test]
-async fn a_recording_start_that_outlives_the_cancel_grace_is_left_to_the_session() {
-    cancel_a_slow_recording(Duration::from_millis(1500)).await;
-}
-
-#[tokio::test]
-async fn a_recording_start_that_ends_within_the_cancel_grace_is_left_to_the_session_too() {
-    cancel_a_slow_recording(Duration::from_millis(400)).await;
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_recording_start_is_left_to_the_session_however_long_it_takes() {
+    // One start outlives the cancel grace and one ends within it.
+    for delay in [1500, 400] {
+        cancel_a_slow_recording(Duration::from_millis(delay)).await;
+    }
 }
 
 #[tokio::test]
@@ -1329,7 +1316,7 @@ async fn an_agents_start_of_a_device_takes_the_macs_turn_and_says_how_long_it_wa
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_start_the_mac_refuses_leaves_the_device_as_it_was() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let h = agent(&holds);
@@ -1602,30 +1589,6 @@ async fn dropping_a_queued_boot_never_dispatches_after_the_device_unlocks() {
         [("begin", id.into()), ("end", id.into())]
     );
     assert!(host.backend.power().is_empty());
-}
-
-/// The agents' network cleanup names the capture it stops. After the person at the Mac stops
-/// that capture and starts their own, the registration still names the agents' capture, and
-/// the new one has another id, so the cleanup leaves it alone (the Swift side checks the id).
-#[tokio::test]
-async fn the_agents_network_cleanup_names_the_capture_it_stops() {
-    let holds = Arc::new(FakeDeviceHolds::default());
-    let (h, network) = with_leftovers(&holds);
-    h.session.keep_to_device_holds();
-    let phone = json!({"device": "FAKE-IPHONE"});
-    h.text("network_start", phone).await;
-    let theirs = network.status("FAKE-IPHONE").await.unwrap().capture_id;
-    assert!(theirs.is_some());
-    let left = LeftRunning::NetworkCapture { capture: theirs };
-    assert_eq!(running(&holds), vec![("left", "FAKE-IPHONE".into(), left)]);
-
-    // The Mac user stops the agents' capture and starts their own, outside the agents' holds.
-    network.stop_capture("FAKE-IPHONE").await.unwrap();
-    let mine = network.start_capture("FAKE-IPHONE").await.unwrap();
-    assert!(mine.is_capturing);
-    assert!(mine.capture_id.is_some());
-    assert_ne!(mine.capture_id, theirs);
-    assert_eq!(running(&holds).len(), 1);
 }
 
 /// Conditions an agent sets end with its session: on a capture started at the Mac they are

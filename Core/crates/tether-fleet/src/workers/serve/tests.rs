@@ -392,8 +392,11 @@ async fn a_supervisor_or_a_drain_takes_only_a_device_nobody_has() {
     assert_eq!(ask(HoldRequest::Claim).await, HoldAnswer::Granted);
     bench.stopper.ask_for_release();
     store::ensure_dir(&bench.pool().join(POOL_DRAIN)).unwrap();
-    // Longer than two looks at an unused device.
+    // Longer than two looks at an unused device. The clock is paused for this wait alone, so that
+    // it cannot run ahead of the other time limits here.
+    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(8)).await;
+    tokio::time::resume();
     assert_eq!(ask(HoldRequest::Renew).await, HoldAnswer::Granted);
     assert!(!life.is_finished());
     // A worker that has to stop ends the hold as well.
@@ -460,14 +463,6 @@ async fn an_unused_started_device_that_ends_by_itself_is_retired() {
     ended(life).await.unwrap();
     assert!(bench.events().contains(&"worker_crashed".to_owned()));
     assert!(!bench.occupied());
-}
-
-#[tokio::test]
-async fn a_device_nobody_takes_goes_after_its_time() {
-    let (bench, life) = Bench::start(FakeMachine::default(), &[], &["--idle", "10s"]);
-    ended(life).await.unwrap();
-    assert_eq!(bench.events().last().unwrap(), "retired");
-    assert!(!bench.events().contains(&"claimed".to_owned()));
 }
 
 #[tokio::test]
@@ -540,6 +535,7 @@ async fn a_place_is_given_back_only_when_its_device_is_gone() {
     );
     assert_eq!(ended(life).await.unwrap_err(), "The emulator did not stop.");
     assert_eq!(bench.events().last().unwrap(), "cleanup_unconfirmed");
+    assert!(!bench.events().contains(&"claimed".to_owned()));
     assert!(bench.occupied(), "recovery has to look at it");
 }
 

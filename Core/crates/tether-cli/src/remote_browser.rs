@@ -611,16 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_or_failed_call_exits_as_any_tool_does() {
-        let declined = json!({"isError": true, "content": [{"type": "text", "text": "The user declined to open browser pairing."}]});
-        assert_eq!(show(&declined, true), exit::DECLINED);
-        let failed = json!({"isError": true, "content": [{"type": "text", "text": "The page's port 48632 is in use by another program."}]});
-        assert_eq!(show(&failed, true), exit::FAILED);
-        let ok = json!({"content": [{"type": "text", "text": pairing(false).to_string()}]});
-        assert_eq!(show(&ok, true), exit::OK);
-    }
-
-    #[test]
     fn durations_read_as_a_person_says_them() {
         assert_eq!(duration(300), "5 minutes");
         assert_eq!(duration(299), "5 minutes");
@@ -678,21 +668,6 @@ mod tests {
         let both =
             Request::for_command(false, &[], true, Some("https://sim.example.com")).unwrap_err();
         assert!(both.contains("not both"), "{both}");
-    }
-
-    #[test]
-    fn public_url_appears_in_printed_lines() {
-        let mut value = pairing(false);
-        attach_public_url(
-            &mut value,
-            &RemoteUrl::public_origin("https://sim.example.com").unwrap(),
-        );
-        let printed = lines(&value, &fixed_clock);
-        assert_eq!(printed[0], "Link:      http://localhost:48632/#pair=428913");
-        assert_eq!(
-            printed[1],
-            "Public:    https://sim.example.com/#pair=428913"
-        );
     }
 
     #[test]

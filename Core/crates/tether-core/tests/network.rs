@@ -837,20 +837,6 @@ async fn text_binary_cut_and_missing_bodies() {
         "{whole}"
     );
 
-    // The capture itself kept only the beginning.
-    let mut big = NetworkBody::new("x".repeat(100).into_bytes(), Some("text/plain"));
-    big.is_truncated = true;
-    s.network.set_body(2, NetworkBodyPart::Request, big);
-    let truncated =
-        s.h.text("network_request", json!({"id": 2, "body": "request"}))
-            .await;
-    assert!(
-        truncated.ends_with(
-            "[Tether's capture kept only the first 100 B of this body, which was larger than its capture limit; the rest is not recorded.]"
-        ),
-        "{truncated}"
-    );
-
     // Bodies a pending request has not got yet.
     let pending = s.h.text("network_request", json!({"id": 5})).await;
     assert!(

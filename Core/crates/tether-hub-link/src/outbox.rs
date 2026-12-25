@@ -457,6 +457,15 @@ mod tests {
             .unwrap()
     }
 
+    /// A [`runtime`] whose clock jumps to the next timer when nothing else is left to do.
+    fn paused_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
     async fn next(queue: &mut mpsc::Receiver<HostMessage>) -> Vec<HostEvent> {
         match tokio::time::timeout(Duration::from_secs(2), queue.recv()).await {
             Ok(Some(HostMessage::Events { events, .. })) => events,
@@ -543,7 +552,7 @@ mod tests {
     /// the Mac's own.
     #[test]
     fn events_of_a_file_leave_it_once_the_link_wrote_them() {
-        runtime().block_on(async {
+        paused_runtime().block_on(async {
             let (_root, spool) = a_spool(3);
             let outbox = Arc::new(EventOutbox::default());
             outbox.push(event(100));
@@ -589,8 +598,10 @@ mod tests {
             let (first, mut from_first, first_session, first_task) = start();
             assert_eq!(carried(&mut from_first).await, [0]);
             let (_second, mut from_second, second_session, second_task) = start();
+            tokio::time::pause();
             let none = tokio::time::timeout(SPOOL_INTERVAL * 2, from_second.recv()).await;
             assert!(none.is_err(), "{none:?}");
+            tokio::time::resume();
             // Written right before the link ends: the event is out before the turn is.
             first.written();
             first_session.cancel();
@@ -607,7 +618,7 @@ mod tests {
 
     #[test]
     fn a_full_file_goes_a_few_events_at_a_time() {
-        runtime().block_on(async {
+        paused_runtime().block_on(async {
             let (_root, spool) = a_spool(60);
             let outbox = Arc::new(EventOutbox::default());
             outbox.carry(spool);

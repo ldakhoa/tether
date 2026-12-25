@@ -13,6 +13,17 @@ use tokio_util::sync::CancellationToken;
 
 const LIMIT: usize = 4;
 
+/// How long to wait before each look after a touch, in milliseconds: the first, the second, and
+/// the third taken when those two differ.
+#[derive(Clone, Copy)]
+pub(super) struct Windows(pub(super) [u64; 3]);
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self([450, 1500, 450])
+    }
+}
+
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 enum Key {
     Id(String),
@@ -253,13 +264,14 @@ pub(super) fn observe(
     call: &mut Exchange<'_>,
     cancel: &CancellationToken,
     private: &Private,
+    Windows([first, second, third]): Windows,
 ) -> Result<Value, Problem> {
-    let after = read(call, cancel, private, 450)?;
-    let later = read(call, cancel, private, 1500)?;
+    let after = read(call, cancel, private, first)?;
+    let later = read(call, cancel, private, second)?;
     // A delayed result can miss the first window. Require it to settle
     // in another sample instead of inferring a transient notification.
     if after.rows != later.rows || after.fields != later.fields {
-        let final_state = read(call, cancel, private, 450)?;
+        let final_state = read(call, cancel, private, third)?;
         return before.changes(&later, &final_state);
     }
     before.changes(&after, &later)

@@ -1149,7 +1149,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_that_gives_up_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(2));
+        let host = host(folder.path(), Duration::from_millis(600));
         // The caller stops waiting while the emulator starts.
         let gave_up =
             tokio::time::timeout(Duration::from_millis(300), host.lease(&request())).await;
@@ -1193,7 +1193,7 @@ mod tests {
     #[tokio::test]
     async fn files_that_cannot_be_deleted_are_kept_until_a_release_succeeds() {
         let folder = tempfile::tempdir().unwrap();
-        let host = Arc::new(host(folder.path(), Duration::from_secs(2)));
+        let host = Arc::new(host(folder.path(), Duration::from_millis(600)));
         let starting = {
             let host = host.clone();
             tokio::spawn(async move { host.lease(&request()).await })
@@ -1224,7 +1224,7 @@ mod tests {
     #[tokio::test]
     async fn a_prepared_device_waits_shut_down_and_survives_a_start_that_fails() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(1));
+        let host = host(folder.path(), Duration::from_millis(300));
         let fill: Fill = Box::new(|device| {
             fs::write(device.join("userdata.img"), b"saved").map_err(|error| error.to_string())
         });
@@ -1462,7 +1462,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let host = Arc::new(host(folder.path(), Duration::from_secs(60)));
         let inner = host.inner.clone();
-        let _ = tokio::time::timeout(Duration::from_millis(500), host.lease(&request())).await;
+        // Give up once the emulator's process runs, so the start is past making the device.
+        let wanted = request();
+        tokio::select! {
+            _ = host.lease(&wanted) => panic!("the start ended"),
+            _ = eventually("the emulator's process", || {
+                let markers = inner.world.read_markers();
+                markers.iter().any(|marker| marker.process.is_some()).then_some(())
+            }) => {}
+        }
         assert!(matches!(*inner.phase(), Phase::Starting(None)));
         drop(host);
         let started = std::time::Instant::now();

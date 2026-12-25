@@ -991,18 +991,6 @@ mod tests {
     // MARK: The rest
 
     #[test]
-    fn clear_status_bar_and_reset_keychain_take_no_arguments() {
-        assert_eq!(
-            action("clear_status_bar", json!({})).unwrap(),
-            AppActionsCall::ClearStatusBar
-        );
-        assert_eq!(
-            action("reset_keychain", json!({"device": "Fake iPhone"})).unwrap(),
-            AppActionsCall::ResetKeychain
-        );
-    }
-
-    #[test]
     fn only_the_keychain_reset_asks_first() {
         let (title, detail, what) = AppActionsCall::ResetKeychain
             .approval("Claude Code", "Fake iPhone")

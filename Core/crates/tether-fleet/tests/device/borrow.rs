@@ -271,7 +271,7 @@ fn a_wait_ends_when_the_caller_set_an_end() {
     let (origin, hub) = lending();
     hub.lock().unwrap().status = Some("pending".into());
     let machine = Machine::new(&origin);
-    let late = machine.expect(&["borrow", "iPhone 17 Pro", "--wait", "2s"], 11);
+    let late = machine.expect(&["borrow", "iPhone 17 Pro", "--wait", "1s"], 11);
     assert!(late.contains("No device was free in time"), "{late}");
     cancelled(&hub, 1);
     assert_eq!(hub.lock().unwrap().creates[0]["untilMyTurn"], true);

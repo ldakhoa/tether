@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
 use rawzip::{CompressionMethod, ZipArchiveWriter};
 use serde_json::{Value, json};
-use support::{Answer, Fleet, PageServer, StandIn, WAIT};
+use support::{Answer, Fleet, PageServer, StandIn, WAIT, eventually};
 use tether_hub_link::protocol::{CONTROL_PATH, HostMessage, PROTOCOL_VERSION};
 use tether_hub_link::{HubAddress, LinkStatus, dial::Dialer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -127,6 +127,14 @@ async fn upload_build(fleet: &Fleet, cookie: &str, bytes: &[u8]) -> Answer {
             form("sample.apk", bytes),
         )
         .await
+}
+
+/// The entries of the folder where the library keeps files and receives uploads.
+fn library_files(fleet: &Fleet) -> usize {
+    match fleet.state_dir.join("library").read_dir() {
+        Ok(entries) => entries.count(),
+        Err(_) => 0,
+    }
 }
 
 /// The size of the build the download tests fetch: well past what the operating system buffers
@@ -632,6 +640,7 @@ async fn one_members_stalled_uploads_do_not_stop_another_member() {
     let fleet = Fleet::start("stalled-uploads").await;
     let admin = admin(&fleet).await;
     let viewer = member(&fleet, &admin, "viewer").await;
+    let before = library_files(&fleet);
     let mut stalled = Vec::new();
     for _ in 0..4 {
         let mut stream = TcpStream::connect(fleet.address).await.unwrap();
@@ -643,7 +652,11 @@ async fn one_members_stalled_uploads_do_not_stop_another_member() {
         stream.write_all(start.as_bytes()).await.unwrap();
         stalled.push(stream);
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Each opens a temporary file once it has its turn.
+    eventually("four uploads to hold their turns", async || {
+        library_files(&fleet) == before + 4
+    })
+    .await;
 
     // Those are all of the viewer's turns. Their next upload is refused, before the `tether`
     // command gives up on it after ten seconds, with a time to send it again.
@@ -686,10 +699,7 @@ async fn one_members_stalled_uploads_do_not_stop_another_member() {
 async fn an_upload_answered_busy_has_stored_nothing() {
     let fleet = Fleet::start("busy-stores-nothing").await;
     let admin = admin(&fleet).await;
-    let files = || match fleet.state_dir.join("library").read_dir() {
-        Ok(entries) => entries.count(),
-        Err(_) => 0,
-    };
+    let empty = library_files(&fleet);
     let mut stalled = Vec::new();
     for _ in 0..4 {
         let mut stream = TcpStream::connect(fleet.address).await.unwrap();
@@ -701,8 +711,12 @@ async fn an_upload_answered_busy_has_stored_nothing() {
         stream.write_all(start.as_bytes()).await.unwrap();
         stalled.push(stream);
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let before = files();
+    // Each opens a temporary file once it has its turn.
+    eventually("four uploads to hold their turns", async || {
+        library_files(&fleet) == empty + 4
+    })
+    .await;
+    let before = library_files(&fleet);
 
     let build = apk(16);
     let refused = upload_build(&fleet, &admin, &build).await;
@@ -710,7 +724,11 @@ async fn an_upload_answered_busy_has_stored_nothing() {
     assert_eq!(refused.header("x-tether-hub").as_deref(), Some("busy"));
     let builds = ok(fleet.get("/api/v1/builds", &admin).await);
     assert_eq!(builds["total"], 0, "a busy answer stored a build: {builds}");
-    assert_eq!(files(), before, "a busy answer left a file in the library");
+    assert_eq!(
+        library_files(&fleet),
+        before,
+        "a busy answer left a file in the library"
+    );
 
     drop(stalled);
     let started = Instant::now();

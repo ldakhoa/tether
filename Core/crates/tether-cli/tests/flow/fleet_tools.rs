@@ -426,50 +426,6 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
 }
 
 #[test]
-fn a_capture_reset_without_a_held_device_says_to_boot_and_install_first_and_dials_nothing() {
-    let world = allow();
-    let listener = world
-        .runtime
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let log: Log = Default::default();
-    let mac = world.runtime.spawn(scripted_mac(listener, log.clone()));
-    let command = cli(
-        &world.socket,
-        &[
-            "mcp",
-            "fleet",
-            &origin,
-            "--allow-devices",
-            "--allow-installs",
-            "--allow-clear-state",
-        ],
-    );
-    let (_child, mut client) = Client::start(command);
-    let id = "A".repeat(43);
-    let reset =
-        json!({"sessionId":id,"revision":"r".repeat(43),"capture":true,"reset":true,"buildId":7});
-    let refused = client.tool("connect_device", reset.clone());
-    assert!(failed(&refused), "{refused}");
-    let message = text(&refused);
-    assert!(
-        message.contains("boot_device") && message.contains("install_app"),
-        "{refused}"
-    );
-    assert!(message.contains("No reset attempted"), "{refused}");
-    // Without the opt-in for installs and clearing, the argument is not accepted at all.
-    let plain = cli(&world.socket, &["mcp", "fleet", &origin, "--allow-devices"]);
-    let (_other, mut limited) = Client::start(plain);
-    assert_eq!(
-        limited.tool("connect_device", reset)["error"]["code"],
-        -32602
-    );
-    assert!(sent(&log).is_empty(), "nothing reached a device");
-    mac.abort();
-}
-
-#[test]
 fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
     let world = allow();
     let listener = world

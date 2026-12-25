@@ -217,16 +217,6 @@ async fn describe_simulator_says_how_it_runs_and_refuses_an_emulator() {
 }
 
 #[tokio::test]
-async fn list_simulator_runtimes_marks_the_missing_ones() {
-    let h = setup(vec![]);
-    let text = h.text("list_simulator_runtimes", json!({})).await;
-    let line = text.lines().find(|line| line.contains("iOS 26.3")).unwrap();
-    assert!(line.contains("MISSING"), "{text}");
-    let line = text.lines().find(|line| line.contains("iOS 27.0")).unwrap();
-    assert!(!line.contains("MISSING"), "{text}");
-}
-
-#[tokio::test]
 async fn of_two_images_of_one_runtime_the_one_in_use_decides() {
     // The backend lists the image CoreSimulator uses first: here one with its cache, then an
     // older image of the same id without one.

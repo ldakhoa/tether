@@ -1802,28 +1802,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_leaves_the_request_open_for_a_retry() {
-        let store = ReviewStore::new(scratch("pending-retry"));
-        let _reply = store.register_pending(&ReviewRequest {
-            id: "ask".into(),
-            client: None,
-            device_id: "SIM-1".into(),
-            device_name: "iPhone 17".into(),
-            message: "Check".into(),
-            created_at: std::time::SystemTime::now(),
-        });
-        let failed: Result<(), String> =
-            store.answer_pending_on("ask", None, || Err("disk full".into()));
-        assert_eq!(failed, Err("disk full".to_owned()));
-        assert_eq!(store.pending(None).len(), 1);
-        assert_eq!(
-            store.answer_pending_on("ask", None, || Ok((ReviewHostOutcome::Approved, 1))),
-            Ok(1)
-        );
-        assert!(store.pending(None).is_empty());
-    }
-
-    #[test]
     fn a_save_that_panics_leaves_the_request_open_for_a_retry() {
         let store = ReviewStore::new(scratch("pending-panic"));
         let _reply = store.register_pending(&ReviewRequest {

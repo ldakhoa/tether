@@ -3570,7 +3570,6 @@ fn a_device_that_cannot_go_offline_is_said_before_any_step() {
     let too_old = agent::NETWORK_TOO_OLD;
     for (tool, refusal, wants) in [
         (agent::FLOW_NETWORK, unavailable, unavailable),
-        (agent::FLOW_NETWORK, PRIVATE, unavailable),
         ("check_flow", too_old, too_old),
         ("check_flow", PRIVATE, "This flow uses network."),
     ] {

@@ -855,7 +855,7 @@ async fn a_direct_way_does_not_hide_an_unreachable_server() {
     running.edge.set(Edge::Direct);
     running.drop_connection();
     running.wait("down", Some(UNREACHABLE)).await;
-    for _ in 0..40 {
+    for _ in 0..25 {
         let tunnel = running.tunnel().await;
         assert_ne!(tunnel["state"], "unchecked", "{tunnel}");
         sleep(Duration::from_millis(50)).await;

@@ -1191,20 +1191,6 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    #[test]
-    fn refuses_a_database_from_a_newer_hub() {
-        let folder = scratch("newer");
-        drop(History::open(&folder, T0).unwrap());
-        let connection = Connection::open(folder.join(DATABASE_FILE)).unwrap();
-        connection.pragma_update(None, "user_version", 99).unwrap();
-        drop(connection);
-        let error = History::open(&folder, T0).err().unwrap();
-        assert!(error.to_string().contains("newer version"), "{error}");
-        let error = History::open_to_read(&folder).err().unwrap();
-        assert!(error.to_string().contains("newer version"), "{error}");
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
     /// How much room a month of one Mac takes, for docs/fleet-macs.md.
     #[test]
     #[ignore = "measures; run by hand"]

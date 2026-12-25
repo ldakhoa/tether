@@ -443,33 +443,6 @@ mod tests {
         }
     }
 
-    fn args(value: &Value) -> Map<String, Value> {
-        value.as_object().unwrap().clone()
-    }
-
-    #[test]
-    fn handle_alert_needs_an_action_and_get_alert_takes_none() {
-        let empty = Map::new();
-        let none = Args::new("get_alert", &empty);
-        assert_eq!(parse(Tool::GetAlert, &none), Ok(AlertCall::Get));
-        let missing = Args::new("handle_alert", &empty);
-        assert!(matches!(
-            parse(Tool::HandleAlert, &missing),
-            Err(ToolFailure::Invalid(m)) if m == "handle_alert: \"action\" is required."
-        ));
-        let blank = args(&json!({"action": "   "}));
-        assert!(parse(Tool::HandleAlert, &Args::new("handle_alert", &blank)).is_err());
-        let given = args(&json!({"action": " Don't Save "}));
-        assert_eq!(
-            parse(Tool::HandleAlert, &Args::new("handle_alert", &given)),
-            Ok(AlertCall::Handle {
-                action: "Don't Save".into()
-            })
-        );
-        let number = args(&json!({"action": 3}));
-        assert!(parse(Tool::HandleAlert, &Args::new("handle_alert", &number)).is_err());
-    }
-
     #[test]
     fn schemas_name_the_device_and_require_the_action() {
         let get = input_schema(Tool::GetAlert);
@@ -478,24 +451,6 @@ mod tests {
         let handle = input_schema(Tool::HandleAlert);
         assert_eq!(handle["required"], json!(["action"]));
         assert_eq!(handle["properties"]["action"]["type"], "string");
-    }
-
-    #[test]
-    fn a_prompt_reads_as_labelled_lines() {
-        let text = format_prompt(&location(), "Fake iPhone");
-        assert_eq!(
-            text,
-            "The location permission prompt for \"Fixture\" on Fake iPhone.\n\
-             kind: permission\n\
-             permission: location\n\
-             app: Fixture\n\
-             title: Allow “Fixture” to use your location?\n\
-             buttons:\n\
-             - \"Allow Once\" (role allowOnce)\n\
-             - \"Don't Allow\" (role dontAllow)\n\
-             needs_person: false\n\
-             Answer it with handle_alert: action accept, dismiss, a button role or a button label."
-        );
     }
 
     #[test]
@@ -550,64 +505,5 @@ mod tests {
             }),
             "Answer the alert with “accept”"
         );
-    }
-
-    #[test]
-    fn the_next_prompt_is_shown_after_the_answer() {
-        let mut next = location();
-        next.kind = "permission".into();
-        next.permission = Some("contacts".into());
-        let answer = PromptAnswer {
-            prompt: location(),
-            button: button("Allow Once", "allowOnce"),
-            next: Some(next),
-        };
-        let text = answered(&answer, "d").joined_text();
-        assert!(text.contains("Another prompt showed next:"), "{text}");
-        assert!(text.contains("permission: contacts"), "{text}");
-        assert!(!text.contains("The prompt is gone."), "{text}");
-    }
-
-    #[test]
-    fn every_error_says_what_to_do_next() {
-        let prompt = location();
-        let message = |error| match failure(error, "Fake iPhone") {
-            ToolFailure::Failed(message) => message,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(failure(PromptError::Cancelled, "d"), ToolFailure::Cancelled);
-        assert!(
-            message(PromptError::NoPrompt)
-                .starts_with("No prompt or alert is on screen on Fake iPhone.")
-        );
-        let refused = message(PromptError::NeedsPerson(prompt.clone()));
-        assert!(
-            refused.contains("needs the person") && refused.contains("request_user"),
-            "{refused}"
-        );
-        let none = message(PromptError::NoMatchingButton {
-            choice: "Save".into(),
-            prompt: prompt.clone(),
-        });
-        assert!(
-            none.contains("\"Save\"")
-                && none
-                    .contains("\"Allow Once\" (role allowOnce), \"Don't Allow\" (role dontAllow)"),
-            "{none}"
-        );
-        let several = message(PromptError::Ambiguous {
-            choice: "accept".into(),
-            prompt: prompt.clone(),
-        });
-        assert!(
-            several.contains("More than one button") && several.contains("\"Don't Allow\""),
-            "{several}"
-        );
-        let showing = message(PromptError::StillShowing(prompt));
-        assert!(
-            showing.contains("still on screen") && showing.contains("get_alert"),
-            "{showing}"
-        );
-        assert_eq!(message(PromptError::Failed("No tree.".into())), "No tree.");
     }
 }

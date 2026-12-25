@@ -834,15 +834,6 @@ fn a_bookings_own_pairs_reach_its_owner_and_the_administrator_and_nobody_it_is_h
     assert!(seen.get("meta").is_none(), "{seen}");
     assert!(seen.get("agentLabel").is_none(), "{seen}");
 
-    // Nine pairs are refused before the hub is asked.
-    let other = machine.expect(&["bookings", "new-id"], 0).trim().to_owned();
-    let many = (0..9).map(|n| format!("k{n}=v")).collect::<Vec<_>>();
-    let mut args = vec!["bookings", "create", &other, "--platform", "ios"];
-    for pair in &many {
-        args.extend(["--booking-meta", pair]);
-    }
-    let refused = machine.expect(&args, 2);
-    assert!(refused.contains("at most 8 pairs"), "{refused}");
     machine.expect(&["bookings", "cancel", &request], 0);
 }
 

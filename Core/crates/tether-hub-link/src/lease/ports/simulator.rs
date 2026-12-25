@@ -50,6 +50,8 @@ pub struct Simulator {
     owner: Arc<dyn SocketOwner>,
     broker: Arc<Broker>,
     seats: tokio::sync::Mutex<Seats>,
+    /// [`ACCEPT_LIMIT`], except in a test that shortens it.
+    accept_limit: Duration,
 }
 
 #[derive(Default)]
@@ -72,6 +74,7 @@ impl Simulator {
             }),
             broker,
             seats: Default::default(),
+            accept_limit: ACCEPT_LIMIT,
         }
     }
 
@@ -87,7 +90,7 @@ impl Simulator {
             local: port,
             remote: Some(own.port()),
         };
-        let deadline = Instant::now() + ACCEPT_LIMIT;
+        let deadline = Instant::now() + self.accept_limit;
         let mut pause = LOOK_AGAIN.0;
         while Instant::now() < deadline {
             if self.owner.owns(end).await {

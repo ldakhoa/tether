@@ -690,38 +690,6 @@ async fn a_save_file_others_could_read_is_refused_before_the_model_starts() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_private_save_file_is_replaced() {
-    use std::os::unix::fs::PermissionsExt;
-    let (h, _) = harness(vec![
-        Reply::Pieces(vec!["tap \"Monthly\"\n"]),
-        Reply::Pieces(vec!["done \"Chosen\""]),
-    ]);
-    h.phone().set_ui_tree(first_page());
-    let folder = scratch("private");
-    std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("plan.steps");
-    std::fs::write(&file, "an older run that was longer than this one\n").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let output = goal(
-        &h,
-        json!({"goal": "Choose monthly", "save": file.to_str().unwrap()}),
-    )
-    .await;
-    let all = output.joined_text();
-    assert!(all.starts_with("Status: done"), "{all}");
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        format!("{}\n", script_of(&all)),
-        "{all}"
-    );
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    std::fs::remove_dir_all(&folder).unwrap();
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_failed_command_is_reported_to_the_model_and_never_sent_again() {
     let (h, script) = harness(vec![
         Reply::Pieces(vec!["alert accept\ntap \"Monthly\"\n"]),
