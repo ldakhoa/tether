@@ -84,8 +84,10 @@ impl Profile {
 pub enum GpuMode {
     /// The host's GPU (`-gpu host`).
     Hardware,
-    /// The CPU (`-gpu swiftshader`, one of the modes `emulator -help-gpu` lists), for a machine
-    /// without a usable GPU.
+    /// The CPU, for a machine without a usable GPU, with one of the modes `emulator -help-gpu`
+    /// lists: Lavapipe on Linux and SwiftShader on macOS. On x86-64 Linux the code that emulator
+    /// 37.3.10 lets SwiftShader make reads outside its memory while apps draw, which ends the
+    /// emulator in the middle of a lease.
     Software,
 }
 
@@ -100,6 +102,7 @@ impl GpuMode {
     pub fn emulator_value(self) -> &'static str {
         match self {
             Self::Hardware => "host",
+            Self::Software if cfg!(target_os = "linux") => "lavapipe",
             Self::Software => "swiftshader",
         }
     }
@@ -271,7 +274,8 @@ mod tests {
             config.contains("image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n")
         );
         assert!(config.contains("hw.lcd.density=440\n"));
-        assert!(config.contains("hw.gpu.mode=swiftshader\n"));
+        let software = GpuMode::Software.emulator_value();
+        assert!(config.contains(&format!("hw.gpu.mode={software}\n")));
         let pointer = fs::read_to_string(world.avd_home().join(format!("{name}.ini"))).unwrap();
         assert!(pointer.contains(&format!("path.rel=avd/{name}.avd\n")));
         assert!(pointer.contains("target=android-35\n"));

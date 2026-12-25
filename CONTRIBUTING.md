@@ -182,10 +182,11 @@ result is there within half an hour of getting them:
 - `Swift packages` tests every other package.
 
 An app-only change needs just the first, and a change to package tests runs those packages on one
-Mac. Changes confined to the fixtures, the middleware, the Fleet action or the Core workflow
-need only Linux. A change to Swift sources also tests dependent packages and the app. Changes to
-Rust sources follow both bindings into their Swift consumers. Shared build inputs select the full
-Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
+Mac. A change to Swift sources also tests dependent packages and the app. A change to a Rust crate
+tests the Swift packages that link it, and the app when it bundles the crate's command. A change
+that no Swift test reaches needs only Linux: the hub, the fleet client, the Fleet tests, the
+fixtures and most workflows. Such a change to Rust code is first built on a Mac after the merge.
+Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
 
 Three checks run after the merge, on `main`, and not on the pull request: the standalone Release

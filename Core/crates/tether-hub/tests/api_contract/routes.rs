@@ -485,6 +485,18 @@ fn accounts() -> Vec<Route> {
                 200,
             ),
     );
+    let check = "/api/account/check-link";
+    routes.push(
+        Route::new("POST /api/account/check-link")
+            .probe(check, json!({"secret":"wrong","reset":false}))
+            .open(403)
+            .call(Nobody, check, 400)
+            .json(json!({}))
+            .call(Nobody, check, 403)
+            .json(json!({"secret":"{developer_secret}","reset":true}))
+            .call(Nobody, check, 200)
+            .json(json!({"secret":"{developer_secret}","reset":false})),
+    );
     routes.push(accept);
     let mut token = account("token").probe(
         "/api/account",
