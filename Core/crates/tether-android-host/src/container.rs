@@ -37,7 +37,7 @@ use crate::adb::{Adb, AdbServer};
 use crate::avd::{self, GpuMode, Profile};
 use crate::capacity::Room;
 use crate::emulator::{RETIRING, StartOptions, home_shows, renderer, screen_draws};
-use crate::engine::{ASK, About, Engine, Refused, engine_binder};
+use crate::engine::{ASK, Engine, Refused, engine_binder};
 use crate::gate::Gate;
 use crate::host::{BACKEND_ID, LeaseRequest, Made, RoomCheck, check_hardware, end_session};
 use crate::reader;
@@ -114,7 +114,7 @@ pub fn find_adb() -> Result<PathBuf, HostError> {
 
 /// Whether this machine can run `image`: an engine on this machine, binder in its kernel, and the
 /// image, for this processor. Nothing is downloaded.
-pub async fn check(engine: &Engine, image: &str) -> Result<About, HostError> {
+pub async fn check(engine: &Engine, image: &str) -> Result<(), HostError> {
     let about = engine.about().await?;
     if engine_binder(&about) == Some(false) {
         return Err(HostError::Setup(
@@ -145,7 +145,7 @@ pub async fn check(engine: &Engine, image: &str) -> Result<About, HostError> {
             "The image is for {architecture} processors, and this machine has another one."
         )));
     }
-    Ok(about)
+    Ok(())
 }
 
 /// What is wrong with this machine for running `images`, one sentence each. For `worker check`; not

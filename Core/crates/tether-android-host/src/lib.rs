@@ -17,7 +17,7 @@ pub mod check;
 pub mod console;
 pub mod container;
 pub mod emulator;
-pub mod engine;
+mod engine;
 #[cfg(test)]
 mod fake_adb;
 pub mod gate;

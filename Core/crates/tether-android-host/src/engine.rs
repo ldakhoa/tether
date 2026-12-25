@@ -2,9 +2,8 @@
 //! nothing from this process's environment that could name another engine, a time limit on every
 //! call and a limit on what is read of its answer.
 //!
-//! The engine has to be this machine's. A device's adb port is published on `127.0.0.1` of the
-//! machine the engine runs on, where only a worker on the same machine reaches it, and an engine
-//! somewhere else would give whoever can reach it root there.
+//! The engine has to be this machine's: the room a worker counts and the kernel it looks at are
+//! this machine's too, and an engine somewhere else gives whoever can reach it root there.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -39,16 +38,7 @@ pub struct About {
     /// `linux`.
     #[serde(rename = "OSType")]
     pub os: String,
-    /// `x86_64` or `aarch64`.
-    pub architecture: String,
     pub kernel_version: String,
-    pub server_version: String,
-    #[serde(rename = "NCPU")]
-    pub cpus: u32,
-    #[serde(rename = "MemTotal")]
-    pub memory: u64,
-    /// Where it keeps images, containers and volumes, on its own machine.
-    pub docker_root_dir: PathBuf,
     /// `name=apparmor`, `name=rootless`, …
     pub security_options: Vec<String>,
 }
@@ -353,7 +343,7 @@ mod tests {
                 "case $1 in context) echo unix:///run/docker.sock;; info) echo '{answer}';; esac"
             )
         };
-        let good = r#"{"OSType":"linux","Architecture":"x86_64","KernelVersion":"6.8.0","NCPU":4,"MemTotal":8,"SecurityOptions":["name=apparmor"],"Extra":1}"#;
+        let good = r#"{"OSType":"linux","KernelVersion":"6.8.0","SecurityOptions":["name=apparmor"],"Extra":1}"#;
         for (script, said) in [
             (info(good), None),
             (info(r#"{"OSType":"windows"}"#), Some("runs windows containers")),
@@ -375,7 +365,7 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let answer = engine(folder.path(), &script).about().await;
             match said {
-                None => assert_eq!(answer.unwrap().cpus, 4),
+                None => assert_eq!(answer.unwrap().kernel_version, "6.8.0"),
                 Some(said) => {
                     let error = answer.unwrap_err().to_string();
                     assert!(error.contains(said), "{error}");

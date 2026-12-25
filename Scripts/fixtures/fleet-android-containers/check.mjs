@@ -44,7 +44,7 @@ class Containers extends Fleet {
             version: 1, hub, pool: this.pool, state: this.state, tokens: this.tokens,
             limits: {
                 total: slots, ios: 0, android: slots, boots: 1, reserve_gb: 4, android_gb: 4,
-                free_disk_gb: 3, drain_grace: '1m', approve: ['install_app'],
+                free_disk_gb: 5, drain_grace: '1m', approve: ['install_app'],
             },
             targets: [{ baseline: 'box@1', ready: slots, started: slots }],
         }, null, 2))
@@ -68,7 +68,7 @@ async function check(fleet, steps, { apk, port }) {
         hub?.kill('SIGTERM')
     }
 
-    await run('setup', 'a hub, a baseline that names a container image, and worker check finds nothing wrong', {}, async () => {
+    await run('tokens', 'a hub gives out a token for each slot, for bookings and for builds', {}, async () => {
         await fleet.hub(['init', '--yes', '--admin-email', EMAIL, '--admin-password-file', passwordFile,
             '--listen', `127.0.0.1:${port}`, '--load-limit', 'off'])
         hub = fleet.start('hub', [fleet.programs.hub, 'serve'], fleet.hubEnv)
@@ -79,8 +79,9 @@ async function check(fleet, steps, { apk, port }) {
         for (let slot = 1; slot <= slots; slot++) {
             await fleet.write(join(fleet.tokens, String(slot)), await fleet.addHost(`slot-${slot}`))
         }
-        await fleet.setUp({ hub: fleet.origin })
     })
+    await run('setup', 'a baseline names a container image, and worker check finds nothing wrong', { needs: ['tokens'] }, async () =>
+        fleet.setUp({ hub: fleet.origin }))
     await run('refused', 'worker check names an image that is not there, and refuses adb for agents', { needs: ['setup'] }, async () => {
         const other = join(fleet.folder, 'other.json')
         const digest = '0'.repeat(64)
