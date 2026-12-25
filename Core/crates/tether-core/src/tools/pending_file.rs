@@ -3,10 +3,35 @@
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::exec::numbered_names;
+
+const PREFIX: &str = ".tether-";
+const SUFFIX: &str = ".partial";
+/// A file that is being written changes every moment.
+const ABANDONED: Duration = Duration::from_secs(60 * 60);
+
+/// Removes the unfinished files in `folder` of hosts that were killed while they wrote them. They
+/// hold what the person asked to export, credentials included, under a name that nobody sees.
+fn remove_abandoned(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX));
+        let ours = id.is_some_and(|id| Uuid::parse_str(id).is_ok());
+        let untouched = || {
+            let file = entry.metadata().ok().filter(|m| m.is_file())?;
+            file.modified().ok()?.elapsed().ok()
+        };
+        if ours && untouched().is_some_and(|age| age > ABANDONED) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
 
 /// A file being written beside its destination. Until [`finish`](Self::finish) moves it there,
 /// what the destination held stays as it was; dropped before that, the file is removed.
@@ -55,7 +80,8 @@ impl PendingFile {
     }
 
     fn beside(folder: &Path, permissions: Option<Permissions>) -> io::Result<Self> {
-        let path = folder.join(format!(".tether-{}.partial", Uuid::new_v4()));
+        remove_abandoned(folder);
+        let path = folder.join(format!("{PREFIX}{}{SUFFIX}", Uuid::new_v4()));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -215,6 +241,37 @@ mod tests {
         // The link keeps its name.
         assert_eq!(names(folder).len(), 161);
         assert!(!folder.join("a.har").exists());
+    }
+
+    #[test]
+    fn what_a_killed_host_left_is_removed_by_the_next_export() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let partial = |n: u128| format!(".tether-{}.partial", Uuid::from_u128(n));
+        let long_ago = std::time::SystemTime::now() - 2 * ABANDONED;
+        let place = |name: &str, old: bool| {
+            let file = fs::File::create(folder.join(name)).unwrap();
+            if old {
+                file.set_modified(long_ago).unwrap();
+            }
+        };
+        place(&partial(1), true);
+        // Another host may be writing this one, and these are not ours.
+        place(&partial(2), false);
+        place(".tether-notes.partial", true);
+        place("old.har", true);
+        symlink(folder.join("old.har"), folder.join(partial(3))).unwrap();
+
+        write(folder, &folder.join("a.har"), "new").unwrap();
+        let mut left = vec![
+            partial(2),
+            partial(3),
+            ".tether-notes.partial".into(),
+            "a.har".into(),
+            "old.har".into(),
+        ];
+        left.sort();
+        assert_eq!(names(folder), left);
     }
 
     #[test]
