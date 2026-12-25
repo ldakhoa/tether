@@ -102,12 +102,12 @@ export async function until(what, seconds, check, pause = 1000) {
 
 /// Whether a process is one of the helpers that Google's emulator program leaves behind for a
 /// moment: the watchdog of its own end, and the settings it sends with an adb of its own. A worker
-/// points that adb at port 1, where no server can run, so it reaches no device. A name in brackets
-/// is a process that has ended and gives its memory back: `ps` finds no arguments any more.
+/// points that adb at port 1, where no server can run, so it reaches no device.
 export function emulatorHelper(args) {
     return /\/emulator -kill \d+ -sleep \d+$/.test(args) || /\/adb -s emulator-\d+ shell /.test(args) ||
         /^(\S*\/)?adb -L tcp:(localhost:)?1 fork-server server\b/.test(args) ||
-        /<defunct>$/.test(args) || /^\[[^\]/]+\]$/.test(args)
+        // A process that is ending has no arguments any more, and ps puts its name in brackets.
+        /^\[[^\]]+\]( <defunct>)?$/.test(args)
 }
 
 /// The words and names on a screen, from what `device elements` prints.

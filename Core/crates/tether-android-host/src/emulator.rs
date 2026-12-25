@@ -144,6 +144,7 @@ impl Emulator {
             // then stops the emulator properly.
             .process_group(0)
             .kill_on_drop(false);
+        without_core_dumps(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -477,6 +478,25 @@ impl Drop for Emulator {
         if !self.stopped && matches!(self.child.try_wait(), Ok(None)) {
             self.signal(libc::SIGKILL);
         }
+    }
+}
+
+/// Keeps the kernel from writing the program's memory to the disk when it crashes. For an emulator
+/// that is several gigabytes, with whatever its guest held, and until it is written the dead
+/// emulator keeps its ports open and answers nothing.
+fn without_core_dumps(command: &mut Command) {
+    // Linux hands a dump to a program whatever the limit is, except at 1.
+    let bytes = if cfg!(target_os = "linux") { 1 } else { 0 };
+    let limit = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: setrlimit may be called between fork and exec, and `limit` is the closure's own.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_CORE, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
     }
 }
 
@@ -995,6 +1015,17 @@ exec -a "$0" {program} "$0" "$@"
         );
     }
 
+    #[tokio::test]
+    async fn a_crash_leaves_no_copy_of_the_memory() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "ulimit -Sc; ulimit -Hc; kill -SEGV $$"]);
+        without_core_dumps(&mut command);
+        let output = command.output().await.unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "0\n0\n");
+        assert_eq!(output.status.signal(), Some(libc::SIGSEGV));
+        assert!(!output.status.core_dumped());
+    }
+
     #[test]
     fn ports_are_proven_by_the_announcement_and_the_listeners() {
         let announcement = Announcement {
@@ -1178,7 +1209,11 @@ exec -a "$0" {program} "$0" "$@"
             "-grpc 8600",
             "-grpc-use-token",
             "-idle-grpc-timeout 120",
-            "-gpu swiftshader ",
+            if cfg!(target_os = "linux") {
+                "-gpu lavapipe "
+            } else {
+                "-gpu swiftshader "
+            },
         ] {
             assert!(line.contains(part), "{part} in {line}");
         }

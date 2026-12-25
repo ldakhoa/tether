@@ -14,6 +14,10 @@ const WAIT = 'android:id/aerr_wait'
 const flow = (name, ...steps) => `version: 1\nname: ${name}\nsteps:\n${steps.map(step => `  - ${step}\n`).join('')}`
 export const SIGN_IN = flow('Fill in the form', `launch: ${APP}`, 'visible: {label: Sign in, within: 60}',
     'tap: {label: Email}', `type: ${TYPED}`)
+/// What Android says about its keyboard and about programs that do not answer.
+const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
+    'dumpsys input_method | grep -m6 -E "mCurFocusedWindow=|mInputShown=|mBoundToMethod|mCurMethodId=|mVisibleBound"; ' +
+    'logcat -d -t 6000 | grep -iE "Timeout waiting for IME|ANR in|not responding|am_kill|Killing|Force stopping|has died|installPackage|inputmethod.*(Start proc|died)|Fatal signal|FATAL" | cut -c1-200 | tail -n 14'
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
@@ -79,6 +83,34 @@ export async function flows(fleet, steps, { apk }) {
     })
 }
 
+/// Runs a flow on a leased device. When it fails, the error says what the device shows and what
+/// Android wrote about its keyboard, because the worker tells a customer only that a step failed.
+///
+/// On a slow machine Android asks whether to wait for one of its own apps, and that covers the app of
+/// the flow. A customer waits and goes on, so this does too. Returns what was asked.
+export async function runFlow(fleet, name, file) {
+    const notes = []
+    for (let left = 5; ; left--) {
+        try {
+            await fleet.device(name, ['flow', file])
+            return notes
+        } catch (error) {
+            const { text } = await fleet.device(name, ['elements'], { status: null })
+            await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
+            const words = shownWords(text)
+            if (left && words.includes(WAIT)) {
+                await fleet.device(name, ['tap', '--id', WAIT])
+                notes.push(`Android asked, and was told to wait: ${words.join(' | ').slice(0, 300)}`)
+                continue
+            }
+            const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
+                .catch(other => other.message)
+            const screen = (words.join(' | ') || text).slice(0, 700)
+            throw new Error(`${error.message.slice(0, 900)}\non the screen:\n${screen}\nin Android:\n${android.slice(-2200)}`)
+        }
+    }
+}
+
 /// A lease by hand: what the device holds, what it takes, and what it refuses.
 export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
     await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
@@ -94,21 +126,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
-        const notes = []
-        for (let left = 5; ; left--) {
-            try {
-                await fleet.device(name, ['flow', file])
-                break
-            } catch (error) {
-                const { text } = await fleet.device(name, ['elements'], { status: null })
-                await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
-                const words = shownWords(text)
-                if (!left || !words.includes(WAIT)) throw new Error(`${error.message}\non the screen: ${words.join(' | ').slice(0, 1500)}`)
-                // Android on a slow machine asks this about any of its apps. A customer waits, and goes on.
-                await fleet.device(name, ['tap', '--id', WAIT])
-                notes.push(`Android asked about an app that did not respond, and was told to wait: ${words.join(' | ').slice(0, 300)}`)
-            }
-        }
+        const notes = await runFlow(fleet, name, file)
         const { text } = await fleet.device(name, ['elements'])
         assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
         const picture = join(fleet.logs, 'typed.png')
