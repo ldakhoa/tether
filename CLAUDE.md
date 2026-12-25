@@ -45,7 +45,9 @@ a Mac of your own the wrappers cost nothing.
 - Run the CLI and MCP helper from this worktree's `Core/build/` after `make core`. The next
   build can replace executables in the shared target. Keep Swift `.build` and Xcode `Derived`
   local to each worktree.
-- Never run `cargo clean` on the shared cache or delete it. `make clean` keeps it intact.
+- Never run `cargo clean` on the shared cache or delete anything in it by hand. `make clean` keeps
+  it intact. When less than 30 GB is free on the disk, `heavy.sh` trims it with
+  `Scripts/trim-cargo-cache.py`. What a checkout built stays there as long as the checkout exists.
   Once your branch is merged or dropped, remove the worktree you created
   (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
   files and folders you wrote. Leave other sessions' worktrees and files alone.
