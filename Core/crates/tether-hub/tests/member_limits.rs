@@ -77,7 +77,7 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
     let refused = Arc::new(AtomicUsize::new(0));
     let mut flood = Vec::new();
     for _ in 0..1000 {
-        let mut connection = Fleet::view(address).connect().await;
+        let mut connection = Fleet::view(address).connect_and_wait().await;
         let (origin, viewer, refused) = (origin.clone(), viewer.clone(), refused.clone());
         flood.push(tokio::spawn(async move {
             let body = json!({"action":"sign_out_others","current":PASSWORD}).to_string();

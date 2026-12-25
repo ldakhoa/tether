@@ -998,7 +998,7 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   `push_app`/`pull_app` (`name`, `app`, `path` in the app's data folder), `add_media` and
   `install` (`name`; installs need Mac approval; `push_app` asks too). `push_app`, `add_media`
   and `install` are refused while a flow capture is open. A sandboxed simulator refuses
-  `add_media` with `sandbox_media`. The file stays in the hold. Android copies stop at 64 MiB, an
+  `add_media`, and the file stays in the hold. Android copies stop at 64 MiB, an
   `.apk` at 512 MiB, and one hold copies at most 8 GiB to its device. `app` is a plain bundle
   identifier or package name. The files are deleted when the hold ends. Never retry a call whose outcome is unknown, including a
   cancelled change: `list` first. A cancelled `list` or `get` changed nothing. After `install`,

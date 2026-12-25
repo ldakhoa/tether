@@ -419,14 +419,14 @@ fn a_simulator_that_was_not_in_its_sandbox_is_listed_until_one_is() {
     let outside = Some("sandbox_process_outside");
     tell(&mut watch, Event::SimulatorProblem, START, outside, None);
     // Other problems of simulators are in the journal alone.
-    let service = Some("service_not_answering");
+    let service = "service_not_answering";
     let mut other = Detail::mac("studio", Some("Studio Mac"));
     other.more.pool = Some("pool-1".into());
     other.more.baseline = Some("shop@1".into());
     watch.event(
         Event::SimulatorProblem,
         START,
-        &other.clone().reason(service.unwrap()),
+        &other.clone().reason(service),
     );
     let items = list(&mut watch, START + 1, &live(), &facts());
     assert_eq!(kinds(&items), ["simulator.sandbox-failed"]);
@@ -445,7 +445,7 @@ fn a_simulator_that_was_not_in_its_sandbox_is_listed_until_one_is() {
         &mut watch,
         Event::SimulatorRecovered,
         START + 3,
-        service,
+        Some(service),
         None,
     );
     tell(
