@@ -2550,6 +2550,37 @@ that records addresses records it. The hub writes it nowhere.
 | role | "admin"\|"developer"\|"qa"\|"viewer"\|null | The role the account will have; `null` for a shared invitation. |
 | workspace | string | The workspace's name, empty on a hub without accounts. |
 
+### `POST /api/account/check-link`
+
+Checks a personal invitation or a password reset without using it or starting a session.
+The browser sends the fragment in a same-origin JSON request body to keep it out of access logs.
+The hub limits concurrent checks in the same way as sign-in requests.
+
+**Callers:** anyone.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The link is valid for this purpose. |
+| 400 | The body is missing a field or has the wrong shape. |
+| 403 | The link is invalid, expired, used, withdrawn or for a different purpose. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| secret | string | The part after `#` in the personal link. |
+| reset | boolean | True for a password reset, false for a personal invitation. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| valid | boolean | Always true. |
+| role | "admin"\|"developer"\|"qa"\|"viewer"\|null | The invited role, or `null` for a reset. |
+| workspace | string\|null | The workspace name for an invitation, or `null` for a reset. |
+
 ### `POST /api/leave`
 
 Signs this browser out and clears the cookie. Without a session it does nothing. Behind a
