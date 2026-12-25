@@ -463,19 +463,21 @@ async fn a_password_stored_with_less_work_is_stored_again_at_sign_in() {
     std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
     fleet.restart().await;
 
-    let fastest = async |email: &str| {
-        let mut fastest = Duration::MAX;
-        for _ in 0..3 {
-            let fields = json!({"action":"sign_in","email":email,"password":"wrong password"});
-            let started = Instant::now();
-            let answer = account(&fleet, "", fields).await;
-            assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
-            fastest = fastest.min(started.elapsed());
-        }
-        fastest
+    let refusal = async |email: &str| {
+        let fields = json!({"action":"sign_in","email":email,"password":"wrong password"});
+        let started = Instant::now();
+        let answer = account(&fleet, "", fields).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        started.elapsed()
     };
-    let known = fastest("admin@example.com").await;
-    let unknown = fastest("nobody@example.com").await;
+    // Other work on the computer can slow any of these down for a while, so the two kinds take
+    // turns: whatever slows one slows its neighbours, and only the fastest of each count.
+    let (mut known, mut unknown) = (Duration::MAX, Duration::MAX);
+    for round in 0..3 {
+        unknown = unknown.min(refusal(&format!("nobody-{round}@example.com")).await);
+        known = known.min(refusal("admin@example.com").await);
+        unknown = unknown.min(refusal(&format!("nobody-{round}@example.com")).await);
+    }
     assert!(
         known * 2 > unknown,
         "a known account answers in {known:?}, an unknown one in {unknown:?}"

@@ -14,8 +14,17 @@ extension EncoderHookTests {
     struct TouchedSimulatorTests {
         private static let gap = 0.025
 
+        /// Waits until `time`. A sleep can take a virtual Mac several milliseconds longer than asked, so
+        /// the last few pass awake.
+        private func wait(until time: Double) async throws {
+            let sleep = time - CACurrentMediaTime() - 0.005
+            if sleep > 0 { try await Task.sleep(for: .seconds(sleep), tolerance: .zero) }
+            while CACurrentMediaTime() < time {}
+        }
+
         /// Publishes two pictures a tick, 40 ticks a second, and returns how many of them were
-        /// encoded in the usual tick. Ticks that a busy Mac tore apart don't count.
+        /// encoded in the usual tick. Ticks that a busy Mac tore apart don't count, so it goes on
+        /// until there are enough others.
         private func encodedPerTick(
             on display: FakeDisplay, given: borrowing Mutex<[Double]>, touch: (() -> Void)? = nil
         ) async throws -> Int {
@@ -29,19 +38,22 @@ extension EncoderHookTests {
                 display.broadcaster.send(DisplayFrame(surface: picture.surface, sequence: next))
             }
             var ticks: [(at: Double, second: Double, end: Double)] = []
-            for _ in 0..<60 {
+            // The stream looks at the ticks of the last quarter of a second or so.
+            var whole: [(at: Double, second: Double, end: Double)] {
+                ticks.dropFirst(15).filter { $0.second - $0.at < 0.007 && $0.end - $0.at < 0.035 }
+            }
+            let start = ContinuousClock.now
+            while ticks.count < 60 || (whole.count < 10 && ContinuousClock.now - start < .seconds(15)) {
                 let at = CACurrentMediaTime()
                 touch?()
                 publish()
-                try await Task.sleep(for: .milliseconds(3), tolerance: .zero)
+                try await wait(until: at + 0.003)
                 publish()
                 let second = CACurrentMediaTime()
-                try await Task.sleep(for: .seconds(max(0, Self.gap - (second - at))), tolerance: .zero)
+                try await wait(until: at + Self.gap)
                 ticks.append((at, second, CACurrentMediaTime()))
             }
             let times = given.withLock { $0 }
-            // The stream looks at the ticks of the last quarter of a second or so.
-            let whole = ticks.dropFirst(15).filter { $0.second - $0.at < 0.007 && $0.end - $0.at < 0.035 }
             let counts = whole.map { tick in times.count { $0 >= tick.at && $0 < tick.end } }.sorted()
             try #require(counts.count >= 10, "only \(counts.count) even ticks")
             return counts[counts.count / 2]

@@ -7,15 +7,22 @@ import TetherCoreTesting
 /// The demo host's uneven sources (`tether-remote-host --animate --jitter/--bursts/--stamp`), which
 /// the browser benchmark's `jitter-stamped` and `bursts` scenarios measure the page against.
 @Suite struct DemoSourceDeliveryTests {
-    private func collect(from display: FakeDisplay, seconds: Double) async -> [DisplayFrame] {
+    /// What the display shows in `seconds`, and for as much longer as a busy Mac needs to show `count` frames.
+    private func collect(from display: FakeDisplay, seconds: Double, atLeast count: Int = 1) async -> [DisplayFrame] {
         let deadline = ContinuousClock.now + .seconds(seconds)
         let task = Task { () -> [DisplayFrame] in
             var received: [DisplayFrame] = []
-            for await frame in display.frames() { received.append(frame) }
+            for await frame in display.frames() {
+                received.append(frame)
+                if received.count >= count, ContinuousClock.now >= deadline { break }
+            }
             return received
         }
-        try? await Task.sleep(until: deadline, clock: .continuous)
-        task.cancel()
+        let limit = Task {
+            try await Task.sleep(for: .seconds(20))
+            task.cancel()
+        }
+        defer { limit.cancel() }
         return await task.value
     }
 
@@ -23,10 +30,10 @@ import TetherCoreTesting
         let display = FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
         display.startAnimating(framesPerSecond: 60, stampsFrames: true, burstFrames: 3)
         // The first picture is the still one from before the animation.
-        let frames = await collect(from: display, seconds: 1.6).dropFirst()
+        let frames = await collect(from: display, seconds: 1.6, atLeast: 41).dropFirst()
         let statistics = try #require(display.animationStatistics)
         display.stopAnimating()
-        #expect(frames.count >= 40, "\(frames.count) frames in 1.6 s")
+        #expect(frames.count >= 40, "\(frames.count) frames")
         #expect(statistics.burstFrames >= 6, "\(statistics.burstFrames) frames withheld")
         #expect(statistics.longestDelayMicros >= 40_000)
         let sequences = frames.map(\.sequence)
@@ -47,9 +54,9 @@ import TetherCoreTesting
     @Test func stampedJitterKeepsTheTimeEachFrameWasDrawn() async {
         let display = FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
         display.startAnimating(framesPerSecond: 60, jitterMilliseconds: 8, stampsFrames: true)
-        let frames = await collect(from: display, seconds: 0.6).dropFirst()
+        let frames = await collect(from: display, seconds: 0.6, atLeast: 21).dropFirst()
         display.stopAnimating()
-        #expect(frames.count >= 20, "\(frames.count) frames in 0.6 s")
+        #expect(frames.count >= 20, "\(frames.count) frames")
         let drawn = frames.map { $0.sourceTime ?? .nan }
         for (earlier, later) in zip(drawn, drawn.dropFirst()) {
             let interval = (later - earlier) * 60

@@ -8,7 +8,7 @@ import retry_mac as ci
 
 class RetryMac(unittest.TestCase):
     def setUp(self):
-        self.run = dict(id=10, path=".github/workflows/swift.yml", event="pull_request",
+        self.run = dict(id=10, path=".github/workflows/swift.yml", event="pull_request", head_branch="topic",
                         run_attempt=1, status="completed", conclusion="failure",
                         pull_requests=[dict(number=7)], head_sha="abc")
         self.job = dict(id=20, name="macOS checks", labels=["xcode-27"], run_attempt=1,
@@ -23,6 +23,7 @@ class RetryMac(unittest.TestCase):
             "actions/runs/10/attempts/1/jobs?per_page=100": dict(total_count=3, jobs=self.jobs),
             "check-runs/30/annotations": [self.error],
             "pulls/7": self.pr,
+            "git/ref/heads/main": dict(object=dict(sha="abc")),
             "actions/workflows/swift.yml/runs?event=pull_request&head_sha=abc&per_page=1":
                 dict(workflow_runs=[self.run]),
         }
@@ -39,24 +40,39 @@ class RetryMac(unittest.TestCase):
         else:
             return self.responses[path]
 
-    def test_retries_only_that_job_with_backoff_then_stops(self):
+    def test_retries_with_backoff_then_stops(self):
+        for attempt, delay in ci.DELAYS.items():
+            self.run["run_attempt"] = self.job["run_attempt"] = attempt
+            self.responses[f"actions/runs/10/attempts/{attempt}/jobs?per_page=100"] = dict(
+                total_count=3, jobs=self.jobs)
+            self.assertTrue(ci.retry(10, attempt))
+            self.sleep.assert_called_with(delay)
+        self.assertFalse(ci.retry(10, len(ci.DELAYS) + 1))
+        self.assertEqual(self.posts, ["actions/runs/10/rerun-failed-jobs"] * len(ci.DELAYS))
+
+    def test_several_macs_without_a_machine_are_retried_together(self):
+        self.jobs[1] = dict(self.job, id=21, check_run_url="https://example.com/check-runs/31")
+        self.responses["check-runs/31/annotations"] = [self.error]
         self.assertTrue(ci.retry(10, 1))
-        self.sleep.assert_called_once_with(60)
-        self.run["run_attempt"] = self.job["run_attempt"] = 2
-        self.job["id"] = 21
-        self.responses["actions/runs/10/attempts/2/jobs?per_page=100"] = dict(
-            total_count=3, jobs=self.jobs)
-        self.assertTrue(ci.retry(10, 2))
-        self.sleep.assert_called_with(120)
-        self.run["run_attempt"] = self.job["run_attempt"] = 3
-        self.assertFalse(ci.retry(10, 3))
-        self.assertEqual(self.posts, ["actions/jobs/20/rerun", "actions/jobs/21/rerun"])
+        self.assertEqual(self.posts, ["actions/runs/10/rerun-failed-jobs"])
+        self.responses["check-runs/31/annotations"] = []
+        self.assertFalse(ci.retry(10, 1))
+
+    def test_a_push_is_retried_while_it_is_the_head_of_main(self):
+        self.run.update(event="push", head_branch="main", pull_requests=[], path=".github/workflows/core.yml")
+        self.job["labels"] = ["macos-26"]
+        self.responses["actions/workflows/core.yml/runs?event=push&head_sha=abc&per_page=1"] = dict(
+            workflow_runs=[self.run])
+        self.assertTrue(ci.retry(10, 1))
+        self.responses["git/ref/heads/main"] = dict(object=dict(sha="def"))
+        self.assertFalse(ci.retry(10, 1))
+        self.assertEqual(len(self.posts), 1)
 
     def test_never_retries_other_failures_or_manual_cancellations(self):
         for record, changes in (
-            (self.run, dict(event="push", path="other.yml", conclusion="cancelled",
+            (self.run, dict(event="workflow_dispatch", path="other.yml", conclusion="cancelled",
                             status="in_progress", run_attempt=2, pull_requests=[])),
-            (self.job, dict(name="Other", labels=["ubuntu-latest"], runner_id=42,
+            (self.job, dict(labels=["ubuntu-latest"], runner_id=42,
                             steps=[dict(name="Checkout")], run_attempt=2, conclusion="failure")),
             (self.error, dict(annotation_level="notice", path="tests", message="Cancelled")),
             (self.jobs[1], dict(conclusion="failure")),
