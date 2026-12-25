@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 const HOMES = new Set([
     'someone', 'a', 'al', 'another', 'email', 'me', 'other', 'pat', 'patrick', 'pexample', 'some',
     'test', 'tester', 'tester-home', 'x',
-    'Shared', 'ci', 'runner',
+    'Shared', 'ci',
 ])
 
 // Names that nobody can register (RFC 2606 and 6762, and .internal), and made-up ones in use.

@@ -7,7 +7,7 @@ const join = (...parts) => parts.join('')
 
 test('made-up data passes', () => {
     for (const line of [
-        '/Users/someone/Library and /home/runner/work',
+        '/Users/someone/Library and /home/ci/work',
         'file:///Users/someone/x, "/Users/\\(name)/x", /Users/<name>',
         '/test/home/Library/Logs/Tether',
         'someone@example.com, a@b.test, me@mac.local, x@hub.example.com',
