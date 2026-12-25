@@ -272,7 +272,7 @@ Inside [`App/`](../App/Sources):
 - **Frames and 3D Duo**: `DeviceFrameLayers` draws the body, bezels and buttons, and keeps the screen's rounded opening that the picture shows through (see [The drawn device](#the-drawn-device) below). `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
 - **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
 - **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)** sends one event at a time per device. While a delivery is in progress, a new move replaces the last queued move of the same fingers. Presses, releases and keys keep their order. Consecutive Digital Crown turns add up.
-- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick.
+- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick. It also works out the two fingers of a trackpad pinch and of an Option-drag.
 
 ### The drawn device
 

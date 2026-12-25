@@ -195,13 +195,15 @@ fn parse(xml: &str, messages: bool) -> Result<Vec<Test>, &'static str> {
 pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<Value, String> {
     let tests = read(path, parsed.has("share-messages"))?;
     let mut body = metadata(parsed)?;
-    body["flows"] = names(&tests);
+    body["flows"] = list(&tests);
     let run = Run::create(client, body, false).map_err(|(_, message)| message)?;
     publish(run, tests, None)
 }
 
-fn names(tests: &[Test]) -> Value {
-    tests.iter().map(|test| json!({"name":test.name})).collect()
+fn list(tests: &[Test]) -> Value {
+    (tests.iter())
+        .map(|test| json!({"name":test.name,"result":test.result}))
+        .collect()
 }
 
 fn read(path: &str, messages: bool) -> Result<Vec<Test>, String> {
@@ -327,20 +329,16 @@ pub(in crate::flow) struct CommandResult<'a> {
 }
 
 pub(in crate::flow) fn publish_command(
-    Active(run): Active,
+    Active(mut run): Active,
     parsed: &Parsed,
     mut command: CommandResult<'_>,
 ) -> Result<Value, String> {
-    let tests = if let Some(path) = parsed
+    let cases = if let Some(path) = parsed
         .value("junit")
         .filter(|_| command.interruption.is_none())
     {
         match read(path, parsed.has("share-messages")) {
-            Ok(cases) => {
-                run.post("cases", json!({"flows":names(&cases)}))
-                    .map_err(|e| run.abort(&e))?;
-                Some(cases)
-            }
+            Ok(cases) => Some(cases),
             Err(message) => {
                 diagnostic!("Cannot publish test cases: {message}");
                 command.interruption = Some("External suite report unavailable.".into());
@@ -350,7 +348,8 @@ pub(in crate::flow) fn publish_command(
     } else {
         None
     };
-    let tests = tests.unwrap_or_else(|| {
+    let listed = cases.is_some();
+    let mut tests = cases.unwrap_or_else(|| {
         let mut result = json!({"status":"passed","durationMs":command.duration,"steps":[]});
         if command.interruption.is_some() || command.code != 0 {
             result["status"] = json!("failed");
@@ -370,7 +369,39 @@ pub(in crate::flow) fn publish_command(
             result,
         }]
     });
+    add_device(&run, &mut tests, &command);
+    if listed {
+        run.cases(list(&tests)).map_err(|error| run.abort(&error))?;
+    }
     publish(run, tests, Some(command))
+}
+
+/// The case that owns the video of the whole command. Retention is based on it, so that a failing
+/// suite is kept as long as a failure.
+fn clip_index(tests: &[Test]) -> Option<usize> {
+    let first = |status: &str| {
+        tests
+            .iter()
+            .position(|test| test.result["status"] == status)
+    };
+    first("failed").or_else(|| first("passed"))
+}
+
+/// Adds what the results say of the command's device and its video.
+fn add_device(run: &Run, tests: &mut [Test], command: &CommandResult<'_>) {
+    let clip = clip_index(tests).filter(|_| command.video.is_some());
+    for (index, test) in tests.iter_mut().enumerate() {
+        let result = &mut test.result;
+        result["platform"] = json!(command.row.platform);
+        if super::label(&command.row.name) && command.row.name.len() <= 200 {
+            result["deviceName"] = json!(command.row.name);
+        }
+        run.device(result, command.row);
+        if clip == Some(index) {
+            result["videoPending"] = json!(true);
+            result["suiteRecording"] = json!(true);
+        }
+    }
 }
 
 fn publish(
@@ -378,42 +409,21 @@ fn publish(
     tests: Vec<Test>,
     mut command: Option<CommandResult<'_>>,
 ) -> Result<Value, String> {
-    // Retention is based on the owning case. Keep a failing suite under failure retention.
-    let clip_index = tests
-        .iter()
-        .position(|test| test.result["status"] == "failed")
-        .or_else(|| {
-            tests
-                .iter()
-                .position(|test| test.result["status"] == "passed")
-        });
-    let mut failed = 0;
-    let mut skipped = 0usize;
-    for (index, test) in tests.iter().enumerate() {
-        if test.result["status"] == "failed" {
-            failed += 1;
-        }
-        if test.result["status"] == "skipped" {
-            skipped += 1;
-        }
-        let mut result = test.result.clone();
-        if let Some(cmd) = &command {
-            result["platform"] = json!(cmd.row.platform);
-            if super::label(&cmd.row.name) && cmd.row.name.len() <= 200 {
-                result["deviceName"] = json!(cmd.row.name);
+    let count = |status: &str| {
+        (tests.iter())
+            .filter(|test| test.result["status"] == status)
+            .count()
+    };
+    let (failed, skipped) = (count("failed"), count("skipped"));
+    if !run.results_stored {
+        for (index, test) in tests.iter().enumerate() {
+            if let Err(error) = run.result(index, test.result.clone()) {
+                return Err(run.abort(&format!("case {}: {error}", index + 1)));
             }
-            run.device(&mut result, cmd.row);
-            if clip_index == Some(index) && cmd.video.is_some() {
-                result["videoPending"] = json!(true);
-                result["suiteRecording"] = json!(true);
-            }
-        }
-        if let Err(error) = run.result(index, result) {
-            return Err(run.abort(&format!("case {}: {error}", index + 1)));
         }
     }
     let (status, exit) = if let Some(cmd) = command.as_mut() {
-        if let (Some(index), Some(video)) = (clip_index, cmd.video.take())
+        if let (Some(index), Some(video)) = (clip_index(&tests), cmd.video.take())
             && let Err(error) = video.publish(&run.client, &run.id, index)
         {
             diagnostic!(

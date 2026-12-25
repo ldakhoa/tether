@@ -860,11 +860,19 @@ call that says something about such a device answers `409` with `nothing_kept`: 
 and the result of a flow, a screenshot, a video and a `finish` with an `errorMessage`. The hub knows
 the device by `deviceId`, or by what the flow and the run said before. When nobody named a device and
 the account held such a one since the run was made, the call is refused too, and the sentence says to
-name it. Creating a run, its heartbeat, its test cases and a `finish` without a message are taken.
+name it. Creating a run, its heartbeat, its test cases and a `finish` without a message are taken. A
+result sent along with the flows of a new run or with test cases is checked like one posted on its
+own, and when one is refused, the whole call is and nothing of it is stored.
 
 ### `POST /api/v1/runs`
 
 Starts a run. Repeating the call starts another run: nothing in the request names the run.
+
+A flow whose result is already final, such as a skipped one or a finished test case, can bring it
+along, which saves one call for each. The results follow the rules of
+[a result posted on its own](#post-apiv1runsidflowsidx); when one breaks them, the call answers as
+that one would and no run is made. A hub that does not answer `resultsStored` ignored them: post
+each on its own. The whole request may be 1 MiB.
 
 **Callers:** admin, developer, qa, write token.
 
@@ -873,7 +881,7 @@ Starts a run. Repeating the call starts another run: nothing in the request name
 | Status | Meaning |
 | --- | --- |
 | 201 | The run was started. |
-| 400 | No client, no flows or more than 500, a CI link that is not `http` or `https`, or a service tier the hub does not know. |
+| 400 | No client, no flows or more than 500, a CI link that is not `http` or `https`, a service tier the hub does not know, a result with a field out of range, or a result together with `deferredCases`. |
 | 404 | No such build. |
 
 **Body**
@@ -884,6 +892,7 @@ Starts a run. Repeating the call starts another run: nothing in the request name
 | flows | [object] | 1 to 500 flows, in the order they will run. |
 | flows[].name | string | The flow's name, up to 500 characters. |
 | flows[].file | string? | The flow's file, up to 500 characters. |
+| flows[].result | map? | The flow's result when it is already final, with the fields of [`POST /api/v1/runs/:id/flows/:idx`](#post-apiv1runsidflowsidx). Not with `deferredCases`. |
 | buildId | integer? | The build under test. |
 | ci | object? | Where the run happens. |
 | ci.provider | string? | The CI product, up to 50 characters. |
@@ -904,6 +913,7 @@ Starts a run. Repeating the call starts another run: nothing in the request name
 | id | string | The run's id. |
 | deferredCases | boolean? | Present and `true` when the request asked for it. |
 | heartbeat | boolean? | Present and `true` when the request asked for it. |
+| resultsStored | boolean? | Present and `true` when results came with the request. All were stored: none has to be posted again. |
 
 ### `POST /api/v1/runs/:id/heartbeat`
 
@@ -1063,7 +1073,9 @@ The step reports of one run are limited to 8 MiB together (`413`).
 ### `POST /api/v1/runs/:id/cases`
 
 For a run made with `deferredCases`: replaces the one `External command` flow, which must be
-running, with the test cases found. It works once; the second call is refused.
+running, with the test cases found. It works once; the second call is refused. A case can bring its
+result along, as a flow of [a new run](#post-apiv1runs) can. When one is refused, the run keeps
+waiting for its cases.
 
 **Callers:** admin, developer, qa, write token.
 
@@ -1072,7 +1084,7 @@ running, with the test cases found. It works once; the second call is refused.
 | Status | Meaning |
 | --- | --- |
 | 200 | The cases were added. |
-| 400 | None, or more than 500. |
+| 400 | None, more than 500, or a result with a field out of range. |
 | 409 | The run is not waiting for cases. |
 
 **Body**
@@ -1081,12 +1093,14 @@ running, with the test cases found. It works once; the second call is refused.
 | --- | --- | --- |
 | flows | [object] | 1 to 500 cases. |
 | flows[].name | string | The case's name, up to 500 characters. |
+| flows[].result | map? | The flow's result when it is already final, with the fields of [`POST /api/v1/runs/:id/flows/:idx`](#post-apiv1runsidflowsidx). |
 
 **Reply `200`**
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | ok | boolean | Always `true`. |
+| resultsStored | boolean? | Present and `true` when results came with the request. All were stored: none has to be posted again. |
 
 ### `POST /api/v1/runs/:id/flows/:idx/screenshot`
 
