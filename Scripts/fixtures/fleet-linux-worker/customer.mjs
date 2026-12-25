@@ -25,11 +25,11 @@ async function action(fleet, name, inputs) {
     const [output, summary] = ['output', 'summary.md'].map(file => join(folder, file))
     for (const file of [output, summary]) writeFileSync(file, '')
     const done = await fleet.run(['bash', join(REPOSITORY, '.github/actions/fleet-flow/run.sh')], {
-        status: null, seconds: 900, cwd: folder,
+        status: null, seconds: 1500, cwd: folder,
         env: {
             ...fleet.clientEnv, CLIENT: fleet.programs.fleet, FLEET_ORIGIN: fleet.origin,
             CONTROL_TOKEN: fleet.control, WRITER_TOKEN: fleet.writer, UPLOAD: '', BUILD: '', APP_ID: '',
-            PLATFORM: '', LABEL: '', PARALLEL: '1', WORKER_POLICY: 'single_use', QUEUE_SECONDS: '300',
+            PLATFORM: '', LABEL: '', PARALLEL: '1', WORKER_POLICY: 'single_use', QUEUE_SECONDS: '900',
             RETRIES: '0', DASHBOARD_ORIGIN: '', LINK_WORKFLOW: 'false', REQUIRE_REPORT: 'true',
             RUNNER_TEMP: folder, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
             GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567', ...inputs,
@@ -93,7 +93,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
         const notes = []
-        for (let left = 2; ; left--) {
+        for (let left = 5; ; left--) {
             try {
                 await fleet.device(name, ['flow', file])
                 break
@@ -170,7 +170,7 @@ export async function revoked(fleet, steps) {
         const token = await fleet.createToken('Revoked', { write: false, devices: true })
         await fleet.ready(1)
         await fleet.connect('revoked', { token })
-        await fleet.device('revoked', ['elements'], { token })
+        await fleet.answers('revoked', { token })
         const { tokens } = await fleet.json(fleet.hub(['token', 'list', '--json']))
         const { id } = tokens.find(entry => entry.label === 'Revoked')
         await fleet.hub(['token', 'revoke', '--yes', '--', id])

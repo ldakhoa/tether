@@ -112,6 +112,12 @@ export class Fleet {
         return this.client(['device', ...args, '--name', name], options)
     }
 
+    /// Waits until a held device answers with its screen. On a slow machine Android itself can stand
+    /// still for a while, and a single request then fails.
+    answers(name, options) {
+        return until(`the device of ${name} to answer`, 120, () => this.device(name, ['elements'], options))
+    }
+
     connect(name, { seconds = 1200, wait = 120, more = [], ...options } = {}) {
         return this.client(['device', 'connect', name, '--platform', 'android', '--capabilities', 'single_use',
             '--boot', '--wait', String(wait), '--lease-seconds', String(seconds),
