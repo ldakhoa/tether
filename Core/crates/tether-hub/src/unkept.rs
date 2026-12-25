@@ -54,7 +54,9 @@ pub const ROUTES: &[(&str, Decision)] = &[
     // Test runs.
     (
         "POST /api/v1/runs",
-        Taken("Names the client, the build and the flows, no device."),
+        Taken(
+            "Names the client, the build and the flows. A result sent with a flow is checked as one posted alone, see `runs::store_results`.",
+        ),
     ),
     (
         "POST /api/v1/runs/:id/heartbeat",
@@ -62,7 +64,9 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ),
     (
         "POST /api/v1/runs/:id/cases",
-        Taken("Names the test cases, no device."),
+        Taken(
+            "Names the test cases. A result sent with one is checked as one posted alone, see `runs::store_results`.",
+        ),
     ),
     ("POST /api/v1/runs/:id/device", Refused),
     ("POST /api/v1/runs/:id/flows/:idx/start", Refused),

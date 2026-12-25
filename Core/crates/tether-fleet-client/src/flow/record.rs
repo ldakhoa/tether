@@ -8,11 +8,12 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
+use tether_hub_link::refusal::Code;
 use tokio_util::sync::CancellationToken;
 
 use super::{Case, Flow};
 use crate::devices::Row;
-use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
+use crate::http_client::{HttpClient, REQUEST_LIMIT, SCREENSHOT_LIMIT};
 use crate::problem::Problem;
 use crate::remote_connect::RemoteUrl;
 use crate::render;
@@ -140,6 +141,8 @@ struct Run {
     heartbeat: Option<mpsc::Sender<()>>,
     id: String,
     private: bool,
+    /// The hub took the results that were sent with the list of flows.
+    results_stored: bool,
 }
 
 pub(super) fn label(text: &str) -> bool {
@@ -166,6 +169,32 @@ fn description(index: usize, flow: &Flow, private: bool) -> Value {
         }
     }
     entry
+}
+
+/// The report of a flow that does not run.
+fn skipped(case: &Case) -> Value {
+    json!({
+        "status": case.status, "durationMs": case.duration_ms, "steps": [],
+        "skipReason": case.skip_reason,
+    })
+}
+
+/// Takes the results out of a list of flows. Returns whether there were any.
+fn drop_results(body: &mut Value) -> bool {
+    let mut dropped = false;
+    for flow in body["flows"].as_array_mut().into_iter().flatten() {
+        dropped |= (flow.as_object_mut()).is_some_and(|flow| flow.remove("result").is_some());
+    }
+    dropped
+}
+
+/// A list of flows as the hub takes it: without the results when they make it too large. Each is
+/// then posted on its own.
+fn fitted(mut body: Value) -> Value {
+    if body.to_string().len() > REQUEST_LIMIT {
+        drop_results(&mut body);
+    }
+    body
 }
 
 pub(super) fn filter_build(
@@ -277,9 +306,17 @@ impl Run {
         private: bool,
     ) -> Result<Self, (Reporting, String)> {
         body["heartbeat"] = json!(true);
-        let bytes = client
-            .post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)
-            .map_err(|error| (Reporting::after(&error), error.into()))?;
+        body = fitted(body);
+        let send = |body: &Value| {
+            client.post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)
+        };
+        let bytes = match send(&body) {
+            // The hub cannot tell yet which device the results are about. It may once a flow
+            // has started, so they are posted one by one.
+            Err(error) if error.is(Code::NothingKept) && drop_results(&mut body) => send(&body),
+            sent => sent,
+        }
+        .map_err(|error| (Reporting::after(&error), error.into()))?;
         let failed = |message: &str| (Reporting::Failed, message.to_owned());
         let response: Value =
             serde_json::from_slice(&bytes).map_err(|_| failed("invalid JSON response"))?;
@@ -292,6 +329,7 @@ impl Run {
             heartbeat: None,
             id: id.to_owned(),
             private,
+            results_stored: response["resultsStored"] == true,
         };
         if body["deferredCases"] == true && response["deferredCases"] != true {
             return Err(failed(&run.abort(
@@ -337,7 +375,14 @@ impl Run {
         format!("Run {} {state}: {message}", self.id)
     }
 
-    fn post(&self, suffix: &str, body: Value) -> Result<(), String> {
+    /// Replaces the external command with its test cases and, if the hub takes them, results.
+    fn cases(&mut self, flows: Value) -> Result<(), String> {
+        let response = self.post("cases", fitted(json!({"flows": flows})))?;
+        self.results_stored = response["resultsStored"] == true;
+        Ok(())
+    }
+
+    fn post(&self, suffix: &str, body: Value) -> Result<Value, String> {
         let path = format!("{RUNS}/{}/{suffix}", self.id);
         let bytes = self
             .client
@@ -354,7 +399,7 @@ impl Run {
         let response =
             self.client
                 .post_hub_bytes(&path, bytes, "application/json", StatusCode::OK)?;
-        Self::acknowledge(&response)
+        Self::acknowledge(&response).map(drop)
     }
 
     fn upload(&self, index: usize, image: Vec<u8>, mime: &'static str) -> Result<(), String> {
@@ -362,10 +407,10 @@ impl Run {
         let bytes = self
             .client
             .post_hub_bytes(&path, image, mime, StatusCode::OK)?;
-        Self::acknowledge(&bytes)
+        Self::acknowledge(&bytes).map(drop)
     }
 
-    fn acknowledge(bytes: &[u8]) -> Result<(), String> {
+    fn acknowledge(bytes: &[u8]) -> Result<Value, String> {
         let response: Value = serde_json::from_slice(bytes).map_err(|_| "invalid JSON response")?;
         if response["ok"] != true {
             return Err("missing acknowledgement".into());
@@ -375,7 +420,7 @@ impl Run {
                 "live view not linked to the run; check that both tokens belong to the same member"
             );
         }
-        Ok(())
+        Ok(response)
     }
 
     fn device(&self, body: &mut Value, device: &Row) {
@@ -393,6 +438,7 @@ impl Recording {
     pub fn begin(
         parsed: &Parsed,
         flows: &[Flow],
+        cases: &[Case],
         token: Option<&str>,
         private: bool,
         tier: Option<&tether_hub_link::agent::services::ServiceTier>,
@@ -466,10 +512,14 @@ impl Recording {
         if let Some(tier) = tier {
             body["serviceTier"] = json!(tier);
         }
-        body["flows"] = flows
-            .iter()
-            .enumerate()
-            .map(|(index, flow)| description(index, flow, private))
+        body["flows"] = (flows.iter().zip(cases).enumerate())
+            .map(|(index, (flow, case))| {
+                let mut entry = description(index, flow, private);
+                if case.status == "skipped" {
+                    entry["result"] = skipped(case);
+                }
+                entry
+            })
             .collect();
         let mut recording = Self {
             ci,
@@ -608,6 +658,14 @@ impl Recording {
         let Some(run) = self.active() else {
             return;
         };
+        if case.status == "skipped" {
+            if !run.results_stored
+                && let Err(message) = run.result(index, skipped(case))
+            {
+                self.error("report flow", message);
+            }
+            return;
+        }
         let private = self.private();
         let steps: Vec<_> = case.steps.iter().enumerate().map(|(index, step)| {
             let mut entry = json!({"index":index, "name":step.name, "status":step.status, "durationMs":step.duration_ms});
@@ -660,9 +718,6 @@ impl Recording {
             ) {
                 body["platform"] = json!(device.platform);
             }
-        }
-        if case.status == "skipped" {
-            body["skipReason"] = json!(case.skip_reason);
         }
         if let Some(problem) = &case.problem {
             body["failureKind"] = json!(problem.kind);
@@ -802,6 +857,7 @@ mod tests {
             heartbeat: None,
             id: "00000000-0000-4000-8000-00000000a001".into(),
             private: true,
+            results_stored: false,
         };
         let client = Arc::downgrade(&run.client);
         let path = format!("POST {RUNS}/{}/heartbeat HTTP/1.1", run.id);
@@ -872,6 +928,7 @@ mod tests {
             heartbeat: None,
             id: "00000000-0000-4000-8000-00000000a001".into(),
             private: false,
+            results_stored: false,
         };
         let steps = (0..10_000).map(|index|json!({"index":index,"name":"long_press","durationMs":1200,"status":"passed","reach":"verified","effect":"observed"})).collect::<Vec<_>>();
         let body = json!({"steps":steps,"durationMs":12000000,"status":"passed"});

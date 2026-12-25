@@ -2529,7 +2529,7 @@ fn runs() -> Vec<Route> {
             .json(json!({"client": "script", "deferredCases": true, "flows": [{"name": "External command"}]}))
             .save("run_b", "/id")
             .call(Qa, "/api/v1/runs", 201)
-            .json(json!({"client": "other", "flows": [{"name": "Smoke"}]}))
+            .json(json!({"client": "other", "flows": [{"name": "Smoke"}, {"name": "Slow", "result": {"status": "skipped", "skipReason": "tag-filter", "durationMs": 0, "steps": []}}]}))
             .save("run_c", "/id"),
         Route::new("DELETE /api/v1/builds/:id")
             .call(Admin, "/api/v1/builds/{build}", 409),
@@ -2592,7 +2592,7 @@ fn runs() -> Vec<Route> {
             .call(WriteToken, "/api/v1/runs/{run_b}/cases", 400)
             .json(json!({"flows": []}))
             .call(WriteToken, "/api/v1/runs/{run_b}/cases", 200)
-            .json(json!({"flows": [{"name": "Open the app"}, {"name": "Sign in"}]}))
+            .json(json!({"flows": [{"name": "Open the app"}, {"name": "Sign in", "result": {"status": "passed", "durationMs": 900, "steps": []}}]}))
             .call(WriteToken, "/api/v1/runs/{run_b}/cases", 409)
             .json(json!({"flows": [{"name": "Open the app"}, {"name": "Sign in"}]})),
         Route::new("POST /api/v1/runs/:id/flows/:idx/screenshot")
