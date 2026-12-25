@@ -37,10 +37,14 @@ use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::{Baseline, Platform};
 use tether_hub_link::lease::Feature;
+use tether_service::wsl::Machine;
 
 use config::{Limits, Started, WorkersFile};
 use learn::Learned;
 use slots::State;
+
+use crate::doctor::{Check, Status};
+use crate::wsl;
 
 const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options]
 
@@ -548,19 +552,49 @@ fn not_allowed(file: &WorkersFile, id: &str, platform: &str) -> Option<String> {
 /// with the disk of the state folder, and a state folder short enough for the adb socket in it.
 fn own_worker_checks(file: &WorkersFile, problems: &mut Vec<String>, warnings: &mut Vec<String>) {
     problems.extend(too_deep_for_adb(file));
+    for line in machine_checks(file) {
+        match line.status {
+            Status::Ok => {}
+            Status::Warning => warnings.push(line.message),
+            Status::Fail => problems.push(line.message),
+        }
+    }
+}
+
+/// The lines of `doctor android --serve` for this file, and on a Windows PC whether its folders and
+/// its devices have the place they need.
+fn machine_checks(file: &WorkersFile) -> Vec<Check> {
     // Disk space is read where the folder will be, also before `setup` has made it.
     let folder = file
         .state
         .ancestors()
         .find(|folder| folder.is_dir())
         .unwrap_or(Path::new("/"));
-    for line in crate::android::Sdk::locate().serve_checks(folder) {
-        match line.status {
-            crate::doctor::Status::Ok => {}
-            crate::doctor::Status::Warning => warnings.push(line.message),
-            crate::doctor::Status::Fail => problems.push(line.message),
-        }
+    let root = Path::new("/");
+    let mut lines = crate::android::Sdk::locate().serve_checks(folder);
+    lines.extend(
+        wsl::folder_problem(root, file)
+            .map(|problem| Check::new("serve_wsl", Status::Fail, problem)),
+    );
+    if wsl::distribution(root).is_some() {
+        lines.extend(wsl::memory(&file.limits, host::read(folder).memory_gb));
     }
+    lines
+}
+
+/// What `doctor workers` adds on a Windows PC: whatever of the machine keeps this pool from
+/// working. Nothing elsewhere, and nothing for a file that cannot be read, which has its own line.
+pub(crate) fn wsl_checks(path: &Path) -> Vec<Check> {
+    if Machine::read(Path::new("/")).wsl.is_none() {
+        return Vec::new();
+    }
+    let Ok(file) = WorkersFile::load(path) else {
+        return Vec::new();
+    };
+    machine_checks(&file)
+        .into_iter()
+        .filter(|line| line.id == "serve_wsl" || line.status != Status::Ok)
+        .collect()
 }
 
 /// What offering adb costs on a machine that cannot close an emulator's way to the machine from
@@ -681,6 +715,9 @@ fn slot_marker_warnings(file: &WorkersFile) -> Vec<String> {
 
 fn setup(path: &Path, json: bool) -> Result<i32, String> {
     let mut file = WorkersFile::load(path)?;
+    if let Some(refusal) = wsl::refusal(Path::new("/"), &file) {
+        return Err(refusal);
+    }
     let mut created = Vec::new();
     let mut note = |what: String, made: bool| {
         if made {

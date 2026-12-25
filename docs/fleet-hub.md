@@ -559,6 +559,15 @@ serves, from the root of a checkout:
 docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
 ```
 
+For releases after 0.7.0, check whether the maintainer has published the image for x86_64 and
+arm64 at `ghcr.io/ldakhoa/tether-hub`. If available, pull your version and give it the short
+name the commands below use.
+
+```sh
+docker pull ghcr.io/ldakhoa/tether-hub:0.8.0   # the release
+docker tag ghcr.io/ldakhoa/tether-hub:0.8.0 tether-hub
+```
+
 The image has the hub, the page, their licenses and the C runtime, and no shell or package
 manager. It runs as an unprivileged user (65532), keeps its state in the volume
 `/var/lib/tether-hub`, listens on port 48640 on every address of the container, and checks its

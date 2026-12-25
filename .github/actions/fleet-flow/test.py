@@ -1,12 +1,17 @@
+import functools
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
+import textwrap
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -368,6 +373,115 @@ exit 0
                 for word in words:
                     self.assertIn(word, self.public)
                 self.assertNotIn('no hub run was created', self.public)
+
+
+class Files(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def prepare_step():
+    """The script of the action's first step, as the runner would run it."""
+    text = SCRIPT.with_name('action.yml').read_text()
+    step = text.split('- name: Prepare Fleet client', 1)[1].split('- name: Run flows', 1)[0]
+    return textwrap.dedent(step.split('      run: |\n', 1)[1])
+
+
+class ReleaseClient(unittest.TestCase):
+    """install: release, against a folder served like a release's downloads."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / 'releases' / 'v9.9.9').mkdir(parents=True)
+        (self.root / 'bin').mkdir()
+        (self.root / 'temp').mkdir()
+        # A client on PATH that a failed download must never fall back to.
+        self.program(self.root / 'bin' / 'tether-fleet', '#!/bin/sh\necho tether-fleet 0.0.1\n')
+        self.program(self.root / 'bin' / 'jq', '#!/bin/sh\nexit 0\n')
+        self.program(self.root / 'bin' / 'uname',
+                     '#!/bin/sh\nif [ "$1" = -s ]; then echo "$SYSTEM"; else echo "$MACHINE"; fi\n')
+        handler = functools.partial(Files, directory=str(self.root / 'releases'))
+        self.server = HTTPServer(('127.0.0.1', 0), handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.digests = {arch: self.archive(arch, f'echo tether-fleet 9.9.9 {arch} >&2; echo tether-fleet 9.9.9')
+                        for arch in ('x86_64', 'aarch64')}
+
+    def program(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def archive(self, arch, script, member='bin/tether-fleet'):
+        data = ('#!/bin/sh\n' + script + '\n').encode()
+        path = self.root / 'releases' / 'v9.9.9' / f'tether-fleet-9.9.9-{arch}-unknown-linux-musl.tar.gz'
+        with tarfile.open(path, 'w:gz') as archive:
+            entry = tarfile.TarInfo(member)
+            entry.size, entry.mode = len(data), 0o755
+            archive.addfile(entry, io.BytesIO(data))
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def prepare(self, **given):
+        output = self.root / 'output'
+        output.write_text('')
+        env = dict(PATH=f'{self.root / "bin"}:{os.environ["PATH"]}', HOME=self.root,
+                   RUNNER_TEMP=self.root / 'temp', GITHUB_OUTPUT=output, GITHUB_ACTION_PATH=SCRIPT.parent,
+                   INSTALL_CLIENT='release', RELEASE_VERSION='9.9.9', RELEASE_SHA256=self.digests['x86_64'],
+                   RELEASE_BASE=f'http://127.0.0.1:{self.server.server_port}', SYSTEM='Linux', MACHINE='x86_64')
+        env.update(given)
+        result = subprocess.run(['bash', '-c', prepare_step()], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=30)
+        return result, output.read_text()
+
+    def test_the_archive_of_the_runners_processor_is_downloaded_and_used(self):
+        for machine, arch, version in [('x86_64', 'x86_64', '9.9.9'), ('aarch64', 'aarch64', 'v9.9.9'),
+                                       ('arm64', 'aarch64', '9.9.9')]:
+            with self.subTest(machine=machine):
+                result, output = self.prepare(MACHINE=machine, RELEASE_VERSION=version,
+                                              RELEASE_SHA256=self.digests[arch].upper())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                client = Path(output.removeprefix('client=').strip())
+                self.assertTrue(client.is_relative_to(self.root / 'temp'), output)
+                self.assertIn(f'tether-fleet 9.9.9 {arch}', result.stderr)
+
+    def refused(self, words, **given):
+        result, output = self.prepare(**given)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output, '')
+        self.assertIn(words, result.stderr)
+
+    def test_an_archive_that_is_not_the_one_named_is_never_unpacked(self):
+        self.refused('does not have the SHA-256', RELEASE_SHA256=self.digests['aarch64'])
+        path = next((self.root / 'releases' / 'v9.9.9').glob('*x86_64*'))
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 1
+        path.write_bytes(data)
+        self.refused('does not have the SHA-256')
+        self.assertEqual(list((self.root / 'temp').glob('*/bin')), [])
+
+    def test_a_missing_release_or_a_wrong_archive_fails_without_another_client(self):
+        self.refused('Could not download', RELEASE_VERSION='9.9.8')
+        self.refused('is not tether-fleet 9.9.9', RELEASE_SHA256=self.archive('x86_64', 'echo tether-fleet 9.9.8'))
+        self.refused('holds no bin/tether-fleet', RELEASE_SHA256=self.archive('x86_64', ':', member='tether-fleet'))
+
+    def test_inputs_and_runners_it_cannot_serve_are_refused(self):
+        for version in ['', 'latest', '9.9', '9.9.9-rc1', '9.9.9/../..', '9.9.9\n', '$(touch injected)']:
+            self.refused('version must name a release', RELEASE_VERSION=version)
+        for digest in ['', 'abc', 'g' * 64, self.digests['x86_64'] + '  -']:
+            self.refused('sha256 must be', RELEASE_SHA256=digest)
+        self.refused('Linux runners only', SYSTEM='Darwin')
+        self.refused('x86_64 and arm64', MACHINE='riscv64')
+        self.assertFalse((self.root / 'injected').exists())
+
+    def test_the_other_values_of_install_stay_and_take_no_release(self):
+        result, output = self.prepare(INSTALL_CLIENT='false', RELEASE_VERSION='', RELEASE_SHA256='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, f'client={self.root / "bin" / "tether-fleet"}\n')
+        self.refused('go with install: release', INSTALL_CLIENT='false')
+        self.refused('install must be true, false or release', INSTALL_CLIENT='yes',
+                     RELEASE_VERSION='', RELEASE_SHA256='')
 
 
 if __name__ == '__main__':
