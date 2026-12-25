@@ -144,7 +144,8 @@ final class MirrorNSView: NSView {
     /// and the model has loaded. Tests hand in their own.
     var foldableModelSource: @MainActor () -> FoldableModel? = { FoldableModelStore.shared.instance() }
     /// Whether the person asked for less motion (System Settings ▸ Accessibility): the device then
-    /// turns, folds and zooms at once.
+    /// turns, folds and zooms at once. The short fade between a foldable's two screens stays: it
+    /// moves nothing, and without it the screen is dark until the model has drawn the other one.
     var reducesMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Whether the model of a foldable moves only when `advanceModel(by:)` steps it, rather than
     /// with the screen's frames: for drawing the mirror offscreen, frame by frame. Set it before
@@ -316,9 +317,7 @@ final class MirrorNSView: NSView {
         // A foldable swaps one live display for the other when it folds: fade between the two
         // devices instead of jumping.
         if display != nil, self.display != nil {
-            if !reducesMotion() {
-                frameLayers.container.add(Self.displayChangeTransition(), forKey: "displayChange")
-            }
+            frameLayers.container.add(Self.displayChangeTransition(), forKey: "displayChange")
             displayChangedAt = .now
             frameLayers.container.removeAnimation(forKey: "rotation")
             // On the model, the half carrying the display left keeps its last picture while it
@@ -537,11 +536,9 @@ final class MirrorNSView: NSView {
     private func openingPreviewChanged() {
         shape = nil
         lastFoldingAt = .now
-        if !reducesMotion() {
-            let transition = Self.displayChangeTransition()
-            transition.duration = Self.openingPreviewFade
-            frameLayers.container.add(transition, forKey: "displayChange")
-        }
+        let transition = Self.displayChangeTransition()
+        transition.duration = Self.openingPreviewFade
+        frameLayers.container.add(transition, forKey: "displayChange")
         frameLayers.container.removeAnimation(forKey: "rotation")
         // The device is drawn at the same scale open or closed (see `fitCanvas`), so the window
         // stays as it is.
