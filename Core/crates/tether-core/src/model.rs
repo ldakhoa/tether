@@ -940,15 +940,6 @@ pub struct EncodedScreenshot {
     pub scale: f64,
 }
 
-impl EncodedScreenshot {
-    pub fn native_pixel_size(&self) -> (u32, u32) {
-        (
-            (self.point_size.width * self.scale).round() as u32,
-            (self.point_size.height * self.scale).round() as u32,
-        )
-    }
-}
-
 // MARK: Diagnostics
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
