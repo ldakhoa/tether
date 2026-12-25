@@ -32,7 +32,9 @@ const UNLISTED: &str = "The hub does not list the held device any more, so it wa
 const UNDESCRIBED: &str =
     "The hub does not say enough about the held device to ask for another one like it.";
 
-/// The first and the longest pause between two looks at the hub's list.
+/// The usual and the longest pause between two looks at the hub's list. The pause grows after the hub
+/// refused a booking, because every refused one counts toward the account's hourly quota, and
+/// shrinks again with each look that led to none.
 const PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
@@ -143,6 +145,26 @@ fn may_pass(problem: &Problem) -> bool {
     )
 }
 
+/// How long to wait before the next look, after a pause of `pause`.
+fn next_pause(pause: Duration, refused: bool) -> Duration {
+    if refused {
+        (pause * 2).min(LONGEST_PAUSE)
+    } else {
+        (pause / 2).max(PAUSE)
+    }
+}
+
+/// Whether `problem` says that the hub could not be asked at this moment, as while it restarts.
+fn out_of_reach(problem: &Problem) -> bool {
+    match problem.status {
+        Some(status) => matches!(status, 502..=504),
+        None => matches!(
+            problem.code(),
+            Some(Code::HubUnreachable | Code::ConnectionLost)
+        ),
+    }
+}
+
 fn rows(client: &HttpClient) -> Result<Vec<Value>, Problem> {
     let mut page = library::page(client, "/api/v1/devices")?;
     match page["items"].take() {
@@ -161,7 +183,8 @@ fn cancelled() -> Problem {
 /// Reserves another disposable device like `held`. Nothing happens to `held`.
 ///
 /// Another one is booked only while the list shows a free one, so a long wait does not fill the
-/// hub's list of bookings with refused ones.
+/// hub's list of bookings with refused ones. The first look has to succeed. A later one that does
+/// not reach the hub is made again until the time is up.
 pub(crate) fn reserve(
     client: &HttpClient,
     held: &str,
@@ -171,6 +194,7 @@ pub(crate) fn reserve(
     let deadline = Instant::now() + asked.wait;
     let mut pause = PAUSE;
     let mut listed = rows(client)?;
+    let mut unasked = None;
     let row = (listed.iter().find(|row| row["sessionId"] == held))
         .ok_or_else(|| Problem::new(Code::NoSuchDevice, UNLISTED))?;
     let wanted = like(row, asked)?;
@@ -181,22 +205,27 @@ pub(crate) fn reserve(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
+        let mut refused = false;
         if listed.iter().any(|row| free(row, held, &wanted, &read)) {
             match book(client, &wanted, asked, cancel) {
-                Err(problem) if may_pass(&problem) => {}
+                Err(problem) if may_pass(&problem) => refused = true,
                 result => return result,
             }
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Problem::new(Code::DeviceBusy, NONE_FREE));
+            return Err(unasked.unwrap_or_else(|| Problem::new(Code::DeviceBusy, NONE_FREE)));
         }
+        pause = next_pause(pause, refused);
         sleep(pause.min(left), cancel);
-        pause = (pause * 2).min(LONGEST_PAUSE);
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        listed = rows(client)?;
+        (listed, unasked) = match rows(client) {
+            Ok(rows) => (rows, None),
+            Err(problem) if out_of_reach(&problem) => (Vec::new(), Some(problem)),
+            Err(problem) => return Err(problem),
+        };
     }
 }
 
@@ -343,6 +372,77 @@ mod tests {
             different[field] = other;
             assert!(!fits(&different), "{field}");
         }
+    }
+
+    #[test]
+    fn the_pause_grows_after_a_refusal_and_shrinks_step_by_step() {
+        assert_eq!(next_pause(PAUSE, false), PAUSE);
+        let mut pause = PAUSE;
+        for seconds in [4, 8, 15, 15] {
+            pause = next_pause(pause, true);
+            assert_eq!(pause, Duration::from_secs(seconds));
+        }
+        for millis in [7500, 3750, 2000, 2000] {
+            pause = next_pause(pause, false);
+            assert_eq!(pause, Duration::from_millis(millis));
+        }
+    }
+
+    /// A hub on loopback that gives each request the next of `answers`: a status and a body.
+    fn hub(answers: Vec<(&'static str, String)>) -> (HttpClient, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (status, body) in answers {
+                let mut reader = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                let length = body.len();
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            }
+        });
+        let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn a_look_that_does_not_reach_the_hub_does_not_end_the_wait() {
+        let held = row("A");
+        let id = held["sessionId"].as_str().unwrap();
+        let list = || ("200 OK", json!({"items": [held]}).to_string());
+        let down = || ("503 Service Unavailable", String::new());
+        let refused = || ("401 Unauthorized", String::new());
+        let wait = |answers, millis| {
+            let (client, server) = hub(answers);
+            let asked = Asked {
+                wait: Duration::from_millis(millis),
+                ..Asked::default()
+            };
+            let problem = reserve(&client, id, &asked, &CancellationToken::new())
+                .err()
+                .unwrap();
+            server.join().unwrap();
+            problem
+        };
+        // The look after the failed one finds the hub again, and still no free device.
+        assert_eq!(
+            wait(vec![list(), down(), list()], 3000).message(),
+            NONE_FREE
+        );
+        // The last look says why nothing was found.
+        assert_eq!(wait(vec![list(), down()], 100).status, Some(503));
+        // The first look, and a refusal, end the wait at once.
+        assert_eq!(wait(vec![down()], 60_000).status, Some(503));
+        assert_eq!(wait(vec![list(), refused()], 100).status, Some(401));
     }
 
     #[test]
