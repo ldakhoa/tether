@@ -15,7 +15,7 @@ class MacScheduling(unittest.TestCase):
         return [job["name"] for job in ci.mac_jobs(event, list(paths))[0]]
 
     def test_a_pull_request_splits_app_and_packages_and_leaves_the_rest_for_the_merge(self):
-        for path in ("Core/Cargo.lock", "Packages/TetherCore/Sources/A.swift", "Fleet/Web/a.js", "Makefile",
+        for path in ("Core/Cargo.lock", "Packages/TetherCore/Sources/A.swift", "Makefile",
                      ".github/workflows/swift.yml", "Scripts/build-standalone.sh"):
             jobs, _, _ = ci.mac_jobs("pull_request", [path])
             self.assertEqual([(job["app"], job["packages"]) for job in jobs],
@@ -26,6 +26,8 @@ class MacScheduling(unittest.TestCase):
         for paths, expected in ((["docs/cli.md", "Core/crates/x/tests/a.rs"], []),
                                 (["App/Sources/Pane.swift"], [("macOS app", "none")]),
                                 (["Core/crates/tether-cli/skill/tether/SKILL.md"], [("macOS app", "none")]),
+                                (["Core/crates/tether-hub/src/http.rs", "Core/crates/tether-cli/src/watch.rs"], []),
+                                (["Fleet/Web/src/page.tsx"], [("Swift packages", "all")]),
                                 (["Packages/TetherCore/Tests/A.swift"], [("Swift packages", "all")])):
             jobs, _, _ = ci.mac_jobs("pull_request", paths)
             self.assertEqual([(job["name"], job["packages"]) for job in jobs], expected, paths)
@@ -142,7 +144,9 @@ class Selection(unittest.TestCase):
     def test_linux_checks_need_no_mac(self):
         files = [".github/workflows/core.yml", ".github/actions/fleet-flow/run.sh",
                  "Tools/tether-middleware/src/index.mjs", "Scripts/fixtures/test_flow_simulator.py",
-                 "Scripts/fixtures/fleet-listening.test.mjs"]
+                 "Scripts/fixtures/fleet-listening.test.mjs", ".github/workflows/fleet-image.yml",
+                 "Fleet/Tests/hub.mjs", "Core/crates/tether-hub/web/index.html", "Core/README.md",
+                 "Tools/tether-distribution/hub/Dockerfile", "Packages/TetherRemote/Tests/Web/a.test.ts"]
         self.assertEqual(self.targets(*files), [])
         self.assertEqual(self.targets(*files, "App/Sources/Pane.swift"), ["app"])
         self.assertEqual(self.targets(*files, "Packages/TetherCore/Tests/A.swift"), ["packages"])
@@ -150,9 +154,6 @@ class Selection(unittest.TestCase):
 
     def test_docs_and_rust_integration_tests_need_no_swift_runner(self):
         self.assertEqual(self.targets("README.md", "docs/cli.md", "Core/crates/x/tests/a.rs"), [])
-
-    def test_app_only(self):
-        self.assertEqual(self.targets("App/Sources/Pane.swift", "README.md"), ["app"])
 
     def test_test_only_does_not_spread_to_consumers(self):
         files = ["Packages/TetherCore/Tests/A.swift"]
@@ -162,8 +163,9 @@ class Selection(unittest.TestCase):
 
     def test_unknown_or_missing_inputs_run_everything(self):
         for files in ([], ["Makefile"], ["Packages/Removed/Sources/A.swift"],
-                      ["Packages/TetherCore/Package.swift"], ["Fleet/Web/page.js"],
-                      ["Packages/TetherRemote/Web/src/app.ts"], ["Scripts/build-core.sh"]):
+                      ["Packages/TetherCore/Package.swift"], ["Core/Cargo.toml"], ["Tools/new/tool.py"],
+                      ["Core/crates/tether-new/src/lib.rs"], [".github/workflows/swift.yml"],
+                      ["Scripts/build-core.sh"]):
             self.assertEqual(self.targets(*files), ["app", "packages"])
             self.assertEqual(ci.select(files)[1], {"*"})
 
@@ -176,10 +178,18 @@ class Selection(unittest.TestCase):
         with patch.object(ci, "dependencies", return_value=graph):
             self.assertEqual(ci.affected(sources, tests), ["TetherAgent", "TetherCore", "TetherRemote"])
 
-    def test_rust_changes_cover_both_ffi_consumers(self):
-        app, sources, _ = ci.select(["Core/crates/tether-core/src/ax_refs.rs"])
-        self.assertTrue(app)
-        self.assertEqual(sources, {"TetherAgent", "TetherRemote"})
+    def test_rust_changes_reach_the_packages_that_link_the_crate(self):
+        for crate, expected in (("tether-core", {"TetherAgent"}), ("tether-hub-link", {"TetherAgent"}),
+                                ("tether-remote", {"TetherRemote"}), ("tether-h264-wasm", {"TetherRemote"}),
+                                ("uniffi-bindgen-swift", {"TetherAgent", "TetherRemote"}),
+                                ("tether-hub", set()), ("tether-fleet", set()), ("tether-mcp", set())):
+            for file in ("src/lib.rs", "Cargo.toml"):
+                app, sources, _ = ci.select([f"Core/crates/{crate}/{file}"])
+                self.assertEqual((app, sources), (bool(expected), expected), crate)
+
+    def test_the_bundled_page_is_tested_by_the_package_that_serves_it(self):
+        for path in ("Fleet/Web/page.js", "Packages/TetherRemote/Web/src/app.ts", "Packages/TetherWebShared/a.ts"):
+            self.assertEqual(ci.select([path]), (False, set(), {"TetherRemote"}))
 
     @patch("sys.stdout", new_callable=io.StringIO)
     def test_missing_or_broken_graph_falls_back_to_the_full_suite(self, output):
