@@ -553,7 +553,8 @@ export function Stage({
       {mode === null && unlockButton}
       <p id="stage-hint" className="visually-hidden">
         Click or touch the screen to tap. Pinch on a trackpad, or hold Option while dragging, to
-        pinch. While the screen has focus, typing and pasting go to the device; Tab moves on.
+        pinch; hold Shift too to move both fingers together. While the screen has focus, typing and
+        pasting go to the device; Tab moves on.
       </p>
     </div>
   );
