@@ -105,7 +105,9 @@ export async function until(what, seconds, check, pause = 1000) {
 /// points that adb at port 1, where no server can run, so it reaches no device.
 export function emulatorHelper(args) {
     return /\/emulator -kill \d+ -sleep \d+$/.test(args) || /\/adb -s emulator-\d+ shell /.test(args) ||
-        /^(\S*\/)?adb -L tcp:(localhost:)?1 fork-server server\b/.test(args) || /<defunct>$/.test(args)
+        /^(\S*\/)?adb -L tcp:(localhost:)?1 fork-server server\b/.test(args) ||
+        // A process that is ending has no arguments any more, and ps puts its name in brackets.
+        /^\[[^\]]+\]( <defunct>)?$/.test(args)
 }
 
 export function final(message) {
