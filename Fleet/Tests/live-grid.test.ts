@@ -44,3 +44,11 @@ test('Grid redacts extra fields and never mistakes a quiet screen for a failure'
   assert.equal(items.size, 100);
   assert.equal(timeline(items, step).targets?.length, 0);
 });
+
+test('Live Grid names device commands and network changes without their arguments', () => {
+  for (const [action, label] of [['run_in_guest', 'Run device command'], ['network', 'Change network']]) {
+    const step = activity({ action, flow: 1, step: 1, status: 'passed', arguments: ['private'] });
+    assert.equal(step?.label, label);
+    assert.ok(!JSON.stringify(step).includes('private'));
+  }
+});

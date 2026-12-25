@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
+use super::exec::CallReport;
 use super::left_running::{self, ROLLING_BUFFER};
 use super::{
     Content, Tool, ToolFailure, ToolHost, ToolOutput,
@@ -102,6 +103,7 @@ pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &BufferCall,
+    report: &CallReport,
     holds: Option<&Arc<dyn WorkPermit>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = host
@@ -120,10 +122,11 @@ pub(super) async fn run(
                 left_running::start(host, holds, &device.id, ROLLING_BUFFER, buffer).await?;
             let started = started.map_err(ToolFailure::Failed)?;
             if !runs_on {
-                return Ok(ToolOutput::text(left_running::cleanup_pending(
+                return Ok(left_running::cleanup_pending(
+                    report,
                     "The rolling frame buffer",
                     &device.name,
-                )));
+                ));
             }
             started
         }

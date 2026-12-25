@@ -103,8 +103,8 @@ HTTP API](fleet-api.md).
 | Node.js | 22.18 or later, only to build the browser page from source |
 
 `tether-fleet doctor ios` and `tether-fleet doctor android` check a Mac against the second and
-third rows. Automated checks run on GitHub's `xcode-27` runners for the Swift packages, the app
-and the Rust core's Mac code, and on Linux for the Rust core. See
+third rows. Automated checks run on GitHub's Macs for the Swift packages, the app and the Rust
+core's Mac code, and on Linux for the Rust core. See
 [New system and Xcode releases](devices.md#new-system-and-xcode-releases) for what is tested.
 
 ## Growing a fleet

@@ -1,105 +1,92 @@
 name: Prepare Release bindings
-description: Build once for compatible jobs or restore this run's verified products.
+description: Restore the Rust libraries and browser client the Swift tests link, or build them.
 inputs:
   toolchain:
     description: Architecture, SDK, Rust toolchain and profile of the current runner
     required: true
-  role:
-    description: Use producer to share, consumer to download, or single for an independent job
-    required: true
-  attempt:
-    description: The producer's run attempt, including when rerunning a failed consumer
-    required: true
-  expected:
-    description: Product fingerprint from the producer
-    required: false
-outputs:
-  built:
-    description: Whether this runner already prepared Cargo for a local build
-    value: ${{ steps.compile.outcome == 'success' }}
-  fingerprint:
-    description: SHA-256 covering the generated files and their names
-    value: ${{ steps.verify.outputs.fingerprint }}
 runs:
   using: composite
   steps:
+    # The Swift tests need optimized Rust code, not whole-program optimization, which takes most of
+    # the build. The standalone Release check builds with the profile people install.
+    - name: Build Rust faster than a release does
+      shell: bash
+      run: |
+        {
+          echo CARGO_PROFILE_RELEASE_LTO=off
+          echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          echo CARGO_PROFILE_RELEASE_DEBUG=0
+        } >> "$GITHUB_ENV"
+
     - name: Identify the binding inputs on this runner
       id: inputs
       shell: bash
       env:
         TOOLCHAIN: ${{ inputs.toolchain }}
-        ROLE: ${{ inputs.role }}
       run: |
         set -euo pipefail
-        case "$ROLE" in producer|consumer|single) ;; *) exit 64 ;; esac
         case "$TOOLCHAIN" in
           mac-ARM64-*-release) ;;
           *) echo "The shared bindings require an arm64 Release runner." >&2; exit 64 ;;
         esac
-        digest=$(git ls-tree -r -z HEAD -- Core Scripts Makefile .cargo \
-          Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web .github/actions/mac-build \
-          .github/workflows/swift.yml | shasum -a 256 | cut -d ' ' -f 1)
+        # A path that only tests or other builds read must not cost a new build here.
+        digest=$(git ls-tree -r -z HEAD -- Core rust-toolchain.toml Makefile .cargo \
+          Scripts/build-core.sh Scripts/build-remote-core.sh Scripts/heavy.sh Scripts/lib \
+          Scripts/ci/bindings.py Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
+          .github/actions/mac-build/action.yml .github/actions/mac-build/bindings \
+          .github/actions/mac-build/rust \
+          | perl -0ne 'print unless m{\tCore/crates/[^/]+/tests/}' | shasum -a 256 | cut -d ' ' -f 1)
         node_version=$(node --version)
         npm_version=$(npm --version)
-        echo "key=bindings-v2-$TOOLCHAIN-$digest-$node_version-$npm_version" >> "$GITHUB_OUTPUT"
+        echo "key=bindings-v3-$TOOLCHAIN-$digest-$node_version-$npm_version" >> "$GITHUB_OUTPUT"
 
-    # Only one job can populate the cache on a cold run. The other Macs receive
-    # that job's artifact even if a different branch evicts the shared cache.
-    - uses: actions/cache@v6
+    - uses: actions/cache/restore@v6
       id: cache
-      if: inputs.role != 'consumer'
       with:
         path: ${{ runner.temp }}/bindings.tar.gz
         key: ${{ steps.inputs.outputs.key }}
 
     - uses: ./.github/actions/mac-build/rust
-      if: inputs.role != 'consumer' && steps.cache.outputs.cache-hit != 'true'
+      id: rust
+      if: steps.cache.outputs.cache-hit != 'true'
       with:
         toolchain: ${{ inputs.toolchain }}
+        save: 'false'
 
-    - name: Build and package the Release products
-      id: compile
-      if: inputs.role != 'consumer' && steps.cache.outputs.cache-hit != 'true'
+    - name: Build and package the Rust products
+      if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         make bindings
         Scripts/heavy.sh python3 -B Scripts/ci/bindings.py pack "$RUNNER_TEMP/bindings.tar.gz"
 
-    - name: Download the matching build from this workflow run
-      if: inputs.role == 'consumer'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    # Saved before the tests run, so a retry or the next push does not build again after a failure.
+    - uses: actions/cache/save@v6
+      if: steps.cache.outputs.cache-hit != 'true'
       with:
-        name: ${{ steps.inputs.outputs.key }}-${{ inputs.attempt }}
-        path: ${{ runner.temp }}
-        digest-mismatch: error
+        path: ${{ runner.temp }}/bindings.tar.gz
+        key: ${{ steps.inputs.outputs.key }}
 
-    - name: Check the restored products before using them
-      id: verify
+    - uses: actions/cache/save@v6
+      if: steps.cache.outputs.cache-hit != 'true' && steps.rust.outputs.cache-hit != 'true'
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          Core/target
+        key: ${{ steps.rust.outputs.key }}
+
+    - name: Check the products before using them
       shell: bash
       env:
-        ROLE: ${{ inputs.role }}
-        EXPECTED: ${{ inputs.expected }}
         HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
-        if [[ "$ROLE" == consumer || "$HIT" == true ]]; then
+        if [[ "$HIT" == true ]]; then
           python3 -B Scripts/ci/bindings.py unpack "$RUNNER_TEMP/bindings.tar.gz"
         fi
         actual=$(python3 -B Scripts/ci/bindings.py fingerprint)
         test -n "$actual"
-        if [[ "$ROLE" == consumer ]]; then
-          test "$actual" = "$EXPECTED"
-        fi
-        echo "fingerprint=$actual" >> "$GITHUB_OUTPUT"
         echo "TETHER_CI_BINDINGS=$actual" >> "$GITHUB_ENV"
-        echo "Release bindings ($ROLE), SHA-256 $actual" >> "$GITHUB_STEP_SUMMARY"
-
-    - name: Share the Release products with this run's test jobs
-      if: inputs.role == 'producer'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: ${{ steps.inputs.outputs.key }}-${{ inputs.attempt }}
-        path: ${{ runner.temp }}/bindings.tar.gz
-        if-no-files-found: error
-        compression-level: 0
-        retention-days: 1
+        echo "Rust products, SHA-256 $actual" >> "$GITHUB_STEP_SUMMARY"

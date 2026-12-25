@@ -13,6 +13,7 @@ const connectWatchDashboard = (() => {
   const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
   const id = location.hash.slice(1);
   const actions = {
+    run_in_guest: 'Run device command', network: 'Change network',
     boot: 'Start device', shutdown: 'Shut down device', install: 'Install build',
     screenshot: 'Take screenshot', query: 'Read UI tree',
     tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch', swipe: 'Swipe',

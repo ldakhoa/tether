@@ -912,7 +912,9 @@ mod tests {
             fs::write(world.avd_home().join(format!("{name}.ini")), "path=x").unwrap();
         }
         fs::create_dir(world.avd_home().join("Pixel_9_Pro_Fold.avd")).unwrap();
-        let mut user = std::process::Command::new("/bin/sh")
+        // Bash itself: `/bin/sh` on macOS turns into it just after it starts, and for a moment
+        // nobody can read its arguments.
+        let mut user = std::process::Command::new("/bin/bash")
             .args(["-c", "sleep 30; :", "sh", "-avd", used])
             .spawn()
             .unwrap();

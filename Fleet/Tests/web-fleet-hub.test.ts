@@ -4058,3 +4058,57 @@ test('device builds show their actual target and minimum system without opening 
     assert.equal(page.posted.length, 0);
   }
 });
+
+test('Watch identifies commands and network changes without exposing their inputs', () => {
+  const { socket, get } = watchPage();
+  socket.emit({ flow: 1, step: 1, action: 'run_in_guest', status: 'passed', arguments: ['private'] });
+  socket.emit({ flow: 1, step: 2, action: 'network', status: 'running' });
+  const labels = texts(get('watch-activity'));
+  assert.ok(labels.includes('1. Run device command') && labels.includes('2. Change network'));
+  assert.ok(!labels.join(' ').includes('private'));
+});
+
+test('run reviews show expected selectors and valid removal lines without changing the flow', async () => {
+  const failure = {
+    name: 'tap', status: 'failed', durationMs: 12,
+    expectations: [
+      { group: 'appear', entry: 1, line: 8, expected: { id: 'next', text: '<Continue>', role: 'Button', other: 'private' } },
+      { group: 'gone', entry: 1, expected: { text: 'Back' } },
+    ],
+    removeLines: [[7, 9], [11, 11]],
+  };
+  const page = fleetPage(address => address === '/api/v1/runs/sample' ? { status: 200, body: {
+    id: 'sample', status: 'failed', createdAt: NOW, flows: [{
+      idx: 0, name: 'Checkout', status: 'failed', steps: [
+        { ...failure, status: 'passed' }, { ...failure, removeLines: [[4, 1]] }, failure,
+        { ...failure, expectations: failure.expectations.map(check => ({ ...check, before: true })) },
+      ],
+    }],
+  } } : { status: 401, body: {} }, '?run=sample');
+  await settle();
+  loadLibrary(page);
+  vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url), 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const notes = [
+    'Line 8 · Expected id "next" · text "<Continue>" · role "Button" to appear',
+    'Expected text "Back" to disappear',
+    'To accept this change, review removing these flow lines: 7–9, 11.',
+  ];
+  const visible = texts(page.element('run-content'));
+  for (const note of notes) assert.ok(visible.includes(note));
+  const results = dashboard(page).workspace().runs;
+  assert.ok(results && 'run' in results);
+  const steps = results.run.flows[0].steps!;
+  assert.deepEqual(Array.from(steps[0].checkNotes!), []);
+  assert.deepEqual(Array.from(steps[1].checkNotes!), notes.slice(0, 2));
+  assert.deepEqual(Array.from(steps[2].checkNotes!), notes);
+  const skipped = [
+    'Line 8 · Already visible before the touch · id "next" · text "<Continue>" · role "Button". No touch was sent.',
+    'Already absent before the touch · text "Back". No touch was sent.',
+  ];
+  assert.deepEqual(Array.from(steps[3].checkNotes!), skipped);
+  for (const note of skipped) assert.ok(visible.includes(note));
+  assert.deepEqual(page.posted, []);
+});
