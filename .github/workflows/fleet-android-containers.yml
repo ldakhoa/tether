@@ -5,9 +5,6 @@
 name: Fleet Android containers
 
 on:
-  # Temporary, while this is tried on a branch of its own.
-  push:
-    branches: [claude/project-thread-wgzn4m]
   pull_request:
     branches: [main]
     paths:
