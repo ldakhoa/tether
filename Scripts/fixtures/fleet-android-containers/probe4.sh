@@ -27,25 +27,12 @@ PY
   sleep 1; s=127.0.0.1:$(cat "$work/port"); timeout 10 "$adb" connect "$s"; sleep 1; }
 sh_() { timeout 40 "$adb" -s "$s" shell "$1" 2>&1; }
 A=com.example.lakeside
-snap() { { sudo -n sysctl -a 2>/dev/null | grep -vE 'random|fs\.(inode|dentry|file|quota|aio)|ns_last_pid|net\.|sched_domain|cpu_byt|perf_cpu|numa_bal'; sudo -n find /sys -xdev \( -type f -o -type d \) -not -path '/sys/devices/virtual/*' -not -path '/sys/fs/cgroup/*' -printf '%m %U:%G %p\n' 2>/dev/null; sudo -n find /sys/kernel/tracing -maxdepth 2 -printf '%m %U:%G %p\n'; cat /proc/mounts | grep -vE 'docker|overlay'; } | sort > "$1"; }
-look() {
-  echo "--- open to all outside of tracing"; root "find /proc/sys /sys /proc/sysrq-trigger -type f -perm -0002 2>/dev/null | grep -v /sys/kernel/tracing" | head -60
-  echo "--- tracing"; root 'find /sys/kernel/tracing -perm -0002 2>/dev/null | wc -l; ls -ld /sys/kernel /sys/kernel/tracing /sys/kernel/debug; ls /sys/kernel | head -40'
-  echo "--- setuid"; root 'find /system /system_ext /vendor /product /odm /apex -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec ls -l {} \; 2>/dev/null'
-  echo "--- devices"; root 'find /dev \( -type c -o -type b \) -perm -0002 | tr "\n" " "'
-  relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK" | tail -1; sh_ "am start -n $A/.MainActivity" >/dev/null; sleep 4
-  echo "--- app"; sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net; for f in \$(find /dev -type b 2>/dev/null) /dev/mem /dev/port /dev/kvm /proc/kcore /dev/kmsg; do if [ -r \$f ] || [ -w \$f ]; then echo OPEN \$f; fi; done; cat /sys/kernel/tracing/tracing_on; echo p:x do_sys_open >> /sys/kernel/tracing/kprobe_events && echo KPROBE'"
-  sh_ 'dumpsys window | grep mCurrentFocus; screencap -p | wc -c'
-  root 'getprop | grep -E "init.svc.*(restarting|stopped)" | head -20; logcat -d -b crash | head -20; dmesg | grep -iE "bpf|tracefs" | tail -5'
-}
-differ() { echo "=== the machine, changed by $1"; diff "$work/before" "$work/after" | grep '^[<>]' | awk '{print}' > "$work/d"; wc -l < "$work/d"; grep -v /sys/kernel/tracing "$work/d" | head -90; grep /sys/kernel/tracing "$work/d" | head -6; }
-snap "$work/before"
-echo "=== /sys/kernel hidden"
+snap() { sudo -n sysctl -a 2>/dev/null | grep -vE 'random|fs\.(inode|dentry|file|quota|aio)|ns_last_pid|net\.|sched_domain|perf_cpu|numa_bal' | sort > "$1.ctl"
+  sudo -n find /sys -xdev \( -type f -o -type d \) -not -path '/sys/devices/virtual/*' -not -path '/sys/fs/cgroup/*' -not -path '/sys/module/*' -not -path '/sys/fs/ext4/*' -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.sys"
+  sudo -n find /sys/devices/virtual /sys/kernel/tracing -maxdepth 4 -type f -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.more"; ls -l /dev | sort > "$1.dev"; }
 docker network create --label $L p1 >/dev/null; docker network create --label $L p2 >/dev/null
-if LIMIT=60 begin p1 --privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755; then look; fi
-snap "$work/after"; differ "a container without /sys/kernel"; docker rm -f -v p1 >/dev/null
-snap "$work/before"
-echo "=== as now"
-begin p2 --privileged --network p2 && look
-snap "$work/after"; differ "a container as now"
+snap "$work/a"; begin p1 --privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755; snap "$work/b"
+for k in ctl sys more dev; do echo "=== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' > "$work/d"; wc -l < "$work/d"; head -70 "$work/d"; done
+echo "=== as an app without other groups"; docker exec -u 10087:10087 p1 /system/bin/sh -c 'id; ls -l /dev/kmsg /dev/kmsg_debug; for f in /dev/kmsg /dev/kmsg_debug; do [ -r $f ] && echo r $f; [ -w $f ] && echo w $f; done; timeout 2 dmesg | head -2'
+cat /proc/sys/kernel/dmesg_restrict
 exit 0

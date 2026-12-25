@@ -190,10 +190,13 @@ async function check(fleet, steps, { apk, port }) {
     await run('hardware', 'no disk, memory or setting of the machine is open to an app, and no program makes it root', { needs: ['typed'] }, async () => {
         const { slot, device } = await fleet.slotOf('one')
         const lines = text => text.split('\n').map(line => line.trim()).filter(Boolean)
-        // As root, because an app sees less than there is.
+        // As root, because an app sees less than there is. The one setting is open on every Linux,
+        // and the kernel itself refuses who may not write it.
         const found = async words => lines(await fleet.inside(device, `find ${words} 2>/dev/null`))
         const setuid = await found('/system /system_ext /vendor /product /odm /apex -xdev -type f \\( -perm -4000 -o -perm -2000 \\)')
         const settings = await found('/proc/sys /sys /proc/sysrq-trigger -type f -perm -0002')
+        const tracing = await fleet.inside(device, 'ls -A /sys/kernel; grep -E " (tracefs|debugfs) " /proc/mounts')
+        assert.equal(tracing, '', 'the kernel\'s own folder is there')
         const open = await found('/dev \\( -type c -o -type b \\) -perm -0002')
         // With the app's own groups too.
         const disks = [...await found('/dev -type b'), '/dev/mem', '/dev/kmem', '/dev/port', '/dev/kvm', '/proc/kcore']
@@ -201,7 +204,7 @@ async function check(fleet, steps, { apk, port }) {
         const script = `for f in ${disks.join(' ')}; do if [ -r $f ] || [ -w $f ]; then echo $f; fi; done`
         const { stdout } = await fleet.adb(slot, ['-s', await fleet.serial(slot), 'shell', `run-as ${APP} sh -c '${script}; echo done'`])
         const note = `${disks.length} disks and the like; open to all: ${open.join(' ')}; settings: ${settings.join(' ') || 'none'}; setuid: ${setuid.join(' ') || 'none'}`
-        assert.deepEqual([lines(stdout), settings, setuid], [['done'], [], []], note)
+        assert.deepEqual([lines(stdout), settings, setuid], [['done'], ['/proc/sys/kernel/ns_last_pid'], []], note)
         return note
     })
     await run('network', 'an app reaches the internet, not the machine\'s loopback nor another device', { needs: ['typed'] }, async () => {

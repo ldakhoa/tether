@@ -5,8 +5,9 @@
 //! **What holds an app in.** Android's own init needs a privileged container, and root in one is
 //! root on the machine. So nothing in this Android may become root: its `su` is covered, its adb
 //! daemon refuses `adb root`, that daemon serves the key of this worker alone, and the dialog in
-//! which somebody could accept another key is turned off. A device where one of these does not
-//! hold is not offered. The kernel is the machine's own, which an emulator's is not: a fault in it
+//! which somebody could accept another key is turned off. Android also opens the tracing of its
+//! kernel to every app as it starts, and here that is the machine's, so the container has no
+//! `/sys/kernel` at all. A device where one of these does not hold is not offered. The kernel is the machine's own, which an emulator's is not: a fault in it
 //! is a way out, so the guide asks for a machine that can be spared.
 //!
 //! No port of the container is published. The worker's adb server connects to a port of this
@@ -68,12 +69,13 @@ const CONNECTIONS: usize = 4;
 const NO_NEW_KEYS: &str = "PATH=/system/bin; \
      pm disable com.android.systemui/.usb.UsbDebuggingActivity && \
      { pm disable com.android.systemui/.usb.UsbDebuggingSecondaryUserActivity; true; }";
-/// Who a shell over adb is, whether the daemon wants a key and refuses root, and whether `su`
-/// gives it.
+/// Who a shell over adb is, whether the daemon wants a key and refuses root, whether `su` gives it,
+/// and how many ways there are to the tracing and debugging of the machine's kernel.
 const WHO: &str = "echo \"$(id -u) $(getprop ro.adb.secure) $(getprop ro.debuggable) \
-     $(su 0 id -u 2>/dev/null || echo none)\"";
+     $(su 0 id -u 2>/dev/null || echo none) \
+     $(grep -cE ' (tracefs|debugfs) ' /proc/mounts)\"";
 /// The one good answer to [`WHO`].
-const NOBODY_IS_ROOT: &str = "2000 1 0 none";
+const CLOSED: &str = "2000 1 0 none 0";
 
 /// The image a request names, when it names a container.
 pub fn image_of(request: Option<&str>) -> Option<&str> {
@@ -675,13 +677,13 @@ impl Inner {
         let shell = ["exec", name, "/system/bin/sh", "-c", NO_NEW_KEYS];
         let dialog = self.engine.call(&shell, ASK).await?;
         let who = self.client.shell(serial, WHO, ASK).await?;
-        if dialog.is_ok() && who.output().trim() == NOBODY_IS_ROOT {
+        if dialog.is_ok() && who.output().trim() == CLOSED {
             return Ok(());
         }
         Err(HostError::Setup(
-            "An app could become root in this image, and so on this machine. The device is not \
-             offered. Use an image whose Android takes ro.adb.secure and ro.debuggable from its \
-             start."
+            "An app could become root in this image, and so on this machine, or trace its kernel. \
+             The device is not offered. Use an image whose Android takes ro.adb.secure and \
+             ro.debuggable from its start."
                 .into(),
         ))
     }
@@ -819,6 +821,10 @@ fn arguments(name: &str, image: &str, profile: &Profile, request: &LeaseRequest)
         // An image for development lets a shell become root with it.
         "--mount",
         "type=bind,src=/dev/null,dst=/system/xbin/su",
+        // Android's init mounts the machine's tracefs here and lets everybody write to it, on the
+        // machine as well. In a folder that cannot hold it, it goes on without.
+        "--tmpfs",
+        "/sys/kernel:ro,size=4k,mode=755",
         image,
     ]
     .into_iter()
@@ -1043,7 +1049,7 @@ mod tests {
 
     const PROPERTIES: &str = "ro.build.version.release=15\nro.build.version.sdk=35\n\
          ro.system.product.cpu.abilist=x86_64,arm64-v8a\n";
-    const SHELL_IS_NOBODY: &str = "2000 1 0 none\n";
+    const SHELL_IS_NOBODY: &str = "2000 1 0 none 0\n";
 
     /// An engine that writes down what it is asked and then runs `script`, which sees the
     /// arguments as `$*`.
@@ -1107,7 +1113,7 @@ mod tests {
             "--pull never",
             "--network Fleet-CI-1",
             "--memory 2048m --memory-swap 2048m",
-            "--mount type=bind,src=/dev/null,dst=/system/xbin/su image@sha256:0 ",
+            "--mount type=bind,src=/dev/null,dst=/system/xbin/su --tmpfs /sys/kernel:ro,size=4k,mode=755 image@sha256:0 ",
             "ro.adb.secure=1 ro.debuggable=0",
             "androidboot.redroid_width=1080 androidboot.redroid_height=2340",
         ] {
@@ -1217,10 +1223,11 @@ mod tests {
     async fn a_device_whose_shell_could_become_root_is_not_offered() {
         for (who, dialog, offered) in [
             (SHELL_IS_NOBODY, "exit 0", true),
-            ("2000 1 0 0\n", "exit 0", false),
-            ("2000 1 1 none\n", "exit 0", false),
-            ("2000 0 0 none\n", "exit 0", false),
-            ("0 1 0 none\n", "exit 0", false),
+            ("2000 1 0 0 0\n", "exit 0", false),
+            ("2000 1 1 none 0\n", "exit 0", false),
+            ("2000 0 0 none 0\n", "exit 0", false),
+            ("0 1 0 none 0\n", "exit 0", false),
+            ("2000 1 0 none 1\n", "exit 0", false),
             (SHELL_IS_NOBODY, "exit 1", false),
         ] {
             let folder = tempfile::tempdir().unwrap();
