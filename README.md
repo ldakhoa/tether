@@ -58,7 +58,7 @@ Tether mirrors at up to 60 frames per second, in the Mac app and in the browser.
 
 - **Quick to answer.** A tap on a still iPhone simulator screen shows its result on the page in **28 ms**. Around version 0.7.0 it took 44 ms.
 - **Even motion.** On a 60 Hz display, the Mac app now loses 0.2 of every 1,200 frames. Up to version 0.7.0 it lost 21.
-- **True color.** The browser page shows sRGB and Display P3 colors within one level of 255.
+- **True color.** In Chrome, the browser page shows sRGB and Display P3 colors within one level of 255. Display P3 needs a screen that can show it.
 
 The tap time is a median, in Chrome on the same Mac as the simulator. The frame count comes from played-back frames, with no device connected. [See how each figure was measured](docs/benchmarks.md#the-live-mirror)
 
@@ -73,7 +73,7 @@ A simulator runs many background services that your app may never use. Tether st
 
 One run of each on a 24 GB Mac. Each block is one simulator, as wide as the median memory it added.
 
-Push notifications, StoreKit, widgets, share sheets, dictation and UI tests keep working. Siri, iCloud, HealthKit and HomeKit are off. If your app needs one of them, choose **Restart as Full Simulator** on the Info tab. Tether remembers the choice for that simulator.
+Push notifications, StoreKit, widgets, share sheets, dictation and UI tests keep working. Siri, iCloud, HealthKit and HomeKit are off, and so are others such as Apple Account sign-in, Spotlight, WeatherKit, calls and Watch connectivity. If something your app needs is missing, choose **Restart as Full Simulator** on the Info tab. Tether remembers the choice for that simulator.
 
 Slim is on by default. You can turn it off in **Settings ▸ Simulators**. [See the test setup and memory figures](docs/benchmarks.md#slim-simulators)
 

@@ -58,7 +58,7 @@ tether serve
 
 - **响应快。** 在静止的 iPhone 模拟器画面上点击，**28 毫秒**后页面就会显示结果。0.7.0 版本前后需要 44 毫秒。
 - **画面稳。** 在 60 Hz 显示器上，Mac 应用现在每 1,200 帧只丢 0.2 帧。0.7.0 及更早版本会丢 21 帧。
-- **颜色准。** 浏览器页面显示的 sRGB 和 Display P3 颜色，误差不超过 1 级（共 255 级）。
+- **颜色准。** 在 Chrome 中，浏览器页面显示的 sRGB 和 Display P3 颜色误差不超过 1 级（共 255 级）。Display P3 需要支持该色域的屏幕。
 
 点击耗时为中位数，在模拟器所在的同一台 Mac 上用 Chrome 测得。丢帧数通过回放画面测得，没有连接设备。[查看各项数据的测量方法](docs/benchmarks.md#the-live-mirror)
 
@@ -73,7 +73,7 @@ tether serve
 
 在一台 24 GB 内存的 Mac 上各测一次。每个色块代表一台模拟器，宽度是它增加的内存占用的中位数。
 
-推送通知、StoreKit、小组件、共享表单、听写和 UI 测试都能正常使用。Siri、iCloud、HealthKit 和 HomeKit 会关闭。如果应用需要其中某项，请在 Info 标签页中选择 **Restart as Full Simulator**，Tether 会为这台模拟器记住你的选择。
+推送通知、StoreKit、小组件、共享表单、听写和 UI 测试都能正常使用。Siri、iCloud、HealthKit 和 HomeKit 会关闭，Apple 账户登录、聚焦搜索、WeatherKit、通话和 Apple Watch 连接等服务也会关闭。如果应用需要的功能无法使用，请在 Info 标签页中选择 **Restart as Full Simulator**，Tether 会为这台模拟器记住你的选择。
 
 精简模式默认开启，可以在 **Settings ▸ Simulators** 中关闭。[查看测试环境和内存数据](docs/benchmarks.md#slim-simulators)
 

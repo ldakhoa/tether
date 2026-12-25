@@ -58,7 +58,7 @@ Mac アプリでもブラウザでも、最大 60 fps で画面を映します�
 
 - **すばやい応答。** 静止した iPhone シミュレータの画面をタップすると、**28 ms** でページに結果が表示されます。バージョン 0.7.0 の頃は 44 ms でした。
 - **安定した動き。** 60 Hz のディスプレイで Mac アプリが落とすフレームは、1,200 フレームあたり 0.2 です。バージョン 0.7.0 までは 21 でした。
-- **正確な色。** ブラウザに表示される sRGB と Display P3 の色の誤差は、255 段階のうち 1 段階以内です。
+- **正確な色。** Chrome で表示した sRGB と Display P3 の色の誤差は、255 段階のうち 1 段階以内です。Display P3 の表示には対応ディスプレイが必要です。
 
 タップの時間は、シミュレータと同じ Mac の Chrome で測った中央値です。フレーム数は、デバイスを接続せずにフレームを再生して測りました。[各数値の測定方法を見る](docs/benchmarks.md#the-live-mirror)
 
@@ -73,7 +73,7 @@ Mac アプリでもブラウザでも、最大 60 fps で画面を映します�
 
 24 GB の Mac で各 1 回測定。色付きのブロック 1 つがシミュレータ 1 台で、幅は増えたメモリの中央値です。
 
-プッシュ通知、StoreKit、ウィジェット、共有シート、音声入力、UI テストはそのまま使えます。Siri、iCloud、HealthKit、HomeKit はオフになります。アプリに必要な場合は、Info タブで **Restart as Full Simulator** を選びます。Tether はその選択をシミュレータごとに記憶します。
+プッシュ通知、StoreKit、ウィジェット、共有シート、音声入力、UI テストはそのまま使えます。Siri、iCloud、HealthKit、HomeKit のほか、Apple Account でのサインイン、Spotlight、WeatherKit、通話、Apple Watch との連携などもオフになります。アプリに必要な機能が動かない場合は、Info タブで **Restart as Full Simulator** を選びます。Tether はその選択をシミュレータごとに記憶します。
 
 スリムは初期設定でオンです。**Settings ▸ Simulators** でオフにできます。[測定条件とメモリの数値を見る](docs/benchmarks.md#slim-simulators)
 
