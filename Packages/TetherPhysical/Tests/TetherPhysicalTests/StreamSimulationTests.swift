@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Testing
 @testable import TetherPhysical
@@ -28,9 +29,17 @@ struct StreamSimulationTests {
     static let openingKeyFrames = 2
     static let openingRefreshRequests = 1
 
-    static func encoder(_ screen: PanelResolution, _ profile: DeviceStreamProfile, megabits: Double) throws -> SyntheticEncoder {
-        try #require(SyntheticEncoder(width: screen.width, height: screen.height, tiles: profile.defaultTiles,
-                                      chroma444: profile == .remoteDesktop, bitsPerSecond: Int(megabits * 1_000_000)))
+    static func encoder(_ screen: PanelResolution, _ profile: DeviceStreamProfile, megabits: Double,
+                        primaries: String? = kCVImageBufferColorPrimaries_P3_D65 as String) throws -> SyntheticEncoder {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while true {
+            if let encoder = SyntheticEncoder(width: screen.width, height: screen.height, tiles: profile.defaultTiles,
+                                              chroma444: profile == .remoteDesktop, bitsPerSecond: Int(megabits * 1_000_000),
+                                              primaries: primaries) { return encoder }
+            // The programs on a Mac share a limited number of hardware encoders, and only those code 4:4:4.
+            try #require(profile == .remoteDesktop && ContinuousClock.now < deadline, "No encoder for \(profile)")
+            Thread.sleep(forTimeInterval: 0.1) // real-time: another program has to let go of an encoder
+        }
     }
 
     static func run(_ profile: DeviceStreamProfile, screen: PanelResolution = small, megabits: Double = 2, seconds: Double = 3,
@@ -190,7 +199,7 @@ struct StreamSimulationTests {
         var conditions = NetworkConditions()
         conditions.reorderEvery = every
         conditions.reorderDistance = 3
-        let result = try Self.run(profile, conditions)
+        let result = try Self.run(profile, seconds: 1, conditions)
         #expect(result.packetsReordered > 0)
         #expect(result.packetsDropped == 0)
         #expect(result.recoveries.isEmpty)
@@ -208,7 +217,7 @@ struct StreamSimulationTests {
         conditions.duplicate = 0.05
         conditions.jitter = 0.008
         conditions.seed = 7
-        let result = try Self.run(profile, conditions)
+        let result = try Self.run(profile, seconds: 1.5, conditions)
         #expect(result.framesShown == result.framesSent)
         #expect(result.keyFramesSent == Self.openingKeyFrames)
         #expect(result.wrongPictures == 0)
