@@ -1372,12 +1372,14 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             "Ask for a range of 1h, 6h, 24h or 7d.",
         );
     };
+    let turn = shared.history.turn().await;
     let now = crate::fleet::now();
     // Points start at multiples of `step`; the last one holds the time now.
     let to = (now.div_euclid(step) + 1) * step;
     let from = to - span;
     let reader = shared.clone();
     let read = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let samples = reader.history.range(from, to, step)?;
         let recent = reader
             .history
