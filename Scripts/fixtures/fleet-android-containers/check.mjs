@@ -39,6 +39,19 @@ class Containers extends Fleet {
             { status: null })).text.trim()
     }
 
+    /// Through the worker's own adb server, which has the key.
+    adb(slot, args) {
+        const socket = join(this.state, 'slots', String(slot), 'daemon/FleetWorld/adb.sock')
+        return this.run(['adb', '-L', `localfilesystem:${socket}`, ...args], { env: this.workerEnv, status: null, seconds: 30 })
+    }
+
+    async serial(slot) {
+        const { text } = await this.adb(slot, ['devices'])
+        const serial = /^(127\.0\.0\.1:\d+)\s+device$/m.exec(text)?.[1]
+        assert.ok(serial, `the worker's adb server has no device: ${text}`)
+        return serial
+    }
+
     async setUp({ hub }) {
         await this.write(this.file, JSON.stringify({
             version: 1, hub, pool: this.pool, state: this.state, tokens: this.tokens,
@@ -127,23 +140,23 @@ async function check(fleet, steps, { apk, port }) {
     await run('touch', 'a long press and swipes arrive, also on a turned screen', { needs: ['typed'] }, async () => {
         const { device } = await fleet.slotOf('one')
         // A swipe from the upper edge opens the notifications: only one at the right place does.
-        const pullDown = async () => {
+        const pullDown = async length => {
             const shade = async () => /mCurrentFocus=.*NotificationShade/.test(await fleet.inside(device, 'dumpsys window | grep mCurrentFocus'))
             assert.ok(!await shade(), 'the notifications are open already')
-            await fleet.device('one', ['swipe', '--from', '0.3,0', '--to', '0.3,0.7', '--duration', '400'])
+            await fleet.device('one', ['swipe', '--from', '120,0', '--to', `120,${length}`, '--duration', '400'])
             await until('the notifications to open', 15, shade)
             await fleet.device('one', ['button', 'home'])
             await until('the notifications to close', 15, async () => !await shade())
         }
         await fleet.device('one', ['launch', APP])
-        await fleet.device('one', ['tap', '--x', '0.5', '--y', '0.5', '--hold-ms', '800'])
-        await pullDown()
+        await fleet.device('one', ['tap', '--x', '190', '--y', '400', '--hold-ms', '800'])
+        await pullDown(600)
         await fleet.device('one', ['launch', APP])
         await fleet.device('one', ['rotate', 'landscape_left'])
         const [turned] = await until('the screen to turn', 20, async () =>
             /ROTATION_(90|270)/.exec(await fleet.inside(device, 'dumpsys window displays | grep mCurrentRotation')))
         await fleet.device('one', ['screenshot', join(fleet.logs, 'turned.png'), '--force'])
-        await pullDown()
+        await pullDown(300)
         await fleet.device('one', ['rotate', 'portrait'])
         return turned
     })
@@ -154,13 +167,9 @@ async function check(fleet, steps, { apk, port }) {
         assert.doesNotMatch(await fleet.inside(device, 'su 0 id', { user: uid }), /uid=0/)
         assert.doesNotMatch(await fleet.inside(device, 'su 0 id', { user: '2000' }), /uid=0/)
         assert.equal(await fleet.inside(device, 'getprop ro.debuggable; getprop ro.adb.secure'), '0\n1')
-        // The worker's own server, which has the key.
-        const adb = join(fleet.state, 'slots', String(slot), 'daemon/FleetWorld/adb.sock')
-        const own = args => fleet.run(['adb', '-L', `localfilesystem:${adb}`, ...args], { env: fleet.workerEnv, status: null, seconds: 30 })
-        const serial = /^(127\.0\.0\.1:\d+)\s+device$/m.exec((await own(['devices'])).text)?.[1]
-        assert.ok(serial, 'the worker\'s adb server has no device')
-        assert.equal((await own(['-s', serial, 'shell', 'id -u'])).stdout.trim(), '2000')
-        const root = await own(['-s', serial, 'root'])
+        const serial = await fleet.serial(slot)
+        assert.equal((await fleet.adb(slot, ['-s', serial, 'shell', 'id -u'])).stdout.trim(), '2000')
+        const root = await fleet.adb(slot, ['-s', serial, 'root'])
         assert.match(root.text, /cannot run as root in production builds/)
         // Another program of this machine finds the port and has a key of its own.
         const home = join(fleet.folder, 'stranger')
@@ -179,25 +188,30 @@ async function check(fleet, steps, { apk, port }) {
         }
     })
     await run('network', 'an app reaches the internet, not the machine\'s loopback nor another device', { needs: ['typed'] }, async () => {
-        const { device } = await fleet.slotOf('one')
+        const { slot, device } = await fleet.slotOf('one')
         const server = createServer((_, reply) => reply.end('machine')).listen(0, '127.0.0.1')
-        await new Promise(resolve => server.once('listening', resolve))
+        const all = createServer((_, reply) => reply.end('machine')).listen(0, '0.0.0.0')
+        await Promise.all([server, all].map(each => each.listening || new Promise(resolve => each.once('listening', resolve))))
         const { stdout } = await fleet.docker(['inspect', '--format', '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}', device])
+        const gateway = stdout.trim()
         const others = (await fleet.kept()).containers.filter(name => name !== device)
         const [neighbour] = others.length ? (await fleet.docker(['inspect', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', others[0]])).stdout.trim().split('\n') : []
-        // run-as gives the app's own account, as zygote does; the sample app is a debug build.
-        const reaches = async (host, number) => /open/.test(await fleet.inside(device,
-            `run-as ${APP} sh -c 'nc -z -w 4 ${host} ${number} </dev/null && echo open'`, { user: '2000' }))
+        // run-as gives the app's own account; the sample app is a debug build. Android 15 lets an
+        // app that nobody looks at reach nothing, so it has to be on the screen.
+        await fleet.device('one', ['launch', APP])
+        const reaches = async (host, number) => /open/.test((await fleet.adb(slot, ['-s', await fleet.serial(slot), 'shell',
+            `run-as ${APP} sh -c 'nc -z -w 4 ${host} ${number} </dev/null && echo open'`])).stdout)
         try {
             const seen = {
-                internet: await reaches('github.com', 443), loopback: await reaches(stdout.trim(), server.address().port),
+                internet: await reaches('github.com', 443), open: await reaches(gateway, all.address().port), loopback: await reaches(gateway, server.address().port),
                 neighbour: neighbour ? await reaches(neighbour, 5555) : false,
             }
-            assert.deepEqual(seen, { internet: true, loopback: false, neighbour: false })
+            assert.deepEqual(seen, { internet: true, open: true, loopback: false, neighbour: false })
         } finally {
             server.close()
+            all.close()
         }
-        return 'github.com:443 opens; the gateway and the neighbour do not'
+        return 'opens: the internet, what listens on all of the machine\'s addresses; closed: its loopback, the neighbour'
     })
     await customer.queue(fleet, steps, { more: slots > 1 ? ['two'] : [] })
 
@@ -225,6 +239,8 @@ async function check(fleet, steps, { apk, port }) {
         for (const [kind, names] of Object.entries(await fleet.kept())) {
             assert.ok(!names.includes(lost.device), `one of the ${kind} is left`)
         }
+        // The supervisor looks at its slots every few seconds.
+        await until('the slot to be used again', 60, async () => (await fleet.slot(lost.slot)).state !== 'parked')
         return seen.text
     })
     await run('container-killed', 'a container ends in a lease: the client is told and the next lease gets another', { needs: ['recovered'] }, async () => {
