@@ -188,13 +188,18 @@ func makeRecorder(
 // MARK: Driving frames
 
 /// Redraws the fake screen about every `interval` for `seconds`, moving a touch dot around.
-func animate(_ session: FakeSession, for seconds: Double, every interval: Duration = .milliseconds(30)) async throws {
+///
+/// - Parameter pictures: How many pictures to draw at least, however long that takes. A busy Mac may
+///   draw only a few in `seconds`.
+func animate(
+    _ session: FakeSession, for seconds: Double, every interval: Duration = .milliseconds(30), atLeast pictures: Int = 0
+) async throws {
     let display = session.fakeDisplay
     let size = display.info.pointSize
     let clock = ContinuousClock()
     let end = clock.now + .seconds(seconds)
     var step = 0
-    while clock.now < end {
+    while clock.now < end || step < pictures {
         step += 1
         let x = 30 + Double(step * 7 % Int(size.width - 60))
         let y = 100 + Double(step * 11 % Int(size.height - 200))

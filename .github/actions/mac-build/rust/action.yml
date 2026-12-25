@@ -10,6 +10,16 @@ inputs:
   web:
     description: Prepare wasm-bindgen for jobs that build the browser client
     default: 'true'
+  save:
+    description: Save the Cargo cache when the job ends. Otherwise the caller saves it under key.
+    default: 'true'
+outputs:
+  key:
+    description: Cache key of the Cargo registry and Core/target
+    value: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
+  cache-hit:
+    description: Whether that cache was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -53,7 +63,8 @@ runs:
             Core/crates/*/Cargo.toml Scripts/build-core.sh Scripts/build-remote-core.sh \
             Scripts/lib/cargo-target.sh Scripts/lib/rust-bindings.sh Scripts/lib/workspace-rustc.sh
           printf '%s\0' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
-            "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+            "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}" \
+            "${CARGO_PROFILE_RELEASE_LTO:-}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}"
         } | shasum -a 256 | cut -d ' ' -f 1)
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -61,7 +72,18 @@ runs:
     # composite input can be empty then, saving just the registry. Keep the
     # two target paths independent of action inputs at save time.
     - uses: actions/cache@v6
-      if: inputs.fleet != 'true'
+      if: inputs.fleet != 'true' && inputs.save == 'true'
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          Core/target
+        key: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
+
+    - uses: actions/cache/restore@v6
+      id: restore
+      if: inputs.fleet != 'true' && inputs.save != 'true'
       with:
         path: |
           ~/.cargo/registry/index

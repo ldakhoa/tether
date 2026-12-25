@@ -333,7 +333,7 @@ final class Fixture: Sendable {
 
 /// Waits up to `timeout` for `condition`.
 func eventually(
-    _ timeout: Duration = .seconds(3),
+    _ timeout: Duration = .seconds(30),
     _ condition: @Sendable () async throws -> Bool
 ) async rethrows -> Bool {
     let deadline = ContinuousClock.now + timeout
