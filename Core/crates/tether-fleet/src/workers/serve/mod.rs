@@ -200,13 +200,35 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
         if closed.is_ok() && host.state() == HostState::Empty {
             // The keys, tokens and logs of this device. A folder that cannot be removed holds no
             // device any more, and the next worker opens it again.
-            let _ = std::fs::remove_dir_all(state.join(WORLD));
+            if let Err(error) = remove_used_folder(&state.join(WORLD), HELPERS_END).await {
+                eprintln!("warning: The files of the last device could not be deleted: {error}");
+            }
         }
         outcome?;
         closed.map_err(|error| error.to_string())?;
     }
     output.emit("stopped", "The worker stopped.", &[]);
     Ok(())
+}
+
+/// How long the helpers that Google's emulator program starts may outlive the emulator: its own
+/// watchdog waits 20 seconds.
+const HELPERS_END: Duration = Duration::from_secs(25);
+
+/// Deletes `folder`, again for up to `limit` while a program that is about to end still writes
+/// there: a file made during the deletion makes it fail.
+async fn remove_used_folder(folder: &Path, limit: Duration) -> std::io::Result<()> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match std::fs::remove_dir_all(folder) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !folder.exists() => {
+                return Ok(());
+            }
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
 }
 
 /// The sentence that ends the worker, after the typed line when a device folder is not private.
