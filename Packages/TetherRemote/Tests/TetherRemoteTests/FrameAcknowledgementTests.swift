@@ -70,6 +70,7 @@ struct FrameAcknowledgementTests {
         var count = client.frames.count
         while quiet < 15 {
             display.render(touch: CGPoint(x: 40 + quiet, y: 40 + count % 200))
+            // real-time: the display draws at a pace the encoder keeps up with, and 15 rounds without a picture end it.
             try await Task.sleep(for: .milliseconds(40))
             quiet = client.frames.count == count ? quiet + 1 : 0
             count = client.frames.count

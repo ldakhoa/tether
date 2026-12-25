@@ -59,6 +59,7 @@ extension EncoderHookTests {
             // Nothing is known to have come for longer than the encoder is given.
             client.holding.withLock { $0 = true }
             try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
+            // real-time: the stream counts this wait on its own clock, and it has to be over.
             try await Task.sleep(for: StreamPipeline.sharpenWait + .milliseconds(700))
             #expect((expected + 1 ..< 2 * expected).contains(client.frames.count), "\(client.frames.count) pictures")
 
