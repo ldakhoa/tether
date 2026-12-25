@@ -2895,6 +2895,8 @@ test('automation-only Macs stay visible but cannot be used for manual builds or 
   const entry = devices().groups[0].entries[0];
   assert.equal(entry.available, false);
   assert.equal(entry.status.text, 'Reserved for automation');
+  // Reserved is not broken: it has a tone of its own, not the one that is drawn in red.
+  assert.equal(entry.status.tone, 'reserved');
   await entry.open();
   render([studio]);
   const previouslyAvailable = devices().groups[0].entries[0];
@@ -3255,6 +3257,10 @@ test('device status filters distinguish unavailable, overloaded, unknown and hel
   fleet.hosts[0] = { ...fleet.hosts[0], overload: { cpu: true } };
   page.render(fleet);
   assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  // A Mac kept for automation counts as unavailable, whoever holds its devices.
+  page.render({ ...fleet, hosts: fleet.hosts.map((host: object, index: number) => index ? host : { ...host, overload: undefined, browser_disabled: true }) });
+  assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  page.render(fleet);
   assert.equal(page.location.search, '?availability=off&group=mac');
   assert.equal(view.workspace().versions.length, 5);
   view.workspace().find({ ...view.workspace().finding, group: 'form', words: 'Pixel', version: 'Android 16' }, false);
