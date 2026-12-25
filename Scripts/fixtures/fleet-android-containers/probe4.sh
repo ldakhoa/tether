@@ -12,10 +12,10 @@ root() { timeout 40 docker exec "$n" /system/bin/sh -c "PATH=/system/bin:/system
 begin() { n=$1; shift
   docker create --name "$n" --label $L --cpus 2 --memory 3g --memory-swap 3g --hostname android -v "$n:/data" --log-driver json-file \
     --mount type=bind,src=/dev/null,dst=/system/xbin/su "$@" >/dev/null || return 1
-  docker cp -q "$work/keys/misc" "$n:/data/"; local t=$SECONDS; docker start "$n" || return 1
+  docker cp -q "$work/keys/misc" "$n:/data/"; docker cp -q "$n:/system/etc/init/hw/init.rc" "$work/orig.rc" && cat "$work/first.rc" "$work/orig.rc" > "$work/init.rc" && chmod 644 "$work/init.rc" && docker cp -q "$work/init.rc" "$n:/system/etc/init/hw/init.rc" || echo NO-RC; local t=$SECONDS; docker start "$n" || return 1
   until [[ $(root 'getprop sys.boot_completed') == 1 ]]; do
     if (( SECONDS - t > ${LIMIT:-60} )) || [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
-      echo "$n DID NOT START in $((SECONDS - t)) s: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$n")"; docker logs --tail 15 "$n"; sudo -n dmesg | grep -E ' init: ' | grep -vE 'starting service|Parsing|Service .* (is|has)|processing action' | head -40; echo; sudo -n dmesg | grep -iE 'fatal|panic|abort' | tail; return 1; fi
+      echo "$n DID NOT START in $((SECONDS - t)) s: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$n")"; docker logs --tail 15 "$n"; sudo -n dmesg | grep -E ' init: ' | grep -vE 'starting service|Parsing|Service .* (is|has)|processing action' | grep -vE 'property' | tail -40; echo; sudo -n dmesg | grep -iE 'fatal|panic|abort' | tail; return 1; fi
     sleep 1; done; echo "$n STARTED in $((SECONDS - t)) s"; }
 relay() { rm -f "$work/port"; python3 - "$n" "$work/port" <<'PY' &
 import socket, subprocess, sys
@@ -34,20 +34,15 @@ A=com.example.lakeside
 docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}'
 run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
 docker network create --label $L p1 >/dev/null
-m='/system/bin/bootstrap/linker64 /system/bin/toybox mount'
-tail_='exec "$@"'
-ro='for d in $D; do [ -e $d ] || continue; '"$m"' -o bind $d $d && '"$m"' -o remount,bind,ro $d || exit 70; done; '
-keep='k=/proc/sys/vm/mmap_rnd_bits; '
-P='/proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger'
-# A second mount of its own, on top of the closed folder, stays open.
-rnd="$m"' -t proc proc /mnt && '"$m"' -o bind /mnt/sys/vm/mmap_rnd_bits /proc/sys/vm/mmap_rnd_bits && /system/bin/bootstrap/linker64 /system/bin/toybox umount /mnt || exit 71; '
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
-for way in sys proc proc+rnd all+rnd; do
-  first=/system/bin/bootstrap/linker64 rest=/system/bin/sh
-  case $way in sys) shut="D=/sys; $ro";; proc) shut="D='$P'; $ro";; proc+rnd) shut="D='$P'; $ro$rnd";; all+rnd) shut="D='$P /sys'; $ro$rnd";; esac; shut="$shut$tail_"; sudo -n dmesg -C
-  echo "=== $way"
-  if begin p1 "${base[@]}" -e LD_LIBRARY_PATH_=x --entrypoint "$first" "$image" $rest -c "$shut" sh /init qemu=1 androidboot.hardware=redroid $boot; then
+rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount bind ro"; }
+for way in all; do
+  { echo "on early-init"; for d in kernel vm fs dev debug; do rule /proc/sys/$d; done; rule /proc/sysrq-trigger
+    f=/proc/sys/vm/mmap_rnd_bits; echo "    mount none $f $f bind"; echo "    mount none none $f remount bind rw"
+    echo "    mount none none /sys remount bind ro"; echo; } > "$work/first.rc"; cat "$work/first.rc"
+  sudo -n dmesg -C; echo "=== $way"
+  if begin p1 "${base[@]}" "$image" $boot; then
     snap "$work/b"
     for k in ctl sys; do echo "== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' | head -40; done
     root 'cat /proc/1/cmdline | tr "\0" " "; echo; grep -E " /(sys|proc)" /proc/mounts; [ -w /proc/sys/kernel/modprobe ] && echo OPEN; [ -w /sys/power/state ] && echo OPEN; find /sys -xdev -type f -perm -0002 | head'
@@ -55,6 +50,7 @@ for way in sys proc proc+rnd all+rnd; do
     sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
     root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
   fi
+  sudo -n dmesg | grep -E 'init:.*(mount|early-init|/proc/sys|/sys/)' | cut -c1-200 | head -50
   docker rm -f -v p1 >/dev/null
 done
 exit 0
