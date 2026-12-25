@@ -226,6 +226,12 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **On-device agent ([`Main.java`](../Packages/TetherAndroid/Agent/src/dev/tether/agent/Main.java), [`AndroidAgentClient.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidAgentClient.swift), [`H264Decoder.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Display/H264Decoder.swift))**: Real Android devices and emulators without gRPC also use this agent. Tether pushes `TetherAndroidAgent.dex` to `/data/local/tmp/tether-agent.dex` (cached by SHA-256) and starts it with `app_process`. It accepts two `localabstract:` streams over ADB:
   1. **Video**: `VirtualDisplay` feeds Android `MediaCodec` H.264 (≤ 1920 px long edge, 8 Mbps, 60 fps, Annex-B). On macOS, `H264AnnexB` converts NAL units to AVCC. VideoToolbox `VTDecompressionSession` decodes directly into `IOSurface`s and reconfigures on rotation or fold.
   2. **Control**: Binary multi-touch, key, text, and wake commands go through `InputManager`. One-shot CLI modes also set volume (`IAudioService`) and paste Unicode text (`IClipboard` and `KEYCODE_PASTE`).
+- **Without a Mac**: [`tether-android-host`](../Core/crates/tether-android-host/src/pictures) gives the
+  screen of a Linux worker's emulator to whoever holds it, as JPEG from gRPC `streamScreenshot` or as
+  H.264 from Android's own encoder. The agent's
+  [`LiveScreen`](../Packages/TetherAndroid/Agent/src/dev/tether/agent/LiveScreen.java) makes the
+  latter: it writes each picture with its length to its standard output, turns the picture of a
+  turned device back, makes a key picture on request and ends when its input ends.
 - On a non-foldable Android 13 or newer emulator, [the UI reader](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidHierarchyReader.swift)
   keeps an adb stream open while the agent is reading the screen. Each request clears the
   accessibility cache and walks the active window again. After touch-up the next fast read
