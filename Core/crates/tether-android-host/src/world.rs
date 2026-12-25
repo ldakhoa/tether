@@ -426,14 +426,19 @@ impl World {
                 "A process still uses the virtual device {name}."
             )))
         } else {
-            self.delete_avd(name).and_then(|()| match &marker {
-                Some(marker) => self.remove_marker(marker),
-                None => {
-                    // One that could not be read.
-                    let _ = fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
-                    Ok(())
-                }
-            })
+            let folder = self.avd_home().join(format!("{name}.avd"));
+            let removed = crate::container::remove_left(&folder, name);
+            removed
+                .and_then(|()| self.delete_avd(name))
+                .and_then(|()| match &marker {
+                    Some(marker) => self.remove_marker(marker),
+                    None => {
+                        // One that could not be read.
+                        let _ =
+                            fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
+                        Ok(())
+                    }
+                })
         };
         Retired { stopped, result }
     }

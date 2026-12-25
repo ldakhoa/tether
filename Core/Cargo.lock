@@ -2935,6 +2935,7 @@ dependencies = [
  "tether-device-agent",
  "tether-hub-link",
  "tether-net",
+ "tether-scratch",
  "thiserror",
  "tokio",
  "tokio-util",

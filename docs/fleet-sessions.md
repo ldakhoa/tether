@@ -22,7 +22,35 @@ Open **Find a device** to see which devices you can book and why a request
 would wait. **Models** lists what workers can create using installed systems.
 **Saved devices** shows recipes and images by version. Check the digest when
 two workers have different copies under the same name. These checks reserve
-nothing. Run a booking from your client when you are ready.
+nothing.
+
+Open **Book a device** to reserve a simulator or emulator. Choose your device token, name
+the device and set the hold and wait times in seconds. For renewals, enter a longer maximum
+total. An optional system installation counts against the wait and may outlast the booking.
+
+To use a saved version, choose **Start from a saved device** and enter a name such as
+`store@3`. A name alone uses the newest matching version. You can leave the model blank.
+The hub waits for a matching copy and never starts an empty device in its place.
+
+Open **Device requirements** to ask for tags, traits, capabilities, an Android image tag
+or a service tier. For example, `tag=nightly,form=phone` asks for a phone with the nightly
+tag. Every condition must hold. When you specify a tier for a saved device, the device must
+already be running in that tier. On other devices you can adjust Lean and Slim. Choose
+features to keep enabled on Android or iOS, or features to turn off on iOS.
+
+To disable live sharing and saved session content, choose
+**Require deletion after use**. The [receipt](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind)
+shows whether the Mac confirmed deletion. The hub still counts the booking.
+
+Copy the connection command at review time. As soon as the hub accepts the request, run it in
+a terminal signed in with the same token. The command waits in line for you. After the device
+is reserved, you have 15 seconds to attach. The page shows the last result, including a missed
+deadline. If the reply was lost, use **Review same request** to keep the same booking id.
+**Booking outcomes and waits** shows recent results for the selected token.
+
+**My bookings** shows the system installation and device startup as they progress. For a
+[terminal request](fleet-lend-and-borrow.md) that waits until its turn, keep the requesting
+terminal open. Reading the receipt here cannot keep that request in the queue.
 
 Administrators can see the whole queue under **Sessions → Bookings**, download a CSV,
 and open **Holds** for people, agents and flows. Choose **Release** to review a hold or

@@ -6,6 +6,7 @@
 //! | `GET /`, `GET /join` | anyone | the fleet page (the join link is `/join#<secret>`) |
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
+//! | `POST /api/account/check-link` | anyone | preview a personal invitation or check a password reset |
 //! | `POST /api/leave` | a member | ends the session |
 //! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
 //! | `POST /api/account/logo` | an administrator | replace the workspace logo with a PNG or JPEG |
@@ -14,7 +15,7 @@
 //! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
 //! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
-//! | `GET /api/account/bookings`, `POST …/<id>/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
+//! | `GET /api/account/bookings`, `GET …/booking-stats`, `GET` or `POST …/bookings/<id>`, `…/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
 //! | `GET /api/account/devices/explain`, `/catalog`, `/baselines` | a developer | what their own device tokens may use |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
@@ -42,11 +43,14 @@
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -65,6 +69,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
+use crate::webpage::accepts_gzip;
 use crate::{ConnectionPermit, accounts, control, page};
 
 mod admin;
@@ -155,6 +160,39 @@ fn json_response(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    secure(shared, response)
+}
+
+/// The longest body [`polled_response`] sends as it is.
+const GZIP_OVER: usize = 1024;
+
+/// A 200 answer the fleet page asks for again and again, gzipped when the request takes it and
+/// that makes it smaller. Not for an answer that holds a secret beside text an outsider can
+/// choose: the length of a compressed answer tells something of what is in it.
+fn polled_response(shared: &Shared, gzip: bool, value: serde_json::Value) -> Response<Body> {
+    let plain = value.to_string();
+    let packed = (gzip && plain.len() > GZIP_OVER)
+        .then(|| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(plain.as_bytes()).ok()?;
+            encoder.finish().ok()
+        })
+        .flatten()
+        .filter(|packed| packed.len() < plain.len());
+    let compressed = packed.is_some();
+    let mut response = Response::new(match packed {
+        Some(packed) => full(packed),
+        None => full(plain),
+    });
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if compressed {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     secure(shared, response)
 }
 
@@ -674,6 +712,10 @@ async fn route(
             secure(&shared, response)
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
+        (Method::POST, "/api/account/check-link") => {
+            let client = peer.client(request.headers());
+            check_link(&shared, client, request).await
+        }
         (Method::GET, "/api/v1/invitations/verify") => {
             let client = peer.client(request.headers());
             let token = request
@@ -694,6 +736,12 @@ async fn route(
             Method::GET,
             "/api/account/devices/explain" | "/api/account/catalog" | "/api/account/baselines",
         ) => devices::own_devices(&shared, &request).await,
+        (Method::GET, path)
+            if path == "/api/account/booking-stats"
+                || path.starts_with("/api/account/bookings/") =>
+        {
+            devices::own_report(&shared, &request)
+        }
         (Method::GET, "/api/account/bookings") => devices::own_bookings(&shared, request.headers()),
         (Method::POST, path) if path.starts_with("/api/account/bookings/") => {
             devices::own_booking(&shared, request).await
@@ -966,6 +1014,47 @@ async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
         session_set_cookie(shared, &cookie, SESSION_LIFETIME.as_secs()),
     );
     response
+}
+
+/// The browser keeps the fragment out of the request URL. No account change,
+/// password check or cookie is needed to preview a personal link.
+async fn check_link(
+    shared: &Shared,
+    client: accounts::Client,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Check {
+        secret: String,
+        reset: bool,
+    }
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
+    }
+    let Some(Check { secret, reset }) = read_typed_json(request, 1024).await else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Check the link and its purpose.",
+        );
+    };
+    let Some(_turn) = shared.sign_ins.stranger_turn(client).await else {
+        return account_error(shared, accounts::Error::Busy(1));
+    };
+    let details = if reset {
+        shared
+            .valid_reset(&secret)
+            .then(|| json!({"valid":true,"role":null,"workspace":null}))
+    } else {
+        shared.invitation(&secret).and_then(|(role, workspace)| {
+            role.map(|role| json!({"valid":true,"role":role,"workspace":workspace}))
+        })
+    };
+    match details {
+        Some(info) => json_response(shared, StatusCode::OK, info),
+        None => account_error(shared, accounts::Error::Expired),
+    }
 }
 
 /// Says what an invitation is for before anyone uses it. One that never existed, was used,
@@ -1320,9 +1409,9 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
     } else {
         shared.attach_removed(&mut hosts, Some(&member.id));
     }
-    json_response(
+    polled_response(
         shared,
-        StatusCode::OK,
+        accepts_gzip(headers),
         json!({
             "member": member.name,
             "workspace": fleet.team.workspace(),
@@ -1372,12 +1461,14 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             "Ask for a range of 1h, 6h, 24h or 7d.",
         );
     };
+    let turn = shared.history.turn().await;
     let now = crate::fleet::now();
     // Points start at multiples of `step`; the last one holds the time now.
     let to = (now.div_euclid(step) + 1) * step;
     let from = to - span;
     let reader = shared.clone();
     let read = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let samples = reader.history.range(from, to, step)?;
         let recent = reader
             .history
@@ -1440,18 +1531,21 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             }))
         })
         .collect();
-    json_response(
-        &shared,
-        StatusCode::OK,
-        json!({
-            "range": range,
-            "from": from,
-            "to": to,
-            "step": step,
-            "now": now,
-            "hosts": hosts,
-        }),
-    )
+    let value = json!({
+        "range": range,
+        "from": from,
+        "to": to,
+        "step": step,
+        "now": now,
+        "hosts": hosts,
+    });
+    // Days of samples of many Macs are long enough to write and compress off the async threads.
+    let gzip = accepts_gzip(request.headers());
+    let writer = shared.clone();
+    match tokio::task::spawn_blocking(move || polled_response(&writer, gzip, value)).await {
+        Ok(response) => response,
+        Err(failure) => unreadable(format!("writing the load history stopped: {failure}")),
+    }
 }
 
 fn rescan(shared: &Shared, headers: &HeaderMap, id: &str) -> Response<Body> {

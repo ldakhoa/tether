@@ -237,12 +237,7 @@ pub trait DeviceSession: Send + Sync {
     }
 
     async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
-        self.send_touch(TouchPhase::Began, from).await?;
-        if let Err(error) = move_finger(self, from, to, duration, std::convert::identity).await {
-            let _ = self.send_touch(TouchPhase::Cancelled, to).await;
-            return Err(error);
-        }
-        self.send_touch(TouchPhase::Ended, to).await
+        drag_touch(self, from, to, duration).await
     }
 
     /// One unbroken stroke through every point of `path`, at a steady speed over `duration`.
@@ -919,7 +914,9 @@ pub trait DeviceSession: Send + Sync {
     }
 }
 
-async fn hold_touch<S: DeviceSession + ?Sized>(
+/// Finger 0 down at `at`, held for `duration` and lifted: what [`DeviceSession::tap`] and
+/// [`DeviceSession::long_press`] do unless a session has a better way.
+pub async fn hold_touch<S: DeviceSession + ?Sized>(
     session: &S,
     at: Point,
     duration: Duration,
@@ -930,6 +927,22 @@ async fn hold_touch<S: DeviceSession + ?Sized>(
         return Err(error);
     }
     session.send_touch(TouchPhase::Ended, at).await
+}
+
+/// Finger 0 from `from` to `to` over `duration`: what [`DeviceSession::swipe`] does unless a
+/// session has a better way.
+pub async fn drag_touch<S: DeviceSession + ?Sized>(
+    session: &S,
+    from: Point,
+    to: Point,
+    duration: Duration,
+) -> DeviceResult<()> {
+    session.send_touch(TouchPhase::Began, from).await?;
+    if let Err(error) = move_finger(session, from, to, duration, std::convert::identity).await {
+        let _ = session.send_touch(TouchPhase::Cancelled, to).await;
+        return Err(error);
+    }
+    session.send_touch(TouchPhase::Ended, to).await
 }
 
 pub(crate) async fn controlled_swipe(

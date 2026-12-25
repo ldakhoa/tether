@@ -298,6 +298,7 @@ impl Fleet {
             agent_devices: None,
             settings: Default::default(),
             operations: Default::default(),
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         })
         .await
         .unwrap();
