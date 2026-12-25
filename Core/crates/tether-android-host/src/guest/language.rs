@@ -98,6 +98,15 @@ mod tests {
         assert_eq!(read("Exception occurred"), None);
     }
 
+    #[test]
+    fn a_devices_own_spelling_is_read() {
+        let read = |text| parse_reported(text).map(|locale| locale.language_tag());
+        assert_eq!(read(" en-VN\r").as_deref(), Some("en-VN"));
+        assert_eq!(read("fr_FR").as_deref(), Some("fr-FR"));
+        assert_eq!(read("fr").as_deref(), Some("fr"));
+        assert_eq!(read("???"), None);
+    }
+
     #[tokio::test]
     async fn reads_the_language_and_says_why_it_cannot_change_it() {
         let (session, _adb) = session_with(
