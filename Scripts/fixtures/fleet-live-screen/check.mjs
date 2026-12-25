@@ -123,12 +123,12 @@ const processor = pid => {
 
 const [WIDE, HIGH] = [90, 200]
 /// A small grey copy of the last picture in `data`, however it is encoded.
-function small(data, codec, name) {
+function small(data, codec, name, turn = '') {
     const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
     const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', format, '-i', '-', ...args],
         { input: data, maxBuffer: 1 << 28 })
     if (name) writeFileSync(join(out, `${name}.${codec === 'jpeg' ? 'jpg' : 'h264'}`), data)
-    const grey = ffmpeg('-vf', `scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-')
+    const grey = ffmpeg('-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-')
     return grey.subarray(-WIDE * HIGH)
 }
 /// What a viewer of this socket sees now.
@@ -138,10 +138,11 @@ function shown(screen, name) {
     const key = screen.pictures.findLastIndex(one => one.key)
     return small(Buffer.concat(screen.pictures.slice(key).map(one => one.data)), 'h264', name)
 }
-/// What the device itself shows, whatever this socket sends.
-function captured() {
+/// What the device itself shows, whatever this socket sends, as its screen is built. `screencap`
+/// gives a device that was turned to the left as the person holds it.
+function captured({ turned = false } = {}) {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    return small(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }), 'png')
+    return small(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }), 'png', undefined, turned ? 'transpose=1,' : '')
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -260,9 +261,12 @@ try {
             `the emulator uses ${((processor(pid) - used) / seconds).toFixed(1)} of ${cpus().length} processors`
         await screen.drag([0.5, 0.8], [0.5, 0.2])
         await still(screen)
-        const { apart } = compare(shown(screen, 'scrolled'), upright)
+        const scrolled = shown(screen, 'scrolled')
+        const { apart } = compare(scrolled, upright)
         assert.ok(apart > 2, `the screen did not scroll (${apart.toFixed(1)})`)
-        return numbers
+        const behind = compare(scrolled, captured()).apart
+        assert.ok(behind < 6, `the last picture is ${behind.toFixed(1)} apart from what the device shows`)
+        return `${numbers}, the last picture is ${behind.toFixed(1)} apart from what the device shows`
     })
 
     await step('two fingers are down at once', async () => {
@@ -310,18 +314,20 @@ try {
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []
         const itself = []
-        const came = []
+        const behind = []
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8]]) {
-            const [before, own, count] = [shown(screen), captured(), screen.pictures.length]
+            const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
             await still(screen)
-            moved.push(compare(shown(screen), before).apart)
-            itself.push(compare(captured(), own).apart)
-            came.push(screen.pictures.length - count)
+            const [after, now] = [shown(screen), captured({ turned: true })]
+            moved.push(compare(after, before).apart)
+            itself.push(compare(now, own).apart)
+            behind.push(compare(before, own).apart, compare(after, now).apart)
         }
         const numbers = `the pictures moved by ${moved.map(one => one.toFixed(1))}, ` +
-            `the device's own screen by ${itself.map(one => one.toFixed(1))}, ${came} pictures came`
-        assert.ok(Math.max(...moved) > 2, numbers)
+            `the device's own screen by ${itself.map(one => one.toFixed(1))}, ` +
+            `and at rest they were ${behind.map(one => one.toFixed(1))} apart`
+        assert.ok(Math.max(...moved) > 2 && Math.max(...behind) < 6, numbers)
         turned = shown(screen, 'turned-scrolled')
         return numbers
     })

@@ -35,6 +35,9 @@ final class TurnedMirror implements Main.MirrorSession {
             + "precision mediump float; uniform samplerExternalOES screen; varying vec2 at;"
             + "void main() { gl_FragColor = texture2D(screen, at); }";
 
+    /** After this long without a new picture the last one is drawn once more. */
+    private static final long SETTLED_MS = 150;
+
     private final HandlerThread thread = new HandlerThread("turned");
     private final Handler handler;
     private final Surface target;
@@ -42,6 +45,7 @@ final class TurnedMirror implements Main.MirrorSession {
     private final int height;
     private final int rotation;
     private final float[] map = new float[16];
+    private final Runnable again = this::paint;
     /** OpenGL reads it at every picture. */
     private final FloatBuffer corners = ByteBuffer.allocateDirect(32)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -159,9 +163,20 @@ final class TurnedMirror implements Main.MirrorSession {
         if (texture == null) return;
         texture.updateTexImage();
         texture.getTransformMatrix(map);
+        paint();
+        // An emulator that draws in software may give out a picture before it is finished. While
+        // the screen moves the next one follows at once; the last one is drawn again.
+        handler.removeCallbacks(again);
+        handler.postDelayed(again, SETTLED_MS);
+    }
+
+    private void paint() {
+        if (texture == null) return;
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "map"), 1, false, map, 0);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-        EGLExt.eglPresentationTimeANDROID(display, window, texture.getTimestamp());
+        // The encoder reads the picture as soon as it has it.
+        GLES20.glFinish();
+        EGLExt.eglPresentationTimeANDROID(display, window, System.nanoTime());
         EGL14.eglSwapBuffers(display, window);
     }
 
