@@ -221,10 +221,17 @@ pub fn home_shows(text: &str) -> Result<(), &'static str> {
     let focused = text.lines().any(|line| {
         line.contains("mCurrentFocus=") && foreground_package(line).as_deref() == Some(package)
     });
+    // On a slow machine Android may ask whether to close an app, and nobody is there to answer.
     if focused {
         Ok(())
+    } else if text.contains(" Application Not Responding: ") {
+        Err("Android's dialog about an app that does not respond is in front")
+    } else if text.contains(" Application Error: ") {
+        Err("Android's dialog about an app that crashed is in front")
+    } else if text.contains("mCurrentFocus=null") {
+        Err("no window is in front")
     } else {
-        Err("its home screen is not in front")
+        Err("another window is in front of its home screen")
     }
 }
 
@@ -1230,6 +1237,9 @@ mod tests {
             );
         }
         assert!(home_shows("").is_err());
+        let dialog = "Window{2f u0 Application Not Responding: com.android.systemui}";
+        let why = answer("1", launcher, dialog).unwrap_err();
+        assert!(why.contains("does not respond"), "{why}");
     }
 
     #[test]
