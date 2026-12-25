@@ -10,7 +10,7 @@
 //! the reserved ports and a token, no window, and the process itself listens on all three.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::HostError;
 use crate::adb::{Adb, private_environment};
 use crate::avd::{Avd, AvdSpec};
+use crate::check::{self, CheckLine};
 use crate::console::Console;
 use crate::grpc::Grpc;
 use crate::isolation::{self, Isolation};
@@ -234,9 +235,10 @@ impl Emulator {
 
     fn exited(&mut self) -> Option<String> {
         match self.child.try_wait() {
-            Ok(Some(status)) => Some(format!(
-                "The emulator stopped while starting ({status}): {}",
-                log_tail(&self.log)
+            Ok(Some(status)) => Some(stopped_while_starting(
+                &status.to_string(),
+                &check::acceleration_line(Path::new("/dev/kvm"), None),
+                &log_tail(&self.log),
             )),
             _ => None,
         }
@@ -330,26 +332,19 @@ impl Emulator {
 
     /// Closes the booted guest to what [`Isolation`] promises, before anyone gets the device, and
     /// looks every `every` whether it still is: Android's network daemon writes its own rules when
-    /// it restarts. A guest that will not stay closed is ended.
+    /// it restarts. A guest that will not stay closed is ended, and so is one that stops answering.
     pub async fn isolate(&mut self, adb: &Adb, every: Duration) -> Result<(), HostError> {
         let serial = self.serial();
         isolation::require(adb, &serial, self.isolation).await?;
         let (adb, marker) = (adb.clone(), self.marker.clone());
         let (pid, isolation) = (self.pid, self.isolation);
         self.guard = Some(tokio::spawn(async move {
-            loop {
-                sleep(every).await;
-                // No answer says nothing about the rules.
-                if !matches!(isolation::close(&adb, &serial, isolation).await, Ok(false)) {
-                    continue;
-                }
-                if let Some(process) =
-                    ProcessIdentity::of(pid).filter(|process| marker.proves(process))
-                {
-                    eprintln!("warning: {serial} lost its network rules; stopping it.");
-                    process.signal(libc::SIGKILL);
-                }
-                return;
+            let look = || isolation::close(&adb, &serial, isolation);
+            let lost = isolation::watch(every, look).await;
+            if let Some(process) = ProcessIdentity::of(pid).filter(|process| marker.proves(process))
+            {
+                eprintln!("warning: {serial} {lost}; stopping it.");
+                process.signal(libc::SIGKILL);
             }
         }));
         Ok(())
@@ -559,9 +554,13 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
     .map(|argument| (*argument).to_owned())
     .chain(
         // The user-mode network's `restrict` drops every packet the guest sends out; the
-        // Wi-Fi and the radio network each have their own.
+        // Wi-Fi and the radio network each have their own. The emulator would hand its Wi-Fi to
+        // a program beside it that has a network of its own and never hears of `restrict`, so
+        // that is turned off and the emulator carries the Wi-Fi itself.
         spec.block_network
             .then_some([
+                "-feature",
+                "-WiFiPacketStream",
                 "-wifi-user-mode-options",
                 "restrict=on",
                 "-network-user-mode-options",
@@ -590,6 +589,18 @@ async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
     {
         Ok(output) => crate::parse::home_shows(&output.output()),
         Err(_) => Err("Android does not say what it shows"),
+    }
+}
+
+/// Why an emulator ended before Android ran. Without hardware acceleration none starts, so that
+/// comes first, in the words of `doctor android --serve`: an account can lose `/dev/kvm` after a
+/// check that passed.
+fn stopped_while_starting(status: &str, acceleration: &CheckLine, log: &str) -> String {
+    let stopped = format!("The emulator stopped while starting ({status})");
+    if acceleration.status == check::Status::Fail {
+        format!("{stopped}. {} Its log says: {log}", acceleration.message)
+    } else {
+        format!("{stopped}: {log}")
     }
 }
 
@@ -913,6 +924,28 @@ exec -a "$0" {program} "$0" "$@"
     }
 
     #[test]
+    fn a_start_without_hardware_acceleration_says_so_in_the_words_of_the_doctor() {
+        use crate::check::Status;
+        let refused =
+            "/dev/kvm is present but this user cannot open it. Add the user to the kvm group.";
+        let line = |status, message: &str| CheckLine::new("serve_acceleration", status, message);
+        assert_eq!(
+            stopped_while_starting(
+                "exit status: 1",
+                &line(Status::Fail, refused),
+                "ERROR | no."
+            ),
+            format!(
+                "The emulator stopped while starting (exit status: 1). {refused} Its log says: ERROR | no."
+            )
+        );
+        assert_eq!(
+            stopped_while_starting("exit status: 1", &line(Status::Ok, "It opens."), "PANIC: x"),
+            "The emulator stopped while starting (exit status: 1): PANIC: x"
+        );
+    }
+
+    #[test]
     fn ports_are_proven_by_the_announcement_and_the_listeners() {
         let announcement = Announcement {
             pid: 7,
@@ -1099,12 +1132,12 @@ exec -a "$0" {program} "$0" "$@"
         ] {
             assert!(line.contains(part), "{part} in {line}");
         }
-        assert!(!line.contains("restrict"));
+        assert!(!line.contains("restrict") && !line.contains("-feature"));
         spec.block_network = true;
         let line = arguments("TetherTest-x", 5600, 8600, &spec).join(" ");
         assert!(line.ends_with(
-            "-wifi-user-mode-options restrict=on -network-user-mode-options restrict=on \
-             -qemu -no-reboot"
+            "-feature -WiFiPacketStream -wifi-user-mode-options restrict=on \
+             -network-user-mode-options restrict=on -qemu -no-reboot"
         ));
     }
 }

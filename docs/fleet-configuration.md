@@ -724,10 +724,14 @@ hands-on control needs a Mac, though pictures of a lease and its
 [Files and ports](fleet-files-and-ports.md) (and with ports the `forward` and `reverse` of that adb),
 [commands in the emulator](fleet-device-control.md#run-a-command-in-an-emulator), videos of a flow,
 folding, the on-screen keyboard switch and shutting the device down while it starts are refused or
-missing from its capabilities, so `--capabilities` never picks this host for them. It names its
-processor's native code: `abi_x86_64` on an x86-64 machine, and a build that only holds `arm64-v8a`
-code is refused there before it is installed. Most
+missing from its capabilities, so `--capabilities` never picks this host for them. `traits.abi` names
+the native code the device runs. On an x86-64 machine that is `x86_64`, and `arm64-v8a` too where the
+image translates it; one that does not is marked `abi_x86_64`. A build with none of that code is
+refused before it is installed. Most
 [steps inside the held device](fleet-device-control.md#on-a-linux-worker) work.
+
+A step or an install that `--allow` does not name is refused too, because nobody is there to ask.
+The refusal names `limits.approve` of the workers file and ends the command with exit status 7.
 
 One worker process holds one emulator for one lease. It keeps everything in its own folder (mode
 0700): its own `ANDROID_AVD_HOME`, and its own adb server listening on a Unix socket in that folder,
@@ -767,7 +771,9 @@ worker closes that way before it offers a device:
 
 On both, a rule in the guest also closes Android's own adb daemon, which would give an app a root
 shell on its own device. The worker's own adb connection does not come that way and keeps working,
-and so do [port rules](fleet-files-and-ports.md) where a host offers them.
+and so do [port rules](fleet-files-and-ports.md) where a host offers them. More rules keep the
+guest's own loopback (`127.0.0.0/8` and `::1`) inside it: such an address neither arrives nor leaves
+on any other interface.
 
 - A Metro bundler on the worker machine's `localhost:8081` is `10.0.2.2:8081` inside. An app reaches
   a server on another port there only through the machine's address on the network, on Linux, or
@@ -775,6 +781,9 @@ and so do [port rules](fleet-files-and-ports.md) where a host offers them.
 - A device whose rules cannot be set or read back is not offered, and the emulator is stopped when
   it loses them for good. If Android's network daemon crashes, its rules are gone until the next
   look, at most 30 seconds.
+- A device that does not say five times in a row whether it has its rules is stopped too, which
+  takes between two and a half and five minutes. A machine that is only slow, for example while
+  another emulator starts, answers in between and keeps its device.
 - On Linux, setting the rules needs an image that gives root: `google_apis` or `default`. A Play
   Store image is offered there only with the device's network blocked. On a Mac it is offered as it
   is, since its adb daemon asks for a key.
@@ -809,6 +818,10 @@ table inet tether_fleet {
   }
 }
 ```
+
+  When the hub runs on the same machine and the workers reach it on the loopback, add its port to
+  the line of `tcp dport` (`48640` unless you changed it). Without it, workers stay connected until
+  the hub restarts and cannot come back.
 
 - Where somebody holds a shell on the devices of a Linux machine and must not reach the next
   device, run one emulator on that machine, or one machine per tenant.
