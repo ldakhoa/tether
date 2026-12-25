@@ -719,6 +719,7 @@ async fn says_so_when_started_without_the_page() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     })
@@ -1839,6 +1840,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     })
@@ -2034,6 +2036,7 @@ async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     };
@@ -2205,6 +2208,7 @@ async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     };

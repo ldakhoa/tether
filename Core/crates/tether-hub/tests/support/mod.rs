@@ -542,6 +542,11 @@ impl Fleet {
         Self::start_with(name, None, None, |config| config.session_grace = grace).await
     }
 
+    /// A hub without the page that averages an upload's rate over `window`.
+    pub async fn start_with_upload_window(name: &str, window: Duration) -> Self {
+        Self::start_with(name, None, None, |config| config.upload_window = window).await
+    }
+
     async fn start_with(
         name: &str,
         web_root: Option<PathBuf>,
@@ -561,6 +566,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
@@ -784,6 +790,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
