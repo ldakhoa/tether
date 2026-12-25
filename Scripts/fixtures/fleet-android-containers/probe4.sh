@@ -10,12 +10,11 @@ cp "$work/.android/adbkey.pub" "$work/keys/misc/adb/adb_keys"; chmod 644 "$work/
 timeout 20 docker image inspect "$image" --format '{{.Architecture}} {{json .RepoDigests}}'
 root() { timeout 40 docker exec "$n" /system/bin/sh -c "PATH=/system/bin:/system/xbin; $1" 2>&1; }
 begin() { n=$1; shift
-  docker create --name "$n" --label $L --cpus 2 --memory 3g --memory-swap 3g --hostname android -v "$n:/data" \
-    --mount type=bind,src=/dev/null,dst=/system/xbin/su "$@" "$image" androidboot.redroid_width=1080 androidboot.redroid_height=2340 \
-    androidboot.redroid_dpi=440 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true ro.adb.secure=1 ro.debuggable=0 >/dev/null || return 1
-  docker cp -q "$work/keys/misc" "$n:/data/"; local t=$SECONDS; docker start "$n" >/dev/null || return 1
+  docker create --name "$n" --label $L --cpus 2 --memory 3g --memory-swap 3g --hostname android -v "$n:/data" --log-driver json-file \
+    --mount type=bind,src=/dev/null,dst=/system/xbin/su "$@" >/dev/null || return 1
+  docker cp -q "$work/keys/misc" "$n:/data/"; local t=$SECONDS; docker start "$n" || return 1
   until [[ $(root 'getprop sys.boot_completed') == 1 ]]; do
-    if (( SECONDS - t > ${LIMIT:-100} )) || [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
+    if (( SECONDS - t > ${LIMIT:-60} )) || [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
       echo "$n DID NOT START in $((SECONDS - t)) s: $(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$n")"; docker logs --tail 15 "$n"; sudo -n dmesg | grep -iE 'init|binder' | tail -12; return 1; fi
     sleep 1; done; echo "$n STARTED in $((SECONDS - t)) s"; }
 relay() { rm -f "$work/port"; python3 - "$n" "$work/port" <<'PY' &
@@ -30,9 +29,29 @@ A=com.example.lakeside
 snap() { sudo -n sysctl -a 2>/dev/null | grep -vE 'random|fs\.(inode|dentry|file|quota|aio)|ns_last_pid|net\.|sched_domain|perf_cpu|numa_bal' | sort > "$1.ctl"
   sudo -n find /sys -xdev \( -type f -o -type d \) -not -path '/sys/devices/virtual/*' -not -path '/sys/fs/cgroup/*' -not -path '/sys/module/*' -not -path '/sys/fs/ext4/*' -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.sys"
   sudo -n find /sys/devices/virtual /sys/kernel/tracing -maxdepth 4 -type f -printf '%m %U:%G %p\n' 2>/dev/null | sort > "$1.more"; ls -l /dev | sort > "$1.dev"; }
-docker network create --label $L p1 >/dev/null; docker network create --label $L p2 >/dev/null
-snap "$work/a"; begin p1 --privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755; snap "$work/b"
-for k in ctl sys more dev; do echo "=== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' > "$work/d"; wc -l < "$work/d"; head -70 "$work/d"; done
-echo "=== as an app without other groups"; docker exec -u 10087:10087 p1 /system/bin/sh -c 'id; ls -l /dev/kmsg /dev/kmsg_debug; for f in /dev/kmsg /dev/kmsg_debug; do [ -r $f ] && echo r $f; [ -w $f ] && echo w $f; done; timeout 2 dmesg | head -2'
-cat /proc/sys/kernel/dmesg_restrict
+boot="androidboot.redroid_width=1080 androidboot.redroid_height=2340 androidboot.redroid_dpi=440 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true ro.adb.secure=1 ro.debuggable=0"
+A=com.example.lakeside
+docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}'
+run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
+echo "--- plain sh"; run /system/bin/sh -c 'echo works; mount | head -3'
+echo "--- bootstrap linker"; run /system/bin/bootstrap/linker64 /system/bin/sh -c 'echo works'
+echo "--- files"; docker create --name f "$image" >/dev/null; docker export f | tar tv 2>/dev/null | grep -E ' (\./)?(system/bin/(sh|toybox|linker64|bootstrap.*|mount)|init|bin|system/lib64/bootstrap.*|apex/com.android.runtime.*)( |$)' | head -40; docker rm f >/dev/null
+docker network create --label $L p1 >/dev/null
+shut='for d in /proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger /sys; do [ -e $d ] || continue; /system/bin/toybox mount -o bind $d $d && /system/bin/toybox mount -o remount,bind,ro $d || exit 70; done; exec "$@"'
+base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
+snap "$work/a"
+for way in "/system/bin/sh" "/system/bin/bootstrap/linker64 /system/bin/sh"; do
+  read -r first rest <<<"$way"
+  echo "=== $way"
+  if begin p1 "${base[@]}" -e LD_LIBRARY_PATH_=x --entrypoint "$first" "$image" $rest -c "$shut" sh /init qemu=1 androidboot.hardware=redroid $boot; then
+    snap "$work/b"
+    for k in ctl sys; do echo "=== $k"; diff "$work/a.$k" "$work/b.$k" | grep '^[<>]' | grep -vE 'veth|/loop|/net/' | head -40; done
+    root 'cat /proc/1/cmdline | tr "\0" " "; echo; grep -E " /(sys|proc)" /proc/mounts; [ -w /proc/sys/kernel/modprobe ] && echo OPEN; [ -w /sys/power/state ] && echo OPEN; find /sys -xdev -type f -perm -0002 | head'
+    relay; timeout 60 "$adb" -s "$s" install "$PROBE_APK" | tail -1; sh_ "am start -n $A/.MainActivity" >/dev/null; sleep 4
+    sh_ "run-as $A sh -c 'id -u; nc -z -w 4 github.com 443 </dev/null && echo net'; dumpsys window | grep mCurrentFocus; screencap -p | wc -c; input keyevent 3"
+    root 'getprop | grep restarting; logcat -d -b crash | head -20; settings get system screen_brightness; dumpsys battery | head -5'
+    break
+  fi
+  docker rm -f -v p1 >/dev/null
+done
 exit 0
