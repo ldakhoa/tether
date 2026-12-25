@@ -121,7 +121,7 @@ Each check cleans up only the simulator or emulator it creates.
   window, over `TetherLookin`, `TetherViewProbe` or a device's accessibility elements),
   `TetherViewProbe` (the library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace (20 crates). `tether-core` (tools, approvals, flows, MCP logic),
+- `Core/`: the Rust workspace (21 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
   `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-android-host` (Android emulators on a
   Linux or macOS machine without the app), `tether-device-agent` (what a hub may do with a device
@@ -134,8 +134,8 @@ Each check cleans up only the simulator or emulator it creates.
   `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
   `tether-net` (the HTTP and HTTPS capture proxy), `tether-reach` (shared touch-inspection records),
   `tether-hub` (the self-hosted fleet hub, which builds for Linux too and must not depend on
-  `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), and
-  `uniffi-bindgen-swift` (writes the bindings at build time).
+  `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), `tether-scratch`
+  (temporary folders for tests), and `uniffi-bindgen-swift` (writes the bindings at build time).
   `Core/README.md` says how the pieces fit.
 - `Fleet/`: the Fleet hub's React dashboard (`Fleet/Web`) and browser ownership tests. See
   [Fleet/README.md](Fleet/README.md).

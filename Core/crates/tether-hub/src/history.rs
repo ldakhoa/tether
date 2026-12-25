@@ -983,17 +983,6 @@ mod tests {
         );
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "tether-hub-history-{name}-{}-{}",
-            std::process::id(),
-            &crate::secrets::random_secret()[..8]
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
-
     fn reading(cpu: f64, memory: f64, starting: bool) -> Reading {
         Reading {
             load: LoadReport {
@@ -1012,7 +1001,7 @@ mod tests {
 
     #[test]
     fn a_minute_collapses_to_one_sample() {
-        let folder = scratch("minute");
+        let folder = tether_scratch::folder("minute");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 50.0, false), T0 + 5);
         history.record("studio", reading(30.0, 70.0, true), T0 + 10);
@@ -1049,7 +1038,7 @@ mod tests {
 
     #[test]
     fn ranges_group_minutes_into_buckets() {
-        let folder = scratch("range");
+        let folder = tether_scratch::folder("range");
         let history = History::open(&folder, T0).unwrap();
         // Two hours of one report a minute; processor use goes up a point a minute.
         for minute in 0..120 {
@@ -1093,7 +1082,7 @@ mod tests {
 
     #[test]
     fn removes_samples_after_thirty_days() {
-        let folder = scratch("prune");
+        let folder = tether_scratch::folder("prune");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 10.0, false), T0);
         history.record("studio", reading(20.0, 20.0, false), T0 + 86_400);
@@ -1123,7 +1112,7 @@ mod tests {
 
     #[test]
     fn keeps_as_many_days_as_set_and_pruning_keeps_up_with_what_arrives() {
-        let folder = scratch("kept-days");
+        let folder = tether_scratch::folder("kept-days");
         let history = History::open_keeping(&folder, T0, 2).unwrap();
         assert_eq!(history.keep_seconds(), 2 * 86_400);
         let rows = |history: &History| {
@@ -1157,7 +1146,7 @@ mod tests {
 
     #[test]
     fn keeps_samples_across_a_restart_and_merges_a_minute_split_by_one() {
-        let folder = scratch("restart");
+        let folder = tether_scratch::folder("restart");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 40.0, false), T0 + 1);
         history.record("studio", reading(20.0, 40.0, false), T0 + 6);
@@ -1187,13 +1176,17 @@ mod tests {
         let reader = History::open_to_read(&folder).unwrap().unwrap();
         assert_eq!(reader.latest("studio").unwrap().unwrap().at, T0);
         assert!(reader.size_bytes() > 0);
-        assert!(History::open_to_read(&scratch("none")).unwrap().is_none());
+        assert!(
+            History::open_to_read(&tether_scratch::folder("none"))
+                .unwrap()
+                .is_none()
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn refuses_a_database_from_a_newer_hub() {
-        let folder = scratch("newer");
+        let folder = tether_scratch::folder("newer");
         drop(History::open(&folder, T0).unwrap());
         let connection = Connection::open(folder.join(DATABASE_FILE)).unwrap();
         connection.pragma_update(None, "user_version", 99).unwrap();
@@ -1209,7 +1202,7 @@ mod tests {
     #[test]
     #[ignore = "measures; run by hand"]
     fn measures_a_month() {
-        let folder = scratch("size");
+        let folder = tether_scratch::folder("size");
         let history = History::open(&folder, T0).unwrap();
         for minute in 0..30 * 24 * 60 {
             history.record("studio-mac", reading(42.5, 61.3, false), T0 + minute * 60);
