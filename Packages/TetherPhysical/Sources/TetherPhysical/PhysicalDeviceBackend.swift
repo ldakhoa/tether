@@ -175,6 +175,13 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     struct WatchTiming: Sendable {
         /// The pause between a USB notification and the first listing.
         var firstListingDelay: Duration = .seconds(1)
+        /// How long Pair waits for the person to tap Trust, and how often it asks for the device
+        /// meanwhile: until then CoreDevice may not list a device that was unpaired.
+        var pairingWindow: Duration = .seconds(60)
+        var pairingRetry: Duration = .seconds(1)
+        /// How often, and how many times, the list is read to learn whether an unpairing worked.
+        var unpairingCheck: Duration = .milliseconds(500)
+        var unpairingChecks = 6
         /// Avoid retrying an unavailable service on every inventory read.
         var lockFailureLifetime: Duration = .seconds(5)
         /// How long one listing waits in all for lock states it knows nothing about yet. A device
@@ -761,10 +768,15 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let record = try await record(for: id)
         if let refusal = record.descriptor.unpairRefusal { throw DeviceError.operationFailed(refusal) }
         let name = record.descriptor.name
-        try await deviceCtl.check(
+        let isKnown = try await deviceCtl.checkKnown(
             ["manage", "unpair", "--device", id.rawValue],
             operation: "unpair \(name)", deviceName: name, timeout: .seconds(60)
         )
+        // Unpairing takes the device off CoreDevice's list, sometimes before the command has its
+        // answer: it then fails although it worked.
+        if !isKnown, try await isStillPaired(id) {
+            throw DeviceError.operationFailed("Could not unpair \(name): this Mac lost sight of it. Check its cable and try again.")
+        }
         let unpaired = Self.markedNotPaired(record)
         let devices = state.withLock { state -> [DeviceDescriptor] in
             state.recentlyUnpaired[id] = (unpaired, .now)
@@ -776,19 +788,41 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         broadcaster.send(devices)
     }
 
-    /// Asks a real iPhone or iPad to trust this Mac (`devicectl manage pair`). A device that was
-    /// unpaired does not ask by itself when it is plugged in again. The timeout leaves time to
-    /// unlock the device, tap Trust and enter its passcode.
+    /// Whether CoreDevice goes on listing the device as paired.
+    private func isStillPaired(_ id: DeviceID) async throws -> Bool {
+        for check in 1...timing.unpairingChecks {
+            let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
+            let listed = list.devices.first { $0.identifier == id.rawValue }
+            let pairing = listed?.properties?.connection?.pairingState ?? listed?.connectionProperties?.pairingState
+            if pairing != "paired" { return false }
+            if check < timing.unpairingChecks { try await Task.sleep(for: timing.unpairingCheck) }
+        }
+        return true
+    }
+
+    /// Asks a real iPhone or iPad to trust this Mac (`devicectl manage pair`). CoreDevice may not
+    /// know a device that was unpaired until the person has unlocked it and tapped Trust, so not
+    /// finding it means waiting for that, up to `pairingWindow`.
     public func pairDevice(_ id: DeviceID) async throws {
         let record = try await record(for: id)
         let name = record.descriptor.name
         guard record.descriptor.canBePaired else {
             throw DeviceError.operationFailed("\(name) is not an iPhone or iPad waiting to be paired with this Mac.")
         }
-        try await deviceCtl.check(
+        let deadline = ContinuousClock.now + timing.pairingWindow
+        while try await !deviceCtl.checkKnown(
             ["manage", "pair", "--device", id.rawValue],
             operation: "pair \(name)", deviceName: name, timeout: .seconds(120)
-        )
+        ) {
+            guard ContinuousClock.now < deadline else {
+                throw DeviceError.operationFailed(
+                    "\(name) has not trusted this Mac yet. Connect it with a cable, unlock it and tap Trust, then choose Pair again. If it does not ask, unplug it and plug it in again."
+                )
+            }
+            // Stays listed while the person is asked.
+            state.withLock { $0.recentlyUnpaired[id] = (Self.markedNotPaired(record), .now) }
+            try await Task.sleep(for: timing.pairingRetry)
+        }
         state.withLock { state in
             state.recentlyUnpaired[id] = nil
             state.forgetLockState(of: id)

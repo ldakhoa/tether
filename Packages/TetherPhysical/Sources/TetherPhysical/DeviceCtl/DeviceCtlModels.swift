@@ -75,6 +75,9 @@ struct DeviceCtlErrorPayload: Decodable, Hashable, Sendable {
     var recoverySuggestion: String? { userInfo?["NSLocalizedRecoverySuggestion"]?.stringValue }
     var failureReason: String? { userInfo?["NSLocalizedFailureReason"]?.stringValue }
 
+    /// 1000: the device is not in CoreDevice's list. 1011: it left the list meanwhile.
+    var isUnknownDevice: Bool { domain == "com.apple.dt.CoreDeviceError" && (code == 1000 || code == 1011) }
+
     /// Descriptions of this error and the errors under it, outermost first.
     var descriptionChain: [String] {
         var result: [String] = []
