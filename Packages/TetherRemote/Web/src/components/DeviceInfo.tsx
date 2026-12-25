@@ -3,8 +3,9 @@
 
 import { Popover } from '@base-ui/react/popover';
 import { Check, Copy, Info, Loader2, Play, Power, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Connection } from '../lib/connection.ts';
+import { popoverReturnFocus } from '../lib/inspectorFocus.ts';
 import { describeState } from '../lib/devices.ts';
 import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { postureAngle } from '../lib/frame.ts';
@@ -181,11 +182,19 @@ function useSimulatorDetails(device: Device | null, connection: Connection | nul
 
 /** An (i) button that opens a popover beside the Info tab, like the Mac app's. */
 function InfoPopover({ label, title, children }: { label: string; title: string; children: React.ReactNode }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
   return (
     <Popover.Root modal={false}>
       <MacTooltip label={label}>
         <Popover.Trigger
+          ref={trigger}
           type="button"
+          onPointerDownCapture={() => {
+            const active = document.activeElement;
+            previous.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          }}
+          onKeyDownCapture={() => { previous.current = null; }}
           aria-label={label}
           className="grid place-items-center flex-none w-5 h-5 rounded-[5px] text-tertiary hover:text-primary hover:bg-hover transition-colors"
         >
@@ -194,7 +203,9 @@ function InfoPopover({ label, title, children }: { label: string; title: string;
       </MacTooltip>
       <Popover.Portal>
         <Popover.Positioner side="left" align="start" sideOffset={8} className="z-50 outline-none">
-          <Popover.Popup className="mac-popover w-[280px] p-4 flex flex-col gap-2.5 outline-none text-[12px]">
+          <Popover.Popup
+            finalFocus={kind => popoverReturnFocus(kind, previous.current, trigger.current)}
+            className="mac-popover w-[280px] p-4 flex flex-col gap-2.5 outline-none text-[12px]">
             <Popover.Title className="text-[13px] font-semibold text-primary">{title}</Popover.Title>
             {children}
           </Popover.Popup>

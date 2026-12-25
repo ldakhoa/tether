@@ -1,5 +1,6 @@
+import { roleKey } from '../../../../TetherWebShared/flowChecks.ts';
 import { LiveStore } from './liveStore.ts';
-import { expectation, privateControl, safeIdentifier } from './flowEffects.ts';
+import { expectation, inputControl, privateControl, safeIdentifier, stableLabel } from './flowEffects.ts';
 import { FieldInputs, protectedField, validFieldTree } from './flowFields.ts';
 import type { Change, Expectation } from './flowEffects.ts';
 import { ReplayChecks, withChecks } from './flowChecks.ts';
@@ -7,13 +8,13 @@ import type { ObservedChecks } from './flowChecks.ts';
 import { PICTURE_BUDGET, PICTURE_WINDOW, PictureChecks } from './flowPictures.ts';
 import type { Picture, StepPicture } from './flowPictures.ts';
 import { TapHistory } from './flowTaps.ts';
-import { labelChecks, labelKey, pickLabels } from './flowLabels.ts';
-import type { TapResult } from './flowLabels.ts';
+import { checkLabel, labelChecks, labelKey, missingLabels, pickLabels } from './flowLabels.ts';
+import type { PickLabel, TapResult } from './flowLabels.ts';
 import { elementRect } from './tools.ts';
 import type { ElementTree, HardwareButton, Orientation, Posture, Rect, TreeElement } from '../types.ts';
 
 type Position = [number, number];
-type Target = Position | { id: string };
+export type Target = Position | Selector;
 type Selector = { id: string } | { label: string; exact: true };
 export type ListScroll = { scroll: { direction: 'up' | 'down'; until: { id: string; within: 10 } } };
 type Touch = { finger: number; phase: 'began' | 'moved' | 'ended' | 'cancelled'; x: number; y: number };
@@ -114,43 +115,72 @@ function distance(first: Position, second: Position): number {
   return Math.hypot(first[0] - second[0], first[1] - second[1]);
 }
 
-interface Candidate { frame: Rect; id: string | null; focused?: true }
+interface Candidate {
+  frame: Rect;
+  id: string | null;
+  label?: string;
+  focused?: true;
+  // An ambiguous child action can use an opted-in point, but never its enclosing row.
+  positionOnly?: true;
+}
 
-export function matchTargets(tree: ElementTree, screen: CaptureScreen): Candidate[] {
+export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabels = false): Candidate[] {
   if (!validFieldTree(tree)) return [];
   const [width, height] = viewport(screen);
   const turns = screen.orientation === 'landscapeLeft' ? 3 : screen.orientation === 'landscapeRight' ? 1 : 0;
   const counts = new Map<string, number>();
+  const labels = new Map<string, number>();
+  function count({ identifier, label, children }: TreeElement) {
+    if (identifier) counts.set(identifier, (counts.get(identifier) ?? 0) + 1);
+    if (allowLabels && label) {
+      const key = labelKey(label);
+      labels.set(key, (labels.get(key) ?? 0) + 1);
+    }
+    children.forEach(count);
+  }
+  count(tree.root);
   const candidates: Candidate[] = [];
   let focusedCount = 0;
   let focused: Candidate | undefined;
-  const visit = (element: TreeElement, sensitive: boolean, protectedParent: boolean) => {
+  const visit = (element: TreeElement, sensitive: boolean, protectedParent: boolean, owner?: Candidate) => {
     const { frame, identifier, traits = [] } = element;
-    if (identifier) counts.set(identifier, (counts.get(identifier) ?? 0) + 1);
     const hasFocus = traits.includes('focused');
     if (hasFocus) focusedCount++;
     const field = hasFocus && element.role === 'TextField' && traits.includes('nonSecure');
     const protectedContext = protectedParent || protectedField(element);
     const blocked = sensitive || (field ? protectedContext : privateControl(element));
+    let candidate: Candidate | undefined;
     if (frame && frame.width > 0 && frame.height > 0) {
-      const safe = safeIdentifier(identifier) && element.enabled !== false;
-      if (blocked || safe) {
+      const enabled = !blocked && element.enabled !== false;
+      const id = enabled && safeIdentifier(identifier) && counts.get(identifier) === 1 ? identifier : null;
+      const action = [element.role, ...traits].some(kind =>
+        /^(button|link|switch|checkbox|radiobutton|togglebutton|clickable)$/.test(roleKey(kind) ?? ''));
+      // A caption is part of the identified control. A button inside it is a separate action.
+      const caption = (owner?.id || owner?.positionOnly) && !action
+        && /^(text|label)$/.test(roleKey(element.role) ?? '');
+      const label = allowLabels && !id && enabled && !caption && !protectedContext && !inputControl(element)
+        && element !== tree.root && stableLabel(element.label) && labels.get(labelKey(element.label)) === 1
+        ? element.label : undefined;
+      const positionOnly = owner && !blocked && !id && !label && !caption
+        && (action || !!identifier || (allowLabels && !!element.label));
+      if (blocked || id || label || positionOnly) {
         const uprightFrame = elementRect(frame, tree.screen, { x: 0, y: 0, width, height }, turns);
-        const candidate = { id: !blocked && safe ? identifier : null, frame: {
+        candidate = { id, ...(label && { label }), ...(positionOnly && { positionOnly: true }), frame: {
           x: uprightFrame.x / width, y: uprightFrame.y / height,
           width: uprightFrame.width / width, height: uprightFrame.height / height,
         } };
-        candidates.push(candidate);
-        if (field && candidate.id && element.enabled === true && frame.x >= 0 && frame.y >= 0
+        if (field && id && element.enabled === true && frame.x >= 0 && frame.y >= 0
           && frame.x + frame.width <= tree.screen.width && frame.y + frame.height <= tree.screen.height) focused = candidate;
       }
     }
-    for (const child of element.children) visit(child, blocked, protectedContext);
+    const parent = element === tree.root ? undefined : candidate ?? owner;
+    for (const child of element.children) visit(child, blocked, protectedContext, parent);
+    // A nested action wins when it has exactly the same frame as its parent.
+    if (candidate) candidates.push(candidate);
   };
   visit(tree.root, false, false);
   if (focused && focusedCount === 1) focused.focused = true;
-  return candidates.filter(({ id }) => id === null || counts.get(id) === 1)
-    .sort((first, second) => first.frame.width * first.frame.height - second.frame.width * second.frame.height);
+  return candidates.sort((first, second) => first.frame.width * first.frame.height - second.frame.width * second.frame.height);
 }
 
 interface Gesture {
@@ -203,8 +233,8 @@ export class FlowCapture extends LiveStore<CaptureState> {
   #orientations: (Orientation | undefined)[] = [];
   #pictures = new Map<number, StepPicture>();
   #after = new Map<number, TapResult>();
-  #prepared?: { picture: Picture; names: Set<string> };
-  #pendingTap?: { press: Press; time: number; before?: Set<string> };
+  #prepared?: { picture: Picture; labels: PickLabel[] };
+  #pendingTap?: { press: Press; time: number; before?: PickLabel[] };
   #pictureBytes = 0;
   #oldestPicture = 0;
 
@@ -306,12 +336,15 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (!picture || !this.canPhotograph) return;
     const labels = pickLabels(tree, size, picture);
     if (!labels) return;
-    this.#prepared = { picture, names: new Set(labels.map(item => labelKey(item.label))) };
+    this.#prepared = { picture, labels };
     if (!pending || !(now >= pending.time && now - pending.time <= 2500)) return;
     const { steps } = this.getSnapshot();
     const index = steps.length - 1;
     if (steps[index] !== pending.press || this.#after.has(index) || !this.#reservePicture(index, picture)) return;
-    this.#after.set(index, { picture, checks: [], labels: labels.map(item => ({ ...item, previous: pending.before?.has(labelKey(item.label)) })) });
+    const earlier = pending.before && new Set(pending.before.map(item => labelKey(item.label)));
+    const missing = pending.before && this.#pictures.has(index) ? missingLabels(pending.before, tree) : undefined;
+    this.#after.set(index, { picture, checks: [], missing,
+      labels: labels.map(item => ({ ...item, previous: earlier?.has(labelKey(item.label)) })) });
     this.set({ ...this.getSnapshot() });
   }
 
@@ -328,7 +361,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (!checks) return false;
     const added = checks.length - result.checks.length;
     if (added > 0 && this.selection().steps.length + added + startup > STEP_LIMIT) return false;
-    if (!added && checks.every((check, position) => result.checks[position].visible.label === check.visible.label)) return true;
+    if (!added && checks.every((check, position) => checkLabel(result.checks[position]) === checkLabel(check))) return true;
     if (!result.picture && !checks.length) this.#after.delete(index);
     else this.#after.set(index, { ...result, checks });
     this.#update([...steps]);
@@ -542,7 +575,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const linked = steps.map((step, index) => {
       if (typeof step !== 'object' || !('scroll' in step)) return step;
       const next = steps[index + 1];
-      if (isPress(next) && 'tap' in next && !Array.isArray(next.tap) && next.tap.id === step.scroll.until.id
+      if (isPress(next) && 'tap' in next && 'id' in next.tap && next.tap.id === step.scroll.until.id
         && this.#taps.decision(steps, index + 1)?.kept !== false) return step;
       return this.#swipes.get(step) ?? step;
     });
@@ -608,7 +641,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
       screen: this.#gesture.screen, start: this.#gesture.start, end, moving: this.#gesture.moving,
     } : undefined;
     if (action && typeof action === 'object' && 'tap' in action && contact) {
-      const before = this.#prepared && picture === this.#prepared.picture ? this.#prepared.names : undefined;
+      const before = this.#prepared && picture === this.#prepared.picture ? this.#prepared.labels : undefined;
       this.#pendingTap = { press: action, time: contact.end, before };
     } else this.#cancelPicture();
     this.#gesture = null;
@@ -685,15 +718,17 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const inside = (point: Position, frame: Rect) => point[0] >= frame.x && point[0] <= frame.x + frame.width
       && point[1] >= frame.y && point[1] <= frame.y + frame.height;
     const contacts = [from, to, ...gesture.points, ...points];
-    if (this.#targets.some(({ frame, id }) => !id && contacts.some(point => inside(point, frame)))) return this.#finish(null);
+    if (this.#targets.some(({ frame, id, label, positionOnly }) => !id && !label && !positionOnly
+      && contacts.some(point => inside(point, frame)))) return this.#finish(null);
     const allowPoints = this.#coordinates && size.every(value => Number.isFinite(value) && value > 0);
     if (points.length === 1 && gesture.moved) {
       return this.#finish(allowPoints && moved ? { swipe: { from, to, duration_ms: duration }, viewport: size } : null, screen.orientation, gesture.picture, from, to, now);
     }
-    const id = this.#targets.find(({ frame }) => inside(from, frame))?.id;
-    const target = id ? { id } : allowPoints ? from : null;
+    const hit = this.#targets.find(({ frame }) => inside(from, frame));
+    const target: Target | null = hit?.id ? { id: hit.id }
+      : hit?.label && this.canObserve ? { label: hit.label, exact: true } : allowPoints ? from : null;
     if (!target) return this.#finish(null);
-    const guard = id ? {} : { viewport: size };
+    const guard = Array.isArray(target) ? { viewport: size } : {};
     if (points.length === 2) {
       const scale = round(distance(points[0], points[1]) / distance(gesture.points[0], gesture.points[1]));
       return this.#finish(scale >= 0.1 && scale <= 10 && scale !== 1 ? { pinch: { target, scale }, ...guard } : null, screen.orientation, gesture.picture, from);
