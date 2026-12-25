@@ -13,12 +13,12 @@ next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it
 [standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
 found after installing, the package is 0.6.1 or older: build the client as below.
 
-On Linux, choose a [release](https://github.com/ldakhoa/tether/releases) after 0.7.0 that includes
+On Linux, choose a [release](https://github.com/ldakhoa/tether/releases) after 0.8.0 that includes
 the Linux archives. The x86_64 and arm64 clients are statically linked and need neither Rust nor
 a C compiler. Download the archive for the machine and `SHA256SUMS`, check it and unpack it.
 
 ```sh
-version=0.8.0                      # the release
+version=0.9.0                      # the release
 target=x86_64-unknown-linux-musl   # on arm64: aarch64-unknown-linux-musl
 archive=tether-fleet-$version-$target.tar.gz
 base=https://github.com/ldakhoa/tether/releases/download/v$version

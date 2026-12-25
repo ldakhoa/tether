@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 import TetherCore
+import TetherCoreTesting
 import TetherSimulatorBridge
 
 @testable import TetherSimulator
@@ -384,7 +385,5 @@ struct SimulatorBootStateTests {
 }
 
 func temporaryDirectory() -> URL {
-    let url = FileManager.default.temporaryDirectory.appending(path: "tether-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url
+    TestFiles.folder()
 }

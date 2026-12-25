@@ -360,7 +360,7 @@ export async function reach(fleet, steps, { slots, port }) {
         const direct = await capture(['bash', '-c', 'exec 3<>/dev/tcp/127.0.0.1/9999'])
         assert.equal(direct.status, 0, 'the table also stops other users')
         await fleet.device('one', ['elements'])
-        await fleet.device('one', ['flow', join(fleet.folder, 'sign-in.yaml')])
+        await customer.runFlow(fleet, 'one', join(fleet.folder, 'sign-in.yaml'))
         await fleet.ready(slots - 1, 60)
         // The table lets the workers' account reach every emulator's ports, as the worker has to.
         return `${words(found)}\na flow still passes; the emulators' own ports are the business of the rules in Android`

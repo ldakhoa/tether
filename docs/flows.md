@@ -363,6 +363,9 @@ Use [fleet-flow](../.github/actions/fleet-flow/action.yml) in a **trusted** Linu
 after checkout and compilation of the app. The runner needs Bash and `jq`. By default the
 action installs `tether-fleet` from its own locked source, so provide Rust and a C compiler
 as well. Set `install: 'false'` to use a compatible, trusted `tether-fleet` already on `PATH`.
+On an Apple silicon runner with macOS 26 or later, `npm install -g @tether-cli/tether@0.8.0` puts
+a released client on `PATH` in seconds. Name an exact version, set `install: 'false'`, and keep
+the action pinned to a commit that goes with that release.
 On a Linux runner, [`install: release`](#install-the-client-from-a-release) downloads a
 release's program instead.
 In a different repository replace the local `uses:` value with the action's repository and
@@ -409,7 +412,7 @@ files from each other, invoke the action once per file. A retry on a worker
 can see state from the previous attempt. No policy verifies the host's
 integrity or grants additional permissions.
 
-`queue-seconds` accepts 1–3600 seconds to wait for eligible capacity, including
+`queue-seconds` accepts 1–300 seconds to wait for eligible capacity, including
 workers still being provisioned, up to what the hub allows. The default `0` disables the queue. The
 [queue budget](fleet-cli.md#run-and-inspect-tests) covers discovery and waiting for a
 grant. Boot and execution can take longer. The policy stays in effect during
@@ -450,12 +453,12 @@ whole run was recorded.
 
 #### Install the client from a release
 
-On an x86_64 or arm64 Linux runner, choose a release after 0.7.0 with a Linux archive.
+On an x86_64 or arm64 Linux runner, choose a release after 0.8.0 with a Linux archive.
 The action can install it without a Rust toolchain.
 
 ```yaml title="Inputs that use a release"
     install: release
-    version: '0.8.0'
+    version: '0.9.0'
     sha256: <the archive's line in the release's SHA256SUMS, without the file name>
 ```
 
