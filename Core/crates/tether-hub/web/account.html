@@ -28,7 +28,8 @@
   <p id="message" role="status"></p>
   <p id="loading" class="detail">Loading…</p>
   <section id="access" hidden>
-    <p id="explanation" class="detail"></p>
+    <p id="explanation" class="detail" role="status"></p>
+    <button type="button" id="check-link-again" hidden>Check link again</button>
     <form id="entry" method="post">
       <label id="display-name">Name<input name="name" autocomplete="nickname" maxlength="60" required></label>
       <label id="email">Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>

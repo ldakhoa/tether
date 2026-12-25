@@ -42,7 +42,7 @@ const DELETION_WATCH: Duration = Duration::from_secs(120);
 
 /// What a booking asks for: one device (`session_id` and `revision`), one of a few the caller
 /// chose (`candidates`), or any device that is what `criteria` say.
-#[derive(Deserialize, PartialEq, Clone)]
+#[derive(Default, Deserialize, PartialEq, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     session_id: Option<String>,
@@ -1398,6 +1398,45 @@ pub(super) fn knows(shared: &Shared, hash: &str, id: &str) -> bool {
         .contains_key(&(hash.to_owned(), id.to_owned()))
 }
 
+/// A page may follow a booking through its end without sending a heartbeat on behalf of
+/// the terminal that controls the device.
+pub(super) fn receipt(shared: &Shared, hash: String, id: &str) -> Response<Body> {
+    let Some(created) = tether_hub_link::dial::booking_timestamp(id) else {
+        return no_such_booking(shared);
+    };
+    let key = (hash, id.to_owned());
+    if shared
+        .bookings
+        .previous(&key, created, shared.limits().booking_records)
+        .is_some()
+    {
+        return interrupted(shared, &key);
+    }
+    let entries = shared
+        .bookings
+        .live
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = entries.get(&key) else {
+        return no_such_booking(shared);
+    };
+    json_response(shared, StatusCode::OK, entry.receipt(shared))
+}
+
+/// The member's page can hand over this booking, without extra lease channel permissions.
+pub(super) fn page_handover(shared: &Shared, key: Key, revoke: bool) -> Response<Body> {
+    if revoke {
+        handover::revoke(shared, &key)
+    } else {
+        handover::give(
+            shared,
+            &key,
+            handover::Asked::default(),
+            handover::By::Owner,
+        )
+    }
+}
+
 /// Ends booking `id` of token `hash`, as its own `cancel` does, and answers its receipt.
 pub(super) fn cancel(shared: &Shared, hash: &str, id: &str) -> Response<Body> {
     let mut entries = (shared.bookings.live)
@@ -1430,7 +1469,7 @@ fn direct(live: &crate::sessions::Live) -> Value {
     item
 }
 
-fn stats(shared: &Shared, hash: &str) -> Response<Body> {
+pub(super) fn stats(shared: &Shared, hash: &str) -> Response<Body> {
     let mut groups = std::collections::BTreeMap::<(String, String), Summary>::new();
     let entries = shared
         .bookings
@@ -1461,6 +1500,113 @@ fn stats(shared: &Shared, hash: &str) -> Response<Body> {
         StatusCode::OK,
         json!({"items":items,"minimumSamples":MIN_SAMPLES,"windowSeconds":3600}),
     )
+}
+
+/// The page chooses a virtual device by description. There is no device kind, attachment,
+/// run id, operator metadata or indefinite wait in this request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PageBooking {
+    pub(super) token_id: String,
+    platform: String,
+    device: Option<String>,
+    baseline: Option<String>,
+    capabilities: Option<String>,
+    require: Option<String>,
+    image_tag: Option<String>,
+    service_tier: Option<Value>,
+    retention: Option<String>,
+    os: Option<String>,
+    pool: Option<String>,
+    label: Option<String>,
+    lease_seconds: u64,
+    max_lease_seconds: Option<u64>,
+    wait_seconds: u64,
+    create: bool,
+    allow_download: bool,
+}
+
+impl PageBooking {
+    pub(super) async fn reserve(
+        self,
+        shared: Arc<Shared>,
+        hash: String,
+        owner: String,
+        id: String,
+    ) -> Response<Body> {
+        let Some(created) = tether_hub_link::dial::booking_timestamp(&id) else {
+            return error(&shared, StatusCode::BAD_REQUEST, "Check the booking ID.");
+        };
+        if self.device.is_none() && self.baseline.is_none() {
+            return error(
+                &shared,
+                StatusCode::BAD_REQUEST,
+                "Choose a device model or a saved device.",
+            );
+        }
+        let selection = Selection {
+            criteria: Some(Match {
+                platform: Some(self.platform),
+                device: self.device,
+                baseline: self.baseline,
+                capabilities: self.capabilities,
+                require: self.require,
+                image_tag: self.image_tag,
+                os: self.os,
+                pool: self.pool,
+                create: self.create,
+                allow_download: self.allow_download,
+                ..Match::default()
+            }),
+            service_tier: self.service_tier,
+            retention: self.retention,
+            label: self.label,
+            lease_seconds: Some(self.lease_seconds),
+            max_lease_seconds: self.max_lease_seconds,
+            wait_seconds: Some(self.wait_seconds),
+            ..Selection::default()
+        };
+        submit(shared, (hash, id), created, selection, Some(owner)).await
+    }
+}
+
+async fn submit(
+    shared: Arc<Shared>,
+    key: Key,
+    created: i64,
+    mut selection: Selection,
+    owner: Option<String>,
+) -> Response<Body> {
+    if let Err(sentence) = selection.check() {
+        return error(&shared, StatusCode::BAD_REQUEST, sentence);
+    }
+    if selection.real() && !shared.has_device_pools() {
+        return refuse(
+            &shared,
+            StatusCode::FORBIDDEN,
+            Code::PoolRefused,
+            REAL_NEEDS_POOL,
+            None,
+        );
+    }
+    if let Some(previous) = shared
+        .bookings
+        .previous(&key, created, shared.limits().booking_records)
+    {
+        return if previous == &selection.fingerprint() {
+            interrupted(&shared, &key)
+        } else {
+            changed(&shared)
+        };
+    }
+    let metadata = match selection.metadata.0.take() {
+        None => None,
+        Some(value) => match tether_hub_link::metadata::check(&value) {
+            Ok(pairs) => Some(pairs),
+            Err(sentence) => return error(&shared, StatusCode::BAD_REQUEST, sentence),
+        },
+    };
+    book(shared, key, created, selection, metadata, owner).await
 }
 
 /// Answers a request of token `hash`, or of the `guest` its owner handed one booking to.
@@ -1585,37 +1731,7 @@ pub(super) async fn handle(
             return invalid();
         };
         selection.agent = Agent(agent);
-        if let Err(sentence) = selection.check() {
-            return error(&shared, StatusCode::BAD_REQUEST, sentence);
-        }
-        if selection.real() && !shared.has_device_pools() {
-            return refuse(
-                &shared,
-                StatusCode::FORBIDDEN,
-                Code::PoolRefused,
-                REAL_NEEDS_POOL,
-                None,
-            );
-        }
-        if let Some(previous) =
-            shared
-                .bookings
-                .previous(&key, created, shared.limits().booking_records)
-        {
-            return if previous == &selection.fingerprint() {
-                interrupted(&shared, &key)
-            } else {
-                changed(&shared)
-            };
-        }
-        let metadata = match selection.metadata.0.take() {
-            None => None,
-            Some(value) => match tether_hub_link::metadata::check(&value) {
-                Ok(pairs) => Some(pairs),
-                Err(sentence) => return error(&shared, StatusCode::BAD_REQUEST, sentence),
-            },
-        };
-        return book(shared, key, created, selection, metadata).await;
+        return submit(shared, key, created, selection, None).await;
     }
     if shared
         .bookings
@@ -1848,6 +1964,8 @@ struct Decided {
 /// What the operator's program is told about a request, kept with a booking that chooses among
 /// devices until it has one: the program is asked again then.
 struct Asking {
+    /// The signed-in member, checked again if the admission program took time.
+    owner: Option<String>,
     requirements: Value,
     metadata: Option<serde_json::Map<String, Value>>,
 }
@@ -1868,6 +1986,7 @@ async fn book(
     created: i64,
     selection: Selection,
     metadata: Option<serde_json::Map<String, Value>>,
+    owner: Option<String>,
 ) -> Response<Body> {
     let program = shared.admission_program();
     let mut decided = Decided {
@@ -1885,6 +2004,7 @@ async fn book(
     };
     let asks = program.is_some();
     let asking = Arc::new(Asking {
+        owner,
         requirements: selection.told(shared.limits().queue_wait),
         metadata,
     });
@@ -1969,6 +2089,32 @@ pub(super) fn no_such_booking(shared: &Shared) -> Response<Body> {
 // after a restart. Never persist a raw run ID or use it across tokens.
 fn run_key(hash: &str, run: &str) -> String {
     secrets::hash(&format!("closed-run:{hash}:{run}"))
+}
+
+/// The page closes a run from one of its active bookings. The token and run
+/// identify the group, even when another token has the same run ID.
+pub(super) async fn page_close_run(
+    shared: Arc<Shared>,
+    booking: Key,
+    run: String,
+    created: i64,
+) -> Response<Body> {
+    let hub = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let matches = hub
+            .bookings
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&booking)
+            .is_some_and(|entry| !entry.finished && entry.selection.run_id.as_ref() == Some(&run));
+        if !matches {
+            return no_such_booking(&hub);
+        }
+        close_run(hub, (booking.0, run), created)
+    })
+    .await
+    .unwrap_or_else(|_| unavailable(&shared))
 }
 
 fn close_run(shared: Arc<Shared>, key: Key, created: i64) -> Response<Body> {
@@ -2083,6 +2229,13 @@ fn checked(
         rejected("not-allowed");
         return Err(Box::new(not_allowed(shared, hash)));
     };
+    if asking
+        .owner
+        .as_ref()
+        .is_some_and(|owner| *owner != principal)
+    {
+        return Err(Box::new(no_such_booking(shared)));
+    }
     let target = match selection.named() {
         Some((session, revision)) => {
             let here = visible(shared, hash, false)

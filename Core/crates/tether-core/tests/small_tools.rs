@@ -1671,6 +1671,3 @@ async fn another_connection_and_other_simulators_still_ask_before_deleting() {
     assert_eq!(h.approvals.asked_titles().len(), 2);
     assert!(h.backend.deleted().is_empty());
 }
-
-#[allow(dead_code)]
-fn unused(_: Value) {}

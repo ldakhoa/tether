@@ -5,7 +5,7 @@ import { HubRefusal, hubRequest, message } from './hubRequest.ts';
 
 type Read<T> = { value: T; error?: never } | { value?: never; error: Error } | null;
 
-export function useHubRead<T>(path: string, refresh: number, interval = 0) {
+export function useHubRead<T>(path: string, refresh: number, interval: number | ((value: T) => number) = 0) {
   const [read, show] = useState<{ path: string; result: Read<T> }>();
   const [attempt, retry] = useState(0);
   const reload = useCallback(() => retry(n => n + 1), []);
@@ -26,7 +26,8 @@ export function useHubRead<T>(path: string, refresh: number, interval = 0) {
         const value = await hubRequest<T>(path, { signal: request.signal });
         if (request.signal.aborted) return;
         show({ path, result: { value } });
-        if (interval) timer = window.setTimeout(load, interval);
+        const delay = typeof interval === 'function' ? interval(value) : interval;
+        if (delay) timer = window.setTimeout(load, delay);
       } catch (error) {
         if (!request.signal.aborted) show({ path, result: { error: error instanceof Error ? error : Error(message(error)) } });
       }
